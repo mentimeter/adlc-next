@@ -40,6 +40,7 @@ every line.
 | `gh-auth:` | A GitHub token can read the current repository. The line names the cause when it cannot. | Follow the printed fix. |
 | `completion:` | Tab completion for the shell that `SHELL` names. `installed` means doctor wrote or updated it. | On `missing`, follow the printed fix. Open a new shell after `installed`. |
 | `run-documents:` | Run files under `.adlc/changes/` can be committed. | Follow the fix it prints. |
+| `runs:` | Each open run that needs attention: a leftover mutant, an older approval schema, a check command group that a dead core left, or evidence from another core version. `runs: ok` means none. | Follow the `Fix:` text on the line. |
 | `static-check …` | The command for each pack check, and where it comes from. | Check your repository settings if it is not what you expect. |
 | `model …` | The model for each role. | Check the model if it is not what you expect. |
 | `judge-endpoint:` | The judge URL or key is missing. | Set both `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY`, or neither. |

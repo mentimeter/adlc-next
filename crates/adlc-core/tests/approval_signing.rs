@@ -3539,3 +3539,50 @@ fn chat_prompt_joins_an_unmarked_wrapped_outcome() {
         )
     );
 }
+
+/// The `runs:` section of doctor names an approval with an older schema.
+#[test]
+fn doctor_runs_names_an_approval_with_an_older_schema() {
+    let (_, repo, run, _) = setup();
+    let common = git::discover(&repo).unwrap().common_dir;
+    let covered = planning::covered_plan(&repo, &run).unwrap();
+    let st = planning::approval_statement(&repo, &run, &covered).unwrap();
+    let digest = st.predicate.evidence[0].digest.clone();
+    append(&repo, &run, st, &Signer::Unsigned).unwrap();
+    let (open, findings) = adlc_core::run_attention::scan(&repo, &common, None);
+    assert_eq!(open, 1);
+    assert!(
+        findings.iter().all(|f| !f.problem.contains("schema")),
+        "{findings:?}"
+    );
+    // A saved approval request without `schema` is what an older core wrote.
+    let requests = state::run_dir(&common, &run).join("approvals");
+    std::fs::create_dir_all(&requests).unwrap();
+    std::fs::write(
+        requests.join(format!("{}.json", &digest[7..19])),
+        json!({"hash": digest}).to_string(),
+    )
+    .unwrap();
+    let (_, findings) = adlc_core::run_attention::scan(&repo, &common, None);
+    let found = findings
+        .iter()
+        .find(|f| f.problem.contains("older approval schema"));
+    let found = found.unwrap_or_else(|| panic!("{findings:?}"));
+    assert_eq!(found.run, run);
+    assert!(found.next.contains("approve the plan again"), "{found:?}");
+}
+
+/// The `runs:` section of doctor names evidence from another core version.
+#[test]
+fn doctor_runs_names_a_run_whose_evidence_came_from_another_core() {
+    let (_, repo, run, _) = setup();
+    let common = git::discover(&repo).unwrap().common_dir;
+    let covered = planning::covered_plan(&repo, &run).unwrap();
+    let mut st = planning::approval_statement(&repo, &run, &covered).unwrap();
+    st.predicate.tool.version = "0.0.0-older".into();
+    append(&repo, &run, st, &Signer::Unsigned).unwrap();
+    let (_, findings) = adlc_core::run_attention::scan(&repo, &common, None);
+    let found = findings.iter().find(|f| f.problem.contains("0.0.0-older"));
+    let found = found.unwrap_or_else(|| panic!("{findings:?}"));
+    assert!(found.problem.contains(adlc_core::version()), "{found:?}");
+}
