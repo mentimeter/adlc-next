@@ -1,5 +1,5 @@
 //! Drive the Claude Code adapter: each hook step runs `node adapters/claude-code/hook.mjs`,
-//! which runs `adlc-next hook`, as Claude Code would. Command line steps run the binary.
+//! which runs `adlc-next hook`, as Claude Code would. Command line steps run the binary; git steps set up the repository.
 use crate::core;
 use serde_json::Value;
 use std::io::Write;
@@ -55,6 +55,10 @@ pub fn run_vectors(bin: &Path, scratch_base: &Path, select: impl Fn(&Value) -> b
             let at = format!("{} step {index}", case.at());
             let problem = if let Some(event) = step["hook"].as_str() {
                 hook_step(&shim, &core_bin, cwd, &env_file, event, step)
+            } else if let Some(args) = step["git"].as_array() {
+                let args: Vec<&str> = args.iter().filter_map(Value::as_str).collect();
+                git(cwd, &args);
+                Ok(())
             } else {
                 cli_step(bin, cwd, step)
             };

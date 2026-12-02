@@ -1986,6 +1986,16 @@ pub trait RunLookup {
         })
     }
 
+    /// Open runs in the caller's worktree whose session tree does not hold the caller.
+    /// The guard denies the caller every write while such a run is open (contract 8,
+    /// "Guarded sessions"). The default finds none.
+    fn outside_runs_for_session(
+        &self,
+        _session: &str,
+    ) -> Result<Vec<(String, GuardedStep)>, Decision> {
+        Ok(Vec::new())
+    }
+
     /// Commands that this run's open step may list for shell calls.
     fn listed_commands(&self, _run: &str) -> Vec<Listed> {
         Vec::new()
@@ -2101,7 +2111,51 @@ pub fn decide_for_session(
             };
         }
     }
+    let outside = match runs.outside_runs_for_session(session) {
+        Ok(outside) => outside,
+        Err(denial) => return denial,
+    };
+    for (run, guarded) in outside {
+        if let Some(denial) = decide_outside(&run, &guarded, tool, args) {
+            return denial;
+        }
+    }
     Decision::Allow
+}
+
+/// Judges a call from a session outside the tree of `run`, which is open in the
+/// caller's worktree. The call is judged as in a step with nothing writable and no
+/// step-specific exceptions, so reads pass and every write is denied with one
+/// reason and one next action. Programs that the build steps let members run are
+/// writes here.
+/// The step name under which a session outside the run is judged. No step has it.
+const OUTSIDE_STEP: &str = "outside-run";
+
+fn decide_outside(run: &str, guarded: &GuardedStep, tool: &str, args: &Value) -> Option<Decision> {
+    let read_only = StepContext {
+        step: OUTSIDE_STEP.into(),
+        may_write: Vec::new(),
+        harness_owned: Vec::new(),
+        ..guarded.context.clone()
+    };
+    match decide_guarded(
+        &read_only,
+        &[],
+        tool,
+        args,
+        None,
+        TestConfigRepair::Inactive,
+        false,
+    ) {
+        Decision::Allow => None,
+        Decision::Deny { .. } => Some(deny(
+            format!(
+                "Run {run} is open in this worktree at step `{}`, and this session is outside its session tree, so it cannot write.",
+                guarded.context.step
+            ),
+            "To work on that run, resume it in this session with the `next` action. To end it, ask the owner to stop it with `adlc-next stop`. For other work, use another worktree.".into(),
+        )),
+    }
 }
 
 const EVAL_VARIABLE_NEXT: &str =

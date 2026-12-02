@@ -36,11 +36,13 @@ Two Claude Code events have no hook:
 ## Sessions that do not hold the run
 
 The guard binds the session that holds the run and the subagents inside it. Claude Code gives a new `session_id` to
-`/clear` and to a second terminal. Such a session is not the holder, so the core finds no run for it. It allows its
-calls, including writes that the holder's current step forbids. Claude Code's own permission rules still apply.
+`/clear` and to a second terminal. While a run is open in the worktree, such a session can read but not write.
 
-- Keep one Claude Code session for a run. Do not `/clear` in the middle of a run.
-- A session that calls `adlc-next start` or `adlc-next next` on the branch is held to the run's rules.
+- To work on the run from that session, run `adlc-next next` there. The session then holds the run.
+- To stop the run, run `adlc-next stop` in a terminal.
+- For other work, use another worktree.
+
+See [Guarded sessions](../../docs/contract.md#guarded-sessions) for the exact rule.
 
 ## Commands
 

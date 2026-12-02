@@ -6959,6 +6959,35 @@ comparison, not a judgment of the requests' meaning.
 - With several runs, a denial names the run that denied it.
 - A loop, or more than 32 parent links, denies the call.
 
+A session outside the tree of a run that is open in its worktree cannot write. Its worktree is the one that the core
+runs in. Examples of such a session are a Claude Code session after `/clear` or in a second terminal, and a new
+OpenCode chat in the same folder.
+
+A run is open in a worktree in these cases:
+
+- Its branch is the branch checked out there.
+- The worktree has a detached HEAD, and no other worktree has the run's branch checked out.
+- The worktree has a detached HEAD, and git cannot list the worktrees.
+
+The rule covers the session's subagents too:
+
+- The guard judges the call as in a step where no path is writable and no step exception applies. It ignores
+  harness-owned paths and listed commands. Reads pass. So do the `adlc_next` tool, questions and pages that pass the
+  other guard checks.
+- Every write is denied, shell commands with unknown writes included. The reason names the run and its open step.
+  The next action is to resume the run in this session with `next`, to ask the owner to stop it with
+  `adlc-next stop`, or to use another worktree.
+- After `next` adopts the session, or after a confirmed resume and `next`, the session is in the run's tree. The open
+  step's normal rules then apply.
+- A run whose branch is checked out only in another worktree does not apply. With no open run in the worktree, the
+  normal rules apply.
+- A literal settings command keeps the rules of "The shell guard for settings" (§7.1). Personal settings are not
+  files of the run.
+
+The `claude-code.other-session-write-denied` and `claude-code.detached-head-fails-closed`
+[vectors](../conformance/vectors/adapter/claude-code.jsonl) and the `serve.unrelated-session-write-denied`
+[vector](../conformance/vectors/adapter/serve.jsonl) pin this rule.
+
 #### When the core cannot start
 
 When the core cannot start or fails, known reads (`read`, `glob`, `grep`, `list`) still pass. Other tools pass or block
@@ -7010,10 +7039,8 @@ prints the core's output unchanged. The core holds the mapping:
 - The adapter has no `PostToolUse` hook. The core records no completed tool call.
 - `SubagentStop` has no hook. The `stop` hook refuses any input whose `hook_event_name` is not `Stop`. It exits 1 with
   a message that names both events, and it sends nothing to the core.
-- The guard covers the holder's session and its child sessions. `/clear` and a second terminal start a session id
-  that has no recorded parent and no run. For that session `tool-before` finds no governing run, so the core allows
-  the call. This holds for writes that the holder's step forbids. Claude Code's own permission rules still apply.
-  The session is held to the run only after it calls `start` or `next`.
+- `/clear` and a second terminal start a session id that has no recorded parent. While a run is open in the
+  worktree, that session can read but not write ("Guarded sessions").
 - `allow` prints nothing, so Claude Code still applies its own permission rules.
 - On `pre-tool-use`, input that is not one JSON object, a missing session or tool name, a wrong event name and a core
   refusal all deny the call.
