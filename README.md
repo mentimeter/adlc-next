@@ -76,10 +76,10 @@ does the work that each step asks for.
 
 | Verb | What it does |
 |---|---|
-| `adlc-next start <request…>` | Begins a run on the current branch. |
+| `adlc-next start <request…>` | Begins a run on the current branch. With no request, it checks the branch's existing commits. |
 | `adlc-next next` | Shows the open step again. |
 | `adlc-next done` | Reports the open step finished. The core checks it. |
-| `adlc-next answer <qid> <text…>` | Submits the owner's answer to a question, word for word. |
+| `adlc-next answer <qid> [--reply WORDS] <text…>` | Submits the owner's answer to a question. `--reply` takes the owner's exact words only. |
 | `adlc-next approve` | Approves the plan. A person runs it in a terminal. |
 | `adlc-next status` | Shows where the run is and who is waiting. |
 | `adlc-next runs` | Lists every open run in this repository, as JSON. |

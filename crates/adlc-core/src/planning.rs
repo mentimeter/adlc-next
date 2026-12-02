@@ -251,7 +251,7 @@ pub(crate) fn brief_with_issue_context(
 
 pub(crate) fn commit_next(run: &str) -> String {
     format!(
-        "From the repository root, run `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. Call done again; the core has updated the run fields. Keep these files committed in this planning step."
+        "From the repository root, run `git add -- .adlc/changes/{run}` then `git commit -m \"chore(plan): update plan files\" -- .adlc/changes/{run}`. Call done again; the core has updated the run fields. Keep these files committed in this planning step."
     )
 }
 
@@ -261,7 +261,7 @@ pub(crate) fn approval_commit_next(run: &str, state_dir: &std::path::Path) -> St
     }
     let spec = format!(".adlc/changes/{run}/spec.md");
     format!(
-        "The ticket is frozen. Ask the owner to commit spec.md in a terminal: `git add -- {spec}` then `git commit -m \"Plan files\" -- {spec}`. Ask the owner to restore any other listed files, then call done again."
+        "The ticket is frozen. Ask the owner to commit spec.md in a terminal: `git add -- {spec}` then `git commit -m \"chore(plan): update plan files\" -- {spec}`. Ask the owner to restore any other listed files, then call done again."
     )
 }
 
@@ -272,7 +272,7 @@ pub fn table() -> StepTable {
     StepTable::new(vec![
         Step { id: "plan", instruction: "Dispatch the planner to write .adlc/changes/{run}/ticket.json and spec.md, with a runnable check for each Done-when outcome. Call done before committing, so the core updates run fields first. Fix other refusals without committing and call done again. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
         Step { id: "questions", instruction: QUESTIONS_INSTRUCTION, may_write: &[".adlc/changes/{run}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(planner) },
-        Step { id: "plan-approval", instruction: "Show the core's approval request. If the packet has approvalPage, render its arguments exactly. Otherwise, if it has approvalPrompt, call its tool with its args exactly. Never answer either prompt yourself. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"Plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
+        Step { id: "plan-approval", instruction: "Show the core's approval request. If the packet has approvalPage, render its arguments exactly. Otherwise, if it has approvalPrompt, call its tool with its args exactly. Never answer either prompt yourself. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
     ]).expect("planning steps have unique ids and short instructions")
 }
 fn planner(ctx: &CheckCtx) -> Option<Dispatch> {
@@ -971,6 +971,42 @@ pub(crate) mod tests {
     use serde_json::{Value, json};
 
     const RUN: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
+
+    /// Each commit the core asks for in planning has a Conventional Commits message.
+    #[test]
+    fn plan_commit_messages_follow_conventional_commits() {
+        let dir = crate::testutil::temp_dir("plan-commit-message");
+        std::fs::write(dir.join("ticket-lock.json"), "{}").unwrap();
+        let steps = table();
+        let approval = steps
+            .steps()
+            .iter()
+            .find(|step| step.id == "plan-approval")
+            .unwrap()
+            .instruction_for(RUN);
+        for text in [commit_next(RUN), approval_commit_next(RUN, &dir), approval] {
+            let messages: Vec<&str> = text
+                .split("git commit -m \"")
+                .skip(1)
+                .map(|rest| rest.split('"').next().unwrap())
+                .collect();
+            assert!(!messages.is_empty(), "{text}");
+            for message in messages {
+                let (head, summary) = message.split_once(": ").unwrap();
+                let kind = head.split('(').next().unwrap();
+                assert!(
+                    [
+                        "feat", "fix", "docs", "test", "refactor", "perf", "ci", "build", "chore"
+                    ]
+                    .contains(&kind)
+                        && head.ends_with(')')
+                        && summary == summary.to_lowercase()
+                        && !summary.ends_with('.'),
+                    "{message}"
+                );
+            }
+        }
+    }
 
     pub(crate) fn assert_predicts_changed_tests(brief: &str) {
         assert!(
