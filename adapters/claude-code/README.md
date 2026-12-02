@@ -88,6 +88,17 @@ to its `.mcp.json`, so each clone has them. The hooks still need the binary and 
 Do not run `adlc-next hook session-start` from the agent's shell to repair a running session. The session-start
 record must hold what Claude Code started with, not what the agent's shell holds.
 
+### Steps that wait for the owner
+
+In `questions` and `plan-approval`, the run waits for the owner. In these steps:
+
+- The agent can send a message to the person who coordinates it with `mcp__claude-code-remote__send_message`. The
+  guard allows this tool by its exact name. See [message tools](../../docs/contract.md#message-tools).
+- The agent does not push. The guard denies `git push` and says that pushing waits until a later step. The core
+  pushes the run branch itself when the owner needs it.
+- A cloud environment can have a Stop hook that asks the agent to push unpushed commits. While the run waits for the
+  owner, the agent replies that the push waits for a later step of the run, and ends its turn.
+
 ## What the hooks do
 
 | Claude Code event | What happens |

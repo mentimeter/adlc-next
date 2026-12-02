@@ -3688,3 +3688,76 @@ mod linked_material {
         assert!(!request.contains("continue"), "{request}");
     }
 }
+
+#[test]
+fn questions_allow_the_message_tool_of_the_harness_in_use() {
+    let (mut model, _, packet) = support::planning::waiting_away("message-tool-harness", "5m");
+    assert_eq!(packet["step"], "questions");
+    let send = "mcp__claude-code-remote__send_message";
+    let message =
+        json!({"message":"Which format should ./export use?","session_id":"session_example"});
+    let mut ask = |harness: Option<&str>, tool: &str, args: Value| {
+        let mut request = json!({"tool":tool,"args":args});
+        if let Some(harness) = harness {
+            request["harness"] = json!(harness);
+        }
+        model.one(Call::send_with("tool-before", request))
+    };
+    let allowed = ask(Some("claude-code"), send, message.clone());
+    assert_eq!(allowed["decision"], "allow", "{allowed}");
+    // The same name under another harness, or another spelling, stays denied.
+    for (harness, tool) in [
+        (None, send),
+        (Some("opencode"), send),
+        (Some("claude-code"), "mcp__claude-code-remote__Send_Message"),
+        (Some("claude-code"), "mcp__other__send_message"),
+        (
+            Some("claude-code"),
+            "mcp__claude-code-remote__create_session",
+        ),
+    ] {
+        let reply = ask(harness, tool, message.clone());
+        assert_eq!(reply["decision"], "deny", "{harness:?} {tool}: {reply}");
+    }
+    // A denial names only tools of the harness in use.
+    let claude = ask(
+        Some("claude-code"),
+        "mcp__claude-code-remote__create_session",
+        json!({"prompt":"Plan the export"}),
+    );
+    let next = claude["next"].as_str().unwrap();
+    assert!(
+        next.contains("AskUserQuestion") && next.contains(send),
+        "{claude}"
+    );
+    assert!(!next.to_lowercase().contains("openchamber"), "{claude}");
+    let opencode = ask(None, "mcp__claude-code-remote__create_session", json!({}));
+    let next = opencode["next"].as_str().unwrap();
+    assert!(next.contains("tools.openchamber"), "{opencode}");
+    assert!(!next.contains(send), "{opencode}");
+    // The signing scan still reads the command keys of an allowed message tool.
+    let signing = ask(
+        Some("claude-code"),
+        send,
+        json!({"message":"hello","command":"adlc-next approve"}),
+    );
+    assert_eq!(signing["decision"], "deny", "{signing}");
+    // Pushing waits for a later step, under either harness.
+    for harness in [None, Some("claude-code")] {
+        let push = ask(
+            harness,
+            "bash",
+            json!({"command":"git push -u origin HEAD"}),
+        );
+        assert_eq!(push["decision"], "deny", "{push}");
+        assert!(
+            push["next"]
+                .as_str()
+                .unwrap()
+                .contains("Pushing waits until a later step"),
+            "{push}"
+        );
+    }
+    let unknown = ask(Some("other"), "read", json!({"filePath":"README.md"}));
+    assert_eq!(unknown["ok"], false, "{unknown}");
+}

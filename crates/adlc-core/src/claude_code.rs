@@ -678,6 +678,7 @@ fn pre_tool_use(
         "op": "tool-before",
         "session": session,
         "parentSession": parent,
+        "harness": HARNESS,
         "tool": tool,
         "args": args,
     }));
@@ -1123,7 +1124,7 @@ mod tests {
         assert_eq!(
             sent,
             [
-                json!({"op":"tool-before","session":"s-1","parentSession":null,"tool":"write","args":{"filePath":"src/lib.rs","content":"x"}})
+                json!({"op":"tool-before","session":"s-1","parentSession":null,"harness":"claude-code","tool":"write","args":{"filePath":"src/lib.rs","content":"x"}})
             ]
         );
         let out = stdout(&output);

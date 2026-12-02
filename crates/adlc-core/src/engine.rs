@@ -1354,8 +1354,22 @@ impl Engine {
                 ));
             }
         };
-        let runs =
-            StoreLookup::new(repo, &self.table, session, parent).with_eval(self.eval.as_ref());
+        // The adapter names its harness, so a denial names that harness's tools.
+        let harness = match obj.get("harness") {
+            None | Some(Value::Null) => crate::lookup::DEFAULT_HARNESS,
+            Some(Value::String(harness)) if adlc_paths::tools::supported_harness(harness) => {
+                harness.as_str()
+            }
+            Some(_) => {
+                return Err(bad_request(
+                    "`harness` must be `opencode` or `claude-code`.",
+                    "Name the harness that sent the call, or leave `harness` out for opencode.",
+                ));
+            }
+        };
+        let runs = StoreLookup::new(repo, &self.table, session, parent)
+            .with_eval(self.eval.as_ref())
+            .with_harness(harness);
         if let Err(refusal) = runs.check_table_binding() {
             return Ok(
                 json!({"ok": true, "decision": "deny", "reason": refusal.message, "next": refusal.next}),

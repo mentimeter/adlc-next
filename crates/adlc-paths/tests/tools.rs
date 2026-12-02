@@ -1034,7 +1034,10 @@ fn a_harness_other_than_opencode_is_denied() {
         ("write", write_to("src/lib.rs")),
     ] {
         let (_, next) = deny(decide(&step, tool, &args));
-        assert!(next.contains("only opencode is supported"), "{next}");
+        assert!(
+            next.contains("only opencode and claude-code are supported"),
+            "{next}"
+        );
     }
 }
 
