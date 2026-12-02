@@ -1994,6 +1994,12 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
                 ],
                 &format!("{what}.expect"),
             )?;
+        } else if step.get("git").is_some() {
+            // Sets up the repository, such as a detached HEAD. Git must succeed.
+            if v.get("binary").is_some() {
+                return Err(format!("{what}: a missing binary runs only hook steps"));
+            }
+            check_fields(step, &[req("git", Ty::StrList)], &what)?;
         } else {
             if v.get("binary").is_some() {
                 return Err(format!("{what}: a missing binary runs only hook steps"));

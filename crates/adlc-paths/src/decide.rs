@@ -2121,7 +2121,8 @@ fn decide_outside(run: &str, guarded: &GuardedStep, tool: &str, args: &Value) ->
         Decision::Allow => None,
         Decision::Deny { .. } => Some(deny(
             format!(
-                "Run {run} is open in this worktree, and this session is outside its session tree, so it cannot write."
+                "Run {run} is open in this worktree at step `{}`, and this session is outside its session tree, so it cannot write.",
+                guarded.context.step
             ),
             "To work on that run, resume it in this session with the `next` action. To end it, ask the owner to stop it with `adlc-next stop`. For other work, use another worktree.".into(),
         )),

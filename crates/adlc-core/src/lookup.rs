@@ -122,13 +122,35 @@ impl<'a> StoreLookup<'a> {
             runs.sort_by_key(|run| std::cmp::Reverse((run.session == session, run.run.clone())));
             Ok(runs)
         });
-        let outside = match (&runs, &repo.branch) {
-            (Ok(governing), Some(branch)) => open
-                .into_iter()
-                .filter(|run| run.branch.as_deref() == Some(branch.as_str()))
-                .filter(|run| governing.iter().all(|held| held.run != run.run))
-                .collect(),
-            _ => Vec::new(),
+        let outside = match &runs {
+            Ok(governing) => {
+                let mut candidates = open
+                    .into_iter()
+                    .filter(|run| governing.iter().all(|held| held.run != run.run))
+                    .peekable();
+                match &repo.branch {
+                    Some(branch) => candidates
+                        .filter(|run| run.branch.as_deref() == Some(branch.as_str()))
+                        .collect(),
+                    None if candidates.peek().is_none() => Vec::new(),
+                    None => {
+                        // A detached HEAD does not name the branch of this worktree. Fail
+                        // closed: a run counts as here unless another worktree has its
+                        // branch checked out.
+                        let elsewhere = branches_checked_out_elsewhere(repo);
+                        candidates
+                            .filter(|run| {
+                                elsewhere.as_ref().is_none_or(|elsewhere| {
+                                    run.branch
+                                        .as_ref()
+                                        .is_none_or(|branch| !elsewhere.contains(branch))
+                                })
+                            })
+                            .collect()
+                    }
+                }
+            }
+            Err(_) => Vec::new(),
         };
         Self {
             repo,
@@ -182,6 +204,26 @@ impl<'a> StoreLookup<'a> {
         let run = state::find_open_run_of(&self.repo.common_dir, session)?;
         self.context(&run).map(|guarded| guarded.context)
     }
+}
+
+/// The branches checked out in the other worktrees of the clone, or `None` when git
+/// cannot list them.
+fn branches_checked_out_elsewhere(repo: &Repo) -> Option<BTreeSet<String>> {
+    let list = crate::git::git(&repo.top, &["worktree", "list", "--porcelain", "-z"]).ok()?;
+    let here = repo.top.canonicalize().ok()?;
+    let mut branches = BTreeSet::new();
+    let mut other = false;
+    for field in list.split('\0') {
+        if let Some(top) = field.strip_prefix("worktree ") {
+            // A folder that does not resolve may be this one, so it does not count.
+            other = Path::new(top).canonicalize().is_ok_and(|top| top != here);
+        } else if let Some(branch) = field.strip_prefix("branch refs/heads/")
+            && other
+        {
+            branches.insert(branch.to_string());
+        }
+    }
+    Some(branches)
 }
 
 fn expand_members(
@@ -1144,5 +1186,60 @@ mod tests {
         }
         let read = engine.handle(&json!({"session":"other", "parentSession":null, "op":"tool-before", "tool":"read", "args":{"filePath":"src/lib.rs"}}));
         assert_eq!(read["decision"], "allow", "{read}");
+    }
+
+    #[test]
+    fn a_detached_head_fails_closed_unless_the_run_branch_is_checked_out_elsewhere() {
+        let top = temp_repo("outside-session-detached");
+        commit_all(&top);
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
+        let started =
+            engine.handle(&json!({"session":"holder", "op":"start", "request":"Add a check"}));
+        assert_eq!(started["ok"], true, "{started}");
+        let write = json!({"session":"other", "parentSession":null, "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}});
+        // A linked worktree on a detached HEAD while the run's branch is checked out here.
+        let linked = top.join("linked");
+        crate::git::git(
+            &top,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                linked.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+        let other = Engine::new(linked.clone(), steps::build_steps());
+        let reply = other.handle(&write);
+        assert_eq!(reply["decision"], "allow", "{reply}");
+        // The run's own worktree on a detached HEAD: no worktree names the branch.
+        crate::git::git(&top, &["checkout", "--quiet", "--detach"]).unwrap();
+        for engine in [&engine, &other] {
+            let reply = engine.handle(&write);
+            assert_eq!(reply["decision"], "deny", "{reply}");
+            let reason = reply["reason"].as_str().unwrap();
+            assert!(reason.contains("at step `test-first`"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_subagent_of_the_holder_is_a_member_and_not_outside() {
+        let top = temp_repo("outside-session-member");
+        commit_all(&top);
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
+        let started =
+            engine.handle(&json!({"session":"holder", "op":"start", "request":"Add a check"}));
+        assert_eq!(started["ok"], true, "{started}");
+        let call = |path: &str| {
+            engine.handle(&json!({"session":"holder-child", "parentSession":"holder", "op":"tool-before", "tool":"write", "args":{"filePath":path, "content":"x"}}))
+        };
+        let allowed = call("tests/new_check.rs");
+        assert_eq!(allowed["decision"], "allow", "{allowed}");
+        let denied = call("src/lib.rs");
+        assert_eq!(denied["decision"], "deny", "{denied}");
+        let reason = denied["reason"].as_str().unwrap();
+        assert!(!reason.contains("outside its session tree"), "{reason}");
+        assert!(reason.contains("may write only"), "{reason}");
     }
 }
