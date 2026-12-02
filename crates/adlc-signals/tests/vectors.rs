@@ -81,3 +81,10 @@ fn human_gate_vectors_pass() {
         adlc_signals::conformance::gates_reply,
     );
 }
+#[test]
+fn retraction_vectors_pass() {
+    check(
+        include_str!("../../../conformance/vectors/signals/retract.jsonl"),
+        adlc_signals::conformance::reply,
+    );
+}
