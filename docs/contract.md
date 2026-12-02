@@ -10833,6 +10833,26 @@ With no format, `build` proves the frozen tests only from the test command's exi
 command can then leave a frozen test out without a refusal. The `test-first` focus and skip markers still catch
 markers that a change adds to an existing test file.
 
+A repository opts in, per pack, with `test.results` in `.adlc/config.json`:
+
+```json
+{ "test": { "command": "pnpm test:ci", "results": { "typescript": "junit" } } }
+```
+
+- `test.results` is an object. Each key is the id of a shipped pack. Each value is `"junit"`, the only format the core
+  reads.
+- The format replaces the pack's own `test.results` for that pack. A pack that the setting does not name keeps its
+  own value.
+- The setting is part of `.adlc/config.json`, so the config freeze covers it. The core refuses an unknown pack id,
+  another value, or a value that is not an object, and names the key.
+- The test command writes JUnit XML to the file that `ADLC_NEXT_TEST_RESULTS` names. Build fails closed. When the
+  file is missing or empty, no case names a frozen test, so `build` refuses.
+- Without the setting, the default stays exit codes only.
+
+A TypeScript command can use the vitest or jest JUnit reporter with that file as its output. A Rust command can run
+`cargo nextest run` and copy its JUnit output to that file. Nextest names the test binary, not the file. So the command
+adds a `file` attribute to each `testsuite`, with the path of the test file from the repository top.
+
 #### Inline test modules
 
 `testModules` is optional. It names items inside implementation files that count as tests. The Rust pack sets it:
@@ -11873,6 +11893,8 @@ test rerun before re-review reads `dependents` (§11).
 
 Patterns follow the other path settings. A pattern cannot have empty, dot or parent components, a leading slash,
 backslashes, colons or NUL. `scopes` requires a nonempty `test.command`.
+
+`test.results` is the third key of `test`. See "Per-test results at `build`".
 
 Test-first validates these settings before it freezes the config, even when test-first is skipped. Invalid settings
 refuse with `.adlc/config.json`, the key and the action to fix it.

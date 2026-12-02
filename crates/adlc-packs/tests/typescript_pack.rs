@@ -919,3 +919,68 @@ fn located_diagnostics_are_file_and_location_errors_only() {
         assert!(!has_located_diagnostic(unlocated), "{unlocated}");
     }
 }
+
+/// A stand-in test command. It fails when the core gave it no results file and
+/// `ready.txt` is absent, so `test-first` sees red. Otherwise it writes the results that `mode` names.
+const REPORT_SCRIPT: &str = r#"import { existsSync, writeFileSync } from "node:fs";
+const out = process.env.ADLC_NEXT_TEST_RESULTS;
+if (!out && !existsSync("ready.txt")) process.exit(1);
+const body = {
+  pass: '<testsuites><testsuite name="x"><testcase name="adds" classname="test/failing.test.ts"/></testsuite></testsuites>',
+  skip: '<testsuites><testsuite name="x"><testcase name="adds" classname="test/failing.test.ts"><skipped/></testcase></testsuite></testsuites>',
+  other: '<testsuites><testsuite name="x"><testcase name="adds" classname="test/other.test.ts"/></testsuite></testsuites>',
+  empty: "",
+}[process.argv[2]];
+if (out && body !== undefined) writeFileSync(out, body);
+"#;
+
+/// Build with `test.results` set to `results` and a test command in `mode`.
+fn build_with_results(label: &str, mode: &str, results: serde_json::Value, ready: bool) -> Verdict {
+    let s = Scenario::with_files(
+        label,
+        true,
+        &format!("node scripts/report.mjs {mode}"),
+        json!({}),
+        &[("scripts/report.mjs", REPORT_SCRIPT)],
+    );
+    let config =
+        json!({"test": {"command": format!("node scripts/report.mjs {mode}"), "results": results}});
+    std::fs::write(s.top.join(".adlc/config.json"), config.to_string()).unwrap();
+    let file = s.top.join("test/failing.test.ts");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text + "\n// Changed test.\n").unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    if ready {
+        std::fs::write(s.top.join("ready.txt"), "").unwrap();
+    }
+    steps::build(&s.ctx())
+}
+
+#[test]
+fn a_repository_turns_on_per_test_results_for_the_typescript_pack() {
+    if !support::needs_node(
+        "a_repository_turns_on_per_test_results_for_the_typescript_pack",
+        false,
+    ) {
+        return;
+    }
+    let on = json!({"typescript": "junit"});
+    assert_eq!(
+        build_with_results("results-pass", "pass", on.clone(), false),
+        Verdict::Pass
+    );
+    for (mode, reason) in [
+        ("skip", "was skipped or filtered out"),
+        ("other", "no test case in the results names this file"),
+        ("none", "no test case in the results names this file"),
+        ("empty", "no test case in the results names this file"),
+    ] {
+        let verdict = build_with_results(&format!("results-{mode}"), mode, on.clone(), true);
+        refusal(verdict, reason);
+    }
+    // Default: exit code only, so a command that writes no results still passes.
+    assert_eq!(
+        build_with_results("results-off", "none", json!({}), true),
+        Verdict::Pass
+    );
+}

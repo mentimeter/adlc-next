@@ -3,7 +3,8 @@
 //! A pack names its result format in `test.results`. At `build`, the core gives
 //! each test command a fresh file path in [`RESULTS_ENV`]. The command writes its
 //! results there, and the core reads them with this module. The core reads JUnit
-//! XML. It refuses the other formats until it can read them.
+//! XML. It refuses the other formats until it can read them. A repository turns
+//! a format on for a shipped pack with `test.results` in `.adlc/config.json`.
 use crate::{PackError, freeze::FrozenFile, manifest::Pack};
 use std::path::{Path, PathBuf};
 
@@ -72,8 +73,14 @@ pub fn check(top: &Path, frozen: &[String], cases: &[Case]) -> Vec<String> {
 }
 
 /// The frozen test files whose pack names a result format, each with that
-/// format. A deleted frozen test has nothing to run, so it needs no result.
-pub fn needed(packs: &[Pack], frozen: &[FrozenFile]) -> Vec<(String, String)> {
+/// format. A repository turns a format on for a pack with `chosen`, a map from
+/// pack id to format. It replaces the format that the pack names. A deleted
+/// frozen test has nothing to run, so it needs no result.
+pub fn needed(
+    packs: &[Pack],
+    chosen: &std::collections::BTreeMap<String, String>,
+    frozen: &[FrozenFile],
+) -> Vec<(String, String)> {
     frozen
         .iter()
         .filter(|file| file.sha256 != "deleted")
@@ -81,7 +88,12 @@ pub fn needed(packs: &[Pack], frozen: &[FrozenFile]) -> Vec<(String, String)> {
             packs
                 .iter()
                 .filter(|pack| pack.is_test(&file.path))
-                .find_map(|pack| pack.test.results.clone())
+                .find_map(|pack| {
+                    chosen
+                        .get(&pack.id)
+                        .cloned()
+                        .or_else(|| pack.test.results.clone())
+                })
                 .map(|format| (file.path.clone(), format))
         })
         .collect()

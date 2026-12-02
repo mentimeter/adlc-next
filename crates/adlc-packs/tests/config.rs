@@ -57,7 +57,7 @@ fn test_scopes_reject_unknown_keys_and_bad_patterns() {
         if key == "test.scope" {
             assert_eq!(
                 error.next,
-                "Remove test.scope; test accepts only command and scopes, then call done."
+                "Remove test.scope; test accepts only command, scopes and results, then call done."
             );
         }
     }
