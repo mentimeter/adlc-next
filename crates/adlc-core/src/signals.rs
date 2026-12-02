@@ -1993,10 +1993,26 @@ pub(crate) fn late_signal_notice(repo: &Repo, st: &RunState) -> Result<String, R
 /// leading newlines. Empty for any other run.
 pub(crate) fn why_person_notice(repo: &Repo, st: &RunState) -> Result<String, Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
-    let Some(run) = load(&dir)? else {
-        return Ok(String::new());
-    };
-    let ids: Vec<SignalId> = run.signals.iter().map(|signal| signal.id).collect();
+    let mut ids: Vec<SignalId> = load(&dir)?
+        .map(|run| run.signals.iter().map(|signal| signal.id).collect())
+        .unwrap_or_default();
+    // The plan's ticket signals count too, as they do for the approval gates.
+    let ticket = repo
+        .top
+        .join(".adlc/changes")
+        .join(&st.run)
+        .join("ticket.json");
+    if let Ok(bytes) = std::fs::read(ticket)
+        && let Ok(ticket) = serde_json::from_slice::<serde_json::Value>(&bytes)
+    {
+        ids.extend(
+            ticket["signals"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|signal| SignalId::parse(signal["id"].as_str()?)),
+        );
+    }
     Ok(
         adlc_signals::gates::why_person(&ids)
             .map_or_else(String::new, |text| format!("\n\n{text}")),

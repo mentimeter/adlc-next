@@ -85,8 +85,12 @@ pub fn preset(level: Level, gate: &str) -> GateValue {
 }
 
 /// The highest value that `max` lets a gate reach. A named floor gate can reach `grant`
-/// under `autonomous`, as a risky gate can.
+/// under `autonomous`, as a risky gate can. `ownershipChange` alone can reach `policy`
+/// under `autonomous`, and only from the repository's own section (see [`effective`]).
 pub fn cap(max: Level, gate: &str) -> GateValue {
+    if gate == OWNERSHIP_CHANGE && max == Level::Autonomous {
+        return GateValue::Policy;
+    }
     match (kind(gate), max) {
         (Kind::LowRisk, Level::Standard | Level::Autonomous) => GateValue::Policy,
         (Kind::Risky | Kind::Floor, Level::Autonomous) => GateValue::Grant,
@@ -418,7 +422,7 @@ pub fn why_person(signals: &[crate::SignalId]) -> Option<String> {
         "#### {WHY_PERSON_HEADING}\n\
          - Signal: `ownership-change`. The change edits CODEOWNERS files and no other trust-root path.\n\
          - Human gate: `{OWNERSHIP_CHANGE}` needs a person, so a person approves the plan. The second opinion does not run for this signal.\n\
-         - To let a run with a person's grant settle it: in `.adlc/config.json`, set `{KEY}.gates.{OWNERSHIP_CHANGE}` to `grant`. `{KEY}.max` must be `autonomous`, its default.\n\
+         - To let a run settle it: in `.adlc/config.json`, set `{KEY}.gates.{OWNERSHIP_CHANGE}` to `grant` (a person's grant opens it) or `policy` (the rules settle it). Both need `{KEY}.max` `autonomous`, the default, in `.adlc/config.json` and in the organisation policy.\n\
          - To keep the second opinion: in `.adlc/config.json`, add the CODEOWNERS path to `signals.trust-root-change.paths`."
     ))
 }
@@ -579,6 +583,16 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
                 (cap(max, &gate), max_source)
             } else {
                 (value, source)
+            };
+            // `policy` for an ownership-only change holds only when the repository names
+            // it; any other source of that value falls back to `grant` (contract §12).
+            let value = if gate == OWNERSHIP_CHANGE
+                && value == GateValue::Policy
+                && source != Origin::Repository
+            {
+                GateValue::Grant
+            } else {
+                value
             };
             Row {
                 gate,
@@ -798,7 +812,9 @@ mod tests {
             "`ownershipChange` needs a person",
             "The second opinion does not run",
             "set `humanGates.gates.ownershipChange` to `grant`",
-            "`humanGates.max` must be `autonomous`",
+            "or `policy` (the rules settle it)",
+            "`humanGates.max` `autonomous`",
+            "in the organisation policy",
             "`signals.trust-root-change.paths`",
             "in `.adlc/config.json`",
         ] {
@@ -817,11 +833,27 @@ mod tests {
         for level in Level::ALL {
             assert_eq!(preset(level, OWNERSHIP_CHANGE), GateValue::Person);
         }
-        assert_eq!(cap(Level::Autonomous, OWNERSHIP_CHANGE), GateValue::Grant);
+        assert_eq!(cap(Level::Autonomous, OWNERSHIP_CHANGE), GateValue::Policy);
         assert_eq!(cap(Level::Standard, OWNERSHIP_CHANGE), GateValue::Person);
+        assert_eq!(
+            cap(Level::Autonomous, TRUST_ROOT_APPROVAL),
+            GateValue::Grant
+        );
         assert!(parse(json!({"gates": {"ownershipChange": "grant"}})).is_ok());
-        assert!(parse(json!({"gates": {"ownershipChange": "policy"}})).is_err());
+        assert!(parse(json!({"gates": {"ownershipChange": "policy"}})).is_ok());
         assert!(parse(json!({"max": "standard", "gates": {"ownershipChange": "grant"}})).is_err());
+        let policy = parse(json!({"gates": {"ownershipChange": "policy"}}))
+            .unwrap()
+            .unwrap();
+        let value = |repository: Option<&HumanGates>, organisation: Option<&HumanGates>| {
+            effective(repository, organisation).value(OWNERSHIP_CHANGE, &[])
+        };
+        assert_eq!(value(Some(&policy), None), GateValue::Policy);
+        // Only the repository's own section sets `policy`; from the organisation, it is `grant`.
+        assert_eq!(value(None, Some(&policy)), GateValue::Grant);
+        // A lower organisation max caps it.
+        let standard = parse(json!({"max": "standard"})).unwrap().unwrap();
+        assert_eq!(value(Some(&policy), Some(&standard)), GateValue::Person);
     }
 
     #[test]

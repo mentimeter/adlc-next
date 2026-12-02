@@ -1136,7 +1136,7 @@ The built-in roots `CODEOWNERS`, `.github/CODEOWNERS`, `docs/CODEOWNERS` and `.g
 code. A change to them alone is an **ownership-only** change. It raises `ownership-change` in place of
 `trust-root-change`:
 
-- A person still approves the plan, through the human gate `ownershipChange` (§12).
+- A person still approves the plan, through the human gate `ownershipChange` (§12). A team can loosen that gate.
 - `second-opinion` does not run for `ownership-change`.
 - The size is `deep`, as for `trust-root-change`. The express lane never approves it.
 
@@ -1157,7 +1157,7 @@ The plan approval request of an ownership-only run, and the `pull-request` step,
 #### Why a person decides
 - Signal: `ownership-change`. The change edits CODEOWNERS files and no other trust-root path.
 - Human gate: `ownershipChange` needs a person, so a person approves the plan. The second opinion does not run for this signal.
-- To let a run with a person's grant settle it: in `.adlc/config.json`, set `humanGates.gates.ownershipChange` to `grant`. `humanGates.max` must be `autonomous`, its default.
+- To let a run settle it: in `.adlc/config.json`, set `humanGates.gates.ownershipChange` to `grant` (a person's grant opens it) or `policy` (the rules settle it). Both need `humanGates.max` `autonomous`, the default, in `.adlc/config.json` and in the organisation policy.
 - To keep the second opinion: in `.adlc/config.json`, add the CODEOWNERS path to `signals.trust-root-change.paths`.
 ```
 
@@ -11898,7 +11898,10 @@ The first three rows are the low-risk human gates. The next four are the risky o
 
 - Every floor gate except `policyChange` is adjustable. `planApproval.trust-root-change` and `ownershipChange` are
   two of them. Each is `person` by default, and a team can name it in `gates`.
-- A named floor gate can reach `grant`, and only under `max` `autonomous`. It never reaches `policy`.
+- A named floor gate can reach `grant`, and only under `max` `autonomous`. It never reaches `policy`, with one
+  exception: `ownershipChange`.
+- `ownershipChange` can reach `policy` only when `.adlc/config.json` names it with that value and the effective `max`
+  is `autonomous`. An organisation policy value of `policy` gives `grant`. Its preset stays `person` at every level.
 
 - A level is a preset. A team opts a human gate in by name in `gates`. That value replaces the preset.
 - `max` caps the value that each human gate can reach:
@@ -11907,7 +11910,7 @@ The first three rows are the low-risk human gates. The next four are the risky o
   |---|---|---|---|---|
   | `strict` | `person` | `person` | `person` | `person` |
   | `standard` | `policy` | `person` | `person` | `person` |
-  | `autonomous` | `policy` | `grant` | `grant` | `person` |
+  | `autonomous` | `policy` | `grant` | `grant`; `policy` for `ownershipChange` | `person` |
 
 - A named value above the cap of the same section's `max` refuses. Without `max`, the cap is that of `autonomous`.
 - `policyChange` is fixed. It accepts only `person`.

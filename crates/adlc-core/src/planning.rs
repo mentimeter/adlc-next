@@ -512,7 +512,7 @@ fn check_with_ticket_write(
         late_notice(ctx)
     } else {
         String::new()
-    };
+    } + &why_notice(ctx);
     match checked {
         Ok(Progress::Pass) if link_questions.is_empty() => Outcome::Pass,
         Ok(Progress::Pass) => Outcome::Ask {
@@ -738,10 +738,17 @@ fn late_notice(ctx: &CheckCtx) -> String {
         return String::new();
     };
     crate::state::load_from_dir(ctx.state_dir, ctx.run)
-        .and_then(|st| {
-            Ok(crate::signals::late_signal_notice(&repo, &st)?
-                + &crate::signals::why_person_notice(&repo, &st)?)
-        })
+        .and_then(|st| crate::signals::late_signal_notice(&repo, &st))
+        .unwrap_or_default()
+}
+
+/// The "Why a person decides" block of every approval request of an ownership-only run.
+fn why_notice(ctx: &CheckCtx) -> String {
+    let Ok(repo) = crate::git::discover(ctx.top) else {
+        return String::new();
+    };
+    crate::state::load_from_dir(ctx.state_dir, ctx.run)
+        .and_then(|st| crate::signals::why_person_notice(&repo, &st))
         .unwrap_or_default()
 }
 

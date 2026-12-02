@@ -30,6 +30,8 @@ fn contract_states_the_ownership_only_rules() {
         "It is a full trust-root change:\n`second-opinion` runs.",
         "| `ownershipChange` | Plan approval for `ownership-change`",
         "`ownership-change` maps to `ownershipChange`.",
+        "`ownershipChange` can reach `policy` only when `.adlc/config.json` names it with that value and the effective `max`\n  is `autonomous`.",
+        "An organisation policy value of `policy` gives `grant`.",
     ] {
         assert!(contract.contains(text), "the contract must say {text}");
     }
