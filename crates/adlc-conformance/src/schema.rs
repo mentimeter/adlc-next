@@ -3414,6 +3414,29 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
                     &format!("{what}.expect"),
                 )?;
             }
+        } else if step.get("doctor").is_some() {
+            // Runs `adlc-next doctor` and reads one of its lines.
+            if v.get("binary").is_some() {
+                return Err(format!("{what}: a missing binary runs only hook steps"));
+            }
+            check_fields(
+                step,
+                &[
+                    req("doctor", Ty::Bool),
+                    opt("env", Ty::Obj),
+                    req("expect", Ty::Obj),
+                ],
+                &what,
+            )?;
+            check_fields(
+                &step["expect"],
+                &[
+                    req("line", Ty::NonEmptyStr),
+                    opt("includes", Ty::StrList),
+                    opt("excludes", Ty::StrList),
+                ],
+                &format!("{what}.expect"),
+            )?;
         } else if step.get("git").is_some() {
             // Sets up the repository, such as a detached HEAD. Git must succeed.
             if v.get("binary").is_some() {

@@ -1861,3 +1861,52 @@ fn doctor_warns_when_the_machine_lock_cannot_be_opened() {
     assert!(text.contains("machine-lock: warning"), "{text}");
     assert!(!root.join("elsewhere").exists(), "the link was followed");
 }
+
+#[test]
+fn doctor_says_a_cloud_session_does_not_load_the_users_mcp_server() {
+    let home = support::tool_dir("doctor-cc-mcp-home");
+    let repo = scratch_repo("doctor-cc-mcp-repo");
+    let entry = include_str!("../../../adapters/claude-code/mcp.json");
+    std::fs::write(home.path.join(".claude.json"), entry).unwrap();
+    let run = |cloud: bool| {
+        let mut command = support::command();
+        command
+            .arg("doctor")
+            .current_dir(&repo.path)
+            .env("HOME", &home.path)
+            .env_remove("USERPROFILE")
+            .env("XDG_CONFIG_HOME", home.path.join("config"))
+            // Doctor finds the repository with git, so PATH stays as it is.
+            .env_remove("OPENCODE_CONFIG_DIR")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_CODE_SESSION_ID", "s-1");
+        if cloud {
+            command.env("CLAUDE_CODE_REMOTE", "true");
+        } else {
+            command.env_remove("CLAUDE_CODE_REMOTE");
+        }
+        let output = command.output().unwrap();
+        line_with(&String::from_utf8_lossy(&output.stdout), "claude-code-mcp:").to_string()
+    };
+    let user = home.path.join(".claude.json");
+    assert_eq!(
+        run(false),
+        format!("claude-code-mcp: ok ({})", user.display())
+    );
+    let line = run(true);
+    assert!(
+        line.starts_with(&format!(
+            "claude-code-mcp: not loaded: this is a Claude Code cloud session, and it does not load MCP servers from {}.",
+            user.display()
+        )),
+        "{line}"
+    );
+    assert!(line.contains(".mcp.json at the repository root"), "{line}");
+    let project = repo.path.join(".mcp.json");
+    std::fs::write(&project, entry).unwrap();
+    let line = run(true);
+    assert!(line.starts_with("claude-code-mcp: ok ("), "{line}");
+    assert!(line.ends_with(".mcp.json)"), "{line}");
+    assert!(!line.contains(".claude.json"), "{line}");
+}

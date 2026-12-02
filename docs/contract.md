@@ -8927,6 +8927,24 @@ record of the current session. The line does not fail doctor, and doctor never w
 The fix says that a person runs `adlc-next enable` before the session starts and then starts a new session. In a
 cloud session, the environment's setup script installs the binary and runs `adlc-next enable --only claude-code`.
 
+Doctor then prints one `claude-code-mcp:` line. It says whether Claude Code loads the `adlc-next` MCP server, and
+so gives the agent the `adlc_next` tool. The line does not fail doctor.
+
+- A Claude Code **cloud session** is one whose shell has `CLAUDECODE` set and `CLAUDE_CODE_REMOTE` set to `true`. It
+  does not load MCP servers from the user's config file (§7.1), even when `claude mcp list` shows them. It loads the
+  servers of `.mcp.json` at the repository root.
+- `claude-code-mcp: ok (<file>)` when `.mcp.json` at the repository root has an `adlc-next` server, or otherwise
+  when the user's config file has one and the session is not a cloud session.
+- `claude-code-mcp: not loaded: this is a Claude Code cloud session, and it does not load MCP servers from
+  <file>. …. Fix: …` when only the user's config file has the server, in a cloud session.
+- `claude-code-mcp: missing: …. Fix: …` when no file has the server, in a Claude Code shell.
+- No line outside a Claude Code shell when no file has the server.
+
+In a cloud session, the fix says that a person adds the `adlc-next` entry of
+[mcp.json](../adapters/claude-code/mcp.json) under `mcpServers` in `.mcp.json` at the repository root, commits it,
+and starts a new session. Until then the agent runs the agent verbs in the shell. Elsewhere, the fix says that a
+person runs `adlc-next enable` and starts a new session.
+
 When the command line runs `start` or `next` in a Claude Code shell without `ADLC_NEXT_HARNESS`, the reply says why
 the harness is unknown. This happens when the session-start hook did not run in the session.
 
