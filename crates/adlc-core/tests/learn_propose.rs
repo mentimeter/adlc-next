@@ -20,7 +20,25 @@ fn propose_vectors_pass() {
     assert!(!cases.is_empty());
     for case in cases {
         let v = &case.value;
-        if let Some(field) = v.get("field") {
+        if let Some(author) = v.get("author") {
+            let reviews: Vec<_> = v["reviews"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| propose::Review {
+                    login: r["login"].as_str().unwrap().into(),
+                    kind: r["type"].as_str().unwrap().into(),
+                    state: r["state"].as_str().unwrap().into(),
+                })
+                .collect();
+            let got = propose::approvers_of(author.as_str().unwrap(), &reviews).len();
+            assert_eq!(
+                got as u64,
+                v["expectApprovers"].as_u64().unwrap(),
+                "{}",
+                case.at()
+            );
+        } else if let Some(field) = v.get("field") {
             let value = v["value"].as_str().unwrap();
             let valid = match field.as_str().unwrap() {
                 "category" => sanitize::category_ok(value),
@@ -283,10 +301,10 @@ fn a_dry_run_proposes_a_rule_with_probes_and_writes_nothing() {
     assert_eq!(
         paths,
         [
+            (".adlc/learnings/ledger.jsonl", "create"),
             (format!("{probes}/clean.diff").as_str(), "create"),
             (format!("{probes}/probe.json").as_str(), "create"),
             (format!("{probes}/trips.diff").as_str(), "create"),
-            ("learnings/ledger.jsonl", "create"),
             ("src/api/REVIEW.md", "create"),
         ]
     );
@@ -304,7 +322,8 @@ fn a_dry_run_proposes_a_rule_with_probes_and_writes_nothing() {
     // The Rust package gets a Rust probe in its own folder.
     assert!(file(&format!("{probes}/trips.diff")).contains("+++ b/src/api/learn_probe_"));
     assert!(file(&format!("{probes}/trips.diff")).contains(".rs\n"));
-    let ledger: Learning = serde_json::from_str(file("learnings/ledger.jsonl").trim()).unwrap();
+    let ledger: Learning =
+        serde_json::from_str(file(".adlc/learnings/ledger.jsonl").trim()).unwrap();
     assert_eq!(ledger.problem(), None);
     assert_eq!(ledger.id, id);
     assert_eq!(ledger.evidence.len(), 3);
@@ -316,7 +335,15 @@ fn a_dry_run_proposes_a_rule_with_probes_and_writes_nothing() {
         "chore(learn): propose 1 learning from review evidence"
     );
     assert_eq!(pull["base"], "master");
-    assert!(pull["branch"].as_str().unwrap().starts_with("adlc-learn/"));
+    // The branch names the base commit, so a stale proposal shows.
+    let base = git(&repo.dir, &["rev-parse", "HEAD"]);
+    assert!(
+        pull["branch"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("adlc-learn/{}-", &base[..12])),
+        "{pull}"
+    );
     // No finding or ticket text reaches the reply.
     let text = reply.to_string();
     assert!(!text.contains("deploy key"), "{text}");
@@ -407,6 +434,18 @@ fn an_agents_note_goes_into_the_capped_section() {
         reply["skipped"][0]["reason"], "agents-section-full",
         "{reply}"
     );
+
+    // Without an AGENTS.md, the note is skipped and no file is created.
+    git(&repo.dir, &["rm", "--quiet", "AGENTS.md"]);
+    git(&repo.dir, &["commit", "--quiet", "-m", "No agents file"]);
+    git(
+        &repo.dir,
+        &["update-ref", "refs/remotes/origin/master", "HEAD"],
+    );
+    let reply = repo.propose(false).unwrap();
+    assert_eq!(reply["learnings"], json!([]));
+    assert_eq!(reply["files"], json!([]));
+    assert_eq!(reply["skipped"][0]["reason"], "no-agents-file", "{reply}");
 }
 
 #[test]
@@ -464,12 +503,12 @@ fn the_ledger_and_the_cap_limit_a_proposal() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|f| f["path"] == "learnings/ledger.jsonl")
+        .find(|f| f["path"] == ".adlc/learnings/ledger.jsonl")
         .unwrap()["added"]
         .as_str()
         .unwrap()
         .to_string();
-    repo.commit_base("learnings/ledger.jsonl", &ledger);
+    repo.commit_base(".adlc/learnings/ledger.jsonl", &ledger);
     let reply = repo.propose(false).unwrap();
     let learnings = reply["learnings"].as_array().unwrap();
     assert_eq!(learnings.len(), 2, "{reply}");
@@ -477,7 +516,7 @@ fn the_ledger_and_the_cap_limit_a_proposal() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|f| f["path"] == "learnings/ledger.jsonl")
+        .find(|f| f["path"] == ".adlc/learnings/ledger.jsonl")
         .unwrap()
         .clone();
     assert_eq!(ledger_file["mode"], "add");
@@ -492,7 +531,7 @@ fn the_ledger_and_the_cap_limit_a_proposal() {
 
     // A ledger line that breaks the schema refuses the proposal.
     repo.commit_base(
-        "learnings/ledger.jsonl",
+        ".adlc/learnings/ledger.jsonl",
         &format!("{ledger}{{\"schema\":\"adlc.learning/1\",\"note\":\"Synthetic\"}}\n"),
     );
     assert_eq!(repo.propose(false).unwrap_err().code, "learn-ledger");

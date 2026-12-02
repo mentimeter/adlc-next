@@ -1053,7 +1053,10 @@ pub const SPECS: &[Spec] = &[
             ),
             // The candidates of a window of approved runs, as `form:category:scope`.
             opt("runs", Ty::List),
-            opt("candidates", Ty::StrList),
+            opt("candidates", Ty::StrList), // The approvers that the host counts from a pull request's reviews.
+            opt("author", Ty::NonEmptyStr),
+            opt("reviews", Ty::List),
+            opt("expectApprovers", Ty::Count),
         ],
         check: |v| {
             let has = |names: &[&str]| names.iter().all(|name| v.get(*name).is_some());
@@ -1061,13 +1064,37 @@ pub const SPECS: &[Spec] = &[
             let field = ["field", "value", "valid"];
             let text = ["profile", "text", "expect"];
             let runs = ["runs", "candidates"];
-            let shapes = [
-                has(&field) && none(&text) && none(&runs),
-                has(&text) && none(&field) && none(&runs),
-                has(&runs) && none(&field) && none(&text),
-            ];
-            if shapes.iter().filter(|shape| **shape).count() != 1 {
-                return Err("a vector has exactly one of: field with value and valid; profile with text and expect; runs with candidates".into());
+            let approvals = ["author", "reviews", "expectApprovers"];
+            let groups = [&field[..], &text[..], &runs[..], &approvals[..]];
+            let shapes = groups.iter().enumerate().filter(|(at, group)| {
+                has(group)
+                    && groups
+                        .iter()
+                        .enumerate()
+                        .all(|(other, names)| other == *at || none(names))
+            });
+            if shapes.count() != 1 {
+                return Err("a vector has exactly one of: field with value and valid; profile with text and expect; runs with candidates; author with reviews and expectApprovers".into());
+            }
+            for review in v["reviews"].as_array().into_iter().flatten() {
+                check_fields(
+                    review,
+                    &[
+                        req("login", Ty::NonEmptyStr),
+                        req("type", Ty::OneOf(&["User", "Bot", "Organization"])),
+                        req(
+                            "state",
+                            Ty::OneOf(&[
+                                "APPROVED",
+                                "CHANGES_REQUESTED",
+                                "DISMISSED",
+                                "COMMENTED",
+                                "PENDING",
+                            ]),
+                        ),
+                    ],
+                    "reviews[]",
+                )?;
             }
             if v.get("reason").is_some() != (v["expect"] == "reject") {
                 return Err("a reject vector names its reason, and only a reject vector".into());

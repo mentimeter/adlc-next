@@ -20,11 +20,13 @@ pub const LEDGER_SCHEMA: &str = "adlc.learning/1";
 /// The schema of a probe description.
 pub const PROBE_SCHEMA: &str = "adlc.review-probe/1";
 /// The ledger file, from the repository root.
-pub const LEDGER_PATH: &str = "learnings/ledger.jsonl";
+pub const LEDGER_PATH: &str = ".adlc/learnings/ledger.jsonl";
 /// The folder that holds the probes of each learned rule.
 pub const PROBES_ROOT: &str = ".adlc/review-evals/probes";
 /// The branch prefix of a learn pull request. Only one such pull request is open at a time.
 pub const BRANCH_PREFIX: &str = "adlc-learn/";
+/// The label of a learn pull request.
+pub const LABEL: &str = "adlc-learn";
 /// Distinct people who approved a run's pull request before the run counts.
 pub const MIN_APPROVERS: usize = 2;
 /// Learnings in one pull request.
@@ -556,7 +558,7 @@ pub(crate) fn host_refusal(message: impl Into<String>) -> Refusal {
     Refusal::new(
         "learn-host",
         message,
-        "Set GH_TOKEN or GITHUB_TOKEN to a token that can read pull requests (and write contents and pull requests for --open-pr), or run `gh auth login`, then run adlc-next learn propose again.",
+        "Set GH_TOKEN or GITHUB_TOKEN to a token that can read pull requests (and write contents, pull requests and issue labels for --open-pr), or run `gh auth login`, then run adlc-next learn propose again.",
     )
 }
 
@@ -800,16 +802,18 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
                         .map_err(|r| r.code().to_string())?;
                     let mut with = notes.clone();
                     with.push(text.clone());
-                    let base_text = base_file(top, &base, &file).map_err(str::to_string)?;
-                    let new = add_notes(base_text.as_deref().unwrap_or_default(), &with)
-                        .map_err(str::to_string)?;
+                    // A person decides whether a repository has an AGENTS.md.
+                    let base_text = base_file(top, &base, &file)
+                        .map_err(str::to_string)?
+                        .ok_or("no-agents-file")?;
+                    let new = add_notes(&base_text, &with).map_err(str::to_string)?;
                     sanitize::check(
                         &new[new.find(SECTION_START).unwrap_or(0)..],
                         Profile::Prose,
                         MAX_SECTION_LINES * MAX_NOTE_BYTES,
                     )
                     .map_err(|r| r.code().to_string())?;
-                    added.push((file.clone(), base_text, new));
+                    added.push((file.clone(), Some(base_text), new));
                 }
             }
             for (_, old, new) in &added {
@@ -889,9 +893,11 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
         }
     }
 
+    // The base commit in the branch name shows a stale proposal at a glance.
     let branch = format!(
-        "{BRANCH_PREFIX}{}",
-        &input_digest["sha256:".len().."sha256:".len() + 12]
+        "{BRANCH_PREFIX}{}-{}",
+        &base[..12],
+        &input_digest["sha256:".len().."sha256:".len() + 8]
     );
     let title = format!(
         "chore(learn): propose {} from review evidence",
@@ -1044,6 +1050,40 @@ fn pull_body(
     body
 }
 
+/// One review of a pull request, as the host returns it.
+#[derive(Clone, Debug)]
+pub struct Review {
+    pub login: String,
+    /// The account type, such as `User` or `Bot`.
+    pub kind: String,
+    /// `APPROVED`, `CHANGES_REQUESTED`, `DISMISSED`, `COMMENTED` or `PENDING`.
+    pub state: String,
+}
+
+/// The distinct people whose latest deciding review approved, other than the author.
+/// Reviews are in time order. A comment does not change a decision. A bot never counts,
+/// and a person who approved twice counts once.
+pub fn approvers_of(author: &str, reviews: &[Review]) -> BTreeSet<String> {
+    let author = author.to_ascii_lowercase();
+    let mut latest: BTreeMap<String, bool> = BTreeMap::new();
+    for review in reviews {
+        if review.kind != "User"
+            || !["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].contains(&review.state.as_str())
+        {
+            continue;
+        }
+        latest.insert(
+            review.login.to_ascii_lowercase(),
+            review.state == "APPROVED",
+        );
+    }
+    latest
+        .into_iter()
+        .filter(|(login, approved)| *approved && *login != author)
+        .map(|(login, _)| login)
+        .collect()
+}
+
 /// The GitHub host of `learn propose`.
 pub struct GitHubHost(pub adlc_evidence::GitHub);
 
@@ -1098,9 +1138,7 @@ impl Host for GitHubHost {
         else {
             return Err(host_refusal("GitHub returned an invalid pull request."));
         };
-        let author = author.to_ascii_lowercase();
-        // The latest deciding review of each person.
-        let mut latest: BTreeMap<String, bool> = BTreeMap::new();
+        let mut all = Vec::new();
         for page in 1..=10u8 {
             let reviews = self.call(
                 "GET",
@@ -1111,31 +1149,23 @@ impl Host for GitHubHost {
                 .as_array()
                 .ok_or_else(|| host_refusal("GitHub returned an invalid review list."))?;
             for review in reviews {
-                let (Some(login), Some(kind), Some(state)) = (
+                if let (Some(login), Some(kind), Some(state)) = (
                     review["user"]["login"].as_str(),
                     review["user"]["type"].as_str(),
                     review["state"].as_str(),
-                ) else {
-                    continue;
-                };
-                if kind != "User"
-                    || !["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].contains(&state)
-                {
-                    continue;
+                ) {
+                    all.push(Review {
+                        login: login.into(),
+                        kind: kind.into(),
+                        state: state.into(),
+                    });
                 }
-                latest.insert(login.to_ascii_lowercase(), state == "APPROVED");
             }
             if reviews.len() < 100 {
                 break;
             }
         }
-        Ok(Some(
-            latest
-                .into_iter()
-                .filter(|(login, approved)| *approved && *login != author)
-                .map(|(login, _)| login)
-                .collect(),
-        ))
+        Ok(Some(approvers_of(author, &all)))
     }
 
     fn open_learn_pulls(&self) -> Result<Vec<u64>, Refusal> {
@@ -1150,10 +1180,15 @@ impl Host for GitHubHost {
                 .as_array()
                 .ok_or_else(|| host_refusal("GitHub returned an invalid pull-request list."))?;
             for pull in pulls {
-                if pull["head"]["ref"]
+                let branch = pull["head"]["ref"]
                     .as_str()
-                    .is_some_and(|name| name.starts_with(BRANCH_PREFIX))
-                {
+                    .is_some_and(|name| name.starts_with(BRANCH_PREFIX));
+                let labelled = pull["labels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|label| label["name"] == LABEL);
+                if branch || labelled {
                     open.extend(pull["number"].as_u64());
                 }
             }
@@ -1209,10 +1244,23 @@ impl Host for GitHubHost {
                 "draft": false,
             })),
         )?;
-        match (pull["number"].as_u64(), pull["html_url"].as_str()) {
-            (Some(number), Some(url)) => Ok((number, url.to_string())),
-            _ => Err(host_refusal("GitHub returned an invalid pull request.")),
-        }
+        let (Some(number), Some(url)) = (pull["number"].as_u64(), pull["html_url"].as_str()) else {
+            return Err(host_refusal("GitHub returned an invalid pull request."));
+        };
+        self.0
+            .api_call(
+                "POST",
+                &format!("/repos/{}/issues/{number}/labels", self.0.repository()),
+                Some(&json!({"labels": [LABEL]})),
+            )
+            .map_err(|_| {
+                Refusal::new(
+                    "learn-host",
+                    format!("Opened pull request #{number}, but could not add the label {LABEL}."),
+                    format!("Add the label {LABEL} to #{number} by hand. Its branch still marks it as the open learn pull request."),
+                )
+            })?;
+        Ok((number, url.to_string()))
     }
 }
 

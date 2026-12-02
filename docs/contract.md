@@ -3291,12 +3291,12 @@ the ledger from the default branch commit, never from the working tree.
 
 | Rule | Value |
 |---|---|
-| Counted run | Its merged pull request has an approving latest review from 2 or more distinct people, other than the author. Bots do not count |
+| Counted run | Its merged pull request has an approving latest review from 2 or more distinct people, other than the author. A person who approved twice counts once. Bots do not count |
 | Counted fingerprint | A `review` fingerprint with outcome `confirmed`. Refutations and mutation survivors never count |
 | Review rule | A fingerprint `id` in 3 or more counted runs across 2 or more tickets. 2 runs when a finding is high or critical |
 | Agents note | A `category` with the same thresholds, in 3 or more buckets |
 | Learnings in one pull request | At most 3. Rules first, then notes. Most runs first, then by fingerprint |
-| Open learn pull requests | At most 1. Its head branch starts with `adlc-learn/` |
+| Open learn pull requests | At most 1. Its head branch starts with `adlc-learn/`, or it has the label `adlc-learn` |
 
 The host finds a run's pull request from the commit that its certificate certified. Only a run with a confirmed review
 fingerprint asks the host. Such a run without 2 approvers counts in `runs.notApproved`.
@@ -3306,7 +3306,7 @@ fingerprint asks the host. Such a run without 2 approvers counts in `runs.notApp
 | Form | Target | What it adds |
 |---|---|---|
 | `review-rule` | `<bucket>/REVIEW.md`, or `REVIEW.md` for the bucket `.` | One section, `## Learned rule` with the learning id, at the end of the file. Probes in `.adlc/review-evals/probes/<id>/` |
-| `agents-note` | `AGENTS.md` at the root | One line in the learned section at the end of the file |
+| `agents-note` | `AGENTS.md` at the root | One line in the learned section at the end of the file. Without the file, the note is skipped with `no-agents-file` |
 
 - The learning id is `learn-` and the 16 hex digits of the fingerprint id. A note's fingerprint uses the bucket `*`.
 - The rule names its scope, its source counts, one fixed check sentence for the category and its probes.
@@ -3318,7 +3318,7 @@ fingerprint asks the host. Such a run without 2 approvers counts in `runs.notApp
 
 ##### The ledger
 
-`learnings/ledger.jsonl` holds one JSON line for each proposed learning, with the schema `adlc.learning/1`:
+`.adlc/learnings/ledger.jsonl` holds one JSON line for each proposed learning, with the schema `adlc.learning/1`:
 
 | Field | Value |
 |---|---|
@@ -3363,11 +3363,13 @@ Each finished text must then pass every check of its profile, or the learning is
 ##### The pull request
 
 - Title: `chore(learn): propose <N> learning(s) from review evidence`.
-- Branch: `adlc-learn/` and the first 12 hex digits of the input digest. Base: the default branch.
+- Branch: `adlc-learn/<base>-<digest>`, with the first 12 hex digits of the base commit and the first 8 of the input
+  digest. The base in the name shows a stale proposal. Base: the default branch.
+- Label: `adlc-learn`.
 - Body: a table of the learnings, the evidence references of each, the window, the base and the input digest, and a
   review checklist. The body passes the prose checks, or the proposal refuses `learn-sanitize`.
 - The token comes from `GH_TOKEN`, `GITHUB_TOKEN` or `gh auth token`. A dry run needs read access to pull requests.
-  `--open-pr` also needs write access to contents and pull requests.
+  `--open-pr` also needs write access to contents, pull requests and issues (for the label).
 
 The reply has these fields:
 
@@ -3382,7 +3384,7 @@ The reply has these fields:
 
 Refusals: an open learn pull request refuses `learn-pr-open`. No host access refuses `learn-host`. No default branch
 refuses `learn-no-base`. Each exits 1. A bad flag exits 2. The
-[propose vectors](../conformance/vectors/learn/propose.jsonl) pin the field schema, the sanitizer and the candidates.
+[propose vectors](../conformance/vectors/learn/propose.jsonl) pin the field schema, the sanitizer, the candidates and the approver count.
 
 #### The chat command
 
