@@ -341,6 +341,12 @@ pub fn with_commands_closed<T>(f: impl FnOnce() -> T) -> (T, bool) {
     (out, tripped)
 }
 
+/// True when this thread may start commands. A second thread does not inherit a
+/// closed gate, so a caller checks this before it starts commands on one.
+pub fn commands_open() -> bool {
+    GATE.with(|gate| gate.get() == Gate::Open)
+}
+
 fn gate() -> Result<(), PackError> {
     GATE.with(|gate| {
         if gate.get() == Gate::Open {

@@ -80,6 +80,23 @@ pub fn without_causes<T>(f: impl FnOnce() -> T) -> T {
     result
 }
 
+/// Add the commands of `other`, which another thread recorded, to this request.
+/// Its causes stay out: they belong to work whose result this request does not use.
+pub(crate) fn absorb_commands(other: Trace) {
+    ACTIVE.with(|active| {
+        let mut active = active.borrow_mut();
+        let Some(trace) = active.as_mut() else { return };
+        for command in other.commands {
+            if trace.commands.len() == COMMAND_LIMIT {
+                trace.commands_dropped += 1;
+            } else {
+                trace.commands.push(command);
+            }
+        }
+        trace.commands_dropped += other.commands_dropped;
+    });
+}
+
 pub fn cause(cause: &'static str) {
     ACTIVE.with(|active| {
         if let Some(trace) = active.borrow_mut().as_mut()

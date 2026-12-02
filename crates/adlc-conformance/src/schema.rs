@@ -1167,6 +1167,7 @@ pub const SPECS: &[Spec] = &[
         file: "evidence/refreeze.jsonl",
         id_prefix: "refreeze.",
         fields: &[
+            opt("note", Ty::NonEmptyStr),
             req("evidence", Ty::Obj),
             req("expect", Ty::OneOf(&["valid", "invalid"])),
         ],
@@ -1289,6 +1290,120 @@ pub const SPECS: &[Spec] = &[
                         req("fingerprints", Ty::List),
                     ],
                     "runs[]",
+                )?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "learn/learned.jsonl",
+        id_prefix: "learned.",
+        fields: &[
+            // Shown clusters and the ledger of the default branch, as `form:category:scope`.
+            opt("clusters", Ty::List),
+            opt("ledger", Ty::StrList),
+            // The clusters without a learning, and those the opt-in gate holds, as
+            // `category:bucket`.
+            opt("unlearned", Ty::StrList),
+            opt("gated", Ty::StrList),
+            // The text of a base `.adlc/config.json` and the gate it sets.
+            opt("config", Ty::Str),
+            opt("gate", Ty::OneOf(&["off", "high", "refuse"])),
+            // A window of runs. With `recurrence`, the rate of the window. With `learning`
+            // and `expect`, the rate of one learning before and after.
+            opt("runs", Ty::List),
+            opt("recurrence", Ty::Obj),
+            opt("learning", Ty::Obj),
+            opt("expect", Ty::Obj),
+        ],
+        check: |v| {
+            let has = |names: &[&str]| names.iter().all(|name| v.get(*name).is_some());
+            let none = |names: &[&str]| names.iter().all(|name| v.get(*name).is_none());
+            let groups: [&[&str]; 4] = [
+                &["clusters", "ledger", "unlearned", "gated"],
+                &["config", "gate"],
+                &["runs", "recurrence"],
+                &["runs", "learning", "expect"],
+            ];
+            let all = [
+                "clusters",
+                "ledger",
+                "unlearned",
+                "gated",
+                "config",
+                "gate",
+                "runs",
+                "recurrence",
+                "learning",
+                "expect",
+            ];
+            let shapes = groups.iter().filter(|group| {
+                has(group)
+                    && none(
+                        &all.iter()
+                            .copied()
+                            .filter(|name| !group.contains(name))
+                            .collect::<Vec<_>>(),
+                    )
+            });
+            if shapes.count() != 1 {
+                return Err("a vector has exactly one of: clusters with ledger, unlearned and gated; config with gate; runs with recurrence; runs with learning and expect".into());
+            }
+            for cluster in v["clusters"].as_array().into_iter().flatten() {
+                check_fields(
+                    cluster,
+                    &[
+                        req("kind", Ty::OneOf(&["review", "mutation-survivor"])),
+                        req("category", Ty::NonEmptyStr),
+                        req("bucket", Ty::NonEmptyStr),
+                        opt(
+                            "severity",
+                            Ty::OneOf(&["low", "medium", "high", "critical"]),
+                        ),
+                    ],
+                    "clusters[]",
+                )?;
+            }
+            for run in v["runs"].as_array().into_iter().flatten() {
+                check_fields(
+                    run,
+                    &[
+                        req("issue", Ty::NonEmptyStr),
+                        req("fingerprints", Ty::List),
+                        // Whether the certified commit held the learning.
+                        opt("learned", Ty::Bool),
+                        // The same run this many times, each with its own ticket.
+                        opt("times", Ty::Count),
+                    ],
+                    "runs[]",
+                )?;
+                for fp in run["fingerprints"].as_array().into_iter().flatten() {
+                    check_fields(
+                        fp,
+                        &[
+                            req("category", Ty::NonEmptyStr),
+                            req("bucket", Ty::NonEmptyStr),
+                            req("outcome", Ty::OneOf(&["confirmed", "refuted", "survived"])),
+                            opt(
+                                "severity",
+                                Ty::OneOf(&["low", "medium", "high", "critical"]),
+                            ),
+                        ],
+                        "fingerprints[]",
+                    )?;
+                }
+            }
+            if let Some(learning) = v.get("learning") {
+                check_fields(
+                    learning,
+                    &[
+                        req("form", Ty::OneOf(&["review-rule", "agents-note"])),
+                        req("category", Ty::NonEmptyStr),
+                        req("scope", Ty::NonEmptyStr),
+                        req("recurringRuns", Ty::Count),
+                        req("windowRuns", Ty::Count),
+                    ],
+                    "learning",
                 )?;
             }
             Ok(())
@@ -1521,10 +1636,16 @@ pub const SPECS: &[Spec] = &[
                 &[
                     opt("repository", Ty::Str),
                     req("run", Ty::NonEmptyStr),
-                    req("action", Ty::OneOf(&["approve", "stop", "archive"])),
+                    req(
+                        "action",
+                        Ty::OneOf(&["approve", "stop", "archive", "reopen"]),
+                    ),
                     opt("question", Ty::Str),
                     opt("plan", Ty::Str),
                     opt("checks", Ty::Str),
+                    opt("commit", Ty::Str),
+                    opt("round", Ty::Count),
+                    opt("items", Ty::StrList),
                     req("at", Ty::NonEmptyStr),
                 ],
                 "expected",
@@ -1544,6 +1665,9 @@ pub const SPECS: &[Spec] = &[
                             "remote-question",
                             "remote-plan",
                             "remote-checks",
+                            "remote-commit",
+                            "remote-round",
+                            "remote-item",
                             "remote-expired",
                             "remote-not-yet",
                             "remote-used",
@@ -1578,6 +1702,7 @@ pub const SPECS: &[Spec] = &[
             req("actor", Ty::Str),
             opt("allowExpress", Ty::Bool),
             opt("allowPolicy", Ty::Bool),
+            opt("allowPolicyWaiver", Ty::Bool),
             req(
                 "expect",
                 Ty::OneOf(&[
@@ -1720,12 +1845,29 @@ pub const SPECS: &[Spec] = &[
             opt("changed", Ty::StrList),
             opt("binding", Ty::Obj),
             opt("signature", Ty::Str),
+            opt("question", Ty::Str),
+            opt("answer", Ty::Str),
+            opt("signals", Ty::StrList),
+            opt("notRun", Ty::Obj),
             req("expect", Ty::Obj),
         ],
         check: |v| {
+            if let Some(not_run) = v.get("notRun") {
+                check_fields(
+                    not_run,
+                    &[req("step", Ty::Str), req("reason", Ty::Str)],
+                    "notRun",
+                )?;
+            }
+            if (v.get("answer").is_some() || v.get("signals").is_some())
+                && v.get("question").is_none()
+            {
+                return Err("answer and signals need question".into());
+            }
             check_fields(
                 &v["expect"],
                 &[
+                    opt("waiverGate", Ty::OneOf(&["waiver", "waiverNotBuilt"])),
                     opt("settles", Ty::OneOf(&["rules", "grant", "person"])),
                     opt("approver", Ty::OneOf(&["rules", "model", "person"])),
                     opt("bound", Ty::Bool),
@@ -1744,12 +1886,15 @@ pub const SPECS: &[Spec] = &[
                 ],
                 "expect",
             )?;
-            let answers = ["error", "settles", "bound"]
+            let answers = ["error", "settles", "bound", "waiverGate"]
                 .iter()
                 .filter(|key| v["expect"].get(**key).is_some())
                 .count();
             if answers != 1 {
-                return Err("expect exactly one of error, settles or bound".into());
+                return Err("expect exactly one of error, settles, bound or waiverGate".into());
+            }
+            if v["expect"].get("waiverGate").is_some() != v.get("notRun").is_some() {
+                return Err("a waiverGate vector needs notRun, and notRun needs waiverGate".into());
             }
             if v["expect"].get("approver").is_some() && v["expect"].get("settles").is_none() {
                 return Err("an approver vector also needs settles".into());
@@ -1860,6 +2005,55 @@ pub const SPECS: &[Spec] = &[
                         "evidence records need schema adlc.rule-pack/1 and source external".into(),
                     );
                 }
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "packs/pack-policy.jsonl",
+        id_prefix: "pack-policy.",
+        fields: &[
+            // The root .adlc/config.json of the run base. Without it, the base has none.
+            opt("config", Ty::Obj),
+            // Other files of the run base, by path: the policy file, nested configs, packs.
+            req("base", Ty::Obj),
+            opt("baseSymlinks", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for key in ["base", "baseSymlinks"] {
+                for text in v[key].as_object().into_iter().flatten().map(|(_, t)| t) {
+                    check_type(text, Ty::Str)?;
+                }
+            }
+            let expect = &v["expect"];
+            check_fields(
+                expect,
+                &[
+                    opt("packs", Ty::StrList),
+                    opt("external", Ty::List),
+                    opt("refused", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            if expect.get("refused").is_some() == expect.get("packs").is_some()
+                || (expect.get("refused").is_some() && expect.get("external").is_some())
+            {
+                return Err(
+                    "expect needs either refused, or packs and an optional external".into(),
+                );
+            }
+            for pack in expect["external"].as_array().into_iter().flatten() {
+                check_fields(
+                    pack,
+                    &[
+                        req("id", Ty::NonEmptyStr),
+                        req("path", Ty::NonEmptyStr),
+                        req("paths", Ty::StrList),
+                        req("state", Ty::OneOf(&["active", "refused"])),
+                    ],
+                    "expect.external[]",
+                )?;
             }
             Ok(())
         },

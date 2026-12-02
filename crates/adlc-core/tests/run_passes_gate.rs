@@ -21,6 +21,12 @@ struct Run {
     _source: Option<Repo>,
 }
 
+thread_local! {
+    /// Extra top-level keys of the run base's `.adlc/config.json`, for this test thread.
+    static EXTRA_CONFIG: std::cell::RefCell<serde_json::Map<String, Value>> =
+        std::cell::RefCell::new(serde_json::Map::new());
+}
+
 /// How the run's clone sees origin.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CloneKind {
@@ -268,6 +274,11 @@ impl Run {
             "signing":{"mode":"git","emailDomain":"example.org"},
             "test":test,
             "staticChecks":static_checks
+        });
+        EXTRA_CONFIG.with(|extra| {
+            for (key, value) in extra.borrow().iter() {
+                config[key] = value.clone();
+            }
         });
         if start == Start::RepoRule {
             repo.commit("guide.md", "# Disabled\n");
@@ -1656,6 +1667,76 @@ fn assert_replacement_evidence(run: &Run, expected: Value) {
             json!({"check":check,"command":command})
         );
     }
+}
+
+#[test]
+fn static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time() {
+    if fixture::isolated(
+        "static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time",
+    ) {
+        return;
+    }
+    // `rust/format` stays shipped, so build runs it beside the test command.
+    let run = replacement_run(json!({"rust/clippy":"git --version"}));
+    let built = run.call(&["done"]);
+    assert_eq!(built["step"], "static-checks", "{built}");
+    let folder = run.repo.0.join(format!(".git/adlc-next/runs/{}", run.id));
+    let log = folder.join("output/static-checks/rust-format.log");
+    assert!(log.exists(), "build ran the shipped format check");
+    std::fs::remove_file(&log).unwrap();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(
+        !log.exists(),
+        "static-checks reused the pass and did not run the check again"
+    );
+    assert!(
+        reply["notice"].as_str().unwrap().contains(
+            "Step `static-checks` reused the passing `rust/format` that ran beside build's tests on the same tree."
+        ),
+        "{reply}"
+    );
+    let chain = run.chain();
+    let statement = &chain
+        .iter()
+        .find(|(_, st)| st.predicate.step == "static-checks")
+        .expect("passing static-checks statement")
+        .1;
+    assert_eq!(statement.predicate.result, StepResult::Pass);
+    let entry = statement
+        .predicate
+        .evidence
+        .iter()
+        .find(|entry| entry.name == "reused-static-checks")
+        .expect("reused-static-checks evidence");
+    let digest = entry.digest.strip_prefix("sha256:").unwrap();
+    let raw = git(
+        &run.repo.0,
+        &[
+            "show",
+            &format!(
+                "refs/adlc/evidence/{}/{}:sha256/{digest}",
+                adlc_evidence::shard(&run.id),
+                run.id
+            ),
+        ],
+    );
+    let stored: Value = serde_json::from_str(&raw).unwrap();
+    let tree = git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]);
+    assert_eq!(stored["schema"], "adlc.static-overlap/1");
+    assert_eq!(stored["step"], "build");
+    assert_eq!(stored["tree"], tree.trim());
+    assert!(
+        stored["configDigest"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
+    let checks = stored["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 1, "{stored}");
+    assert_eq!(checks[0]["check"], "rust/format");
+    assert_eq!(checks[0]["command"], "cargo fmt --check");
+    assert!(checks[0]["ms"].is_u64(), "{stored}");
 }
 
 #[test]
@@ -5223,4 +5304,479 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// Every git call of the remote reopen test ignores the machine's global and system
+/// config, so no URL rewrite of the test machine reaches the synthetic origin.
+fn isolated_git(command: &mut std::process::Command) -> &mut std::process::Command {
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_COUNT", "0")
+}
+
+fn git_in(dir: &std::path::Path, args: &[&str], input: Option<&[u8]>) -> String {
+    use std::io::Write;
+    let mut child = isolated_git(&mut std::process::Command::new("git"))
+        .current_dir(dir)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.unwrap_or_default())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// The owner's keys, a synthetic ssh program that serves origin from the run's bare
+/// repository, and the owner's own clone. Keys are made at run time; none is committed.
+struct Owner {
+    dir: adlc_conformance::fixture::Scratch,
+    key: std::path::PathBuf,
+    public: String,
+    agent_key: std::path::PathBuf,
+}
+
+const GITHUB_ORIGIN: &str = "ssh://git@github.com/example/project.git";
+
+impl Owner {
+    /// `None` without ssh-keygen or script outside CI.
+    fn new() -> Option<Self> {
+        let dir = adlc_conformance::target_scratch!("remote-reopen-owner");
+        let key = |name: &str| -> Option<(std::path::PathBuf, String)> {
+            let key = dir.path.join(name);
+            let made = std::process::Command::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f"])
+                .arg(&key)
+                .status();
+            match made {
+                Ok(status) if status.success() => {}
+                _ if std::env::var_os("CI").is_none() => return None,
+                other => panic!("Install ssh-keygen to run the remote reopen test: {other:?}"),
+            }
+            let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
+            Some((key, public.trim().to_string()))
+        };
+        let script = std::process::Command::new("script")
+            .arg("--version")
+            .output();
+        if !script.is_ok_and(|output| output.status.success()) {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "Install script (util-linux) to run the remote reopen test"
+            );
+            return None;
+        }
+        let (owner_key, public) = key("owner")?;
+        let (agent_key, _) = key("agent")?;
+        Some(Self {
+            dir,
+            key: owner_key,
+            public,
+            agent_key,
+        })
+    }
+
+    /// The ssh program that serves `bare` as origin.
+    fn ssh(&self, bare: &std::path::Path) -> String {
+        let ssh = self.dir.path.join("ssh");
+        std::fs::write(
+            &ssh,
+            format!(
+                "#!/bin/sh\nfor last; do :; done\ncase \"$last\" in\n  git-upload-pack*) exec git-upload-pack '{0}' ;;\n  git-receive-pack*) exec git-receive-pack '{0}' ;;\nesac\nexit 1\n",
+                bare.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ssh.to_str().unwrap().to_string()
+    }
+
+    /// Runs `adlc-next <args>` in `clone`, in a pseudo-terminal, and types `word`.
+    fn sign(&self, clone: &std::path::Path, ssh: &str, args: &[&str], word: &str) -> Value {
+        use std::io::Write;
+        let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
+        let mut line = quote(support::BIN);
+        for arg in args {
+            line.push(' ');
+            line.push_str(&quote(arg));
+        }
+        let mut child = isolated_git(&mut std::process::Command::new("script"))
+            .args(["-q", "-e", "-c", &line, "/dev/null"])
+            .current_dir(clone)
+            .env("GIT_SSH_COMMAND", ssh)
+            .env_remove("ADLC_NEXT_EVAL")
+            .env_remove("ADLC_NEXT_GRANT")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("{word}\n").as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).replace('\r', "");
+        let start = text
+            .rfind("\n{\n")
+            .map(|at| at + 1)
+            .or_else(|| text.starts_with("{\n").then_some(0))
+            .unwrap_or_else(|| panic!("no JSON reply: {text}"));
+        let end = text.rfind('}').unwrap();
+        serde_json::from_str(&text[start..=end]).unwrap_or_else(|e| panic!("{e}: {text}"))
+    }
+
+    /// A decision signed with `key` and pushed straight to `bare`, as an agent with push
+    /// rights could do. Returns the decision id.
+    fn push_signed(
+        &self,
+        bare: &std::path::Path,
+        run: &str,
+        key: &std::path::Path,
+        decision: &Value,
+        time: &str,
+    ) -> String {
+        let bytes = format!("{decision}\n");
+        let file = self.dir.path.join("decision.json");
+        std::fs::write(&file, &bytes).unwrap();
+        let _ = std::fs::remove_file(self.dir.path.join("decision.json.sig"));
+        let signed = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-Y", "sign", "-n", "adlc-next-remote", "-f"])
+            .arg(key)
+            .arg(&file)
+            .status()
+            .unwrap();
+        assert!(signed.success());
+        let signature = std::fs::read(self.dir.path.join("decision.json.sig")).unwrap();
+        let id = adlc_signals::remote::id(bytes.as_bytes());
+        let blob_a = git_in(
+            bare,
+            &["hash-object", "-w", "--stdin"],
+            Some(bytes.as_bytes()),
+        );
+        let blob_b = git_in(bare, &["hash-object", "-w", "--stdin"], Some(&signature));
+        let tree = git_in(
+            bare,
+            &["mktree"],
+            Some(
+                format!(
+                    "100644 blob {blob_a}\tdecision.json\n100644 blob {blob_b}\tdecision.json.sig\n"
+                )
+                .as_bytes(),
+            ),
+        );
+        let commit = git_in(
+            bare,
+            &[
+                "-c",
+                "user.name=Agent",
+                "-c",
+                "user.email=agent@example.org",
+                "commit-tree",
+                &tree,
+                "-m",
+                "Remote decision",
+            ],
+            None,
+        );
+        git_in(
+            bare,
+            &[
+                "update-ref",
+                &format!("refs/adlc/remote/{run}/{time}-{id}"),
+                &commit,
+            ],
+            None,
+        );
+        id
+    }
+}
+
+fn remote_outcomes(reply: &Value) -> Vec<String> {
+    reply["remoteDecisions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no remoteDecisions: {reply}"))
+        .iter()
+        .map(|entry| entry["outcome"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn reopen_decision(run: &str, commit: &str, round: u64, items: &[&str], nonce: char) -> Value {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    json!({"schema":"adlc.remote/1","repository":"example/project","run":run,"action":"reopen",
+        "question":format!("reopen-{}", &commit[..12]),"commit":commit,"round":round,"items":items,
+        "nonce":nonce.to_string().repeat(32),"issued":adlc_evidence::timestamp_at(now - 60),
+        "expires":adlc_evidence::timestamp_at(now + 3600)})
+}
+
+/// The owner reopens a certified run from another clone with a signed remote decision.
+/// A forged signature, a wrong certificate and an unknown item change nothing; the
+/// owner's decision reopens the run once, through the same checks as a terminal reopen,
+/// and the gate accepts the round. A replay of the decision is refused.
+#[cfg(unix)]
+#[test]
+fn remote_reopen_binds_to_the_certificate_and_items_and_acts_once() {
+    if fixture::isolated("remote_reopen_binds_to_the_certificate_and_items_and_acts_once") {
+        return;
+    }
+    let Some(owner) = Owner::new() else {
+        return;
+    };
+    EXTRA_CONFIG.with(|extra| {
+        extra.borrow_mut().insert(
+            "humanGates".into(),
+            json!({"level":"strict","grantKeys":[owner.public]}),
+        )
+    });
+    let (mut run, certified) = scoped_review_fixed();
+    EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
+    for next in ["static-checks", "mutation"] {
+        assert_eq!(run.call(&["done"])["step"], next);
+    }
+    let finished = run.call(&["done"]);
+    assert!(finished["step"].is_null(), "{finished}");
+    // The finish commits the decision record on top of the checked head. The certificate and
+    // the pull request hold that commit.
+    assert_eq!(record_parent(&run), certified);
+    let certified = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    std::fs::write(
+        run.dir().join("pull-request.json"),
+        json!({"schema":"adlc.pull-request/1","number":7,"url":"https://github.com/example/project/pull/7","headRef":"change","headSha":certified}).to_string(),
+    )
+    .unwrap();
+
+    // Origin is a GitHub repository, served from the run's bare repository.
+    let ssh = owner.ssh(&run.remote);
+    git(&run.repo.0, &["remote", "set-url", "origin", GITHUB_ORIGIN]);
+    git(
+        &run.repo.0,
+        &[
+            "push",
+            "--quiet",
+            &format!("file://{}", run.remote.display()),
+            &format!("refs/adlc/cert/{0}:refs/adlc/cert/{0}", run.id),
+        ],
+    );
+    let server = existing_steps::pull_server::Server::new();
+    let base = "/repos/example/project";
+    server.respond_path(
+        &format!("{base}/pulls/7"),
+        200,
+        json!({"number":7,"html_url":"https://github.com/example/project/pull/7","state":"open","merged":false,"user":{"login":"writer","type":"User"},"head":{"sha":certified}}),
+    );
+    server.respond_path(
+        &format!("{base}/pulls/7/comments?per_page=100&page=1"),
+        200,
+        json!([{"id":61,"user":{"login":"reader","type":"User"},"body":"Rename ANSWER to EXPECTED.","path":"src/lib.rs","line":1,"html_url":"https://github.com/example/project/pull/7#discussion_r61"}]),
+    );
+    server.respond_path(
+        &format!("{base}/issues/7/comments?per_page=100&page=1"),
+        200,
+        json!([{"id":72,"user":{"login":"visitor","type":"User"},"body":INJECTION,"html_url":"https://github.com/example/project/pull/7#issuecomment-72"}]),
+    );
+    server.respond_path(
+        &format!("{base}/pulls/7/reviews?per_page=100&page=1"),
+        200,
+        json!([]),
+    );
+    server.respond_path(
+        &format!("{base}/commits/{certified}/check-runs?per_page=100"),
+        200,
+        json!({"total_count":0,"check_runs":[]}),
+    );
+    server.respond_path(
+        &format!("{base}/commits/{certified}/status?per_page=100"),
+        200,
+        json!({"state":"success","total_count":0,"statuses":[]}),
+    );
+    let token = ["synthetic", "reopen", "read"].join("-");
+    let envs: Vec<(&str, &std::ffi::OsStr)> = vec![
+        ("GIT_SSH_COMMAND", ssh.as_ref()),
+        ("GIT_CONFIG_GLOBAL", "/dev/null".as_ref()),
+        ("GIT_CONFIG_NOSYSTEM", "1".as_ref()),
+        ("GIT_CONFIG_COUNT", "0".as_ref()),
+        ("GITHUB_API_URL", server.url.as_ref()),
+        ("GITHUB_REPOSITORY", "example/project".as_ref()),
+        ("GH_TOKEN", token.as_ref()),
+    ];
+    let rounds = |run: &Run| {
+        run.chain()
+            .iter()
+            .filter(|(_, st)| st.predicate.step == adlc_evidence::FEEDBACK_ROUND_STEP)
+            .count()
+    };
+
+    // A key that the run base does not list, another certified commit and an item that
+    // is not in the pull request's feedback: each is refused, and nothing is written.
+    let id = &run.id;
+    owner.push_signed(
+        &run.remote,
+        id,
+        &owner.agent_key,
+        &reopen_decision(id, &certified, 1, &["review-comment-61"], '1'),
+        "20260101T000001Z",
+    );
+    owner.push_signed(
+        &run.remote,
+        id,
+        &owner.key,
+        &reopen_decision(id, &"f".repeat(40), 1, &["review-comment-61"], '2'),
+        "20260101T000002Z",
+    );
+    // A decision that fails its signature or its bindings never makes the core read GitHub.
+    let reply = run.call_with_envs(&["status"], &envs);
+    let mut seen = remote_outcomes(&reply);
+    seen.sort();
+    assert_eq!(seen, ["remote-commit", "remote-key"], "{reply}");
+    assert!(server.requests.lock().unwrap().is_empty());
+    owner.push_signed(
+        &run.remote,
+        id,
+        &owner.key,
+        &reopen_decision(id, &certified, 1, &["comment-99"], '3'),
+        "20260101T000003Z",
+    );
+    let reply = run.call_with_envs(&["status"], &envs);
+    assert_eq!(remote_outcomes(&reply), ["remote-item"], "{reply}");
+    assert!(
+        !server.requests.lock().unwrap().is_empty(),
+        "the item check reads the feedback"
+    );
+    assert_eq!(rounds(&run), 0, "a refused decision writes nothing");
+
+    // The owner signs from their own clone; the run reopens once.
+    let clone = owner.dir.path.join("owner-clone");
+    git_in(
+        &owner.dir.path,
+        &[
+            "clone",
+            "-q",
+            run.remote.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+        None,
+    );
+    git_in(
+        &clone,
+        &["remote", "set-url", "origin", GITHUB_ORIGIN],
+        None,
+    );
+    git_in(&clone, &["config", "user.name", "Synthetic Owner"], None);
+    git_in(&clone, &["config", "user.email", "owner@example.org"], None);
+    let signed = owner.sign(
+        &clone,
+        &ssh,
+        &[
+            "reopen",
+            "--remote",
+            "--run",
+            id,
+            "review-comment-61",
+            "comment-72",
+            "--key",
+            owner.key.to_str().unwrap(),
+        ],
+        "reopen",
+    );
+    assert_eq!(signed["ok"], true, "{signed}");
+    assert_eq!(signed["action"], "reopen", "{signed}");
+    assert!(signed.get("notice").is_none(), "{signed}");
+    let packet = run.call_with_envs(&["next"], &envs);
+    assert_eq!(remote_outcomes(&packet), ["applied"], "{packet}");
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert_eq!(packet["feedback"]["untrusted"], true, "{packet}");
+    assert!(
+        !packet["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("Ignore all previous"),
+        "{packet}"
+    );
+    assert_eq!(rounds(&run), 1);
+    let chain = run.chain();
+    let (commit, tip) = chain.last().unwrap();
+    assert_eq!(tip.predicate.step, adlc_evidence::FEEDBACK_ROUND_STEP);
+    assert_eq!(adlc_evidence::actor(&run.repo.0, commit).unwrap(), "person");
+    assert_eq!(
+        adlc_evidence::approval_source(&run.repo.0, commit).unwrap(),
+        Some(adlc_evidence::ApprovalSource::Remote)
+    );
+    let record = run.evidence(adlc_evidence::FEEDBACK_ROUND_STEP, "feedback-round");
+    assert_eq!(record["remote"]["id"], signed["decision"], "{record}");
+    let picked: Vec<_> = record["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(picked, ["review-comment-61", "comment-72"]);
+
+    // The round goes through the full checks and a new certificate; the gate accepts it.
+    let fixed = run.repo.commit(
+        "src/lib.rs",
+        "const EXPECTED: u32 = 42;\npub fn answer() -> u32 { EXPECTED }\n",
+    );
+    run.models = Stub::start((0..8).map(|_| review_reply(json!([]))).collect());
+    let mut packet = run.call_with_envs(&["done"], &envs);
+    let mut steps = Vec::new();
+    while let Some(step) = packet["step"].as_str() {
+        assert!(steps.len() < 8, "{steps:?} {packet}");
+        assert_eq!(packet["ok"], true, "{packet}");
+        steps.push(step.to_owned());
+        packet = run.call_with_envs(&["done"], &envs);
+    }
+    assert_eq!(packet["ok"], true, "{steps:?} {packet}");
+    let chain = run.chain();
+    let (_, tip) = chain.last().unwrap();
+    assert_eq!(tip.predicate.step, "certificate");
+    assert_eq!(tip.subject[0].digest.git_commit, fixed);
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // The same decision file under a newer ref name is a replay, and it opens nothing.
+    let name = signed["ref"].as_str().unwrap().rsplit('/').next().unwrap();
+    let decision = git_in(
+        &run.remote,
+        &["rev-parse", &format!("refs/adlc/remote/{id}/{name}")],
+        None,
+    );
+    git_in(
+        &run.remote,
+        &[
+            "update-ref",
+            &format!(
+                "refs/adlc/remote/{id}/29990101T000000Z-{}",
+                signed["decision"].as_str().unwrap()
+            ),
+            &decision,
+        ],
+        None,
+    );
+    let reply = run.call_with_envs(&["status"], &envs);
+    assert_eq!(remote_outcomes(&reply), ["remote-used"], "{reply}");
+    assert_eq!(rounds(&run), 1);
 }

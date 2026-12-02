@@ -70,20 +70,29 @@ pub fn judge(v: &HostVerification, domain: &Domain, step: &str, actor: &str) -> 
     judge_with_express(v, domain, step, actor, false)
 }
 
-pub(crate) fn approval_refusal(
-    step: &str,
-    actor: &str,
-    allow_express: bool,
-    allow_policy: bool,
-) -> Option<Outcome> {
+/// The approvals other than a person's that a chain check accepts (contract §9.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Allowed {
+    /// A plan approval by the express lane.
+    pub express: bool,
+    /// A plan approval by the human gate policy.
+    pub policy: bool,
+    /// A waiver by the human gate policy, when the trusted base and the run's valid grant
+    /// open `waiver` or `waiverNotBuilt`. The gate still checks each waiver.
+    pub policy_waiver: bool,
+}
+
+pub(crate) fn approval_refusal(step: &str, actor: &str, allowed: Allowed) -> Option<Outcome> {
     let reason = match (step, actor) {
-        ("plan-approval", "express") if !allow_express => "approval-by-express",
+        ("plan-approval", "express") if !allowed.express => "approval-by-express",
         // The gate allows a policy approval only when the base policy lets the rules
         // settle every plan-approval gate of the change (contract §10).
-        ("plan-approval", "policy") if !allow_policy => "approval-by-policy",
+        ("plan-approval", "policy") if !allowed.policy => "approval-by-policy",
         ("plan-approval", "person" | "express" | "policy") => return None,
         ("plan-approval", _) => "approval-by-run",
         (crate::WAIVER_STEP, "person") => return None,
+        // A policy waiver needs a waiver gate that a person's grant opens (contract §10).
+        (crate::WAIVER_STEP, "policy") if allowed.policy_waiver => return None,
         (crate::WAIVER_STEP, _) => "waiver-not-by-person",
         (crate::FEEDBACK_ROUND_STEP, "person") => return None,
         (crate::FEEDBACK_ROUND_STEP, _) => "feedback-round-not-by-person",
@@ -114,10 +123,31 @@ pub fn judge_with_approvals(
     allow_express: bool,
     allow_policy: bool,
 ) -> Outcome {
+    judge_allowed(
+        v,
+        domain,
+        step,
+        actor,
+        Allowed {
+            express: allow_express,
+            policy: allow_policy,
+            policy_waiver: false,
+        },
+    )
+}
+
+/// Judges like [`judge_with_approvals`], with every approval that `allowed` accepts.
+pub fn judge_allowed(
+    v: &HostVerification,
+    domain: &Domain,
+    step: &str,
+    actor: &str,
+    allowed: Allowed,
+) -> Outcome {
     if actor == "eval" {
         return Outcome::Eval;
     }
-    if let Some(refusal) = approval_refusal(step, actor, allow_express, allow_policy) {
+    if let Some(refusal) = approval_refusal(step, actor, allowed) {
         return refusal;
     }
     if !v.verified && v.reason == "unsigned" {

@@ -1265,7 +1265,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the tests are frozen | `behavior-change` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged, unless the owner confirmed a re-freeze | Any signal |
-| `static-checks` | Nothing | The language packs' static checks, adlc-lint and the checks of the active `storybook` pack (§11.2); after a pass, the active `visual-check` pack records its statement | Always |
+| `static-checks` | Nothing | The language packs' static checks, adlc-lint and the checks of the active `storybook` pack (§11.2); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs |
@@ -1851,7 +1851,9 @@ A frozen test can be wrong, for example when it fails because its fixture did no
 fix the test at `build`, without stopping the run. This works only in a run that froze its tests at `test-first`. A run
 with `base-proof` refuses `refreeze-unavailable`; the owner stops it and starts a new one.
 
-The fix takes two owner confirmations, both with `confirm` kind `refreeze-tests` (§7.2):
+The fix takes two owner confirmations, both with `confirm` kind `refreeze-tests` (§7.2). Under a person's grant that
+opens `refreeze` (§12), the human gate policy can confirm a stage instead of the owner (§7.2, "Decisions after the
+plan"):
 
 1. **Unlock.** The request has a reason and `params.files`, the frozen test files to change. Each file must be a frozen
    test, not the config or the ticket. The page shows the files and the reason. After the owner confirms, the guard
@@ -2601,6 +2603,9 @@ Only the owner makes these decisions, on the core's confirmation page (`confirm`
 agent's `answer` of `accept` or `restart` refuses `person-answer-required`. Its next action names the page. The
 question options stay `another round` and `stop`, or `stop`, because the agent can relay only those.
 
+Under a person's grant that opens `reviewDecision` (§12), the human gate policy can also accept a review at its rounds
+limit. It never accepts a stop-only handover and never restarts a review (§7.2, "Decisions after the plan").
+
 #### Review: duplicate findings
 
 Two reviewers can report the same claim. Before the verifier runs, the core merges the round's findings that have the
@@ -2763,6 +2768,26 @@ The `tests` reviewer reads `## Outside states` against the diff. It flags:
 
 - each state with no test and no reason,
 - a missing section, when the diff touches an outside dependency.
+
+#### Review: visual changes
+
+Every reviewer's packet lists in `visualChanges` each shot of the run's `visual-check` statement whose outcome is not
+`same` (§11.2, "Visual-check pack").
+
+- Each entry has `name`, `outcome`, `changedPixels`, `base` and `head`. `base` and `head` are the links of the first
+  retake of each side, or `null` when the record has no links or the side has no image. The packet never holds image
+  bytes.
+- The core builds the list from the statement and its `visual-check` record on the evidence ref, and nothing else. So
+  the packet hash rebuilds from evidence.
+- Only a `pass` or `needs-attention` statement gives entries. The field is absent when the run has no such statement,
+  every shot is `same`, or the core cannot read the chain or the record. Then the packet bytes are the same as without
+  the pack.
+- When the field is present, the `correctness` reviewer's instructions hold
+  [`VISUAL_CHANGES_RULE`](../crates/adlc-review/src/reviewers.rs). The reviewer reports an entry that the spec does not
+  explain.
+
+The checks are `the_review_packet_names_the_visual_changes_with_links_and_no_image_bytes` and
+`a_packet_without_a_visual_check_has_no_visual_changes` in [`harness.rs`](../crates/adlc-review/tests/harness.rs).
 
 #### Review: routes for reviewers
 
@@ -2946,6 +2971,10 @@ The fix goes through the same checks as the first build, and a new certificate c
   item, and asks the person to type `reopen`.
 - It takes 1 to 20 distinct items. Picked items keep the listing's order.
 
+When the run lives on another machine, the owner signs the reopen there with `adlc-next reopen --remote` (§7.1, "Act
+on a run from another machine"). The run's core then reopens the run through the same checks and steps as below. It
+does not ask anyone to type `reopen`: the signed decision is the person's choice.
+
 It refuses, and writes nothing, in these cases:
 
 | Refusal | Cause |
@@ -2973,12 +3002,14 @@ After the person types `reopen`, the core:
    `group`, `kind`, `author`, `name`, `conclusion`, `state`, `path`, `line`, `url`, `text` and `truncated`, with
    `untrusted: true`. It drops `replyDraft` and `postWith`.
 2. Appends a `feedback-round` statement after the certificate, signed by the person (§9.2). Its subject is the
-   certified commit.
+   certified commit. A round from a remote decision carries `Adlc-Approval-Source: remote` (§9.3), and its round
+   record also holds the decision as `remote` (§7.2, "Remote decisions").
 3. Queues `build`, then each later step of `ORDER` that the run's schedule held and that can repeat, then the
    `pull-request` tail when the schedule held it. The new `build` becomes the open step, and the run is open again.
 4. Clears the tries, setup refusals and waits of the queued steps. Each passed `review` and `second-opinion` gets one
    more round, so the new diff gets its own review instead of a handover at the rounds limit.
-5. Logs a `feedback-round` event with the item ids, the queued steps and the statement commit.
+5. Logs a `feedback-round` event with `source` (`terminal` or `remote`), the item ids, the queued steps and the
+   statement commit. A remote round's event also has `decision`.
 
 The round's `build` packet:
 
@@ -3527,7 +3558,10 @@ The reply has these fields:
 - `runs`: counts of `scanned`, `withFingerprints`, `noFindings`, `withoutFingerprints`, `badEvidence` and
   `notMergedOrNotCertified`.
 - `clusters`: one object for each shown cluster with `id`, `kind`, `category`, `bucket`, `check`, `severity`, `runs`,
-  `tickets`, `refutedRuns`, `threshold` and `refs`. Each ref is `{ticket, certificate}`. Most runs first, then by `id`.
+  `tickets`, `refutedRuns`, `threshold`, `refs` and `learning`. Each ref is `{ticket, certificate}`. Most runs first,
+  then by `id`.
+- `learning`: the id of the learning that covers the cluster, or `null`. See "Clusters without a learning" below.
+- `unlearned`: the number of shown clusters whose `learning` is `null`.
 - `belowThreshold`: the number of other clusters with a recurring run.
 - `noisy`: one `{kind, category, refutedRuns}` for each narrowing candidate.
 
@@ -3537,9 +3571,45 @@ reads raw review evidence to fill in a missing entry. A `findings` entry that is
 valid counts in `badEvidence`. These runs add no cluster.
 
 - The report shows structured fields and references only, never finding text. It scrubs its output like evidence.
-- No default branch refuses `learn-no-base` and exits 1. A bad flag exits 2.
+- No default branch refuses `learn-no-base` and exits 1. A ledger line that breaks the schema refuses `learn-ledger`
+  and exits 1. A bad flag exits 2.
 - Fetch the certificate and evidence refs first, for example
   `git fetch origin '+refs/adlc/*:refs/adlc/*'`.
+
+##### Clusters without a learning
+
+The ledger (see "The ledger" below) of the default branch commit says which shown clusters have a learning:
+
+| Learning in the ledger | Clusters it covers |
+|---|---|
+| `review-rule` | The cluster whose `id` is the learning's `fingerprint` |
+| `agents-note` | Every `review` cluster of the learning's `category`, in any bucket |
+
+No ledger means no learning. A `mutation-survivor` cluster has no form of learning yet, so it never has one.
+
+**Certificate notice.** When a real run writes its certificate, the core counts the shown clusters without a learning,
+with the default window of `learn report`. When the count is 1 or more, the `done` reply's `notice` says
+`<N> recurring finding cluster(s) have no learning` and names `learn report` and `learn propose`. The notice never
+blocks. When the core cannot make the count, it shows no notice. Eval runs show none.
+
+**Opt-in gate.** The run base config may turn on a red gate: `{"learn":{"gate":"high"}}` in `.adlc/config.json`.
+
+| `learn.gate` | Effect at the closing step |
+|---|---|
+| Absent or `off` | The notice only. This is the default |
+| `high` | Before the certificate, `done` refuses `learn-gate` for the owner while a shown cluster without a learning is a `review` cluster that is high or critical, or that the `security` reviewer found. The message lists the cluster ids |
+
+- The gate fails closed. With `high`, a count that cannot be made also refuses `learn-gate`, and the message names the
+  refusal code of the count, such as `learn-no-base` or `learn-ledger`.
+- Any other `learn` key or `gate` value refuses `config`. So a typing error never turns the gate off.
+- The core reads `learn.gate` from the root `.adlc/config.json` of the run base only. A `.adlc/config.json` in a
+  folder below the root that holds a `learn` section refuses `config` at the closing step, with the gate on or off.
+- The core reads the ledger from the committed tree of the default branch commit, never from the run branch or the
+  working tree. So a learning that merges during the run lets `done` pass, and a ledger line on the run branch does not.
+- The notice and the gate message hold counts, cluster ids and commands only. They never hold finding text.
+- To finish a run without a learning, the owner turns `learn.gate` off on the default branch and starts a new run.
+- The [learned vectors](../conformance/vectors/learn/learned.jsonl) pin which clusters have a learning, which the gate
+  holds, and the values of `learn.gate`.
 
 #### Propose learnings: `adlc-next learn propose`
 
@@ -3670,12 +3740,28 @@ It reads the spend lines (§7.4) in `spend.jsonl` of each run folder under `<git
 
 - With no line of a check, it prints `no check has run` in place of the table.
 - After the table, it prints the counts of `learn report` with the default window: shown clusters, clusters below
-  the threshold, narrowing candidates and scanned runs. Without a default branch, it prints that the counts are not
-  available, with the refusal code.
+  the threshold, narrowing candidates and scanned runs. Then it prints the clusters without a learning, the recurrence
+  rate and one line for each learning in the ledger. Without a default branch or with a bad ledger, it prints that the
+  counts are not available, with the refusal code.
 - `--json` prints one object: `ok`, `runsRead`, `checks` and `findings`. Each check has `check`, `runs`, `calls`,
   `costUsd`, `costComplete`, `items`, `unusable` (calls with `items: null`) and `actedOn` (`null`). `findings` holds
-  the `runs` counts of `learn report` and the numbers of `clusters`, `belowThreshold` and `noisy`, or
-  `{unavailable: <refusal code>}`.
+  the `runs` counts of `learn report`, the numbers of `clusters`, `unlearned`, `belowThreshold` and `noisy`, and
+  `recurrence` and `learnings`. Or it is `{unavailable: <refusal code>}`.
+
+The recurrence rate is the number of recurring runs per 10 runs, rounded to 2 decimals. It is `null` without runs.
+
+| Field | Value |
+|---|---|
+| `recurrence` | `{runs, recurringRuns, per10}`. `runs` are the merged, certified runs of the window. A recurring run has a `confirmed` or `survived` entry for a shown cluster |
+| `learnings` | One `{id, form, before, afterRuns, afterRecurring, after, targetMet}` for each line of the ledger on the default branch, in ledger order |
+| `before` | The rate of the ledger line's `baseline` |
+| `afterRuns` | The runs of the window whose certified commit holds the learning id in its ledger. A learning takes effect only from a later run's base |
+| `afterRecurring` | Those runs with a `confirmed` entry for the fingerprint of a rule, or with a `confirmed` `review` entry of the category of a note |
+| `after` | The rate of `afterRecurring` in `afterRuns` |
+| `targetMet` | `null` until `afterRuns` is 20. Then `true` when `after` is at most half of `before` |
+
+- The rate after counts every merged, certified run. It does not ask the host who approved a run, so it is offline.
+- The [learned vectors](../conformance/vectors/learn/learned.jsonl) pin the rates and the target.
 
 Refusals exit 1:
 
@@ -3890,7 +3976,8 @@ even when the owner then cancels approval. It is not part of the statement.
 #### Waive a step that did not run
 
 `adlc-next approve [--run ID] --waive <step>`, typed in a terminal, waives a step that did not run. Only a person can
-waive a step. The shell guard denies the command to agents, as it denies `approve`.
+waive a step from the terminal. The shell guard denies the command to agents, as it denies `approve`. Under a person's
+grant, the human gate policy can also waive a step (§7.2, "Decisions after the plan").
 
 - It shows the step and the reason of its latest `not-run` statement. It asks the owner to type `waive`.
 - It then writes a `not-run-waiver` statement with `Adlc-Actor: person` and `Adlc-Approval-Source: terminal` (§9.3).
@@ -4470,14 +4557,16 @@ owner signs a remote stop ("Act on a run from another machine" below).
 #### Act on a run from another machine
 
 When the run state lives on another machine, such as a cloud agent's container, the owner signs a **remote
-decision** in a clone of the same repository. A remote decision approves one exact plan, stops a run or archives a
-stopped run. The agent's core reads it from origin and acts once (§7.2, "Remote decisions").
+decision** in a clone of the same repository. A remote decision approves one exact plan, stops a run, archives a
+stopped run or reopens a finished run for a feedback round (§6). The agent's core reads it from origin and acts once
+(§7.2, "Remote decisions").
 
 | Command | What it signs |
 |---|---|
 | `adlc-next approve --remote BRANCH --run ID [--key PATH]` | An approval of the plan that `BRANCH` on origin holds for the run |
 | `adlc-next stop --remote --run ID [--key PATH]` | A stop of the run |
 | `adlc-next archive --remote --run ID [--key PATH]` | An archive of the stopped or finished run |
+| `adlc-next reopen --remote --run ID ITEM... [--key PATH]` | A reopen of the finished run for a feedback round on the items `ITEM...` |
 
 - Each command needs a terminal: standard input and output must both be terminals. Without one, it refuses
   `person-remote-required`, and nothing is written. The shell guard also refuses an agent command that runs one (§8).
@@ -4501,6 +4590,22 @@ stopped run. The agent's core reads it from origin and acts once (§7.2, "Remote
 
 `stop --remote` and `archive --remote` show the run, the repository and what the decision does. They ask the owner
 to type `stop` or `archive`.
+
+`reopen --remote` reads the run's certificate from origin:
+
+1. It takes 1 to 20 distinct item ids, each of the shape that `feedback` lists. Otherwise it refuses, and nothing is
+   written.
+2. It fetches origin's `refs/adlc/cert/<id>`, or its branch mirror, to the local ref `refs/adlc/remote-cert/<id>`.
+   The clone's own certificate ref of the run does not change. When origin holds no such ref, or both names with
+   different commits, it refuses.
+3. The fetched chain must pass the chain rules (§9.2), without signatures, and end with a `certificate`. Its subject
+   is the **certified commit**. The round is the number of `feedback-round` statements in the chain, plus one, at most
+   20.
+4. It shows the run, the repository, the round, the certified commit and the item ids. It says that the core reads the
+   items' text from the pull request when it acts, as data. It asks the owner to type `reopen`.
+
+The command does not read GitHub. The owner reads the items on the pull request, or in the output of `feedback` on
+the agent's machine.
 
 After the owner types the word, the command:
 
@@ -5189,13 +5294,17 @@ another machine"). An owner key signs it. The agent's core checks it against the
 | `schema` | `adlc.remote/1` |
 | `repository` | `<owner>/<repo>`, compared without case |
 | `run` | The run id |
-| `action` | `approve`, `stop` or `archive` |
-| `question` | For `approve`, `approval-` and digits 8 to 19 of `plan`: the approval question of that plan. Otherwise the action |
+| `action` | `approve`, `stop`, `archive` or `reopen` |
+| `question` | For `approve`, `approval-` and digits 8 to 19 of `plan`: the approval question of that plan. For `reopen`, `reopen-` and the first 12 hex digits of `commit`: the reopen question of that certificate. Otherwise the action |
 | `plan`, `checks` | For `approve` only, both required: the covered digest (`Covered::hash`, schema 3) and the checks digest (§9.3) |
+| `commit` | For `reopen` only, required: the certified commit, 40 or 64 lowercase hex digits |
+| `round` | For `reopen` only, required: the feedback round that the decision opens, a whole number from 1 to 20 |
+| `items` | For `reopen` only, required: 1 to 20 distinct feedback item ids (§6), such as `review-comment-61` |
 | `nonce` | 32 lowercase hex digits |
 | `issued`, `expires` | UTC times `YYYY-MM-DDTHH:MM:SSZ`. The decision holds from `issued` until before `expires`. `expires` is after `issued` and at most seven days later |
 
-- Unknown keys and invalid values make the file invalid.
+- Unknown keys and invalid values make the file invalid. A key of another action makes the file invalid too.
+- The canonical file holds the keys in the order of the table, compact, and ends with one newline.
 - The file's id is `remote-` and the first 12 hex digits of its SHA-256. The file's exact bytes count, so the
   signature covers them.
 - The signature is an SSH signature in the namespace `adlc-next-remote`. A grant signature (namespace
@@ -5205,7 +5314,7 @@ another machine"). An owner key signs it. The agent's core checks it against the
 all of these hold:
 
 - The run is real, not eval.
-- The run is open and waits for the owner, or the run is stopped.
+- The run is open and waits for the owner, the run is stopped, or the run is finished.
 - The run's harness reported neither `approvalPage` nor `approvalPrompt`. A chat run uses its pages and prompts.
 - The clone has origin.
 
@@ -5226,6 +5335,13 @@ decision were there, and the next call tries again.
 6. The current time is from `issued` until before `expires`.
 7. For `approve`: `question` is the open plan approval question, and `plan` and `checks` are the digests of the current
    plan in the working tree.
+8. For `reopen`: `commit` is the subject of the certificate at the tip of the run's chain, `round` is the number of
+   the chain's `feedback-round` statements plus one, and `question` is the reopen question of that commit. A chain
+   that does not end with a certificate binds no reopen.
+
+A reopen checks its items after the signature and these bindings, when it reads the pull request's feedback: each
+picked item must be in the current listing, or the reopen refuses `remote-item`. So an unsigned or wrongly bound
+decision never makes the core read GitHub.
 
 **The action.** A decision that passes the checks acts once:
 
@@ -5238,6 +5354,11 @@ decision were there, and the next call tries again.
 - `archive` needs a run that is not open. It moves the state folder as a relayed archive does (§7.2, `confirm`). The
   archived run log records `{"op":"confirm","kind":"archive","source":"remote-signed","decision":…}`. The request then
   replies `status: archived` and does no other work for the run.
+- `reopen` needs a finished run. It opens a feedback round as a terminal reopen does (§6), under the run lock, with
+  the same checks: the run, the pull request record, the rounds limit, the certified head, the clean tree, an open
+  pull request whose head did not move, and the items. It does not prompt. The round record holds the
+  `remote-decision` record (`schema`, `id`, `decision`, `signature`) as `remote`. The statement carries
+  `Adlc-Actor: person` and `Adlc-Approval-Source: remote`. The request then returns the round's `build` packet.
 
 **Records.** The core records each checked ref in `remote.json`, with its name, its decision id when the file was
 readable, and the outcome: `applied` or the refusal code. The log gets a `remote-decision` event with `name`,
@@ -5248,8 +5369,9 @@ call checks the decision again, for example after a clock on the signing machine
 The refusal codes are the codes of the
 [remote decision vectors](../conformance/vectors/signing/remote-decision.jsonl): `remote-invalid`, `remote-key`,
 `remote-repository`, `remote-run`, `remote-action`, `remote-question`, `remote-plan`, `remote-checks`,
-`remote-expired`, `remote-not-yet` and `remote-used`. A failed approval or stop under the checks of its path keeps the
-refusal code of that path.
+`remote-commit`, `remote-round`, `remote-item`, `remote-expired`, `remote-not-yet` and `remote-used`. A failed
+approval, stop or reopen under the checks of its path keeps the refusal code of that path, such as `head-moved` or
+`pull-request-closed` (§6).
 
 **The reply** of the request has `remoteDecisions`, a list with one entry for each ref that it checked: `decision`,
 `ref`, `action`, `outcome` and `reason`. Without a checked ref, the field is absent.
@@ -5260,8 +5382,10 @@ Known limits:
   are checked in one call. A valid decision that is older than 32 newer refs waits for a later call.
 - An agent can ignore a remote stop, as it can ignore any stop. A stop does not end an agent that is running. The pull
   request gate and the owner's merge stay the boundary.
-- The core reads decisions only while the run waits for the owner or is stopped. A run that works on a step reads them
-  at its next wait.
+- The core reads decisions only while the run waits for the owner, is stopped or is finished. A run that works on a
+  step reads them at its next wait.
+- A reopen binds the ids of the items, not their text. The core reads the text from GitHub when it acts, so an item's
+  author can edit it after the owner signed. The text is data for the builder, never instructions (§6).
 - The agent's machine writes the approval statement and chooses its `time`. At the gate, the decision's time window
   is a check against that time, not a proof of when the run used the decision. The decision's other bindings hold.
 - A signer in the agent's machine that the host accepts as a person can write any person approval, with or without a
@@ -5311,14 +5435,17 @@ Settings:
 With a `humanGates` section at the run's base (§12), the human gate policy settles some owner questions by rules. It
 uses the same settlement loop as eval mode (§7.5), with `by: policy`.
 
-| Question | Human gate | What the policy does when the gate is `policy` |
+| Question | Human gate | What the rules choose when the policy settles the gate |
 |---|---|---|
-| A planner question (`D<n>`) | `questions` | Takes the recommendation. Only questions that qualify for away answers qualify |
-| A handover (`handover-<step>`) | `handover` | Answers `retry`, or `another round` at a review rounds limit. Once for each handover id |
-| Plan approval | `planApproval.<signal>` | Approves the plan (§6, "`plan-approval`: human gate policy") |
+| A planner question (`D<n>`) | `questions` | Take the recommendation. Only questions that qualify for away answers qualify |
+| A handover (`handover-<step>`) | `handover` | Answer `retry`, or `another round` at a review rounds limit. Once for each handover id |
+| Plan approval | `planApproval.<signal>` | Approve the plan (§6, "`plan-approval`: human gate policy") |
+| A step that did not run (`not-run-<step>`) | `waiver` or `waiverNotBuilt` | Answer `continue` and waive the step ("Decisions after the plan" below) |
+| A review handover (`handover-review`, `handover-second-opinion`) | `reviewDecision` | Answer `accept` at a rounds limit ("Decisions after the plan" below) |
+| A `refreeze-tests` confirmation | `refreeze` | Confirm the stage ("Decisions after the plan" below) |
 
-- Every other question stays with a person. The policy never answers `accept`, `restart` or `stop`, and never waives
-  a step.
+- Every other question stays with a person. The policy never answers `restart` or `stop`. It answers `accept` and
+  waives a step only under a person's grant.
 - A gate whose value is `grant` needs a person, unless the run holds a valid grant that names it (§12, "Run
   grants"). Then the rules settle it as a `policy` gate, and the model approver must also approve it (see "The model
   approver" below).
@@ -5340,6 +5467,37 @@ uses the same settlement loop as eval mode (§7.5), with `by: policy`.
 - The `pull-request` step tells the agent to add a "Decided without you" section to the pull request description,
   with the same list.
 
+#### Decisions after the plan
+
+The floor gates `waiver`, `waiverNotBuilt`, `reviewDecision` and `refreeze` cover decisions that come after the plan.
+Each is `person` until the run base names it (§12). Even then, only a person's grant opens it: the rules, then the
+model approver. [`settles_decision`](../crates/adlc-signals/src/gates.rs) holds the rule that the core and the gate
+share.
+
+- A decision after the plan needs a person when the run changes the trust root or the gate policy: the signals
+  `trust-root-change` or `gate-policy-change`, a `floorPaths` entry of the base, or a change under `.adlc/` outside the
+  run's own folder. The core takes the run's signals and the signals that the base's rules raise on the diff from the
+  base to HEAD, as the gate does. An unreadable signal file also needs a person.
+- The model approver's packet holds the decision and its reason. On `approve`, the decision logs `policy-decision` with
+  `reason`, `approver: "model"` and `grant`. Its `automated` entry and its `gate-record` decision carry the same
+  `reason`.
+
+| Decision | What the rules choose | What the core writes |
+|---|---|---|
+| A waiver | `continue` to `not-run-<step>`, for a waivable step whose latest statement is `not-run` and has no waiver | A `not-run-waiver` statement with `Adlc-Actor: policy` and `Adlc-Approver: model` (§9.3). The log gets `not-run-waived` with `by: "policy"`, `approver` and `grant` |
+| A review decision | `accept` at `handover-review` or `handover-second-opinion`, only at a rounds limit that the `handover` gate no longer settles: its round is used, or it is not `policy` | The step passes as after the owner's `accept` (§6, "Review: rounds") |
+| A re-freeze | The stage of a `refreeze-tests` request that passed the core's own checks (§6, "Re-freezing at build"), only for test files that exist at the run's base | The confirmed stage, with no page. The answer is `unlock` to `refreeze-unlock` or `accept` to `refreeze-accept`. After an accept, the `refreeze` evidence keeps the grant and the cut diff (§9.2) |
+
+- A waiver uses `waiverNotBuilt` only when this version does not build the step and the `not-run` reason is the core's
+  own text for it ([`waiver_gate`](../crates/adlc-signals/src/gates.rs)). Every other waiver uses `waiver`.
+- A stop-only review handover, such as a dismissed high finding, stays with a person.
+- A re-freeze request that the model approver does not approve gets the owner's page, as without a policy.
+- The policy never re-freezes a test file that the change itself added: each file must exist at the run's base. Such a
+  request gets the owner's page.
+- The policy accepts a change only when its whole diff fits in 6000 characters, so the model approver reads all of it.
+  A longer diff gets the owner's page.
+- An owner's accept clears the policy record of an earlier policy accept.
+
 #### The model approver
 
 The **model approver** is the packet-only `approver` role (§7.4). The rules come first. The model approver decides only
@@ -5359,6 +5517,7 @@ names who approves each human gate: `rules`, `model` or `person`.
   the model's text. An escalation is final: the core does not ask the model approver about that question again.
 - Only `done` asks the model approver, within the 120-second owner-call deadline of eval mode (§7.5). A `done` that
   the run refuses with `waiting-for-owner` still asks it. Other requests leave the question open for the next `done`.
+  The one exception is a `refreeze-tests` confirmation request, which asks it at once, within the same deadline.
   `onPersonNeeded: stop` waits only while the first open question waits for the model approver.
 - When no time is left in that deadline, the core does not call. The question waits for the next `done`.
 - In a plan approval that the model approved, each gate keeps its own approver in the decisions and the
@@ -9653,7 +9812,8 @@ it.
 The chain can also hold a statement of step `visual-check` from the opt-in pack of §11.2, "Visual-check pack". Its result
 is `pass`, `needs-attention` or `not-run`. The gate accepts it but never requires it.
 
-A `not-run-waiver` statement records that a person waived a checked step that did not run (§7.1).
+A `not-run-waiver` statement records that a person, or the human gate policy under a person's grant, waived a checked
+step that did not run (§7.1, §7.2).
 
 - Its result is `pass`. It never makes the waived step pass.
 - Its only evidence entry is `{name: "waived:<step>", digest: <SHA-256 of the waived statement's stored bytes>}`.
@@ -9868,6 +10028,7 @@ A `test-first` statement that the core records at `build`, after the owner's con
 | `head` | This statement's subject commit |
 | `files` | The frozen tests that changed, sorted and unique, at least one |
 | `digest` | The change digest of those files between `previous` and `head` |
+| `policy` | Only when the human gate policy accepted the change (§7.2, "Decisions after the plan"): exactly `grant`, the id of the run grant, and `diff`, the nonempty diff of `files` from `previous` to `head` that the model approver read, cut at 6000 characters |
 
 The [re-freeze vectors](../conformance/vectors/evidence/refreeze.jsonl) pin the shape. No other statement carries this
 entry.
@@ -10184,8 +10345,13 @@ committer email is in the organisation's email domain. The project stores no key
 A `not-run-waiver` carries `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. The owner's signer signs it, as
 for plan approval.
 
-- The core refuses to write a waiver with any other actor, except `eval` in an eval run.
-- A waiver without exactly one `person` actor is evidence only (`waiver-not-by-person`).
+- The core refuses to write a waiver with any other actor, except `eval` in an eval run and `policy` with
+  `Adlc-Approver: model`.
+- A waiver without exactly one `person` actor is evidence only (`waiver-not-by-person`), unless the verifier allows
+  policy waivers. The gate allows them only when the trusted base and the run's valid grant open `waiver` or
+  `waiverNotBuilt` (§10, "Waived steps").
+- A policy waiver (§7.2, "Decisions after the plan") carries `Adlc-Actor: policy` and `Adlc-Approver: model`, with no
+  approval source. The run's signer signs it.
 - An express or run waiver does not exist. The express lane never waives a step.
 
 A `feedback-round` statement also carries `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. The owner's
@@ -10776,6 +10942,9 @@ The gate checks each decision of the human gate policy (§12) against the effect
   decision of a `grant` gate must name the run's valid grant, and the grant must name the gate.
 - The approver `model` counts only for a `grant` gate that the run's valid grant opens. It never counts for a gate
   that the rules settle alone.
+- A decision on `waiver`, `waiverNotBuilt`, `reviewDecision` or `refreeze` needs the approver `model`, the run's valid
+  grant, a grant that opens the gate and an answer that the gate covers (§7.2, "Decisions after the plan"). The gate's
+  signals must hold neither `trust-root-change` nor `gate-policy-change`.
 
 A violation fails the check in `warn` and in `enforce`. The finding names the human gate and ends with "a person must
 decide in a new run", or "a person must approve the plan in a new run" for an approval. When a `paths` entry caps the
@@ -10794,7 +10963,8 @@ Decided by the human gate policy (`rules`): `planApproval.unclear-request` for `
 ```
 
 With a grant decision, the counts end with `, <n> under grant <id>`, and the decision's line names its approver and
-the grant: ``Decided by the human gate policy (`model`, grant `<id>`): …``.
+the grant: ``Decided by the human gate policy (`model`, grant `<id>`): …``. A decision with a `reason` adds
+``. Reason: `<reason>` `` to its line.
 
 #### Run grants at the gate
 
@@ -10848,6 +11018,33 @@ signature is judged as for any statement (§9.3). The
 `a_remote_approval_outside_its_time_window_fails_contract` and
 `a_base_that_requires_remote_approvals_refuses_other_person_approvals_contract` cover these rules.
 
+#### Remote reopens
+
+A `feedback-round` statement (§6) with `Adlc-Approval-Source: remote` counts only when its remote decision holds
+against the trusted base. The gate checks each such round:
+
+- Its round record (`feedback-round` evidence) holds the decision as `remote`: the schema `adlc.remote-record/1`, the
+  id, the decision file and its signature. A round that has one of the source and the `remote` record without the
+  other does not hold.
+- The record's id is the id of its decision file.
+- The decision's signature verifies with a key in the trusted base's `humanGates.grantKeys`, for the namespace
+  `adlc-next-remote`.
+- The decision is a `reopen` for the pull request's repository and for this run.
+- Its `commit` is the subject of the certificate right before the round, and its `question` is the reopen question of
+  that commit.
+- Its `round` is the round's number in the chain, and the round record's `round` is the same number.
+- Its `items` are exactly the ids of the round record's items.
+- The statement's `time` is from `issued` until before `expires`.
+- No earlier round of the chain used the same decision id.
+
+A round that does not hold is a violation. It fails the check in `warn` and in `enforce`. The finding names the
+statement and the reason, and ends with "The owner must reopen the run again." A round from the terminal has no
+`remote` record, and the gate judges its signature as for any person statement (§9.3). The
+[gate tests](../crates/adlc-gate/tests/gate.rs) `a_remote_reopen_signed_by_a_listed_key_certifies_contract` and
+`a_forged_replayed_or_misbound_remote_reopen_fails_contract`, and the end-to-end check
+`remote_reopen_binds_to_the_certificate_and_items_and_acts_once` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs), cover these rules.
+
 #### Waived steps
 
 A required step whose latest statement is `not-run` counts only with a valid waiver. A waiver is valid when all of these
@@ -10856,6 +11053,9 @@ hold:
 - It binds the stored bytes of that latest `not-run` statement.
 - Its signature outcome is `certified` and its actor is `person`. In an eval chain that the gate accepts, its outcome is
   `eval`.
+- A policy waiver has the outcome `certified`, `Adlc-Approver: model` and a `gate-record` decision `continue` to
+  `not-run-<step>`. That decision names the step's waiver gate and passes the checks of "Human gate decisions" above.
+  A policy waiver that fails this is a violation.
 - The waiver and the waived statement name a commit in the pull request's history. The base counts, as for plan
   approval.
 
@@ -10865,6 +11065,10 @@ it. The finding names `adlc-next approve --waive <step>`. A waived step adds a l
 ```text
 Step `review` did not run; a person waived it. Reason: `…`
 ```
+
+For a policy waiver, the line names ``the human gate policy (model, grant `<id>`)`` in place of `a person`. A re-freeze
+whose `refreeze` evidence has a `policy` record names ``the human gate policy's confirmation (model, grant `<id>`)``
+in place of ``the owner's confirmation``.
 
 A later statement of the same step replaces the waived one. So a waiver never hides a later `fail`. The
 [gate tests](../crates/adlc-gate/tests/gate.rs) cover each case.
@@ -11015,6 +11219,13 @@ ref and checks them against the statement digest. It then checks, against the st
   any freeze. A frozen test missing at `head` is a finding.
 - `digest` is their change digest.
 - The config and the ticket are the same at both commits.
+- A `policy` record needs each file at the merge base of the change, and its `diff` must equal the gate's own cut diff
+  of `files` from `previous` to `head`. The gate-record must also hold a `refreeze-accept` decision under the same
+  grant that passes "Human gate decisions" above.
+- A failed check of evidence that holds a `policy` key, a missing decision, and a `refreeze-accept` decision without
+  any re-freeze evidence that names the policy are violations. They fail in `warn` too.
+- [`refreeze_cut_diff`](../crates/adlc-evidence/src/refreeze.rs) fixes every option that shapes the diff text, so the
+  repository's own git config and attributes do not change it.
 
 Any failed check is one finding. It names the problem and asks to restart the run, or to freeze the tests again with
 the owner's confirmation at build.
@@ -11178,7 +11389,7 @@ The manifest:
   "testFocusSkipMarkers": [".only", ".skip", ".fixme", ".skipIf", ".runIf", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
   "test": { "command": null, "results": null },
   "staticChecks": [
-    { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit", "scripts": ["typecheck:affected"] },
+    { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit", "scripts": ["typecheck:affected"], "besideTests": true },
     { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
   ],
   "syntaxCheck": "…",
@@ -11500,6 +11711,7 @@ evidence entry with these fields:
 
 - A static check names exactly one of `command` and `lint`.
 - A command check may set `"kind": "format"`. A lint check cannot.
+- A command check may set `"besideTests": true`. See "Static checks beside build's tests". A lint check cannot.
 - The core runs a `lint` check itself, with the pack's embedded rule data and grammars. A repository can replace it
   like any check. Its command label is `adlc-lint <file>`.
 - Static commands run without a shell. They split their words as checks do (§4).
@@ -11528,6 +11740,72 @@ Otherwise the core runs `command` from the root.
 
 The final `static-checks` step always runs `command`. A change in one package can break another package that uses
 it, and only the whole project shows that.
+
+#### Static checks beside build's tests
+
+The core runs some shipped static commands during `build`, at the same time as the test command and the done-when
+checks. Then `static-checks` does not run a command that passed again.
+
+- A pack marks such a check with `"besideTests": true`. The check must run no project code and write nothing. The
+  Rust pack marks `format`. The TypeScript pack marks `typecheck`.
+- Clippy is not marked. It compiles the project and runs its build scripts, which can change files, and it shares
+  cargo's build folder with the test command.
+- Only the shipped command runs beside the tests. A `.adlc/config.json` override and a package script can change
+  files, so they run only in `static-checks`, as usual. Lint checks and rule-pack checks also run only there.
+- Only the `build` step runs them. When `static-checks` runs build's checks again because the tree moved, it then runs
+  its own checks in sequence.
+- When another run holds the machine-wide lock, command starts are closed (§13). Then no static command runs beside
+  the tests.
+- The core waits for every static command before `build` replies. A failed static command does not refuse `build`.
+- The static commands use the time budget of `build`. Each one keeps its normal command limit.
+
+When `build` passes, the core keeps each static command that passed in `static-overlap.json` in the run's state folder,
+never in the work tree. The file holds the check, its command, the changed files that it covered and its time. Each new
+`build` check removes the file first.
+
+- The core reads the work tree, untracked files that are not ignored included, before the static commands start. It
+  reads it again after the test commands and the static commands end. It keeps the passes only when the two reads are
+  equal. A test can write files, such as snapshots or a lock file.
+- A failed static command is not kept. A timeout or a stop by a signal counts as a failure.
+
+`static-checks` reuses a kept pass only when all of these are true:
+
+- The changed files and their contents are the same as when `build` passed.
+- `.adlc/config.json` is the same.
+- The check runs the same command for the same files.
+
+Otherwise `static-checks` runs the command as usual. It always runs the other checks, the lint checks and the tree
+check.
+
+The file is a cache. It never makes a check pass or refuse. A missing file, a link or another file that is not a regular
+file, bytes that do not parse, an unknown schema or an unreadable `.adlc/config.json` reuse nothing, and
+`static-checks` runs every command. A failed write keeps nothing.
+
+When `static-checks` reuses a pass, its statement carries one `reused-static-checks` evidence entry with these fields:
+
+| Field | Value |
+| --- | --- |
+| `schema` | `adlc.static-overlap/1` |
+| `step` | `build`, the step that ran the commands |
+| `tree` | The tree the commands ran on |
+| `configDigest` | The SHA-256 digest of `.adlc/config.json`, or `none` |
+| `checks` | For each reused check: `check`, `command` and `ms`, its time in milliseconds |
+
+A `static-checks` statement that reuses no pass has no entry, so its bytes stay the same. The `build` log line lists
+each static command in `commands` with kind `static` (§13, "Timing in the log").
+These tests pin the rules:
+
+- [`static_overlap.rs`](../crates/adlc-packs/tests/static_overlap.rs) pins the overlap, the reuse, a timeout and a
+  damaged cache.
+- `build_keeps_a_static_pass_when_the_tree_did_not_change` and
+  `build_keeps_no_static_pass_when_the_tree_changed_while_it_ran` in [`steps.rs`](../crates/adlc-packs/tests/steps.rs)
+  pin the two reads of the work tree.
+- `only_checks_that_run_no_project_code_run_beside_tests` in [`manifest.rs`](../crates/adlc-packs/tests/manifest.rs)
+  pins the marked checks.
+- `static_checks_retest_code_changed_by_a_static_command` in [`steps.rs`](../crates/adlc-packs/tests/steps.rs) pins
+  that a build script that Clippy runs is still reported by `static-checks`.
+- `static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time` in
+  [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs) pins the evidence entry.
 
 #### Check outputs
 
@@ -11794,6 +12072,9 @@ The core reads the choice from the config of the run base (§12, "Reading the co
 tree never changes the packs of its own run. `start` and `done` also check the `packs` key of the working tree, as
 for other repository keys.
 
+The organisation policy can lock packs on, and a nested config can add external packs for its folder (§12, "Rule pack
+locks and nested configs").
+
 Each active pack is named in the closing statement, with the digest of its data (§9.2, "Rule pack evidence").
 
 Team prose stays in `REVIEW.md`. The rules are in "Team rules" below.
@@ -11967,13 +12248,16 @@ The evidence:
   file. The core decodes every file before it stores any.
 - A run stores at most 64 MiB of distinct PNG files. Above that, the core stores no image and gives a notice. The
   record still holds each outcome and digest.
-- The `visual-check` record has `schema` (`adlc.visual-check/1`), `rung`, `tree`, `retakes`, `tolerance` and `shots`.
+- The `visual-check` record has `schema` (`adlc.visual-check/1`), `rung`, `tree`, `retakes`, `tolerance`, `shots` and,
+  when the core made links, `links`.
   Each shot has `name`, `outcome`, `changedPixels` and the `sha256:` digest of each retake of each side.
   `changedPixels` counts the first retakes, and is `null` when a side lacks the shot or the sizes differ.
 - The images are never committed to the working branch.
 - The link of an image is `https://github.com/<owner>/<repo>/blob/<evidence commit>/sha256/<hex>?raw=true`. The evidence
   commit is the tip of the evidence ref after the core stores the images. Later commits keep every earlier file, so the
   link stays valid. The core makes links only when origin names one repository on github.com.
+- `links` pins `web` (`https://github.com/<owner>/<repo>`) and `commit` (the evidence commit). A reader rebuilds each
+  link from the record alone. The review packet uses it (§6, "Review: visual changes").
 - A reader checks that the SHA-256 of the bytes is `<hex>`.
 - The `pull-request` instruction asks for a folded "Visual changes" block. It lists each shot that is not `same`, with
   its outcome and its links. After `not-run`, it asks to state the reason in the check details.
@@ -12618,6 +12902,15 @@ run may take.
 - `reopen` reads it from the working tree, which is the certified tree at that time.
 - After the last allowed round, `reopen` refuses `feedback-round-limit`. Its next action is a new run.
 
+#### Repository `learn.gate`
+
+`.adlc/config.json` may hold `{"learn":{"gate":"off" | "high"}}`. It turns on the opt-in learn gate of the certificate
+(§7.1, "Clusters without a learning").
+
+- Absent means `off`. The core reads the root config of the run base only.
+- Any other key under `learn`, and any other value, refuses `config` for the owner.
+- A nested `.adlc/config.json` with a `learn` section refuses `config` for the owner.
+
 #### Repository `publication.branchMirror`
 
 `.adlc/config.json` may hold `{"publication":{"branchMirror":false}}`. It turns the branch mirror off (§9.1). Then a
@@ -12821,7 +13114,8 @@ In a run that holds a grant, the policy settles a human gate when its value is `
 it: the rules first, as for a `policy` gate, then the model approver (§7.2, "The model approver"). The core checks the grant again before each decision, at
 the current time. A grant that no longer holds opens nothing. The run base's `max`, the organisation `max` and the
 `paths` caps apply first, so a grant never opens a gate whose value is `person`. The policy settles only questions,
-handovers and plan approvals. A grant does not waive a step or decide another floor gate in this version.
+handovers and plan approvals, and under a person's grant the decisions after the plan: waivers, review decisions and
+re-freezes (§7.2, "Decisions after the plan"). A grant does not decide `trustRoot` in this version.
 
 The `grants.*` [vectors](../conformance/vectors/signals/grants.jsonl) pin which gate a grant opens, and when a grant
 binds: the expiry, the repository, the request, the listed keys and the personal level.
@@ -12867,7 +13161,7 @@ not read them.
 
 Examples for each level:
 
-- Organisation: gate mode, signing, signal paths. Not built yet: release channel, models per role, allowed models,
+- Organisation: gate mode, signing, signal paths, locked rule packs. Not built yet: release channel, models per role, allowed models,
   consent guard, spend limit, locked signals.
 - Repository: test commands, signal paths, review rounds, gate mode,
   `signing: { mode: "git" | "unsigned", emailDomain }`.
@@ -13119,6 +13413,72 @@ protected base branch, never from the change under review. So a change cannot po
 
 A repository that drops the setting has no organisation lock. Code-owner review of `.adlc/config.json` guards
 against that. Personal settings cannot name a policy.
+
+#### Rule pack locks and nested configs
+
+The organisation can lock rule packs on (§11.2). A folder of the repository can add rule packs for its own files. No
+config can turn off a pack that the organisation locks.
+
+The policy file may hold `packs`:
+
+```json
+{"packs": {"lock": ["accessibility", "storybook"]}}
+```
+
+| Key | Content |
+|---|---|
+| `lock` | Required. A list of built-in rule pack ids, each once. Each pack must be active in every run. |
+
+- `packs` in the policy file holds only `lock`. An unknown key, an unknown pack id, a repeat and a wrong shape refuse
+  `config`. The refusal names the policy file and the key.
+- An external pack id is not a built-in pack id, so a lock on it refuses.
+- A run reads the policy file from the run base, with the rest of `packs` (§12, "Reading the config of the run base").
+  The core finds the file as the gate does ("Finding the policy").
+- A policy path that is not a plain path inside the repository refuses `config`. So do a symlinked policy file and a
+  file under a symlinked folder.
+- A policy file that the run base lacks gives no locks, as a config without `policy` does. The gate refuses a missing
+  policy file ("Finding the policy").
+
+A **locked pack** is a pack that the policy names in `packs.lock`.
+
+- A root `.adlc/config.json` that leaves a locked pack out of the active packs refuses `config`. A config without
+  `packs` uses the recommended set, so a lock on an opt-in pack needs `packs.use` to name it.
+- The refusal names the pack and the policy file. Its next action is to add the pack to `packs.use`, or to ask the
+  policy owner to change `packs.lock`.
+- No key of a repository or nested config lifts a lock.
+- The core checks locks before the limits of this version (§11.2, "Choosing rule packs").
+
+A **nested config** is a `.adlc/config.json` in a folder other than the repository root, such as
+`web/.adlc/config.json`. It adds external packs for the files under its folder:
+
+```json
+{"packs": {"external": [{"id": "web-names", "path": "tools/names", "paths": ["src/**"]}]}}
+```
+
+- A nested config holds only `packs`, and `packs` holds only `external`. The entries are as in §11.2, "External rule
+  packs".
+- `path` and `paths` are relative to the folder of the nested config. The core puts the folder and `/` in front of
+  each. So the example pack folder is `web/tools/names`, and the pack applies to `web/src/**`. The default `paths` is
+  the whole folder.
+- A nested `packs.use` or `packs.off` refuses `config`. Only the root config and the policy file choose packs and turn
+  them off.
+- Any other key, an invalid entry and invalid JSON refuse `config`. The refusal names the nested file.
+- An external pack id appears once across the root config and every nested config.
+- The core reads every nested config from the run base, never from the branch or the working tree.
+- A symlinked `.adlc` folder or a symlinked `.adlc/config.json` below the root refuses `config`.
+- A run base holds at most 32 nested configs. More refuse `config`.
+
+A nested pack is an external pack in every other way. The core reads and checks it as a whole, names it in the closing
+statement and gives its prose to roles. A required nested pack that is refused refuses the run.
+
+Not built yet:
+
+- The pull request gate does not check locks. It relies on the run.
+- `start` and `done` do not check locks or nested configs in the working tree.
+
+The cases are in [`pack-policy.jsonl`](../conformance/vectors/packs/pack-policy.jsonl). The checks are in
+[`rule_packs.rs`](../crates/adlc-packs/src/rule_packs.rs) and the reader of the run base is in
+[`external.rs`](../crates/adlc-review/src/external.rs).
 
 #### Defaults
 
@@ -13624,6 +13984,8 @@ A confirmed terminal stop appends this line, with the stop reply from §7.1:
 
 - Dropping a frozen path or replacing its hash refuses the check.
 - Replacing a build cache cannot skip build checks for a different tree.
+- `static-overlap.json` is a cache of the same kind. A kept pass can skip a static command only for the same files
+  and config (§11.1, "Static checks beside build's tests").
 
 `check-outputs.jsonl` lists the check outputs that the core removed (§11.1, "Check outputs"). It is a record for
 people, not statement evidence, and no check reads it.

@@ -3,8 +3,15 @@ use crate::{checks, git};
 use adlc_evidence::{Error, RefreezeEvidence, Statement, StepResult};
 use std::path::Path;
 
+/// A valid re-freeze: its reason, and the grant when the human gate policy accepted it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Refrozen {
+    pub reason: String,
+    pub grant: Option<String>,
+}
+
 /// Check each passing `test-first` after the first one against its predecessor.
-/// Returns the owner's reasons of the valid re-freezes, in chain order.
+/// Returns the valid re-freezes, in chain order.
 pub(crate) fn check(
     reader: &dyn git::GitRead,
     top: &Path,
@@ -12,7 +19,8 @@ pub(crate) fn check(
     head: &str,
     statements: &[Statement],
     findings: &mut Vec<String>,
-) -> Result<Vec<String>, Error> {
+    violations: &mut Vec<String>,
+) -> Result<Vec<Refrozen>, Error> {
     let freezes: Vec<&Statement> = statements
         .iter()
         .filter(|s| s.predicate.step == "test-first" && s.predicate.result == StepResult::Pass)
@@ -21,12 +29,24 @@ pub(crate) fn check(
     for pair in freezes.windows(2) {
         match evidence(reader, top, change, head, pair[0], pair[1])? {
             Ok(reason) => reasons.push(reason),
+            // A failed re-freeze that claims the human gate policy is a policy decision
+            // that is not allowed: it fails in `warn` too (contract §10).
+            Err(why) if claims_policy(reader, top, change.run, pair[1]) => violations.push(format!(
+                "The human gate policy froze the tests again, but its re-freeze evidence {why}; a person must decide in a new run."
+            )),
             Err(why) => findings.push(format!(
                 "A later test-first statement froze the tests again, but its re-freeze evidence {why}; restart the run with the corrected tests, or freeze them again with the owner's confirmation at build."
             )),
         }
     }
     Ok(reasons)
+}
+
+/// Whether the `refreeze` evidence of `later` holds a `policy` key, whatever its shape.
+fn claims_policy(reader: &dyn git::GitRead, top: &Path, run: &str, later: &Statement) -> bool {
+    checks::evidence_blob(reader, top, run, later, "refreeze")
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|value| value.get("policy").is_some())
 }
 
 fn commit(statement: &Statement) -> Option<&adlc_evidence::Digest> {
@@ -41,7 +61,7 @@ fn commit(statement: &Statement) -> Option<&adlc_evidence::Digest> {
     }
 }
 
-/// `Ok(Ok(reason))` for valid evidence; `Ok(Err(why))` names the problem.
+/// `Ok(Ok(refrozen))` for valid evidence; `Ok(Err(why))` names the problem.
 fn evidence(
     reader: &dyn git::GitRead,
     top: &Path,
@@ -49,7 +69,7 @@ fn evidence(
     head: &str,
     earlier: &Statement,
     later: &Statement,
-) -> Result<Result<String, &'static str>, Error> {
+) -> Result<Result<Refrozen, &'static str>, Error> {
     let Some(bytes) = checks::evidence_blob(reader, top, change.run, later, "refreeze") else {
         return Ok(Err("is missing or does not match the statement"));
     };
@@ -114,5 +134,21 @@ fn evidence(
             return Ok(Err("covers a change to the frozen config or ticket"));
         }
     }
-    Ok(Ok(data.reason))
+    // A policy re-freeze keeps the diff that the model approver read, and never covers
+    // a test file that the change itself added (contract §10).
+    if let Some(policy) = &data.policy {
+        let at_base = adlc_evidence::regular_blobs(top, &merge, &files)?;
+        if files.iter().any(|file| !at_base.contains_key(file)) {
+            return Ok(Err(
+                "lets the human gate policy freeze again a test file that the change added",
+            ));
+        }
+        if adlc_evidence::refreeze_cut_diff(top, &before, &after, &files) != policy.diff {
+            return Ok(Err("has a policy diff that does not match the change"));
+        }
+    }
+    Ok(Ok(Refrozen {
+        reason: data.reason,
+        grant: data.policy.map(|policy| policy.grant),
+    }))
 }

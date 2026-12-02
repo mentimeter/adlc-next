@@ -34,11 +34,15 @@ fn statement_kind(step: &str) -> bool {
         )
 }
 
-/// A required step that did not run and that a person waived.
+/// A required step that did not run and that a person, or the human gate policy under
+/// a person's grant, waived.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Waived {
     pub step: String,
     pub reason: String,
+    /// The id of the grant that opened the gate of a policy waiver. `None`: a person, or
+    /// the eval policy in an eval chain, waived the step.
+    pub grant: Option<String>,
 }
 
 #[derive(Default)]
@@ -47,8 +51,8 @@ pub(crate) struct Checked {
     pub existing_work: Option<crate::report::ExistingWork>,
     pub express_approved: bool,
     pub config_only_no_test: bool,
-    /// The owner's reasons for each valid re-freeze of the tests at build.
-    pub refrozen: Vec<String>,
+    /// Each valid re-freeze of the tests at build, with its reason.
+    pub refrozen: Vec<crate::refreeze::Refrozen>,
     /// One comment line per flaky pass at build, in chain order.
     pub flaky: Vec<String>,
     /// The plan approval predates `approved-checks`, so the gate did not
@@ -291,6 +295,17 @@ pub(crate) fn check(
             &report_name,
             &mut violations,
         );
+        remote_reopens(
+            reader,
+            top,
+            id,
+            &statements,
+            &entries,
+            policy,
+            host,
+            &report_name,
+            &mut violations,
+        );
     }
     let scope = grant.as_ref().map(|(_, grant)| grant);
     let allow_policy = !eval
@@ -298,13 +313,30 @@ pub(crate) fn check(
             .human_gates
             .as_ref()
             .is_some_and(|table| table.allows_approval_with(&approval_gates, &changed, scope));
-    let report = adlc_evidence::check_chain_entries_with_approvals(
+    // A policy waiver passes the signature check only when a person's grant opens a
+    // waiver gate. `waivers` then checks each one against the gate-record.
+    let allow_policy_waiver = !eval
+        && !adlc_signals::gates::keeps_decisions(&ids)
+        && policy.human_gates.as_ref().is_some_and(|table| {
+            [
+                adlc_signals::gates::WAIVER,
+                adlc_signals::gates::WAIVER_NOT_BUILT,
+            ]
+            .iter()
+            .any(|gate| {
+                table.settles(gate, &changed, scope) == Some(adlc_signals::gates::Settles::Grant)
+            })
+        });
+    let report = adlc_evidence::check_chain_entries_allowed(
         top,
         id,
         &verification,
         &entries,
-        policy.allow_express,
-        allow_policy,
+        adlc_evidence::Allowed {
+            express: policy.allow_express,
+            policy: allow_policy,
+            policy_waiver: allow_policy_waiver,
+        },
     )?;
     if report.signatures.commits.iter().any(|entry| {
         matches!(&entry.outcome, adlc_evidence::Outcome::EvidenceOnly { reason } if reason == "approval-by-express")
@@ -395,6 +427,7 @@ pub(crate) fn check(
         ticket,
         policy,
         &changed,
+        &ids,
         policy_approved,
         grant.as_ref().map(|(id, grant)| (id.as_str(), grant)),
         &report_name,
@@ -432,7 +465,18 @@ pub(crate) fn check(
         &statements,
         &report,
         eval,
+        gate_record.as_ref(),
+        &|decision: &adlc_signals::gates::Decision| {
+            decision_by_grant(
+                policy,
+                &changed,
+                &ids,
+                grant.as_ref().map(|(id, grant)| (id.as_str(), grant)),
+                decision,
+            )
+        },
         &mut findings,
+        &mut violations,
     )?;
     if existing && let Some(work) = ticket.get("existingWork") {
         let expected = adlc_evidence::existing_work_digest(work)
@@ -663,10 +707,51 @@ pub(crate) fn check(
         head,
         &statements,
         &mut findings,
+        &mut violations,
     )?
     .into_iter()
-    .map(|reason| secret.scrub(&reason))
-    .collect();
+    .map(|refrozen| crate::refreeze::Refrozen {
+        reason: secret.scrub(&refrozen.reason),
+        grant: refrozen.grant,
+    })
+    .collect::<Vec<_>>();
+    // A re-freeze that the policy accepted needs its own valid `refreeze-accept` decision
+    // in the gate-record, under the same grant.
+    for refrozen in &refrozen {
+        let Some(named) = &refrozen.grant else {
+            continue;
+        };
+        let decided = gate_record.as_ref().is_some_and(|record| {
+            record.decisions.iter().any(|decision| {
+                decision.question == adlc_signals::gates::REFREEZE_ACCEPT
+                    && decision.grant.as_deref() == Some(named.as_str())
+                    && decision_by_grant(
+                        policy,
+                        &changed,
+                        &ids,
+                        grant.as_ref().map(|(id, grant)| (id.as_str(), grant)),
+                        decision,
+                    )
+            })
+        });
+        if !decided {
+            violations.push(format!(
+                "The human gate policy froze the tests again under grant {}, but the gate-record has no refreeze-accept decision that the trusted base and the run's valid grant allow; a person must decide in a new run.",
+                report_name(named)
+            ));
+        }
+    }
+    // A policy accept in the gate-record needs a re-freeze whose evidence names the policy,
+    // so the status comment never labels a policy re-freeze as the owner's.
+    let accepted_by_policy = gate_record.as_ref().is_some_and(|record| {
+        record
+            .decisions
+            .iter()
+            .any(|decision| decision.question == adlc_signals::gates::REFREEZE_ACCEPT)
+    });
+    if accepted_by_policy && !refrozen.iter().any(|refrozen| refrozen.grant.is_some()) {
+        violations.push("The gate-record lists a refreeze-accept decision by the human gate policy, but no re-freeze evidence names the policy; a person must decide in a new run.".into());
+    }
     let flaky = crate::flaky::check(reader, top, id, &statements, secret, &mut findings);
     crate::review_eval::check(reader, top, id, base, head, &statements, &mut findings);
     let summary = if existing {
@@ -934,6 +1019,9 @@ fn remote_approvals(
             question: Some(question.as_deref().unwrap_or("(invalid plan digest)")),
             plan: Some(evidence.plan),
             checks: Some(checks),
+            commit: None,
+            round: None,
+            items: None,
             at: &statement.predicate.time,
         };
         if let Err((_, reason)) = remote::check(
@@ -944,6 +1032,155 @@ fn remote_approvals(
             &expected,
         ) {
             violations.push(fail(&reason));
+        }
+    }
+}
+
+/// Checks each feedback round that came from a remote decision: its source and the
+/// `remote` record in its round evidence go together, the decision's signature verifies
+/// with a key in the trusted base's `humanGates.grantKeys`, and the decision binds to this
+/// repository, this run, the certificate right before the round, the round's number, the
+/// round's items and the statement's time. Each decision counts once in the chain. Any
+/// doubt is a violation.
+#[allow(clippy::too_many_arguments)]
+fn remote_reopens(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statements: &[Statement],
+    entries: &[(String, Vec<u8>)],
+    policy: &BasePolicy,
+    host: &dyn HostVerifier,
+    report_name: &dyn Fn(&str) -> String,
+    violations: &mut Vec<String>,
+) {
+    use adlc_signals::remote::{self, Action, Decision, Expected, RECORD_SCHEMA, Record};
+    let mut used: Vec<String> = Vec::new();
+    let mut round = 0u64;
+    for (at, (statement, (sha, _))) in statements.iter().zip(entries).enumerate() {
+        if statement.predicate.step != adlc_evidence::FEEDBACK_ROUND_STEP {
+            continue;
+        }
+        round += 1;
+        let fail = |reason: &str| {
+            format!(
+                "The remote reopen in {} does not hold: {reason} The owner must reopen the run again.",
+                report_name(sha)
+            )
+        };
+        // A person's round names its source once; any doubt about it is a violation.
+        let remote_source = match adlc_evidence::approval_source(top, sha) {
+            Ok(Some(source)) => source == adlc_evidence::ApprovalSource::Remote,
+            Ok(None) if adlc_evidence::actor(top, sha).is_ok_and(|actor| actor != "person") => {
+                continue;
+            }
+            _ => {
+                violations.push(fail("its Adlc-Approval-Source cannot be read."));
+                continue;
+            }
+        };
+        let record: Option<Value> = evidence_blob(
+            reader,
+            top,
+            run,
+            statement,
+            adlc_evidence::FEEDBACK_ROUND_EVIDENCE,
+        )
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let Some(record) = record else {
+            if remote_source {
+                violations.push(fail(
+                    "cannot read its feedback-round evidence; publish the run's evidence ref.",
+                ));
+            }
+            continue;
+        };
+        let carried = record.get("remote");
+        if !remote_source && carried.is_none() {
+            continue;
+        }
+        if !remote_source {
+            violations.push(fail(
+                "it carries a remote decision but not Adlc-Approval-Source: remote.",
+            ));
+            continue;
+        }
+        let decision_record = carried
+            .and_then(|value| serde_json::from_value::<Record>(value.clone()).ok())
+            .filter(|record| record.schema == RECORD_SCHEMA);
+        let Some(decision_record) = decision_record else {
+            violations.push(fail("its round evidence holds no remote decision record."));
+            continue;
+        };
+        if remote::id(decision_record.decision.as_bytes()) != decision_record.id {
+            violations.push(fail("its id does not match the decision file."));
+            continue;
+        }
+        if used.contains(&decision_record.id) {
+            violations.push(fail(&format!(
+                "the decision {} reopened an earlier round of this chain.",
+                report_name(&decision_record.id)
+            )));
+            continue;
+        }
+        used.push(decision_record.id.clone());
+        let Some(table) = policy.human_gates.as_ref() else {
+            violations.push(fail(
+                "the trusted base has no humanGates section, so no owner key is listed.",
+            ));
+            continue;
+        };
+        // The chain rules put the certificate right before the round.
+        let certified = at
+            .checked_sub(1)
+            .and_then(|before| statements.get(before))
+            .filter(|before| before.predicate.step == "certificate")
+            .and_then(|before| before.subject.first())
+            .map(|subject| subject.digest.git_commit.clone())
+            .unwrap_or_default();
+        let items: Vec<String> = record["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item["id"].as_str().map(str::to_owned))
+            .collect();
+        let question = remote::reopen_question(&certified);
+        let repository = host.repository();
+        let expected = Expected {
+            repository: repository.as_deref(),
+            run,
+            action: Action::Reopen,
+            question: Some(question.as_deref().unwrap_or("(no certificate)")),
+            plan: None,
+            checks: None,
+            commit: Some(&certified),
+            round: Some(round),
+            items: Some(&items),
+            at: &statement.predicate.time,
+        };
+        if let Err((_, reason)) = remote::check(
+            top,
+            &table.grant_key_values,
+            decision_record.decision.as_bytes(),
+            decision_record.signature.as_bytes(),
+            &expected,
+        ) {
+            violations.push(fail(&reason));
+            continue;
+        }
+        // The round holds exactly the items that the owner signed.
+        let signed = Decision::parse(decision_record.decision.as_bytes())
+            .ok()
+            .and_then(|decision| decision.items)
+            .unwrap_or_default();
+        let mut signed_sorted = signed.clone();
+        signed_sorted.sort();
+        let mut items_sorted = items.clone();
+        items_sorted.sort();
+        if signed_sorted != items_sorted || record["round"].as_u64() != Some(round) {
+            violations.push(fail(
+                "its round record does not hold exactly the round and items that the owner signed.",
+            ));
         }
     }
 }
@@ -992,6 +1229,7 @@ fn human_gate_record(
     ticket: &Value,
     policy: &BasePolicy,
     changed: &[String],
+    signals: &[SignalId],
     policy_approved: bool,
     grant: Option<(&str, &adlc_signals::grants::Grant)>,
     report_name: &dyn Fn(&str) -> String,
@@ -1072,6 +1310,19 @@ fn human_gate_record(
             ));
             continue;
         }
+        // A decision after the plan (a waiver, a review decision or a re-freeze) needs a
+        // person's grant, then the model approver, for a question that its gate covers.
+        if adlc_signals::gates::DECISION_GATES.contains(&decision.gate.as_str()) {
+            if !decision_by_grant(policy, changed, signals, grant, decision) {
+                violations.push(format!(
+                    "The human gate policy decided {} for {}: {}, but only a person's grant and then the model approver settle it, for a question that the gate covers and a change that leaves the trust root and the gate policy alone; a person must decide in a new run.",
+                    report_name(&decision.gate),
+                    report_name(&decision.question),
+                    report_name(&decision.answer)
+                ));
+            }
+            continue;
+        }
         // The model approver comes after the rules, and only for a gate that a person's
         // grant opens. It never settles a gate that the rules settle alone.
         if decision.approver == "model" && settles == Some(adlc_signals::gates::Settles::Rules) {
@@ -1123,12 +1374,40 @@ fn human_gate_record(
     Some(record)
 }
 
+/// Whether the base policy and the run's valid grant let the human gate policy make
+/// `decision` on a floor gate after the plan: the gate covers the question and the answer,
+/// the run's signals leave the trust root and the gate policy alone, the grant opens the
+/// gate, the decision names that grant, and the model approver approved it.
+fn decision_by_grant(
+    policy: &BasePolicy,
+    changed: &[String],
+    signals: &[SignalId],
+    grant: Option<(&str, &adlc_signals::grants::Grant)>,
+    decision: &adlc_signals::gates::Decision,
+) -> bool {
+    decision.approver == "model"
+        && grant.is_some_and(|(id, _)| decision.grant.as_deref() == Some(id))
+        && policy.human_gates.as_ref().is_some_and(|table| {
+            table.settles_decision(
+                &decision.gate,
+                &decision.question,
+                &decision.answer,
+                changed,
+                signals,
+                grant.map(|(_, grant)| grant),
+            ) == Some(adlc_signals::gates::Settles::Grant)
+        })
+}
+
 /// The steps whose latest statement is `not-run` and that a valid waiver binds.
 ///
 /// A waiver counts only when all of these hold. Any doubt leaves the step
 /// unwaived, so the gate reports it as not run.
 /// - Its signature outcome is `certified`, or `eval` in an eval chain.
-/// - A real waiver carries `Adlc-Actor: person`.
+/// - A real waiver carries `Adlc-Actor: person`, or `Adlc-Actor: policy` with
+///   `Adlc-Approver: model` and a `gate-record` decision that `allowed` accepts: `continue`
+///   to `not-run-<step>` on the step's waiver gate. A policy waiver that fails this is a
+///   violation.
 /// - It binds the stored bytes of the step's latest statement, which is `not-run`.
 /// - The waiver and the waived statement name a commit in this pull request's
 ///   history. The base counts, as for plan approval.
@@ -1141,7 +1420,10 @@ fn waivers(
     statements: &[Statement],
     report: &adlc_evidence::ChainReport,
     eval: bool,
+    record: Option<&adlc_signals::gates::Record>,
+    allowed: &dyn Fn(&adlc_signals::gates::Decision) -> bool,
     findings: &mut Vec<String>,
+    violations: &mut Vec<String>,
 ) -> Result<Vec<Waived>, Error> {
     let mut latest: BTreeMap<&str, (&Statement, &[u8])> = BTreeMap::new();
     for (statement, (_, bytes)) in statements.iter().zip(entries) {
@@ -1176,11 +1458,45 @@ fn waivers(
         {
             continue;
         }
+        let actor = if eval {
+            None
+        } else {
+            Some(adlc_evidence::actor(top, &entry.0)?)
+        };
+        // A policy waiver needs its own decision in the gate-record: the step's waiver
+        // gate, opened by a person's grant, then the model approver.
+        let mut by_grant = None;
+        if actor.as_deref() == Some("policy") {
+            let question = format!("not-run-{step}");
+            let gate = adlc_signals::gates::waiver_gate(step, reason);
+            let decision = record.and_then(|record| {
+                record
+                    .decisions
+                    .iter()
+                    .find(|d| d.question == question && d.gate == gate && allowed(d))
+            });
+            match decision {
+                Some(decision)
+                    if signature.outcome == adlc_evidence::Outcome::Certified
+                        && adlc_evidence::approver(top, &entry.0)?
+                            == Some(adlc_evidence::Approver::Model) =>
+                {
+                    by_grant = decision.grant.clone();
+                }
+                _ => {
+                    violations.push(format!(
+                        "The human gate policy waived {}, but the waiver is not one that the trusted base and the run's valid grant open as {gate}, with the model approver and a matching gate-record decision; a person must decide in a new run.",
+                        crate::report::name(step)
+                    ));
+                    continue;
+                }
+            }
+        }
         let signed = if eval {
             signature.outcome == adlc_evidence::Outcome::Eval
         } else {
             signature.outcome == adlc_evidence::Outcome::Certified
-                && adlc_evidence::actor(top, &entry.0)? == "person"
+                && matches!(actor.as_deref(), Some("person" | "policy"))
         };
         if !signed {
             continue;
@@ -1195,6 +1511,7 @@ fn waivers(
         waived.push(Waived {
             step: step.into(),
             reason: reason.clone(),
+            grant: by_grant,
         });
     }
     Ok(waived)

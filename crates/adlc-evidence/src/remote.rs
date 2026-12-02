@@ -253,6 +253,84 @@ pub fn fetch_origin_branch(repo: &Path, branch: &str) -> Result<String, Error> {
     })
 }
 
+/// Fetches the run's certificate chain from origin and reads it, root first. The tip
+/// goes to the local ref `refs/adlc/remote-cert/<run>`, so the clone's own certificate
+/// ref of the run never changes. Origin's `refs/adlc/cert/<run>` and its branch mirror
+/// must not name two different commits. The chain must pass the chain rules, without
+/// signatures.
+pub fn fetch_origin_chain(repo: &Path, run: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    let canonical = crate::git::reference("cert", run)?;
+    let mirror = crate::evidence::mirror_name(&canonical);
+    let local = crate::git::reference("remote-cert", run)?;
+    let publisher = crate::program::Publisher::new(repo)?;
+    let url = publisher.text(&["remote", "get-url", "origin"])?;
+    let pack;
+    let mut args = vec!["ls-remote", "--refs"];
+    if crate::program::local_url(&url) {
+        pack = format!("--upload-pack={}", publisher.pack("upload-pack", &url)?);
+        args.push(&pack);
+    }
+    args.extend(["--", "origin", &canonical, &mirror]);
+    let late = || {
+        Error::new(
+            "git did not read the run's certificate from origin within 30 s.",
+            "Check the connection to origin, then retry.",
+        )
+    };
+    let text = publisher.bounded_text(&args, LIMIT)?.ok_or_else(late)?;
+    let mut found: Vec<(&str, &str)> = Vec::new();
+    for line in text.lines() {
+        if let Some((oid, name)) = line.split_once('\t')
+            && (name == canonical || name == mirror)
+        {
+            found.push((oid, name));
+        }
+    }
+    let (oid, name) = match found.as_slice() {
+        [] => {
+            return Err(Error::new(
+                format!("origin holds no certificate for run {run}."),
+                "Ask the agent to finish the run and push its certificate refs, then retry.",
+            ));
+        }
+        [one] => *one,
+        [first, second] if first.0 == second.0 => *first,
+        _ => {
+            return Err(Error::new(
+                format!(
+                    "origin holds two different certificate refs for run {run}: {canonical} and {mirror}."
+                ),
+                "Ask the owner of origin to remove the ref that the run did not publish, then retry.",
+            ));
+        }
+    };
+    if oid.len() < 40 || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::new(
+            format!("origin lists an invalid object id for {name}."),
+            "Check origin, then retry.",
+        ));
+    }
+    let spec = format!("+{name}:{local}");
+    let pack;
+    let mut args = vec!["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"];
+    if crate::program::local_url(&url) {
+        pack = format!("--upload-pack={}", publisher.pack("upload-pack", &url)?);
+        args.push(&pack);
+    }
+    args.extend(["origin", &spec]);
+    publisher.bounded_text(&args, LIMIT)?.ok_or_else(late)?;
+    if crate::git::resolve(repo, &local)?.as_deref() != Some(oid) {
+        return Err(Error::new(
+            format!("origin's {name} moved while it was read."),
+            "Retry.",
+        ));
+    }
+    let entries = crate::chain::read_chain_at(repo, &local)?;
+    let statements: Vec<_> = entries.iter().map(|(_, bytes)| bytes.clone()).collect();
+    crate::chain::check_statements(run, &statements, None)?;
+    Ok(entries)
+}
+
 /// The name of origin's default branch, read from origin.
 pub fn origin_default_branch(repo: &Path) -> Result<Option<String>, Error> {
     let publisher = crate::program::Publisher::new(repo)?;

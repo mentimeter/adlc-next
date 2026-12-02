@@ -34,7 +34,7 @@
   },
   "test": { "command": null, "results": null },
   "staticChecks": [
-    { "id": "format", "command": "cargo fmt --check", "kind": "format" },
+    { "id": "format", "command": "cargo fmt --check", "kind": "format", "besideTests": true },
     {
       "id": "clippy",
       "command": "cargo clippy --offline --all-targets -- -D warnings",

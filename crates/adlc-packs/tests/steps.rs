@@ -1321,6 +1321,52 @@ fn build_removes_a_lock_file_that_the_test_command_creates() {
     assert!(s.state.join("built.json").exists());
 }
 
+/// Build runs `rust/format` beside the test command (contract §11.1, "Static checks beside
+/// build's tests"). It keeps the pass only when the work tree did not change while the
+/// commands ran, and keeps it in the run's state folder.
+fn static_pass_kept(label: &str, drop_lock: bool) -> Scenario {
+    let s = Scenario::new(label, false, "cargo test --offline");
+    if drop_lock {
+        support::git(&s.top, &["rm", "Cargo.lock"]);
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+    }
+    s.spec("cargo test --offline", &support::file_check("Cargo.toml"));
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let file = s.top.join("src/lib.rs");
+    let source = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(file, format!("{source}// Synthetic change.\n")).unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert!(
+        s.state
+            .join("output/static-checks/rust-format.log")
+            .exists()
+    );
+    assert!(!s.top.join("static-overlap.json").exists());
+    s
+}
+
+#[test]
+fn build_keeps_a_static_pass_when_the_tree_did_not_change() {
+    if !support::isolate_cargo("build_keeps_a_static_pass_when_the_tree_did_not_change") {
+        return;
+    }
+    let s = static_pass_kept("static-pass-kept", false);
+    assert!(s.state.join("static-overlap.json").is_file());
+}
+
+#[test]
+fn build_keeps_no_static_pass_when_the_tree_changed_while_it_ran() {
+    if !support::isolate_cargo("build_keeps_no_static_pass_when_the_tree_changed_while_it_ran") {
+        return;
+    }
+    // The test command creates Cargo.lock while the format check runs. The core removes
+    // it after, as a check output, but the format check saw another tree.
+    let s = static_pass_kept("static-pass-dropped", true);
+    assert!(!s.top.join("Cargo.lock").exists());
+    assert!(!s.state.join("static-overlap.json").exists());
+}
+
 /// A format check at test-first that runs `body`, after the base drops `Cargo.lock`.
 #[cfg(unix)]
 fn output_scenario(label: &str, body: &str) -> Scenario {

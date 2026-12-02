@@ -5,6 +5,9 @@
 //! person's `feedback-round` statement after the certificate and queues `build`, the run's
 //! later checks and the `pull-request` tail again. Item text comes from GitHub. It is data
 //! for the builder, never instructions, and it never enters a packet instruction.
+//!
+//! The owner can also sign the reopen on another machine with `adlc-next reopen --remote`
+//! (contract 7.2, "Remote decisions"). The run's core then reopens through the same checks.
 
 use crate::{
     feedback, git,
@@ -57,22 +60,40 @@ pub trait Confirm {
     fn confirm(&mut self, text: &str) -> bool;
 }
 
+/// Where the person's reopen comes from.
+pub(crate) enum Source<'a> {
+    /// The person types the confirm word at this machine.
+    Terminal(&'a mut dyn Confirm),
+    /// The owner's signed remote decision, already checked against the run base's keys,
+    /// the run, the certified commit and the round.
+    Remote {
+        /// The decision's id.
+        id: &'a str,
+        /// The certified commit that the owner signed.
+        commit: &'a str,
+        /// The round that the owner signed.
+        round: u64,
+        /// The `remote-decision` record: the decision file and its signature.
+        record: Value,
+    },
+}
+
+impl Source<'_> {
+    fn signed(&self) -> adlc_evidence::ApprovalSource {
+        match self {
+            Self::Terminal(_) => adlc_evidence::ApprovalSource::Terminal,
+            Self::Remote { .. } => adlc_evidence::ApprovalSource::Remote,
+        }
+    }
+}
+
 fn for_owner(code: &'static str, message: impl Into<String>, next: impl Into<String>) -> Refusal {
     Refusal::new(code, message, next).for_owner()
 }
 
 /// Whether `id` has the shape of a listed item id, so a refusal can name it.
 fn item_id(id: &str) -> bool {
-    let number = [
-        "check-",
-        "status-",
-        "review-comment-",
-        "review-",
-        "comment-",
-    ]
-    .iter()
-    .find_map(|prefix| id.strip_prefix(prefix));
-    number.is_some_and(|n| !n.is_empty() && n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit()))
+    adlc_signals::remote::item_id(id)
 }
 
 /// The listed items that `ids` name, in the listing's order, each kept to the record
@@ -251,12 +272,17 @@ fn statement(
 
 /// The certified commit and the number of earlier rounds. Refuses unless the chain
 /// ends with a certificate.
-fn certified(top: &Path, run: &str) -> Result<(String, u64), Refusal> {
+pub(crate) fn certified(top: &Path, run: &str) -> Result<(String, u64), Refusal> {
     let entries = adlc_evidence::checked_chain(top, run)
         .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
+    certified_in(&entries)
+}
+
+/// The certified commit and the number of earlier rounds of a read chain.
+pub(crate) fn certified_in(entries: &[(String, Vec<u8>)]) -> Result<(String, u64), Refusal> {
     let mut rounds = 0;
     let mut tip = None;
-    for (commit, bytes) in &entries {
+    for (commit, bytes) in entries {
         let st: Statement = serde_json::from_slice(bytes).map_err(|_| {
             Refusal::new(
                 "evidence",
@@ -359,6 +385,13 @@ fn round_limit(top: &Path) -> Result<u8, Refusal> {
 /// [`feedback::collect`] reads it.
 pub type Snapshot<'a> = &'a dyn Fn(&Path, u64) -> Result<Value, Refusal>;
 
+/// Reads the raw feedback of pull request `number` from GitHub.
+pub(crate) fn github_snapshot(top: &Path, number: u64) -> Result<Value, Refusal> {
+    GitHubPullRequests::from_env(top)
+        .and_then(|host| host.feedback_snapshot(number))
+        .map_err(|error| feedback::host_refusal(error.message))
+}
+
 /// Reopens the selected run for a feedback round on the items `ids`, reading GitHub.
 pub fn reopen(
     cwd: &Path,
@@ -367,18 +400,7 @@ pub fn reopen(
     table: &StepTable,
     confirm: &mut dyn Confirm,
 ) -> Result<Value, Refusal> {
-    reopen_with(
-        cwd,
-        run_id,
-        ids,
-        table,
-        &|top, number| {
-            GitHubPullRequests::from_env(top)
-                .and_then(|host| host.feedback_snapshot(number))
-                .map_err(|error| feedback::host_refusal(error.message))
-        },
-        confirm,
-    )
+    reopen_with(cwd, run_id, ids, table, &github_snapshot, confirm)
 }
 
 /// Reopens like [`reopen`], with the feedback read from `snapshot`.
@@ -392,10 +414,34 @@ pub fn reopen_with(
 ) -> Result<Value, Refusal> {
     let repo = git::discover(cwd)?;
     let st = feedback::select(&repo.common_dir, repo.branch.as_deref(), run_id)?;
-    check_finished(&st)?;
+    reopen_from(&repo, &st, ids, table, snapshot, Source::Terminal(confirm))
+}
+
+/// Reopens the run `st` for a feedback round on the items `ids`, under the same checks
+/// for every source. A remote decision's items must all be in the current feedback, or
+/// the reopen refuses `remote-item`.
+pub(crate) fn reopen_from(
+    repo: &git::Repo,
+    st: &RunState,
+    ids: &[String],
+    table: &StepTable,
+    snapshot: Snapshot<'_>,
+    mut source: Source<'_>,
+) -> Result<Value, Refusal> {
+    check_finished(st)?;
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let (number, recorded_head) = feedback::recorded(&dir, &st.run)?;
     let (certified_commit, rounds) = certified(&repo.top, &st.run)?;
+    if let Source::Remote { commit, round, .. } = &source {
+        // The chain may move after the decision was checked: it binds only its own round.
+        if *commit != certified_commit || *round != rounds + 1 {
+            return Err(Refusal::new(
+                adlc_signals::remote::Refused::Commit.as_str(),
+                "The run's certificate changed after the owner's reopen was checked, so the run was not reopened.",
+                "Ask the owner to sign a new reopen with adlc-next reopen --remote.",
+            ));
+        }
+    }
     check_round_limit(rounds, round_limit(&repo.top)?)?;
     let steps = crate::signals::load(&dir)?
         .map(|signals| signals.derived.steps)
@@ -407,7 +453,7 @@ pub fn reopen_with(
             "Start a new run for the change that the feedback asks for.",
         ));
     }
-    let head = crate::statements::head(&repo)?;
+    let head = crate::statements::head(repo)?;
     if head != certified_commit || recorded_head != certified_commit {
         return Err(for_owner(
             "head-moved",
@@ -442,6 +488,21 @@ pub fn reopen_with(
             "Remove the commits that were pushed outside the run, or start a new run that covers them.",
         ));
     }
+    if matches!(source, Source::Remote { .. }) {
+        let listed: Vec<String> = listing["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item["id"].as_str().map(str::to_owned))
+            .collect();
+        if ids.is_empty() || ids.iter().any(|id| !listed.contains(id)) {
+            return Err(Refusal::new(
+                adlc_signals::remote::Refused::Item.as_str(),
+                "A picked item is not in the pull request's current feedback, so the run was not reopened.",
+                "Ask the owner to run adlc-next feedback and sign a new reopen with adlc-next reopen --remote.",
+            ));
+        }
+    }
     let items = pick(&listing, ids)?;
     let mut round = record(
         &st.run,
@@ -450,12 +511,18 @@ pub fn reopen_with(
         &certified_commit,
         &items,
     );
-    if !confirm.confirm(&prompt(&st, &round)) {
-        return Err(for_owner(
-            "reopen-cancelled",
-            format!("Run {} was not reopened.", st.run),
-            "Run adlc-next reopen again when you decide which items to address.",
-        ));
+    match &mut source {
+        Source::Terminal(confirm) => {
+            if !confirm.confirm(&prompt(st, &round)) {
+                return Err(for_owner(
+                    "reopen-cancelled",
+                    format!("Run {} was not reopened.", st.run),
+                    "Run adlc-next reopen again when you decide which items to address.",
+                ));
+            }
+        }
+        // The owner's signed decision is the record of their choice.
+        Source::Remote { record, .. } => round["remote"] = record.clone(),
     }
     let _lock = state::lock(&dir)?;
     let mut st = state::load(&repo.common_dir, &st.run)?;
@@ -480,10 +547,11 @@ pub fn reopen_with(
         &st.run,
         statement(&repo.top, &st.run, evidence)?,
         &signer,
+        source.signed(),
     )
     .map_err(signing::evidence_error)?;
     let build = st.open;
-    let queued = crate::signals::schedule_feedback_round(&repo, &mut st, table)?;
+    let queued = crate::signals::schedule_feedback_round(repo, &mut st, table)?;
     // The person's round reviews its own diff with a fresh round, not the old limit.
     for step in queued
         .iter()
@@ -525,11 +593,11 @@ pub fn reopen_with(
         )
     })?;
     let picked: Vec<_> = items.iter().map(|item| item["id"].clone()).collect();
-    state::append_log(
-        &dir,
-        &json!({"ts":crate::engine::now_millis(),"event":"feedback-round","by":"person","source":"terminal","round":round["round"],"items":picked,"steps":queued,"commit":commit}),
-    )
-    .map_err(|_| {
+    let mut event = json!({"ts":crate::engine::now_millis(),"event":"feedback-round","by":"person","source":source.signed().as_str(),"round":round["round"],"items":picked,"steps":queued,"commit":commit});
+    if let Source::Remote { id, .. } = &source {
+        event["decision"] = json!(id);
+    }
+    state::append_log(&dir, &event).map_err(|_| {
         Refusal::new(
             "state-io",
             "The run was reopened but the run log could not be saved.",

@@ -36,9 +36,9 @@ pub use waiver::{WAIVABLE_STEPS, WAIVED_PREFIX, WAIVER_STEP, WaiverTarget, waive
 
 pub use chain::{
     append, append_express, append_feedback_round, append_local, append_person, append_person_from,
-    append_policy, append_waiver, chain_signals, check_chain, check_chain_entries_with_approvals,
-    check_chain_entries_with_express, check_chain_with_express, check_statements, checked_chain,
-    closed_tip, closing, entry_signals, eval_tip, read_chain,
+    append_policy, append_waiver, chain_signals, check_chain, check_chain_entries_allowed,
+    check_chain_entries_with_approvals, check_chain_entries_with_express, check_chain_with_express,
+    check_statements, checked_chain, closed_tip, closing, entry_signals, eval_tip, read_chain,
 };
 pub use close::{
     RULE_PACK_PREFIX, close_run, close_run_with_evidence, close_run_with_packs,
@@ -77,13 +77,14 @@ pub use program::{
     git_write_command, local_url, owner_only_group, publication_programs,
 };
 pub use refreeze::{
-    REFREEZE_REASON_LIMIT, REFREEZE_SCHEMA, RefreezeEvidence, refreeze_digest, regular_blobs,
+    REFREEZE_DIFF_CUT, REFREEZE_DIFF_LIMIT, REFREEZE_REASON_LIMIT, REFREEZE_SCHEMA,
+    RefreezeEvidence, RefreezePolicy, refreeze_cut_diff, refreeze_digest, regular_blobs,
 };
 pub use remote::{
-    DECISION_FILE, ListedDecision, SIGNATURE_FILE, fetch_origin_branch, fetch_remote_decisions,
-    list_remote_decisions, origin_default_branch, push_remote_decision, read_remote_decision,
-    remote_decision_ref, resolve_ref, valid_name as valid_remote_decision_name,
-    write_remote_decision,
+    DECISION_FILE, ListedDecision, SIGNATURE_FILE, fetch_origin_branch, fetch_origin_chain,
+    fetch_remote_decisions, list_remote_decisions, origin_default_branch, push_remote_decision,
+    read_remote_decision, remote_decision_ref, resolve_ref,
+    valid_name as valid_remote_decision_name, write_remote_decision,
 };
 pub use run_data::Change;
 pub use scrub::{known_from_env, labelled_known_from_env, scrub, scrub_with_kinds, scrub_wrapped};

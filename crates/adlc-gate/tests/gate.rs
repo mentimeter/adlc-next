@@ -653,8 +653,19 @@ impl Fixture {
                 )
             } else if *step == "plan-approval" {
                 append_person(&self.repo.0, ID, st, &Signer::Unsigned)
+            } else if *step == WAIVER_STEP && approver == "policy-waiver" {
+                // The human gate policy's waiver, after the model approver.
+                append_policy(&self.repo.0, ID, st, &Signer::Unsigned, Approver::Model)
             } else if *step == WAIVER_STEP {
                 append_waiver(&self.repo.0, ID, st, &Signer::Unsigned)
+            } else if *step == FEEDBACK_ROUND_STEP {
+                // `remote-reopen` writes each feedback round from a remote decision.
+                let source = if approver == "remote-reopen" {
+                    ApprovalSource::Remote
+                } else {
+                    ApprovalSource::Terminal
+                };
+                append_feedback_round(&self.repo.0, ID, st, &Signer::Unsigned, source)
             } else {
                 append(&self.repo.0, ID, st, &Signer::Unsigned)
             }
@@ -5124,6 +5135,234 @@ fn a_forged_replayed_or_misbound_remote_approval_fails_contract() {
     }
 }
 
+/// A remote decision that reopens `run` at `commit` for `round` on `items`, signed with
+/// `key`, as the `remote` record of a feedback round (contract §10, "Remote reopens").
+fn reopen_record(
+    key: &std::path::Path,
+    run: &str,
+    commit: &str,
+    round: u64,
+    items: &[&str],
+) -> serde_json::Value {
+    let decision = format!(
+        "{}\n",
+        json!({"schema":"adlc.remote/1","repository":"acme/app","run":run,"action":"reopen",
+            "question":format!("reopen-{}", &commit[..12]),"commit":commit,"round":round,"items":items,
+            "nonce":"00112233445566778899aabbccddeeff",
+            "issued":"2026-11-11T00:00:00Z","expires":"2026-11-13T00:00:00Z"})
+    );
+    let path = key.with_file_name("reopen.json");
+    std::fs::write(&path, &decision).unwrap();
+    let _ = std::fs::remove_file(key.with_file_name("reopen.json.sig"));
+    assert!(
+        std::process::Command::new("ssh-keygen")
+            .args(["-q", "-Y", "sign", "-n", REMOTE_NAMESPACE, "-f"])
+            .arg(key)
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let signature = std::fs::read_to_string(key.with_file_name("reopen.json.sig")).unwrap();
+    json!({"schema":"adlc.remote-record/1","id":adlc_signals::remote::id(decision.as_bytes()),
+        "decision":decision,"signature":signature})
+}
+
+/// A certified chain that `rounds` feedback rounds reopen, each on `items` and with a new
+/// certificate, against a base that lists `public` in `humanGates.grantKeys`. `remote`
+/// gives each round's `remote` record from the round number and the certified commit.
+/// `approver` `remote-reopen` writes the rounds with `Adlc-Approval-Source: remote`.
+fn reopen_report(
+    approver: &str,
+    public: &str,
+    rounds: u64,
+    items: &[&str],
+    remote: impl Fn(u64, &str) -> Option<serde_json::Value>,
+    host: &dyn HostVerifier,
+) -> Report {
+    let gates = json!({"level":"strict","grantKeys":[public]});
+    let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":gates})
+        .to_string();
+    let mut f = Fixture::new(&config);
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
+    let plan = head_covered(&f.repo.0, spec).hash();
+    let checks = adlc_ticket::approval::checks_hash(&adlc_ticket::spec::parse(spec).unwrap());
+    let certified = f.head.clone();
+    let mut records = Vec::new();
+    for round in 1..=rounds {
+        let mut record = json!({"schema":"adlc.feedback-round/1","run":ID,"round":round,
+            "pullRequest":{"number":7,"url":"https://github.com/acme/app/pull/7","headSha":certified},
+            "base":certified,"untrusted":true,
+            "items":items.iter().map(|id| json!({"id":id,"untrusted":true})).collect::<Vec<_>>()});
+        if let Some(value) = remote(round, &certified) {
+            record["remote"] = value;
+        }
+        let mut evidence = put_evidence(
+            &f.repo.0,
+            ID,
+            EvidenceKind::TestOutput,
+            record.to_string().as_bytes(),
+        )
+        .unwrap();
+        evidence.name = FEEDBACK_ROUND_EVIDENCE.into();
+        records.push(evidence);
+    }
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    for _ in 0..rounds {
+        steps.push(FEEDBACK_ROUND_STEP);
+        steps.extend_from_slice(&STEPS[1..]);
+    }
+    reuse_object_reads(|| {
+        f.chain_steps_by(&steps, true, approver, |index, st| {
+            if st.predicate.step == "plan-approval" {
+                st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+                st.predicate.evidence = plan_and_checks(plan.clone(), checks.clone());
+                st.predicate
+                    .evidence
+                    .push(entry(APPROVAL_SCHEMA_EVIDENCE, "adlc.approval/3".into()));
+            }
+            if st.predicate.step == FEEDBACK_ROUND_STEP {
+                let round = steps[..index]
+                    .iter()
+                    .filter(|step| **step == FEEDBACK_ROUND_STEP)
+                    .count();
+                st.predicate.evidence = vec![records[round].clone()];
+            }
+        })
+    });
+    f.run(Mode::Enforce, host, &Secret::new(String::new()))
+}
+
+#[test]
+fn a_remote_reopen_signed_by_a_listed_key_certifies_contract() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let items = ["review-comment-61", "check-31"];
+    let report = reopen_report(
+        "remote-reopen",
+        &public,
+        2,
+        &items,
+        |round, commit| Some(reopen_record(&key, ID, commit, round, &items)),
+        &RepoHost,
+    );
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    // A round from the terminal carries no remote decision.
+    let report = reopen_report("person", &public, 1, &items, |_, _| None, &RepoHost);
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+}
+
+#[test]
+fn a_forged_replayed_or_misbound_remote_reopen_fails_contract() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let Some((_other_folder, other_key, _)) = grant_key() else {
+        return;
+    };
+    let items = ["review-comment-61", "check-31"];
+    let other = "f".repeat(40);
+    // Each case: the approver, the rounds, each round's record, the host, and a part of
+    // the finding.
+    type Remote<'a> = Box<dyn Fn(u64, &str) -> Option<serde_json::Value> + 'a>;
+    let cases: Vec<(&str, u64, Remote<'_>, &dyn HostVerifier, &str)> = vec![
+        (
+            "remote-reopen",
+            1,
+            Box::new(|round, commit| Some(reopen_record(&other_key, ID, commit, round, &items))),
+            &RepoHost,
+            "does not verify with a key in humanGates.grantKeys",
+        ),
+        (
+            "remote-reopen",
+            1,
+            Box::new(|round, _| Some(reopen_record(&key, ID, &other, round, &items))),
+            &RepoHost,
+            "The run's certified commit is not the commit that the decision names",
+        ),
+        (
+            "remote-reopen",
+            1,
+            Box::new(|_, commit| Some(reopen_record(&key, ID, commit, 2, &items))),
+            &RepoHost,
+            "The decision opens feedback round 2",
+        ),
+        (
+            "remote-reopen",
+            1,
+            Box::new(|round, commit| Some(reopen_record(&key, ID, commit, round, &["comment-99"]))),
+            &RepoHost,
+            "A picked item is not in the pull request's current feedback",
+        ),
+        (
+            "remote-reopen",
+            1,
+            Box::new(|round, commit| Some(reopen_record(&key, ID, commit, round, &["check-31"]))),
+            &RepoHost,
+            "does not hold exactly the round and items that the owner signed",
+        ),
+        (
+            "remote-reopen",
+            1,
+            Box::new(|round, commit| Some(reopen_record(&key, OTHER_RUN, commit, round, &items))),
+            &RepoHost,
+            "for run T-01M9ZK3V7Q4X8N2B6D0R5WJ1YZ,",
+        ),
+        (
+            "remote-reopen",
+            1,
+            Box::new(|round, commit| Some(reopen_record(&key, ID, commit, round, &items))),
+            &Host("author@example.org"),
+            "repository of this run is unknown",
+        ),
+        (
+            "remote-reopen",
+            1,
+            Box::new(|round, commit| {
+                let mut record = reopen_record(&key, ID, commit, round, &items);
+                record["id"] = json!("remote-000000000000");
+                Some(record)
+            }),
+            &RepoHost,
+            "its id does not match",
+        ),
+        (
+            "remote-reopen",
+            2,
+            Box::new(|_, commit| Some(reopen_record(&key, ID, commit, 1, &items))),
+            &RepoHost,
+            "reopened an earlier round of this chain",
+        ),
+        (
+            "remote-reopen",
+            1,
+            Box::new(|_, _| None),
+            &RepoHost,
+            "holds no remote decision record",
+        ),
+        (
+            "person",
+            1,
+            Box::new(|round, commit| Some(reopen_record(&key, ID, commit, round, &items))),
+            &RepoHost,
+            "not Adlc-Approval-Source: remote",
+        ),
+    ];
+    for (approver, rounds, remote, host, needle) in cases {
+        let report = reopen_report(approver, &public, rounds, &items, remote, host);
+        assert_eq!(report.verdict, Verdict::Fail, "{needle}: {}", report.text);
+        assert!(report.text.contains(needle), "{needle}: {}", report.text);
+        assert!(
+            report.text.contains("The owner must reopen the run again."),
+            "{needle}: {}",
+            report.text
+        );
+    }
+}
+
 #[test]
 fn a_base_that_requires_remote_approvals_refuses_other_person_approvals_contract() {
     let Some((_folder, key, public)) = grant_key() else {
@@ -5280,4 +5519,514 @@ fn a_change_without_team_rules_needs_no_review_eval() {
     f.chain_steps(STEPS, true, |_, _| {});
     let r = f.report(Mode::Enforce);
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+/// The floor gates after the plan that the base config names, at `grant`.
+const FLOOR_GATES: &[&str] = &["waiver", "waiverNotBuilt", "reviewDecision", "refreeze"];
+
+/// A chain with a person's plan approval, `review` not run, and its waiver by
+/// `waiver` (`person` or `policy`), against a base that names the floor gates at
+/// `grant` and lists `public`. The certificate carries `record` and `run_grant`.
+/// `signals` are the run's signals.
+fn floor_report(
+    waiver: Option<&str>,
+    public: &str,
+    run_grant: Option<&serde_json::Value>,
+    record: serde_json::Value,
+    signals: &[&str],
+    mode: Mode,
+) -> Report {
+    let gates: serde_json::Map<String, serde_json::Value> = FLOOR_GATES
+        .iter()
+        .map(|gate| ((*gate).to_string(), json!("grant")))
+        .collect();
+    let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"autonomous","gates":gates,"grantKeys":[public]}}).to_string();
+    let mut f = Fixture::new(&config);
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
+    let covered = head_covered(&f.repo.0, spec);
+    let entry = |name: &str, value: &serde_json::Value| {
+        let mut entry = put_evidence(
+            &f.repo.0,
+            ID,
+            EvidenceKind::TestOutput,
+            value.to_string().as_bytes(),
+        )
+        .unwrap();
+        entry.name = name.into();
+        entry
+    };
+    let mut evidence = vec![entry("gate-record", &record)];
+    if let Some(run_grant) = run_grant {
+        evidence.push(entry("run-grant", run_grant));
+    }
+    let mut steps = vec!["plan-approval"];
+    match waiver {
+        Some(_) => steps.extend(not_run_review_steps(&[WAIVER_STEP])),
+        None => steps.extend_from_slice(STEPS),
+    }
+    let approver = if waiver == Some("policy") {
+        "policy-waiver"
+    } else {
+        "person"
+    };
+    let signals: Vec<String> = signals.iter().map(|id| (*id).to_string()).collect();
+    reuse_object_reads(|| {
+        f.chain_steps_by(&steps, true, approver, |_, st| {
+            st.predicate.signals = signals.clone();
+            if st.predicate.step == "plan-approval" {
+                st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+                st.predicate.evidence = vec![EvidenceRef {
+                    name: "approved-plan".into(),
+                    digest: covered.hash(),
+                }];
+            }
+            if waiver.is_some() {
+                not_run_review(&f, st);
+            }
+            if st.predicate.step == "certificate" {
+                st.predicate.evidence.extend(evidence.clone());
+            }
+        })
+    });
+    f.run(mode, &RepoHost, &Secret::new(String::new()))
+}
+
+fn floor_record(decisions: serde_json::Value) -> serde_json::Value {
+    let count = decisions.as_array().unwrap().len();
+    json!({"schema":"adlc.gate-record/1","counts":{"person":1,"policy":0,"grant":count},"decisions":decisions})
+}
+
+fn waiver_decision(id: &str) -> serde_json::Value {
+    json!({"gate":"waiver","question":"not-run-review","answer":"continue","approver":"model","grant":id,"reason":NOT_RUN_REASON})
+}
+
+const RUN_SIGNALS: &[&str] = &["behavior-change", "unclear-request"];
+
+#[test]
+fn a_policy_waiver_under_a_grant_passes_and_names_the_policy() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let grant = run_grant(&key, &grant_file(&["waiver"]));
+    let id = grant["id"].as_str().unwrap().to_string();
+    let report = floor_report(
+        Some("policy"),
+        &public,
+        Some(&grant),
+        floor_record(json!([waiver_decision(&id)])),
+        RUN_SIGNALS,
+        Mode::Enforce,
+    );
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    for line in [
+        format!(
+            "Step `review` did not run; the human gate policy (model, grant `{id}`) waived it. Reason: `{NOT_RUN_REASON}`\n"
+        ),
+        format!(
+            "Decided by the human gate policy (`model`, grant `{id}`): `waiver` for `not-run-review`: `continue`. Reason: `{NOT_RUN_REASON}`\n"
+        ),
+    ] {
+        assert!(report.text.contains(&line), "{line}: {}", report.text);
+    }
+}
+
+#[test]
+fn a_policy_waiver_that_its_grant_and_record_do_not_allow_fails_in_every_mode() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let grant = run_grant(&key, &grant_file(&["waiver"]));
+    let id = grant["id"].as_str().unwrap().to_string();
+    let other = run_grant(&key, &grant_file(&["reviewDecision"]));
+    let other_id = other["id"].as_str().unwrap().to_string();
+    let mut by_rules = waiver_decision(&id);
+    by_rules["approver"] = json!("rules");
+    let mut not_built = waiver_decision(&id);
+    not_built["gate"] = json!("waiverNotBuilt");
+    for (label, run_grant, record, signals) in [
+        (
+            "no decision",
+            Some(&grant),
+            floor_record(json!([])),
+            RUN_SIGNALS.to_vec(),
+        ),
+        (
+            "by the rules",
+            Some(&grant),
+            floor_record(json!([by_rules])),
+            RUN_SIGNALS.to_vec(),
+        ),
+        // A step that this version builds is a `waiver`, whatever the record says.
+        (
+            "another gate",
+            Some(&grant),
+            floor_record(json!([not_built])),
+            RUN_SIGNALS.to_vec(),
+        ),
+        // A grant that does not name `waiver` opens no waiver.
+        (
+            "out of scope",
+            Some(&other),
+            floor_record(json!([waiver_decision(&other_id)])),
+            RUN_SIGNALS.to_vec(),
+        ),
+        (
+            "no grant",
+            None,
+            floor_record(json!([waiver_decision(&id)])),
+            RUN_SIGNALS.to_vec(),
+        ),
+        // A change to the gate policy keeps every decision after the plan with a person.
+        (
+            "policy change",
+            Some(&grant),
+            floor_record(json!([waiver_decision(&id)])),
+            vec!["behavior-change", "unclear-request", "gate-policy-change"],
+        ),
+    ] {
+        for mode in [Mode::Warn, Mode::Enforce] {
+            let report = floor_report(
+                Some("policy"),
+                &public,
+                run_grant,
+                record.clone(),
+                &signals,
+                mode,
+            );
+            assert_eq!(
+                report.verdict,
+                Verdict::Fail,
+                "{label} {mode:?}: {}",
+                report.text
+            );
+            assert!(
+                report.text.contains("- The human gate policy waived `review`, but the waiver is not one that the trusted base and the run's valid grant open as waiver"),
+                "{label} {mode:?}: {}",
+                report.text
+            );
+            assert!(
+                !report.text.contains("the human gate policy (model"),
+                "{label} {mode:?}: {}",
+                report.text
+            );
+        }
+    }
+}
+
+#[test]
+fn review_and_refreeze_decisions_need_a_grant_then_the_model_approver() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let grant = run_grant(&key, &grant_file(&["reviewDecision", "refreeze"]));
+    let id = grant["id"].as_str().unwrap().to_string();
+    let decisions = json!([
+        {"gate":"reviewDecision","question":"handover-review","answer":"accept","approver":"model","grant":id,"reason":"Review reached its rounds limit."},
+        {"gate":"refreeze","question":"refreeze-unlock","answer":"unlock","approver":"model","grant":id,"reason":"The fixture did not run."}
+    ]);
+    let report = floor_report(
+        None,
+        &public,
+        Some(&grant),
+        floor_record(decisions.clone()),
+        RUN_SIGNALS,
+        Mode::Enforce,
+    );
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    for line in [
+        format!(
+            "Decided by the human gate policy (`model`, grant `{id}`): `reviewDecision` for `handover-review`: `accept`. Reason: `Review reached its rounds limit.`\n"
+        ),
+        format!(
+            "Decided by the human gate policy (`model`, grant `{id}`): `refreeze` for `refreeze-unlock`: `unlock`. Reason: `The fixture did not run.`\n"
+        ),
+    ] {
+        assert!(report.text.contains(&line), "{line}: {}", report.text);
+    }
+    let edited = |field: &str, value: serde_json::Value| {
+        let mut decisions = decisions.clone();
+        decisions[0][field] = value;
+        floor_record(decisions)
+    };
+    for (label, run_grant, record, signals) in [
+        (
+            "by the rules",
+            Some(&grant),
+            edited("approver", json!("rules")),
+            RUN_SIGNALS.to_vec(),
+        ),
+        (
+            "restart",
+            Some(&grant),
+            edited("answer", json!("restart")),
+            RUN_SIGNALS.to_vec(),
+        ),
+        (
+            "another handover",
+            Some(&grant),
+            edited("question", json!("handover-build")),
+            RUN_SIGNALS.to_vec(),
+        ),
+        (
+            "another gate",
+            Some(&grant),
+            edited("gate", json!("refreeze")),
+            RUN_SIGNALS.to_vec(),
+        ),
+        (
+            "no grant id",
+            Some(&grant),
+            edited("grant", serde_json::Value::Null),
+            RUN_SIGNALS.to_vec(),
+        ),
+        (
+            "no grant",
+            None,
+            floor_record(decisions.clone()),
+            RUN_SIGNALS.to_vec(),
+        ),
+        (
+            "trust root",
+            Some(&grant),
+            floor_record(decisions.clone()),
+            vec!["behavior-change", "unclear-request", "trust-root-change"],
+        ),
+    ] {
+        for mode in [Mode::Warn, Mode::Enforce] {
+            let report = floor_report(None, &public, run_grant, record.clone(), &signals, mode);
+            assert_eq!(
+                report.verdict,
+                Verdict::Fail,
+                "{label} {mode:?}: {}",
+                report.text
+            );
+            assert!(
+                report
+                    .text
+                    .contains("but only a person's grant and then the model approver settle it"),
+                "{label} {mode:?}: {}",
+                report.text
+            );
+        }
+    }
+}
+
+/// A re-freeze of `tests/behavior.rs` whose base holds that test when `at_base`, under a
+/// base that names `refreeze` at `grant` and lists `public`. Returns the fixture and the
+/// earlier `test-first` commit.
+fn policy_refrozen_fixture(public: &str, at_base: bool) -> (Fixture, String) {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc/changes").join(ID)).unwrap();
+    std::fs::create_dir_all(repo.0.join("tests")).unwrap();
+    if at_base {
+        repo.commit(
+            "tests/behavior.rs",
+            "#[test] fn behavior() { assert!(true); }\n",
+        );
+    }
+    let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"autonomous","gates":{"refreeze":"grant"},"grantKeys":[public]}});
+    let base = repo.commit(".adlc/config.json", &config.to_string());
+    let ticket = json!({"schema":"adlc.ticket/1","id":ID,"title":"Synthetic change","request":{"text":"Change behavior","source":{"kind":"test","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"}],"steps":STEPS,"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}}});
+    repo.commit(
+        &format!(".adlc/changes/{ID}/ticket.json"),
+        &ticket.to_string(),
+    );
+    let old_first = repo.commit(
+        "tests/behavior.rs",
+        "#[test] fn behavior() { assert!(false); }\n",
+    );
+    repo.commit("src.rs", "fn answer() -> u8 { 42 }\n");
+    let first = repo.commit(
+        "tests/behavior.rs",
+        "#[test] fn revised_behavior() { assert!(false); }\n",
+    );
+    let head = repo.commit("src.rs", "fn answer() -> u8 { 43 }\n");
+    (
+        Fixture {
+            repo,
+            base,
+            head,
+            first,
+            comments: FakeComments::default(),
+        },
+        old_first,
+    )
+}
+
+/// The chain of a policy re-freeze: `refreeze` evidence with a `policy` record that
+/// `edit` may change, and a certificate with `record` and the run grant.
+fn policy_refrozen_report(
+    f: &Fixture,
+    old_first: &str,
+    run_grant: &serde_json::Value,
+    record: serde_json::Value,
+    edit: impl FnOnce(&mut serde_json::Value),
+    mode: Mode,
+) -> Report {
+    let files = vec!["tests/behavior.rs".to_string()];
+    let diff = refreeze_cut_diff(&f.repo.0, old_first, &f.first, &files);
+    let id = run_grant["id"].as_str().unwrap().to_string();
+    let refreeze = refreeze_evidence(f, old_first, |value| {
+        value["policy"] = json!({"grant":id,"diff":diff});
+        edit(value);
+    });
+    let entry = |name: &str, value: &serde_json::Value| {
+        let mut entry = put_evidence(
+            &f.repo.0,
+            ID,
+            EvidenceKind::TestOutput,
+            value.to_string().as_bytes(),
+        )
+        .unwrap();
+        entry.name = name.into();
+        entry
+    };
+    let closing = vec![entry("gate-record", &record), entry("run-grant", run_grant)];
+    let mut steps = STEPS.to_vec();
+    steps.insert(1, "test-first");
+    f.chain_steps(&steps, true, |index, st| {
+        if index == 0 {
+            st.subject[0].digest = subject(&f.repo.0, old_first, Some(&f.base)).unwrap();
+        }
+        if index == 1 {
+            st.predicate.evidence.push(refreeze.clone());
+        }
+        if st.predicate.step == "certificate" {
+            st.predicate.evidence.extend(closing.clone());
+        }
+    });
+    f.run(mode, &RepoHost, &Secret::new(String::new()))
+}
+
+fn refreeze_accept(id: &str) -> serde_json::Value {
+    floor_record(json!([
+        {"gate":"refreeze","question":"refreeze-accept","answer":"accept","approver":"model","grant":id,"reason":"Fixed the fixture."}
+    ]))
+}
+
+#[test]
+fn a_policy_refreeze_keeps_its_diff_and_names_the_policy() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let grant = run_grant(&key, &grant_file(&["refreeze"]));
+    let id = grant["id"].as_str().unwrap().to_string();
+    let (f, old_first) = policy_refrozen_fixture(&public, true);
+    let report = policy_refrozen_report(
+        &f,
+        &old_first,
+        &grant,
+        refreeze_accept(&id),
+        |_| {},
+        Mode::Enforce,
+    );
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    assert!(
+        report.text.contains(&format!(
+            "Frozen tests changed at build with the human gate policy's confirmation (model, grant `{id}`). Reason: `{REFREEZE_REASON}`"
+        )),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn a_policy_refreeze_needs_its_decision_its_diff_and_a_test_from_the_base() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let grant = run_grant(&key, &grant_file(&["refreeze"]));
+    let id = grant["id"].as_str().unwrap().to_string();
+    // Without its decision in the gate-record: a violation, so warn fails too.
+    for mode in [Mode::Warn, Mode::Enforce] {
+        let (f, old_first) = policy_refrozen_fixture(&public, true);
+        let report = policy_refrozen_report(
+            &f,
+            &old_first,
+            &grant,
+            floor_record(json!([])),
+            |_| {},
+            mode,
+        );
+        assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
+        assert!(
+            report
+                .text
+                .contains("but the gate-record has no refreeze-accept decision"),
+            "{mode:?}: {}",
+            report.text
+        );
+    }
+    // A diff other than the change's, or a test file that the change added.
+    for (at_base, edit, expected) in [
+        (
+            true,
+            json!({"diff":"diff --git a/tests/other.rs b/tests/other.rs\n"}),
+            "has a policy diff that does not match the change",
+        ),
+        (
+            false,
+            json!({}),
+            "lets the human gate policy freeze again a test file that the change added",
+        ),
+    ] {
+        // A policy decision that is not allowed fails in `warn` too.
+        for mode in [Mode::Warn, Mode::Enforce] {
+            let (f, old_first) = policy_refrozen_fixture(&public, at_base);
+            let report = policy_refrozen_report(
+                &f,
+                &old_first,
+                &grant,
+                refreeze_accept(&id),
+                |value| {
+                    for (key, field) in edit.as_object().unwrap() {
+                        value["policy"][key] = field.clone();
+                    }
+                },
+                mode,
+            );
+            assert_eq!(
+                report.verdict,
+                Verdict::Fail,
+                "{expected} {mode:?}: {}",
+                report.text
+            );
+            assert!(
+                report.text.contains(&format!(
+                    "- The human gate policy froze the tests again, but its re-freeze evidence {expected}; a person must decide in a new run."
+                )),
+                "{expected} {mode:?}: {}",
+                report.text
+            );
+            assert!(
+                !report.text.contains("the human gate policy's confirmation"),
+                "{}",
+                report.text
+            );
+        }
+    }
+    // A policy accept in the gate-record with evidence that names no policy: the comment
+    // would call it the owner's, so it is a violation.
+    for mode in [Mode::Warn, Mode::Enforce] {
+        let (f, old_first) = policy_refrozen_fixture(&public, true);
+        let report = policy_refrozen_report(
+            &f,
+            &old_first,
+            &grant,
+            refreeze_accept(&id),
+            |value| {
+                value.as_object_mut().unwrap().remove("policy");
+            },
+            mode,
+        );
+        assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
+        assert!(
+            report
+                .text
+                .contains("but no re-freeze evidence names the policy"),
+            "{mode:?}: {}",
+            report.text
+        );
+    }
 }

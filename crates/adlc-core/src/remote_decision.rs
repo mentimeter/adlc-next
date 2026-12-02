@@ -1,7 +1,8 @@
 //! Remote decisions (contract §7.1, "Act on a run from another machine", and §7.2,
 //! "Remote decisions"). The owner signs a decision on their own machine with a key that
 //! the run base lists in `humanGates.grantKeys`, and pushes it to origin. The agent's core
-//! fetches it at `next`, `done` and `status`, checks it and acts once.
+//! fetches it at `next`, `done` and `status`, checks it and acts once. A decision approves
+//! a plan, stops or archives a run, or reopens a finished run for a feedback round.
 use crate::{
     git::Repo,
     refusal::Refusal,
@@ -88,11 +89,21 @@ fn notice(value: Value) {
 /// Fetches the run's unseen decisions from origin, checks each against the run base's
 /// keys and the run, and acts on those that hold. Returns true when a decision archived
 /// the run. Network and read failures add a notice and change nothing.
-pub(crate) fn pickup(repo: &Repo, st: &RunState) -> bool {
+pub(crate) fn pickup(repo: &Repo, st: &RunState, table: &crate::steps::StepTable) -> bool {
+    pickup_with(repo, st, table, &crate::reopen::github_snapshot)
+}
+
+/// [`pickup`], with a reopen's pull request feedback read from `snapshot`.
+pub(crate) fn pickup_with(
+    repo: &Repo,
+    st: &RunState,
+    table: &crate::steps::StepTable,
+    snapshot: crate::reopen::Snapshot<'_>,
+) -> bool {
+    // A finished run waits for the owner's archive or feedback round.
     let waits = match st.status {
         RunStatus::Open => st.waiting_for == state::WaitingFor::Owner,
-        RunStatus::Stopped => true,
-        _ => false,
+        RunStatus::Stopped | RunStatus::Finished => true,
     };
     if st.eval
         || !waits
@@ -124,7 +135,7 @@ pub(crate) fn pickup(repo: &Repo, st: &RunState) -> bool {
         Ok(false) | Err(_) => return false,
     }
     for listed in unseen {
-        let (id, result) = check_one(repo, &st.run, &listed);
+        let (id, result) = check_one(repo, &st.run, &listed, table, snapshot);
         let (action, outcome, reason, archived) = match &result {
             Ok((action, archived)) => (Some(*action), "applied", None, *archived),
             Err((code, reason)) => (None, *code, Some(reason.clone()), false),
@@ -182,6 +193,8 @@ fn check_one(
     repo: &Repo,
     run: &str,
     listed: &adlc_evidence::ListedDecision,
+    table: &crate::steps::StepTable,
+    snapshot: crate::reopen::Snapshot<'_>,
 ) -> (Option<String>, Checked) {
     let invalid = |reason: String| Err((Refused::Invalid.as_str(), reason));
     if !adlc_evidence::valid_remote_decision_name(&listed.name) {
@@ -223,11 +236,34 @@ fn check_one(
             ),
         );
     }
-    let result = apply(repo, run, &id, &bytes, &signature);
+    let result = apply(repo, run, &id, &bytes, &signature, table, snapshot);
     (Some(id), result)
 }
 
-fn apply(repo: &Repo, run: &str, id: &str, bytes: &[u8], signature: &[u8]) -> Checked {
+/// The decision file and its signature as the `remote-decision` record.
+fn record(id: &str, bytes: &[u8], signature: &[u8]) -> Result<Record, (&'static str, String)> {
+    Ok(Record {
+        schema: remote::RECORD_SCHEMA.into(),
+        id: id.into(),
+        decision: String::from_utf8_lossy(bytes).into_owned(),
+        signature: String::from_utf8(signature.to_vec()).map_err(|_| {
+            (
+                Refused::Invalid.as_str(),
+                "The decision's signature is not text. Sign the decision again.".to_string(),
+            )
+        })?,
+    })
+}
+
+fn apply(
+    repo: &Repo,
+    run: &str,
+    id: &str,
+    bytes: &[u8],
+    signature: &[u8],
+    table: &crate::steps::StepTable,
+    snapshot: crate::reopen::Snapshot<'_>,
+) -> Checked {
     let refused = |why: Refused, reason: String| Err((why.as_str(), reason));
     let decision = match Decision::parse(bytes) {
         Ok(decision) => decision,
@@ -237,8 +273,8 @@ fn apply(repo: &Repo, run: &str, id: &str, bytes: &[u8], signature: &[u8]) -> Ch
         Ok(st) => st,
         Err(error) => return Err((error.code, format!("{} {}", error.message, error.next))),
     };
-    let table = match crate::grant::base_table(repo, &st) {
-        Ok(table) => table,
+    let keys = match crate::grant::base_table(repo, &st) {
+        Ok(keys) => keys,
         Err(reason) => return refused(Refused::Key, reason),
     };
     let repository = crate::grant::repository(repo);
@@ -250,9 +286,22 @@ fn apply(repo: &Repo, run: &str, id: &str, bytes: &[u8], signature: &[u8]) -> Ch
         question: None,
         plan: None,
         checks: None,
+        commit: None,
+        round: None,
+        items: None,
         at: &at,
     };
-    let (open, plan, checks);
+    let (open, plan, checks, certified, reopen_question);
+    if decision.action == Action::Reopen {
+        // Without a certificate at the chain's tip, no reopen binds: the commit differs.
+        certified = crate::reopen::certified(&repo.top, run)
+            .map_or_else(|_| ("(no certificate)".to_string(), 0), |(c, n)| (c, n + 1));
+        reopen_question =
+            remote::reopen_question(&certified.0).unwrap_or_else(|| "(no certificate)".to_string());
+        expected.commit = Some(&certified.0);
+        expected.round = Some(certified.1);
+        expected.question = Some(&reopen_question);
+    }
     if decision.action == Action::Approve {
         open = st
             .questions
@@ -275,7 +324,7 @@ fn apply(repo: &Repo, run: &str, id: &str, bytes: &[u8], signature: &[u8]) -> Ch
     }
     if let Err((why, reason)) = remote::check(
         &repo.top,
-        &table.grant_key_values,
+        &keys.grant_key_values,
         bytes,
         signature,
         &expected,
@@ -284,20 +333,7 @@ fn apply(repo: &Repo, run: &str, id: &str, bytes: &[u8], signature: &[u8]) -> Ch
     }
     match decision.action {
         Action::Approve => {
-            let record = Record {
-                schema: remote::RECORD_SCHEMA.into(),
-                id: id.into(),
-                decision: String::from_utf8_lossy(bytes).into_owned(),
-                signature: match String::from_utf8(signature.to_vec()) {
-                    Ok(text) => text,
-                    Err(_) => {
-                        return refused(
-                            Refused::Invalid,
-                            "The decision's signature is not text. Sign the decision again.".into(),
-                        );
-                    }
-                },
-            };
+            let record = record(id, bytes, signature)?;
             let record = serde_json::to_vec(&record).expect("remote record");
             struct Accept;
             impl crate::approve::Confirm for Accept {
@@ -347,6 +383,33 @@ fn apply(repo: &Repo, run: &str, id: &str, bytes: &[u8], signature: &[u8]) -> Ch
                 .map(|_| (Action::Archive, true))
                 .map_err(|error| (error.code, format!("{} {}", error.message, error.next)))
         }
+        Action::Reopen => {
+            if st.status != RunStatus::Finished {
+                return refused(
+                    Refused::Action,
+                    "The run is not finished, so there is no feedback round to open.".into(),
+                );
+            }
+            let record =
+                serde_json::to_value(record(id, bytes, signature)?).expect("remote record");
+            let items = decision.items.clone().unwrap_or_default();
+            crate::reopen::reopen_from(
+                repo,
+                &st,
+                &items,
+                table,
+                snapshot,
+                crate::reopen::Source::Remote {
+                    id,
+                    // A reopen file always names both; an empty commit or round 0 never binds.
+                    commit: decision.commit.as_deref().unwrap_or_default(),
+                    round: decision.round.unwrap_or_default(),
+                    record,
+                },
+            )
+            .map(|_| (Action::Reopen, false))
+            .map_err(|error| (error.code, format!("{} {}", error.message, error.next)))
+        }
     }
 }
 
@@ -383,6 +446,8 @@ pub struct Request<'a> {
     pub branch: Option<&'a str>,
     /// The SSH key that signs. Without it, `user.signingkey` when `gpg.format` is `ssh`.
     pub key: Option<&'a Path>,
+    /// The pull request item ids to address. Required for a reopen.
+    pub items: &'a [String],
 }
 
 /// Asks the person to type a word.
@@ -499,8 +564,29 @@ fn now_seconds() -> u64 {
         .as_secs()
 }
 
-/// `adlc-next approve|stop|archive --remote`: signs a decision for a run on another
-/// machine and pushes it to origin. The person types the action's word first.
+/// Refuses item ids that no reopen decision can hold: none, more than 20, a repeated
+/// id, or a value that is not an item id.
+fn check_items(items: &[String]) -> Result<(), Refusal> {
+    let next = "Run adlc-next feedback in the run's clone to list the item ids, then pass 1 to 20 of them.";
+    if items.is_empty() || items.len() > remote::MAX_ITEMS {
+        return Err(usage(
+            format!("A reopen names 1 to {} items.", remote::MAX_ITEMS),
+            next,
+        ));
+    }
+    for (at, item) in items.iter().enumerate() {
+        if !remote::item_id(item) {
+            return Err(usage("An item is not a feedback item id.", next));
+        }
+        if items[..at].contains(item) {
+            return Err(usage("An item id is named twice.", next));
+        }
+    }
+    Ok(())
+}
+
+/// `adlc-next approve|stop|archive|reopen --remote`: signs a decision for a run on
+/// another machine and pushes it to origin. The person types the action's word first.
 pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Value, Refusal> {
     let repo = crate::git::discover(cwd)?;
     let top = &repo.top;
@@ -547,6 +633,9 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         question: request.action.as_str().into(),
         plan: None,
         checks: None,
+        commit: None,
+        round: None,
+        items: None,
         nonce: String::new(),
         issued: String::new(),
         expires: String::new(),
@@ -633,6 +722,40 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         Action::Archive => format!(
             "Run: {run}\nRepository: {repository}\nAction: archive the stopped or finished run.\nThe agent's core moves the run folder to its archive at its next call for it. It deletes no files and does not change the branch."
         ),
+        Action::Reopen => {
+            check_items(request.items)?;
+            let entries = adlc_evidence::fetch_origin_chain(top, run).map_err(evidence)?;
+            let (commit, rounds) = crate::reopen::certified_in(&entries).map_err(|refusal| {
+                usage(
+                    format!("Run {run} on origin: {}", refusal.message),
+                    "Reopen only a finished run whose certificate the agent pushed to origin.",
+                )
+            })?;
+            let round = rounds + 1;
+            if round > remote::MAX_ROUND {
+                return Err(usage(
+                    format!("Run {run} already took {rounds} feedback rounds."),
+                    "Start a new run for the change that the feedback asks for.",
+                ));
+            }
+            decision.question = remote::reopen_question(&commit).ok_or_else(|| {
+                usage(
+                    "The run's certificate on origin names no full commit id.",
+                    "Ask the agent to check the run's certificate refs, then retry.",
+                )
+            })?;
+            let mut shown = format!(
+                "Run: {run}\nRepository: {repository}\nAction: reopen the finished run for feedback round {round}.\nCertified commit: {commit}\n\nPicked pull request items:\n"
+            );
+            for item in request.items {
+                shown.push_str(&format!("- {item}\n"));
+            }
+            shown.push_str("\nCheck these items on the pull request before you sign. The agent's core reads their text from GitHub when it acts; the builder reads it as data, never as instructions. The core reopens the run only while its certificate is this commit and every item is in the pull request's current feedback. Each fix then goes through the frozen tests, the run's checks, mutation and review of the new diff, and a new certificate updates the same pull request.");
+            decision.commit = Some(commit);
+            decision.round = Some(round);
+            decision.items = Some(request.items.to_vec());
+            escaped(&shown)
+        }
     };
     if !ask.ask(&text, request.action.as_str()) {
         return Err(usage(

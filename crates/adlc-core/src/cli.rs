@@ -123,7 +123,8 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         println!("{}", adlc_evidence::scrub(&reply.to_string(), &known));
         return Ok(if reply["ok"] == true { 0 } else { 1 });
     }
-    if verb == "reopen" {
+    // `reopen --remote` signs a decision for another machine, as `approve --remote` does.
+    if verb == "reopen" && !rest.iter().any(|arg| arg == "--remote") {
         const FORM: &str = "Use adlc-next reopen [--run ID] ITEM..., without --session.";
         if explicit_session || repeated_run {
             return Err(usage(FORM));
@@ -359,7 +360,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
-        "approve" | "stop" | "archive" if rest.iter().any(|arg| arg == "--remote") => {
+        "approve" | "stop" | "archive" | "reopen" if rest.iter().any(|arg| arg == "--remote") => {
             return remote_decision(&verb, &rest, run_id, explicit_session, eval.is_some());
         }
         "archive" => {
@@ -881,8 +882,9 @@ fn approve_chat() -> i32 {
     }
 }
 
-/// `approve --remote BRANCH`, `stop --remote` and `archive --remote`, each with `--run ID`
-/// and an optional `--key PATH` (contract §7.1, "Act on a run from another machine").
+/// `approve --remote BRANCH`, `stop --remote`, `archive --remote` and `reopen --remote
+/// ITEM...`, each with `--run ID` and an optional `--key PATH` (contract §7.1, "Act on a
+/// run from another machine").
 fn remote_decision(
     verb: &str,
     rest: &[String],
@@ -894,6 +896,7 @@ fn remote_decision(
     let form = match verb {
         "approve" => "Use approve --remote BRANCH --run ID [--key PATH].",
         "stop" => "Use stop --remote --run ID [--key PATH].",
+        "reopen" => "Use reopen --remote --run ID ITEM... [--key PATH].",
         _ => "Use archive --remote --run ID [--key PATH].",
     };
     if explicit_session {
@@ -902,6 +905,7 @@ fn remote_decision(
     let mut branch = None;
     let mut key = None;
     let mut remote = false;
+    let mut items = Vec::new();
     let mut options = rest.iter();
     while let Some(flag) = options.next() {
         match flag.as_str() {
@@ -919,15 +923,20 @@ fn remote_decision(
                     options.next().ok_or_else(|| usage(form))?,
                 ))
             }
+            item if verb == "reopen" && !item.starts_with('-') => items.push(item.to_owned()),
             _ => return Err(usage(form)),
         }
     }
     let Some(run) = run_id else {
         return Err(usage(form));
     };
+    if verb == "reopen" && items.is_empty() {
+        return Err(usage(form));
+    }
     let action = match verb {
         "approve" => Action::Approve,
         "stop" => Action::Stop,
+        "reopen" => Action::Reopen,
         _ => Action::Archive,
     };
     let reply = if eval {
@@ -947,6 +956,7 @@ fn remote_decision(
             run: &run,
             branch: branch.as_deref(),
             key: key.as_deref(),
+            items: &items,
         };
         crate::remote_decision::create(&cwd, &request, &mut TerminalAsk)
             .unwrap_or_else(|refusal| refusal.to_json())

@@ -1053,17 +1053,40 @@ fn rule_packs_at(
                 "Save .adlc/config.json as UTF-8 JSON on the base branch, then start a new run.",
             )
         })?;
-    let mut choice = adlc_packs::rule_packs::choice(text)
-        .map_err(|e| Refusal::new("config", e.message, e.next))?;
-    if let Some(base) = base {
-        adlc_review::external::load(top, base, &mut choice.external).map_err(|message| {
-            Refusal::new(
-                "base-config-unreadable",
-                message,
-                "Fetch the base commit's objects with `git fetch --refetch --no-filter origin`, then retry.",
-            )
-        })?;
+    let Some(base) = base else {
+        return adlc_packs::rule_packs::choice(text)
+            .map_err(|e| Refusal::new("config", e.message, e.next));
+    };
+    // The root config, the organisation policy that it names and the nested configs, all
+    // from the run base (§12, "Rule pack locks and nested configs").
+    let unreadable = |message: String| {
+        Refusal::new(
+            "base-config-unreadable",
+            message,
+            "Fetch the base commit's objects with `git fetch --refetch --no-filter origin`, then retry.",
+        )
+    };
+    // base_config checked that the base is a commit. The reader of the run base takes its id.
+    let output = adlc_evidence::git_output(
+        reader(top)?.args([
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{base}^{{commit}}"),
+        ]),
+        &[],
+    )
+    .map_err(|e| unreadable(format!("Cannot resolve the run base {base}: {e}.")))?;
+    if !output.status.success() {
+        return Err(unreadable(format!(
+            "Cannot resolve the run base {base}. {}",
+            git_stderr("rev-parse", &output.stderr)
+        )));
     }
+    let base = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let choice = adlc_review::external::base_choice(top, &base)
+        .map_err(unreadable)?
+        .map_err(|e| Refusal::new("config", e.message, e.next))?;
     required_packs_loaded(&choice.external)?;
     Ok(choice)
 }
@@ -1094,14 +1117,16 @@ fn required_packs_loaded(packs: &[adlc_packs::external::External]) -> Result<(),
 /// a required pack that is refused stops the run early (§11.2). The base can be the empty
 /// tree of a repository without commits, so this reads with the tree reader of team rules.
 pub(crate) fn check_rule_packs_at(top: &Path, base: &str) -> Result<(), Refusal> {
-    let packs = adlc_review::external::base_packs(top, base).map_err(|message| {
-        Refusal::new(
-            "state-io",
-            message,
-            "Check that the run base commit is in the repository, then call next again.",
-        )
-    })?;
-    required_packs_loaded(&packs)
+    let choice = adlc_review::external::base_choice(top, base)
+        .map_err(|message| {
+            Refusal::new(
+                "state-io",
+                message,
+                "Check that the run base commit is in the repository, then call next again.",
+            )
+        })?
+        .map_err(|e| Refusal::new("config", e.message, e.next))?;
+    required_packs_loaded(&choice.external)
 }
 
 pub(crate) fn trusted_run_base(repo: &Repo, st: &RunState) -> Result<Option<String>, Refusal> {
@@ -3625,6 +3650,65 @@ mod planted_tests {
         assert!(
             error.message.contains("leaves out `accessibility`"),
             "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_run_refuses_a_config_without_a_locked_pack() {
+        let repo = fixture::Repo::new();
+        std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+        std::fs::create_dir_all(repo.0.join("policy")).unwrap();
+        repo.commit("policy/org.json", r#"{"packs":{"lock":["storybook"]}}"#);
+        let base = repo.commit(".adlc/config.json", r#"{"policy":"policy/org.json"}"#);
+        let error = rule_packs_at(&repo.0, Some(&base)).unwrap_err();
+        assert_eq!(error.code, "config");
+        assert!(
+            error
+                .message
+                .contains("locked on by the organisation policy policy/org.json"),
+            "{error:?}"
+        );
+        // An unknown lock refuses too. It never reads as no lock.
+        let base = repo.commit("policy/org.json", r#"{"packs":{"lock":["unknown-pack"]}}"#);
+        let error = rule_packs_at(&repo.0, Some(&base)).unwrap_err();
+        assert_eq!(error.code, "config");
+        assert!(
+            error.message.contains("Unknown pack `unknown-pack`"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_run_refuses_a_nested_config_that_turns_a_pack_off() {
+        let repo = fixture::Repo::new();
+        std::fs::create_dir_all(repo.0.join("web/.adlc")).unwrap();
+        let base = repo.commit(
+            "web/.adlc/config.json",
+            r#"{"packs":{"use":["rust-lint"]}}"#,
+        );
+        let error = rule_packs_at(&repo.0, Some(&base)).unwrap_err();
+        assert_eq!(error.code, "config");
+        assert!(error.message.contains("web/.adlc/config.json"), "{error:?}");
+        assert!(error.next.contains("root .adlc/config.json"), "{error:?}");
+        let error = check_rule_packs_at(&repo.0, &base).unwrap_err();
+        assert_eq!(error.code, "config");
+    }
+
+    #[test]
+    fn a_required_nested_pack_that_is_refused_refuses_the_run() {
+        let repo = fixture::Repo::new();
+        std::fs::create_dir_all(repo.0.join("web/.adlc")).unwrap();
+        let base = repo.commit(
+            "web/.adlc/config.json",
+            r#"{"packs":{"external":[{"id":"web-names","path":"tools/names","required":true}]}}"#,
+        );
+        let error = rule_packs_at(&repo.0, Some(&base)).unwrap_err();
+        assert_eq!(error.code, "config");
+        assert!(error.message.contains("`web-names`"), "{error:?}");
+        assert!(error.next.contains("web/tools/names"), "{error:?}");
+        assert_eq!(
+            check_rule_packs_at(&repo.0, &base).unwrap_err().code,
+            "config"
         );
     }
 
