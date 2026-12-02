@@ -101,6 +101,7 @@ pub(crate) struct Slot {
     holder: String,
     guard: Option<Guard>,
     busy: Option<String>,
+    note: Option<PathBuf>,
 }
 
 impl Slot {
@@ -116,7 +117,14 @@ impl Slot {
             holder: holder.into(),
             guard,
             busy,
+            note: None,
         }
+    }
+
+    /// Records each wait in `run_dir`, so the dashboard can show it while it lasts.
+    pub(crate) fn noting_in(mut self, run_dir: &Path) -> Slot {
+        self.note = Some(run_dir.join(WAIT_NOTE));
+        self
     }
 
     /// What the check may wait for, when another run holds the lock.
@@ -127,7 +135,18 @@ impl Slot {
     /// Waits for a busy lock, up to `cap`, before work that always runs commands.
     pub(crate) fn hold(&mut self, cap: Duration) -> Result<(), Refusal> {
         if self.busy.take().is_some() {
-            self.guard = acquire(&self.dir, &self.holder, cap, &mut |_| {})?;
+            let note = self.note.as_deref();
+            let result = crate::timing::machine_wait(|| {
+                acquire(&self.dir, &self.holder, cap, &mut |text| {
+                    if let Some(note) = note {
+                        write_note(note, text);
+                    }
+                })
+            });
+            if let Some(note) = note {
+                let _ = std::fs::remove_file(note);
+            }
+            self.guard = result?;
         }
         Ok(())
     }
@@ -151,6 +170,32 @@ impl Slot {
         self.hold(cap)?;
         Ok(check())
     }
+}
+
+const WAIT_NOTE: &str = "machine-wait.json";
+
+fn write_note(path: &Path, text: &str) {
+    let note = serde_json::json!({"since": crate::engine::now_millis(), "holder": text});
+    let _ = std::fs::write(path, note.to_string());
+}
+
+/// A wait that the run in `run_dir` is in now: when it began and what it waits for.
+/// A note older than [`WAIT_CAP`] is left over from a run that died, so it is ignored.
+pub(crate) fn waiting(run_dir: &Path, now: u64) -> Option<(u64, String)> {
+    let note: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(run_dir.join(WAIT_NOTE)).ok()?).ok()?;
+    let since = note["since"].as_u64()?;
+    let age = now.saturating_sub(since);
+    if age > WAIT_CAP.as_millis() as u64 + 60_000 {
+        return None;
+    }
+    let holder: String = note["holder"]
+        .as_str()?
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(2 * HOLDER_LIMIT)
+        .collect();
+    Some((since, holder))
 }
 
 /// The holder note is free text from another process: keep one short line.

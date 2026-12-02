@@ -70,6 +70,70 @@ fn timing_fields_do_not_change_the_snapshot() {
     );
 }
 
+#[test]
+fn a_run_that_waits_for_the_machine_shows_the_wait_and_the_holder() {
+    let (path, common, st) = fixture("dashboard-machine-wait");
+    let dir = state::run_dir(&common, &st.run);
+    std::fs::write(
+        dir.join("machine-wait.json"),
+        json!({"since": NOW - 7_000, "holder": "Run T-other at build holds it."}).to_string(),
+    )
+    .unwrap();
+    let value = serde_json::to_value(snapshot(&path, false)).unwrap();
+    let row = &value["runs"][0];
+    assert_eq!(row["state"], "working", "{row}");
+    assert_eq!(row["machineWait"]["since"], NOW - 7_000, "{row}");
+    assert_eq!(
+        row["machineWait"]["holder"], "Run T-other at build holds it.",
+        "{row}"
+    );
+    assert!(row.get("mutantLeftover").is_none(), "{row}");
+    // A note that outlived the longest wait comes from a run that died.
+    std::fs::write(
+        dir.join("machine-wait.json"),
+        json!({"since": NOW - 3_600_000, "holder": "Run T-other at build holds it."}).to_string(),
+    )
+    .unwrap();
+    let value = serde_json::to_value(snapshot(&path, false)).unwrap();
+    assert!(value["runs"][0].get("machineWait").is_none(), "{value}");
+}
+
+#[test]
+fn a_run_with_a_leftover_mutant_shows_it_like_status() {
+    let (path, common, mut st) = fixture("dashboard-leftover-mutant");
+    st.branch = git::discover(&path).unwrap().branch;
+    save(&common, &st, NOW - 60_000);
+    let dir = state::run_dir(&common, &st.run);
+    let original = b"fn note() -> bool { 1 < 2 }\n";
+    let mutant = b"fn note() -> bool { 1 <= 2 }\n";
+    std::fs::create_dir_all(path.join("src")).unwrap();
+    std::fs::write(path.join("src/note.rs"), mutant).unwrap();
+    std::fs::create_dir_all(dir.join("mutation")).unwrap();
+    std::fs::write(dir.join("mutation/restore.bin"), original).unwrap();
+    let sha = |bytes: &[u8]| -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    std::fs::write(
+        dir.join("mutation/restore.json"),
+        json!({"file":"src/note.rs","originalSha256":sha(original),"mutantSha256":sha(mutant)})
+            .to_string(),
+    )
+    .unwrap();
+    let value = serde_json::to_value(snapshot(&path, false)).unwrap();
+    let leftover = &value["runs"][0]["mutantLeftover"];
+    assert_eq!(leftover["file"], "src/note.rs", "{value}");
+    assert_eq!(leftover["state"], "mutant", "{value}");
+    assert!(leftover["next"].as_str().unwrap().contains("src/note.rs"));
+    // Once the file holds the original, the row has no marker.
+    std::fs::write(path.join("src/note.rs"), original).unwrap();
+    let value = serde_json::to_value(snapshot(&path, false)).unwrap();
+    assert!(value["runs"][0].get("mutantLeftover").is_none(), "{value}");
+}
+
 fn sample() -> RunState {
     serde_json::from_value(json!({"run":RUN,"request":"Add a synthetic note","branch":"topic","session":"child","open":1,"status":"open","flail":{},"waiting_for":"agent","questions":[],"answers":[]})).unwrap()
 }

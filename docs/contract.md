@@ -535,6 +535,20 @@ The planner predicts these changes instead of leaving them for `build` to find:
   removed client, a changed default.
 - The planner brief says so.
 
+At `plan` and `questions`, the core searches for existing tests that use a name in the spec. The search is in
+[`affected_tests.rs`](../crates/adlc-core/src/affected_tests.rs). Its result is a hint, not proof.
+
+- The names come from the spec's inline code spans of one word, outside fenced blocks and `Check N:` lines.
+  - A file path gives its file stem. A path that is a test file gives no name.
+  - A flag such as `--legacy-rows` gives the name without its dashes.
+  - Other names must look like code: they hold `_`, `-`, a digit, or a capital letter after the first character.
+  - A name has at least 4 characters. The search uses the first 32 names.
+- The core searches the test files committed at `HEAD` for each name as literal text. It skips `.adlc/`.
+- It refuses the step when a found file is neither listed under `## Changed tests` nor kept under `### Test plan` as
+  ``Unchanged: `<test file>`: <reason>``. A kept line needs a reason.
+- The refusal names at most 20 files, each with one name that it uses. When the search stops early, the next
+  action says so and asks the planner to read the other tests too.
+
 The check of changed tests before each checked step (§6) is the safety net. A listed change needs no new question. An
 unlisted change stops the run.
 
@@ -1684,6 +1698,47 @@ The pinning tests are `owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_pa
 `refreeze_refuses_tests_that_pass_on_the_code_frozen_at_test_first` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
 
+#### `build`: a failed test command
+
+A test can fail under load and pass on the next run. Such a failure must not spend a try or make the agent change
+code that did not cause it. So when a selected test command fails at `build`, the core can rerun only the failed test
+files, once. A pass on that rerun is a **flaky pass**, never a plain pass.
+
+The core reruns a failed test command only when all of these hold:
+
+- The command exited with a nonzero exit code. A command that the core stopped at its time limit, or that ended by a
+  signal, gets no rerun. The tests after the stop never ran.
+- The language pack can select the failed test files from the command's output (§11.1, "Rerun of failed test files").
+- No failed test file is a test that `test-first` or `base-proof` froze, and none is a test file that the run's
+  change adds or edits. A failure of the run's own tests is always a real failure.
+
+The rerun runs the pack's rerun command under the same step budget. Its log is `output/build/<id>-rerun.log`, such as
+`output/build/test-rerun.log`.
+
+| Rerun | Result |
+|---|---|
+| Not allowed | The first failure refuses `not-ready` and counts as a try. |
+| Fails, or cannot run | A real failure. The refusal names the rerun command and shows both outputs. It counts as a try. |
+| Passes | A flaky pass. The test command counts as passed, so it spends no try. |
+
+A flaky pass is recorded, not hidden:
+
+- The core saves the record in `flaky-tests.json` in the run folder. A new `build` or `static-checks` check removes
+  the old record first.
+- The statement of the step that ran the tests carries one `flaky-test` evidence entry with schema
+  `adlc.flaky-test/1`. It holds the step, the checked tree and, for each flaky command, the command, its first exit
+  code, the failed test files, the rerun command and the end of both logs, at most 64 KiB each.
+- The `tests` reviewer's packet names it in `flakyTests` (see "`tests` reviewer: `flakyTests`").
+- The gate status comment names it (§10).
+
+Only the test commands of `build` get a rerun. The same build checks that `static-checks` runs on a moved tree get it
+too. `test-first`, `base-proof`, mutation, the quick test rerun before re-review and the done-when checks never rerun.
+
+The pinning tests are `build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files`,
+`a_test_that_fails_on_its_rerun_too_is_a_real_failure`, `a_test_command_stopped_at_its_time_limit_gets_no_rerun`,
+`a_failed_frozen_test_is_never_rerun` and `a_fail_fast_cargo_run_gets_no_rerun` in
+[`steps.rs`](../crates/adlc-packs/tests/steps.rs).
+
 #### `test-first` without a test command
 
 An older run can reach `test-first` without a test command. Then the refusal and the handover show the JSON to add,
@@ -2348,11 +2403,26 @@ The checks are `tests_reviewer_packet_lists_the_files_added_at_mutation` and
 `tests_reviewer_packet_omits_mutation_tests_without_a_mutation_pass` in
 [`harness.rs`](../crates/adlc-review/tests/harness.rs).
 
+#### `tests` reviewer: `flakyTests`
+
+The `tests` reviewer's packet lists in `flakyTests` each flaky pass that a passing `build` or `static-checks`
+statement records (see "`build`: a failed test command"). The list is in chain order and keeps the last 20 entries.
+
+- Each entry has `step`, `command`, `failed`, `rerun` and `tail`. `tail` is the end of the failed run's output, at most
+  4 KiB. The core scrubs each field like other packet text.
+- The reviewer flags a cause of the flake in the change, such as a race, a fixed sleep, a shared file or port, or a
+  timing limit. It cites the changed path.
+- The field is absent when no statement records a flaky pass, or when the core cannot read the chain or the evidence.
+
+The check is `tests_reviewer_packet_names_a_flaky_pass_at_build` in
+[`harness.rs`](../crates/adlc-review/tests/harness.rs).
+
 #### `tests` reviewer: evidence and packet hashes
 
-When `testNeighbors` or `changedTests` is present, the round records a second `review-packet` evidence entry for the
-`tests` reviewer's packet. That entry is marked `"reviewer": "tests"`. Other reviewers' packets and their recorded
-packet hash never carry `testNeighbors`, `changedTests`, `testMoveCandidates` or `mutationTests`.
+When `testNeighbors`, `changedTests` or `flakyTests` is present, the round records a second `review-packet` evidence
+entry for the `tests` reviewer's packet. That entry is marked `"reviewer": "tests"`. Other reviewers' packets and their
+recorded packet hash never carry `testNeighbors`, `changedTests`, `testMoveCandidates`, `mutationTests` or
+`flakyTests`.
 
 #### `tests` reviewer: `## Outside states`
 
@@ -3458,6 +3528,17 @@ Phase cell is blank.
 
 All times and thresholds are milliseconds since the Unix epoch, or elapsed milliseconds. Thresholds are inclusive.
 
+A row has two more fields that appear only when they apply:
+
+- `machineWait` is `{since, holder}`. It shows while the run waits for the machine-wide lock of heavy steps (§13).
+  `since` is when the wait began. `holder` is the text that the run's work frame gives: it names the holder's run
+  and step when the holder recorded them.
+  - The waiting run keeps a note in its run folder for the length of the wait and removes it when the wait ends.
+  - The row keeps its state, `working` or `idle`. A note older than the longest wait is from a run that died, and
+    the row ignores it.
+- `mutantLeftover` is the same field that `status` gives (§7.2). It shows a mutant that a stopped or crashed
+  mutation step left in a source file.
+
 | Threshold | Value |
 |---|---|
 | `IDLE_AFTER` | 5 minutes |
@@ -3727,8 +3808,12 @@ Each reason has a `by` field:
 
 #### `status`: timing
 
-`status` adds `timing`. The core derives it from the log. It holds per-step `wallMs`, `coreMs`, `done`, `refused`,
-`causes` and commands by kind.
+`status` adds `timing`. The core derives it from the log. It holds per-step `wallMs`, `coreMs`, `machineWaitMs`,
+`done`, `refused`, `causes` and commands by kind.
+
+- `machineWaitMs` is the time that the step's `done` calls waited for the machine-wide lock (§13). `coreMs` does
+  not include it.
+- `machineWaitMs` is `null` when a `done` line of the step has no `phases`.
 
 - `wallMs` starts at the first accepted packet that names the step.
 - `wallMs` ends at the first accepted reply that names a later step, or that finishes or stops the run.
@@ -5833,7 +5918,8 @@ The config and the key must:
 - sit in dedicated eval folders outside the repository and its git folders, and not in their ancestors.
 
 The guard's eval-folder check is lexical. It refuses tool paths and command text that name either folder literally,
-also after a literal folder change (§8).
+also after a literal folder change or quote removal (§8). It also refuses a recursive read whose root folder holds
+either folder.
 File contents are data, not path operands. This includes a `write` tool's content. The check is not a filesystem
 access boundary.
 
@@ -6736,6 +6822,29 @@ The guard refuses command text that names `ADLC_NEXT_EVAL` literally. This holds
 The eval-folder check is lexical. The guard refuses tool paths and command text that name either dedicated eval
 folder (§7.5) literally. This holds for reads as well as writes.
 
+The check also compares the shell parser's quote-removed words. Quotes or escapes around a path segment, such as
+`/outside/'eval'/key`, do not hide a folder. Shell code inside a word, such as `sh -c '…'`, is read the same way.
+
+A recursive read names an eval folder when its root folder holds it. The root holds the folder when it is the folder
+or an ancestor of it, `/` included.
+
+| Reader | Recursive when | Root folders |
+| --- | --- | --- |
+| `rg`, `ag`, `ack`, `pt`, `ugrep`, `fd`, `find`, `bfs`, `tree`, `du`, `ncdu`, `dust`, `tar`, `zip`, `7z`, `rsync`, `mv` | always | each operand and the working folder |
+| `grep`, `egrep`, `fgrep`, `zgrep` | `-r`, `-R`, `--recursive`, `--dereference-recursive` or `-d recurse` | each operand and the working folder |
+| `ls`, `lsd`, `eza`, `exa` | `-R`, `--recursive`, or a tree option | each operand and the working folder |
+| `cp`, `scp` | `-r`, `-R`, `-a`, `--recursive` or `--archive` | each operand and the working folder |
+| `diff`, `rm`, `chmod`, `chown`, `chgrp`, `getfacl`, `setfacl` | their recursive option | each operand and the working folder |
+| grep and list tools | always | `path`, or the working folder |
+| glob tool | always | `path` joined with the pattern's folder before its first glob character |
+
+- A reader counts at any word of a command, so wrappers such as `sudo` or `xargs` do not hide it.
+- Every word that is not an option counts as an operand. A pattern word can make a false refusal; it fails closed.
+- A glob operand counts from its folder before the first glob character. `/out*` counts as `/`.
+- A root with a `$` expansion, a leading `~` or a backquote fails closed.
+- A relative root read from a folder that the check cannot name fails closed.
+- Plain reads that are not recursive keep the rules above. `cat /outside/notes` and `ls /outside` stay allowed.
+
 The check joins each operand with every folder that the call may run from. It folds `.` and `..` before it compares.
 
 - The folders are the tool's `workdir` or `cwd`, and each literal `cd`, `pushd` or `chdir` target.
@@ -6747,8 +6856,7 @@ The check joins each operand with every folder that the call may run from. It fo
 
 The check does not evaluate:
 
-- folder names split with quotes;
-- shell globs or `~`;
+- shell globs or `~` in a read that is not recursive;
 - a `cd` to a folder that the check cannot name, followed by a relative read with no `..` part and no eval folder name;
 - inline-language indirection or script files.
 
@@ -8733,11 +8841,15 @@ steps:
    - Its subject matches the pull request's change. One exception is in "Tests added during mutation" below.
    - Frozen tests were not edited after `test-first` or `base-proof` (see "Frozen files" below).
    - Each passing `test-first` after the first one carries valid `refreeze` evidence (see below).
+   - Each `flaky-test` evidence entry matches its passing `build` or `static-checks` statement (see "Flaky passes"
+     below).
    - The latest plan approval binds the Appendix checks in the head `spec.md` (see "Approved checks" below).
    - The latest plan approval records each `trust-root-change`, `sensitive-code` and `gate-policy-change` signal of
      the chain (see "Signals after approval" below).
    - No statement seen before is missing. Not built yet: this check (§9.5). The gate reports it as `not-checked`.
 5. Reports.
+
+A dependency-only pull request by a listed bot account skips steps 2 to 4 (see "Bot accounts" below).
 
 | Repository mode | A required step is missing |
 |---|---|
@@ -8755,6 +8867,16 @@ steps:
 - Not built yet: an inline thread for each rule finding still present on a line the pull request adds. The gate will
   resolve the thread when the finding is gone.
 - Not built yet: inline comments where a person must decide.
+
+#### Flaky passes
+
+A flaky pass at `build` (§6) does not fail the gate. The status comment names each one in its own line: the step, the
+failed test files, the test command and the rerun command. The line says that it spent no try.
+
+The gate reads the `flaky-test` evidence of each passing `build` and `static-checks` statement. Each entry must be
+present in the evidence ref, match its digest, have a valid shape, and name the statement's step and tree. Otherwise
+the gate reports a finding. The checks are `gate_comment_names_a_flaky_pass_at_build` and
+`flaky_evidence_must_match_its_statement` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
 
 #### Eval chains
 
@@ -8814,6 +8936,44 @@ The express lane approved a plan that changes adlc-next configuration or policy 
 
 The gate computes `gate-policy-change` from the `humanGates` section and `policy` of the trusted base config. It does
 not read the floor from the organisation policy's own `humanGates`, as a run does not either.
+
+#### Bot accounts
+
+`gate.botAccounts` is a list of host logins, empty by default. Each entry is letters, digits and hyphens, with an
+optional `[bot]` suffix. The gate reads it like `gate.allowEval`, from the trusted base config or its trusted-base
+policy. The policy's list replaces the config's list. A pull request's config cannot set it.
+
+A pull request passes without a run when all of these hold:
+
+- Every changed file changes only dependency versions: a lockfile, or version strings in a dependency manifest. A
+  renamed file or a run data file does not qualify.
+- The signals that the gate computes from the diff are exactly `dependency-change`. Any other signal, such as
+  `trust-root-change`, `gate-policy-change` or an uncertain `behavior-change`, keeps the normal rules.
+- The host API names a listed login as the pull request's author. Letter case does not matter. The gate never reads
+  the author from commit names or emails.
+- The host API reports the head that the gate checks. Its commit list equals the commits of `merge-base(base,
+  head)..head`.
+- For each commit, the host API links the author to the same login, and the committer to that login or to the
+  host's own account (`web-flow` on GitHub). The host verified the commit signature. So a commit that a person adds
+  keeps the normal rules.
+
+The verdict is `Pass`. The status comment says:
+
+```text
+Dependency update by the bot account `<login>` (gate.botAccounts): the diff raises only `dependency-change`, so the gate required no run.
+```
+
+When the list is set and the diff changes only dependency versions, but another check fails, the gate applies the
+normal rules. The status comment then says why:
+
+```text
+The bot account rule (gate.botAccounts) did not apply: <reason>. The normal rules apply.
+```
+
+The gate reads the host facts through [`Comments::pull_request`](../crates/adlc-gate/src/comment.rs). A host that
+cannot report them keeps the normal rules. The rule is in [`bots.rs`](../crates/adlc-gate/src/bots.rs). The
+[bot account tests](../crates/adlc-gate/tests/bot_accounts.rs) cover a listed bot, an unlisted author, a bot diff with
+another signal, a trust-root path, a commit by a person and a list in the pull request's config.
 
 #### Human gate decisions
 
@@ -9183,8 +9343,11 @@ The manifest:
   text appended to existing test files for these markers.
 - When a marker starts or ends with a letter, number, `_` or `$`, the text character next to that edge cannot be
   one of these. So `.skip` does not match `.skipped`, and `xit` does not match `exit`.
-- The marker match is textual. The core does not catch other spellings, such as `#[cfg_attr(test, ignore)]` or
-  `it['only']`.
+- The match ignores whitespace before and after `.`. So `it . only(` and `it. only(` match `.only`.
+- A quoted string in brackets counts as `.` and the name. So `it['only'](` matches `.only`.
+- A marker `.name` also matches `name` as a key inside `{…}`, with or without quotes. So the destructured alias in
+  `const {only} = it` matches `.only`.
+- The guard and `done` use this same match. Other spellings stay out of scope, such as `#[cfg_attr(test, ignore)]`.
 
 #### Scoped test commands
 
@@ -9237,6 +9400,29 @@ The scope evidence of the statement stays the same.
 - The wrapper runs from the test command's working folder. It inherits the command environment and caller-owned isolation settings, including `CARGO_TARGET_DIR`. The core captures its output and applies the same timeout.
 - The core removes `ADLC_NEXT_CARGO_TEST_WRAPPER` from the child environment. Set the variable in the process that starts the core.
 - The wrapper is an explicit trust choice. It runs with the same access as the core and can run other programs.
+
+#### Rerun of failed test files
+
+At `build`, the core reruns only the failed test files of a failed test command once, when the pack can select them
+(§6, "`build`: a failed test command"). The Rust pack selects them only when all of these hold:
+
+- The command is `cargo test` with `--no-fail-fast`, and with only package, feature, profile, job and network options.
+  It has no target, test name filter or `--` argument. Without `--no-fail-fast`, Cargo stops at the first failed
+  target, so later targets never ran.
+- The output ends with Cargo's `error: <n> target failed:` or `error: <n> targets failed:` list. Only blank lines follow
+  it. The list has exactly `<n>` entries.
+- Each entry is `--test <name>`, with an optional `-p <package>` before it. The name has only ASCII letters, digits,
+  `_` and `-`. A failed library, binary or doc test target is not a test file, so the command gets no rerun.
+
+The rerun command is the configured command with one `--test <name>` for each failed target, in name order. The core
+matches the run's own tests by target name: `<crate>/tests/<name>.rs` and `<crate>/tests/<name>/main.rs` are target
+`<name>`. A failed target with the name of such a frozen or changed test file gets no rerun.
+
+Other packs select no failed test files, so their failed test commands get no rerun.
+
+The checks are `cargo_failed_targets_reads_the_complete_no_fail_fast_list` and
+`cargo_failed_targets_refuses_what_it_cannot_select` in
+[`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs).
 
 #### Quick test rerun before re-review
 
@@ -10412,6 +10598,8 @@ config (§7.5). No repository strength or effort override applies to it.
   - A `build` that re-freezes its tests waits for the lock before the re-freeze.
   - A waiting run says what it waits for in its work frame (§7.3). The text names the holder's run and step when the
     holder recorded them.
+  - The wait does not count as `check` time. The log and `status` report it apart (§7.2 timing, "Timing in the log"),
+    and the dashboard shows it while it lasts (§7.1).
   - A wait stops after 30 minutes. The `done` then refuses `machine-busy`. The refusal does not count as a try.
     Its next action is to let the other run's step finish and call `done` again.
   - The lock is best effort. When the core cannot open or take the lock file, it prints a warning and runs the
@@ -10425,6 +10613,14 @@ request can end it.
 
 - Each command that a check starts runs in its own process group. On Linux, the command also gets `SIGKILL` when
   the core thread that started it ends.
+- On Unix, a watchdog joins each group. The watchdog is a `/bin/sh` that reads a pipe from the core.
+  - When the command ends under the core's control, the core writes one line and the watchdog exits. It ends no
+    process.
+  - When the pipe reaches end of file first, the core has ended. The watchdog sends `SIGKILL` to the whole group,
+    itself included.
+  - If the watchdog cannot start, the core ends the command's group and the command fails to start.
+  - While the watchdog lives, no other process can take the group id.
+- A process that calls `setsid` or `setpgid` leaves the group. No watchdog, record or later request ends it.
 - During a `done`, the core writes one record for each started group to `check-groups/<pid>.json` in the run's
   state folder. The record holds `pgid`, `token`, `started` (Unix milliseconds), `core` (the core's process id) and
   `coreStart` (the core's start time, or null where the core cannot read it).
@@ -10732,7 +10928,10 @@ the person confirms.
 A `done` line has these fields:
 
 - `phases`: phase names with milliseconds. A phase that did not run is absent. The phases are `lock`,
-  `clean-before`, `check`, `clean-after`, `statement`, `signals`, `publish`, `certificate` and `packet`.
+  `machine-wait`, `clean-before`, `check`, `clean-after`, `statement`, `signals`, `publish`, `certificate` and
+  `packet`.
+  - `lock` is the per-run state lock. `machine-wait` is the wait for the machine-wide lock of heavy steps (§13).
+  - A phase that contains a machine wait does not count it. `check` holds the check, not the wait.
 - `commands`: one `{step, id, kind, ms, exit}` for each command that its check started or refused.
   - `commands` holds at most 1000 entries. Above that, the line has `commandsDropped`.
   - `kind` is `test`, `check`, `static`, `format`, `baseline`, `mutant`, `syntax` or `other`.

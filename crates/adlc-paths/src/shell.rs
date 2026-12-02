@@ -2395,6 +2395,30 @@ pub(crate) fn names_grant_variable(command: &str) -> bool {
     names_variable(command, "ADLC_NEXT_GRANT")
 }
 
+/// The quote-removed words of each simple command in `command`, with the files
+/// of its redirects at the end. Each word says whether the shell expands it,
+/// through an unquoted `$` or a leading `~`. `None` when the reader cannot read
+/// the text.
+pub(crate) fn quote_removed_commands(command: &str) -> Option<Vec<Vec<(String, bool)>>> {
+    let commands = tokenise(command).and_then(split_commands).ok()?;
+    Some(
+        commands
+            .into_iter()
+            .map(|command| {
+                command
+                    .words
+                    .into_iter()
+                    .chain(command.redirects.into_iter().map(|(_, file)| file))
+                    .map(|word| {
+                        let expands = word.dollar || word.tilde;
+                        (word.text, expands)
+                    })
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
 fn names_variable(command: &str, variable: &str) -> bool {
     let names = |s: &str| s.to_ascii_uppercase().contains(variable);
     names(command)

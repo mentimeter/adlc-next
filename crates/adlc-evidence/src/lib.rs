@@ -5,6 +5,7 @@ mod close;
 mod evidence;
 mod existing_work;
 mod flagged;
+mod flaky;
 mod git;
 mod git_deadline;
 #[cfg(test)]
@@ -46,6 +47,10 @@ pub use evidence::{
 };
 pub use existing_work::{existing_work_bytes, existing_work_digest};
 pub use flagged::crlf_checkout;
+pub use flaky::{
+    FLAKY_EVIDENCE, FLAKY_LOG_BYTES, FLAKY_SCHEMA, FlakyEvidence, FlakyRerun, flaky_log,
+    read_evidence,
+};
 pub use git::{DefaultBase, SET_HEAD, default_base, local_commit_ref, subject, untracked};
 pub use git_deadline::{
     git_deadline, git_deadline_expired, git_output, git_output_limited, set_git_deadline,
