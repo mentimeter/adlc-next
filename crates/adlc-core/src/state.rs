@@ -663,25 +663,37 @@ fn parse_state(path: &Path, run: &str, text: &str) -> Result<RunState, Refusal> 
 /// sees the old state or the new one, never half of one.
 /// Saving a stopped run also ends the check command groups that a killed
 /// core left behind (§13).
+/// Each save records this core build as the run's `writer` (§13).
 pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
     crate::forward::invalidate_closed(dir, state);
     if state.status == RunStatus::Stopped {
         adlc_packs::command::end_recorded_groups(dir);
     }
-    if state
-        .harness
-        .as_ref()
-        .and_then(Value::as_object)
-        .is_some_and(|harness| harness.contains_key("modelBaseURL"))
+    // Requests check the writer before they use a run. This keeps a path that
+    // skips that check from replacing a newer core's state (§13).
+    if let Some(saved) = std::fs::read_to_string(dir.join(STATE_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        && let Err(refusal) =
+            crate::writer::check(&saved, &state.run, &crate::writer::Writer::current())
+        && refusal.code == "core-too-old"
     {
-        let mut sanitized = state.clone();
-        if let Some(harness) = sanitized.harness.as_mut().and_then(Value::as_object_mut) {
-            harness.remove("modelBaseURL");
-        }
-        save_json_atomic(dir, STATE_FILE, &sanitized)
-    } else {
-        save_json_atomic(dir, STATE_FILE, state)
+        return Err(io::Error::other(format!(
+            "{} {}",
+            refusal.message, refusal.next
+        )));
     }
+    let mut value = serde_json::to_value(state).map_err(io::Error::other)?;
+    if let Some(harness) = value.get_mut("harness").and_then(Value::as_object_mut) {
+        harness.remove("modelBaseURL");
+    }
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            crate::writer::FIELD.into(),
+            crate::writer::Writer::current().json(),
+        );
+    }
+    save_json_atomic(dir, STATE_FILE, &value)
 }
 
 pub(crate) fn save_json_atomic(dir: &Path, name: &str, value: &impl Serialize) -> io::Result<()> {

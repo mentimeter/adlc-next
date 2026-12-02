@@ -63,6 +63,67 @@ pub const SCHEMA: &str = "adlc.approval/3";
 /// The approval schema before `tests` entered the digest. Only an approval
 /// made before the change may carry it.
 pub const SCHEMA_V2: &str = "adlc.approval/2";
+
+/// What a plan approval's evidence says about the current plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanVerdict {
+    /// The approved digest covers the plan.
+    Covers,
+    /// The approved digest does not cover the plan.
+    NotCovered,
+    /// The evidence names an approval schema newer than this binary knows.
+    /// The plan may be covered, but only a newer binary can tell.
+    NewerSchema(String),
+}
+
+/// Compares a plan approval's evidence with `covered` (contract §10, "Approval
+/// schema"). `legacy` is true for an approval made before schema 3 was
+/// required; only then may a schema 2 digest cover the plan.
+///
+/// - No `approval-schema` entry: the schema 3 digest, or a legacy schema 2 digest.
+/// - [`SCHEMA`]: the schema 3 digest only.
+/// - [`SCHEMA_V2`]: a legacy schema 2 digest only.
+/// - `adlc.approval/N` with N above 3: [`PlanVerdict::NewerSchema`].
+/// - Anything else: not covered.
+pub fn plan_verdict(
+    evidence: &adlc_evidence::ApprovalEvidence<'_>,
+    legacy: bool,
+    covered: &Covered,
+) -> PlanVerdict {
+    let plan = evidence.plan;
+    let covers = match evidence.schema {
+        None => plan == covered.hash() || legacy && plan == covered.hash_v2(),
+        Some(SCHEMA) => plan == covered.hash(),
+        Some(SCHEMA_V2) => legacy && plan == covered.hash_v2(),
+        Some(other) if is_newer_schema(other) => {
+            return PlanVerdict::NewerSchema(other.to_owned());
+        }
+        Some(_) => false,
+    };
+    if covers {
+        PlanVerdict::Covers
+    } else {
+        PlanVerdict::NotCovered
+    }
+}
+
+/// `adlc.approval/N` with a plain decimal N above the current version.
+fn is_newer_schema(schema: &str) -> bool {
+    let current = SCHEMA
+        .strip_prefix("adlc.approval/")
+        .and_then(|n| n.parse::<u32>().ok())
+        .unwrap_or(u32::MAX);
+    schema
+        .strip_prefix("adlc.approval/")
+        .filter(|n| {
+            !n.is_empty()
+                && !n.starts_with('0')
+                && n.len() <= 9
+                && n.bytes().all(|b| b.is_ascii_digit())
+        })
+        .and_then(|n| n.parse::<u32>().ok())
+        .is_some_and(|n| n > current)
+}
 #[derive(Debug)]
 pub enum State {
     Approved,

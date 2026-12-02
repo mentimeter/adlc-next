@@ -263,6 +263,17 @@ impl StepTable {
     }
 
     pub fn check_binding(&self, run_dir: &Path) -> Result<(), Refusal> {
+        // An older core must not move a newer core's run to its own table (§13).
+        if let Some(state) = std::fs::read_to_string(run_dir.join("state.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        {
+            let run = run_dir
+                .file_name()
+                .map(|name| name.to_string_lossy())
+                .unwrap_or_default();
+            crate::writer::check(&state, &run, &crate::writer::Writer::current())?;
+        }
         let unreadable = |error: String| {
             Refusal::new(
                 "state-unreadable",

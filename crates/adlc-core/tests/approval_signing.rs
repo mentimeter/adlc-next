@@ -410,7 +410,10 @@ fn owner_approval_records_the_approved_checks_contract() {
         .iter()
         .map(|e| e.name.as_str())
         .collect();
-    assert_eq!(names, ["approved-plan", "approved-checks"]);
+    assert_eq!(
+        names,
+        ["approved-plan", "approved-checks", "approval-schema"]
+    );
     let evidence = adlc_evidence::approval_evidence(&st.predicate.evidence).unwrap();
     assert_eq!(
         evidence.plan,
@@ -420,6 +423,8 @@ fn owner_approval_records_the_approved_checks_contract() {
         evidence.checks,
         Some(adlc_ticket::approval::checks_hash(&spec).as_str())
     );
+    // The approval names the schema of its plan digest (contract §9.3).
+    assert_eq!(evidence.schema, Some(adlc_ticket::approval::SCHEMA));
 }
 
 #[test]

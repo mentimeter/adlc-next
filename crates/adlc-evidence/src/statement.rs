@@ -92,6 +92,10 @@ pub struct EvidenceRef {
     pub digest: String,
 }
 
+/// The name of the evidence entry that records the approval digest schema.
+/// Its `digest` field holds the schema name, such as `adlc.approval/3`.
+pub const APPROVAL_SCHEMA_EVIDENCE: &str = "approval-schema";
+
 /// The evidence of a passing plan approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApprovalEvidence<'a> {
@@ -100,20 +104,38 @@ pub struct ApprovalEvidence<'a> {
     /// The `approved-checks` digest: the Appendix checks frozen at approval.
     /// Approvals written before this entry existed have none.
     pub checks: Option<&'a str>,
+    /// The `approval-schema` entry: the schema of the `approved-plan` digest.
+    /// Approvals written before this entry existed have none.
+    pub schema: Option<&'a str>,
 }
 
-/// Reads a plan approval's evidence. It is exactly `[approved-plan]` or
-/// `[approved-plan, approved-checks]`, in that order. Any other shape gives none.
+/// Reads a plan approval's evidence. It is exactly `[approved-plan]`,
+/// `[approved-plan, approved-checks]` or
+/// `[approved-plan, approved-checks, approval-schema]`, in that order. Any
+/// other shape gives none.
 pub fn approval_evidence(evidence: &[EvidenceRef]) -> Option<ApprovalEvidence<'_>> {
     match evidence {
         [plan] if plan.name == "approved-plan" => Some(ApprovalEvidence {
             plan: &plan.digest,
             checks: None,
+            schema: None,
         }),
         [plan, checks] if plan.name == "approved-plan" && checks.name == "approved-checks" => {
             Some(ApprovalEvidence {
                 plan: &plan.digest,
                 checks: Some(&checks.digest),
+                schema: None,
+            })
+        }
+        [plan, checks, schema]
+            if plan.name == "approved-plan"
+                && checks.name == "approved-checks"
+                && schema.name == APPROVAL_SCHEMA_EVIDENCE =>
+        {
+            Some(ApprovalEvidence {
+                plan: &plan.digest,
+                checks: Some(&checks.digest),
+                schema: Some(&schema.digest),
             })
         }
         _ => None,

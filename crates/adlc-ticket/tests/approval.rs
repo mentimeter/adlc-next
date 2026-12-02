@@ -458,3 +458,61 @@ fn approval_digest_vectors_contract() {
     }
     assert_eq!(seen, 5);
 }
+
+/// Each case in the approval evidence vectors: an evidence shape, old or new,
+/// and what it says about the sample plan (contract §9.3 and §10).
+#[test]
+fn approval_evidence_vectors_contract() {
+    use approval::PlanVerdict;
+    let text = include_str!("../../../conformance/vectors/signing/approval-evidence.jsonl");
+    let covered = Covered {
+        intent: "Export rows.".into(),
+        done_when: "Rows work.".into(),
+        behavior_choices: "- Rows keep their order.".into(),
+        out_of_scope: "".into(),
+        known_gaps: None,
+        changed_tests: None,
+        outside_states: None,
+        decisions: vec![("D1".into(), "CSV".into())],
+        existing_work: None,
+        tests: Some(Tests {
+            required: true,
+            skip_reason: None,
+        }),
+    };
+    assert_ne!(covered.hash(), covered.hash_v2());
+    let mut seen = 0;
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let case: serde_json::Value = serde_json::from_str(line).unwrap();
+        let id = case["id"].as_str().unwrap();
+        let evidence: Vec<adlc_evidence::EvidenceRef> = case["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| adlc_evidence::EvidenceRef {
+                name: entry["name"].as_str().unwrap().into(),
+                digest: match entry["digest"].as_str().unwrap() {
+                    "$v3" => covered.hash(),
+                    "$v2" => covered.hash_v2(),
+                    "$checks" => format!("sha256:{}", "c".repeat(64)),
+                    digest => digest.into(),
+                },
+            })
+            .collect();
+        let legacy = case["beforeCutoff"].as_bool().unwrap();
+        let got = match adlc_evidence::approval_evidence(&evidence) {
+            None => "not-an-approval",
+            Some(evidence) => match approval::plan_verdict(&evidence, legacy, &covered) {
+                PlanVerdict::Covers => "covers",
+                PlanVerdict::NotCovered => "not-covered",
+                PlanVerdict::NewerSchema(schema) => {
+                    assert_eq!(Some(schema.as_str()), evidence.schema, "{id}");
+                    "newer-schema"
+                }
+            },
+        };
+        assert_eq!(got, case["expect"], "{id}");
+        seen += 1;
+    }
+    assert_eq!(seen, 18);
+}
