@@ -3764,6 +3764,9 @@ A skill is an agent skill that both Claude Code and OpenCode load from the repos
 - The text comes from a fixed template and the mutation rule id, the bucket, the id and counts only. It never holds
   finding text, a mutant's code or a command. It passes the prose profile below.
 - The proposal only creates the file. A person owns a file that is already at the path.
+- A skill is agent instruction. Its file is under the built-in trust root `.claude/**` (§5, "Exact rules for the
+  initial signals"). So a run that adds, changes or deletes a skill raises `trust-root-change`, and so does a change
+  under `.opencode/**`.
 
 ##### The ledger
 
