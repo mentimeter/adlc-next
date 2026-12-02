@@ -3,6 +3,7 @@
 mod adoption;
 mod advisories;
 mod advisory_step;
+mod affected_tests;
 mod answer_choice;
 pub mod approve;
 pub mod away;
@@ -50,6 +51,7 @@ mod restart;
 pub mod review_step;
 mod run_documents;
 pub mod run_usage;
+pub mod runs;
 pub mod second_opinion_step;
 pub mod serve;
 mod session_title;
