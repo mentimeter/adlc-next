@@ -113,7 +113,8 @@
         "tools": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "missing": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "fix": { "type": "string", "minLength": 1 },
-        "packageFile": { "type": "string", "minLength": 1 }
+        "packageFile": { "type": "string", "minLength": 1 },
+        "dependencies": { "type": "string", "minLength": 1 }
       }
     },
     "grammars": {

@@ -1168,7 +1168,23 @@ fn keyless_missing_invalid_or_outside_answers_are_refused_with_next_action() {
             }
             _ => unreachable!(),
         }
-        let error = step::advance(&ctx).unwrap_err();
+        // Outside files get a structured refusal; its next names the restore.
+        let error = if case == "outside" {
+            let Action::Refused { message, next } = step::advance(&ctx).unwrap() else {
+                panic!("{case}: outside files must be refused");
+            };
+            let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+            let restore = step::pending_restore_kind(&repo.dir, step::Kind::Review)
+                .unwrap()
+                .unwrap();
+            assert_eq!(restore.source, state.to);
+            assert_eq!(restore.paths, ["extra.md"]);
+            let command = restore.command().unwrap();
+            assert!(next.contains(&format!("Run `{command}`")), "{next}");
+            format!("{message} {next}")
+        } else {
+            step::advance(&ctx).unwrap_err()
+        };
         assert!(
             error.contains("review-r1-correctness.json")
                 && error.contains("commit")
@@ -1189,6 +1205,95 @@ fn keyless_missing_invalid_or_outside_answers_are_refused_with_next_action() {
             "{case}"
         );
     }
+}
+
+#[test]
+fn keyless_outside_files_restore_with_the_named_command() {
+    let repo = Repo::default();
+    support::git(&repo.top, &["config", "commit.gpgsign", "false"]);
+    repo.write("src/a.rs", "original\nchanged\n");
+    let config = ModelsConfig::builtin();
+    let mut ctx = context(&repo, &config);
+    ctx.reviewers = vec!["correctness".into()];
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    answer(&repo, 1, "correctness", json!({"findings":[]}));
+    // One committed new file, one edited tracked file and one untracked file.
+    repo.write("src/committed.rs", "committed\n");
+    support::git(&repo.top, &["add", "--", "src/committed.rs"]);
+    support::git(
+        &repo.top,
+        &["commit", "-qm", "Outside", "--", "src/committed.rs"],
+    );
+    repo.write("src/a.rs", "original\nchanged again\n");
+    repo.write("src/new.rs", "new\n");
+    let Action::Refused { message, next } = step::advance(&ctx).unwrap() else {
+        panic!("outside files must be refused");
+    };
+    assert!(
+        message.contains("src/a.rs, src/committed.rs, src/new.rs"),
+        "{message}"
+    );
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    let restore = step::pending_restore_kind(&repo.dir, step::Kind::Review)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restore.source, state.to);
+    assert_eq!(
+        restore.paths,
+        ["src/a.rs", "src/committed.rs", "src/new.rs"]
+    );
+    assert_eq!(restore.add, ["src/new.rs"]);
+    assert_eq!(restore.commit, ["src/a.rs", "src/committed.rs"]);
+    let command = restore.command().unwrap();
+    assert!(next.contains(&format!("Run `{command}` alone")), "{next}");
+    let out = std::process::Command::new("sh")
+        .args(["-c", &command])
+        .current_dir(&repo.top)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.top.join("src/a.rs")).unwrap(),
+        "original\nchanged\n"
+    );
+    assert!(!repo.top.join("src/new.rs").exists());
+    assert!(!repo.top.join("src/committed.rs").exists());
+    let committed = support::git(&repo.top, &["ls-tree", "--name-only", "HEAD", "--", "src/"]);
+    assert_eq!(committed, "src/a.rs");
+    // The answer is all that is left, so the refusal and its restore end.
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
+    assert_eq!(
+        step::pending_restore_kind(&repo.dir, step::Kind::Review).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn keyless_frozen_outside_files_go_to_the_owner_without_a_restore() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "original\nchanged\n");
+    let config = ModelsConfig::builtin();
+    let mut ctx = context(&repo, &config);
+    ctx.reviewers = vec!["correctness".into()];
+    ctx.frozen = vec!["tests/**".into()];
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    answer(&repo, 1, "correctness", json!({"findings":[]}));
+    repo.write("src/b.rs", "outside\n");
+    repo.write("tests/a.rs", "frozen\n");
+    let Action::Refused { message, next } = step::advance(&ctx).unwrap() else {
+        panic!("outside files must be refused");
+    };
+    assert!(message.contains("src/b.rs, tests/a.rs"), "{message}");
+    assert!(next.starts_with("Ask the owner to restore"), "{next}");
+    assert!(!next.contains("git restore"), "{next}");
+    assert_eq!(
+        step::pending_restore_kind(&repo.dir, step::Kind::Review).unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -1529,6 +1634,10 @@ fn fixer_cannot_change_a_review_answer() {
 
 /// Appends a synthetic passing statement for `step` on the HEAD tree.
 fn pass_statement(repo: &Repo, step: &str) {
+    pass_statement_with(repo, step, vec![]);
+}
+
+fn pass_statement_with(repo: &Repo, step: &str, evidence: Vec<adlc_evidence::EvidenceRef>) {
     use adlc_evidence::*;
     let st = Statement {
         _type: STATEMENT_TYPE.into(),
@@ -1545,7 +1654,7 @@ fn pass_statement(repo: &Repo, step: &str) {
             signals: vec![],
             reviewers: vec![],
             missing_capabilities: vec![],
-            evidence: vec![],
+            evidence,
             tool: Tool {
                 version: "0".into(),
                 policy: None,
@@ -1618,4 +1727,63 @@ fn tests_reviewer_packet_omits_mutation_tests_without_a_mutation_pass() {
     assert!(data.get("mutationTests").is_none(), "{data}");
     assert!(data.get("testNeighbors").is_some(), "{data}");
     assert!(!instructions.contains("mutationTests"), "{instructions}");
+    assert!(data.get("flakyTests").is_none(), "{data}");
+    assert!(!instructions.contains("flakyTests"), "{instructions}");
+}
+
+#[test]
+fn tests_reviewer_packet_names_a_flaky_pass_at_build() {
+    use adlc_evidence::*;
+    let mut repo = Repo::default();
+    commit(&repo, "tests/base.rs", "base test\n");
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    commit(&repo, "src/a.rs", "built\n");
+    let tree = subject(&repo.top, "HEAD", None).unwrap().git_tree;
+    let record = FlakyEvidence {
+        schema: FLAKY_SCHEMA.into(),
+        step: "build".into(),
+        tree,
+        reruns: vec![FlakyRerun {
+            command: "cargo test --no-fail-fast".into(),
+            exit: 101,
+            failed: vec!["slow".into()],
+            rerun: "cargo test --no-fail-fast --test slow".into(),
+            first_log: format!("{}test slow::waits ... FAILED", "x".repeat(8192)),
+            rerun_log: "test result: ok".into(),
+        }],
+    };
+    let mut entry = put_evidence(
+        &repo.top,
+        RUN,
+        EvidenceKind::TestOutput,
+        &serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    entry.name = FLAKY_EVIDENCE.into();
+    pass_statement_with(&repo, "build", vec![entry]);
+    let config = ModelsConfig::builtin();
+    assert_eq!(
+        step::advance(&context(&repo, &config)).unwrap(),
+        Action::Continue
+    );
+    let rule = "Each entry in `flakyTests` failed at build";
+    for id in ["correctness", "tests"] {
+        let packet =
+            std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
+        let (instructions, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+        let data: serde_json::Value = serde_json::from_str(data).unwrap();
+        if id == "tests" {
+            let flaky = &data["flakyTests"][0];
+            assert_eq!(flaky["step"], "build");
+            assert_eq!(flaky["failed"], json!(["slow"]));
+            assert_eq!(flaky["rerun"], "cargo test --no-fail-fast --test slow");
+            let tail = flaky["tail"].as_str().unwrap();
+            assert!(tail.len() <= 4096 && tail.ends_with("FAILED"), "{tail}");
+            assert!(data.get("testNeighbors").is_none(), "{data}");
+            assert!(instructions.contains(rule), "{instructions}");
+        } else {
+            assert!(data.get("flakyTests").is_none(), "{data}");
+            assert!(!instructions.contains("flakyTests"), "{instructions}");
+        }
+    }
 }

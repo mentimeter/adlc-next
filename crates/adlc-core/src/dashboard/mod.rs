@@ -130,11 +130,22 @@ pub struct Row {
     pub away_answers: Vec<crate::state::Answer>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan_review: Option<PlanReview>,
+    /// Set while the run waits for the machine-wide lock of heavy steps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine_wait: Option<MachineWait>,
+    /// The `mutantLeftover` of `status`: a mutant that a crash left in a source file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mutant_leftover: Option<Value>,
     pub handover: Option<String>,
     pub session: Session,
     #[serde(serialize_with = "lossy_optional_path")]
     pub folder: Option<PathBuf>,
     pub open: Option<Open>,
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct MachineWait {
+    pub since: u64,
+    pub holder: String,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct Step {
@@ -339,7 +350,7 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
                             hidden.done += 1;
                             continue;
                         }
-                        if let Some(row) = row(&repo, &dir, &st, &worktrees, now) {
+                        if let Some(row) = row(&repo, &dir, &st, &worktrees, now, true) {
                             rows.push(row);
                         }
                     }
@@ -405,12 +416,13 @@ fn state_file_is_old(dir: &Path, now: u64) -> bool {
         })
 }
 
-fn row(
+pub(crate) fn row(
     repo: &Repository,
     dir: &Path,
     st: &RunState,
     worktrees: &[(PathBuf, Option<String>)],
     now: u64,
+    follow_sessions: bool,
 ) -> Option<Row> {
     let entries: Vec<Value> = std::fs::read_to_string(dir.join("log.jsonl"))
         .unwrap_or_default()
@@ -449,7 +461,13 @@ fn row(
         .map(|(p, _)| p.clone());
     let mut open_session = st.session.clone();
     let mut seen = BTreeSet::from([open_session.clone()]);
-    for _ in 0..adlc_paths::decide::MAX_SESSION_DEPTH {
+    // A caller that does not show the open session skips the session files.
+    let depth = if follow_sessions {
+        adlc_paths::decide::MAX_SESSION_DEPTH
+    } else {
+        0
+    };
+    for _ in 0..depth {
         let Some(parent) = state::parent_of(&repo.common_dir, &open_session) else {
             break;
         };
@@ -506,6 +524,11 @@ fn row(
         plan_review: (!st.eval)
             .then(|| crate::team_review::stored(dir))
             .flatten(),
+        machine_wait: (state == State::Working || state == State::Idle)
+            .then(|| crate::machine_lock::waiting(dir, now))
+            .flatten()
+            .map(|(since, holder)| MachineWait { since, holder }),
+        mutant_leftover: crate::mutant_leftover::status_in(worktrees, st, dir),
         session: Session {
             holder: st.session.clone(),
             open: open_session,
@@ -544,6 +567,8 @@ fn unreadable(repo: &Repository, run: String) -> Row {
         questions: vec![],
         away_answers: vec![],
         plan_review: None,
+        machine_wait: None,
+        mutant_leftover: None,
         handover: None,
         session: Session {
             holder: String::new(),

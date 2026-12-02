@@ -339,4 +339,19 @@ mod tests {
         assert!(!version_only(&binary));
         assert!(!version_only(&modified("pnpm-lock.yml", "a", "b")));
     }
+
+    #[test]
+    fn dependency_only_needs_every_file_to_change_only_versions() {
+        let diff = |files: Vec<FileChange>| crate::Diff {
+            files,
+            base_links: vec![],
+        };
+        let lock = modified("Cargo.lock", "a = 1\n", "a = 2\n");
+        assert!(crate::dependency_only(&diff(vec![lock.clone()])));
+        assert!(!crate::dependency_only(&diff(vec![])));
+        let code = modified("src/lib.rs", "fn a() {}\n", "fn b() {}\n");
+        assert!(!crate::dependency_only(&diff(vec![lock.clone(), code])));
+        let run_data = modified(".adlc/changes/T-1/ticket.json", "{}", "{\"a\":1}");
+        assert!(!crate::dependency_only(&diff(vec![lock, run_data])));
+    }
 }

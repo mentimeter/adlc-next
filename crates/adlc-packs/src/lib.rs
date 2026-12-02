@@ -12,6 +12,7 @@ pub mod rule_packs;
 pub mod static_commands;
 pub mod steps;
 pub mod test_modules;
+pub mod test_results;
 pub mod test_targets;
 pub mod trace;
 
