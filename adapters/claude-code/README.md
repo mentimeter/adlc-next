@@ -222,6 +222,8 @@ See [the `adlc_next` MCP tool](../../docs/contract.md#the-adlc_next-mcp-tool) fo
 - A hook cannot replace a tool result or keep a secret from the agent. So plan approval happens in the owner's
   terminal, `adlc-next approve`, or from another machine, `approve --remote`.
 - A hook cannot set a timer. A planning wait is reported at the next stop.
+- The guard reads commands, not the files they run. In a step that writes and runs files, a script or a test can run
+  `adlc-next hook` with a forged input. See "Owner questions under Claude Code" in [the contract](../../docs/contract.md).
 - `/adlc-next` without a request cannot start a run for existing commits. Use `adlc-next start` with a request.
 
 ## When the core is not available

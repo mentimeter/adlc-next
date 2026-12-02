@@ -9366,21 +9366,54 @@ Claude Code implements "Native owner questions" with its `AskUserQuestion` tool 
   first option after the delay, and the core records that as the person's answer. For a handover, the first option is
   `retry`.
 
-The guard has two rules for this route:
+The guard has these rules for this route, in every step:
 
 - It denies an `AskUserQuestion` call whose input has an `answers` field, with any value.
 - It denies an agent command that runs `adlc-next hook`, in the shell or in inline code, when it can read the program
   name. The denial says
   "`adlc-next hook` is the command that Claude Code's hooks run, not an agent command." Text that names `adlc-next`
-  and `hook` is a marker, as for `mcp`. The exact form `adlc-next hook --help` stays a read.
+  and `hook` is a marker, as for `mcp`. So a command with such text and code that the guard cannot read is denied.
+  The exact form `adlc-next hook --help` stays a read.
+- It denies a command whose program name it cannot read when a literal argument, in any place, is a reserved verb or a
+  hook event. An unread name is built from a variable without a known value, a command substitution or a glob. The
+  reserved verbs are `hook`, `mcp`, `update`, `grant`, `archive`, `reopen`, `__complete` and `answer` with
+  `--remote`. The hook events are `session-start`, `pre-tool-use` and `post-tool-use`. The denial says "Cannot read the
+  program name of this command, and an argument names a reserved adlc-next verb or hook event."
+- It reads the text of shell code that the outer shell expands first for the two rules above. That is `eval`, a
+  double-quoted `sh -c`, `env -S`, `script -c` or `ssh` command, and the text of each `$(…)` or backtick
+  substitution, such as `echo $($X hook post-tool-use)`.
+- It denies a command that calls another program as the adapter's hook is called. That is a code runner, such as
+  `node` or `python3`, with a hook event as an argument, or a program whose first verb is `hook` followed by a hook
+  event or `stop`. This covers a copy of `hook.mjs` and a renamed copy of the core. The denial says "This command
+  passes a Claude Code hook event to a script or a renamed program".
 
-In a step that lets the agent write and run files, the agent can still run the hook with a forged input: through a
-script file, a program name built from a variable, or a copy of `hook.mjs`. Those forms are denied in the steps that
-wait for the owner, which allow only reads. For owner questions, the route adds no authority beyond the agent's relayed
-`answer`. For plan approval through the prompt, see that section's known limits.
+The rule for an unread name reads any place, because a value can expand to more than one word, such as
+`adlc-next --session`. So it also denies some ordinary commands in the steps that write. The common ones are
+`$CARGO update`, `$NPM update`, `$GIT archive` and `$CLAUDE mcp`. The next action is to spell the program literally.
+A variable with known literal values on the line is read as those values first, so `a=cargo; $a update` stays allowed.
+
+These rules apply to shell commands only. Message and page text gets the signing scan of §8, without these rules, so
+a message such as `* update the docs` stays allowed.
+
+These rules read the command, not the files it runs. Known limits:
+
+- In a step that lets the agent write and run files, a script, a test or a build file can run `adlc-next hook` with a
+  forged input. So can a copy of `hook.mjs` that sets its event in its own text. The guard does not read the files
+  that a command runs. The steps that wait for the owner, `plan-approval` included, allow only reads, so these forms
+  are denied there.
+- A command whose verb is also unread, such as `$CORE $VERB` or `H=hook; $CORE $H`, passes in a step that lets the
+  agent write and run files. Known values are read for program names only.
+- These forms also pass in such a step: a program that the guard does not know as a wrapper, such as `strace` or
+  `npm exec`; a shell function that runs `"$@"`; PowerShell code; inline code in another language that builds the
+  name; and a copy of `hook.mjs` run through its own `#!` line.
+- `stop` and `dashboard` are not reserved words for an unread name, so `"$DOCKER" compose stop web` stays allowed. The
+  core stops a run from the command line only in a terminal, and the agent's shell has none.
+- For owner questions, the route adds no authority beyond the agent's relayed `answer`. For plan approval through the
+  prompt, see that section's known limits.
 
 The `claude-code.ask-user-question-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) and the
-`tool-before.hook-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
+`tool-before.hook-*` and `tool-before.*-variable-program` [vectors](../conformance/vectors/path-rules/tool-before.jsonl)
+pin these rules.
 
 #### Merged learnings at session start
 
@@ -9711,7 +9744,8 @@ verb. Extra or dynamic arguments do not get this exception. The check also reads
   - Otherwise, the check reads a simple variable program word that has known literal assignments on the line. It
     checks up to 64 possible values, in a pipe too.
   - Unreadable values or loop globs stay allowed. The exception is when they are piped, or when their arguments signal
-    a protected command.
+    a protected command. A reserved `adlc-next` verb or a hook event in any argument is such a signal (see "Owner
+    questions under Claude Code").
   - Both inherited `$CC $CFLAGS x.c` and `CC=gcc; $CC -o app main.c` stay allowed.
 - **Git config:**
   - The check reads aliases and includes supplied by `-c`, `--config-env`, `GIT_CONFIG_*` or `git config`.
