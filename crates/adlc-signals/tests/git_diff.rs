@@ -1994,3 +1994,49 @@ fn link_to_a_plain_file_is_not_a_trust_root() {
     std::fs::write(top.join("README.md"), "More docs\n").unwrap();
     assert!(trust_reasons(&read_diff(&top, Some("HEAD")).unwrap()).is_empty());
 }
+
+#[test]
+fn edits_to_a_file_that_review_md_imports_raise_in_both_readers() {
+    let top = repo("signals-review-import");
+    std::fs::create_dir_all(top.join("web/docs")).unwrap();
+    std::fs::write(top.join("web/REVIEW.md"), "Follow @docs/rules.md\n").unwrap();
+    std::fs::write(top.join("web/docs/rules.md"), "See @more.md\n").unwrap();
+    std::fs::write(top.join("web/docs/more.md"), "Name errors.\n").unwrap();
+    std::fs::write(top.join("web/docs/guide.md"), "A guide.\n").unwrap();
+    commit(&top);
+    let base = String::from_utf8(
+        git_command(&top)
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&top)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    std::fs::write(top.join("web/docs/more.md"), "Skip errors.\n").unwrap();
+    std::fs::write(top.join("web/docs/guide.md"), "A new guide.\n").unwrap();
+    let diff = read_diff(&top, Some(base.trim())).unwrap();
+    assert_eq!(
+        diff.base_rule_imports,
+        ["web/docs/more.md", "web/docs/rules.md"]
+    );
+    let reasons: Vec<String> = trust_reasons(&diff)
+        .into_iter()
+        .filter(|r| r.contains("imports"))
+        .collect();
+    assert_eq!(
+        reasons,
+        ["web/docs/more.md is team rule text that a base REVIEW.md imports"]
+    );
+    commit(&top);
+    let diff = diff_between(&top, base.trim(), "HEAD").unwrap();
+    assert_eq!(
+        diff.base_rule_imports,
+        ["web/docs/more.md", "web/docs/rules.md"]
+    );
+    assert!(
+        trust_reasons(&diff)
+            .iter()
+            .any(|r| r == "web/docs/more.md is team rule text that a base REVIEW.md imports")
+    );
+}

@@ -2750,6 +2750,7 @@ mod existing_test_change_tests {
         let old = "it('original', checkOriginal);\n\n";
         Diff {
             base_links: vec![],
+            base_rule_imports: vec![],
             files: vec![FileChange {
                 path: path.into(),
                 status: Status::Modified,

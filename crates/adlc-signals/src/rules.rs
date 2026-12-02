@@ -828,6 +828,23 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
         }
     }
     set.merge(links::signals(diff, repo));
+    // A file that a base REVIEW.md imports is team rule text too (contract §5).
+    if let Some(path) = diff.files.iter().find_map(|f| {
+        let renamed = match &f.status {
+            Status::Renamed { from } => Some(from.as_str()),
+            _ => None,
+        };
+        [Some(f.path.as_str()), renamed]
+            .into_iter()
+            .flatten()
+            .find(|path| diff.base_rule_imports.iter().any(|import| import == path))
+    }) {
+        set.merge([signal(
+            SignalId::TrustRootChange,
+            Source::Diff,
+            format!("{path} is team rule text that a base REVIEW.md imports"),
+        )]);
+    }
     let removed = removal::removed(diff);
     if let Some(path) = removed.files.first() {
         set.merge([signal(

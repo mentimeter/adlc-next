@@ -45,6 +45,7 @@ fn config_only_vectors_pass() {
             .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
         let diff = Diff {
             base_links: vec![],
+            base_rule_imports: vec![],
             files: case
                 .get("files")
                 .as_array()

@@ -5067,43 +5067,14 @@ fn a_remote_approval_outside_its_time_window_fails_contract() {
     }
 }
 
-/// A standard fixture whose base REVIEW.md imports docs/rules.md, and whose head
-/// also edits that import, so the pull request changes team rules.
-fn team_rules_fixture() -> Fixture {
-    let repo = Repo::new();
-    std::fs::create_dir_all(repo.0.join(".adlc/changes").join(ID)).unwrap();
-    std::fs::create_dir_all(repo.0.join("tests")).unwrap();
-    std::fs::create_dir_all(repo.0.join("docs")).unwrap();
-    repo.commit("REVIEW.md", "Read @docs/rules.md\n");
-    repo.commit("docs/rules.md", "Name errors by the next action.\n");
-    let base = repo.commit(
-        ".adlc/config.json",
-        r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#,
-    );
-    let ticket = json!({"schema":"adlc.ticket/1","id":ID,"title":"Synthetic change","request":{"text":"Change behavior","source":{"kind":"test","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"}],"steps":STEPS,"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}}});
-    repo.commit(
-        &format!(".adlc/changes/{ID}/ticket.json"),
-        &ticket.to_string(),
-    );
-    let first = repo.commit(
-        "tests/behavior.rs",
-        "#[test] fn behavior() { assert!(false); }\n",
-    );
-    repo.commit("src.rs", "fn answer() -> u8 { 42 }\n");
-    let head = repo.commit("docs/rules.md", "Name errors. Check auth.\n");
-    Fixture {
-        repo,
-        base,
-        head,
-        first,
-        comments: FakeComments::default(),
-    }
-}
-
-/// A full chain for [`team_rules_fixture`]; `report` is the review eval report of
-/// the review statement, if any.
+/// A full chain for a pull request that adds a REVIEW.md, a trust root: its plan
+/// approval records trust-root-change and it has a second opinion. `report` is the
+/// review eval report of the review statement, if any.
 fn team_rules_chain(report: Option<serde_json::Value>) -> Report {
-    let f = team_rules_fixture();
+    let mut f = Fixture::new(STANDARD);
+    f.repo
+        .commit(&format!(".adlc/changes/{ID}/spec.md"), CHECKS_SPEC);
+    f.head = f.repo.commit("REVIEW.md", "Check auth on every handler.\n");
     let tree = subject(&f.repo.0, &f.head, Some(&f.base)).unwrap().git_tree;
     let evidence = report.map(|mut report| {
         if report["head"] == "TREE" {
@@ -5119,7 +5090,22 @@ fn team_rules_chain(report: Option<serde_json::Value>) -> Report {
         evidence.name = "review-eval".into();
         evidence
     });
-    f.chain_steps(STEPS, true, |_, st| {
+    let parse = |text| adlc_ticket::spec::parse(text).unwrap();
+    let plan = head_covered(&f.repo.0, CHECKS_SPEC).hash();
+    let checks = adlc_ticket::approval::checks_hash(&parse(CHECKS_SPEC));
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    steps.insert(steps.len() - 1, "second-opinion");
+    f.chain_steps(&steps, true, |_, st| {
+        if st.predicate.step == "plan-approval" {
+            st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+            st.predicate.time = AFTER_CHECKS.into();
+            st.predicate.signals = ["behavior-change", "trust-root-change", "unclear-request"]
+                .iter()
+                .map(|id| (*id).into())
+                .collect();
+            st.predicate.evidence = plan_and_checks(plan.clone(), checks.clone());
+        }
         if st.predicate.step == "review"
             && let Some(evidence) = &evidence
         {

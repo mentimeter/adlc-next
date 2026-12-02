@@ -227,7 +227,8 @@ fn contract_states_the_review_eval_in_runs_and_the_gate() {
     let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
     let run = section(&contract, "#### Review eval in a run");
     for text in [
-        "A `REVIEW.md` is a trust root (§5).",
+        "Team rules are trust roots (§5)",
+        "So a person approves every change to team rules",
         "one `review-eval` evidence entry",
         "`block` and `needs-owner` hand the step to the owner",
         "`partial` refuses the step and records nothing.",
@@ -244,7 +245,14 @@ fn contract_states_the_review_eval_in_runs_and_the_gate() {
     }
     assert!(contract.contains("`**/REVIEW.md`"));
     let vectors = fs::read_to_string(root.join("conformance/vectors/signals/rules.jsonl")).unwrap();
-    assert!(vectors.contains("\"id\":\"signals.tr.review-rules\""));
+    for id in [
+        "signals.tr.review-rules",
+        "signals.tr.review-import",
+        "signals.tr.review-not-imported",
+    ] {
+        assert!(vectors.contains(&format!("\"id\":\"{id}\"")), "{id}");
+    }
+    assert!(contract.contains("A file that a base `REVIEW.md` imports"));
     for (path, test) in [
         (
             "crates/adlc-gate/tests/gate.rs",

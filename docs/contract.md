@@ -1166,6 +1166,10 @@ Built-in trust roots are `.github/workflows/**`, `.github/actions/**`, `.gitlab-
 `.gitmodules`, `**/.cargo/config`, `**/.cargo/config.toml`, `.github/dependabot.yml`, `.github/dependabot.yaml`,
 `**/setup*.sh` and `**/setup*.ps1`.
 
+A file that a base `REVIEW.md` imports (§11.2, "Team rules"), directly or through another import, is a trust root too.
+The core follows at most 256 imports, whether or not the target exists. This is a behavior change for team rules: a
+person approves every change to `REVIEW.md` and to the files it imports.
+
 Matching rules for trust roots:
 
 - A root listed without `**/` also matches under any subfolder. Examples: `apps/web/.claude/settings.json`,
@@ -10229,10 +10233,7 @@ When the team rule text differs between the base and head of the pull request, t
   and its `outcome` is `pass` or `warn`.
 - Without one, the gate reports a `review-eval-missing` finding. Under `warn` it is a warning in the comment; under
   `enforce` the check fails.
-- When a `REVIEW.md` changed and the chain has no passing `review` or `second-opinion` statement, the gate reports that
-  too.
-- Not built yet: an edit to an imported rule file alone raises no signal. Its run may have no review step, and the
-  gate then reports no finding.
+- When the chain has no passing `review` or `second-opinion` statement at all, the gate reports that too.
 
 #### Flaky passes
 
@@ -11529,7 +11530,9 @@ repository secret is not set.
 
 #### Review eval in a run
 
-- A `REVIEW.md` is a trust root (§5). So a run that edits one gets plan approval and a `second-opinion` step.
+- Team rules are trust roots (§5): each `REVIEW.md`, and each file that a base `REVIEW.md` imports. This holds for the
+  team lint and rule control blocks in them too. So a person approves every change to team rules, and the run gets a
+  `second-opinion` step.
 - When a `review` or `second-opinion` step would pass, the core runs the review eval with the run base as base and the
   reviewed tree as head. Without a team rule change, it skips and records nothing.
 - Otherwise the step's statement carries one `review-eval` evidence entry: the `adlc.review-eval/1` report. The

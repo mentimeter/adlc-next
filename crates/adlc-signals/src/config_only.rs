@@ -213,6 +213,7 @@ mod tests {
     fn checks_changed_path_presence_on_each_side() {
         let diff = Diff {
             base_links: vec![],
+            base_rule_imports: vec![],
             files: vec![
                 file("biome.json", Status::Modified),
                 file(".adlc/changes/RUN-123/spec.md", Status::Added),
