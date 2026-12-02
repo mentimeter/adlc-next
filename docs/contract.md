@@ -8788,6 +8788,8 @@ steps:
    - No statement seen before is missing. Not built yet: this check (§9.5). The gate reports it as `not-checked`.
 5. Reports.
 
+A dependency-only pull request by a listed bot account skips steps 2 to 4 (see "Bot accounts" below).
+
 | Repository mode | A required step is missing |
 |---|---|
 | `off` | Nothing |
@@ -8863,6 +8865,44 @@ The express lane approved a plan that changes adlc-next configuration or policy 
 
 The gate computes `gate-policy-change` from the `humanGates` section and `policy` of the trusted base config. It does
 not read the floor from the organisation policy's own `humanGates`, as a run does not either.
+
+#### Bot accounts
+
+`gate.botAccounts` is a list of host logins, empty by default. Each entry is letters, digits and hyphens, with an
+optional `[bot]` suffix. The gate reads it like `gate.allowEval`, from the trusted base config or its trusted-base
+policy. The policy's list replaces the config's list. A pull request's config cannot set it.
+
+A pull request passes without a run when all of these hold:
+
+- Every changed file changes only dependency versions: a lockfile, or version strings in a dependency manifest. A
+  renamed file or a run data file does not qualify.
+- The signals that the gate computes from the diff are exactly `dependency-change`. Any other signal, such as
+  `trust-root-change`, `gate-policy-change` or an uncertain `behavior-change`, keeps the normal rules.
+- The host API names a listed login as the pull request's author. Letter case does not matter. The gate never reads
+  the author from commit names or emails.
+- The host API reports the head that the gate checks. Its commit list equals the commits of `merge-base(base,
+  head)..head`.
+- For each commit, the host API links the author to the same login, and the committer to that login or to the
+  host's own account (`web-flow` on GitHub). The host verified the commit signature. So a commit that a person adds
+  keeps the normal rules.
+
+The verdict is `Pass`. The status comment says:
+
+```text
+Dependency update by the bot account `<login>` (gate.botAccounts): the diff raises only `dependency-change`, so the gate required no run.
+```
+
+When the list is set and the diff changes only dependency versions, but another check fails, the gate applies the
+normal rules. The status comment then says why:
+
+```text
+The bot account rule (gate.botAccounts) did not apply: <reason>. The normal rules apply.
+```
+
+The gate reads the host facts through [`Comments::pull_request`](../crates/adlc-gate/src/comment.rs). A host that
+cannot report them keeps the normal rules. The rule is in [`bots.rs`](../crates/adlc-gate/src/bots.rs). The
+[bot account tests](../crates/adlc-gate/tests/bot_accounts.rs) cover a listed bot, an unlisted author, a bot diff with
+another signal, a trust-root path, a commit by a person and a list in the pull request's config.
 
 #### Human gate decisions
 
