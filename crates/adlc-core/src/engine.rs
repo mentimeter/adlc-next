@@ -2370,7 +2370,17 @@ impl Engine {
         if st.eval || !crate::decision_record::has_entries(st) {
             return Ok(None);
         }
-        let made = crate::decision_record::write(&repo.top, st)?;
+        let made = match crate::decision_record::write(&repo.top, st) {
+            Err(refusal) if refusal.code == crate::decision_record::SKIPPED_DEFAULT_BRANCH => {
+                state::append_log(
+                    dir,
+                    &json!({"ts":now_millis(),"event":"decision-record","moment":"finish","outcome":"skipped","reason":refusal.message}),
+                )
+                .map_err(|e| state_io(dir, &e))?;
+                return Ok(None);
+            }
+            made => made?,
+        };
         state::append_log(
             dir,
             &json!({"ts":now_millis(),"event":"decision-record","moment":"finish","outcome":if made.is_some() {"written"} else {"unchanged"},"commit":st.decision_record.as_ref().map(|w| &w.commit)}),

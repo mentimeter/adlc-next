@@ -380,6 +380,59 @@ fn place(checkout: &Path, run: &str, bytes: &[u8]) -> Result<(), Refusal> {
         .map_err(|e| write_failed(format!("Cannot write {}: {e}.", file.display())))
 }
 
+/// The refusal code for a write that the core skips on origin's default branch.
+pub(crate) const SKIPPED_DEFAULT_BRANCH: &str = "decision-record-default-branch";
+
+/// The short name of origin's default branch, when the clone knows it.
+fn default_branch(top: &Path) -> Option<String> {
+    let reference = match adlc_evidence::default_base(top).ok()? {
+        adlc_evidence::DefaultBase::Found(reference) => reference,
+        _ => return None,
+    };
+    let output =
+        crate::git::git_input(top, &["rev-parse", "--symbolic-full-name", reference], &[]).ok()?;
+    let full = line(output.stdout);
+    full.strip_prefix("refs/remotes/origin/")
+        .map(str::to_string)
+        .filter(|name| !name.is_empty() && name != "HEAD")
+}
+
+/// Refuses to replace a checkout's copy of the record that differs from the branch tip, in the
+/// working tree or in the index, unless it already holds the new bytes.
+fn check_checkout_copy(
+    top: &Path,
+    checkout: &Path,
+    run: &str,
+    at_tip: Option<&[u8]>,
+    bytes: &[u8],
+    written: Option<&Written>,
+) -> Result<(), Refusal> {
+    let record = path(run);
+    let file = checkout.join(&record);
+    let dirty = |copy: &[u8]| copy != bytes && Some(copy) != at_tip;
+    match std::fs::symlink_metadata(&file) {
+        Ok(meta) if meta.is_file() => {
+            let copy = std::fs::read(&file).map_err(|e| unreadable(&record, e))?;
+            if dirty(&copy) {
+                return Err(forged(run, written));
+            }
+        }
+        Ok(_) => return Err(forged(run, written)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(unreadable(&record, error)),
+    }
+    let checkout = checkout.to_string_lossy();
+    let staged = crate::git::git_input(
+        top,
+        &["-C", &checkout, "cat-file", "blob", &format!(":{record}")],
+        &[],
+    )?;
+    if staged.status.success() && dirty(&staged.stdout) {
+        return Err(forged(run, written));
+    }
+    Ok(())
+}
+
 /// A record commit that the core made, with what it needs to take the commit back.
 #[derive(Debug)]
 pub(crate) struct Commit {
@@ -452,6 +505,15 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
         )));
     }
     let tip = line(tip.stdout);
+    if default_branch(top).as_deref() == Some(branch.as_str()) {
+        return Err(Refusal::new(
+            SKIPPED_DEFAULT_BRANCH,
+            format!(
+                "Branch {branch} is origin's default branch, so the core does not commit the decision record there."
+            ),
+            "Run the work on its own branch to keep the decision record in a commit.",
+        ));
+    }
     let held = crate::git::git_input(top, &["cat-file", "blob", &format!("{tip}:{record}")], &[])?;
     if held.status.success() && held.stdout == bytes {
         st.decision_record = Some(Written {
@@ -462,11 +524,23 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
     }
     let before = if held.status.success() {
         let blob = crate::git::git_input(top, &["rev-parse", &format!("{tip}:{record}")], &[])?;
-        Some((line(blob.stdout), held.stdout))
+        Some((line(blob.stdout), held.stdout.clone()))
     } else {
         None
     };
     let checkout = checkout_of(top, &branch)?;
+    if let Some(checkout) = &checkout {
+        check_checkout_copy(
+            top,
+            checkout,
+            &st.run,
+            held.status.success().then_some(held.stdout.as_slice()),
+            &bytes,
+            st.decision_record.as_ref(),
+        )?;
+    }
+    let sign = crate::git::git_input(top, &["config", "--bool", "commit.gpgSign"], &[])
+        .is_ok_and(|output| line(output.stdout) == "true");
     let blob = line(run_git(
         top,
         &["hash-object", "-w", "--no-filters", "--stdin"],
@@ -494,10 +568,32 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
     let tree = tree?;
     let commit = line(run_git(
         top,
-        &["commit-tree", &tree, "-p", &tip, "-m", COMMIT_MESSAGE],
+        &[
+            "commit-tree",
+            if sign { "-S" } else { "--no-gpg-sign" },
+            &tree,
+            "-p",
+            &tip,
+            "-m",
+            COMMIT_MESSAGE,
+        ],
         &[],
         None,
-    )?);
+    )
+    .map_err(|refusal| {
+        if sign {
+            Refusal::new(
+                "decision-record-write",
+                format!(
+                    "This clone signs commits (commit.gpgSign), and signing the decision record commit failed: {}",
+                    refusal.message
+                ),
+                "Make commit signing work without a prompt (for example, load the key into its agent), then call done again.",
+            )
+        } else {
+            refusal
+        }
+    })?);
     if let Some(checkout) = &checkout {
         place(checkout, &st.run, &bytes)?;
     }
@@ -636,6 +732,15 @@ pub(crate) fn after_stop(repo: &crate::git::Repo, st: &mut RunState) {
                     "The record is committed, but the run state could not be saved: {error}."
                 ));
             }
+        }
+        Err(refusal)
+            if matches!(
+                refusal.code,
+                SKIPPED_DEFAULT_BRANCH | "decision-record-forged"
+            ) =>
+        {
+            event["outcome"] = json!("skipped");
+            event["reason"] = json!(refusal.message);
         }
         Err(refusal) => {
             event["outcome"] = json!("failed");
@@ -1081,22 +1186,86 @@ mod tests {
     }
 
     #[test]
-    fn the_write_replaces_a_forged_copy_and_leaves_other_staged_changes() {
+    fn the_write_keeps_a_differing_checkout_copy_and_other_staged_changes() {
         let repo = crate::testutil::temp_repo("decision-record-staged");
         let top: &Path = &repo;
         git_in(top, &["commit", "-q", "--allow-empty", "-m", "Base"]);
+        let base = head(top);
         let file = top.join(path("T-1"));
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "{}\n").unwrap();
         std::fs::write(top.join("notes.txt"), "staged\n").unwrap();
         git_in(top, &["add", "--", "notes.txt"]);
 
+        // An untracked copy with other bytes stays, and the core makes no commit.
         let mut st = written_state();
+        let refusal = write(top, &mut st).unwrap_err();
+        assert_eq!(refusal.code, "decision-record-forged");
+        assert_eq!(std::fs::read(&file).unwrap(), b"{}\n");
+        assert_eq!(head(top), base);
+        assert_eq!(st.decision_record, None);
+
+        // A staged copy with other bytes stays too.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{}\n").unwrap();
+        git_in(top, &["add", "--", &path("T-1")]);
+        std::fs::write(&file, bytes(&st)).unwrap();
+        assert_eq!(
+            write(top, &mut st).unwrap_err().code,
+            "decision-record-forged"
+        );
+        assert_eq!(head(top), base);
+
+        // A copy that already holds the new bytes is fine; other staged changes stay staged.
+        git_in(top, &["rm", "-q", "-f", "--cached", "--", &path("T-1")]);
         let commit = write(top, &mut st).unwrap().unwrap().commit;
-        assert_eq!(std::fs::read(&file).unwrap(), bytes(&st));
         let changed = git(top, &["show", "--name-only", "--format=", &commit]).unwrap();
         assert_eq!(changed.trim(), path("T-1"));
         assert_eq!(status(top), "A  notes.txt\n");
+    }
+
+    #[test]
+    fn the_default_branch_and_a_detached_head_get_no_record() {
+        let repo = crate::testutil::temp_repo("decision-record-default");
+        let top: &Path = &repo;
+        git_in(top, &["commit", "-q", "--allow-empty", "-m", "Base"]);
+        let base = head(top);
+        git_in(top, &["update-ref", "refs/remotes/origin/master", &base]);
+        let mut st = written_state();
+        let refusal = write(top, &mut st).unwrap_err();
+        assert_eq!(refusal.code, SKIPPED_DEFAULT_BRANCH);
+        assert_eq!(head(top), base);
+        assert_eq!(status(top), "");
+
+        // A run without a branch, as on a detached HEAD, gets no commit either.
+        git_in(top, &["checkout", "-q", "--detach"]);
+        st.branch = None;
+        assert_eq!(
+            write(top, &mut st).unwrap_err().code,
+            "decision-record-write"
+        );
+        assert_eq!(head(top), base);
+        assert_eq!(st.decision_record, None);
+    }
+
+    #[test]
+    fn a_moved_tip_refuses_the_ref_update() {
+        let repo = crate::testutil::temp_repo("decision-record-moved");
+        let top: &Path = &repo;
+        git_in(top, &["commit", "-q", "--allow-empty", "-m", "Base"]);
+        git_in(top, &["branch", "run-branch"]);
+        let mut st = written_state();
+        st.branch = Some("run-branch".into());
+        let made = write(top, &mut st).unwrap().unwrap();
+        // Another writer moves the branch; taking the record back must not clobber it.
+        git_in(top, &["update-ref", "refs/heads/run-branch", "HEAD"]);
+        assert_eq!(
+            undo(top, &mut st, made).unwrap_err().code,
+            "decision-record-write"
+        );
+        let tip = git(top, &["rev-parse", "run-branch"]).unwrap();
+        assert_eq!(tip.trim(), head(top));
     }
 
     #[test]

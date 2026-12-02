@@ -5498,6 +5498,12 @@ When the core writes the record:
 - An eval run never writes the record. A finished run with no entries writes none either.
 - A stop on a branch that does not hold the run folder writes nothing. So a stop never adds a run folder to the
   branch. The run log gets a `decision-record` event with `outcome: skipped`.
+- The core writes the record only on the run's own branch. A run with no branch, as on a detached HEAD, gets no record
+  commit. A run branch that is origin's default branch gets none either: the log gets `outcome: skipped`, and a
+  finish goes on to its certificate.
+- When the checkout's copy of the record, in the working tree or the index, differs from the branch tip and from the
+  new bytes, the core keeps it and makes no commit. A finish refuses `decision-record-forged`. A stop logs
+  `outcome: skipped`.
 - A failed write at a finish refuses `decision-record-write` and writes no certificate. The next action names the error.
   `done` tries again.
 - When the certificate is not written after a new record commit, for example because signing failed, the core takes the
@@ -5511,7 +5517,12 @@ How the core commits the record:
 - The commit has the tip of the run branch as its only parent. It changes only the record. Its message is
   `chore(adlc): record run decisions`.
 - The core writes the commit with Git plumbing and a scratch index. It runs no hooks and leaves other staged changes as
-  they are.
+  they are. Git gets no input, so it cannot prompt.
+- The branch update names the old tip. When another writer moved the branch, the update fails and the core does not
+  try again. A finish refuses `decision-record-write`; a stop logs `outcome: failed`.
+- When the clone sets `commit.gpgSign`, the core signs the commit. When signing fails, a finish refuses
+  `decision-record-write`, and the next action is to make signing work without a prompt. A stop logs
+  `outcome: failed`. Otherwise the commit is not signed.
 - When a worktree of the clone has the run branch checked out, the core also writes the file and its index entry
   there. So that tree stays clean.
 - When the branch tip already holds the same bytes, the core makes no commit. A retried `done` or a restarted core
