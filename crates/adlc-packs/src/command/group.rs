@@ -7,6 +7,14 @@
 //! command ends. A record that is still there names a group that a killed core
 //! left behind; [`end_recorded`] ends that group before the next check.
 //!
+//! On Unix a watchdog joins each group: a small `sh` that holds a pipe from
+//! the core. When the core ends without a word on the pipe, the watchdog reads
+//! end of file and sends `SIGKILL` to the whole group. While the watchdog
+//! lives, no other process can take the group id.
+//!
+//! A process that calls `setsid` or `setpgid` leaves the group. No watchdog
+//! and no record reaches it.
+//!
 //! Fail safe: the core ends a group only when it can show that the group is
 //! the recorded one. Otherwise it removes the record and leaves every process.
 use serde_json::{Value, json};
@@ -40,15 +48,66 @@ pub fn recording_in<T>(dir: &Path, f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// The record of one started group. Dropping it removes the record, so drop it
-/// only after the command ended and its group was stopped.
-pub(crate) struct Record(Option<PathBuf>);
+/// The record of one started group. Dropping it stops the group's watchdog
+/// without a kill and removes the record, so drop it only after the command
+/// ended and its group was stopped.
+pub(crate) struct Record {
+    path: Option<PathBuf>,
+    #[cfg(unix)]
+    watchdog: Option<Watchdog>,
+}
 
 impl Drop for Record {
     fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
+        #[cfg(unix)]
+        if let Some(watchdog) = self.watchdog.take() {
+            watchdog.release();
+        }
+        if let Some(path) = self.path.take() {
             let _ = std::fs::remove_file(path);
         }
+    }
+}
+
+/// A member of the group that ends the group when the core ends (Unix).
+#[cfg(unix)]
+struct Watchdog {
+    child: Child,
+    pipe: std::io::PipeWriter,
+}
+
+/// Reads one line from the core. End of file before the line means that the
+/// core ended: the group, the watchdog with it, gets `SIGKILL`.
+#[cfg(unix)]
+const WATCHDOG_SCRIPT: &str = r#"read -r line || kill -s KILL -- "-$1""#;
+
+#[cfg(unix)]
+impl Watchdog {
+    /// Starts the watchdog in the group `pgid`. The group leader has not been
+    /// reaped yet, so the group still exists.
+    fn start(pgid: u32) -> std::io::Result<Self> {
+        use std::os::unix::process::CommandExt;
+        let (reader, pipe) = std::io::pipe()?;
+        let child = Command::new("/bin/sh")
+            .args(["-c", WATCHDOG_SCRIPT, "adlc-next-check-watchdog"])
+            .arg(pgid.to_string())
+            .process_group(i32::try_from(pgid).map_err(std::io::Error::other)?)
+            .stdin(reader)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(Self { child, pipe })
+    }
+
+    /// The command ended under the core's control: the watchdog exits and
+    /// ends no process.
+    fn release(mut self) {
+        use std::io::Write;
+        // A failed write means the watchdog already ended, for example with
+        // the group on a timeout.
+        let _ = self.pipe.write_all(b"end\n");
+        drop(self.pipe);
+        let _ = self.child.wait();
     }
 }
 
@@ -68,12 +127,33 @@ pub(crate) fn spawn(command: &mut Command) -> std::io::Result<(Child, Record)> {
         command.env(TOKEN_ENV, token);
     }
     let started = now_millis();
-    let child = command.spawn()?;
-    let record = match (dir, token) {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut child = command.spawn()?;
+    // Fail closed: a group without a watchdog does not run.
+    #[cfg(unix)]
+    let watchdog = match Watchdog::start(child.id()) {
+        Ok(watchdog) => watchdog,
+        Err(e) => {
+            let _ = super::kill(&mut child);
+            let _ = child.wait();
+            return Err(std::io::Error::new(
+                e.kind(),
+                format!("cannot start the check group watchdog `/bin/sh`: {e}"),
+            ));
+        }
+    };
+    let path = match (dir, token) {
         (Some(dir), Some(token)) => write_record(&dir, &child, &token, started),
         _ => None,
     };
-    Ok((child, Record(record)))
+    Ok((
+        child,
+        Record {
+            path,
+            #[cfg(unix)]
+            watchdog: Some(watchdog),
+        },
+    ))
 }
 
 /// Best effort: a group without a record still stops with its command.

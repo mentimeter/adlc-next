@@ -179,33 +179,10 @@ fn appended(old: &str, new: &str, markers: &[String]) -> Result<(), Option<Strin
         }
         rest = after;
     }
-    match find_marker(rest, markers) {
-        Some(marker) => Err(Some(marker.to_string())),
+    match crate::focus_markers::find(rest, markers) {
+        Some((marker, _)) => Err(Some(marker.to_string())),
         None => Ok(()),
     }
-}
-
-fn identifier(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '$')
-}
-
-/// The first marker in `text`, at identifier boundaries, as the packs match it.
-fn find_marker<'a>(text: &str, markers: &'a [String]) -> Option<&'a str> {
-    markers.iter().map(String::as_str).find(|marker| {
-        let Some(first) = marker.chars().next() else {
-            return false;
-        };
-        let starts = identifier(first);
-        let ends = marker.chars().next_back().is_some_and(identifier);
-        text.match_indices(marker).any(|(start, _)| {
-            (!starts || !text[..start].chars().next_back().is_some_and(identifier))
-                && (!ends
-                    || !text[start + marker.len()..]
-                        .chars()
-                        .next()
-                        .is_some_and(identifier))
-        })
-    })
 }
 
 fn denial(tests: &ExistingTests, test: &ExistingTest, marker: Option<String>) -> Decision {
