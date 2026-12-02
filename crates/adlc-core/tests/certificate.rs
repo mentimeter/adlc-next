@@ -832,7 +832,13 @@ fn closing_statement_names_the_recommended_rule_packs_without_pack_config() {
         .iter()
         .filter(|entry| entry["name"].as_str().unwrap().starts_with("pack:"))
         .collect();
-    let builtin = adlc_packs::rule_packs::builtin().unwrap();
+    // Without pack config, the run uses the recommended set: every pack that is not opt-in.
+    let builtin: Vec<_> = adlc_packs::rule_packs::builtin()
+        .unwrap()
+        .iter()
+        .filter(|pack| !pack.opt_in)
+        .collect();
+    assert!(!builtin.is_empty());
     assert_eq!(
         packs
             .iter()

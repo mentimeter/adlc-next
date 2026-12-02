@@ -825,6 +825,7 @@ fn refused_config_is_untouched() {
         r#"{"signing":false}"#,
         r#"{"models":false}"#,
         r#"{"packs":["accessibility"]}"#,
+        r#"{"packs":{"use":["accessibility","rust-lint","typescript-lint","visual-check"]}}"#,
         r#"{"packs":{"use":["accessibility","rust-lint","typescript-lint","storybook"]}}"#,
         r#"{"packs":{"use":["rust-lint","typescript-lint"]}}"#,
     ] {

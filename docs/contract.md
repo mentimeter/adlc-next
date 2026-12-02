@@ -1172,7 +1172,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the tests are frozen | `behavior-change` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged, unless the owner confirmed a re-freeze | Any signal |
-| `static-checks` | Nothing | The language packs' static checks and adlc-lint | Always |
+| `static-checks` | Nothing | The language packs' static checks, adlc-lint and the checks of the active `storybook` pack (§11.2) | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs |
@@ -9341,6 +9341,9 @@ A closing statement (`certificate` or `minimal`) has one evidence entry named `p
 - Its digest pins raw JSON with these fields: `schema` (`adlc.rule-pack/1`), `pack` (the id), `digest` (`sha256:`
   and the SHA-256 of the pack's data bytes) and `source`.
 - `source` is `recommended` when the run base's config has no `packs` key. It is `config` otherwise.
+- For `storybook`, the data bytes are the pack data, a zero byte and then the run base's `packs.storybook` settings as
+  compact JSON. The settings have sorted keys and the defaults filled in, and a missing `test` is `null`. So the
+  digest also pins the commands and globs that ran.
 - When a base `REVIEW.md` or one of its imports holds an `adlc-lint` block, the statement also has `pack:team` (§11.3,
   "Team lint rules"). Its `digest` covers each block with its path, and its `source` is `team-rules`, or `off` when the
   run base's config turns team lint rules off.
@@ -11209,9 +11212,11 @@ The built-in rule packs:
 |---|---|
 | `accessibility` | The accessibility review prose below. |
 | `rust-lint` | The lint rules of the Rust language pack. |
+| `storybook` | Opt-in. The story checks of "Storybook pack" below. |
 | `typescript-lint` | The lint rules of the TypeScript language pack. |
 
-The **recommended set** holds every built-in rule pack.
+An **opt-in** pack is off unless `packs.use` names it. The **recommended set** holds every built-in rule pack that is
+not opt-in.
 
 #### Choosing rule packs
 
@@ -11226,14 +11231,15 @@ The **recommended set** holds every built-in rule pack.
 |---|---|
 | `use` | Required. A list of built-in rule pack ids, each once, in any order. |
 | `off` | Optional. A list of rules to turn off. Each entry has exactly `rule` and `reason`. |
+| `storybook` | The settings of the `storybook` pack. Required when `use` names `storybook`, and refused otherwise. |
 
 - An `off` rule is `<pack>/<rule-id>`. The pack must be in `use`, and the rule must be a rule of that pack.
 - An `off` rule appears once. Its `reason` passes the reason rule of ignore comments (§11.3).
 - Unknown keys, unknown packs, repeats and a wrong shape refuse `config`. The refusal names the key and the fix.
 - A config without `packs`, or no config, uses the recommended set.
 - Not built yet: turning off a built-in pack, and turning off one rule. The core refuses a `use` list without every
-  built-in pack, and a nonempty `off` list. The refusal names the pack or the rule to restore. So a run never drops a
-  check that it had before packs could be chosen.
+  pack of the recommended set, and a nonempty `off` list. The refusal names the pack or the rule to restore. So a run
+  never drops a check that it had before packs could be chosen.
 
 The core reads the choice from the config of the run base (§12, "Reading the config of the run base"). The working
 tree never changes the packs of its own run. `start` and `done` also check the `packs` key of the working tree, as
@@ -11256,6 +11262,57 @@ reference is WCAG 2.2 AA. It covers:
 - heading order;
 - reduced motion;
 - target size.
+
+#### Storybook pack
+
+The `storybook` pack checks the stories of a repository that uses Storybook. It is opt-in. The repository sets its
+commands in `packs.storybook`:
+
+```json
+{"packs": {"use": ["accessibility", "rust-lint", "storybook", "typescript-lint"],
+  "storybook": {"build": "npm run build-storybook", "test": "npm run test-storybook"}}}
+```
+
+| Key | Content |
+|---|---|
+| `build` | Required. The command that builds every story. It fails when a story does not build. |
+| `test` | Optional. The command that runs the story tests. |
+| `components` | Optional. Globs of the component files that need a story. |
+| `exclude` | Optional. Globs of files that `components` matches but that need no story. It can be empty. |
+| `stories` | Optional. Globs of the story files. |
+
+- The defaults of the three glob lists are in the pack data,
+  [`storybook.json`](../crates/adlc-review/rule-packs/storybook.json).
+- A glob is relative to the repository root, with `/` separators. A command is one line. Commands run without a shell
+  and split their words as checks do (§4).
+- Unknown keys, an empty `components` or `stories` list and a wrong shape refuse `config`.
+- The core reads the settings from the config of the run base, with the rest of `packs`. Settings that only the
+  branch or the working tree holds never apply.
+
+At `static-checks`, with the pack active, the core reads the changed files as for the other static checks. It adds
+these checks:
+
+| Check | Rule |
+|---|---|
+| `storybook/missing-story` | Each changed component that still exists needs a story. The core refuses and names each component without one. |
+| `storybook/build` | Runs `build` from the repository root. A failure refuses like a failed static check. |
+| `storybook/test` | Runs `test` after `build`, when it is set. A failure refuses like a failed static check. |
+
+- A **component** is a file that `components` matches, that `exclude` and `stories` do not match, and that is not a
+  test file of a language pack.
+- The **story** of a component is a regular file in the same folder that `stories` matches. Its name is the name of
+  the component without its last extension, then `.stories.`, then any text. So `Button.stories.tsx` is the story of
+  `Button.tsx`.
+- `build` and `test` run only when a changed path, deleted paths included, matches `components` or `stories`, or is
+  under `.storybook/`. A change that touches no story runs neither command.
+- The commands must not change tracked files. Keep their output, such as `storybook-static/`, in a folder that Git
+  ignores. Otherwise `static-checks` refuses as for any check that changes files.
+- The pack runs only at the final `static-checks`, also after review. It does not run at `test-first` or in the
+  static checks of `mutation`.
+- Visual comparison of screenshots is not part of this pack.
+
+The pack scenarios are in [`storybook_step.rs`](../crates/adlc-packs/tests/support/storybook_step.rs). The config
+cases are in [`rule-packs.jsonl`](../conformance/vectors/packs/rule-packs.jsonl).
 
 #### Team rules
 
