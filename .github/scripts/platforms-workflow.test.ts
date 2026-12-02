@@ -152,7 +152,7 @@ test("no on-request check can stand in for a CI check", () => {
 test("CI requires every Linux Rust job and runs no macOS or Windows job", () => {
   const result = job(ci, "rust");
   assert.match(result, /^ {4}name: rust \(ubuntu-latest\)$/m);
-  assert.match(result, /^ {4}needs: \[rust-checks, rust-tests\]$/m);
+  assert.match(result, /^ {4}needs: \[changes, rust-checks, rust-tests\]$/m);
   assert.match(result, /^ {4}if: always\(\)$/m);
   assert.match(result, /CHECKS: \$\{\{ needs\.rust-checks\.result \}\}/);
   assert.match(result, /TESTS: \$\{\{ needs\.rust-tests\.result \}\}/);
@@ -160,7 +160,7 @@ test("CI requires every Linux Rust job and runs no macOS or Windows job", () => 
   assert.match(result, /pattern: nextest-shard-\*/);
   assert.match(result, /SHARDS: \$\{\{ needs\.rust-tests\.outputs\.shards \}\}/);
   assert.match(result, /node \.github\/scripts\/shard-coverage\.ts shard-artifacts "\$SHARDS"/);
-  for (const name of ["rust", "rust-checks", "rust-tests", "scripts", "secret-scan"]) {
+  for (const name of ["changes", "rust", "rust-checks", "rust-tests", "scripts", "secret-scan"]) {
     assert.match(job(ci, name), /runs-on: ubuntu-latest/);
   }
   assert.doesNotMatch(ci, /macos|windows/);
@@ -174,4 +174,55 @@ test("only the Linux result job has the required Rust check name", () => {
   for (const name of names) assert.ok(name?.startsWith("rust (ubuntu-latest"), name);
   assert.equal(names.filter((name) => name === "rust (ubuntu-latest)").length, 1);
   assert.equal(names[2], "rust (ubuntu-latest)");
+});
+
+// A required check must always report. GitHub leaves a required check pending forever when its
+// job never starts, and counts a skipped one as passed, so a required job is never skipped.
+test("every required check runs on every event and reports", () => {
+  for (const name of ["rust", "secret-scan"]) {
+    const text = job(ci, name);
+    const condition = text.match(/^ {4}if: (.+)$/m)?.[1];
+    assert.ok(condition === undefined || condition === "always()", `${name}: ${condition}`);
+  }
+  assert.doesNotMatch(job(ci, "secret-scan"), /^ {4}needs:/m);
+  assert.doesNotMatch(ci, /^ {4}paths(-ignore)?:/m);
+  assert.doesNotMatch(ci, /^ {2}pull_request:\n {4}/m);
+});
+
+test("the Rust jobs skip only on the plan, and the result job passes a skip only when the plan allows it", () => {
+  for (const name of ["rust-checks", "rust-tests"]) {
+    const text = job(ci, name);
+    assert.match(text, /^ {4}needs: changes$/m);
+    assert.match(text, /^ {4}if: needs\.changes\.outputs\.rust == 'true'$/m);
+  }
+  const result = job(ci, "rust");
+  assert.match(result, /CHANGES: \$\{\{ needs\.changes\.result \}\}/);
+  assert.match(result, /RUST: \$\{\{ needs\.changes\.outputs\.rust \}\}/);
+  // The plan must pass before anything else counts.
+  const script = result.slice(result.indexOf("run: |"));
+  const changes = script.indexOf('if [ "$CHANGES" != success ]; then');
+  const skip = script.indexOf('if [ "$RUST" = false ] && [ "$CHECKS" = skipped ] && [ "$TESTS" = skipped ]; then');
+  const pass = script.indexOf('if [ "$CHECKS" != success ] || [ "$TESTS" != success ]; then');
+  assert.ok(changes !== -1 && skip !== -1 && pass !== -1);
+  assert.ok(changes < skip && skip < pass);
+  assert.match(script.slice(changes), /^if \[ "\$CHANGES" != success \]; then\n\s+echo [^\n]+\n\s+exit 1/);
+  // Every later step of the result job runs only when the Rust jobs ran.
+  const steps = result.split(/\n {6}- /).slice(2);
+  assert.ok(steps.length > 0);
+  for (const step of steps) assert.match(step, /^ {8}if: steps\.result\.outputs\.ran == 'true'$/m, step);
+  const plan = job(ci, "changes");
+  assert.doesNotMatch(plan, /^ {4}if:/m);
+  assert.match(plan, /run: node \.github\/scripts\/ci-changes\.ts/);
+});
+
+// The release builds the CLI and its npm packages. Site and app dependencies are not part of it.
+test("the release workflow never installs workspace or app dependencies", () => {
+  const release = read("release.yml");
+  assert.doesNotMatch(release, /apps\//);
+  assert.doesNotMatch(release, /\b(pnpm|yarn|bun|corepack)\b/);
+  assert.doesNotMatch(release, /\bnpm (ci|i|add|install-ci-test|it)\b/);
+  const installs = [...release.matchAll(/\bnpm install\b.*$/gm)].map((match) => match[0]);
+  assert.equal(installs.length, 1);
+  // The one install runs in a fresh folder outside the checkout, from the packed release tarballs.
+  assert.match(release, /project=\$\(mktemp -d "\$RUNNER_TEMP\/npm-install\.XXXXXX"\)\n\s+cd "\$project"/);
 });
