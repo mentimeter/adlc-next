@@ -1728,7 +1728,8 @@ runs. The helper refuses to write one there and names `support::tool_dir`, a fol
 #### Freezing
 
 `test-first` freezes the whole ticket, the tests and the repository config. Build preparation without `test-first`
-freezes the ticket and config too.
+freezes the ticket and config too. A file with inline test modules freezes only those modules
+([inline test modules](#inline-test-modules)).
 
 After `test-first` or `base-proof`, frozen files stay unchanged. `base-proof` also freezes deleted tests as absent.
 Even without required tests, a passing `base-proof` statement is required before build or static checks. Skip
@@ -2303,6 +2304,8 @@ The manifest loader refuses unknown or malformed keys. The mutation code holds n
 - **Test files.** The core does not mutate a changed file that its own pack's `testFiles` match. The TypeScript pack's
   `testFiles` also match `*.test.tsx`, `*.spec.tsx`, `*.test.jsx` and `*.spec.jsx`. The Rust pack's also match
   `**/tests.rs`. `result.json` lists each such file under `skipped` with reason `test file`.
+- **Inline test modules.** The core does not mutate the lines of a
+  [test module](#inline-test-modules). The rest of the file is mutated as usual.
 - **Generated files.** The core does not mutate a changed file that counts as generated under §5. `result.json` lists
   it under `skipped` with reason `generated`.
 
@@ -10087,7 +10090,8 @@ A language pack is a folder with these files:
 - `rules.json`: the mutation rules.
 - `lint.json`: lint rules, when a static check names them.
 - `LICENSE`: the licences of the grammars.
-- `test-repo/`: the test repository that the pack must pass.
+
+The test repository that the pack must pass is not in the pack folder. It is in `conformance/packs/<id>/test-repo`.
 
 The manifest:
 
@@ -10173,6 +10177,76 @@ The shipped Rust and TypeScript packs name no format, so they set `test.results`
 With no format, `build` proves the frozen tests only from the test command's exit code. A filter or a skip in the
 command can then leave a frozen test out without a refusal. The `test-first` focus and skip markers still catch
 markers that a change adds to an existing test file.
+
+#### Inline test modules
+
+`testModules` is optional. It names items inside implementation files that count as tests. The Rust pack sets it:
+
+```json
+"testModules": {
+  "files": ["**/*.rs"],
+  "item": "mod_item",
+  "attributeItem": "attribute_item",
+  "attribute": "#[cfg(test)]",
+  "excludeAttributes": ["#[path"]
+}
+```
+
+The core finds test modules with the pack's own tree-sitter grammar. It never uses text patterns.
+
+- A rule covers a file that `files` match and that no pack's `testFiles` match. A file that `testFiles` match is a
+  whole test file.
+- A **test module** is an `item` node with a `body` field. One of the `attributeItem` nodes right before the item must
+  equal `attribute` when its whitespace is removed. Comments between these nodes do not count.
+- An item is not a test module when one of those attribute nodes, with its whitespace removed, starts with an entry
+  of `excludeAttributes`. In Rust, a `#[path]` module is not a test module.
+- Only the exact attribute counts. In Rust, `#[cfg_attr(test, …)]`, `#[cfg(any(test, …))]`, `#[cfg(test)]` on an item
+  that is not a module, and a module that a macro writes are not test modules.
+- The **span** of a test module runs from the first of those attribute nodes to the end of the item.
+- A test module inside a test module is part of the outer span. A declaration without a body, such as `mod tests;`,
+  has no span.
+- A file with a syntax error, or a file that takes more than five seconds to parse, cannot be parsed. It has no spans.
+
+At `test-first`:
+
+- Besides `testFiles`, the edit guard lets `test-first` write each file that a rule covers and that holds a test
+  module on disk. A file without a test module stays closed to `test-first`, as before. So a file cannot gain its
+  first test module at `test-first`; put that test in a file that `testFiles` match.
+- The core compares each changed file that a rule covers at the comparison base and on disk. The comparison base is
+  the run base, or the commit that `minimal` recorded ([`test-first` after `minimal`](#test-first-after-minimal)).
+  A missing file has no modules and no tokens.
+- When the core cannot parse either version, it cannot find the module. It treats the whole file as frozen, so it
+  refuses with `code-changed` and names the file and the reason.
+- When neither version has a test module, the rule does not apply. The file is not a test, so the run still needs
+  another test that fails at HEAD.
+- Otherwise the core compares the tokens outside the spans. Whitespace between tokens does not count. Comments,
+  including doc comments, and string text are tokens. When the tokens differ, `test-first` refuses with
+  `code-changed`. So adding `#[cfg(test)]` to a code module, or removing it from a test module, is a code change.
+- When only the spans changed, the file counts as a test file. The format checks, static checks and lint run on it as
+  on other changed tests.
+
+Freezing a file with test modules:
+
+- The `frozen.json` entry keeps the whole-file `sha256` and adds `testModules`. This is the SHA-256 of the spans in file
+  order. For each span, the hash input is its byte length in decimal, a `:` and then its bytes.
+- Later checks compare only `testModules`. So an edit outside the modules stays allowed, and the edit guard does not
+  block the file. An edit inside a module refuses with `frozen-changed`.
+- When the file on disk cannot be parsed, the check compares the whole file with `sha256`. A refusal then says that the
+  core treats the whole file as frozen.
+- The gate classifies the files and compares the module digest of each commit after `test-first` with the same
+  functions.
+- `base-proof` treats only files that `testFiles` match as tests.
+
+The trade-off: the guard closes each file without a test module, but the core does not refuse a change to such a file
+at `test-first` when the change reaches it in another way. That change is not a test, and the test command must still
+fail at HEAD.
+
+The [test-module vectors](../conformance/vectors/packs/test-modules.jsonl) pin the spans, the digests and the
+`test-first` change rule. The pinning tests are `test_first_freezes_only_the_inline_test_module`,
+`a_frozen_module_file_that_cannot_be_parsed_is_frozen_whole`,
+`test_first_refuses_code_changes_outside_inline_test_modules` and
+`test_first_refuses_an_inline_module_file_that_cannot_be_parsed` in
+[`steps.rs`](../crates/adlc-packs/tests/steps.rs).
 
 #### Scoped test commands
 

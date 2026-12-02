@@ -499,9 +499,11 @@ impl StoreLookup<'_> {
         } else {
             config::load_harness_owned(&self.repo.top).unwrap_or_default()
         };
-        let mut frozen =
-            adlc_packs::freeze::frozen_paths(&state::run_dir(&self.repo.common_dir, &run.run))
-                .unwrap_or_else(|_| vec!["**".into()]);
+        let mut frozen = adlc_packs::freeze::whole_frozen_paths(&state::run_dir(
+            &self.repo.common_dir,
+            &run.run,
+        ))
+        .unwrap_or_else(|_| vec!["**".into()]);
         // The owner confirmed a change to these frozen tests at build.
         let unlocked = crate::refreeze::unlocked(run, step.id);
         frozen.retain(|path| !unlocked.contains(path));
@@ -574,6 +576,11 @@ impl StoreLookup<'_> {
             } else if step.id == "plan-approval"
                 && let Some(paths) = crate::planning::frozen_approval_writes(&ctx)
             {
+                paths
+            } else if step.id == "test-first" {
+                // A file that holds an inline test module may change inside that module.
+                let mut paths = step.may_write_for(&run.run);
+                paths.extend(adlc_packs::steps::test_module_files(&self.repo.top));
                 paths
             } else {
                 step.may_write_for(&run.run)
@@ -759,6 +766,26 @@ mod tests {
                     .starts_with(&format!("Run {second_run}: ")),
                 "{session}: {reply}"
             );
+        }
+    }
+
+    #[test]
+    fn test_first_may_write_a_rust_file_only_when_it_holds_a_test_module() {
+        let top = temp_repo("test-first-module-guard");
+        std::fs::create_dir_all(top.join("src")).unwrap();
+        std::fs::write(
+            top.join("src/with_module.rs"),
+            "pub fn one() {}\n#[cfg(test)]\nmod tests {}\n",
+        )
+        .unwrap();
+        std::fs::write(top.join("src/plain.rs"), "pub fn one() {}\n").unwrap();
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
+        let started =
+            engine.handle(&json!({"session":"root", "op":"start", "request":"Add a check"}));
+        assert_eq!(started["ok"], true, "{started}");
+        for (path, decision) in [("src/with_module.rs", "allow"), ("src/plain.rs", "deny")] {
+            let reply = engine.handle(&json!({"session":"root", "op":"tool-before", "tool":"write", "args":{"filePath":path, "content":"x"}}));
+            assert_eq!(reply["decision"], decision, "{path}: {reply}");
         }
     }
 

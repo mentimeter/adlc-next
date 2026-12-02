@@ -266,17 +266,22 @@ fn test_first_check(
     }
     let ticket = ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
     config::static_checks(ctx.top, manifest::builtin()?)?;
+    let files = changed(ctx)?;
+    // Implementation files are writable here only for their inline test modules. After
+    // `minimal`, the recorded commit is the base, so its code changes do not count.
+    let module_tests = module_tests(ctx, base.map(|(base, _)| base), &files)?;
     if !ctx.tests_required && ticket["tests"]["required"] == false {
         freeze_without_tests(ctx, &ticket)?;
         return Ok(None);
     }
     let packs = manifest::builtin()?;
-    let files = changed(ctx)?;
-    let tests: Vec<_> = files
+    let mut tests: Vec<_> = files
         .iter()
         .filter(|path| ctx.top.join(path).is_file() && packs.iter().any(|p| p.is_test(path)))
         .cloned()
         .collect();
+    tests.extend(module_tests);
+    tests.sort();
     if tests.is_empty() {
         return Err(PackError::new(
             "No test file changed since the run started.",
@@ -321,6 +326,73 @@ fn test_first_check(
     test_file_checks(ctx, packs, &tests, &frozen, true)?;
     frozen.save(ctx.top, ctx.run_dir)?;
     Ok(proof)
+}
+
+/// The changed files whose inline test modules changed, and nothing else (contract 11.1).
+///
+/// The core compares each file that has a test module at `base` (the run base by default) or on
+/// disk. It refuses a change outside the modules, and a file that it cannot parse, because then it
+/// cannot find the module.
+fn module_tests(ctx: &Ctx, base: Option<&str>, files: &[String]) -> Result<Vec<String>, PackError> {
+    let candidates: Vec<&str> = files
+        .iter()
+        .map(String::as_str)
+        .filter(|path| crate::test_modules::rule_for(path).is_some())
+        .collect();
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let base = match base {
+        Some(base) => base.to_owned(),
+        None => changes::base(ctx.run_dir)?,
+    };
+    let base = changes::BaseFiles::read(ctx.top, &base, &candidates)?;
+    let mut tests = Vec::new();
+    let mut code = Vec::new();
+    let mut unparsed = Vec::new();
+    for path in candidates {
+        let before = base.bytes(path)?;
+        let after = match std::fs::symlink_metadata(ctx.top.join(path)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            _ => Some(std::fs::read(ctx.top.join(path)).map_err(|e| {
+                PackError::new(
+                    format!("Cannot read `{path}`: {e}."),
+                    format!("Make `{path}` readable, then call done again."),
+                )
+            })?),
+        };
+        match crate::test_modules::change(path, before.as_deref(), after.as_deref()) {
+            Some(crate::test_modules::Change::Tests) if after.is_some() => {
+                tests.push(path.to_owned());
+            }
+            Some(crate::test_modules::Change::Code) => code.push(format!("`{path}`")),
+            Some(crate::test_modules::Change::Unparsed(reason)) => {
+                unparsed.push(format!("`{path}` ({reason})"));
+            }
+            _ => {}
+        }
+    }
+    if !unparsed.is_empty() {
+        return Err(PackError::new(
+            format!(
+                "The core cannot parse {}, so it cannot find the #[cfg(test)] module. It treats the whole file as frozen, and test-first may not change code.",
+                unparsed.join(", ")
+            ),
+            "Fix the syntax error, or restore the file and put the test in a file that matches testFiles, then call done.",
+        )
+        .with_cause("code-changed"));
+    }
+    if !code.is_empty() {
+        return Err(PackError::new(
+            format!(
+                "test-first changed code outside the #[cfg(test)] modules of {}.",
+                code.join(", ")
+            ),
+            "Restore the code outside the test modules (see git diff) and change only tests, then call done. The code change belongs to build.",
+        )
+        .with_cause("code-changed"));
+    }
+    Ok(tests)
 }
 
 /// The selected commands count as one: the first command that fails is the proof.
@@ -384,7 +456,10 @@ pub(crate) fn test_file_checks(
         .map(|pack| {
             let files = tests
                 .iter()
-                .filter(|file| ctx.top.join(file).is_file() && pack.is_test(file))
+                .filter(|file| {
+                    ctx.top.join(file).is_file()
+                        && (pack.is_test(file) || pack.has_test_modules(file))
+                })
                 .cloned()
                 .collect::<Vec<_>>();
             (pack, files)
@@ -1681,9 +1756,37 @@ pub fn packs_in_use(top: &Path) -> Vec<&'static manifest::Pack> {
     if in_use.is_empty() { all() } else { in_use }
 }
 /// The test-first globs of [`packs_in_use`]. The guard still allows
-/// [`may_write_test_first`].
+/// [`may_write_test_first`] and [`test_module_files`].
 pub fn may_write_test_first_in_use(top: &Path) -> Vec<String> {
     sorted_test_files(packs_in_use(top))
+}
+/// The files that `test-first` may write besides `testFiles`: each file that a `testModules`
+/// rule covers and that holds a test module on disk now (contract 11.1). A file without a module
+/// stays closed to `test-first`. When the files cannot be listed, the list is empty.
+pub fn test_module_files(top: &Path) -> Vec<String> {
+    let globs = crate::test_modules::globs();
+    if globs.is_empty() {
+        return Vec::new();
+    }
+    // A fixed-string prefilter only narrows the files to parse; the grammar decides.
+    // Trusted git reads pathspecs literally, so the globs filter the listed paths here.
+    let Ok(out) = changes::git(top, &["grep", "-l", "-z", "--untracked", "-F", "cfg"]) else {
+        return Vec::new();
+    };
+    out.stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .filter(|path| !path.is_empty() && crate::test_modules::rule_for(path).is_some())
+        .filter(|path| {
+            std::fs::read(top.join(path)).is_ok_and(|bytes| {
+                matches!(
+                    crate::test_modules::find(path, &bytes),
+                    Some(crate::test_modules::Modules::Parsed { spans, .. }) if !spans.is_empty()
+                )
+            })
+        })
+        .map(str::to_owned)
+        .collect()
 }
 /// Whether a pack in [`packs_in_use`] has a format check.
 pub fn formatter_in_use(top: &Path) -> bool {
