@@ -897,7 +897,11 @@ fn run_limited(
     output: &Path,
     limit: std::time::Duration,
 ) -> io::Result<Option<std::process::ExitStatus>> {
-    let file = fs::File::create(output)?;
+    // The log is new in the install's own private folder; create_new refuses a planted file or link.
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)?;
     let mut child = command.stdout(file.try_clone()?).stderr(file).spawn()?;
     let deadline = std::time::Instant::now() + limit;
     loop {
