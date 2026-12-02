@@ -11,6 +11,7 @@ pub mod manifest;
 pub mod review_rerun;
 pub mod rule_packs;
 pub mod static_commands;
+pub mod static_overlap;
 pub mod steps;
 pub mod storybook;
 pub mod team_lint;

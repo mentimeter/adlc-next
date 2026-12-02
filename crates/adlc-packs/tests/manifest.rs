@@ -148,6 +148,40 @@ fn lint_checks_cannot_set_a_format_kind() {
 }
 
 #[test]
+fn lint_checks_cannot_run_beside_tests() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    value["staticChecks"] = json!([{"id":"security-lint","lint":"lint.json","besideTests":true}]);
+    let error = parse("rust", &value.to_string()).unwrap_err();
+    assert!(
+        error.message.contains("besideTests") && error.message.contains("lint"),
+        "{error}"
+    );
+}
+
+#[test]
+fn beside_tests_accepts_only_true() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    value["staticChecks"] = json!([{"id":"format","command":"git --version","besideTests":false}]);
+    assert!(parse("rust", &value.to_string()).is_err());
+}
+
+#[test]
+fn only_checks_that_run_no_project_code_run_beside_tests() {
+    let packs = builtin().unwrap();
+    let beside: Vec<String> = packs
+        .iter()
+        .flat_map(|pack| {
+            pack.static_checks
+                .iter()
+                .filter(|check| check.beside_tests)
+                .map(move |check| format!("{}/{}", pack.id, check.id))
+        })
+        .collect();
+    // Clippy compiles the project and runs its build scripts, so it never runs beside tests.
+    assert_eq!(beside, ["rust/format", "typescript/typecheck"]);
+}
+
+#[test]
 fn rust_pack_globs_grammar_and_rules() {
     let packs = builtin().unwrap();
     let rust = packs.iter().find(|p| p.id == "rust").unwrap();

@@ -103,7 +103,7 @@ pub fn reused(run_dir: &Path) -> Result<Option<Value>, PackError> {
     }
 }
 
-fn config_digest(top: &Path) -> Result<String, PackError> {
+pub(crate) fn config_digest(top: &Path) -> Result<String, PackError> {
     match std::fs::read(top.join(".adlc/config.json")) {
         Ok(bytes) => Ok(format!(
             "sha256:{}",
