@@ -924,6 +924,16 @@ esac
 
         /// Run on a terminal through `script`, typing `input`. `None` when `script` is missing.
         fn run_on_terminal(&self, args: &[&str], input: &str) -> Option<Output> {
+            self.run_on_terminal_as(&self.installed, args, input)
+        }
+
+        /// [`Self::run_on_terminal`], starting the core by `program`.
+        fn run_on_terminal_as(
+            &self,
+            program: &std::path::Path,
+            args: &[&str],
+            input: &str,
+        ) -> Option<Output> {
             use std::io::Write;
             if Command::new("script").arg("--version").output().is_err() {
                 eprintln!("skipped: terminal check needs script installed");
@@ -931,12 +941,9 @@ esac
             }
             let mut command = Command::new("script");
             if cfg!(target_os = "macos") {
-                command
-                    .args(["-q", "/dev/null"])
-                    .arg(&self.installed)
-                    .args(args);
+                command.args(["-q", "/dev/null"]).arg(program).args(args);
             } else {
-                let quoted = format!("'{}' {}", self.installed.display(), args.join(" "));
+                let quoted = format!("'{}' {}", program.display(), args.join(" "));
                 command.args(["-q", "-e", "-c", &quoted, "/dev/null"]);
             }
             let template = self.command(&[]);
@@ -984,22 +991,81 @@ esac
         String::from_utf8_lossy(&output.stderr).into_owned()
     }
 
+    /// Everything a terminal run printed: `script` puts the program's stdout and stderr on its own stdout.
+    fn shown(output: &Output) -> String {
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    }
+
     #[test]
-    fn without_a_terminal_update_installs_the_newest_release_and_runs_its_doctor() {
+    fn without_a_terminal_every_update_refuses_and_changes_nothing() {
+        let bed = Bed::new("no-terminal");
+        let assets = bed.archive_release(NEW_VERSION);
+        bed.releases(&[(NEW_VERSION, &assets), ("0.0.1", &[])]);
+        for args in [
+            vec!["update"],
+            vec!["update", "v9.9.9"],
+            vec!["update", "v0.0.1"],
+            vec!["update", "main"],
+        ] {
+            let output = bed.run(&args);
+            assert_eq!(output.status.code(), Some(1), "{args:?}");
+            let text = stderr(&output);
+            assert!(
+                text.contains("needs a person at a terminal"),
+                "{args:?}: {text}"
+            );
+            assert!(text.contains("update-core"), "{args:?}: {text}");
+            assert!(bed.unchanged(), "{args:?}");
+        }
+        let log = bed.log();
+        assert!(!log.contains("release download"), "{log}");
+        assert!(!log.contains("cargo install"), "{log}");
+    }
+
+    #[test]
+    fn on_a_terminal_the_newest_release_installs_after_yes_and_runs_its_doctor() {
         let bed = Bed::new("newest");
         let assets = bed.archive_release(NEW_VERSION);
         bed.releases(&[(NEW_VERSION, &assets), ("0.0.1", &[])]);
-        let output = bed.run(&["update"]);
-        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-        assert!(bed.replaced());
+        let Some(output) = bed.run_on_terminal(&["update"], "y\n") else {
+            return;
+        };
+        let text = shown(&output);
+        assert!(
+            text.contains(&format!(
+                "Install adlc-next v{NEW_VERSION} into {}? [y/N]",
+                bed.installed.canonicalize().unwrap().display()
+            )),
+            "{text}"
+        );
+        assert!(bed.replaced(), "{text}");
         let log = bed.log();
         assert!(
             log.contains(&format!("gh release download v{NEW_VERSION}")),
             "{log}"
         );
         assert!(log.contains("new doctor ran"), "{log}");
-        assert!(String::from_utf8_lossy(&output.stdout).contains("Installed adlc-next 9.9.9"));
+        assert!(text.contains("Installed adlc-next 9.9.9"), "{text}");
+        assert!(text.contains("Restart every OpenCode instance"), "{text}");
         assert!(bed.temp_left().is_empty(), "{:?}", bed.temp_left());
+    }
+
+    #[test]
+    fn on_a_terminal_a_named_release_installs_only_on_yes() {
+        for (name, input, yes) in [("named-yes", "y\n", true), ("named-enter", "\n", false)] {
+            let bed = Bed::new(name);
+            let assets = bed.archive_release(NEW_VERSION);
+            bed.releases(&[(NEW_VERSION, &assets)]);
+            let Some(output) = bed.run_on_terminal(&["update", "v9.9.9"], input) else {
+                return;
+            };
+            assert_eq!(bed.replaced(), yes, "{input:?}: {}", shown(&output));
+            assert_eq!(bed.unchanged(), !yes, "{input:?}");
+        }
     }
 
     #[test]
@@ -1007,16 +1073,18 @@ esac
         let bed = Bed::new("named");
         let assets = bed.archive_release(NEW_VERSION);
         bed.releases(&[(NEW_VERSION, &assets)]);
-        let unknown = bed.run(&["update", "v8.0.0"]);
+        let Some(unknown) = bed.run_on_terminal(&["update", "v8.0.0"], "y\n") else {
+            return;
+        };
         assert_eq!(unknown.status.code(), Some(1));
         assert!(
-            stderr(&unknown).contains("No release v8.0.0"),
+            shown(&unknown).contains("No release v8.0.0"),
             "{}",
-            stderr(&unknown)
+            shown(&unknown)
         );
         assert!(bed.unchanged());
-        let named = bed.run(&["update", "v9.9.9"]);
-        assert_eq!(named.status.code(), Some(0), "{}", stderr(&named));
+        let named = bed.run_on_terminal(&["update", "v9.9.9"], "y\n").unwrap();
+        assert_eq!(named.status.code(), Some(0), "{}", shown(&named));
         assert!(bed.replaced());
     }
 
@@ -1025,9 +1093,31 @@ esac
         let bed = Bed::new("raw");
         let assets = bed.raw_release(NEW_VERSION);
         bed.releases(&[(NEW_VERSION, &assets)]);
-        let output = bed.run(&["update", "v9.9.9"]);
-        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let Some(output) = bed.run_on_terminal(&["update", "v9.9.9"], "y\n") else {
+            return;
+        };
+        assert_eq!(output.status.code(), Some(0), "{}", shown(&output));
         assert!(bed.replaced());
+    }
+
+    #[test]
+    fn update_refuses_under_another_program_name() {
+        let bed = Bed::new("renamed");
+        let assets = bed.archive_release(NEW_VERSION);
+        bed.releases(&[(NEW_VERSION, &assets)]);
+        let link = bed.root.join("other-name");
+        std::os::unix::fs::symlink(&bed.installed, &link).unwrap();
+        let Some(output) = bed.run_on_terminal_as(&link, &["update", "v9.9.9"], "y\n") else {
+            return;
+        };
+        assert_eq!(output.status.code(), Some(1), "{}", shown(&output));
+        assert!(
+            shown(&output).contains("runs only under the name adlc-next"),
+            "{}",
+            shown(&output)
+        );
+        assert!(bed.unchanged());
+        assert!(!bed.log().contains("release download"), "{}", bed.log());
     }
 
     #[test]
@@ -1041,12 +1131,14 @@ esac
             format!("{}  {name}\n", "0".repeat(64)),
         )
         .unwrap();
-        let output = bed.run(&["update", "v9.9.9"]);
+        let Some(output) = bed.run_on_terminal(&["update", "v9.9.9"], "y\n") else {
+            return;
+        };
         assert_eq!(output.status.code(), Some(1));
         assert!(
-            stderr(&output).contains("does not match its checksum"),
+            shown(&output).contains("does not match its checksum"),
             "{}",
-            stderr(&output)
+            shown(&output)
         );
         assert!(bed.unchanged());
         assert!(!bed.log().contains("new doctor ran"));
@@ -1063,12 +1155,14 @@ esac
                 "SHA256SUMS".into(),
             ],
         )]);
-        let output = bed.run(&["update", "v9.9.9"]);
+        let Some(output) = bed.run_on_terminal(&["update", "v9.9.9"], "y\n") else {
+            return;
+        };
         assert_eq!(output.status.code(), Some(1));
         assert!(
-            stderr(&output).contains("has no download for this computer"),
+            shown(&output).contains("has no download for this computer"),
             "{}",
-            stderr(&output)
+            shown(&output)
         );
         assert!(bed.unchanged());
     }
@@ -1081,7 +1175,7 @@ esac
         let output = bed.run(&["update", "v0.0.1"]);
         assert_eq!(output.status.code(), Some(1));
         assert!(
-            stderr(&output).contains("is older than the installed adlc-next"),
+            stderr(&output).contains("needs a person at a terminal"),
             "{}",
             stderr(&output)
         );
@@ -1095,8 +1189,8 @@ esac
         let version = env!("CARGO_PKG_VERSION");
         bed.releases(&[(version, &[])]);
         let output = bed.run(&["update"]);
-        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-        assert!(String::from_utf8_lossy(&output.stdout).contains("is already installed"));
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert!(stderr(&output).contains("needs a person at a terminal"));
         assert!(bed.unchanged());
     }
 

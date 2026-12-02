@@ -208,7 +208,7 @@ pub(crate) enum SigningDenial {
     GrantVerb,
     Command,
     Stop,
-    BranchUpdate,
+    Update,
     Completion,
     VariableVerb,
     ParseError,
@@ -311,8 +311,8 @@ fn dashboard_markers(text: &str) -> bool {
     program && dashboard
 }
 
-// `adlc-next update <branch>` replaces the core with an unreviewed build. Text that names the program and
-// `update` is reserved where the arguments cannot be read, even for a release tag.
+// `adlc-next update` replaces the core. Only the owner updates it: on the core's confirmation page or in
+// their terminal. Text that names the program and `update` is reserved where the arguments cannot be read.
 fn update_markers(text: &str) -> bool {
     let joined: String = text
         .chars()
@@ -338,14 +338,106 @@ fn update_markers(text: &str) -> bool {
     program && update
 }
 
-/// `v` and a digit start a release tag, as in `adlc-next update`; any other argument names a branch.
-fn release_tag(text: &str) -> bool {
-    text.strip_prefix('v').is_some_and(|rest| {
-        rest.starts_with(|c: char| c.is_ascii_digit())
-            && rest
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+/// Arguments that name the core's Rust package, its repository or its npm package. A package manager
+/// that installs one of them can replace the installed core.
+fn names_core_package(args: &[Word]) -> bool {
+    args.iter().any(|word| {
+        let text = word.text.to_ascii_lowercase();
+        let text = text.trim_end_matches('/');
+        text == "adlc-core"
+            || text.ends_with("/adlc-core")
+            || text.contains("adlc-next")
+            || text.contains("@mentimeter/adlc")
     })
+}
+
+/// Whether a command updates the installed core, or names an update where the guard cannot read it. The
+/// core checks this for every agent shell call, with or without an open run.
+pub fn core_update_denial(command: &str) -> Option<CoreUpdateDenial> {
+    let (_, state) = signing_read(command);
+    let markers = update_markers(command);
+    if state.update || pty_update(command) {
+        Some(CoreUpdateDenial::Update)
+    } else if state.variable_verb
+        || markers && (state.parse_error || state.too_deep || state.hidden_code)
+    {
+        Some(CoreUpdateDenial::Unreadable)
+    } else {
+        None
+    }
+}
+
+/// A program that gives another program a terminal, in a command that names `update`. A terminal is what
+/// `adlc-next update` asks for to prove a person, and the core may run under another name or a variable.
+fn pty_update(command: &str) -> bool {
+    let named = command
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '\'' | '"' | '`')
+        })
+        .any(|word| word == "update");
+    // The program of each command segment, past assignments and plain wrappers.
+    let pty = command
+        .split([';', '|', '&', '\n', '(', ')', '`'])
+        .filter_map(|segment| {
+            segment
+                .split_whitespace()
+                .map(|word| word.trim_matches(|c| c == '\'' || c == '"'))
+                .find(|word| {
+                    !word.contains('=')
+                        && !word.starts_with('-')
+                        && !matches!(
+                            *word,
+                            "sudo"
+                                | "env"
+                                | "nohup"
+                                | "exec"
+                                | "command"
+                                | "nice"
+                                | "setsid"
+                                | "time"
+                        )
+                })
+        })
+        .any(|program| {
+            matches!(
+                program.rsplit('/').next().unwrap_or(program),
+                "script"
+                    | "unbuffer"
+                    | "expect"
+                    | "empty"
+                    | "socat"
+                    | "tmux"
+                    | "screen"
+                    | "dtach"
+                    | "abduco"
+                    | "ttyd"
+                    | "zpty"
+                    | "faketty"
+            )
+        });
+    // Inline code can open a terminal too, such as Python's `pty` module.
+    let inline = [
+        "import pty",
+        "pty.spawn",
+        "pty.fork",
+        "openpty",
+        "forkpty",
+        "node-pty",
+        "IO.popen",
+        "PTY.spawn",
+    ]
+    .iter()
+    .any(|marker| command.contains(marker));
+    named && (pty || inline)
+}
+
+/// Why [`core_update_denial`] denies a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreUpdateDenial {
+    /// The command updates the core.
+    Update,
+    /// The command may update the core, and the guard cannot read it.
+    Unreadable,
 }
 
 pub(crate) fn signing_markers(text: &str) -> bool {
@@ -1526,7 +1618,7 @@ fn time_prefix_len(words: &[Word]) -> usize {
 struct SigningRead {
     stop: bool,
     grant: bool,
-    branch_update: bool,
+    update: bool,
     completion: bool,
     variable_verb: bool,
     parse_error: bool,
@@ -1542,6 +1634,41 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
     if names_grant_variable(command) {
         return Some(SigningDenial::Grant);
     }
+    let (reserved, state) = signing_read(command);
+    reserved.then(|| {
+        if state.too_deep {
+            SigningDenial::TooDeep
+        } else if state.variable_verb {
+            SigningDenial::VariableVerb
+        } else if state.stop {
+            SigningDenial::Stop
+        } else if state.grant {
+            SigningDenial::GrantVerb
+        } else if state.update {
+            SigningDenial::Update
+        } else if state.completion {
+            SigningDenial::Completion
+        } else if state.parse_error {
+            SigningDenial::ParseError
+        } else if state.hidden_code {
+            SigningDenial::HiddenCode
+        } else if state.program_config {
+            SigningDenial::ProgramConfig
+        } else if tokenise(command)
+            .and_then(split_commands)
+            .is_ok_and(|commands| git_environment_redirect(&commands))
+        {
+            // Preserve the established next action for top-level git environment
+            // redirection. Nested config still gets the signing refusal.
+            SigningDenial::GitEnvironment
+        } else {
+            SigningDenial::Command
+        }
+    })
+}
+
+/// Reads a command for reserved actions: whether it is reserved, and what the reading found.
+fn signing_read(command: &str) -> (bool, SigningRead) {
     fn reserved(
         command: &str,
         depth: usize,
@@ -1736,6 +1863,19 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 hidden
             };
         }
+        // Bun is a package manager too; read its install words before its code.
+        if matches!(name.as_str(), "npm" | "pnpm" | "yarn" | "bun")
+            && args.iter().any(|word| {
+                matches!(
+                    word.text.as_str(),
+                    "install" | "i" | "add" | "update" | "upgrade" | "up" | "link" | "ln"
+                )
+            })
+            && names_core_package(args)
+        {
+            state.update = true;
+            return true;
+        }
         if let Some(kind) = code_runner(&name) {
             let name = runner_base(&name).to_string();
             let (code, encoded) = inline_code(&name, kind, args);
@@ -1874,11 +2014,9 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                     state.completion = true;
                     return true;
                 }
-                // A release update is allowed; a branch build is reserved for the person.
-                if verb.first().is_some_and(|word| word.text == "update")
-                    && verb[1..].iter().any(|word| !release_tag(&word.text))
-                {
-                    state.branch_update = true;
+                // Every update form is reserved for the owner; the help form exits above.
+                if verb.first().is_some_and(|word| word.text == "update") {
+                    state.update = true;
                     return true;
                 }
                 args.iter().any(|word| word.text == "approve")
@@ -2164,6 +2302,11 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 stdin
             }
             "cargo" => {
+                // `cargo install` of the core replaces an installed adlc-next.
+                if cargo_subcommand(args) == Some("install") && names_core_package(args) {
+                    state.update = true;
+                    return true;
+                }
                 // `cargo run` runs this workspace's binary unless it names
                 // another one; read its program arguments as adlc-next's.
                 let Some(at) = args
@@ -2209,6 +2352,18 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 }];
                 words.extend_from_slice(run.get(end + 1..).unwrap_or_default());
                 program(&words, depth + 1, state, facts, piped, redirects)
+            }
+            // A package manager can install the core's npm package in place of the core.
+            "npm" | "pnpm" | "yarn" | "bun"
+                if args.iter().any(|word| {
+                    matches!(
+                        word.text.as_str(),
+                        "install" | "i" | "add" | "update" | "upgrade" | "up" | "link" | "ln"
+                    )
+                }) && names_core_package(args) =>
+            {
+                state.update = true;
+                true
             }
             "env" | "command" | "exec" | "sudo" | "nice" | "timeout" | "nohup" | "xargs"
             | "script" | "stdbuf" | "arch" | "caffeinate" | "setsid" | "doas" | "unbuffer"
@@ -2356,42 +2511,14 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
         let stop = stop_markers(&code) || dashboard_markers(&code);
         state.stop |= stop;
         let update = update_markers(&code);
-        state.branch_update |= update;
+        state.update |= update;
         let completion = code.contains("__complete");
         state.completion |= completion;
         stop || update || completion || signing_markers(&word.text)
     }
     let mut state = SigningRead::default();
-    reserved(command, 0, &mut state, None, false).then(|| {
-        if state.too_deep {
-            SigningDenial::TooDeep
-        } else if state.variable_verb {
-            SigningDenial::VariableVerb
-        } else if state.stop {
-            SigningDenial::Stop
-        } else if state.grant {
-            SigningDenial::GrantVerb
-        } else if state.branch_update {
-            SigningDenial::BranchUpdate
-        } else if state.completion {
-            SigningDenial::Completion
-        } else if state.parse_error {
-            SigningDenial::ParseError
-        } else if state.hidden_code {
-            SigningDenial::HiddenCode
-        } else if state.program_config {
-            SigningDenial::ProgramConfig
-        } else if tokenise(command)
-            .and_then(split_commands)
-            .is_ok_and(|commands| git_environment_redirect(&commands))
-        {
-            // Preserve the established next action for top-level git environment
-            // redirection. Nested config still gets the signing refusal.
-            SigningDenial::GitEnvironment
-        } else {
-            SigningDenial::Command
-        }
-    })
+    let reserved = reserved(command, 0, &mut state, None, false);
+    (reserved, state)
 }
 
 pub(crate) fn names_eval_variable(command: &str) -> bool {

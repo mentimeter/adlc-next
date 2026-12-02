@@ -16,6 +16,7 @@ mod commit_hooks;
 pub mod completion;
 mod confirm;
 pub mod conformance;
+mod core_update;
 pub mod dashboard;
 pub mod debug;
 pub mod decision_record;
