@@ -627,6 +627,10 @@ impl Engine {
 /// stop` (contract §12).
 fn stop_for_person(repo: &Repo, st: &mut RunState, q: &Question, gates: &[String]) {
     st.status = RunStatus::Stopped;
+    st.mark_stopped(state::step_id(
+        &state::run_dir(&repo.common_dir, &st.run),
+        st.open,
+    ));
     st.waiting_for = state::WaitingFor::Agent;
     let gate_text = if gates.is_empty() {
         "no human gate lets the rules settle it".to_string()

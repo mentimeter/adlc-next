@@ -49,6 +49,8 @@ fn mutation_records_baseline_mutant_and_syntax_kinds() {
             setup_error: None,
             killing_file: None,
             syntax_check: None,
+            rechecks: Default::default(),
+            decided_by: None,
         };
         adlc_mutator::run(
             top,
@@ -114,6 +116,8 @@ fn mutant_missing_tool_diagnostic_does_not_change_classification() {
             setup_error: None,
             killing_file: None,
             syntax_check: None,
+            rechecks: Default::default(),
+            decided_by: None,
         };
         adlc_mutator::run(
             top,
@@ -275,6 +279,8 @@ fn main() {
             setup_error: None,
             killing_file: None,
             syntax_check: None,
+            rechecks: Default::default(),
+            decided_by: None,
         };
         assert_eq!(
             runner
@@ -422,6 +428,8 @@ fn main() {
         setup_error: None,
         killing_file: None,
         syntax_check: None,
+        rechecks: Default::default(),
+        decided_by: None,
     };
     adlc_mutator::run(
         top,

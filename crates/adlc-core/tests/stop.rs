@@ -106,6 +106,10 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
         reason: None,
     });
     state::save_atomic(&dir, &before).unwrap();
+    let stopping = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
     let reply = stop::stop(&repo, None, &mut Choice(true)).unwrap();
     assert_eq!(
         reply,
@@ -118,7 +122,13 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
         "by":"owner","moment":"stub-one","policy":"stop","question":null,
         "reason":"The owner stopped this run."
     }));
-    assert_eq!(state::load(&repo.common_dir, &run).unwrap(), expected);
+    let saved = state::load(&repo.common_dir, &run).unwrap();
+    // The decision record takes the stop time and step from these fields.
+    let stopped_at = saved.stopped_at.expect("the stop records its time");
+    assert!(stopped_at >= stopping, "{stopped_at} < {stopping}");
+    expected.stopped_at = Some(stopped_at);
+    expected.stopped_step = Some("stub-one".into());
+    assert_eq!(saved, expected);
     let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
     let entry: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
     assert!(entry["ts"].is_number());

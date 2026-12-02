@@ -165,6 +165,13 @@ pub const VERBS: &[Verb] = &[
         help: "  hook <event>            one Claude Code hook, JSON on stdin: session-start, pre-tool-use or stop",
     },
     Verb {
+        name: "mcp",
+        aliases: &[],
+        flags: &[],
+        args: &[],
+        help: "  mcp                     the MCP server that Claude Code starts, with the adlc_next tool",
+    },
+    Verb {
         name: "approve",
         aliases: &[],
         flags: &[

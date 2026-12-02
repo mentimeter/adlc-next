@@ -363,6 +363,103 @@ fn mutation_package_form_uses_its_own_placeholder_and_same_build_checks() {
 }
 
 #[test]
+fn mutation_recheck_form_names_its_file_and_project_once() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    value["mutation"] = json!({"related":[{
+        "endsWith":["runner","check"],"args":["related","{file}","--alone"],"requireTest":true,
+        "recheck":{"args":["check","{file}","--alone"],"project":["--project","{project}"]}
+    }]});
+    assert!(parse("rust", &value.to_string()).is_ok());
+    let mut without_project = value.clone();
+    without_project["mutation"]["related"][0]["recheck"]
+        .as_object_mut()
+        .unwrap()
+        .remove("project");
+    assert!(parse("rust", &without_project.to_string()).is_ok());
+    for (pointer, invalid) in [
+        ("/mutation/related/0/recheck/unknown", json!(true)),
+        ("/mutation/related/0/recheck/args", json!([])),
+        ("/mutation/related/0/recheck/args", json!(["check"])),
+        (
+            "/mutation/related/0/recheck/args",
+            json!(["{file}", "{file}"]),
+        ),
+        ("/mutation/related/0/recheck/args", json!(["--only={file}"])),
+        (
+            "/mutation/related/0/recheck/args",
+            json!(["{file}", "{project}"]),
+        ),
+        (
+            "/mutation/related/0/recheck/args",
+            json!(["{file}", "{package}"]),
+        ),
+        (
+            "/mutation/related/0/recheck/args",
+            json!(["{file}", "a\nb"]),
+        ),
+        ("/mutation/related/0/recheck/project", json!([])),
+        ("/mutation/related/0/recheck/project", json!(["--project"])),
+        (
+            "/mutation/related/0/recheck/project",
+            json!(["--project={project}"]),
+        ),
+        (
+            "/mutation/related/0/recheck/project",
+            json!(["{project}", "{file}"]),
+        ),
+    ] {
+        let mut changed = value.clone();
+        if pointer.ends_with("/unknown") {
+            let (parent, _) = pointer.rsplit_once('/').unwrap();
+            changed.pointer_mut(parent).unwrap()["unknown"] = invalid;
+        } else {
+            *changed.pointer_mut(pointer).unwrap() = invalid;
+        }
+        let error = parse("rust", &changed.to_string()).unwrap_err();
+        assert!(
+            error.message.contains("/mutation/related/0/recheck"),
+            "{pointer}: {error}"
+        );
+    }
+    // A package form runs a whole package, so it has no killing file to recheck.
+    value["mutation"]["related"][0]["args"] = json!(["check", "{package}"]);
+    value["mutation"]["related"][0]["package"] =
+        json!({"manifest":"unit.conf","table":"unit","key":"name"});
+    let error = parse("rust", &value.to_string()).unwrap_err();
+    assert!(
+        error.message.contains("/mutation/related/0/recheck"),
+        "{error}"
+    );
+}
+
+#[test]
+fn typescript_vitest_forms_isolate_files_and_jest_has_no_recheck() {
+    let pack: Value =
+        serde_json::from_str(include_str!("../../../packs/typescript/pack.json")).unwrap();
+    let forms = pack["mutation"]["related"].as_array().unwrap();
+    let vitest = forms
+        .iter()
+        .find(|form| form["endsWith"] == json!(["vitest", "run"]))
+        .unwrap();
+    assert!(
+        vitest["args"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("--isolate"))
+    );
+    assert_eq!(
+        vitest["recheck"],
+        json!({"args":["run","{file}","--isolate"],"project":["--project","{project}"]})
+    );
+    let jest = forms
+        .iter()
+        .find(|form| form["endsWith"] == json!(["jest"]))
+        .unwrap();
+    assert!(jest.get("recheck").is_none());
+    assert!(builtin().unwrap().iter().any(|p| p.id == "typescript"));
+}
+
+#[test]
 fn nearest_check_form_names_its_manifest_once() {
     let mut value: Value = serde_json::from_str(RUST).unwrap();
     assert!(parse("rust", &value.to_string()).is_ok());

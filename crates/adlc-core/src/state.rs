@@ -84,6 +84,21 @@ impl AnswerBy {
     }
 }
 
+/// A typed reply that the core refused for an open question (contract 7.2, "The decision record").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RefusedReply {
+    pub question: String,
+    /// The owner's words, or the submitted text when the agent sent none.
+    pub reply: String,
+    /// The refusal code.
+    pub code: String,
+    /// The refusal time, in Unix milliseconds.
+    pub at: u64,
+}
+
+/// The most refused replies that run state keeps for one question.
+pub const REFUSED_REPLIES_PER_QUESTION: usize = 20;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SignalBase {
     pub base: Option<String>,
@@ -292,6 +307,23 @@ pub struct RunState {
     /// Open questions only; an answered question moves to `answers`.
     pub questions: Vec<Question>,
     pub answers: Vec<Answer>,
+    /// Refused typed replies to open questions, in order. Older run files have none.
+    #[serde(
+        default,
+        rename = "refusedReplies",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub refused_replies: Vec<RefusedReply>,
+    /// When the owner or the policy stopped the run, in Unix milliseconds. Older runs have none.
+    #[serde(default, rename = "stoppedAt", skip_serializing_if = "Option::is_none")]
+    pub stopped_at: Option<u64>,
+    /// The open step when the run stopped. Set with `stopped_at`, when the step is known.
+    #[serde(
+        default,
+        rename = "stoppedStep",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stopped_step: Option<String>,
     /// A person-approved team-review skip, bound to the covered plan digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_review_skip: Option<String>,
@@ -357,6 +389,36 @@ fn is_adlc_namespace(namespace: &adlc_evidence::Namespace) -> bool {
 }
 
 impl RunState {
+    /// Records when and at which step the run stopped, for the decision record.
+    pub(crate) fn mark_stopped(&mut self, step: Option<String>) {
+        self.stopped_at = Some(crate::engine::now_millis());
+        self.stopped_step = step;
+    }
+
+    /// Keeps a refused typed reply for the decision record. The oldest goes first when a
+    /// question reaches [`REFUSED_REPLIES_PER_QUESTION`].
+    pub(crate) fn refuse_reply(&mut self, question: &str, reply: &str, code: &str, at: u64) {
+        let kept = self
+            .refused_replies
+            .iter()
+            .filter(|refused| refused.question == question)
+            .count();
+        if kept >= REFUSED_REPLIES_PER_QUESTION
+            && let Some(oldest) = self
+                .refused_replies
+                .iter()
+                .position(|refused| refused.question == question)
+        {
+            self.refused_replies.remove(oldest);
+        }
+        self.refused_replies.push(RefusedReply {
+            question: question.into(),
+            reply: reply.into(),
+            code: code.into(),
+            at,
+        });
+    }
+
     pub(crate) fn count_intervention(&mut self, moment: &str, policy: &str) {
         if self.eval {
             *self
@@ -1025,6 +1087,9 @@ mod tests {
                 by: AnswerBy::Owner,
                 at: 0,
             }],
+            refused_replies: Vec::new(),
+            stopped_at: None,
+            stopped_step: None,
             team_review_skip: None,
             refreeze: None,
             asked: BTreeMap::new(),
@@ -1218,6 +1283,55 @@ mod tests {
         let meta = std::fs::symlink_metadata(dir.join("value.json")).unwrap();
         assert!(meta.file_type().is_file());
         assert!(!dir.join("value.json.tmp").exists());
+    }
+
+    #[test]
+    fn a_marked_stop_round_trips_and_an_unmarked_save_adds_nothing() {
+        let common = temp_dir("state-stop-time");
+        let mut state = sample();
+        let dir = run_dir(&common, &state.run);
+        std::fs::create_dir_all(&dir).unwrap();
+        state.status = RunStatus::Stopped;
+        save_atomic(&dir, &state).unwrap();
+        assert_eq!(load(&common, &state.run).unwrap(), state);
+
+        let before = crate::engine::now_millis();
+        state.mark_stopped(Some("build".into()));
+        assert!(state.stopped_at.unwrap() >= before);
+        save_atomic(&dir, &state).unwrap();
+        let loaded = load(&common, &state.run).unwrap();
+        assert_eq!(loaded, state);
+        assert_eq!(loaded.stopped_step.as_deref(), Some("build"));
+    }
+
+    #[test]
+    fn refused_replies_keep_the_newest_per_question() {
+        let mut state = sample();
+        state.refuse_reply("q-2", "other", "not-an-answer", 1);
+        for at in 0..(REFUSED_REPLIES_PER_QUESTION as u64 + 2) {
+            state.refuse_reply("q-1", &format!("reply {at}"), "unclear-answer", 10 + at);
+        }
+        let kept: Vec<_> = state
+            .refused_replies
+            .iter()
+            .filter(|refused| refused.question == "q-1")
+            .collect();
+        assert_eq!(kept.len(), REFUSED_REPLIES_PER_QUESTION);
+        assert_eq!(kept[0].reply, "reply 2");
+        assert_eq!(state.refused_replies[0].question, "q-2");
+    }
+
+    #[test]
+    fn older_state_files_load_without_refused_replies_or_a_stop_time() {
+        let mut value = serde_json::to_value(sample()).unwrap();
+        for key in ["refusedReplies", "stoppedAt", "stoppedStep"] {
+            assert!(value.get(key).is_none(), "{key} is omitted when empty");
+        }
+        value["status"] = json!("stopped");
+        value["stopped"] = json!({"by":"owner","moment":"build","policy":"stop","question":null});
+        let state: RunState = serde_json::from_value(value).unwrap();
+        assert!(state.refused_replies.is_empty());
+        assert_eq!((state.stopped_at, state.stopped_step), (None, None));
     }
 
     #[test]

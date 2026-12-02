@@ -47,3 +47,51 @@ fn scoped_related_contract_matches_typescript_pack() {
         assert!(contract.contains(text), "contract must describe {text}");
     }
 }
+
+#[test]
+fn recheck_contract_matches_typescript_pack() {
+    let root = vectors::repo_root();
+    let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
+    let pack: Value =
+        serde_json::from_slice(&fs::read(root.join("packs/typescript/pack.json")).unwrap())
+            .unwrap();
+    let vitest = pack["mutation"]["related"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|form| form["endsWith"] == json!(["vitest", "run"]))
+        .unwrap();
+    // Both the related run and the recheck force file isolation, so a file's result alone is
+    // its result inside the related run.
+    assert_eq!(
+        vitest["args"],
+        json!(["related", "{file}", "--run", "--bail=1", "--isolate"])
+    );
+    assert_eq!(
+        vitest["recheck"],
+        json!({"args":["run","{file}","--isolate"],"project":["--project","{project}"]})
+    );
+    for form in pack["mutation"]["related"].as_array().unwrap() {
+        if form["endsWith"] != json!(["vitest", "run"]) {
+            assert!(form.get("recheck").is_none(), "{form}");
+        }
+    }
+    for text in [
+        "`vitest related <file> --run --bail=1 --isolate`",
+        "`vitest run <file> --isolate`",
+        "#### Mutation: rechecking earlier kills",
+        "`lineSha256`",
+        "A match must be unique in both results.",
+        "lists exactly\n  the killing file",
+        "at most a quarter of\nthe time left",
+        "the mutant stays\n`pending`",
+        "A recheck never makes a survivor",
+        "| `rechecked` |",
+        "| `new` |",
+        "`mutation.related[].recheck`",
+        "`recheck` for a kill by the killing file\nalone, `related` or `selected` for a full run",
+        "A plan whose killing file no longer exists runs in full",
+    ] {
+        assert!(contract.contains(text), "contract must describe {text}");
+    }
+}

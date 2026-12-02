@@ -365,10 +365,15 @@ fn run_inner(
         let ran = runner.run_mutant(mutant, allowed);
         let killing_file = runner.take_killing_file();
         let syntax_check = runner.take_syntax_check();
+        let decided_by = runner.take_command();
         restore.restore()?;
         let ran = ran?;
-        let cut = ran == RunResult::TimedOut && allowed < timeout;
+        let cut = ran == RunResult::Cut || (ran == RunResult::TimedOut && allowed < timeout);
         if !cut {
+            if let Some((command, tests)) = decided_by {
+                mutant.command = Some(command);
+                mutant.tests = Some(tests);
+            }
             mutant.killing_file = killing_file.filter(|_| ran == RunResult::Failed);
             mutant.syntax_check = Some(syntax_check.unwrap_or_else(SyntaxCheck::not_run));
             mutant.outcome = match ran {
@@ -376,6 +381,7 @@ fn run_inner(
                 RunResult::Failed => "killed",
                 RunResult::TimedOut => "timeout",
                 RunResult::Unviable => "unviable",
+                RunResult::Cut => unreachable!("a cut mutant stays pending"),
             }
             .into();
         }

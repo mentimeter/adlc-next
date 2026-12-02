@@ -42,12 +42,22 @@ fn contract_describes_per_test_results_at_build() {
         "When the\n  file is missing or empty, no case names a frozen test, so `build` refuses.",
         "Without the setting, the default stays exit codes only.",
         "`cargo nextest run`",
+        "Each value is `\"junit\"`, `\"tap\"` or\n  `\"libtest-json\"`",
+        "The core reads TAP (version 13 or 14) like this:",
+        "| `# SKIP`, `# SKIPPED` or `# TODO` directive | The case was skipped |",
+        "a level of test points with no plan line",
+        "The core reads libtest JSON, one JSON object on each line, like this:",
+        "| `test` event `ignored` | The case was skipped |",
+        "`-Z unstable-options`",
+        "The test command must add a `file` field to each `test` event",
     ] {
         assert!(results.contains(text), "section must describe {text:?}");
     }
     let files = section(&contract, "#### Test files and results");
     assert!(
-        files.contains("The core reads JUnit XML. It cannot\n  read TAP yet"),
+        files.contains(
+            "`junit`, `tap`, `libtest-json` or `null`. The core reads all\n  three formats."
+        ),
         "11.1 must say which formats the core reads"
     );
     let reuse = section(&contract, "#### Build reuse of the quick test rerun");

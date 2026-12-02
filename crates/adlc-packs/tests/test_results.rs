@@ -189,8 +189,8 @@ fn the_results_setting_refuses_unknown_packs_and_formats() {
             "Unknown pack `cobol`",
         ),
         (
-            r#"{"test":{"results":{"rust":"tap"}}}"#,
-            "must be \"junit\"",
+            r#"{"test":{"results":{"rust":"xunit"}}}"#,
+            "must be \"junit\", \"tap\" or \"libtest-json\"",
         ),
         (r#"{"test":{"results":{"rust":null}}}"#, "must be \"junit\""),
         (r#"{"test":{"results":"junit"}}"#, "must be an object"),
@@ -200,7 +200,26 @@ fn the_results_setting_refuses_unknown_packs_and_formats() {
         let error = adlc_packs::config::check_test_settings(text).unwrap_err();
         assert!(error.message.contains(reason), "{text}: {}", error.message);
     }
-    adlc_packs::config::check_test_settings(r#"{"test":{"results":{"rust":"junit"}}}"#).unwrap();
+    for format in ["junit", "tap", "libtest-json"] {
+        let text = format!(r#"{{"test":{{"results":{{"rust":"{format}"}}}}}}"#);
+        adlc_packs::config::check_test_settings(&text).unwrap();
+        let chosen = adlc_packs::config::test_results_from(&text, packs).unwrap();
+        assert_eq!(chosen["rust"], format);
+    }
+}
+
+#[test]
+fn two_formats_in_one_build_refuse() {
+    let needed = [
+        ("tests/a.test.js".to_owned(), "tap".to_owned()),
+        ("tests/b.rs".to_owned(), "libtest-json".to_owned()),
+    ];
+    let error = test_results::prove(Path::new("/repo"), &needed, &[]).unwrap_err();
+    assert!(
+        error.message.contains("Each results file holds one format"),
+        "{}",
+        error.message
+    );
 }
 
 #[test]

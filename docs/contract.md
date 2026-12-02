@@ -1265,7 +1265,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the tests are frozen | `behavior-change` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged, unless the owner confirmed a re-freeze | Any signal |
-| `static-checks` | Nothing | The language packs' static checks, adlc-lint and the checks of the active `storybook` pack (§11.2) | Always |
+| `static-checks` | Nothing | The language packs' static checks, adlc-lint and the checks of the active `storybook` pack (§11.2); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs |
@@ -1275,7 +1275,8 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
 
 Not built yet: the smaller steps named in the signal table. They are `consumer-list`, `rollback-note`,
-`visual-check`, `split-offer` and `consent`. They will follow the same shape.
+`visual-check`, `split-offer` and `consent`. They will follow the same shape. The opt-in `visual-check` rule pack
+records its statement after `static-checks` passes, without a step of its own (§11.2, "Visual-check pack").
 
 #### `removal-check`
 
@@ -2301,7 +2302,9 @@ runner reports.
 
 The TypeScript pack names related tests when the selected test command's words end in exactly one of these:
 
-- `vitest run`. The pack runs `vitest related <file> --run --bail=1`, with the same words before `vitest`.
+- `vitest run`. The pack runs `vitest related <file> --run --bail=1 --isolate`, with the same words before `vitest`.
+  `--isolate` runs each test file in its own environment, also when the runner config turns isolation off. So a file's
+  result alone is its result inside the related run.
 - `jest`. The pack appends `--findRelatedTests <file> --bail`.
 
 The words before the runner must be nothing, or one of the pack's `mutation.relatedPrefixes`, such as `npx` or
@@ -2356,7 +2359,7 @@ The core saves the related baselines with `baselineMs` under the cache key. A fo
 
 This can add survivors. A kill needs a related command that passed on the unmutated tree, and its same-build checks.
 
-Each attempted mutant records `tests` (`related` or `selected`) and the command it ran.
+Each attempted mutant records `tests` (`related`, `selected` or `recheck`) and the command that decided its outcome.
 
 #### Mutation: carry-over
 
@@ -2384,6 +2387,64 @@ runs again for a new key.
 
 The saved result is run state under the path rules, not a signed record.
 
+#### Mutation: rechecking earlier kills
+
+A review fix gives a new cache key, so mutation runs again on the final head. A mutant whose line did not change can
+first run only the test file that killed it before. This is a recheck. A recheck kill is as strong as a related kill,
+because the related run would run that file in isolation too.
+
+The saved result of the earlier key gives hints only when its `schema`, `base`, `testCommand`, `binaryVersion` and
+`packAssets` match this call. Otherwise every mutant runs in full. A resumed call with the same key keeps the hints saved
+on its mutants.
+
+The core matches each new mutant with the earlier mutants by these fields:
+
+- `file`, `rule`, `original`, `replacement` and `column`,
+- `lineSha256`, the SHA-256 of the mutant's line without its line ending.
+
+The line number is not part of the match, so a moved line still matches. A changed line has a new hash, so its mutants
+match nothing and run in full. A match must be unique in both results. The mutant records `matched: true`.
+
+A matched mutant gets a recheck plan only when the earlier mutant is `killed` and records `killingFile`. The plan is
+saved on the mutant as `recheck`. Earlier survivors and `pending`, `timeout`, `unviable` and `invalid` mutants never
+give a plan. Neither does a kill without a killing file, such as a Jest kill.
+
+Before mutants run, a plan is used only when all of these hold on the unmutated tree:
+
+- The mutant's related baseline passed under this key, and its `testFiles` list the killing file with the same project.
+- The pack's related form has a `recheck` form. The recheck command is the same words before the runner, then the
+  form's `args` with the killing file. A file that names a project also gets the form's `project` words.
+- The recheck baseline passed. That is the recheck command alone: it exits 0, reports a passing test and lists exactly
+  the killing file.
+
+The core saves each recheck baseline in `recheckBaselines`, by command, with `baselineMs` and `passed`. A passing record
+also holds `key`, `command`, the `related` command and the killing `file`. Recheck baselines may use at most a quarter of
+the time left when they start. A plan without a passing recheck baseline runs in full.
+
+A mutant with a plan runs in two phases:
+
+1. The recheck command runs with `min(per-mutant limit, max(60000, 5 * recheck baselineMs))` milliseconds. Only a
+   complete vitest assertion report whose `FAIL` headers all name the killing file is a kill. The mutant records
+   `tests: recheck`, the recheck command and the killing file. Its `syntaxCheck` is `not-run`.
+2. Anything else runs the full command, as without a plan, with `min(per-mutant limit, time left)`. This covers a pass,
+   a timeout, a load or build error and a failure in another file.
+
+When the full command in phase 2 gets less than the per-mutant limit and times out, or gets no time, the mutant stays
+`pending`. A recheck never makes a survivor, a timeout or an unviable mutant.
+
+Each mutant's `tests` in `result.json` says how its outcome was decided: `recheck` for a kill by the killing file
+alone, `related` or `selected` for a full run. A plan whose killing file no longer exists runs in full, because the
+related baseline no longer lists it.
+
+A saved recheck kill is reused only with its own evidence under the same key: the recheck baseline for its command and
+killing file, and a related baseline that lists that file. Otherwise the mutant runs again.
+
+The TypeScript pack has a recheck form for `vitest run` only: `vitest run <file> --isolate`, with `--project <name>`
+when vitest names a project. Jest and Rust kills run in full.
+
+The scenarios in [`mutation_recheck_steps.rs`](../crates/adlc-packs/tests/support/mutation_recheck_steps.rs) and the
+tests in [`recheck_tests.rs`](../crates/adlc-packs/src/mutation/recheck_tests.rs) pin these rules.
+
 Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 
 - `mutation.related`, with `endsWith`, `args` and `requireTest`. In `args`, `{file}` stands for the mutated file as one
@@ -2393,6 +2454,9 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 - `mutation.related[].sameBuild`, a list of checks with `selected` and `related` word lists and an optional
   `ignoreLinesEndingWith`. The core appends each list to the selected command's words up to its program. `related` may
   contain the form's placeholder once.
+- `mutation.related[].recheck`, with `args` and an optional `project` word list. `args` contains `{file}` once, as its
+  own word, for the killing file as the runner reports it. `project` contains `{project}` once, as its own word. A form
+  with `package` has no `recheck`.
 - `mutation.relatedPrefixes`. An entry can contain `{dir}` once, as a word after the first word, to bind the runner's
   folder.
 - `mutation.addedTestNames`,
@@ -2459,11 +2523,14 @@ The summary, `status` (`mutation`) and the passing statement's `mutation` eviden
 | `run` | The mutants attempted in this call |
 | `carriedOver` | The mutants carried over |
 | `cached` | The mutants finished by an earlier call of the same build and run, which this call reused |
+| `rechecked` | The mutants that a recheck killed |
+| `new` | The mutants that matched no earlier mutant |
 | `skipped` | The files skipped, by reason |
 | `ms` | Time spent in this step across calls, including a call that only reads a complete saved result |
 
 When no mutant is pending, `run` + `carriedOver` + `cached` = `selected`. A result saved by a different build is never
-reused or counted as `cached`: a new build starts a fresh run.
+reused or counted as `cached`: a new build starts a fresh run. `rechecked` and `new` count all mutants of the result, so
+they stay the same across resumes. Without usable hints, `new` = `selected`.
 
 Only a passing statement carries the evidence, from this call's totals. The cost rules do not change the hard deadline,
 the per-mutant limit or the `not-ready` progress rules. A carried mutant counts as finished before the call, not as
@@ -2471,6 +2538,8 @@ progress.
 
 #### Mutation: known limits
 
+- **Recheck hints.** Hints come only from the last saved result. A call cut on an intermediate key can lose older hints.
+  That costs time, not a kill.
 - **Carry-over.** A new test file can change how other tests run. Examples are a global setup file that a runner's
   config picks up by name, or a shared mock in a runner without test isolation. Such a file can keep a kill that would
   not happen now.
@@ -3281,9 +3350,9 @@ These commands also handle the [Claude Code adapter](#the-claude-code-adapter). 
 
 | Command | Claude Code adapter |
 |---|---|
-| `enable` | Writes the adapter files. Merges the adapter's hooks into the user's `settings.json`. Skips Claude Code when its folder does not exist. |
+| `enable` | Writes the adapter files. Merges the adapter's hooks into the user's `settings.json`, and its MCP server into the user's Claude Code config file. Skips Claude Code when its folder does not exist. |
 | `enable --project` | Also merges the hooks into `.claude/settings.json` of the current repository. Creates the folder for the adapter files when needed. |
-| `disable`, `uninstall` | Removes the adapter's hook entries from the user's `settings.json`, and from `.claude/settings.json` and `.claude/settings.local.json` of the current repository. Then removes the adapter files. |
+| `disable`, `uninstall` | Removes the adapter's hook entries from the user's `settings.json`, and from `.claude/settings.json` and `.claude/settings.local.json` of the current repository. Removes the adapter's MCP server from the user's config file. Then removes the adapter files. |
 
 A hook entry is the adapter's when its command is exactly a command of
 [settings.json](../adapters/claude-code/settings.json). With `CLAUDE_CONFIG_DIR`, the command names that folder in
@@ -3298,6 +3367,17 @@ place of `$HOME/.claude`. The rules for a settings file:
   stays a link, and its target changes. A symlinked repository file or `.claude` folder is refused.
 - Before a change, the old text goes to `<file>.adlc-next.bak` next to the file, with the same permissions.
 - When the file changes while the command runs, the command refuses and the file keeps the newer text.
+
+The user's Claude Code config file is `.claude.json` in `CLAUDE_CONFIG_DIR`, or in the home folder. The adapter's
+MCP server is the `adlc-next` entry of [mcp.json](../adapters/claude-code/mcp.json). The rules for the config file:
+
+- The entry runs `adlc-next mcp` with `ADLC_NEXT_HARNESS=claude-code` in its `env`.
+- Enable adds the entry under `mcpServers` only when no server has the name `adlc-next`. A server of that name that
+  differs is the user's, and stays.
+- Removal removes the entry only when it is exactly the adapter's entry. It also removes `mcpServers` when that
+  becomes empty.
+- The other rules for a user settings file apply: refusals, the atomic write, the followed symlink, the backup and
+  the check for a newer change.
 
 Restart Claude Code after a change to its hooks. The command says so when one changed.
 
@@ -5375,23 +5455,45 @@ writes it, from the answers in run state.
 - `decisions.json` in the run's state folder holds section-hash baselines. It is a different file.
 
 The record is a JSON object `{"run":"<run>","decisions":[…]}`. It has one entry for each recorded answer, in the order
-the core recorded them. A replaced away answer keeps both entries. Each entry has these fields:
+the core recorded them. A replaced away answer keeps both entries. A stopped run ends with one stop entry. Each entry
+has these fields:
 
 | Field | Value |
 |---|---|
-| `id` | The question id |
-| `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, else `core` |
+| `id` | The question id, or `stop` for the stop entry |
+| `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for the stop entry, else `core` |
 | `source` | `owner`, `away`, `express` or `policy`: who gave the answer (`by` in run state) |
 | `question` | The planner's question text. Only for `planning` |
 | `options` | The planner's options. Only for `planning` with options |
-| `answer` | The recorded answer text |
+| `step` | The open step when the run stopped. Only for `stop`, when run state has `stoppedStep` |
+| `answer` | The recorded answer text. For `stop`: `undo` for an undo stop, else `stop` |
 | `reply` | The owner's own words, when they differ from `answer` |
+| `reason` | The reason in the `stopped` record. Only for `stop` |
+| `refused` | The refused typed replies that came before this answer: `reply`, `code` and `at`, in order |
+| `retries` | The number of earlier `retry` answers folded into this entry. Only for `handover`, when more than zero |
 | `askedAt` | The first asked time in Unix milliseconds, when the core recorded one |
-| `answeredAt` | The answer time in Unix milliseconds |
+| `answeredAt` | The answer time in Unix milliseconds. For `stop`, `stoppedAt`, which older runs do not have |
+
+Run state keeps what the record folds in:
+
+- `refusedReplies` lists the typed replies that `answer` refused for an open question. Each item has `question`, `reply`,
+  `code` and `at`. `reply` is the owner's words, or the submitted text when the agent sent none.
+- A refused reply is untrusted text. The core redacts it with the evidence scrubber (known credential values and common
+  secret forms) and keeps at most 2000 characters. A cut reply ends with `…`. The record applies the same cleaning
+  again.
+- Run state keeps the newest 20 refused replies for each question.
+- When the owner or the policy stops the run, the core sets `stoppedAt`. It also sets `stoppedStep` when it knows the
+  open step. An eval stop and an older stopped run have neither.
 
 Rules:
 
-- Eval answers (`by: eval`, §7.5) never enter the record.
+- Eval answers (`by: eval`, §7.5) never enter the record, and nothing folds into them.
+- An entry's `refused` holds the replies refused for its question after the previous answer to that question, up to its
+  own answer time. A reply refused after the last answer stays out.
+- A `retry` answer to `handover-<step>` folds into the next answer to the same handover. That entry counts it in
+  `retries` and takes its refused replies. So each handover outcome has one entry.
+- The stop entry comes from the `stopped` record. An eval stop has none. When the last answer to `stopped.question` is
+  `stop`, that answer is the stop, and no stop entry is added.
 - The bytes are the record as pretty-printed JSON with a final newline. The same state gives the same bytes.
 - The name is run data (§9.2). So the record never changes the patch id, and adding it does not void a certificate.
 - Before the core writes the record, a copy in the working tree or at HEAD is an agent write. At `done` for every step,
@@ -5399,7 +5501,8 @@ Rules:
   `done` again.
 
 The shapes are in [`decision_record.rs`](../crates/adlc-core/src/decision_record.rs). The vectors in
-`conformance/vectors/run-state/decision-record.jsonl` pin the entries, including the exclusion of eval answers.
+`conformance/vectors/run-state/decision-record.jsonl` pin the entries, the folding and the stop entry, for runs with and
+without the newer run-state fields.
 
 #### Clean tree at `start`
 
@@ -6544,6 +6647,7 @@ after the check (§11.1, "Check outputs").
 |---|---|
 | `adlc-next serve` | Long-lived, JSON Lines on stdin and stdout, for harnesses with in-process plugins (OpenCode) |
 | `adlc-next hook <event>` | One shot, JSON on stdin, for harnesses that run hooks as shell commands (Claude Code, §8) |
+| `adlc-next mcp` | Long-lived MCP server on stdin and stdout, which Claude Code starts. It offers the `adlc_next` tool (§8) |
 | `adlc-next verify` | The pull request gate, in CI |
 | `adlc-next doctor` | Checks and repairs what the core needs on a machine, respects the disabled state, lists model choices, and names the signing-key limit of §8 |
 | `adlc-next update` | Replaces the binary with a release or a branch build, then runs `doctor`. Reserved for the owner's terminal or the core's confirmation page (§7.1) |
@@ -7841,15 +7945,17 @@ The Claude Code capabilities are `toolHook`, `subagents` and `turnEnded`. All ot
 The `harness` object is `{"modelNaming":"gateway","agents":["general-purpose"],"defaultAgent":"general-purpose"}`,
 with `sessionModel` from `ADLC_NEXT_HARNESS_MODEL` when it is set.
 
-The agent has no `adlc_next` tool in Claude Code. It runs the agent verbs in the shell, and the context says so.
-The core sends such a `Bash` call to the guard as the `adlc_next` tool, with `{"action": <verb>}`, only when:
+The agent calls the agent verbs through the `adlc_next` MCP tool (see "The `adlc_next` MCP tool" below). The
+**agent verbs** are `start`, `next`, `done`, `answer`, `status` and `why`. As a fallback, the agent runs them in the
+shell, and the context says so. The core sends such a `Bash` call to the guard as the `adlc_next` tool, with
+`{"action": <verb>}`, only when:
 
 - the command is one simple command whose first word is `adlc-next`;
 - every word is plain text or single-quoted text, with no `$`, double quote, backslash, redirect, pipe, `;`, `&`,
   glob, `~`, `#` or line break outside single quotes;
 - optional `--session` and `--run` values come before the verb, and a `--session` value names the calling session;
 - a call with `agent_id` names its child session `<session_id>:<agent_id>` with `--session`;
-- the verb is `start`, `next`, `done`, `answer`, `status` or `why`.
+- the verb is an agent verb.
 
 Any other command goes to the guard as `bash`, so "Arguments to `adlc-next`" and the step rules apply.
 
@@ -7862,6 +7968,60 @@ A subagent shares the shell environment of its parent, and `ADLC_NEXT_SESSION` n
 
 The next action names the command with the child session. The command line then runs the verb as the child session. The `tool-before` call of the hook records its parent. Run-bound actions then require the holder
 or an ancestor, as for any child session.
+
+#### The `adlc_next` MCP tool
+
+`adlc-next enable` adds an MCP server named `adlc-next` to Claude Code. Claude Code starts it as `adlc-next mcp`, with
+`ADLC_NEXT_HARNESS=claude-code` from the server entry. The server speaks JSON-RPC over stdio and offers one tool,
+`adlc_next`. Claude Code names the tool `mcp__adlc-next__adlc_next`.
+
+The server refuses to start when `ADLC_NEXT_HARNESS` is not `claude-code`. It prints the reason and exits 2. The next
+action is to run `adlc-next enable` and restart Claude Code.
+
+The tool takes these text fields, and no others:
+
+| Field | Use |
+|---|---|
+| `session` | Required. The Claude Code session id of the caller. |
+| `action` | Required. An agent verb. |
+| `run`, `request`, `step`, `question`, `text` | As in the OpenCode tool. |
+
+- The action is the core op of the same name, as in the OpenCode tool. The other fields go to the core unchanged.
+- `start` reports the Claude Code capabilities. `start` and `next` report the `harness` object, without
+  `sessionModel`. The server does not see `ADLC_NEXT_HARNESS_MODEL`, which only shell commands get.
+- The tool has no owner action: no `approve`, `confirm`, `stop`, `grant`, `update` or `archive`. It has no `grant`
+  field, so `start --grant` stays a shell command.
+- The tool result holds the core's reply as JSON text.
+
+An MCP call carries no session id, so the input names its session. The `pre-tool-use` hook judges every call to the
+tool:
+
+- It sends the call to the guard as the `adlc_next` tool, with `{"action": <verb>}`, only when the input has only the
+  fields above, all as text, the action is an agent verb, and `session` names the calling session.
+- A call with `agent_id` must name its child session `<session_id>:<agent_id>`. The denial names that session.
+- It denies any other input before the core. Such an input never reaches the reading of unmapped tools.
+- It denies any other tool of the `adlc-next` server. An MCP tool of another server stays an unmapped tool.
+- The `session-start` context names the session id for the tool.
+
+The server checks the arguments again. An input that the hook would deny gets a `bad-request` refusal as an error
+result, and no core request.
+
+Each call needs a session-start record (see "The launch environment under Claude Code"):
+
+- The record of the session that the call names covers the call.
+- A subagent's child session `<session_id>:<agent_id>` has no record of its own. The record of `<session_id>` covers
+  it.
+- Without a covering record, or with an unusable one, the server replies with a `launch-environment` refusal, and no
+  verb runs.
+
+The server runs in Claude Code's environment, and an agent can add an `env` entry to the server's config. So for each
+call, the server applies the check of "The launch environment under Claude Code" with the covering record, before it
+reads a grant or an eval config. A failed check replies with the `launch-environment` refusal, and no verb runs.
+
+The guard denies an agent command that runs `adlc-next mcp`, in the shell or in inline code. From a tool call, its
+requests could name any session. The denial says "`adlc-next mcp` is the MCP server that Claude Code starts, not an
+agent command." The `claude-code.mcp-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) and the
+`tool-before.mcp-server-verb*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
 
 When `hook.mjs` cannot run the core, it applies the rule of "When the core cannot start":
 
@@ -8189,9 +8349,31 @@ The files are:
 - Claude Code settings, `settings.json` and `settings.local.json` in a `.claude` folder. Their `env` key sets the launch
   environment.
 
-The denial says "The launch environment is set only by the person who starts the harness." Other writes to these
-files stay allowed. The `claude-code.launch-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) pin these
+The denial says "The launch environment is set only by the person who starts the harness." Other writes to the shell
+files stay allowed. Writes to Claude Code's config files are denied by "Claude Code's config files" below. The `claude-code.launch-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) pin these
 rules.
+
+#### Claude Code's config files
+
+With or without an open run, the guard denies a tool call that names a write to a file that sets Claude Code's hooks,
+MCP servers or launch environment. An agent could otherwise rewire the hooks or the `adlc-next` MCP server. The files
+are:
+
+- each settings file that doctor reads: the user's `settings.json`, the project's `.claude/settings.json` and
+  `.claude/settings.local.json`, and the managed settings file;
+- `.claude/settings.local.json` in the home folder;
+- `.claude.json` in `CLAUDE_CONFIG_DIR` and in the home folder;
+- `.mcp.json` in the repository root and in `CLAUDE_PROJECT_DIR`.
+
+- The guard reads a write as it reads a write to the personal settings file. File tools name their target. In a shell
+  command, a redirect, a copy, a move, a link or a removal names it. A removal of a folder that holds one of the files
+  counts too.
+- Reads stay allowed. A `settings.json` outside a `.claude` folder stays writable.
+- The denial says "Agents must not write Claude Code's settings or MCP server config." Its next action asks the person
+  to change the file outside the agent.
+- In a step whose write scope also denies the call, the step's reason comes first.
+
+The `claude-code.config-write-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) pin this rule.
 
 #### Stopping a run and the dashboard
 
@@ -9422,6 +9604,9 @@ chain again. Only a person writes a `feedback-round` statement: another actor's 
 The chain can also hold a `not-run` statement of step `advisory-check` (§5). The gate accepts it but never requires
 it.
 
+The chain can also hold a statement of step `visual-check` from the opt-in pack of §11.2, "Visual-check pack". The gate
+accepts it but never requires it.
+
 A `not-run-waiver` statement records that a person waived a checked step that did not run (§7.1).
 
 - Its result is `pass`. It never makes the waived step pass.
@@ -9574,6 +9759,9 @@ A closing statement (`certificate` or `minimal`) has one evidence entry named `p
 - For `storybook`, the data bytes are the pack data, a zero byte and then the run base's `packs.storybook` settings as
   compact JSON. The settings have sorted keys and the defaults filled in, and a missing `test` is `null`. So the
   digest also pins the commands and globs that ran.
+- For `visual-check`, the data bytes are built the same way from the run base's `packs.visual-check` settings. A
+  missing `stories` or `preview` is `null`, and `masks` is a list. So the digest also pins the capture commands, the
+  retakes and the tolerance.
 - An external pack (§11.2) has `source` `external` and the fields `schema`, `pack` and `path`. A valid pack adds
   `version` and `digest`. A refused pack adds `refused`, the reason, and has no digest.
 - The digest of an external pack is the SHA-256 over each file of the pack folder, sorted by path, as
@@ -10986,8 +11174,8 @@ The manifest:
 #### Test files and results
 
 - `test.command` is `null` in the shipped pack. The repository sets it.
-- `test.results` names the per-test result format: `junit`, `tap` or `null`. The core reads JUnit XML. It cannot
-  read TAP yet, so a frozen test whose pack names `tap` refuses `build`.
+- `test.results` names the per-test result format: `junit`, `tap`, `libtest-json` or `null`. The core reads all
+  three formats.
 - `testFiles` also names JavaScript tests, so they count for `test-first`. The pack's `files` stay TypeScript. A
   JavaScript-only project therefore runs no TypeScript checks at `static-checks`.
 - `testFocusSkipMarkers` is an optional list of nonempty literal strings. It is empty by default. The core checks
@@ -11051,15 +11239,50 @@ A repository opts in, per pack, with `test.results` in `.adlc/config.json`:
 { "test": { "command": "pnpm test:ci", "results": { "typescript": "junit" } } }
 ```
 
-- `test.results` is an object. Each key is the id of a shipped pack. Each value is `"junit"`, the only format the core
-  reads.
+- `test.results` is an object. Each key is the id of a shipped pack. Each value is `"junit"`, `"tap"` or
+  `"libtest-json"`, the formats the core reads.
 - The format replaces the pack's own `test.results` for that pack. A pack that the setting does not name keeps its
   own value.
 - The setting is part of `.adlc/config.json`, so the config freeze covers it. The core refuses an unknown pack id,
   another value, or a value that is not an object, and names the key.
-- The test command writes JUnit XML to the file that `ADLC_NEXT_TEST_RESULTS` names. Build fails closed. When the
+- The test command writes results in that format to the file that `ADLC_NEXT_TEST_RESULTS` names. Build fails closed. When the
   file is missing or empty, no case names a frozen test, so `build` refuses.
 - Without the setting, the default stays exit codes only.
+
+The core reads TAP (version 13 or 14) like this:
+
+| Part | Meaning |
+| --- | --- |
+| `ok` point | One test case that passed |
+| `not ok` point | One test case that did not pass |
+| `# SKIP`, `# SKIPPED` or `# TODO` directive | The case was skipped |
+| `file` or `location` key in the YAML block of a point | A path of the case, first. `file://` and a trailing `:line:column` are removed |
+| Description of the point | The next path of the case |
+| `# Subtest:` name that encloses the point | More paths of the case, inner subtest first |
+
+TAP has no file field, so a path comes from these parts only. `build` refuses TAP with no `TAP version 13` or
+`TAP version 14` line, a `Bail out!` line, a level of test points with no plan line, and a plan whose count differs
+from the points of its level. A nested point is a case, and so is the point of its parent.
+
+The core reads libtest JSON, one JSON object on each line, like this:
+
+| Part | Meaning |
+| --- | --- |
+| `test` event `ok` | One test case that passed |
+| `test` event `ignored` | The case was skipped |
+| Any other `test` event, such as `failed` or `timeout` | The case did not pass |
+| `file` or `source_path` of the event | The paths of the case, in this order |
+
+`build` refuses a line that is not JSON, a `test` event outside a suite, a test that starts and does not end, a suite
+that does not end, and a suite that ends another count of tests than its `test_count`.
+
+Libtest JSON applies only when the repository can run it:
+
+- Stable `cargo test` accepts `--format json` only with `-Z unstable-options`. That needs a nightly toolchain, or
+  `RUSTC_BOOTSTRAP=1`.
+- Libtest names the test, not its source file. The test command must add a `file` field to each `test` event, with the
+  path of the test file from the repository top. Without it, no case names a frozen test, so `build` refuses.
+- The command writes only the JSON lines to the results file. Other output, such as the `running` lines, refuses.
 
 A TypeScript command can use the vitest or jest JUnit reporter with that file as its output. A Rust command can run
 `cargo nextest run` and copy its JUnit output to that file. Nextest names the test binary, not the file. So the command
@@ -11518,6 +11741,7 @@ The built-in rule packs:
 | `rust-lint` | The lint rules of the Rust language pack. |
 | `storybook` | Opt-in. The story checks of "Storybook pack" below. |
 | `typescript-lint` | The lint rules of the TypeScript language pack. |
+| `visual-check` | Opt-in. The screenshot comparison of "Visual-check pack" below. |
 
 An **opt-in** pack is off unless `packs.use` names it. The **recommended set** holds every built-in rule pack that is
 not opt-in.
@@ -11536,6 +11760,7 @@ not opt-in.
 | `use` | Required. A list of built-in rule pack ids, each once, in any order. |
 | `off` | Optional. A list of rules to turn off. Each entry has exactly `rule` and `reason`. |
 | `storybook` | The settings of the `storybook` pack. Required when `use` names `storybook`, and refused otherwise. |
+| `visual-check` | The settings of the `visual-check` pack. Required when `use` names `visual-check`, and refused otherwise. |
 | `external` | Optional. A list of external packs. See "External rule packs" below. |
 
 - An `off` rule is `<pack>/<rule-id>`. The pack must be in `use`, and the rule must be a rule of that pack.
@@ -11614,10 +11839,92 @@ these checks:
   ignores. Otherwise `static-checks` refuses as for any check that changes files.
 - The pack runs only at the final `static-checks`, also after review. It does not run at `test-first` or in the
   static checks of `mutation`.
-- Visual comparison of screenshots is not part of this pack.
+- Visual comparison of screenshots is part of the `visual-check` pack below.
 
 The pack scenarios are in [`storybook_step.rs`](../crates/adlc-packs/tests/support/storybook_step.rs). The config
 cases are in [`rule-packs.jsonl`](../conformance/vectors/packs/rule-packs.jsonl).
+
+#### Visual-check pack
+
+The `visual-check` pack compares screenshots of the run base and of the change. It is opt-in. A **shot** is one PNG
+file of one story or page. The pack's commands capture the shots. The core holds no browser or Storybook logic. It only
+chooses the capture rung, compares the PNG files and stores them.
+
+```json
+{"packs": {"use": ["accessibility", "rust-lint", "storybook", "typescript-lint", "visual-check"],
+  "storybook": {"build": "npm run build-storybook"},
+  "visual-check": {"stories": "npm run capture-stories",
+    "preview": {"command": "npm run capture-pages", "url": "http://localhost:4173", "pages": ["/", "/settings"]},
+    "retakes": 3, "tolerance": {"pixels": 0, "channel": 0},
+    "masks": [{"shot": "spinner-*", "x": 0, "y": 0, "width": 32, "height": 32}]}}}
+```
+
+| Key | Content |
+|---|---|
+| `stories` | Optional. The command that captures stories. It needs `storybook` in `packs.use`. |
+| `preview` | Optional. `command` is required. `url` is an http or https address. `pages` holds 1 to 32 paths that start with one `/`. The default is `["/"]`. |
+| `retakes` | Optional. The captures of each side, from 2 to 5. |
+| `tolerance` | Optional. `pixels` is the most differing pixels of the same image. `channel` is the largest channel difference of the same pixel, from 0 to 255. |
+| `masks` | Optional. Rectangles that the comparison ignores, such as an animation. `shot` is a glob of shot names. |
+
+- The defaults are in the pack data, [`visual-check.json`](../crates/adlc-review/rule-packs/visual-check.json). `{}`
+  turns the pack on with no capture.
+- A command is one line. It runs without a shell and splits its words as checks do (§4).
+- Unknown keys, values out of range and a wrong shape refuse `config`.
+- The core reads the settings from the config of the run base, with the rest of `packs`. A capture command that only
+  the branch or the working tree sets never runs.
+
+The **capture ladder** chooses one rung after `static-checks` passes:
+
+| Rung | When | Targets |
+|---|---|---|
+| `stories` | `stories` is set, and a changed path is a story file, or a component that still exists and has a story (§11.2, "Storybook pack") | The story files, sorted |
+| `preview` | The `stories` rung does not apply, and `preview` is set | `pages` |
+| none | Neither rung applies | None |
+
+- With no rung, the core records a `not-run` statement of step `visual-check` with the reason. It asks no person.
+- The gate accepts a `visual-check` statement but never requires it (§9.2).
+- Not built yet: running the capture commands. Each rung records `not-run`, and its reason names the rung and its
+  targets. So no statement claims a comparison that did not happen.
+
+The core compares the shots of the two sides. The comparison is integer work on decoded pixels. No model judges an
+image.
+
+1. The core decodes each PNG file to 8-bit RGBA. Palette, gray and low-bit images expand. A 16-bit sample keeps its
+   high byte. A fully transparent pixel counts as `(0, 0, 0, 0)`. A file has at most 8 MiB and 16 Mi pixels.
+2. The masks of a shot become `(0, 0, 0, 0)` in both images, clipped to the image.
+3. A pixel differs when one channel differs by more than `tolerance.channel`.
+4. Two images differ when their sizes differ, or when more than `tolerance.pixels` pixels differ.
+
+Each shot gets one outcome:
+
+| Outcome | Rule | Effect |
+|---|---|---|
+| `flaky` | A retake of one side differs from the first retake of that side | A warning, never a failure |
+| `added` | Only the change has the shot | A finding for the reviewer and the owner |
+| `removed` | Only the base has the shot | A finding for the reviewer and the owner |
+| `changed` | The first retakes of the two sides differ | A finding for the reviewer and the owner |
+| `same` | Otherwise | None |
+
+The rules apply in this order. A shot name has 1 to 64 lowercase letters, digits, `.`, `_` and `-`, and does not start
+with `.`.
+
+The evidence:
+
+- Each PNG file is a `screenshot` entry on the run's evidence ref (§9.1), at `sha256/<hex>`. Identical retakes share one
+  file. The core decodes every file before it stores any.
+- A run stores at most 64 MiB of distinct PNG files. Above that, the core stores no image and gives a notice. The
+  record still holds each outcome and digest.
+- The `visual-check` record has `schema` (`adlc.visual-check/1`), `rung`, `tree`, `retakes`, `tolerance` and `shots`.
+  Each shot has `name`, `outcome`, `changedPixels` and the `sha256:` digest of each retake of each side.
+  `changedPixels` counts the first retakes, and is `null` when a side lacks the shot or the sizes differ.
+- The images are never committed to the working branch.
+- The link of an image is `<repository web address>/blob/<evidence commit>/sha256/<hex>?raw=true`. A reader checks that
+  the SHA-256 of the bytes is `<hex>`.
+
+The compare and ladder cases are in [`visual-check.jsonl`](../conformance/vectors/packs/visual-check.jsonl). They
+describe each image as data, and the tests encode it as PNG at run time. The config cases are in
+[`rule-packs.jsonl`](../conformance/vectors/packs/rule-packs.jsonl).
 
 #### Team rules
 
@@ -12993,6 +13300,8 @@ place up to the open step differs.
   readable.
 - `planning_questions` keeps each original planner question. This includes the options that the core checks for a
   late answer.
+- `refusedReplies`, `stoppedAt` and `stoppedStep` feed the decision record (§7.2, "The decision record"). Older state
+  without them stays readable.
 
 The log records these answer events:
 

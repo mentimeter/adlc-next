@@ -2,8 +2,8 @@
 //!
 //! The core reads the choice from the config of the run base, so a change cannot switch off
 //! the checks that judge it. A config without `packs` gets the recommended set. An opt-in pack,
-//! such as `storybook`, is never in the recommended set.
-use crate::{PackError, manifest, storybook};
+//! such as `storybook` or `visual-check`, is never in the recommended set.
+use crate::{PackError, manifest, storybook, visual_check};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, sync::OnceLock};
@@ -65,6 +65,8 @@ pub struct Choice {
     pub external: Vec<crate::external::External>,
     /// The `packs.storybook` settings, when `storybook` is active.
     pub storybook: Option<storybook::Settings>,
+    /// The `packs.visual-check` settings, when `visual-check` is active.
+    pub visual_check: Option<visual_check::Settings>,
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -86,6 +88,7 @@ fn asset_error(message: String) -> PackError {
 /// - `accessibility`: the accessibility review prose.
 /// - `<language>-lint`: the lint rule data of each built-in language pack.
 /// - `storybook`: the opt-in story checks.
+/// - `visual-check`: the opt-in screenshot comparison.
 pub fn builtin() -> Result<&'static [RulePack], PackError> {
     static PACKS: OnceLock<Result<Vec<RulePack>, PackError>> = OnceLock::new();
     PACKS
@@ -126,6 +129,12 @@ pub fn builtin() -> Result<&'static [RulePack], PackError> {
                 rules: storybook::defaults()?.rules.clone(),
                 opt_in: true,
             });
+            packs.push(RulePack {
+                id: visual_check::ID.into(),
+                digest: digest(visual_check::DATA),
+                rules: visual_check::defaults()?.rules.clone(),
+                opt_in: true,
+            });
             packs.sort_by(|a, b| a.id.cmp(&b.id));
             Ok(packs)
         })
@@ -148,7 +157,7 @@ fn config_error(message: impl Into<String>, next: impl Into<String>) -> PackErro
     PackError::new(format!(".adlc/config.json: {}", message.into()), next)
 }
 
-const SHAPE: &str = "Set packs to {\"use\": [built-in pack ids], \"off\": [{\"rule\": \"<pack>/<rule-id>\", \"reason\": \"<why>\"}], \"storybook\": {settings when storybook is in use}}, or remove packs to use the recommended set, then repeat the request.";
+const SHAPE: &str = "Set packs to {\"use\": [built-in pack ids], \"off\": [{\"rule\": \"<pack>/<rule-id>\", \"reason\": \"<why>\"}], \"storybook\": {settings when storybook is in use}, \"visual-check\": {settings when visual-check is in use}}, or remove packs to use the recommended set, then repeat the request.";
 
 /// Read and check the `packs` key of config bytes, with every rule of §11.2.
 ///
@@ -165,6 +174,7 @@ pub fn parse(config: Option<&str>) -> Result<Choice, PackError> {
         off: vec![],
         external: vec![],
         storybook: None,
+        visual_check: None,
     };
     let Some(text) = config else {
         return Ok(recommended());
@@ -180,10 +190,9 @@ pub fn parse(config: Option<&str>) -> Result<Choice, PackError> {
     let packs = packs
         .as_object()
         .ok_or_else(|| config_error("packs must be an object.", SHAPE))?;
-    if let Some(key) = packs
-        .keys()
-        .find(|key| !["use", "off", "external", storybook::ID].contains(&key.as_str()))
-    {
+    if let Some(key) = packs.keys().find(|key| {
+        !["use", "off", "external", storybook::ID, visual_check::ID].contains(&key.as_str())
+    }) {
         return Err(config_error(format!("Unknown key `packs.{key}`."), SHAPE));
     }
     let known = builtin
@@ -241,6 +250,31 @@ pub fn parse(config: Option<&str>) -> Result<Choice, PackError> {
         bytes.push(0);
         bytes.extend(settings.to_json().to_string().as_bytes());
         for pack in active.iter_mut().filter(|pack| pack.id == storybook::ID) {
+            pack.digest = digest(&bytes);
+        }
+    }
+    let visual = match (packs.get(visual_check::ID), ids.contains(visual_check::ID)) {
+        (None, false) => None,
+        (Some(_), false) => {
+            return Err(config_error(
+                "packs.visual-check is set, but packs.use does not name `visual-check`.",
+                "Add `visual-check` to packs.use to turn the pack on, or remove packs.visual-check, then repeat the request.",
+            ));
+        }
+        (None, true) => {
+            return Err(config_error(
+                "packs.use names `visual-check`, but packs.visual-check is not set.",
+                "Set packs.visual-check to its capture settings, or to {} to record that no capture is set, then repeat the request.",
+            ));
+        }
+        (Some(value), true) => Some(visual_check::parse(value, settings.is_some())?),
+    };
+    if let Some(visual) = &visual {
+        // The pack digest also covers the repository's capture commands and tolerance.
+        let mut bytes = visual_check::DATA.to_vec();
+        bytes.push(0);
+        bytes.extend(visual.to_json().to_string().as_bytes());
+        for pack in active.iter_mut().filter(|pack| pack.id == visual_check::ID) {
             pack.digest = digest(&bytes);
         }
     }
@@ -333,6 +367,7 @@ pub fn parse(config: Option<&str>) -> Result<Choice, PackError> {
         off,
         external,
         storybook: settings,
+        visual_check: visual,
     })
 }
 
@@ -416,8 +451,12 @@ mod tests {
         let packs = builtin().unwrap();
         let ids: Vec<_> = packs.iter().map(|pack| pack.id.clone()).collect();
         // The accessibility prose, one `<language>-lint` pack per language pack with lint data,
-        // and the opt-in storybook pack.
-        let mut expected = vec!["accessibility".to_owned(), "storybook".to_owned()];
+        // and the opt-in storybook and visual-check packs.
+        let mut expected = vec![
+            "accessibility".to_owned(),
+            "storybook".to_owned(),
+            "visual-check".to_owned(),
+        ];
         for pack in manifest::builtin().unwrap() {
             if pack.static_checks.iter().any(|check| check.lint.is_some()) {
                 expected.push(format!("{}-lint", pack.id));
@@ -434,8 +473,13 @@ mod tests {
                 pack.id == "accessibility",
                 "{pack:?}"
             );
-            assert_eq!(pack.opt_in, pack.id == "storybook", "{pack:?}");
+            assert_eq!(
+                pack.opt_in,
+                pack.id == "storybook" || pack.id == "visual-check",
+                "{pack:?}"
+            );
         }
         assert!(!recommended().unwrap().contains(&"storybook".to_owned()));
+        assert!(!recommended().unwrap().contains(&"visual-check".to_owned()));
     }
 }

@@ -48,7 +48,8 @@ Commit the file before you start a run.
   [The contract](contract.md#repository-test-settings) has the exact rule.
 - The core runs commands without a shell. Shell characters such as `|`, `&`, `;` and `>` are refused.
 - `test.results` is optional. It turns on per-test results for a shipped pack, for example
-  `"results": { "typescript": "junit" }`. The test command then writes JUnit XML to the file that
+  `"results": { "typescript": "junit" }`. The value is `"junit"`, `"tap"` or `"libtest-json"`. The test command then
+  writes results in that format to the file that
   `ADLC_NEXT_TEST_RESULTS` names, and `build` refuses when a frozen test has no passing case there. Without the
   setting, `build` trusts the exit code only. Each pack README shows a reporter setup, and
   [the contract](contract.md#per-test-results-at-build) has the exact rule.
@@ -107,6 +108,29 @@ story, and that the stories build and pass their tests. Add it to `use` and set 
   `Button.stories.tsx` next to `Button.tsx`.
 - Keep the build output in a folder that Git ignores.
 - [Contract §11.2, "Storybook pack"](contract.md#storybook-pack) has the exact rules.
+
+The `visual-check` pack is opt-in too. It compares screenshots of the run base and of the change. Its commands capture
+the screenshots as PNG files; the core compares the pixels and stores the files as evidence. Add it to `use`:
+
+```json
+{
+  "packs": {
+    "use": ["accessibility", "rust-lint", "typescript-lint", "visual-check"],
+    "visual-check": {
+      "preview": { "command": "npm run capture-pages", "pages": ["/", "/settings"] },
+      "retakes": 3,
+      "tolerance": { "pixels": 0, "channel": 0 }
+    }
+  }
+}
+```
+
+- `stories` captures Storybook stories. It needs the `storybook` pack.
+- `preview` captures pages of a running preview. `masks` hides animated areas from the comparison.
+- A shot that differs between its own retakes is flaky. It gives a warning, not a failure.
+- When no capture applies, the run records that the check did not run, with the reason. It asks no person.
+- Running the capture commands is not built yet, so each run records that the check did not run.
+- [Contract §11.2, "Visual-check pack"](contract.md#visual-check-pack) has the exact rules.
 
 ### Signals
 

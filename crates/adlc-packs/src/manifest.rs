@@ -55,6 +55,15 @@ pub(crate) struct RelatedForm {
     pub require_test: bool,
     pub package: Option<PackageKey>,
     pub same_build: Vec<SameBuild>,
+    pub recheck: Option<RecheckForm>,
+}
+/// The arguments that run one earlier killing file alone, after the same words as the related form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecheckForm {
+    /// Contains `{file}` once, as its own word.
+    pub args: Vec<String>,
+    /// Appended when the killing file names a project. Contains `{project}` once, as its own word.
+    pub project: Option<Vec<String>>,
 }
 /// Where a related form reads the name of the package that holds a file.
 #[derive(Debug, Clone)]
@@ -277,12 +286,46 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                         .map(String::from),
                 });
             }
+            let recheck = form
+                .get("recheck")
+                .map(|recheck| {
+                    let field = format!("related/{index}/recheck");
+                    let args = word_list(&format!("{field}/args"), &recheck["args"])?;
+                    let project = recheck
+                        .get("project")
+                        .map(|words| word_list(&format!("{field}/project"), words))
+                        .transpose()?;
+                    let count = |words: &[String], name: &str| {
+                        words.iter().filter(|word| *word == name).count()
+                    };
+                    let stray = |words: &[String], own: &str| {
+                        words.iter().any(|word| {
+                            ["{file}", "{project}", "{package}", "{dir}"]
+                                .iter()
+                                .any(|name| word.contains(name) && (*name != own || word != own))
+                        })
+                    };
+                    if package.is_some()
+                        || count(&args, "{file}") != 1
+                        || stray(&args, "{file}")
+                        || project.as_deref().is_some_and(|words| {
+                            count(words, "{project}") != 1 || stray(words, "{project}")
+                        })
+                    {
+                        return Err(error(format!(
+                            "/mutation/{field}: args must contain {{file}} once and project must contain {{project}} once, each as its own word. A form with package cannot recheck."
+                        )));
+                    }
+                    Ok(RecheckForm { args, project })
+                })
+                .transpose()?;
             related.push(RelatedForm {
                 ends_with,
                 args,
                 require_test: form["requireTest"].as_bool().unwrap(),
                 package,
                 same_build,
+                recheck,
             });
         }
     }

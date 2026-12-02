@@ -79,7 +79,7 @@ pub fn test_results(
 fn results_error(message: String) -> PackError {
     PackError::new(
         format!(".adlc/config.json: {message}"),
-        "Set test.results to an object mapping a shipped pack id to \"junit\", then call done.",
+        "Set test.results to an object mapping a shipped pack id to \"junit\", \"tap\" or \"libtest-json\", then call done.",
     )
 }
 
@@ -110,7 +110,7 @@ pub fn test_results_from(
             }
             _ => {
                 return Err(results_error(format!(
-                    "test.results.{id} must be \"junit\", the only format the core reads."
+                    "test.results.{id} must be \"junit\", \"tap\" or \"libtest-json\", the formats the core reads."
                 )));
             }
         }

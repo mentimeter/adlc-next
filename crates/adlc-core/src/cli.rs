@@ -282,6 +282,14 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         let eval = crate::eval::EvalMode::from_env(&cwd);
         return Ok(hook_stdio(event, eval));
     }
+    if verb == "mcp" {
+        if explicit_session || run_id.is_some() || !rest.is_empty() {
+            return Err(usage(
+                "mcp takes no arguments, --session or --run; each tool call names its session.",
+            ));
+        }
+        return Ok(mcp_stdio());
+    }
     // Under Claude Code, the session-start hook names the harness and the session.
     let claude = crate::claude_code::cli_harness(|name| std::env::var(name).ok()).map_err(Usage)?;
     if let Some(claude) = &claude
@@ -1413,6 +1421,67 @@ fn record_launch(input: &str) {
             "adlc-next: cannot record the launch environment in {}: {error}. A launch grant or eval mode will not apply in this session. Fix the folder, then restart Claude Code.",
             crate::launch_env::records_dir(&repo.common_dir).display()
         );
+    }
+}
+
+/// `adlc-next mcp`: the MCP server of the Claude Code adapter (contract §8). Claude Code
+/// starts it with its own environment, but an agent can write the server's `env`. So each
+/// call checks a grant or eval value against the session-start record of its session, as
+/// the command line does under Claude Code, before it reads either one.
+fn mcp_stdio() -> i32 {
+    let cwd = std::env::var_os("CLAUDE_PROJECT_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|dir| dir.is_dir())
+        .or_else(|| std::env::current_dir().ok());
+    let Some(cwd) = cwd else {
+        eprintln!(
+            "adlc-next: the MCP server runs in a folder that does not exist. Start Claude Code from the project folder."
+        );
+        return 2;
+    };
+    // The server serves only Claude Code, whose server entry sets the harness.
+    let harness = std::env::var(crate::claude_code::HARNESS_ENV).ok();
+    if let Err(refusal) = crate::claude_mcp::check_harness(harness.as_deref()) {
+        eprintln!("adlc-next: {} {}", refusal.message, refusal.next);
+        return 2;
+    }
+    let mut call = |request: &Value| -> Value {
+        let session = request["session"].as_str().unwrap_or_default();
+        let common_dir = crate::git::discover(&cwd).ok().map(|repo| repo.common_dir);
+        // Each call needs the session-start record of its session, then the launch check.
+        let checked = crate::launch_env::require_record(common_dir.as_deref(), session).and_then(
+            |recorded| {
+                crate::launch_env::check(
+                    common_dir.as_deref(),
+                    &recorded,
+                    std::env::var_os(crate::grant::VARIABLE).as_deref(),
+                    crate::eval::process_env().as_deref(),
+                )
+            },
+        );
+        let engine = checked
+            .and_then(|()| crate::eval::EvalMode::from_env(&cwd))
+            .and_then(|eval| {
+                let grant = crate::grant::LaunchGrant::from_env()?;
+                engine_at(cwd.clone())
+                    .map(|engine| engine.with_eval(eval).with_grant(grant))
+                    .map_err(|Usage(message)| {
+                        crate::refusal::Refusal::new("usage", message, "Run adlc-next doctor.")
+                    })
+            });
+        match engine {
+            Ok(engine) => engine.handle(request),
+            Err(refusal) => refusal.to_json(),
+        }
+    };
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    match crate::claude_mcp::serve(stdin.lock(), stdout.lock(), &mut call) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("adlc-next: the MCP server stopped: {e}. Restart Claude Code.");
+            1
+        }
     }
 }
 

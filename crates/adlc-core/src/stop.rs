@@ -208,6 +208,7 @@ pub(crate) fn stop_confirmed(
     let step = state::step_id(dir, st.open);
     let sessions = st.session_members(&mut |session| state::parent_of(&repo.common_dir, session));
     st.status = RunStatus::Stopped;
+    st.mark_stopped(step.clone());
     st.stopped = Some(
         json!({"by":"owner","moment":step,"policy":"stop","question":null,"reason":"The owner stopped this run."}),
     );

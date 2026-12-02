@@ -2377,6 +2377,35 @@ fn advisory_check_statements_are_accepted_but_never_required() {
 }
 
 #[test]
+fn visual_check_statements_are_accepted_but_never_required() {
+    // A run without the opt-in pack, or one whose chain lacks the statement, passes.
+    let f = Fixture::standard();
+    f.chain(None, None, true);
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+
+    // A not-run visual-check statement, recorded after static-checks, also passes.
+    let f = Fixture::standard();
+    let mut steps: Vec<_> = STEPS.to_vec();
+    let at = steps
+        .iter()
+        .position(|s| *s == "static-checks")
+        .map_or(steps.len() - 1, |i| i + 1);
+    steps.insert(at, "visual-check");
+    f.chain_steps(&steps, true, |_, st| {
+        if st.predicate.step == "visual-check" {
+            st.predicate.result = StepResult::NotRun {
+                reason:
+                    "packs.visual-check sets no capture command: no stories command and no preview."
+                        .into(),
+            };
+        }
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
 fn untrusted_names_cannot_add_lines_or_ping_in_comment() {
     let mut f = Fixture::standard();
     let path = format!(".adlc/changes/{ID}/ticket.json");
