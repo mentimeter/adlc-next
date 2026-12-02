@@ -366,10 +366,60 @@ pub const SPECS: &[Spec] = &[
             opt("asked", Ty::Obj),
             // The answers in run state, in order.
             req("answers", Ty::List),
+            // The refused typed replies in run state, in order.
+            opt("refusedReplies", Ty::List),
+            // The run state's `stopped` record. With it the run is stopped.
+            opt("stopped", Ty::Obj),
+            // When the run stopped, in Unix milliseconds. Older stopped runs have none.
+            opt("stoppedAt", Ty::Count),
+            // The open step when the run stopped. Older stopped runs have none.
+            opt("stoppedStep", Ty::NonEmptyStr),
             // The record's `decisions` list.
             req("expect", Ty::List),
         ],
         check: |v| {
+            if v.get("stopped").is_none()
+                && (v.get("stoppedAt").is_some() || v.get("stoppedStep").is_some())
+            {
+                return Err("stoppedAt and stoppedStep need stopped.".into());
+            }
+            if let Some(stopped) = v.get("stopped") {
+                // The question is a string, or null for a stop that answers no question.
+                let mut stopped = stopped.clone();
+                if stopped.get("question").is_some_and(Value::is_null) {
+                    stopped.as_object_mut().unwrap().remove("question");
+                }
+                check_fields(
+                    &stopped,
+                    &[
+                        req("by", Ty::OneOf(&["owner", "eval", "policy"])),
+                        opt("moment", Ty::NonEmptyStr),
+                        opt("policy", Ty::NonEmptyStr),
+                        opt("question", Ty::NonEmptyStr),
+                        opt("gates", Ty::StrList),
+                        req("reason", Ty::Str),
+                    ],
+                    "stopped",
+                )?;
+            }
+            for refused in v
+                .get("refusedReplies")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                check_fields(
+                    refused,
+                    &[
+                        req("question", Ty::NonEmptyStr),
+                        // A string, or parts with generated text for credential-shaped input.
+                        req("reply", Ty::LintText),
+                        req("code", Ty::NonEmptyStr),
+                        req("at", Ty::Count),
+                    ],
+                    "refused reply",
+                )?;
+            }
             for answer in v["answers"].as_array().unwrap() {
                 check_fields(
                     answer,
@@ -393,18 +443,49 @@ pub const SPECS: &[Spec] = &[
                         req("id", Ty::NonEmptyStr),
                         req(
                             "kind",
-                            Ty::OneOf(&["planning", "approval", "handover", "core"]),
+                            Ty::OneOf(&["planning", "approval", "handover", "core", "stop"]),
                         ),
                         req("source", Ty::OneOf(&["owner", "away", "express", "policy"])),
                         opt("question", Ty::Str),
                         opt("options", Ty::StrList),
+                        opt("step", Ty::NonEmptyStr),
                         req("answer", Ty::Str),
                         opt("reply", Ty::Str),
+                        opt("reason", Ty::Str),
+                        opt("refused", Ty::List),
+                        opt("retries", Ty::Count),
                         opt("askedAt", Ty::Count),
-                        req("answeredAt", Ty::Count),
+                        // Only a stop entry of an older run has no time.
+                        opt("answeredAt", Ty::Count),
                     ],
                     "decision",
                 )?;
+                let stop = entry["kind"] == "stop";
+                if !stop && entry.get("answeredAt").is_none() {
+                    return Err("Only a stop entry may leave out answeredAt.".into());
+                }
+                if !stop && (entry.get("step").is_some() || entry.get("reason").is_some()) {
+                    return Err("Only a stop entry has step and reason.".into());
+                }
+                if entry.get("retries").is_some() && entry["kind"] != "handover" {
+                    return Err("Only a handover entry has retries.".into());
+                }
+                for refused in entry
+                    .get("refused")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    check_fields(
+                        refused,
+                        &[
+                            req("reply", Ty::Str),
+                            req("code", Ty::NonEmptyStr),
+                            req("at", Ty::Count),
+                        ],
+                        "refused",
+                    )?;
+                }
             }
             Ok(())
         },

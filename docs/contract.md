@@ -5276,23 +5276,45 @@ writes it, from the answers in run state.
 - `decisions.json` in the run's state folder holds section-hash baselines. It is a different file.
 
 The record is a JSON object `{"run":"<run>","decisions":[…]}`. It has one entry for each recorded answer, in the order
-the core recorded them. A replaced away answer keeps both entries. Each entry has these fields:
+the core recorded them. A replaced away answer keeps both entries. A stopped run ends with one stop entry. Each entry
+has these fields:
 
 | Field | Value |
 |---|---|
-| `id` | The question id |
-| `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, else `core` |
+| `id` | The question id, or `stop` for the stop entry |
+| `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for the stop entry, else `core` |
 | `source` | `owner`, `away`, `express` or `policy`: who gave the answer (`by` in run state) |
 | `question` | The planner's question text. Only for `planning` |
 | `options` | The planner's options. Only for `planning` with options |
-| `answer` | The recorded answer text |
+| `step` | The open step when the run stopped. Only for `stop`, when run state has `stoppedStep` |
+| `answer` | The recorded answer text. For `stop`: `undo` for an undo stop, else `stop` |
 | `reply` | The owner's own words, when they differ from `answer` |
+| `reason` | The reason in the `stopped` record. Only for `stop` |
+| `refused` | The refused typed replies that came before this answer: `reply`, `code` and `at`, in order |
+| `retries` | The number of earlier `retry` answers folded into this entry. Only for `handover`, when more than zero |
 | `askedAt` | The first asked time in Unix milliseconds, when the core recorded one |
-| `answeredAt` | The answer time in Unix milliseconds |
+| `answeredAt` | The answer time in Unix milliseconds. For `stop`, `stoppedAt`, which older runs do not have |
+
+Run state keeps what the record folds in:
+
+- `refusedReplies` lists the typed replies that `answer` refused for an open question. Each item has `question`, `reply`,
+  `code` and `at`. `reply` is the owner's words, or the submitted text when the agent sent none.
+- A refused reply is untrusted text. The core redacts it with the evidence scrubber (known credential values and common
+  secret forms) and keeps at most 2000 characters. A cut reply ends with `…`. The record applies the same cleaning
+  again.
+- Run state keeps the newest 20 refused replies for each question.
+- When the owner or the policy stops the run, the core sets `stoppedAt`. It also sets `stoppedStep` when it knows the
+  open step. An eval stop and an older stopped run have neither.
 
 Rules:
 
-- Eval answers (`by: eval`, §7.5) never enter the record.
+- Eval answers (`by: eval`, §7.5) never enter the record, and nothing folds into them.
+- An entry's `refused` holds the replies refused for its question after the previous answer to that question, up to its
+  own answer time. A reply refused after the last answer stays out.
+- A `retry` answer to `handover-<step>` folds into the next answer to the same handover. That entry counts it in
+  `retries` and takes its refused replies. So each handover outcome has one entry.
+- The stop entry comes from the `stopped` record. An eval stop has none. When the last answer to `stopped.question` is
+  `stop`, that answer is the stop, and no stop entry is added.
 - The bytes are the record as pretty-printed JSON with a final newline. The same state gives the same bytes.
 - The name is run data (§9.2). So the record never changes the patch id, and adding it does not void a certificate.
 - Before the core writes the record, a copy in the working tree or at HEAD is an agent write. At `done` for every step,
@@ -5300,7 +5322,8 @@ Rules:
   `done` again.
 
 The shapes are in [`decision_record.rs`](../crates/adlc-core/src/decision_record.rs). The vectors in
-`conformance/vectors/run-state/decision-record.jsonl` pin the entries, including the exclusion of eval answers.
+`conformance/vectors/run-state/decision-record.jsonl` pin the entries, the folding and the stop entry, for runs with and
+without the newer run-state fields.
 
 #### Clean tree at `start`
 
@@ -13007,6 +13030,8 @@ place up to the open step differs.
   readable.
 - `planning_questions` keeps each original planner question. This includes the options that the core checks for a
   late answer.
+- `refusedReplies`, `stoppedAt` and `stoppedStep` feed the decision record (§7.2, "The decision record"). Older state
+  without them stays readable.
 
 The log records these answer events:
 

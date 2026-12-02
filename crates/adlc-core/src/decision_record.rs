@@ -3,9 +3,10 @@
 //! The record is derived from the answers in run state. Agents never write it.
 use crate::git::git;
 use crate::refusal::Refusal;
-use crate::state::{AnswerBy, RunState};
+use crate::state::{Answer, AnswerBy, RunState, RunStatus};
 use adlc_evidence::run_data::DECISION_RECORD;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// The record's path, relative to the repository root.
@@ -26,35 +27,140 @@ fn kind(st: &RunState, id: &str) -> &'static str {
     }
 }
 
-/// The record for a run: one entry for each recorded answer, in order. Eval answers stay out.
+/// The most characters of a refused reply that run state and the record keep, with the marker.
+pub const REFUSED_REPLY_CHARS: usize = 2000;
+
+/// A refused reply is untrusted text: redact known values and common secret forms, then cut it
+/// to [`REFUSED_REPLY_CHARS`] characters, ending a cut reply with `…`.
+pub fn clean_reply(text: &str, known: &[&str]) -> String {
+    let scrubbed = adlc_evidence::scrub(text, known);
+    let mut chars = scrubbed.chars();
+    let mut kept: String = chars.by_ref().take(REFUSED_REPLY_CHARS).collect();
+    if chars.next().is_some() {
+        kept.pop();
+        kept.push('…');
+    }
+    kept
+}
+
+fn is_retry(answer: &Answer) -> bool {
+    answer.question.starts_with("handover-") && answer.text.trim().eq_ignore_ascii_case("retry")
+}
+
+fn is_stop(answer: &Answer) -> bool {
+    answer.text.trim().eq_ignore_ascii_case("stop")
+}
+
+/// The refused replies to `id` after `after` and at or before `until`.
+fn refused(st: &RunState, id: &str, after: Option<u64>, until: u64) -> Vec<Value> {
+    st.refused_replies
+        .iter()
+        .filter(|refused| {
+            refused.question == id
+                && after.is_none_or(|after| refused.at > after)
+                && refused.at <= until
+        })
+        .map(|refused| {
+            json!({"reply": clean_reply(&refused.reply, &[]), "code": refused.code, "at": refused.at})
+        })
+        .collect()
+}
+
+fn entry(st: &RunState, answer: &Answer, retries: u32, refused: Vec<Value>) -> Value {
+    let id = answer.question.as_str();
+    let mut entry = Map::new();
+    entry.insert("id".into(), json!(id));
+    entry.insert("kind".into(), json!(kind(st, id)));
+    entry.insert("source".into(), json!(answer.by.as_str()));
+    if let Some(question) = st.planning_questions.get(id) {
+        entry.insert("question".into(), json!(question.text));
+        if !question.options.is_empty() {
+            entry.insert("options".into(), json!(question.options));
+        }
+    }
+    entry.insert("answer".into(), json!(answer.text));
+    if let Some(reply) = &answer.reply {
+        entry.insert("reply".into(), json!(reply));
+    }
+    if !refused.is_empty() {
+        entry.insert("refused".into(), Value::Array(refused));
+    }
+    if retries > 0 {
+        entry.insert("retries".into(), json!(retries));
+    }
+    if let Some(asked) = st.asked.get(id) {
+        entry.insert("askedAt".into(), json!(asked));
+    }
+    entry.insert("answeredAt".into(), json!(answer.at));
+    Value::Object(entry)
+}
+
+/// The stop entry, unless the run did not stop, an eval stopped it, or a recorded `stop`
+/// answer to the stopping question already holds the stop.
+fn stop_entry(st: &RunState, answers: &[&Answer]) -> Option<Value> {
+    let stopped = st.stopped.as_ref()?;
+    let by = stopped["by"].as_str().unwrap_or("owner");
+    if st.status != RunStatus::Stopped || by == "eval" {
+        return None;
+    }
+    if let Some(question) = stopped["question"].as_str()
+        && answers
+            .iter()
+            .rev()
+            .find(|answer| answer.question == question)
+            .is_some_and(|answer| is_stop(answer))
+    {
+        return None;
+    }
+    let mut entry = Map::new();
+    entry.insert("id".into(), json!("stop"));
+    entry.insert("kind".into(), json!("stop"));
+    entry.insert("source".into(), json!(by));
+    if let Some(step) = &st.stopped_step {
+        entry.insert("step".into(), json!(step));
+    }
+    let answer = if stopped["policy"] == "undo" {
+        "undo"
+    } else {
+        "stop"
+    };
+    entry.insert("answer".into(), json!(answer));
+    if let Some(reason) = stopped["reason"].as_str() {
+        entry.insert("reason".into(), json!(reason));
+    }
+    if let Some(at) = st.stopped_at {
+        entry.insert("answeredAt".into(), json!(at));
+    }
+    Some(Value::Object(entry))
+}
+
+/// The record for a run: one entry for each recorded answer, in order, and the stop last.
+/// A handover `retry` with a later answer to the same handover folds into that answer's
+/// entry. Eval answers stay out.
 pub fn build(st: &RunState) -> Value {
-    let decisions: Vec<Value> = st
+    let answers: Vec<&Answer> = st
         .answers
         .iter()
         .filter(|answer| answer.by != AnswerBy::Eval)
-        .map(|answer| {
-            let id = answer.question.as_str();
-            let mut entry = Map::new();
-            entry.insert("id".into(), json!(id));
-            entry.insert("kind".into(), json!(kind(st, id)));
-            entry.insert("source".into(), json!(answer.by.as_str()));
-            if let Some(question) = st.planning_questions.get(id) {
-                entry.insert("question".into(), json!(question.text));
-                if !question.options.is_empty() {
-                    entry.insert("options".into(), json!(question.options));
-                }
-            }
-            entry.insert("answer".into(), json!(answer.text));
-            if let Some(reply) = &answer.reply {
-                entry.insert("reply".into(), json!(reply));
-            }
-            if let Some(asked) = st.asked.get(id) {
-                entry.insert("askedAt".into(), json!(asked));
-            }
-            entry.insert("answeredAt".into(), json!(answer.at));
-            Value::Object(entry)
-        })
         .collect();
+    let mut decisions = Vec::new();
+    // Per question id: the previous answer time, and the retries and refused replies folded so far.
+    let mut previous: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut folded: BTreeMap<&str, (u32, Vec<Value>)> = BTreeMap::new();
+    for (index, answer) in answers.iter().enumerate() {
+        let id = answer.question.as_str();
+        let mut replies = refused(st, id, previous.get(id).copied(), answer.at);
+        previous.insert(id, answer.at);
+        let later = answers[index + 1..].iter().any(|next| next.question == id);
+        let (retries, mut earlier) = folded.remove(id).unwrap_or_default();
+        earlier.append(&mut replies);
+        if is_retry(answer) && later {
+            folded.insert(id, (retries + 1, earlier));
+            continue;
+        }
+        decisions.push(entry(st, answer, retries, earlier));
+    }
+    decisions.extend(stop_entry(st, &answers));
     json!({"run": st.run, "decisions": decisions})
 }
 
@@ -209,6 +315,179 @@ mod tests {
         assert_eq!(record["decisions"][0]["source"], "away");
         assert_eq!(record["decisions"][1]["source"], "owner");
         assert_eq!(record["decisions"][1]["answer"], "Drop");
+    }
+
+    #[test]
+    fn refused_replies_fold_into_the_answer_that_follows() {
+        let mut st = state();
+        st.refuse_reply("D1", "yes", "unclear-answer", 15);
+        st.refuse_reply("D1", "3", "not-an-answer", 18);
+        st.refuse_reply("D2", "", "not-an-answer", 19);
+        st.answers = vec![
+            answer("D1", "Keep", Some("1"), AnswerBy::Owner, 20),
+            answer("D2", "Short", None, AnswerBy::Owner, 30),
+        ];
+        // A reply refused after the last answer to a question stays out.
+        st.refuse_reply("D1", "later", "unclear-answer", 40);
+        let record = build(&st);
+        assert_eq!(
+            record["decisions"][0]["refused"],
+            json!([
+                {"reply": "yes", "code": "unclear-answer", "at": 15},
+                {"reply": "3", "code": "not-an-answer", "at": 18},
+            ])
+        );
+        assert_eq!(
+            record["decisions"][1]["refused"],
+            json!([{"reply": "", "code": "not-an-answer", "at": 19}])
+        );
+    }
+
+    #[test]
+    fn a_replacement_carries_only_the_replies_refused_after_the_first_answer() {
+        let mut st = state();
+        st.refuse_reply("D1", "maybe", "unclear-answer", 15);
+        st.refuse_reply("D1", "9", "not-an-answer", 25);
+        st.answers = vec![
+            answer("D1", "Keep", None, AnswerBy::Away, 20),
+            answer("D1", "Drop", None, AnswerBy::Owner, 30),
+        ];
+        let record = build(&st);
+        assert_eq!(record["decisions"][0]["refused"][0]["reply"], "maybe");
+        assert_eq!(record["decisions"][1]["refused"][0]["reply"], "9");
+        assert_eq!(
+            record["decisions"][1]["refused"].as_array().unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn handover_retries_fold_into_the_final_entry() {
+        let mut st = state();
+        st.refuse_reply("handover-build", "yes", "unclear-answer", 45);
+        st.answers = vec![
+            answer("handover-build", "retry", None, AnswerBy::Owner, 50),
+            answer("handover-test", "retry", None, AnswerBy::Owner, 55),
+            answer("handover-build", "retry", None, AnswerBy::Eval, 58),
+            answer("handover-build", "retry", None, AnswerBy::Policy, 60),
+            answer("handover-build", "stop", None, AnswerBy::Owner, 70),
+        ];
+        st.status = RunStatus::Stopped;
+        st.stopped = Some(
+            json!({"by":"owner","moment":"handover-build","policy":"stop",
+            "question":"handover-build","reason":"The owner chose to stop at handover-build."}),
+        );
+        st.stopped_at = Some(70);
+        assert_eq!(
+            build(&st)["decisions"],
+            json!([
+                {"id": "handover-test", "kind": "handover", "source": "owner",
+                 "answer": "retry", "answeredAt": 55},
+                {"id": "handover-build", "kind": "handover", "source": "owner", "answer": "stop",
+                 "refused": [{"reply": "yes", "code": "unclear-answer", "at": 45}],
+                 "retries": 2, "answeredAt": 70},
+            ])
+        );
+    }
+
+    #[test]
+    fn a_stop_is_recorded_once() {
+        let mut st = state();
+        st.answers = vec![answer("D1", "Keep", None, AnswerBy::Owner, 20)];
+        st.status = RunStatus::Stopped;
+        st.stopped = Some(
+            json!({"by":"owner","moment":"build","policy":"stop","question":null,
+            "reason":"The owner stopped this run."}),
+        );
+        st.stopped_at = Some(90);
+        st.stopped_step = Some("build".into());
+        assert_eq!(
+            build(&st)["decisions"][1],
+            json!({"id": "stop", "kind": "stop", "source": "owner", "step": "build",
+                   "answer": "stop", "reason": "The owner stopped this run.", "answeredAt": 90})
+        );
+        assert_eq!(build(&st)["decisions"].as_array().unwrap().len(), 2);
+
+        // An undo stop records `undo`. An older run has no stop time or step.
+        st.stopped = Some(
+            json!({"by":"owner","moment":"build","policy":"undo","question":null,
+            "reason":"The owner undid the starting message."}),
+        );
+        st.stopped_at = None;
+        st.stopped_step = None;
+        assert_eq!(
+            build(&st)["decisions"][1],
+            json!({"id": "stop", "kind": "stop", "source": "owner", "answer": "undo",
+                   "reason": "The owner undid the starting message."})
+        );
+
+        // A policy stop at an unanswered question is its own entry.
+        st.stopped = Some(
+            json!({"by":"policy","moment":"person-needed","question":"D2",
+            "gates":[],"reason":"Question D2 needs a person."}),
+        );
+        assert_eq!(build(&st)["decisions"][1]["source"], "policy");
+
+        // An answer `stop` to the stopping question is the only stop entry.
+        st.answers
+            .push(answer("not-run-tests", "stop", None, AnswerBy::Owner, 95));
+        st.stopped = Some(
+            json!({"by":"owner","moment":"not-run-tests","policy":"stop",
+            "question":"not-run-tests","reason":"The owner chose to stop at not-run-tests."}),
+        );
+        let record = build(&st);
+        assert_eq!(record["decisions"].as_array().unwrap().len(), 2);
+        assert_eq!(record["decisions"][1]["id"], "not-run-tests");
+    }
+
+    #[test]
+    fn eval_stops_and_open_runs_have_no_stop_entry() {
+        let mut st = state();
+        st.stopped = Some(json!({"by":"eval","moment":"handover","policy":"retry",
+            "question":"handover-build","reason":"Eval stop."}));
+        st.status = RunStatus::Stopped;
+        st.stopped_at = Some(10);
+        assert_eq!(build(&st)["decisions"], json!([]));
+        st.stopped = Some(json!({"by":"owner","moment":"build","policy":"stop","question":null}));
+        st.status = RunStatus::Open;
+        assert_eq!(build(&st)["decisions"], json!([]));
+    }
+
+    /// A credential-shaped string, built at run time so that no committed file holds one.
+    fn token() -> String {
+        format!(
+            "{}{}",
+            ["gh", "p_"].concat(),
+            "a1B2c3D4e5".repeat(4).get(..36).unwrap()
+        )
+    }
+
+    #[test]
+    fn refused_replies_are_scrubbed_and_cut() {
+        let secret = token();
+        let cleaned = clean_reply(&format!("use {secret} please"), &[]);
+        assert!(!cleaned.contains(&secret), "{cleaned}");
+        assert!(
+            cleaned.starts_with("use ") && cleaned.ends_with(" please"),
+            "{cleaned}"
+        );
+        let known = format!("value-{}", "x".repeat(12));
+        let cleaned = clean_reply(&format!("is {known}"), &[known.as_str()]);
+        assert!(!cleaned.contains(&known), "{cleaned}");
+
+        let long = "a".repeat(REFUSED_REPLY_CHARS + 5);
+        let cut = clean_reply(&long, &[]);
+        assert_eq!(cut.chars().count(), REFUSED_REPLY_CHARS);
+        assert!(cut.ends_with('…'));
+        let exact = "b".repeat(REFUSED_REPLY_CHARS);
+        assert_eq!(clean_reply(&exact, &[]), exact);
+
+        // The record scrubs again, so a state written before scrubbing cannot leak.
+        let mut st = state();
+        st.refuse_reply("D1", &format!("token {secret}"), "not-an-answer", 15);
+        st.answers = vec![answer("D1", "Keep", None, AnswerBy::Owner, 20)];
+        let record = build(&st).to_string();
+        assert!(!record.contains(&secret), "{record}");
     }
 
     #[test]
