@@ -183,10 +183,21 @@ pub fn sign_remote_decision(repo: &Path, key: &Path, decision: &[u8]) -> Result<
             "Make the system temporary folder writable, then retry.",
         )
     })?;
+    // The key is a path to an existing file, given as an absolute path, so ssh-keygen
+    // never reads it as an option. No shell reads any argument.
+    let key = std::fs::canonicalize(key)
+        .ok()
+        .filter(|path| path.is_file())
+        .ok_or_else(|| {
+            Error::new(
+                format!("The key {} is not a readable file.", key.display()),
+                "Pass --key with the path of your SSH key, then retry.",
+            )
+        })?;
     let program = crate::program::trusted_program("ssh-keygen", repo)?;
     let status = std::process::Command::new(&program.executable)
         .args(["-Y", "sign", "-n", REMOTE_NAMESPACE, "-f"])
-        .arg(key)
+        .arg(&key)
         .arg(&file)
         .stdout(std::process::Stdio::null())
         .status()

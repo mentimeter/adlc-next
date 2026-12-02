@@ -4740,7 +4740,15 @@ fn remote_report(
     record: impl Fn(&str, &str) -> serde_json::Value,
     host: &dyn HostVerifier,
 ) -> Report {
-    remote_report_with(approver, public, record, host, false, "2026-12-10T00:00:00Z", true)
+    remote_report_with(
+        approver,
+        public,
+        record,
+        host,
+        false,
+        "2026-12-10T00:00:00Z",
+        true,
+    )
 }
 
 /// Like [`remote_report`]. `required` sets `humanGates.remoteApproval` to `required`,
@@ -4758,7 +4766,8 @@ fn remote_report_with(
     if required {
         gates["remoteApproval"] = json!("required");
     }
-    let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":gates}).to_string();
+    let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":gates})
+        .to_string();
     let mut f = Fixture::new(&config);
     let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
