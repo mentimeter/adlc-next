@@ -411,7 +411,11 @@ An approval covers:
 
 - the text of every section above the line, including `Known gaps` for existing work;
 - the answers in the ticket's `decisions`;
-- the ticket's `tests.required` and `tests.skipReason`.
+- the ticket's `tests.required` and `tests.skipReason`;
+- the ticket's `retractions`, each id with its reason (§5, "Retracting a judgment signal").
+
+Only a non-empty `retractions` list adds its part to the digest. Other approval digests stay unchanged. A change to a
+retraction after approval voids the approval.
 
 Rules for the approval:
 
@@ -835,8 +839,11 @@ of them with a reason:
 The planner writes each retraction in the ticket's `retractions` list, as `{"id": "<signal>", "reason": "<why>"}`.
 The reason has 1 to 300 characters.
 
-The core applies the list at `done` of `plan`, before the plan statement records the run's signals. It refuses
-`retraction`, and changes nothing, when an entry breaks one of these rules:
+Only the `plan` step can retract. The core applies the list at `done` of `plan`, before the plan statement records the
+run's signals. At `done` of a later step, each entry must repeat an applied retraction with the same reason. A new or
+changed entry refuses `retraction`.
+
+At `plan`, the core refuses `retraction`, and changes nothing, when an entry breaks one of these rules:
 
 - The run holds the signal, and the signal came from the request judgment. Its `from` is `request` and its reason
   starts `judge` or `harness judge:`, or it is the harness reason for a gated signal.
@@ -852,8 +859,9 @@ Records:
 - `signals.json` lists each applied retraction under `retracted`, with the planner's reason and the reason that the
   judgment recorded.
 - The ticket keeps the planner's `retractions`. The review packet holds the ticket, so each reviewer sees them.
-- The plan approval covers each retraction. The run keeps `plan-approval` when it holds a retraction, and the
-  approval request lists the retractions under `Retracted signals`.
+- The plan approval covers each retraction: the approval digest holds them (§4, "What the approval covers"). The run
+  keeps `plan-approval` when it holds a retraction, and the approval request lists the retractions under
+  `Retracted signals`.
 - The ticket rewrite drops the retracted signal and the steps that only it added, such as `questions`.
 
 A rule that raises the signal later adds it again, as for any signal. The vectors in

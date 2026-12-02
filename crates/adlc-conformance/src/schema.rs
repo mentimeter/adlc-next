@@ -1125,8 +1125,10 @@ pub const SPECS: &[Spec] = &[
         id_prefix: "retract.",
         fields: &[
             req("kind", Ty::OneOf(&["retract"])),
+            opt("step", Ty::NonEmptyStr),
             req("signals", Ty::List),
             req("retractions", Ty::List),
+            opt("earlier", Ty::List),
             opt("raised", Ty::StrList),
             opt("chainSignals", Ty::StrList),
             req("expect", Ty::Obj),
@@ -1727,6 +1729,17 @@ fn check_retractions(v: &Value) -> Result<(), String> {
             entry,
             &[req("id", Ty::OneOf(SIGNAL_IDS)), req("reason", Ty::Str)],
             "retractions[]",
+        )?;
+    }
+    for entry in v["earlier"].as_array().into_iter().flatten() {
+        check_fields(
+            entry,
+            &[
+                req("id", Ty::OneOf(SIGNAL_IDS)),
+                req("reason", Ty::NonEmptyStr),
+                req("was", Ty::NonEmptyStr),
+            ],
+            "earlier[]",
         )?;
     }
     for key in ["raised", "chainSignals"] {

@@ -297,12 +297,16 @@ pub fn retract_reply(v: &Value) -> Value {
             reason: "raised by a rule".into(),
         })
         .collect();
+    let earlier: Vec<retract::Retraction> =
+        serde_json::from_value(v["earlier"].clone()).unwrap_or_default();
+    let at_plan = v["step"].as_str().is_none_or(|step| step == "plan");
     match retract::retract(
         &mut signals,
         &v["retractions"],
         &raised,
         &strings(&v["chainSignals"]),
-        &[],
+        &earlier,
+        at_plan,
     ) {
         Ok(applied) => json!({
             "id": v["id"],

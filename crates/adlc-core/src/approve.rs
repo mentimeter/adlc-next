@@ -130,6 +130,13 @@ pub fn prompt_body(covered: &Covered) -> String {
     if let Some(tests) = &covered.tests {
         blocks.push(format!("#### Tests\n{}", listed(&tests.text(), false)));
     }
+    if !covered.retractions.is_empty() {
+        blocks.push(format!(
+            "#### {}\n{}",
+            approval::RETRACTED,
+            covered.retractions_text()
+        ));
+    }
     blocks.push(approval::APPENDIX_NOTE.into());
     blocks.join("\n\n")
 }
@@ -731,8 +738,7 @@ pub(crate) fn required_question_body(
 fn prompt_notices(repo: &Repo, st: &state::RunState) -> Result<String, Refusal> {
     Ok(crate::test_command::notice(repo, st)?
         + &crate::away::notice(st)
-        + &crate::signals::late_signal_notice(repo, st)?
-        + &crate::signals::retraction_notice(repo, st)?)
+        + &crate::signals::late_signal_notice(repo, st)?)
 }
 
 impl Confirm for ChatConfirm<'_> {

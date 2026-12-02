@@ -44,12 +44,16 @@ pub fn from_judgment(signal: &Signal) -> bool {
 /// hints raise in the same refresh, and `chain` the signal ids of the checked statement chain. Each of
 /// them keeps its signal. Every entry must be valid, or the core refuses and changes nothing.
 /// An entry for a signal that `signals` no longer holds is valid only when `earlier` records it.
+///
+/// Only the `plan` step may retract. With `at_plan` false, each entry must repeat an `earlier`
+/// retraction, with the same id and reason, and nothing changes.
 pub fn retract(
     signals: &mut SignalSet,
     entries: &Value,
     raised: &[Signal],
     chain: &[String],
     earlier: &[Retraction],
+    at_plan: bool,
 ) -> Result<Vec<Retraction>, Refused> {
     let refuse = |message: String| Refused {
         message,
@@ -63,6 +67,7 @@ pub fn retract(
         };
     };
     let mut applied: Vec<Retraction> = Vec::new();
+    let mut seen: Vec<SignalId> = Vec::new();
     for entry in entries {
         let id_text = entry.get("id").and_then(Value::as_str).unwrap_or("");
         let reason = entry
@@ -83,9 +88,18 @@ pub fn retract(
                 "The retraction of `{id_text}` needs a reason of 1 to {REASON_LIMIT} characters."
             )));
         }
-        if applied.iter().any(|r| r.id == id) {
+        if seen.contains(&id) {
             return Err(refuse(format!(
                 "`retractions` names `{id_text}` more than once."
+            )));
+        }
+        seen.push(id);
+        if !at_plan {
+            if earlier.iter().any(|r| r.id == id && r.reason == reason) {
+                continue;
+            }
+            return Err(refuse(format!(
+                "Only the plan step can retract `{id_text}`. A retraction added or changed later has no effect."
             )));
         }
         let Some(current) = signals.iter().find(|s| s.id == id).cloned() else {
@@ -194,6 +208,7 @@ mod tests {
             &[],
             &[],
             &[],
+            true,
         )
         .unwrap();
         assert_eq!(applied.len(), 2);
@@ -243,7 +258,7 @@ mod tests {
             ),
         ] {
             let mut after = signals.clone();
-            let refused = retract(&mut after, &json!([entry]), &[], &[], &[]);
+            let refused = retract(&mut after, &json!([entry]), &[], &[], &[], true);
             assert!(refused.is_err(), "{entry}");
             assert_eq!(after.ids(), signals.ids(), "{entry}");
         }
@@ -258,9 +273,19 @@ mod tests {
             reason: "The planner has open questions or low confidence".into(),
         };
         let mut signals = judged();
-        assert!(retract(&mut signals, &entry, &[rule], &[], &[]).is_err());
+        assert!(retract(&mut signals, &entry, &[rule], &[], &[], true).is_err());
         assert!(signals.contains(SignalId::UnclearRequest));
-        assert!(retract(&mut signals, &entry, &[], &["unclear-request".into()], &[]).is_err());
+        assert!(
+            retract(
+                &mut signals,
+                &entry,
+                &[],
+                &["unclear-request".into()],
+                &[],
+                true
+            )
+            .is_err()
+        );
         assert!(signals.contains(SignalId::UnclearRequest));
     }
 
@@ -271,7 +296,7 @@ mod tests {
             {"id": "outside-dependency", "reason": "local only"},
             {"id": "outside-dependency", "reason": "twice"}
         ]);
-        assert!(retract(&mut signals, &entries, &[], &[], &[]).is_err());
+        assert!(retract(&mut signals, &entries, &[], &[], &[], true).is_err());
         assert_eq!(signals.ids(), judged().ids());
     }
 
@@ -279,12 +304,35 @@ mod tests {
     fn an_earlier_retraction_is_not_refused_again() {
         let mut signals = judged();
         let entries = json!([{"id": "outside-dependency", "reason": "local only"}]);
-        let earlier = retract(&mut signals, &entries, &[], &[], &[]).unwrap();
+        let earlier = retract(&mut signals, &entries, &[], &[], &[], true).unwrap();
         assert!(
-            retract(&mut signals, &entries, &[], &[], &earlier)
+            retract(&mut signals, &entries, &[], &[], &earlier, true)
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn only_the_plan_step_retracts() {
+        let entries = json!([{"id": "outside-dependency", "reason": "local only"}]);
+        let mut signals = judged();
+        assert!(retract(&mut signals, &entries, &[], &[], &[], false).is_err());
+        assert_eq!(signals.ids(), judged().ids());
+        let earlier = retract(&mut signals, &entries, &[], &[], &[], true).unwrap();
+        // A later step accepts the same entry, and refuses a changed or a new one.
+        assert!(
+            retract(&mut signals, &entries, &[], &[], &earlier, false)
+                .unwrap()
+                .is_empty()
+        );
+        let changed = json!([{"id": "outside-dependency", "reason": "changed"}]);
+        assert!(retract(&mut signals, &changed, &[], &[], &earlier, false).is_err());
+        let added = json!([
+            {"id": "outside-dependency", "reason": "local only"},
+            {"id": "unclear-request", "reason": "clear"}
+        ]);
+        assert!(retract(&mut signals, &added, &[], &[], &earlier, false).is_err());
+        assert!(signals.contains(SignalId::UnclearRequest));
     }
 
     #[test]
@@ -300,6 +348,7 @@ mod tests {
             &[],
             &[],
             &[],
+            true,
         )
         .unwrap();
         assert_eq!(fresh_hints(&ticket, &signals, &retracted), json!([]));

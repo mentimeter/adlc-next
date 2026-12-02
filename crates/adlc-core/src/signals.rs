@@ -1380,14 +1380,15 @@ fn run_fields(run: &RunSignals, st: &RunState, baseline: Option<&Value>) -> Valu
 
 /// Applies the planner's retractions at `plan`, before the plan statement records the run's signals
 /// (§5, "Retracting a judgment signal"). A signal that a rule, a planner hint, open questions or the
-/// checked chain raises stays, and the core refuses the retraction.
+/// checked chain raises stays, and the core refuses the retraction. A later step refuses a new or
+/// changed retraction.
 pub(crate) fn retract_before_record(
     repo: &Repo,
     st: &mut RunState,
     table: &StepTable,
     step: &str,
 ) -> Result<(), Refusal> {
-    if step != "plan" || !table.signal_driven() {
+    if !table.signal_driven() {
         return Ok(());
     }
     let changes = repo.top.join(format!(".adlc/changes/{}", st.run));
@@ -1405,6 +1406,22 @@ pub(crate) fn retract_before_record(
         return Ok(());
     }
     let dir = state::run_dir(&repo.common_dir, &st.run);
+    if step != "plan" {
+        let Some(mut run) = load(&dir)? else {
+            return Ok(());
+        };
+        let earlier = run.retracted.clone();
+        adlc_signals::retract::retract(
+            &mut run.signals,
+            &ticket["retractions"],
+            &[],
+            &[],
+            &earlier,
+            false,
+        )
+        .map_err(|refused| Refusal::new("retraction", refused.message, refused.next))?;
+        return Ok(());
+    }
     let mut run = verified(&repo.top, &dir, st, &table.ids())?;
     let questions: Vec<String> = read("questions.json")
         .as_array()
@@ -1425,6 +1442,7 @@ pub(crate) fn retract_before_record(
         &raised,
         &chain,
         &run.retracted,
+        true,
     )
     .map_err(|refused| Refusal::new("retraction", refused.message, refused.next))?;
     if applied.is_empty() {
@@ -2098,34 +2116,6 @@ pub(crate) fn late_signal_notice(repo: &Repo, st: &RunState) -> Result<String, R
         .collect();
     Ok(format!(
         "\n\n#### Raised after the last approval\nThe last approval does not cover these signals. Approve again to cover them.\n{}",
-        lines.join("\n")
-    ))
-}
-
-/// The approval notice for judgment signals that the planner retracted. Plan approval covers them.
-pub(crate) fn retraction_notice(repo: &Repo, st: &RunState) -> Result<String, Refusal> {
-    let dir = state::run_dir(&repo.common_dir, &st.run);
-    let Some(run) = load(&dir)? else {
-        return Ok(String::new());
-    };
-    let lines: Vec<String> = run
-        .retracted
-        .iter()
-        .filter(|r| !run.signals.contains(r.id))
-        .map(|r| {
-            format!(
-                "- `{}`: {} (the judgment had: {})",
-                r.id.as_str(),
-                r.reason,
-                r.was
-            )
-        })
-        .collect();
-    if lines.is_empty() {
-        return Ok(String::new());
-    }
-    Ok(format!(
-        "\n\n#### Retracted signals\nThe planner retracted these judgment signals. Your approval covers each retraction.\n{}",
         lines.join("\n")
     ))
 }
