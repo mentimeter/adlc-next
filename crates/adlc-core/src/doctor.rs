@@ -1463,6 +1463,9 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
         }
         if let Some(probe) = &publication {
             writeln!(out, "{}", publication_line(probe))?;
+            if let Some(line) = run_branch_line(probe, repo.branch.as_deref()) {
+                writeln!(out, "{line}")?;
+            }
         }
         if let Some(line) = shallow_line(&repo.top) {
             writeln!(out, "{line}")?;
@@ -1577,7 +1580,6 @@ fn eval_line(top: Option<&Path>, value: &std::ffi::OsStr) -> String {
     }
 }
 
-/// One line that says whether origin accepts pushes to `refs/adlc/*`.
 /// The doctor line for a shallow clone, or `None` for a full clone or when git cannot say.
 pub fn shallow_line(top: &Path) -> Option<String> {
     let out = adlc_evidence::git_output(
@@ -1592,6 +1594,22 @@ pub fn shallow_line(top: &Path) -> Option<String> {
     })
 }
 
+/// The doctor line for a current branch inside the branch mirror, when runs on
+/// this remote publish to the mirror. `start` refuses on such a branch.
+fn run_branch_line(
+    probe: &Result<adlc_evidence::PublicationProbe, adlc_evidence::Error>,
+    branch: Option<&str>,
+) -> Option<String> {
+    let Ok(adlc_evidence::PublicationProbe::Mirror(..)) = probe else {
+        return None;
+    };
+    let branch = branch.filter(|branch| adlc_evidence::in_branch_mirror(branch))?;
+    Some(format!(
+        "run-branch: warning: the current branch `{branch}` is inside the branch mirror refs/heads/adlc/*, where runs on this remote publish their evidence. So adlc-next start refuses on it with publication-refused. Fix: git branch -m <new name>, with a name outside adlc/"
+    ))
+}
+
+/// One line that says whether origin accepts pushes to `refs/adlc/*`.
 fn publication_line(
     probe: &Result<adlc_evidence::PublicationProbe, adlc_evidence::Error>,
 ) -> String {
@@ -1798,6 +1816,46 @@ mod tests {
         };
         crate::testutil::write_executable(&path, &contents, 0o700);
         (root, path)
+    }
+
+    #[test]
+    fn run_branch_line_warns_only_for_a_branch_inside_the_mirror_in_use() {
+        use adlc_evidence::{Error, PublicationProbe};
+        let refused = || Error {
+            message: "Origin refused a probe push.".into(),
+            next: "Allow refs/adlc/*.".into(),
+        };
+        let mirror = Ok(PublicationProbe::Mirror(refused(), None));
+        for branch in ["adlc/work", "adlc"] {
+            let line = run_branch_line(&mirror, Some(branch)).unwrap();
+            assert!(
+                line.starts_with(&format!(
+                    "run-branch: warning: the current branch `{branch}` is inside the branch mirror refs/heads/adlc/*"
+                )),
+                "{line}"
+            );
+            assert!(
+                line.contains("start refuses on it with publication-refused"),
+                "{line}"
+            );
+            assert!(line.contains("Fix: git branch -m <new name>"), "{line}");
+        }
+        for branch in [
+            None,
+            Some("work"),
+            Some("adlcwork"),
+            Some("feature/adlc/work"),
+        ] {
+            assert_eq!(run_branch_line(&mirror, branch), None, "{branch:?}");
+        }
+        for probe in [
+            Ok(PublicationProbe::Accepted),
+            Ok(PublicationProbe::NoOrigin),
+            Ok(PublicationProbe::Refused(refused())),
+            Err(refused()),
+        ] {
+            assert_eq!(run_branch_line(&probe, Some("adlc/work")), None);
+        }
     }
 
     #[test]

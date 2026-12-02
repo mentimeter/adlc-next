@@ -762,3 +762,25 @@ fn a_cached_mirror_result_does_not_apply_when_the_mirror_is_off() {
         PublicationProbe::Refused(_)
     ));
 }
+
+#[test]
+fn mirror_branch_vectors_pass() {
+    use adlc_conformance::{schema, vectors};
+    const FILE: &str = "evidence/mirror-branch.jsonl";
+    let cases = vectors::parse(
+        FILE,
+        include_str!("../../../conformance/vectors/evidence/mirror-branch.jsonl"),
+    )
+    .expect("read mirror branch vectors");
+    assert!(!cases.is_empty());
+    for case in cases {
+        schema::check_vector(FILE, &case.value)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+        assert_eq!(
+            in_branch_mirror(case.str("branch")),
+            case.value["expect"].as_bool().unwrap(),
+            "{}",
+            case.at()
+        );
+    }
+}
