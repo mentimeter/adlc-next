@@ -435,3 +435,21 @@ fn a_rule_turned_off_only_in_the_working_tree_still_runs() {
     write(&s, "src/sample.ts", "eval(source);\n");
     refusal(check(&s), "code-from-string");
 }
+
+#[test]
+fn every_pack_off_at_the_base_still_runs_the_lint_core() {
+    let s = scenario(false);
+    with_base_packs(&s, json!({"use": []}));
+    // No pack rule runs.
+    write(&s, "src/sample.ts", "eval(source);\n");
+    assert_eq!(check(&s), Verdict::Pass);
+    // The core still refuses a blanket disable comment and an ignore without a reason.
+    write(&s, "src/sample.ts", "/* eslint-disable */\neval(source);\n");
+    refusal(check(&s), "lint-off-blanket");
+    write(
+        &s,
+        "src/sample.ts",
+        "// adlc-lint-ignore code-from-string\neval(source);\n",
+    );
+    refusal(check(&s), "ignore-needs-reason");
+}

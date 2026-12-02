@@ -28,6 +28,7 @@ Each term has one meaning in these docs.
 | **Judge endpoint** | The System One endpoint at `ADLC_JUDGE_URL`. An unpinned judge uses it first when that URL and `ADLC_JUDGE_API_KEY` are set. See [the contract](contract.md#the-judge). |
 | **Language pack** | Data that teaches the core one language: grammars, test and lint commands, mutation rules. |
 | **Learn job** | A weekly CI workflow in the repository, outside any run. It runs `adlc-next learn report` and `learn propose --open-pr`, and keeps a learn statement of what it read. `adlc-next init --learn-ci` writes it. See [the contract](contract.md#the-learn-job-in-ci). |
+| **Lint core** | The lint rules that always run: secrets, disable comments, ignores without a reason and workflow files. No pack choice turns them off. See [the contract](contract.md#lint-core). |
 | **Managed worktree** | A linked git worktree that adlc-next made for a request: new work, or a branch with its uncommitted changes. adlc-next reuses an idle one. See [the contract](contract.md#new-work-in-a-worktree). |
 | **Mutation testing** | A check that makes small deliberate bugs in changed code. A good test fails for each one. |
 | **Next action** | The instruction that the core returns with a refusal. It says what to do next. |
