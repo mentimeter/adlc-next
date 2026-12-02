@@ -159,24 +159,36 @@ fn literal_words(command: &str) -> Option<Vec<String>> {
 }
 
 /// The agent verb of a shell command that is exactly
-/// `adlc-next [--session <session>] [--run <id>] <verb> …` with literal words.
-/// A `--session` value must name the calling Claude Code session.
-pub fn agent_verb(command: &str, session: &str) -> Option<&'static str> {
+/// `adlc-next [--session <session>] [--run <id>] <verb> …` with literal words, and the
+/// `--session` values it names.
+fn agent_command(command: &str) -> Option<(&'static str, Vec<String>)> {
     let words = literal_words(command)?;
     let (program, mut rest) = words.split_first()?;
     if program != "adlc-next" {
         return None;
     }
+    let mut sessions = Vec::new();
     while let [flag, value, more @ ..] = rest {
         match flag.as_str() {
-            "--session" if value == session => {}
+            "--session" => sessions.push(value.clone()),
             "--run" => {}
             _ => break,
         }
         rest = more;
     }
     let verb = rest.first()?;
-    AGENT_VERBS.iter().copied().find(|known| *known == verb)
+    let verb = AGENT_VERBS.iter().copied().find(|known| *known == verb)?;
+    Some((verb, sessions))
+}
+
+/// The agent verb of a shell command that is exactly
+/// `adlc-next [--session <session>] [--run <id>] <verb> …` with literal words.
+/// A `--session` value must name the calling Claude Code session. A subagent shares the
+/// shell environment of its parent, so its command must name its own child session.
+pub fn agent_verb(command: &str, session: &str, subagent: bool) -> Option<&'static str> {
+    let (verb, sessions) = agent_command(command)?;
+    let named = sessions.iter().all(|value| value == session);
+    (named && (!subagent || !sessions.is_empty())).then_some(verb)
 }
 
 /// What a hook prints and how it exits.
@@ -336,10 +348,22 @@ fn pre_tool_use(
     let empty = json!({});
     let tool_input = input.get("tool_input").unwrap_or(&empty);
     // The shell form of an agent verb is the agent's tool call, as `adlc_next` is in OpenCode.
-    let main_session = input["session_id"].as_str().unwrap_or_default();
+    let subagent = parent.is_some();
     let (tool, args) = match tool_input["command"].as_str() {
-        Some(command) if tool == "Bash" => match agent_verb(command, main_session) {
+        Some(command) if tool == "Bash" => match agent_verb(command, &session, subagent) {
             Some(verb) => ("adlc_next".to_string(), json!({"action": verb})),
+            None if subagent && let Some((verb, _)) = agent_command(command) => {
+                // Without its own id, the verb would run as the parent, which holds the run.
+                return HookOutput::deny(
+                    &format!(
+                        "A subagent runs adlc-next verbs as its own session `{session}`, not as the session that started it."
+                    ),
+                    &format!(
+                        "Run `adlc-next --session {} {verb}` instead.",
+                        shell_quote(&session)
+                    ),
+                );
+            }
             None => tool_call(tool, tool_input),
         },
         _ => tool_call(tool, tool_input),
@@ -825,8 +849,62 @@ mod tests {
             ("adlc-next answer D1 it\\'s", None),
             ("adlc-next", None),
         ] {
-            assert_eq!(agent_verb(command, "s-1"), verb, "{command}");
+            assert_eq!(agent_verb(command, "s-1", false), verb, "{command}");
         }
+    }
+
+    #[test]
+    fn a_subagent_agent_verb_must_name_its_own_child_session() {
+        for (command, verb) in [
+            ("adlc-next --session s-1:a-1 done", Some("done")),
+            (
+                "adlc-next --run T-1 --session s-1:a-1 status",
+                Some("status"),
+            ),
+            ("adlc-next done", None),
+            ("adlc-next --run T-1 next", None),
+            ("adlc-next --session s-1 done", None),
+            ("adlc-next --session s-1:a-1 --session s-1 done", None),
+            ("adlc-next --session s-1:a-2 done", None),
+        ] {
+            assert_eq!(agent_verb(command, "s-1:a-1", true), verb, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_subagent_verb_as_the_parent_is_denied_and_as_the_child_reaches_the_guard() {
+        for command in ["adlc-next done", "adlc-next --session s-1 done"] {
+            let (output, sent) = run(
+                "pre-tool-use",
+                json!({"session_id":"s-1","agent_id":"a-1","tool_name":"Bash","tool_input":{"command":command}}),
+                json!({"ok":true,"decision":"allow"}),
+            );
+            assert!(sent.is_empty(), "{command}");
+            let out = stdout(&output);
+            assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+            assert!(
+                out["hookSpecificOutput"]["permissionDecisionReason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Run `adlc-next --session 's-1:a-1' done` instead."),
+                "{out}"
+            );
+        }
+        let (_, sent) = run(
+            "pre-tool-use",
+            json!({"session_id":"s-1","agent_id":"a-1","tool_name":"Bash","tool_input":{"command":"adlc-next --session s-1:a-1 done"}}),
+            json!({"ok":true,"decision":"allow"}),
+        );
+        assert_eq!(sent[0]["tool"], "adlc_next");
+        assert_eq!(sent[0]["session"], "s-1:a-1");
+        assert_eq!(sent[0]["parentSession"], "s-1");
+        // Other shell forms keep the shell guard.
+        let (_, sent) = run(
+            "pre-tool-use",
+            json!({"session_id":"s-1","agent_id":"a-1","tool_name":"Bash","tool_input":{"command":"adlc-next done > x"}}),
+            json!({"ok":true,"decision":"deny"}),
+        );
+        assert_eq!(sent[0]["tool"], "bash");
     }
 
     #[test]

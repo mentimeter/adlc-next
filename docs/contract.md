@@ -6573,9 +6573,16 @@ The core sends such a `Bash` call to the guard as the `adlc_next` tool, with `{"
 - every word is plain text or single-quoted text, with no `$`, double quote, backslash, redirect, pipe, `;`, `&`,
   glob, `~`, `#` or line break outside single quotes;
 - optional `--session` and `--run` values come before the verb, and a `--session` value names the calling session;
+- a call with `agent_id` names its child session `<session_id>:<agent_id>` with `--session`;
 - the verb is `start`, `next`, `done`, `answer`, `status` or `why`.
 
 Any other command goes to the guard as `bash`, so "Arguments to `adlc-next`" and the step rules apply.
+
+A subagent shares the shell environment of its parent, and `ADLC_NEXT_SESSION` names the parent. So a call with
+`agent_id` is denied when it is such an agent verb command without `--session`, or with a `--session` value other than
+its child session. The next action names the command with the child session. The command line then runs the verb as
+the child session. The `tool-before` call of the hook records its parent. Run-bound actions then require the holder
+or an ancestor, as for any child session.
 
 When `hook.mjs` cannot run the core, it applies the rule of "When the core cannot start":
 
