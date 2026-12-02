@@ -27,10 +27,12 @@ pub fn prompt(spec: &ReviewerSpec) -> &'static str {
         .expect("validated prompt")
         .1
 }
-/// The sentence that asks a reviewer to audit the packet's lint ignores.
+/// The sentence that asks a reviewer to judge the packet's visual changes.
+pub const VISUAL_CHANGES_RULE: &str = "Each entry in `visualChanges` is a screenshot that the change altered, added or removed, or that was flaky; report one that the spec does not explain, and cite the changed path that causes it.";
+
 pub const LINT_IGNORES_RULE: &str = "Audit each entry in `lint.ignores` and report a reason that does not hold or a suppression that hides a real defect.";
 
-/// Which optional `tests` reviewer fields a packet carries.
+/// Which optional reviewer fields a packet carries.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct TestsData {
     pub new_tests: bool,
@@ -38,6 +40,8 @@ pub(crate) struct TestsData {
     pub move_candidates: bool,
     pub mutation_tests: bool,
     pub flaky_tests: bool,
+    /// `visualChanges`, which every reviewer's packet carries.
+    pub visual_changes: bool,
 }
 impl TestsData {
     pub(crate) const ALL: Self = Self {
@@ -46,6 +50,7 @@ impl TestsData {
         move_candidates: true,
         mutation_tests: true,
         flaky_tests: true,
+        visual_changes: true,
     };
 }
 /// The instructions for a packet without tests data or lint ignores.
@@ -81,6 +86,12 @@ pub(crate) fn instructions_for(spec: &ReviewerSpec, data: TestsData, lint_ignore
                 .1,
         );
     }
+    if !data.visual_changes {
+        // The rule is its own paragraph or a sentence inside one.
+        text = text
+            .replace(&format!("{VISUAL_CHANGES_RULE}\n\n"), "")
+            .replace(&format!(" {VISUAL_CHANGES_RULE}"), "");
+    }
     if !lint_ignores {
         // The rule is its own paragraph or a sentence inside one.
         text = text
@@ -112,6 +123,21 @@ pub fn validate() -> Result<()> {
             return Err(
                 "Unknown reviewer rule pack. Add a nonempty built-in rule pack and retry.".into(),
             );
+        }
+        if instructions_for(
+            spec,
+            TestsData {
+                visual_changes: false,
+                ..TestsData::ALL
+            },
+            true,
+        )
+        .contains("visualChanges")
+        {
+            return Err(format!(
+                "Reviewer {} names `visualChanges` outside its sentence. Use the exact sentence in reviewers::VISUAL_CHANGES_RULE.",
+                spec.id
+            ));
         }
         if instructions_for(spec, TestsData::ALL, false).contains("lint.ignores") {
             return Err(format!(
@@ -160,5 +186,32 @@ mod tests {
             }
         }
         assert!(audited >= 2);
+    }
+
+    #[test]
+    fn the_visual_changes_rule_follows_the_packet_field() {
+        let mut judged = 0;
+        for spec in all() {
+            let with = instructions_for(spec, TestsData::ALL, true);
+            let without = instructions_for(
+                spec,
+                TestsData {
+                    visual_changes: false,
+                    ..TestsData::ALL
+                },
+                true,
+            );
+            assert!(!without.contains("visualChanges"), "{}", spec.id);
+            if with.contains(VISUAL_CHANGES_RULE) {
+                judged += 1;
+                assert_eq!(without.len(), with.len() - VISUAL_CHANGES_RULE.len() - 1);
+            } else {
+                assert_eq!(with, without, "{}", spec.id);
+            }
+        }
+        assert_eq!(
+            judged, 1,
+            "only the correctness reviewer judges visual changes"
+        );
     }
 }

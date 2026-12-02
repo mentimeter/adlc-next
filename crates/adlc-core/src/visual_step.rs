@@ -92,6 +92,18 @@ pub(crate) fn record(ctx: &CheckCtx) -> Result<(), Refusal> {
         }
     };
     let head = adlc_evidence::subject(&repo.top, "HEAD", None).map_err(evidence)?;
+    let stored = visual::store_shots(&repo.top, ctx.run, &captures).map_err(evidence)?;
+    // The record pins the link parts, so the review packet rebuilds links from evidence.
+    let links = (!stored.entries.is_empty())
+        .then(|| {
+            let web = format!(
+                "https://github.com/{}",
+                crate::pull_request_step::origin_repository(ctx.top)?
+            );
+            let commit = visual::evidence_commit(&repo.top, ctx.run).ok()??;
+            Some(visual::ImageLinks { web, commit })
+        })
+        .flatten();
     let record = VisualEvidence {
         schema: visual::VISUAL_SCHEMA.into(),
         rung: rung.name().into(),
@@ -99,8 +111,8 @@ pub(crate) fn record(ctx: &CheckCtx) -> Result<(), Refusal> {
         retakes: settings.retakes,
         tolerance: settings.tolerance,
         shots,
+        links,
     };
-    let stored = visual::store_shots(&repo.top, ctx.run, &captures).map_err(evidence)?;
     let entry = visual::store_record(&repo.top, ctx.run, &record).map_err(evidence)?;
     let findings = record.findings().count();
     let result = if findings > 0 {
@@ -133,31 +145,20 @@ pub(crate) fn record(ctx: &CheckCtx) -> Result<(), Refusal> {
         },
     };
     adlc_evidence::append_local(&repo.top, ctx.run, statement, &signer).map_err(evidence)?;
-    let links = (!stored.entries.is_empty())
-        .then(|| {
-            let web = format!(
-                "https://github.com/{}",
-                crate::pull_request_step::origin_repository(ctx.top)?
-            );
-            let commit = visual::evidence_commit(&repo.top, ctx.run).ok()??;
-            Some((web, commit))
-        })
-        .flatten();
-    let link = |digest: Option<&String>| {
-        let (web, commit) = links.as_ref()?;
-        visual::shot_link(web, commit, digest?)
-    };
     let summary = json!({
         "rung": rung.name(),
         "result": if findings > 0 { "needs-attention" } else { "pass" },
         "notice": stored.notice,
-        "shots": record.shots.iter().filter(|shot| shot.outcome != ShotOutcome::Same).map(|shot| json!({
-            "name": shot.name,
-            "outcome": shot.outcome,
-            "changedPixels": shot.changed_pixels,
-            "base": link(shot.base.first()),
-            "head": link(shot.head.first()),
-        })).collect::<Vec<_>>(),
+        "shots": record.shots.iter().filter(|shot| shot.outcome != ShotOutcome::Same).map(|shot| {
+            let (base, head) = record.shot_links(shot);
+            json!({
+                "name": shot.name,
+                "outcome": shot.outcome,
+                "changedPixels": shot.changed_pixels,
+                "base": base,
+                "head": head,
+            })
+        }).collect::<Vec<_>>(),
     });
     write_record(ctx.state_dir, &summary)?;
     let _ = crate::state::append_log(
@@ -452,10 +453,17 @@ if [ -f "shots/retake-$ADLC_VISUAL_RETAKE/noise.png" ]; then cp "shots/retake-$A
         let sentence = sentence(&run_dir(&repo, &run)).unwrap();
         assert!(sentence.contains("`home` changed"), "{sentence}");
         // The links name the evidence commit and the content address of each image.
-        let commit = visual::evidence_commit(&repo, &run).unwrap().unwrap();
+        // The record pins the evidence commit that holds the images.
+        let commit = record.links.as_ref().unwrap().commit.clone();
         let home = record.shots.iter().find(|s| s.name == "home").unwrap();
         for digest in [&home.base[0], &home.head[0]] {
             let hex = digest.strip_prefix("sha256:").unwrap();
+            let held = Command::new("git")
+                .args(["cat-file", "-e", &format!("{commit}:sha256/{hex}")])
+                .current_dir(&*repo)
+                .status()
+                .unwrap();
+            assert!(held.success(), "{commit} holds {hex}");
             let url =
                 format!("https://github.com/example/project/blob/{commit}/sha256/{hex}?raw=true");
             assert!(sentence.contains(&url), "{sentence}");
