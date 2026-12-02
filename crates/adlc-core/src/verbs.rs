@@ -35,6 +35,9 @@ pub enum Values {
 pub struct Flag {
     pub name: &'static str,
     pub value: Option<Values>,
+    /// A flag of a form that only the owner runs, in their own clone. Completion offers
+    /// it only after the person types `-`.
+    pub owner: bool,
 }
 
 /// One verb of the command line.
@@ -60,13 +63,26 @@ impl Verb {
 }
 
 const fn flag(name: &'static str) -> Flag {
-    Flag { name, value: None }
+    Flag {
+        name,
+        value: None,
+        owner: false,
+    }
 }
 
 const fn valued(name: &'static str, value: Values) -> Flag {
     Flag {
         name,
         value: Some(value),
+        owner: false,
+    }
+}
+
+/// A flag of the owner's form of a verb: see [`Flag::owner`].
+const fn owner(flag: Flag) -> Flag {
+    Flag {
+        owner: true,
+        ..flag
     }
 }
 
@@ -111,9 +127,18 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "answer",
         aliases: &[],
-        flags: &[],
+        // The remote form is the owner's, in their own clone.
+        flags: &[
+            owner(flag("--remote")),
+            owner(valued("--run", Values::Free)),
+            owner(valued("--generation", Values::Free)),
+            owner(valued("--answers", Values::Free)),
+            owner(valued("--key", Values::Free)),
+        ],
         args: &[Values::Questions, Values::QuestionOptions],
-        help: "  answer <qid> <text…>    submit the owner's answer, word for word",
+        help: "  answer <qid> <text…>    submit the owner's answer, word for word
+  answer --remote --run ID --generation G --answers N QID retry|stop [--key PATH]
+                          sign an answer to a handover on another machine, in a person's terminal",
     },
     Verb {
         name: "status",
