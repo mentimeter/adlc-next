@@ -5,6 +5,7 @@ mod checks;
 pub mod cli;
 pub mod comment;
 mod existing_work;
+mod flaky;
 pub mod git;
 mod mode;
 pub mod policy;
@@ -134,6 +135,7 @@ fn verify_scoped(
         express_approved,
         config_only_no_test,
         refrozen,
+        flaky,
         checks_not_frozen,
         waived,
         violations,
@@ -247,6 +249,10 @@ fn verify_scoped(
             "Frozen tests changed at build with the owner's confirmation. Reason: {}\n",
             report::quoted(reason, 200)
         ));
+    }
+    for line in &flaky {
+        text.push_str(line);
+        text.push('\n');
     }
     if let Some(summary) = &existing_work {
         text.push_str(&summary.text(config_only_no_test));
