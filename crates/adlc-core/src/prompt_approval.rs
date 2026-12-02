@@ -92,7 +92,8 @@ pub fn allowed_by_base(repo: &Repo, st: &RunState) -> bool {
         .flatten()
         .and_then(|base| adlc_gate::policy::BasePolicy::read(&repo.top, &base, None).ok())
         .and_then(|policy| policy.human_gates)
-        .is_some_and(|table| table.prompt_approval_allowed)
+        // A base that requires remote approvals accepts no prompt approval at the gate.
+        .is_some_and(|table| table.prompt_approval_allowed && !table.remote_approval_required)
 }
 
 /// The open approval of the current covered plan: the plan and its question id.
@@ -121,9 +122,11 @@ pub fn entry(repo: &Repo, st: &RunState, covered: &Covered, code: &str) -> Optio
     Some(json!({
         "question": format!("{body}\n\nPlan {digest} · code {code}. Approve this plan?"),
         "header": HEADER,
+        // The first option is the one that signs nothing: a prompt that picks the first
+        // option by itself, such as on a timeout, never approves.
         "options": [
-            {"label": APPROVE, "description": "Signs the plan approval as you, from this prompt."},
             {"label": CHANGE, "description": "Signs nothing. Tell the agent what to change."},
+            {"label": APPROVE, "description": "Signs the plan approval as you, from this prompt."},
         ],
         "multiSelect": false,
     }))
@@ -240,11 +243,13 @@ pub fn record_allowed(repo: &Repo, session: &str, call: &str, questions: &Value)
     let _ = write(&dir, &code);
 }
 
-/// Whether a completed prompt is shaped as an approval prompt: one entry with [`HEADER`].
+/// Whether a completed prompt is shaped as an approval prompt: exactly one entry, with
+/// [`HEADER`]. A prompt that mixes it with other questions goes to the answer binding,
+/// which refuses it.
 pub fn is_approval_prompt(questions: &Value) -> bool {
     questions
         .as_array()
-        .is_some_and(|entries| entries.iter().any(|entry| entry["header"] == HEADER))
+        .is_some_and(|entries| entries.len() == 1 && entries[0]["header"] == HEADER)
 }
 
 /// Checks a completed approval prompt against the code file under the run lock. The
@@ -449,6 +454,9 @@ mod tests {
     #[test]
     fn only_an_entry_with_the_approval_header_is_an_approval_prompt() {
         assert!(is_approval_prompt(&json!([{"header": HEADER}])));
+        assert!(!is_approval_prompt(
+            &json!([{"header": HEADER}, {"header": "D1"}])
+        ));
         assert!(!is_approval_prompt(&json!([{"header": "D1"}])));
         assert!(!is_approval_prompt(&json!({})));
         assert!(HEADER.chars().count() <= ask::MAX_HEADER);

@@ -944,8 +944,8 @@ fn run_grant(
 }
 
 /// A plan approval with `Adlc-Approval-Source: prompt` holds only when the trusted base's
-/// `humanGates.promptApproval` is `allowed` (and `off` in no file). An unreadable source of
-/// a person plan approval is left to the other checks.
+/// `humanGates.promptApproval` is `allowed` (and `off` in no file). A person plan approval
+/// whose source cannot be read is a violation too, so an unknown source never passes.
 fn prompt_approvals(
     top: &Path,
     statements: &[Statement],
@@ -963,6 +963,13 @@ fn prompt_approvals(
             continue;
         }
         let source = adlc_evidence::approval_source(top, sha).ok().flatten();
+        if source.is_none() && adlc_evidence::actor(top, sha).is_ok_and(|actor| actor == "person") {
+            violations.push(format!(
+                "The plan approval in {} has an Adlc-Approval-Source that cannot be read. A person must approve the plan with adlc-next approve or approve --remote in a new run.",
+                report_name(sha)
+            ));
+            continue;
+        }
         if source == Some(adlc_evidence::ApprovalSource::Prompt) && !allowed {
             violations.push(format!(
                 "The plan approval in {} came from the harness's question prompt, and the trusted base does not allow prompt approvals (humanGates.promptApproval). A person must approve the plan with adlc-next approve or approve --remote in a new run.",

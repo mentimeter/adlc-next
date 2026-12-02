@@ -9045,8 +9045,8 @@ The binding of answers never signs a plan approval:
 An owner with no terminal and no signing key, such as one who uses the Claude app on a phone, can approve a plan in the
 native question prompt. This is off by default. It needs all of these:
 
-- The run's trusted base sets `humanGates.promptApproval` to `allowed`, and no file of the base sets it to `off` (§12).
-  The core reads the base, never the working tree.
+- The run's trusted base sets `humanGates.promptApproval` to `allowed`, no file of the base sets it to `off`, and
+  `humanGates.remoteApproval` is not `required` (§12). The core reads the base, never the working tree.
 - The adapter reported `nativeQuestion`, the run is open and outside eval mode, and the open step is `plan-approval`
   with the approval question of the current covered plan open.
 
@@ -9070,9 +9070,9 @@ folder. Only the core writes it.
 
 **The prompt.** The packet's `nativeQuestion` carries the approval prompt (§7.2). Its one entry has the header
 `Approve plan`, the text of the chat approval question (§7.2, "Packet field: `approvalPrompt`"), then
-`Plan <the full plan digest> · code <code>. Approve this plan?` The owner can match the digest against the plan in
-chat., and the options `Approve plan` and
-`Change the plan`.
+`Plan <the full plan digest> · code <code>. Approve this plan?`, and the options `Change the plan` and `Approve plan`,
+in that order. The owner can match the digest against the plan in chat. The first option signs nothing, so a prompt
+that picks its first option by itself never approves.
 
 **Before the call.** When the guard allows the harness's question call, the hook gives the core the call's id and its
 questions. The core records them in `allowed` only when the questions are exactly the current approval prompt, the
@@ -9082,7 +9082,8 @@ code holds, and the session holds the run. A call with an `answers` field never 
 lock:
 
 - The trusted base still allows prompt approvals, and the session holds the run.
-- The tool reports that it showed the questions that the agent asked.
+- The tool's result holds the questions that the agent asked. This only repeats the input. The answers that Claude
+  Code's prompt fills are what shows that the prompt ran.
 - The code is unused, is for the open approval question, the current plan digest and the current run base, and is
   less than 30 minutes old.
 - The questions are exactly the core's approval prompt with that code.
@@ -9102,7 +9103,10 @@ and `Adlc-Approval-Source: prompt`. The run log entry `plan-approved` has `sourc
 `approve --remote`:
 
 - The guard denies agent commands that run the hook, and the step `plan-approval` lets the agent run only reads. But a
-  process in the container that the guard does not see could run the hook with a forged input.
+  process in the container that the guard does not see, such as one left running from an earlier step, can read the
+  code and run both hooks with a forged input, the call id included. The core then signs.
+- The opt-in gives that route a signature that the agent cannot otherwise get under Claude Code: the `adlc_next` tool
+  has no `approve` action, and the guard denies `adlc-next approve`.
 - In a cloud session, the agent's container holds the owner's host token.
 - A harness permission handler without a prompt can answer in place of the person (see "Owner questions under Claude
   Code").
@@ -9115,7 +9119,8 @@ The planning [tests](../crates/adlc-core/tests/planning.rs)
 
 Known limits:
 
-- The route adds no authority. The agent can still relay the owner's chat answer with `answer`, by `owner`.
+- The binding of answers adds no authority. The agent can still relay the owner's chat answer with `answer`, by
+  `owner`. Plan approval through the prompt is different; see its known limits.
   `source: prompt` is a record, not a proof.
 - The prompt notifies the person only as the harness does. Without either capability, the packet keeps the chat path,
   and the core's own notifications (§12, "Notifications") apply when the owner turns on `notify.waiting`.
@@ -9284,8 +9289,8 @@ The guard has two rules for this route:
 
 In a step that lets the agent write and run files, the agent can still run the hook with a forged input: through a
 script file, a program name built from a variable, or a copy of `hook.mjs`. Those forms are denied in the steps that
-wait for the owner, which allow only reads. The route adds no authority beyond the agent's relayed `answer`, and the pull request gate and the
-owner's signed plan approval stay the boundary.
+wait for the owner, which allow only reads. For owner questions, the route adds no authority beyond the agent's relayed
+`answer`. For plan approval through the prompt, see that section's known limits.
 
 The `claude-code.ask-user-question-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) and the
 `tool-before.hook-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
@@ -12399,8 +12404,12 @@ effective `humanGates.promptApproval` is `allowed` (§12). Otherwise it is a vio
 finding names the statement and `humanGates.promptApproval`.
 
 - A prompt approval is not a remote approval. When the trusted base sets `humanGates.remoteApproval` to `required`, a
-  prompt approval is a violation too.
-- The source is a record of how the core signed, not a proof of a person (§8, "Plan approval through the prompt").
+  prompt approval is a violation too, and the core offers no approval prompt.
+- A person plan approval whose `Adlc-Approval-Source` cannot be read, such as a repeated trailer, is a violation.
+- The source is a record of how the core signed, not a proof of a person. A process in the agent's container that the
+  guard does not see, such as one left running from an earlier step, can run the hooks with a forged input and get a
+  `prompt` approval (§8, "Plan approval through the prompt"). Under Claude Code, the agent has no other way to sign a
+  plan approval, so the opt-in gives that process a route. Allow prompt approvals only where that risk is acceptable.
 - The [gate test](../crates/adlc-gate/tests/gate.rs)
   `a_prompt_approval_holds_only_where_the_trusted_base_allows_it_contract` covers these rules.
 

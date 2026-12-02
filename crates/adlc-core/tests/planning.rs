@@ -4059,6 +4059,11 @@ fn without_the_opt_in_the_prompt_only_notifies_and_never_signs() {
             json!({"remoteApproval":"optional"}),
         ),
         ("prompt-approval-off", json!({"promptApproval":"off"})),
+        // The gate would refuse a prompt approval where remote approvals are required.
+        (
+            "prompt-approval-remote-required",
+            json!({"promptApproval":"allowed","remoteApproval":"required"}),
+        ),
     ] {
         let (model, run, reply) = prompt_approval_model(label, gates);
         let ask = &reply["nativeQuestion"];
