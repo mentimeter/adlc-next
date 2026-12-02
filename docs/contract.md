@@ -2836,7 +2836,9 @@ Exit codes and line order:
 - `OK`, when printed, is always the last line.
 
 When `opencode` is not an executable file on doctor's PATH, doctor prints an `opencode: note:` line after the plugin
-lines. It still installs the plugin. The line does not fail doctor.
+lines. The line does not fail doctor. Doctor then installs nothing under the OpenCode config folder and prints
+`plugin: skipped (opencode is not on PATH…)` in place of the plugin lines. A plugin that is already installed is still
+refreshed.
 
 **Eval config.** When `ADLC_NEXT_EVAL` is set (§7.5), doctor prints an `eval` line before the role lines. It loads the
 config with the same checks as an eval process. These include the key file and the `ssh-keygen` read of the key.
@@ -7327,8 +7329,8 @@ When `hook.mjs` cannot run the core, it applies the rule of "When the core canno
   `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS and
   `C:\Program Files\ClaudeCode\managed-settings.json` on Windows.
 
-When none of them names `adlc-next`, doctor prints nothing for Claude Code. Otherwise it prints one line, and the line
-does not fail doctor. A hook runs an event only when all of these are true:
+Doctor always prints one `claude-code-hooks:` line, and the line does not fail doctor. When none of the files names
+`adlc-next`, the line says `not installed`. A hook runs an event only when all of these are true:
 
 - No file sets `disableAllHooks` to `true`.
 - Its group has no matcher, an empty matcher or `*`.
@@ -7339,6 +7341,8 @@ does not fail doctor. A hook runs an event only when all of these are true:
 
 The line is one of:
 
+- `claude-code-hooks: not installed. …` when no file names `adlc-next`. The line says that a person runs
+  `adlc-next enable` before the Claude Code session starts.
 - `claude-code-hooks: ok (<files>)` when the files together run all three events.
 - `claude-code-hooks: not active: disableAllHooks is true in <file>…` when a file turns the hooks off.
 - `claude-code-hooks: not active: <Claude Code event>: <reason>; … in <files>. Fix: …` when a hook names
