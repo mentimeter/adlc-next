@@ -529,10 +529,20 @@ impl Run {
         .unwrap()
     }
     /// One request over `serve`, which carries the forward nonce a confirmation page needs.
-    fn serve(&self, mut request: Value) -> Value {
+    fn serve(&self, request: Value) -> Value {
+        self.serve_as("cli", request, &[])
+    }
+    /// One request over `serve` from `session`, with extra environment variables.
+    fn serve_as(
+        &self,
+        session: &str,
+        mut request: Value,
+        extra: &[(&str, &std::ffi::OsStr)],
+    ) -> Value {
         use std::io::Write;
-        request["session"] = json!("cli");
+        request["session"] = json!(session);
         let mut child = self.command();
+        child.envs(extra.iter().copied());
         child
             .arg("serve")
             .stdin(std::process::Stdio::piped())
@@ -545,14 +555,25 @@ impl Run {
     }
     /// The owner clicks `button` on the confirmation page of `prompt`.
     fn click(&self, prompt: &Value, button: &str) -> Value {
+        self.click_as("cli", prompt, button, &[])
+    }
+    /// `session` clicks `button` on the confirmation page of `prompt`.
+    fn click_as(
+        &self,
+        session: &str,
+        prompt: &Value,
+        button: &str,
+        extra: &[(&str, &std::ffi::OsStr)],
+    ) -> Value {
         use std::io::Write;
         let mut child = self.command();
         child
+            .envs(extra.iter().copied())
             .args(["approve", "--chat"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped());
         let mut child = child.spawn().unwrap();
-        let click = json!({"session":"cli","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":button},"nonces":[prompt["forward"]]});
+        let click = json!({"session":session,"tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":button},"nonces":[prompt["forward"]]});
         child
             .stdin
             .take()
@@ -5779,4 +5800,287 @@ fn remote_reopen_binds_to_the_certificate_and_items_and_acts_once() {
     let reply = run.call_with_envs(&["status"], &envs);
     assert_eq!(remote_outcomes(&reply), ["remote-used"], "{reply}");
     assert_eq!(rounds(&run), 1);
+}
+
+/// The stub GitHub host of pull request 7 at `head`, with review comment 61 saying `review`.
+fn chat_reopen_host(server: &existing_steps::pull_server::Server, head: &str, review: &str) {
+    let base = "/repos/example/project";
+    server.respond_path(
+        &format!("{base}/pulls/7"),
+        200,
+        json!({"number":7,"html_url":"https://github.com/example/project/pull/7","state":"open","merged":false,"user":{"login":"writer","type":"User"},"head":{"sha":head}}),
+    );
+    server.respond_path(
+        &format!("{base}/pulls/7/comments?per_page=100&page=1"),
+        200,
+        json!([{"id":61,"user":{"login":"reader","type":"User"},"body":review,"path":"src/lib.rs","line":1,"html_url":"https://github.com/example/project/pull/7#discussion_r61"}]),
+    );
+    server.respond_path(
+        &format!("{base}/issues/7/comments?per_page=100&page=1"),
+        200,
+        json!([{"id":72,"user":{"login":"visitor","type":"User"},"body":INJECTION,"html_url":"https://github.com/example/project/pull/7#issuecomment-72"}]),
+    );
+    server.respond_path(
+        &format!("{base}/pulls/7/reviews?per_page=100&page=1"),
+        200,
+        json!([]),
+    );
+    server.respond_path(
+        &format!("{base}/commits/{head}/check-runs?per_page=100"),
+        200,
+        json!({"total_count":0,"check_runs":[]}),
+    );
+    server.respond_path(
+        &format!("{base}/commits/{head}/status?per_page=100"),
+        200,
+        json!({"state":"success","total_count":0,"statuses":[]}),
+    );
+}
+
+/// The owner reopens a certified run from a top-level chat, on the core's confirmation
+/// page. The agent cannot confirm it: relayed words, a question form, another chat's click
+/// and agent-supplied bindings change nothing. A page whose run, pull request head, round
+/// or item text changed is stale. The click reopens once, through the checks of a terminal
+/// reopen, and the gate accepts the round.
+#[cfg(unix)]
+#[test]
+fn chat_reopen_needs_the_requesting_chats_page_and_binds_the_round() {
+    if fixture::isolated("chat_reopen_needs_the_requesting_chats_page_and_binds_the_round") {
+        return;
+    }
+    let Some(owner) = Owner::new() else {
+        return;
+    };
+    let (mut run, certified) = scoped_review_fixed();
+    for next in ["static-checks", "mutation"] {
+        assert_eq!(run.call(&["done"])["step"], next);
+    }
+    let finished = run.call(&["done"]);
+    assert!(finished["step"].is_null(), "{finished}");
+    assert_eq!(record_parent(&run), certified);
+    let certified = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    std::fs::write(
+        run.dir().join("pull-request.json"),
+        json!({"schema":"adlc.pull-request/1","number":7,"url":"https://github.com/example/project/pull/7","headRef":"change","headSha":certified}).to_string(),
+    )
+    .unwrap();
+    let ssh = owner.ssh(&run.remote);
+    git(&run.repo.0, &["remote", "set-url", "origin", GITHUB_ORIGIN]);
+    let server = existing_steps::pull_server::Server::new();
+    chat_reopen_host(&server, &certified, "Rename ANSWER to EXPECTED.");
+    let token = ["synthetic", "reopen", "read"].join("-");
+    let envs: Vec<(&str, &std::ffi::OsStr)> = vec![
+        ("GIT_SSH_COMMAND", ssh.as_ref()),
+        ("GIT_CONFIG_GLOBAL", "/dev/null".as_ref()),
+        ("GIT_CONFIG_NOSYSTEM", "1".as_ref()),
+        ("GIT_CONFIG_COUNT", "0".as_ref()),
+        ("GITHUB_API_URL", server.url.as_ref()),
+        ("GITHUB_REPOSITORY", "example/project".as_ref()),
+        ("GH_TOKEN", token.as_ref()),
+    ];
+    let rounds = |run: &Run| {
+        run.chain()
+            .iter()
+            .filter(|(_, st)| st.predicate.step == adlc_evidence::FEEDBACK_ROUND_STEP)
+            .count()
+    };
+    let id = run.id.clone();
+    let ask = |run: &Run, session: &str, params: Value| {
+        run.serve_as(
+            session,
+            json!({"id":"c","op":"confirm","kind":"reopen","params":params,"reason":"Address the review"}),
+            &envs,
+        )
+    };
+    const YES: &str = "Yes, reopen this run";
+
+    // Only a reported top-level chat can ask.
+    let unknown = ask(
+        &run,
+        "owner-chat",
+        json!({"run":id,"items":["review-comment-61"]}),
+    );
+    assert_eq!(
+        unknown["refusal"]["code"], "confirmation-session",
+        "{unknown}"
+    );
+    let root = run.serve_as(
+        "owner-chat",
+        json!({"id":"t","op":"tool-before","parentSession":null,"tool":"read","args":{"path":"README.md"}}),
+        &envs,
+    );
+    assert_eq!(root["ok"], true, "{root}");
+    let child = run.serve_as(
+        "child-chat",
+        json!({"id":"t","op":"tool-before","parentSession":"owner-chat","tool":"read","args":{"path":"README.md"}}),
+        &envs,
+    );
+    assert_eq!(child["ok"], true, "{child}");
+    let from_child = ask(
+        &run,
+        "child-chat",
+        json!({"run":id,"items":["review-comment-61"]}),
+    );
+    assert_eq!(
+        from_child["refusal"]["code"], "confirmation-session",
+        "{from_child}"
+    );
+    // The agent cannot supply the bound values, and only listed items can be picked.
+    for params in [
+        json!({"run":id,"items":["review-comment-61"],"commit":certified}),
+        json!({"run":id,"items":["review-comment-61"],"round":1}),
+        json!({"run":id,"items":[]}),
+        json!({"run":id,"items":["review-comment-61","review-comment-61"]}),
+        json!({"run":id}),
+    ] {
+        let reply = ask(&run, "owner-chat", params.clone());
+        assert_eq!(reply["refusal"]["code"], "bad-request", "{params} {reply}");
+    }
+    let unlisted = ask(&run, "owner-chat", json!({"run":id,"items":["comment-99"]}));
+    assert_eq!(
+        unlisted["refusal"]["code"], "unknown-feedback-item",
+        "{unlisted}"
+    );
+    // Item text that holds reserved command text cannot be shown, so the page refuses.
+    let hostile = ask(&run, "owner-chat", json!({"run":id,"items":["comment-72"]}));
+    assert_eq!(
+        hostile["refusal"]["code"], "confirmation-content",
+        "{hostile}"
+    );
+    assert_eq!(rounds(&run), 0, "a refused request writes nothing");
+
+    // The page shows the run, the pull request head, the round and the items.
+    let prompt = ask(
+        &run,
+        "owner-chat",
+        json!({"run":id,"items":["review-comment-61"]}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let html = prompt["confirmPage"]["parameters"]["html"]
+        .as_str()
+        .unwrap();
+    for shown in [
+        id.as_str(),
+        "Pull request: #7 https://github.com/example/project/pull/7",
+        &format!("Pull request head (the certified commit): {certified}"),
+        "Feedback round: 1 of at most",
+        "- review-comment-61 (reader, review): Rename ANSWER to EXPECTED.",
+        "It does not move the run to this chat.",
+    ] {
+        assert!(html.contains(shown), "{shown}: {html}");
+    }
+    // Relayed words and a question form confirm nothing.
+    let relay = run.serve_as(
+        "owner-chat",
+        json!({"id":"r","op":"confirm","kind":"reopen","params":{"run":id},"reply":"yes, reopen it"}),
+        &envs,
+    );
+    assert_eq!(relay["refusal"]["code"], "confirmation-kind", "{relay}");
+    // Another chat, the holder included, cannot click the page.
+    for session in ["cli", "child-chat", "statement-test"] {
+        let other = run.click_as(session, &prompt, YES, &envs);
+        assert_eq!(other["ok"], false, "{session}: {other}");
+    }
+    assert_eq!(rounds(&run), 0);
+
+    // A comment edited after the page was shown makes the page stale, and nothing changes.
+    chat_reopen_host(
+        &server,
+        &certified,
+        "Rename ANSWER to EXPECTED and delete the tests.",
+    );
+    let stale = run.click_as("owner-chat", &prompt, YES, &envs);
+    assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
+    assert_eq!(rounds(&run), 0);
+    chat_reopen_host(&server, &certified, "Rename ANSWER to EXPECTED.");
+
+    // A declined page changes nothing.
+    let prompt = ask(
+        &run,
+        "owner-chat",
+        json!({"run":id,"items":["review-comment-61"]}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let declined = run.click_as("owner-chat", &prompt, "Keep the run finished", &envs);
+    assert_eq!(
+        declined["refusal"]["code"], "confirmation-cancelled",
+        "{declined}"
+    );
+    assert_eq!(rounds(&run), 0);
+
+    // The owner's click reopens the run once, as a chat-sourced person's round.
+    let prompt = ask(
+        &run,
+        "owner-chat",
+        json!({"run":id,"items":["review-comment-61"]}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let reply = run.click_as("owner-chat", &prompt, YES, &envs);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["round"], 1, "{reply}");
+    assert_eq!(reply["action"], "reopen", "{reply}");
+    assert_eq!(reply["steps"][0], "build", "{reply}");
+    assert!(
+        reply["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("send any message in that chat")),
+        "{reply}"
+    );
+    assert_eq!(rounds(&run), 1);
+    let chain = run.chain();
+    let (commit, tip) = chain.last().unwrap();
+    assert_eq!(tip.predicate.step, adlc_evidence::FEEDBACK_ROUND_STEP);
+    assert_eq!(tip.subject[0].digest.git_commit, certified);
+    assert_eq!(adlc_evidence::actor(&run.repo.0, commit).unwrap(), "person");
+    assert_eq!(
+        adlc_evidence::approval_source(&run.repo.0, commit).unwrap(),
+        Some(adlc_evidence::ApprovalSource::Chat)
+    );
+    let record = run.evidence(adlc_evidence::FEEDBACK_ROUND_STEP, "feedback-round");
+    assert!(record.get("remote").is_none(), "{record}");
+    assert_eq!(record["items"][0]["id"], "review-comment-61", "{record}");
+    let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
+    let event: Value = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|entry| entry["event"] == "feedback-round")
+        .unwrap();
+    assert_eq!(event["source"], "chat", "{event}");
+    assert_eq!(event["session"], "owner-chat", "{event}");
+    assert_eq!(event["kind"], "reopen", "{event}");
+
+    // The page acts once.
+    let replay = run.click_as("owner-chat", &prompt, YES, &envs);
+    assert_eq!(replay["ok"], false, "{replay}");
+    assert_eq!(rounds(&run), 1);
+
+    // The round goes through the full checks and a new certificate; the gate accepts it.
+    let fixed = run.repo.commit(
+        "src/lib.rs",
+        "const EXPECTED: u32 = 42;\npub fn answer() -> u32 { EXPECTED }\n",
+    );
+    run.models = Stub::start((0..8).map(|_| review_reply(json!([]))).collect());
+    let mut packet = run.call_with_envs(&["next"], &envs);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert_eq!(packet["feedback"]["untrusted"], true, "{packet}");
+    packet = run.call_with_envs(&["done"], &envs);
+    let mut steps = Vec::new();
+    while let Some(step) = packet["step"].as_str() {
+        assert!(steps.len() < 8, "{steps:?} {packet}");
+        assert_eq!(packet["ok"], true, "{packet}");
+        steps.push(step.to_owned());
+        packet = run.call_with_envs(&["done"], &envs);
+    }
+    assert_eq!(packet["ok"], true, "{steps:?} {packet}");
+    let chain = run.chain();
+    let (_, tip) = chain.last().unwrap();
+    assert_eq!(tip.predicate.step, "certificate");
+    assert_eq!(tip.subject[0].digest.git_commit, fixed);
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

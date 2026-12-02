@@ -594,9 +594,13 @@ impl Engine {
             // Team review and a signing key can both need time to respond.
             announce(ReplyBudget::Work(HOST_REPLY_LIMIT));
         } else if op == "confirm"
-            && obj.get("kind").and_then(Value::as_str) == Some(crate::core_update::KIND)
+            && matches!(
+                obj.get("kind").and_then(Value::as_str),
+                Some(crate::core_update::KIND | crate::reopen_page::KIND)
+            )
         {
-            // The page names a release checksum or a commit, read through gh.
+            // The page names a release checksum or a commit, read through gh, or the
+            // pull request feedback of a feedback round, read from GitHub.
             announce(ReplyBudget::Work(Duration::from_secs(120)));
         }
         let repo = git::discover(&self.cwd)?;

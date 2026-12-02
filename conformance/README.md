@@ -44,6 +44,7 @@ Some vectors run through a library or the core, not through a binary area. This 
 | Existing work | `cargo test -p adlc-core --test existing_work_vectors` |
 | Pull request feedback | `cargo test -p adlc-core --test feedback feedback_vectors_pass` |
 | Feedback round item choice | `cargo test -p adlc-core --test feedback reopen_vectors_pass` |
+| Feedback round page request | `cargo test -p adlc-core --test feedback reopen_page_vectors_pass` |
 | Stacked pull requests | `cargo test -p adlc-gate --test stack stack_vectors_pass` |
 | Certificate ref or branch mirror | `cargo test -p adlc-gate --test publication publication_source_vectors_pass` |
 | Check lines | `cargo test -p adlc-core --test run_hygiene_vectors check_line_vectors` |
@@ -243,6 +244,9 @@ The rules are in [contract 6](../docs/contract.md#6-steps). These fields are spe
 - In the [reopen vectors](vectors/feedback/reopen.jsonl), `listing` is a `feedback` reply and `pick` holds the ids
   that the person names. `expect.ids` lists the picked ids in record order, and `expect.error` is the refusal code
   instead. `expect.messageExcludes` is text that the refusal message must not hold.
+- In the [reopen page vectors](vectors/feedback/reopen-page.jsonl), `params` is the `params` of a `confirm` request of
+  kind `reopen`. `expect.run` and `expect.items` are the accepted run and item ids, and `expect.error` is the refusal
+  code instead.
 
 ### Patch id
 

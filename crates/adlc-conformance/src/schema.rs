@@ -824,6 +824,26 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "feedback/reopen-page.jsonl",
+        id_prefix: "feedback.reopen-page.",
+        fields: &[req("params", Ty::Obj), req("expect", Ty::Obj)],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("run", Ty::NonEmptyStr),
+                    opt("items", Ty::StrList),
+                    opt("error", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            if v["expect"].get("error").is_some() == v["expect"].get("items").is_some() {
+                return Err("expect needs exactly one of items and error".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "existing-work/intent.jsonl",
         id_prefix: "intent.",
         fields: &[
