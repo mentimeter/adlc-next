@@ -4969,11 +4969,14 @@ impl Engine {
         // publishes it again (contract §8, "Plan approval through the prompt").
         if step == "plan-approval"
             && st.status == RunStatus::Open
+            && !st.eval
             && !st.questions.iter().any(|q| q.id.starts_with("approval-"))
             && st
                 .answers
                 .iter()
-                .any(|a| a.question.starts_with("approval-"))
+                .rev()
+                .find(|a| a.question.starts_with("approval-"))
+                .is_some_and(|a| a.by == state::AnswerBy::Owner && a.text == "approve")
             && crate::publication::has_origin(repo).unwrap_or(false)
             && adlc_evidence::local_refs(&repo.top, &st.run)
                 .is_ok_and(|local| local != st.published_refs)

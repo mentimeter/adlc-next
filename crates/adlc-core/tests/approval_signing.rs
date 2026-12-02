@@ -3629,10 +3629,52 @@ fn a_person_approval_publishes_to_the_branch_mirror_when_origin_refuses_refs_adl
         commit
     );
     assert_eq!(git_cmd(&remote, &["for-each-ref", "refs/adlc/"]), "");
+    // A published approval brings no notice about a failed push.
+    let reply = ask(&engine, "next", json!({}));
+    assert!(
+        !reply["instruction"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("origin has not taken it yet"),
+        "{reply}"
+    );
     // The run moves on at done: nothing is left to publish.
     let done = ask(&engine, "done", json!({}));
     assert_eq!(done["ok"], true, "{done}");
     assert_ne!(done["step"], "plan-approval", "{done}");
+}
+
+#[test]
+fn a_chat_approval_that_origin_refuses_says_it_is_signed_and_asks_for_done() {
+    let (engine, repo, run, packet) = setup_chat();
+    let remote = approval_remote(&repo);
+    git_cmd(
+        &remote,
+        &["config", "--add", "receive.hideRefs", "refs/adlc/"],
+    );
+    git_cmd(
+        &remote,
+        &["config", "--add", "receive.hideRefs", "refs/heads/adlc/"],
+    );
+    publish_to_branch_mirror(&repo, &run);
+    let answer = forwarded_chat(
+        &git::discover(&repo).unwrap(),
+        &chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve"),
+    );
+    let text = answer["text"].as_str().unwrap();
+    assert!(text.contains("signed the owner's plan approval"), "{text}");
+    assert!(text.contains("publishing it failed"), "{text}");
+    assert!(text.contains("action done"), "{text}");
+    assert!(!text.contains("did not sign"), "{text}");
+    assert_eq!(read_chain(&repo, &run).unwrap().len(), 1);
+    let reply = ask(&engine, "next", json!({}));
+    assert!(
+        reply["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("origin has not taken it yet"),
+        "{reply}"
+    );
 }
 
 #[test]
@@ -3657,7 +3699,7 @@ fn a_signed_approval_that_origin_refuses_stays_signed_and_done_publishes_it() {
         "{}",
         refused.message
     );
-    assert!(refused.next.contains("Call done"), "{}", refused.next);
+    assert!(refused.next.contains("adlc-next done"), "{}", refused.next);
     let chain = read_chain(&repo, &run).unwrap();
     assert_eq!(chain.len(), 1, "the approval is in the local chain");
     let reply = ask(&engine, "next", json!({}));
@@ -3680,6 +3722,11 @@ fn a_signed_approval_that_origin_refuses_stays_signed_and_done_publishes_it() {
                 .starts_with("approval-")),
         "the approval question is closed: {reply}"
     );
+    // While origin still refuses, done refuses too, and the run does not move on.
+    let stuck = ask(&engine, "done", json!({}));
+    assert_ne!(stuck["ok"], true, "{stuck}");
+    let reply = ask(&engine, "next", json!({}));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
     // Once origin takes the mirror, done publishes the approval the normal way.
     git_cmd(&remote, &["config", "--unset-all", "receive.hideRefs"]);
     git_cmd(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);

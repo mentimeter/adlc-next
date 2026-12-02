@@ -510,7 +510,7 @@ fn published(signed: Signed) -> Result<String, Refusal> {
                 "The plan approval is signed and recorded in commit {}, but publishing it failed: {}",
                 signed.commit, refusal.message
             ),
-            "Call done to continue. done publishes the approval again, through the run's own publication route.",
+            "Do not approve again. Run `adlc-next done`, or let the agent call done: done publishes the approval again, through the run's own publication route.",
         )),
     }
 }
@@ -1445,8 +1445,18 @@ fn chat_question(
     } else {
         Source::Chat
     };
-    match approve_from(repo, &st.run, source, &mut confirm) {
-        Ok(commit) => {
+    match approve_signed(repo, &st.run, source, &mut confirm) {
+        Ok(Signed {
+            commit,
+            unpublished: Some(refusal),
+        }) => text(format!(
+            "The core signed the owner's plan approval and recorded it in commit {commit}, but publishing it failed: {} Do not ask the owner again and do not call approve. Call adlc_next with action done: done publishes the approval again through the run's own publication route.",
+            refusal.message
+        )),
+        Ok(Signed {
+            commit,
+            unpublished: None,
+        }) => {
             let approved = if typed {
                 "The owner approved the plan with a typed answer in the chat."
             } else {
