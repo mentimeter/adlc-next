@@ -35,12 +35,20 @@ fn the_commit_form_that_planning_names_passes() {
 }
 
 #[test]
+fn a_list_of_scoped_commit_forms_passes() {
+    for step in ["plan", "questions", "plan-approval", "test-first"] {
+        let ctx = context(step);
+        let command = "git add -- .adlc/changes/T-x && git commit -m x -- .adlc/changes/T-x";
+        assert_eq!(run(&ctx, command), Decision::Allow, "{step}: {command}");
+    }
+}
+
+#[test]
 fn other_commit_forms_get_the_accepted_form() {
     for step in ["plan", "questions", "plan-approval", "test-first"] {
         let ctx = context(step);
         for command in [
             "git add .adlc/changes/T-x/spec.md .adlc/changes/T-x/ticket.json",
-            "git add -- .adlc/changes/T-x && git commit -m x -- .adlc/changes/T-x",
             "git commit -am x",
             "git -c core.hooksPath=/dev/null add .adlc/changes/T-x",
         ] {
