@@ -254,7 +254,7 @@ pub fn tool_call(tool: &str, input: &Value) -> (String, Value) {
 /// The agent verbs. They are the actions of the `adlc_next` MCP tool, and the verbs that the
 /// agent may run in the shell as its tool call. Owner actions, such as `approve`, `confirm`,
 /// `stop`, `grant` and `update`, are not among them.
-pub const AGENT_VERBS: &[&str] = &["start", "next", "done", "answer", "status", "why", "rebase"];
+pub const AGENT_VERBS: &[&str] = adlc_paths::shell::AGENT_VERBS;
 
 /// The name of the MCP server that `adlc-next enable` adds to Claude Code.
 pub const MCP_SERVER: &str = "adlc-next";
@@ -394,10 +394,11 @@ pub fn agent_verb(command: &str, session: &str, subagent: bool) -> Option<&'stat
 /// A word names the program when its last path part is `adlc-next`, with or without a
 /// Windows program extension. Quotes and `+` joins do not hide a word.
 ///
-/// One case names no verb: every command segment that holds a program word only names a
-/// folder or file, in a program that neither runs nor copies it (see [`inert_segment`]).
-/// Segments end at `;`, `&&`, `||`, `&` and line breaks. A line with `$`, a backtick, a
-/// backslash, parentheses or braces can hide a command anywhere, so it never has this case.
+/// One case names no verb: every pipeline that holds a program word only names or
+/// searches a folder or file, with programs that neither run nor copy it (see
+/// [`inert_pipeline`]). Pipelines end at `;`, `&&`, `||` and line breaks. A line with a
+/// redirect, a background job, or a `$`, a backtick, a backslash, parentheses, braces or
+/// `#` outside single quotes can hide a command anywhere, so it never has this case.
 fn names_agent_verb(command: &str) -> Option<&'static str> {
     if let Some((verb, _)) = agent_command(command) {
         return Some(verb);
@@ -410,12 +411,17 @@ fn names_agent_verb(command: &str) -> Option<&'static str> {
     if !program_words(&text) {
         return None;
     }
-    if !text.contains(['$', '`', '\\', '(', ')', '{', '}'])
-        && command_segments(&text)
-            .into_iter()
-            .filter(|segment| program_words(segment))
-            .all(inert_segment)
-    {
+    if adlc_paths::shell::plain_pipelines(command).is_some_and(|pipelines| {
+        pipelines
+            .iter()
+            .filter(|pipeline| {
+                pipeline
+                    .iter()
+                    .flat_map(|(words, _)| words)
+                    .any(|word| program_words(&word.to_ascii_lowercase()))
+            })
+            .all(|pipeline| inert_pipeline(pipeline))
+    }) {
         return None;
     }
     let words = text_words(&text);
@@ -449,59 +455,43 @@ fn program_word(word: &str) -> bool {
     )
 }
 
-/// A segment whose program only looks at a folder or a file by name: it neither runs it
-/// nor copies its content. Such programs are `cd`, `pushd`, `ls`, `wc`, `stat`, `pwd`,
-/// `test` and `[`, with no redirect. Any other program, such as `git` (its `-c` can define
-/// an alias that runs the word), keeps the whole-line check.
-fn inert_segment(segment: &str) -> bool {
-    let words: Vec<&str> = segment.split_whitespace().collect();
-    let Some(first) = words.first() else {
-        return true;
-    };
-    if program_words(first) {
+/// A pipeline whose programs only look at a folder or a file by name or search text: it
+/// neither runs the program word nor copies its content. The first program is `cd`,
+/// `pushd`, `ls`, `wc`, `stat`, `pwd`, `test`, `[`, `grep`, `egrep` or `fgrep`. Each later
+/// program is `grep`, `egrep`, `fgrep`, `head`, `tail`, `wc` or `cut`, which only read their
+/// input. Any other program, such as `git` (its `-c` can define an alias that runs the
+/// word) or `xargs`, keeps the whole-line check.
+fn inert_pipeline(pipeline: &[adlc_paths::shell::PlainCommand]) -> bool {
+    // A redirect could write the folder or file name somewhere a later command reads.
+    if pipeline.iter().any(|(_, redirect)| *redirect) {
         return false;
     }
-    if matches!(
-        *first,
-        "cd" | "pushd" | "ls" | "wc" | "stat" | "pwd" | "test" | "["
-    ) {
-        // A redirect could write the folder or file name somewhere a later command reads.
-        return !segment.contains(['>', '<']);
-    }
-    false
-}
-
-/// The command segments of `text` for [`names_agent_verb`]. A pipeline stays one segment. A `&` next to `<` or `>` is
-/// part of a redirect, such as `2>&1`, and a `&` after `|` is part of a pipe (`|&`).
-/// Neither ends a segment.
-fn command_segments(text: &str) -> Vec<&str> {
-    let bytes = text.as_bytes();
-    let mut segments = Vec::new();
-    let mut start = 0;
-    let mut at = 0;
-    while at < bytes.len() {
-        let next = bytes.get(at + 1).copied();
-        let width = match bytes[at] {
-            b';' | b'\n' => 1,
-            b'&' if next == Some(b'&') => 2,
-            b'|' if next == Some(b'|') => 2,
-            b'&' if next != Some(b'>')
-                && !(at > 0 && matches!(bytes[at - 1], b'<' | b'>' | b'|')) =>
-            {
-                1
-            }
-            _ => 0,
-        };
-        if width > 0 {
-            segments.push(&text[start..at]);
-            start = at + width;
-            at += width;
-        } else {
-            at += 1;
-        }
-    }
-    segments.push(&text[start..]);
-    segments
+    let program = |(words, _): &adlc_paths::shell::PlainCommand| {
+        words.first().map(String::as_str).map(str::to_string)
+    };
+    let Some((first, later)) = pipeline.split_first() else {
+        return true;
+    };
+    matches!(
+        program(first).as_deref(),
+        Some(
+            "cd" | "pushd"
+                | "ls"
+                | "wc"
+                | "stat"
+                | "pwd"
+                | "test"
+                | "["
+                | "grep"
+                | "egrep"
+                | "fgrep"
+        )
+    ) && later.iter().all(|command| {
+        matches!(
+            program(command).as_deref(),
+            Some("grep" | "egrep" | "fgrep" | "head" | "tail" | "wc" | "cut")
+        )
+    })
 }
 
 /// What a hook prints and how it exits.
@@ -2285,6 +2275,42 @@ mod tests {
             json!({"ok":true,"decision":"allow"}),
         );
         assert_eq!(sent[0]["tool"], "bash");
+    }
+
+    #[test]
+    fn a_search_that_names_the_program_word_names_no_verb() {
+        for command in [
+            "grep -rn 'premortem\\|build_steps' /src/adlc-next/crates | head",
+            "grep -n 'fn done' /src/adlc-next/crates/adlc-core/src/engine.rs",
+            "grep -rln status /home/user/adlc-next/docs | head -5 | wc -l",
+            "egrep -n 'next|start' /src/adlc-next/README.md | cut -c1-80",
+            "cd /src/adlc-next && grep -rn 'why' docs | tail -3",
+            "ls /src/adlc-next/crates | grep status",
+        ] {
+            assert_eq!(names_agent_verb(command), None, "{command}");
+        }
+        for (command, verb) in [
+            // A later stage that runs a program keeps the whole-line check.
+            ("ls /usr/local/bin/adlc-next | xargs -I X X done", "done"),
+            (
+                "grep -l . /usr/local/bin/adlc-next | xargs -I X X done",
+                "done",
+            ),
+            (
+                "grep -l x /src/adlc-next/a | sort --compress-program=x done",
+                "done",
+            ),
+            ("grep -rn done /src/adlc-next > /tmp/x; sh /tmp/x", "done"),
+            ("grep -rn done /src/adlc-next & adlc-next status", "done"),
+            ("grep -rn \"$X\" /src/adlc-next/docs done", "done"),
+            ("grep -rn x /src/adlc-next # done", "done"),
+            ("rg --pre adlc-next x done", "done"),
+            ("grep x /src/adlc-next/a | adlc-next done", "done"),
+            ("V=1 grep done /src/adlc-next/a", "done"),
+            ("cat <<'E' | grep x\nadlc-next done\nE", "done"),
+        ] {
+            assert_eq!(names_agent_verb(command), Some(verb), "{command}");
+        }
     }
 
     #[test]

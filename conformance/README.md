@@ -203,6 +203,7 @@ and the empty output. Unit tests in `crates/adlc-core/src/signals.rs` cover the 
 | `context.testConfigRepair` | `true` uses the writable test-command repair guard. Omitted: the normal step guard. |
 | `context.restore` | A pending review restore: `source`, `paths`, `add` and `commit`. Omitted: no restore is pending. See [contract 8](../docs/contract.md#restores-that-a-review-refusal-asks-for). |
 | `context.existingTests` | Optional `{ "files", "reason", "next" }`. Each file is `{ "path", "markers", "text" }`; `text` is optional and stands for the file on disk. `{paths}` in `reason` and `next` stands for the denied file. |
+| `context.ownAgents` | Optional list of agent ids. Each names a subagent of the caller that the open step's packet dispatches now. Omitted: none. See [contract 8](../docs/contract.md#resuming-the-runs-subagent). |
 | `fixture` | Optional scratch folder: `dirs` and `files` (lists of names) and `symlinks` (`{ "path", "target" }`). |
 
 The [claude-code-cwd vectors](vectors/adapter/claude-code-cwd.jsonl) use the `tool-before` area. Each holds a Claude
