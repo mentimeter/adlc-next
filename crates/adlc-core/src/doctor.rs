@@ -1272,6 +1272,9 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
         if let Some(probe) = &publication {
             writeln!(out, "{}", publication_line(probe))?;
         }
+        if let Some(line) = shallow_line(&repo.top) {
+            writeln!(out, "{line}")?;
+        }
         let lookup = adlc_ticket::program::Lookup::from_env(&repo.top);
         match pack_tools(&repo.top, Path::is_file, |command| {
             lookup.find(command).is_ok()
@@ -1376,6 +1379,20 @@ fn eval_line(top: Option<&Path>, value: &std::ffi::OsStr) -> String {
 }
 
 /// One line that says whether origin accepts pushes to `refs/adlc/*`.
+/// The doctor line for a shallow clone, or `None` for a full clone or when git cannot say.
+pub fn shallow_line(top: &Path) -> Option<String> {
+    let out = adlc_evidence::git_output(
+        adlc_evidence::git_read_command(top)
+            .ok()?
+            .args(["rev-parse", "--is-shallow-repository"]),
+        &[],
+    )
+    .ok()?;
+    (out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true").then(|| {
+        "git-history: warning: this clone is shallow, so start can fail to find the run base. Fix: git fetch --unshallow origin".into()
+    })
+}
+
 fn publication_line(
     probe: &Result<adlc_evidence::PublicationProbe, adlc_evidence::Error>,
 ) -> String {
@@ -1582,6 +1599,27 @@ mod tests {
         };
         crate::testutil::write_executable(&path, &contents, 0o700);
         (root, path)
+    }
+
+    #[test]
+    fn shallow_line_reports_only_a_shallow_clone() {
+        let scratch = crate::testutil::temp_dir("doctor-shallow");
+        let top: &Path = &scratch;
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(top)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{args:?}");
+        };
+        git(&["init", "-q"]);
+        assert_eq!(shallow_line(top), None);
+        std::fs::write(top.join(".git/shallow"), "0".repeat(40) + "\n").unwrap();
+        let line = shallow_line(top).unwrap();
+        assert!(line.contains("this clone is shallow"), "{line}");
+        assert!(line.contains("git fetch --unshallow origin"), "{line}");
     }
 
     #[test]
