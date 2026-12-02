@@ -22,6 +22,7 @@ pub mod learned;
 pub mod propose;
 pub mod retire;
 pub mod sanitize;
+pub mod verify;
 
 /// The schema of the `findings` evidence entry.
 pub const SCHEMA: &str = "adlc.findings/1";

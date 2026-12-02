@@ -3079,13 +3079,14 @@ The [reopen vectors](../conformance/vectors/feedback/reopen.jsonl) pin the item 
 
 #### Set up a repository: `adlc-next init`
 
-`adlc-next init [--learn-ci]` adds the missing repository test, signing and model settings (§12). It reads them
-from the root manifests and the git identity.
+`adlc-next init [--learn-ci [--unsigned]]` adds the missing repository test, signing and model settings (§12). It
+reads them from the root manifests and the git identity.
 
 - It reports the packs it detects. No configuration key selects packs.
 - Outside a git working tree, it refuses `no-repo` and names the next action.
 - Any other argument is a usage error.
-- With `--learn-ci`, it also adds the learn job workflow. See "The learn job in CI" below.
+- With `--learn-ci`, it also adds the learn job workflow. With `--unsigned` as well, the workflow has no signing job.
+  See "The learn job in CI" below.
 
 When git ignores files under `.adlc/changes/`, `init` repairs the root `.gitignore`:
 
@@ -3155,6 +3156,7 @@ present and passes the safety check. See "The learn job in CI" below.
 | Line | When |
 |---|---|
 | `learn-ci: present (.github/workflows/adlc-learn.yml)` | The file is there and passes the check. |
+| `learn-ci: present (.github/workflows/adlc-learn.yml, unsigned by choice)` | The file is there, passes the check and holds the unsigned mark. |
 | `learn-ci: absent (…). To propose learnings every week: adlc-next init --learn-ci` | The file is not there. The job is opt-in, so this is not a missing prerequisite. |
 | `learn-ci: warning: … is present, but <rule> (<code>). Fix: …` | The file breaks a rule of the check. |
 
@@ -3872,7 +3874,9 @@ The learn statement records what one proposal read. It follows the in-toto state
 - `--statement FILE` writes the stored bytes to a new file. The file must not exist, and its folder must be outside
   the working tree. So the checkout still does not change.
 - The file is written before the pull request opens. A failed open still leaves the record of what was read.
-- The statement is not signed. The CI job keeps it with the workflow run.
+- The CI job keeps each statement with the workflow run and signs it with a GitHub artifact attestation (see "The
+  learn job in CI" below). `adlc-next learn verify` checks that a statement binds a learn pull request (see "Verify a
+  learn pull request" below).
 
 ##### The learn job in CI
 
@@ -3890,6 +3894,27 @@ The job runs once a week and when a person starts it. It runs in the repository'
    (`learn-pr-open`) ends that step without an error. Any other refusal fails the job.
 4. It checks each statement file against the `statementDigest` of its reply. It uploads the report, each reply and
    each statement as an artifact of the workflow run.
+5. When the learn job succeeds and wrote a statement, a second job, `sign`, signs each statement file. It uses
+   `actions/attest-build-provenance`, a keyless Sigstore signature with the workflow's OIDC identity. The attestation
+   names the repository, the workflow file, the commit and the run. No key or secret is stored.
+
+The `sign` job is the only job that holds the OIDC token. GitHub grants permissions to a job, not to a step, so the
+token is kept in a job of its own. That job checks out no code, runs no script and runs no adlc-next code. It only
+downloads the artifact and signs the statement files.
+
+- A failed learn job leaves its statements unsigned. So a learn pull request from a failed job does not verify.
+- Artifact attestations need a public repository, or GitHub Enterprise Cloud for a private or internal repository.
+  Without them the `sign` job fails, and the learn pull requests of that run do not verify.
+
+The owner of a repository without artifact attestations can opt out with `adlc-next init --learn-ci --unsigned`. The
+workflow then has no `sign` job, and it holds this line, the unsigned mark, at the start of a line:
+
+```text
+# adlc-next: unsigned by choice. No learn pull request from this workflow verifies.
+```
+
+`learn verify` refuses `learn-unsigned` for a pull request whose base holds the mark (see "Verify a learn pull
+request" below). Signing stays the default.
 
 Only one learn pull request is open at a time. So in a week where `learn propose` opens a pull request, the retire
 step finds it open and waits for a later week.
@@ -3899,14 +3924,18 @@ The safety check reads the workflow text. `init` writes a file that passes it, a
 | Code | Rule |
 |---|---|
 | `trigger` | The only triggers are `schedule` and `workflow_dispatch`. The text never names `pull_request_target` |
-| `permissions` | Top-level `permissions: {}`. A job asks only for `contents`, `pull-requests` and `issues`, each `read` or `write` |
+| `permissions` | Top-level `permissions: {}`. A job asks only for `contents`, `pull-requests` and `issues`, each `read` or `write`. Only a signing job asks for `id-token` or `attestations`, and it asks for exactly `id-token: write` and `attestations: write` |
 | `unpinned` | Each `uses:` names `owner/repo@` and a full commit SHA |
 | `run-interpolation` | No `${{` expression in a `run:` script. Values reach a script through `env:` |
 | `token` | No secret other than `GITHUB_TOKEN` |
 | `credentials` | Each `actions/checkout` sets `persist-credentials: false`. An auth header goes to one git command with `git -c`, never into the git config, and no credential helper is stored |
 | `bounds` | Top-level `concurrency` with `cancel-in-progress: false`, and `timeout-minutes` on each job |
+| `structure` | A job has no flow mapping or flow sequence (except `needs: [...]`), explicit key, anchor, alias, tag or merge key outside scripts. No job has a job-level `uses:`, `secrets:`, `container:` or `services:` |
+| `signing` | A signing job has no `run:` step. Its only actions are `actions/download-artifact` and `actions/attest-build-provenance`. Its download sets no `run-id`, `repository` or `github-token` |
+| `unsigned` | A signing job uses `actions/attest-build-provenance`, or the file holds the unsigned mark. Not both |
 
-- The job asks for `contents: write`, `pull-requests: write` and `issues: write`, which `--open-pr` needs.
+- The learn job asks for `contents: write`, `pull-requests: write` and `issues: write`, which `--open-pr` needs.
+- The `sign` job asks for `id-token: write` and `attestations: write`, which the attestation needs.
 - The repository setting that allows GitHub Actions to create pull requests must be on.
 - The [CI vectors](../conformance/vectors/learn/ci.jsonl) pin the safety check.
 
@@ -4072,6 +4101,54 @@ Each learning has exactly these fields:
   that breaks the schema refuses `learn-export`. Each exits 1. Any argument after `export` exits 2.
 - The [export vectors](../conformance/vectors/learn/export.jsonl) pin which learnings are exported, the counts and the
   schema check.
+
+#### Verify a learn pull request: `adlc-next learn verify`
+
+`adlc-next learn verify --statement FILE --head REV` checks that a learn statement binds a learn pull request. `FILE`
+is a statement from the artifact of the learn job's run. `REV` is the head commit of the pull request. The check is
+read-only. It reads the statement file and the git objects of this repository, and asks no host and no model.
+
+A reviewer checks a learn pull request in three steps:
+
+1. Download the artifact `adlc-next-learn` of the run that opened the pull request.
+2. Check the signature: `gh attestation verify FILE --repo OWNER/REPO --signer-workflow
+   OWNER/REPO/.github/workflows/adlc-learn.yml --source-ref refs/heads/<default branch> --deny-self-hosted-runners`.
+   This proves that the learn workflow of the default branch wrote the file on a GitHub-hosted runner. Without
+   `--source-ref`, a workflow that someone edited on another branch would also pass.
+3. Fetch the head, such as with `git fetch origin pull/<number>/head`, and run
+   `adlc-next learn verify --statement FILE --head FETCH_HEAD`. Then compare `branch` in the reply with the branch of
+   the pull request.
+
+`learn verify` does not check the signature. Step 2 does. When the workflow file of the base holds the unsigned mark,
+there is no signature to check. Then `learn verify` runs the checks below and still refuses `learn-unsigned` (exit 1):
+the binding holds, but the pull request is not verified. A workflow file of the base that cannot be read refuses
+`learn-verify`. Each check below must hold, or the command refuses
+`learn-verify` and exits 1:
+
+| Check | Rule |
+|---|---|
+| Stored form | The file is the stored bytes of a statement: compact JSON with sorted keys and one newline, at most 1 MiB |
+| Shape | `_type`, `predicateType` and one subject `learn-input` whose digest is `predicate.inputDigest` |
+| Proposal | `predicate.proposal` is not `null`, and its branch starts with `adlc-learn/` |
+| Base | `REV` is a commit with exactly one parent, and that parent is `predicate.base` |
+| Ledger | The SHA-256 of the ledger text of the base, or `null` without a ledger, equals `predicate.ledger` |
+| Files | Each path that changes from the base to `REV`, submodule pointers included, maps to its contents at `REV`, or `null` when deleted. Each file at `REV` is a regular file with mode `100644` and UTF-8 contents. The SHA-256 of that JSON object equals `predicate.proposal.files` |
+
+The reply has these fields:
+
+- `ok`, `statementDigest`, `base`, `head`, `branch`, `inputDigest`, `files` (the count of changed paths) and `tool`.
+- `signature`: `{checked: false, check}`. `check` is the `gh attestation verify` command of step 2, with the default
+  branch filled in.
+
+What the check does not prove:
+
+- The signature proves which job wrote the statement. It does not prove that the inputs of the job were sound.
+- The statement binds a base and a head, not a pull request number. An older signed proposal on an older base still
+  verifies, so compare `base` with the default branch and `branch` with the pull request.
+- The head can change after the check. Merge with `gh pr merge --match-head-commit <head>`, so the merge refuses
+  another head.
+
+A missing flag, a repeated flag or any other argument exits 2.
 
 #### Check yield: `adlc-next stats`
 
@@ -13887,8 +13964,9 @@ warning (§7.1), not a refusal. Runs of the current repository still appear.
 - It keeps a present key and never changes it.
 - It never writes gate, policy, static checks, review or signals.
 - It edits the root `.gitignore` only for the run-document lines of §7.1.
-- With `--learn-ci`, it creates `.github/workflows/adlc-learn.yml` when the file is missing (§7.1). It never changes
-  a present file, and it refuses a `.github` or `workflows` folder that is a symlink.
+- With `--learn-ci`, it creates `.github/workflows/adlc-learn.yml` when the file is missing (§7.1). With `--unsigned`
+  as well, the file has no signing job and holds the unsigned mark. It never changes a present file, and it refuses
+  a `.github` or `workflows` folder that is a symlink.
 - It appends missing sections as text. It preserves the bytes, order, indentation and line endings of existing
   members.
 - A second run with nothing to add performs no write.
