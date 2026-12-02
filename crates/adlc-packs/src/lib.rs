@@ -21,7 +21,7 @@ pub mod trace;
 /// commit it is the crate version plus a fingerprint of the running binary. It never
 /// is the crate version alone, so a branch build or a local build does not
 /// share a cache with a release.
-pub(crate) fn binary_version() -> &'static str {
+pub fn binary_version() -> &'static str {
     static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     VERSION.get_or_init(|| build_identity(option_env!("ADLC_BUILD_COMMIT"), hash_of_running_binary))
 }

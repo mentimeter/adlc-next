@@ -1,0 +1,91 @@
+//! Contract: team rules come from the run base only, for every role, and
+//! imports keep their limits (contract 11.2, "Team rules").
+
+use adlc_conformance::vectors;
+use std::fs;
+
+fn section<'a>(contract: &'a str, heading: &str) -> &'a str {
+    let start = contract
+        .find(heading)
+        .unwrap_or_else(|| panic!("contract must have {heading}"));
+    let section = &contract[start..];
+    &section[..section[4..]
+        .find("\n#")
+        .map_or(section.len(), |end| end + 4)]
+}
+
+#[test]
+fn contract_states_the_team_rules() {
+    let root = vectors::repo_root();
+    let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
+    let rules = section(&contract, "#### Team rules");
+    for text in [
+        "The core reads them from the run's base\ncommit only.",
+        "A change never changes the rules that plan, build or review it.",
+        "| Reviewers | The `REVIEW.md` in each ancestor folder of a changed path |",
+        "| Planner and builder | Every `REVIEW.md` in the base | `team-rules.md` in the run's state folder |",
+        "it refuses the dispatch with `state-io`. It never falls back to the working tree.",
+        "A word `@<path>.md` outside code spans and fenced code blocks imports that file.",
+        "The core reads each import from the base commit",
+        "at most 8 files and at most 150 KB of imported text",
+        "A path must stay inside the repository.",
+        "The core never follows a symlink.",
+        "The core never imports a path that the read rules block",
+        "A skip never blocks a review.",
+        "`ruleNotices`",
+    ] {
+        assert!(rules.contains(text), "Team rules must say {text}");
+    }
+    for (path, test) in [
+        (
+            "crates/adlc-review/tests/team_rules.rs",
+            "fn team_rule_vectors_pass()",
+        ),
+        (
+            "crates/adlc-review/tests/team_rules.rs",
+            "fn imports_over_the_byte_limit_are_skipped_with_a_notice()",
+        ),
+        (
+            "crates/adlc-review/tests/team_rules.rs",
+            "fn roles_get_every_base_rule_file_and_never_the_working_tree()",
+        ),
+        (
+            "crates/adlc-core/tests/team_rules.rs",
+            "fn planner_gets_base_rules_and_never_branch_or_uncommitted_edits()",
+        ),
+        (
+            "crates/adlc-core/tests/team_rules.rs",
+            "fn builder_gets_base_rules_and_never_branch_or_uncommitted_edits()",
+        ),
+        (
+            "crates/adlc-review/src/rules.rs",
+            "fn blocked_reads_hold_every_secret_file_name_glob()",
+        ),
+    ] {
+        let text = fs::read_to_string(root.join(path)).unwrap();
+        assert!(text.contains(test), "{path} must keep {test}");
+    }
+}
+
+#[test]
+fn team_rule_vectors_cover_each_way_around_the_base() {
+    let root = vectors::repo_root();
+    let text =
+        fs::read_to_string(root.join("conformance/vectors/review/team-rules.jsonl")).unwrap();
+    for id in [
+        "team-rules.branch-only-rules",
+        "team-rules.uncommitted-rules",
+        "team-rules.imported-from-branch",
+        "team-rules.symlinked-import",
+        "team-rules.symlinked-rule-file",
+        "team-rules.symlinked-directory",
+        "team-rules.outside",
+        "team-rules.blocked",
+        "team-rules.file-limit",
+    ] {
+        assert!(
+            text.contains(&format!("\"id\":\"{id}\"")),
+            "team-rules.jsonl must keep {id}"
+        );
+    }
+}

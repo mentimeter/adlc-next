@@ -793,6 +793,34 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "review/team-rules.jsonl",
+        id_prefix: "team-rules.",
+        fields: &[
+            req("base", Ty::Obj),
+            opt("baseSymlinks", Ty::Obj),
+            opt("branch", Ty::Obj),
+            opt("worktree", Ty::Obj),
+            req("changed", Ty::StrList),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for key in ["base", "baseSymlinks", "branch", "worktree"] {
+                for text in v[key].as_object().into_iter().flatten().map(|(_, t)| t) {
+                    check_type(text, Ty::Str)?;
+                }
+            }
+            check_fields(
+                &v["expect"],
+                &[req("guides", Ty::Obj), req("notices", Ty::StrList)],
+                "expect",
+            )?;
+            for text in v["expect"]["guides"].as_object().into_iter().flatten() {
+                check_type(text.1, Ty::Str)?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "review/reviewers.jsonl",
         id_prefix: "reviewers.",
         fields: &[
@@ -1018,6 +1046,32 @@ pub const SPECS: &[Spec] = &[
                 .is_some_and(|d| d.starts_with("sha256:"))
             {
                 return Err("expect must be a sha256: digest".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "signing/approval-evidence.jsonl",
+        id_prefix: "signing.approval-evidence.",
+        fields: &[
+            // Entries of `{name, digest}`. A digest of `$v3`, `$v2` or `$checks`
+            // stands for the sample plan's schema 3 or schema 2 digest, or its
+            // checks digest.
+            req("evidence", Ty::List),
+            // Whether the approval time is before the schema 3 cutoff.
+            req("beforeCutoff", Ty::Bool),
+            req(
+                "expect",
+                Ty::OneOf(&["covers", "not-covered", "newer-schema", "not-an-approval"]),
+            ),
+        ],
+        check: |v| {
+            for entry in v["evidence"].as_array().into_iter().flatten() {
+                check_fields(
+                    entry,
+                    &[req("name", Ty::NonEmptyStr), req("digest", Ty::NonEmptyStr)],
+                    "evidence[]",
+                )?;
             }
             Ok(())
         },

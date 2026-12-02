@@ -245,3 +245,41 @@ fn signing_note_names_the_key_and_what_doctor_can_tell() {
         "{line}"
     );
 }
+
+#[test]
+fn signing_email_warns_when_the_email_cannot_sign_owner_approvals() {
+    use adlc_core::doctor::signing_email_line;
+    let git = r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#;
+    let warning = |config, email| signing_email_line(Some(config), email);
+    assert_eq!(warning(git, Some("dev@example.org")), None);
+    assert_eq!(warning(git, Some("dev@EXAMPLE.org")), None);
+    for email in [
+        Some("123+dev@users.noreply.github.com"),
+        Some("dev@other.test"),
+        Some(""),
+        None,
+    ] {
+        let line = warning(git, email).expect("a mismatch warns");
+        assert!(line.starts_with("git-signing: warning: "), "{line}");
+        assert!(
+            line.contains("Fix: git config user.email <name>@example.org"),
+            "{line}"
+        );
+    }
+    let line = warning(git, Some("dev@other.test")).unwrap();
+    assert!(
+        line.contains("dev@other.test") && line.contains("example.org"),
+        "{line}"
+    );
+    assert!(warning(git, None).unwrap().contains("is not set"));
+    // No line when signing is off, no domain is set, or the config cannot be read.
+    for config in [
+        r#"{"signing":{"mode":"unsigned","emailDomain":"example.org"}}"#,
+        r#"{"signing":{"mode":"git"}}"#,
+        "{}",
+        "not json",
+    ] {
+        assert_eq!(warning(config, Some("dev@other.test")), None, "{config}");
+    }
+    assert_eq!(signing_email_line(None, Some("dev@other.test")), None);
+}

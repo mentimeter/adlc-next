@@ -9,6 +9,10 @@ logic. Each hook runs `adlc-next hook <event>`, and the core decides. The exact 
 Install the `adlc-next` binary first, and put it on `PATH`. Claude Code needs Node on `PATH` to run the hook file.
 Then run `adlc-next enable`.
 
+A person runs `adlc-next enable` in a terminal before the Claude Code session starts. Claude Code loads hooks at
+`SessionStart`, so a hook that is added later does not run in a session that is already open. An agent also cannot
+install its own guard: Claude Code can deny the write to `.claude/settings.json`. Restart the session after you install.
+
 | What `enable` installs | Where |
 |---|---|
 | [`hook.mjs`](hook.mjs) | `~/.claude/adlc-next/hook.mjs` |

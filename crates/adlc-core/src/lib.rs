@@ -75,6 +75,7 @@ pub mod update;
 pub mod verbs;
 pub mod waive;
 pub mod worktree;
+pub mod writer;
 
 mod approver;
 mod human_gates;

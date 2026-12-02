@@ -284,6 +284,25 @@ fn system_one_related_starts_existing_work_after_one_judge_call() {
 }
 
 #[test]
+fn refused_start_removes_its_start_lock() {
+    let judge = Stub::start(vec![system_one_response(json!({
+        "related": {"type":"noul", "noul":0.05},
+        "unrelated": {"type":"noul", "noul":0.95}
+    }))]);
+    let mut f = Fixture::new("relation-judge-lock");
+    start_with_judge(&mut f, &judge, false);
+    let packet = f.ask("start", json!({"request": "Add a payment retry"}));
+    assert!(is_refusal(&packet), "{packet}");
+    let dir = f.repo.join(".git/adlc-next");
+    let locks: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("start-") && name.ends_with(".lock"))
+        .collect();
+    assert!(locks.is_empty(), "{locks:?}");
+}
+
+#[test]
 fn system_one_related_also_starts_in_the_builtin_workflow() {
     let request = "Document the invoice export format";
     let judge = Stub::start(vec![

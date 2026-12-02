@@ -1880,6 +1880,90 @@ fn a_schema_2_plan_digest_passes_only_before_the_cutoff_contract() {
     }
 }
 
+fn with_schema(schema: &'static str) -> impl Fn(String, String) -> Vec<EvidenceRef> {
+    move |plan, checks| {
+        let mut evidence = plan_and_checks(plan, checks);
+        evidence.push(entry("approval-schema", schema.into()));
+        evidence
+    }
+}
+
+#[test]
+fn approval_evidence_that_names_its_schema_passes_contract() {
+    for time in [BEFORE_V3, AFTER_V3] {
+        let r = approved_plan_report(
+            CHECKS_SPEC,
+            CHECKS_SPEC,
+            time,
+            |c| c.hash(),
+            with_schema("adlc.approval/3"),
+        );
+        assert_eq!(r.verdict, Verdict::Pass, "{time}: {}", r.text);
+    }
+    // A named schema 2 digest keeps the cutoff of an unnamed one.
+    let r = approved_plan_report(
+        CHECKS_SPEC,
+        CHECKS_SPEC,
+        BEFORE_V3,
+        |c| c.hash_v2(),
+        with_schema("adlc.approval/2"),
+    );
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    let r = approved_plan_report(
+        CHECKS_SPEC,
+        CHECKS_SPEC,
+        AFTER_V3,
+        |c| c.hash_v2(),
+        with_schema("adlc.approval/2"),
+    );
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(r.text.contains(PLAN_NOT_COVERED), "{}", r.text);
+}
+
+#[test]
+fn a_digest_of_another_schema_than_the_named_one_fails_contract() {
+    for (schema, digest) in [
+        (
+            "adlc.approval/3",
+            (|c: adlc_ticket::approval::Covered| c.hash_v2()) as fn(_) -> _,
+        ),
+        ("adlc.approval/2", |c| c.hash()),
+        ("adlc.approval/x", |c| c.hash()),
+        ("other", |c| c.hash()),
+    ] {
+        let r = approved_plan_report(
+            CHECKS_SPEC,
+            CHECKS_SPEC,
+            BEFORE_V3,
+            digest,
+            with_schema(schema),
+        );
+        assert_eq!(r.verdict, Verdict::Fail, "{schema}: {}", r.text);
+        assert!(r.text.contains(PLAN_NOT_COVERED), "{schema}: {}", r.text);
+    }
+}
+
+#[test]
+fn a_newer_approval_schema_names_the_gate_update_contract() {
+    let r = approved_plan_report(
+        CHECKS_SPEC,
+        CHECKS_SPEC,
+        AFTER_V3,
+        |c| c.hash(),
+        with_schema("adlc.approval/4"),
+    );
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(
+        r.text.contains(
+            "Approval schema adlc.approval/4 is newer than this gate; update adlc-next on the gate."
+        ),
+        "{}",
+        r.text
+    );
+    assert!(!r.text.contains(PLAN_NOT_COVERED), "{}", r.text);
+    assert!(!r.text.contains("ask the owner"), "{}", r.text);
+}
+
 #[test]
 fn a_tests_change_after_approval_fails_the_gate_contract() {
     // The owner approved other tests fields than the head ticket holds.
@@ -1916,7 +2000,7 @@ fn a_tests_change_after_approval_fails_the_gate_contract() {
 
 #[test]
 fn approval_evidence_of_another_shape_fails_contract() {
-    let shapes: [fn(String, String) -> Vec<EvidenceRef>; 5] = [
+    let shapes: [fn(String, String) -> Vec<EvidenceRef>; 8] = [
         |plan, checks| {
             vec![
                 entry("approved-checks", checks),
@@ -1939,6 +2023,28 @@ fn approval_evidence_of_another_shape_fails_contract() {
         },
         |plan, checks| vec![entry("approved-plan", plan), entry("other", checks)],
         |_, checks| vec![entry("approved-checks", checks)],
+        // The schema entry comes last, after approved-checks, and only once.
+        |plan, _| {
+            vec![
+                entry("approved-plan", plan),
+                entry("approval-schema", "adlc.approval/3".into()),
+            ]
+        },
+        |plan, checks| {
+            vec![
+                entry("approved-plan", plan),
+                entry("approval-schema", "adlc.approval/3".into()),
+                entry("approved-checks", checks),
+            ]
+        },
+        |plan, checks| {
+            vec![
+                entry("approved-plan", plan),
+                entry("approved-checks", checks),
+                entry("approval-schema", "adlc.approval/3".into()),
+                entry("approval-schema", "adlc.approval/3".into()),
+            ]
+        },
     ];
     for time in [AFTER_CHECKS, BEFORE_CHECKS] {
         for shape in shapes {
@@ -4789,6 +4895,9 @@ fn remote_report_with(
                 st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
                 st.predicate.time = time.into();
                 st.predicate.evidence = plan_and_checks(plan.clone(), checks.clone());
+                st.predicate
+                    .evidence
+                    .push(entry(APPROVAL_SCHEMA_EVIDENCE, "adlc.approval/3".into()));
                 if with_record {
                     st.predicate.evidence.push(remote.clone());
                 }

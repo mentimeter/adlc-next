@@ -468,6 +468,8 @@ How the tool treats an approval with a schema 2 digest:
   changed. It never approves the current plan.
 - The gate accepts a schema 2 digest only when the statement `time` is before the cutoff (§10, "Approval schema").
   So chains certified under schema 2 keep their result.
+- Each approval statement names the schema of its digest in an `approval-schema` evidence entry (§9.3). A gate that
+  does not know the schema says that the gate needs an update.
 - [The approval digest vectors](../conformance/vectors/signing/approval-digest.jsonl) pin both schemas. The checks are
   `approval_digest_vectors_contract`, `older_approval_digests_are_unchanged` and
   `a_schema_2_request_approves_nothing_and_shows_what_changed` in
@@ -544,6 +546,9 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
   - A flag such as `--legacy-rows` gives the name without its dashes.
   - Other names must look like code: they hold `_`, `-`, a digit, or a capital letter after the first character.
   - A name has at least 4 characters. The search uses the first 32 names.
+  - A name from the stop list is not searched: `json`, `session`, `schema`, `contract`, `test`, `run` and `step`, in
+    any letter case. A test file that holds only such words is not a hint. A longer name such as `json_out` is
+    still searched.
 - The core searches the test files committed at `HEAD` for each name as literal text. It skips `.adlc/`.
 - It refuses the step when a found file is neither listed under `## Changed tests` nor kept under `### Test plan` as
   ``Unchanged: `<test file>`: <reason>``. A kept line needs a reason.
@@ -2834,7 +2839,9 @@ Exit codes and line order:
 - `OK`, when printed, is always the last line.
 
 When `opencode` is not an executable file on doctor's PATH, doctor prints an `opencode: note:` line after the plugin
-lines. It still installs the plugin. The line does not fail doctor.
+lines. The line does not fail doctor. Doctor then installs nothing under the OpenCode config folder and prints
+`plugin: skipped (opencode is not on PATH…)` in place of the plugin lines. A plugin that is already installed is still
+refreshed.
 
 **Eval config.** When `ADLC_NEXT_EVAL` is set (§7.5), doctor prints an `eval` line before the role lines. It loads the
 config with the same checks as an eval process. These include the key file and the `ssh-keygen` read of the key.
@@ -2877,6 +2884,14 @@ first line of doctor is:
 - The line does not fail doctor.
 
 When `commit.gpgsign` is set, doctor prints a `git-signing: note:` line after the prerequisite checks.
+
+**Signing-email warning.** When `.adlc/config.json` has `signing.mode` `git` and a `signing.emailDomain`, doctor
+compares `git config user.email` with the domain, as the gate does. A mismatch or an unset email prints a
+`git-signing: warning:` line after the prerequisite checks. The line names the email and the domain, and ends with
+`Fix: git config user.email <name>@<domain>, …`.
+
+- Doctor prints no line when signing is `unsigned`, when no domain is set, or when the config cannot be read.
+- The line does not fail doctor. `git-signing: ok` keeps its meaning: git has a signing key.
 
 **Signing-key note.** The `signing: note:` line names the signing-key limit of §8 (Not a security boundary). It then
 names the key that git signs with, from `user.signingkey` and `gpg.format`, and ends with
@@ -5056,7 +5071,8 @@ The core finds the reference by these rules:
 
 The core reads the issue by these rules:
 
-- It calls `gh issue view` without prompts and caps the read.
+- It calls `gh api repos/<owner>/<repo>/issues/<N>` and `.../comments` without prompts and caps the read. These are
+  REST calls. It does not use `gh issue view`, which needs GraphQL.
 - It finds `gh` through the trusted lookup (§7.3, trusted programs). `ADLC_NEXT_GH` selects the executable instead, as for the
   credential lookup.
 - When no trusted `gh` is found, the reason keeps the lookup's own message and next action. These name the skipped
@@ -7479,8 +7495,8 @@ When `hook.mjs` cannot run the core, it applies the rule of "When the core canno
   `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS and
   `C:\Program Files\ClaudeCode\managed-settings.json` on Windows.
 
-When none of them names `adlc-next`, doctor prints nothing for Claude Code. Otherwise it prints one line, and the line
-does not fail doctor. A hook runs an event only when all of these are true:
+Doctor always prints one `claude-code-hooks:` line, and the line does not fail doctor. When none of the files names
+`adlc-next`, the line says `not installed`. A hook runs an event only when all of these are true:
 
 - No file sets `disableAllHooks` to `true`.
 - Its group has no matcher, an empty matcher or `*`.
@@ -7491,6 +7507,8 @@ does not fail doctor. A hook runs an event only when all of these are true:
 
 The line is one of:
 
+- `claude-code-hooks: not installed. …` when no file names `adlc-next`. The line says that a person runs
+  `adlc-next enable` before the Claude Code session starts.
 - `claude-code-hooks: ok (<files>)` when the files together run all three events.
 - `claude-code-hooks: not active: disableAllHooks is true in <file>…` when a file turns the hooks off.
 - `claude-code-hooks: not active: <Claude Code event>: <reason>; … in <files>. Fix: …` when a hook names
@@ -9471,17 +9489,20 @@ committer email is in the organisation's email domain. The project stores no key
 - The run log also gets a `plan-approved` event with `source`, `commit`, `planCommit` and `digest`. `planCommit` is
   the repository HEAD at approval (§4).
 - A `plan-approval` without exactly one `person` actor is evidence only (`approval-by-run`).
-- Approval binds the ticket, the preceding statement, and two evidence entries, in this order:
-  `{name: "approved-plan", digest: Covered::hash()}` and `{name: "approved-checks", digest: <checks digest>}`. Changed
-  covered text voids the approval.
+- Approval binds the ticket, the preceding statement, and three evidence entries, in this order:
+  `{name: "approved-plan", digest: Covered::hash()}`, `{name: "approved-checks", digest: <checks digest>}` and
+  `{name: "approval-schema", digest: "adlc.approval/3"}`. Changed covered text voids the approval.
+- The `approval-schema` entry names the schema of the `approved-plan` digest (§4, "Approval schema"). Its `digest`
+  field holds the schema name, not a hash.
 - The checks digest is [`checks_hash`](../crates/adlc-ticket/src/approval.rs) of `spec.md` at approval. It is SHA-256
   over `adlc.approved-checks/1`, the number of checks, and each check's number and command in number order. Each part
   is prefixed with its length.
-- An approval from a remote decision has a third entry, `{name: "remote-decision", digest: <record digest>}`. The
+- An approval from a remote decision has a fourth entry, `{name: "remote-decision", digest: <record digest>}`. The
   record is strict JSON in the run's evidence ref: `schema` `adlc.remote-record/1`, the decision's `id`, and the
   decision file and its signature as text in `decision` and `signature`.
-- An approval written before `approved-checks` existed has only `approved-plan`. Any other evidence shape is not a
-  plan approval of the current text.
+- An approval written before `approved-checks` existed has only `approved-plan`. An approval written before
+  `approval-schema` existed has `approved-plan` and `approved-checks`. Both older shapes stay valid. Any other evidence
+  shape is not a plan approval of the current text.
 - The approval's `signals` field records the run's signals at approval. These are the signals that the approval
   covers. An existing-work approval always records `existing-work`.
 - An older approval records only `existing-work`, or no signal. So it covers no `trust-root-change` or
@@ -9569,6 +9590,8 @@ publication probe finds this before planning starts.
 - It does not use `git push --dry-run`. A dry run never reaches the server's ref rules.
 - Each git call has 30 s. The core kills git when the limit passes.
 - The probe writes no local ref.
+- The probe tries to delete its ref after every push, also when the push was refused or did not finish. It tries
+  once. When origin keeps the ref, the probe result names the ref once and gives the command that deletes it.
 
 `start` runs the probe at its publication point when origin is configured, also when the run has no refs yet:
 
@@ -10096,7 +10119,7 @@ The [gate tests](../crates/adlc-gate/tests/gate.rs) cover these rules.
 A plan approval with `Adlc-Approval-Source: remote` counts as an owner approval only when its remote decision holds
 against the trusted base. The gate checks each such approval:
 
-- Its evidence is exactly `approved-plan`, `approved-checks` and `remote-decision`. An approval that has one of the
+- Its evidence is exactly `approved-plan`, `approved-checks`, `approval-schema` and `remote-decision`. An approval that has one of the
   source and the `remote-decision` entry without the other does not hold.
 - The record in the run's evidence ref has the digest of its entry, the schema `adlc.remote-record/1`, and the id of
   its decision file.
@@ -10165,18 +10188,34 @@ Plan approval freezes the Appendix checks (§4). The gate reads the latest passi
 
 The gate compares the `approved-plan` digest with the plan at head: the spec at head and the ticket at head (§4).
 
-| `approved-plan` | Result |
-|---|---|
-| Equals the schema 3 digest | The approval covers the plan |
-| Equals the schema 2 digest, statement `time` before `2026-12-08T00:00:00Z` | The approval covers the plan |
-| Any other digest or time | A finding: the approval does not cover the plan |
+| `approval-schema` | `approved-plan` | Result |
+|---|---|---|
+| None, or `adlc.approval/3` | Equals the schema 3 digest | The approval covers the plan |
+| None, or `adlc.approval/2` | Equals the schema 2 digest, statement `time` before `2026-12-08T00:00:00Z` | The approval covers the plan |
+| `adlc.approval/N`, N above 3 | Any | A finding: the schema is newer than this gate |
+| Any | Any other digest or time | A finding: the approval does not cover the plan |
+
+The finding for a newer schema names the schema and the gate as the thing to update:
+
+```text
+Approval schema adlc.approval/4 is newer than this gate; update adlc-next on the gate.
+```
 
 - The cutoff is `APPROVAL_V3_SINCE` in [`checks.rs`](../crates/adlc-gate/src/checks.rs). Approvals from that time on
   must cover the ticket's `tests` field.
 - A `time` that is not `YYYY-MM-DDTHH:MM:SSZ` is never before the cutoff.
 - The same rules apply to the plan approval that a config-only exception reads (§6).
-- The conformance checks are `a_schema_2_plan_digest_passes_only_before_the_cutoff_contract` and
-  `a_tests_change_after_approval_fails_the_gate_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+- N is a decimal number without leading zeros. Any other schema name gives the finding that the approval does not
+  cover the plan.
+- The rules are [`plan_verdict`](../crates/adlc-ticket/src/approval.rs).
+  [The approval evidence vectors](../conformance/vectors/signing/approval-evidence.jsonl) pin the old and the new
+  evidence shapes. The check is `approval_evidence_vectors_contract` in
+  [`approval.rs`](../crates/adlc-ticket/tests/approval.rs).
+- The conformance checks are `a_schema_2_plan_digest_passes_only_before_the_cutoff_contract`,
+  `a_tests_change_after_approval_fails_the_gate_contract`,
+  `approval_evidence_that_names_its_schema_passes_contract`,
+  `a_digest_of_another_schema_than_the_named_one_fails_contract` and
+  `a_newer_approval_schema_names_the_gate_update_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
 
 The finding for changed checks is:
 
@@ -10987,8 +11026,7 @@ for other repository keys.
 
 Each active pack is named in the closing statement, with the digest of its data (§9.2, "Rule pack evidence").
 
-Team prose stays in `REVIEW.md`. It goes to the planner, the builder and the reviewers for the directories that a
-change touches.
+Team prose stays in `REVIEW.md`. The rules are in "Team rules" below.
 
 The built-in accessibility pack is prose only. The core appends it only to accessibility system instructions. Its
 reference is WCAG 2.2 AA. It covers:
@@ -11003,6 +11041,43 @@ reference is WCAG 2.2 AA. It covers:
 - heading order;
 - reduced motion;
 - target size.
+
+#### Team rules
+
+Team rules are the prose in `REVIEW.md` files and the files that they import. The core reads them from the run's base
+commit only. A change never changes the rules that plan, build or review it. This holds for edits in the working tree,
+edits on the branch and new files.
+
+| Role | Rule files | Where the role gets them |
+|---|---|---|
+| Reviewers | The `REVIEW.md` in each ancestor folder of a changed path | The review packet's `guides`, by path |
+| Planner and builder | Every `REVIEW.md` in the base | `team-rules.md` in the run's state folder |
+
+- The planner and the builder start before the changed paths are known, so they get every `REVIEW.md`.
+- The core writes `team-rules.md` from the base each time it dispatches the planner or the builder. The last line
+  of the brief names the file: ``Team rules (run base): `<path>`.``
+- The file names the base commit. It says that edits in the working tree or on the branch do not apply.
+- If the core cannot read the base, it refuses the dispatch with `state-io`. It never falls back to the working tree.
+
+Imports:
+
+- A word `@<path>.md` outside code spans and fenced code blocks imports that file. Mail addresses are not imports.
+- The path is relative to the folder of the file that holds the word.
+- An imported file can import more files. The core reads each file once.
+- The core reads each import from the base commit, like the rule files.
+- One set of rules imports at most 8 files and at most 150 KB of imported text.
+- A path must stay inside the repository. The core skips an absolute path, a `~` path and a path that goes above
+  the repository root.
+- The core never follows a symlink. It skips a symlinked `REVIEW.md`, a symlinked import and a path through a
+  symlinked folder.
+- The core never imports a path that the read rules block: `.adlc/`, `.git/` and the names of the secret file name
+  rules (§11.3, "Secret file names"). The list is `BLOCKED_READS` in [`rules.rs`](../crates/adlc-review/src/rules.rs).
+- The core skips a file that is not UTF-8 text.
+
+A skipped rule file or import gets one notice line, which names the file and the reason. A skip never blocks a review.
+The review packet lists the notices in `ruleNotices`, and leaves the field out when there are none. `team-rules.md`
+lists them under `## Notices`. The cases are in
+[`team-rules.jsonl`](../conformance/vectors/review/team-rules.jsonl).
 
 ### 11.3 Lint rules
 
@@ -11945,6 +12020,39 @@ config (§7.5). No repository strength or effort override applies to it.
   - The lock is best effort. When the core cannot open or take the lock file, it prints a warning and runs the
     check without the lock. `doctor` prints a `machine-lock: warning` line when it cannot open the lock files.
   - The lock is released when the check ends, before a judge reads the diff.
+
+#### The run's writer
+
+Each save of `state.json` records the core build that wrote it, in `writer`:
+
+- `version`: the core version, such as `0.1.0-alpha.6`.
+- `build`: the build identity. It is the version plus the build commit (`+commit.<sha>`), or plus a fingerprint of the
+  binary (`+binary.<hash>`) when the build has no commit. The mutation cache key uses the same identity
+  ([`binary_version`](../crates/adlc-packs/src/lib.rs)).
+- `commitTime`: the build commit time in Unix seconds. Only a branch build has it.
+
+Before the core uses a run for a request, it compares `writer` with its own build
+([`writer.rs`](../crates/adlc-core/src/writer.rs)):
+
+| `writer` | Result |
+|---|---|
+| Missing: the state is from a core before the field existed | Accepted |
+| A lower or equal version, by semantic version precedence | Accepted |
+| The same version, both with a `commitTime`, and a later one | `core-too-old` |
+| A higher version | `core-too-old` |
+| Not an object with string `version` and `build`, and an optional whole `commitTime` | `state-unreadable` |
+
+- A version that is not a semantic version cannot be ordered and is accepted.
+- The `core-too-old` next action is `Update adlc-next to ≥ X`. X is the writer's version, or its build when the
+  versions are equal.
+- The core makes this check before the step table check. So an older core never moves a newer core's run to its own
+  step table.
+- A save does not replace a `state.json` whose writer is newer. It fails with the same text.
+- A save that would change only `writer` leaves `state.json` as it is. So the rollback of a refused request changes no
+  file, whichever build of the same version wrote the run last.
+- The conformance checks are `each_save_records_the_core_version_and_build_contract` and
+  `a_core_older_than_the_run_writer_refuses_contract` in
+  [`run_writer.rs`](../crates/adlc-core/tests/run_writer.rs).
 
 #### Check command groups
 

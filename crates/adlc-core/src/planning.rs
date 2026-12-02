@@ -148,6 +148,7 @@ pub(crate) fn issue_brief(
         template,
         context: "",
         title_rule,
+        rules: "",
     };
     issue_brief_with_links(dispatch, run, request, state_dir, ticket_shape, text)
 }
@@ -165,6 +166,7 @@ pub(crate) fn issue_brief_with_links(
         template,
         context: links,
         title_rule,
+        rules,
     } = text;
     let context = if links.is_empty() {
         format!(
@@ -184,6 +186,7 @@ pub(crate) fn issue_brief_with_links(
             template,
             context: &context,
             title_rule,
+            rules,
         },
     )
 }
@@ -208,6 +211,7 @@ pub(crate) fn brief_with_issue_context(
         template,
         context,
         title_rule,
+        rules,
     } = text;
     let render = |template| {
         dispatch.brief_with_context(
@@ -219,6 +223,7 @@ pub(crate) fn brief_with_issue_context(
                 template,
                 context,
                 title_rule,
+                rules,
             },
         )
     };
@@ -801,6 +806,12 @@ pub fn approval_statement(
                     name: "approved-checks".into(),
                     digest: checks,
                 },
+                // The schema of the `approved-plan` digest, so a gate that does
+                // not know it can say so (contract §9.3).
+                EvidenceRef {
+                    name: APPROVAL_SCHEMA_EVIDENCE.into(),
+                    digest: adlc_ticket::approval::SCHEMA.into(),
+                },
             ],
             tool: Tool {
                 version: crate::version().into(),
@@ -1232,6 +1243,7 @@ pub(crate) mod tests {
                     template: &template,
                     context: "",
                     title_rule,
+                    rules: "",
                 },
             )
         }
@@ -1405,6 +1417,7 @@ pub(crate) mod tests {
                             template: &template,
                             context: links,
                             title_rule,
+                            rules: "",
                         };
                         let with_issue =
                             issue_brief_with_links(&dispatch, RUN, "", state_dir, shape, text);
