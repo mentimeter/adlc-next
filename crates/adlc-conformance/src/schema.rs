@@ -1613,6 +1613,25 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "packs/visual-check.jsonl",
+        id_prefix: "visual-check.",
+        fields: &[
+            req("kind", Ty::OneOf(&["compare", "ladder"])),
+            // compare: the synthetic images of each side, one per retake.
+            opt("base", Ty::List),
+            opt("head", Ty::List),
+            opt("tolerance", Ty::Obj),
+            opt("masks", Ty::List),
+            // ladder: packs.visual-check, whether the storybook pack is on, and the tree.
+            opt("settings", Ty::Obj),
+            opt("storybook", Ty::Bool),
+            opt("files", Ty::StrList),
+            opt("changed", Ty::StrList),
+            req("expect", Ty::Obj),
+        ],
+        check: check_visual_check_vector,
+    },
+    Spec {
         file: "signals/approval.jsonl",
         id_prefix: "approval.",
         fields: &[
@@ -2671,6 +2690,114 @@ fn check_serve(v: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn check_visual_image(image: &Value) -> Result<(), String> {
+    check_fields(
+        image,
+        &[
+            req("size", Ty::List),
+            req("fill", Ty::List),
+            opt("set", Ty::List),
+            opt(
+                "encoding",
+                Ty::OneOf(&["rgba", "rgb", "gray", "palette", "rgba16"]),
+            ),
+        ],
+        "image",
+    )?;
+    let bytes = |value: &Value, len: usize, max: u64| {
+        value.as_array().is_some_and(|list| {
+            list.len() == len && list.iter().all(|n| n.as_u64().is_some_and(|n| n <= max))
+        })
+    };
+    if !bytes(&image["size"], 2, 64) || !bytes(&image["fill"], 4, 255) {
+        return Err("an image has size [width, height] up to 64 and fill [r, g, b, a]".into());
+    }
+    let set = image.get("set").and_then(Value::as_array);
+    if set.is_some_and(|set| set.iter().any(|pixel| !bytes(pixel, 6, 255))) {
+        return Err("each set entry is [x, y, r, g, b, a]".into());
+    }
+    Ok(())
+}
+
+fn check_visual_check_vector(v: &Value) -> Result<(), String> {
+    let has = |name: &str| v.get(name).is_some();
+    let compare = ["base", "head", "tolerance", "masks"];
+    let ladder = ["settings", "storybook", "files", "changed"];
+    let (own, other) = if v["kind"] == "compare" {
+        (compare, ladder)
+    } else {
+        (ladder, compare)
+    };
+    if let Some(field) = other.iter().find(|field| has(field)) {
+        return Err(format!("{field} does not belong to kind {}", v["kind"]));
+    }
+    if v["kind"] == "compare" {
+        if !has("base") || !has("head") {
+            return Err("a compare vector needs base and head".into());
+        }
+        for image in ["base", "head"]
+            .iter()
+            .flat_map(|side| v[*side].as_array().unwrap())
+        {
+            check_visual_image(image)?;
+        }
+        if let Some(tolerance) = v.get("tolerance") {
+            check_fields(
+                tolerance,
+                &[req("pixels", Ty::Count), req("channel", Ty::Count)],
+                "tolerance",
+            )?;
+        }
+        for mask in v
+            .get("masks")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            check_fields(
+                mask,
+                &[
+                    req("x", Ty::Count),
+                    req("y", Ty::Count),
+                    req("width", Ty::Count),
+                    req("height", Ty::Count),
+                ],
+                "mask",
+            )?;
+        }
+        check_fields(
+            &v["expect"],
+            &[
+                req(
+                    "outcome",
+                    Ty::OneOf(&["same", "changed", "added", "removed", "flaky"]),
+                ),
+                req("changedPixels", Ty::CountOrNull),
+            ],
+            "expect",
+        )
+    } else {
+        if let Some(field) = own.iter().find(|field| !has(field)) {
+            return Err(format!("a ladder vector needs {field}"));
+        }
+        check_fields(
+            &v["expect"],
+            &[
+                req("rung", Ty::OneOf(&["stories", "preview", "none"])),
+                opt("targets", Ty::StrList),
+                opt("reason", Ty::NonEmptyStr),
+            ],
+            "expect",
+        )?;
+        if (v["expect"]["rung"] == "none") != v["expect"].get("reason").is_some()
+            || v["expect"].get("reason").is_some() == v["expect"].get("targets").is_some()
+        {
+            return Err("rung none names a reason; the other rungs name targets".into());
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

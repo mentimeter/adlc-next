@@ -1,0 +1,6 @@
+{
+  "schema": "adlc.visual-check-pack/1",
+  "rules": ["changed", "flaky"],
+  "retakes": 3,
+  "tolerance": { "pixels": 0, "channel": 0 }
+}

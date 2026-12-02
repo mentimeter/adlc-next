@@ -103,6 +103,29 @@ story, and that the stories build and pass their tests. Add it to `use` and set 
 - Keep the build output in a folder that Git ignores.
 - [Contract §11.2, "Storybook pack"](contract.md#storybook-pack) has the exact rules.
 
+The `visual-check` pack is opt-in too. It compares screenshots of the run base and of the change. Its commands capture
+the screenshots as PNG files; the core compares the pixels and stores the files as evidence. Add it to `use`:
+
+```json
+{
+  "packs": {
+    "use": ["accessibility", "rust-lint", "typescript-lint", "visual-check"],
+    "visual-check": {
+      "preview": { "command": "npm run capture-pages", "pages": ["/", "/settings"] },
+      "retakes": 3,
+      "tolerance": { "pixels": 0, "channel": 0 }
+    }
+  }
+}
+```
+
+- `stories` captures Storybook stories. It needs the `storybook` pack.
+- `preview` captures pages of a running preview. `masks` hides animated areas from the comparison.
+- A shot that differs between its own retakes is flaky. It gives a warning, not a failure.
+- When no capture applies, the run records that the check did not run, with the reason. It asks no person.
+- Running the capture commands is not built yet, so each run records that the check did not run.
+- [Contract §11.2, "Visual-check pack"](contract.md#visual-check-pack) has the exact rules.
+
 ### Signals
 
 You can add paths to the `sensitive-code` and `trust-root-change` signals. You cannot remove built-in paths.

@@ -75,6 +75,7 @@ mod timing;
 mod uninstall_binary;
 pub mod update;
 pub mod verbs;
+mod visual_step;
 pub mod waive;
 pub mod worktree;
 pub mod writer;

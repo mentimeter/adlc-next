@@ -376,12 +376,23 @@ fn static_checks(ctx: &CheckCtx) -> Outcome {
             };
         }
     }
-    check_build_mode(
+    let outcome = check_build_mode(
         ctx,
         "static-checks",
         steps::static_checks,
         steps::static_checks_after_review,
-    )
+    );
+    // The opt-in visual-check pack records its statement after the checks pass (§11.2).
+    if ctx.on_done
+        && matches!(outcome, Outcome::Pass)
+        && let Err(refusal) = crate::visual_step::record(ctx)
+    {
+        return Outcome::NotReady {
+            message: refusal.message,
+            next: refusal.next,
+        };
+    }
+    outcome
 }
 fn check_build_mode(
     ctx: &CheckCtx,

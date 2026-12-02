@@ -27,6 +27,7 @@ mod sha;
 mod sign;
 mod statement;
 mod time;
+pub mod visual;
 mod waiver;
 pub use not_run::{NotRun, not_run};
 pub use waiver::{WAIVABLE_STEPS, WAIVED_PREFIX, WAIVER_STEP, WaiverTarget, waived, waiver_target};
