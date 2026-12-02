@@ -1958,7 +1958,7 @@ that limit.
 `result.json` saves `baselineMs` under the same cache key as the outcomes, before mutants run. So later `done` calls
 reuse the unchanged passing baseline and give mutants nearly the whole budget. The cache key includes:
 
-- the build identity of the binary: its crate version with the build commit, or with a hash of the running binary when
+- the build identity of the binary: its crate version with the build commit, or with a fingerprint of the running binary when
   the build has no commit. A release build sets the commit in `ADLC_BUILD_COMMIT`. The crate version alone is never the
   identity,
 - the source snapshot,

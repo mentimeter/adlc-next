@@ -16,7 +16,7 @@ pub mod trace;
 
 /// The identity of this build, for cache keys: the crate version plus the
 /// build commit that a release build bakes in (`ADLC_BUILD_COMMIT`). Without a
-/// commit it is the crate version plus a hash of the running binary. It never
+/// commit it is the crate version plus a fingerprint of the running binary. It never
 /// is the crate version alone, so a branch build or a local build does not
 /// share a cache with a release.
 pub(crate) fn binary_version() -> &'static str {
@@ -32,12 +32,38 @@ fn build_identity(commit: Option<&str>, binary_hash: impl FnOnce() -> String) ->
     }
 }
 
+/// A cheap fingerprint of the running binary: its size, its modification time
+/// and its first and last megabyte. Hashing every byte of a large debug binary
+/// takes seconds, and this runs before the first mutation step of each process.
+/// Two builds of different code differ in size, time or code near the ends.
 fn hash_of_running_binary() -> String {
     use sha2::{Digest, Sha256};
-    let bytes = std::env::current_exe().and_then(std::fs::read);
-    // An unreadable binary still gets a value that no readable build shares.
-    let digest = Sha256::digest(bytes.unwrap_or_else(|e| format!("unreadable:{e}").into_bytes()));
-    adlc_evidence::lower_hex(&digest)
+    use std::io::{Read, Seek, SeekFrom};
+    const SAMPLE: u64 = 1 << 20;
+    let mut hash = Sha256::new();
+    let sampled = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::open(std::env::current_exe()?)?;
+        let meta = file.metadata()?;
+        hash.update(meta.len().to_le_bytes());
+        if let Ok(time) = meta.modified()
+            && let Ok(since) = time.duration_since(std::time::UNIX_EPOCH)
+        {
+            hash.update(since.as_nanos().to_le_bytes());
+        }
+        let mut buf = Vec::new();
+        file.by_ref().take(SAMPLE).read_to_end(&mut buf)?;
+        hash.update(&buf);
+        buf.clear();
+        file.seek(SeekFrom::Start(meta.len().saturating_sub(SAMPLE)))?;
+        file.read_to_end(&mut buf)?;
+        hash.update(&buf);
+        Ok(())
+    })();
+    if let Err(error) = sampled {
+        // An unreadable binary still gets a value that no readable build shares.
+        hash.update(format!("unreadable:{error}"));
+    }
+    adlc_evidence::lower_hex(&hash.finalize())
 }
 
 #[cfg(test)]
