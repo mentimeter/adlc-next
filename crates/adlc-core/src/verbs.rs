@@ -341,10 +341,14 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "enable",
         aliases: &[],
-        flags: &[flag("--project")],
+        flags: &[
+            flag("--project"),
+            valued("--only", Values::Fixed(&["claude-code", "opencode"])),
+        ],
         args: &[],
         help: "  enable                  enable the OpenCode integration and the Claude Code hooks
-  enable --project        also add the Claude Code hooks to this repository's .claude/settings.json",
+  enable --project        also add the Claude Code hooks to this repository's .claude/settings.json
+  enable --only claude-code|opencode  install one adapter only; the other stays as it is",
     },
     Verb {
         name: "disable",
