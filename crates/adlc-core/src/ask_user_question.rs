@@ -1,0 +1,547 @@
+//! Owner questions through Claude Code's `AskUserQuestion` tool (contract 7.2 and 8).
+//!
+//! The packet carries the exact prompt. The adapter's `post-tool-use` hook gives
+//! the completed prompt back to the core, which binds each answer to an open
+//! question only when the prompt is the core's own rendering of it.
+use crate::state::{self, Question, RunState, RunStatus};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::Path;
+
+/// The Claude Code tool name.
+pub const TOOL: &str = "AskUserQuestion";
+/// The capability that an adapter reports when it has the tool and its hook.
+pub const CAPABILITY: &str = "askUserQuestion";
+/// The limits of the tool's input.
+pub const MAX_QUESTIONS: usize = 4;
+pub const MIN_OPTIONS: usize = 2;
+pub const MAX_OPTIONS: usize = 4;
+pub const MAX_HEADER: usize = 12;
+/// The header of a handover whose id is longer than [`MAX_HEADER`].
+pub const HANDOVER_HEADER: &str = "Handover";
+/// The header of the plan approval notice. Never `Plan approval`.
+pub const APPROVAL_HEADER: &str = "Plan review";
+/// The core-owned file in the run folder that says why the hook bound nothing.
+pub const REFUSAL_FILE: &str = "ask-refusal.json";
+/// The option labels of the plan approval notice.
+pub const WILL_APPROVE: &str = "I will approve";
+pub const CHANGE_PLAN: &str = "Change the plan";
+
+/// Whether the run's adapter reported the tool, for a real open run.
+pub fn reported(st: &RunState) -> bool {
+    !st.eval && st.status == RunStatus::Open && st.capabilities.get(CAPABILITY) == Some(&true)
+}
+
+/// Whether the prompt asks `q` at the open step `step`, and its hook answers it.
+/// Planner questions qualify at `questions` while away answers are off. Handovers
+/// qualify at any step, except the review handovers, whose decisions need the
+/// owner's confirmation page.
+pub fn answerable(q: &Question, step: &str, away_off: &dyn Fn() -> bool) -> bool {
+    if crate::answer_choice::is_planner_question(&q.id) {
+        return step == "questions" && away_off();
+    }
+    q.id.strip_prefix(crate::engine::HANDOVER_PREFIX)
+        .is_some_and(|step| !step.is_empty() && !crate::second_opinion_step::review_like(step))
+}
+
+/// True when personal settings load with away answers off.
+pub fn away_off() -> bool {
+    crate::settings::Settings::load().is_ok_and(|settings| settings.owner_away == "off")
+}
+
+/// The prompt entry for `q`, or `None` when the tool cannot ask it unchanged:
+/// fewer than two or more than four options, an empty option, or an id that
+/// fits no header.
+pub fn entry(q: &Question) -> Option<Value> {
+    if !(MIN_OPTIONS..=MAX_OPTIONS).contains(&q.options.len())
+        || q.options.iter().any(|option| option.trim().is_empty())
+        || q.text.trim().is_empty()
+    {
+        return None;
+    }
+    let handover = q.id.starts_with(crate::engine::HANDOVER_PREFIX);
+    let (header, text) = if q.id.chars().count() <= MAX_HEADER {
+        (q.id.clone(), q.text.clone())
+    } else if handover {
+        (
+            HANDOVER_HEADER.to_string(),
+            format!("{}\n\nQuestion id: {}", q.text, q.id),
+        )
+    } else {
+        return None;
+    };
+    Some(json!({
+        "question": text,
+        "header": header,
+        "options": crate::engine::question_options(q),
+        "multiSelect": false,
+    }))
+}
+
+/// The questions that the next prompt asks, as (id, entry), and the ids of
+/// answerable questions that the tool cannot ask, which go to chat. At most
+/// [`MAX_QUESTIONS`] are asked; later ones wait for the next packet.
+pub fn plan(
+    st: &RunState,
+    step: &str,
+    away_off: &dyn Fn() -> bool,
+) -> (Vec<(String, Value)>, Vec<String>) {
+    let mut asked: Vec<(String, Value)> = Vec::new();
+    let mut chat = Vec::new();
+    for q in st
+        .questions
+        .iter()
+        .filter(|q| answerable(q, step, away_off))
+    {
+        match entry(q) {
+            // The tool keys answers by question text, so a repeated text goes to chat.
+            Some(entry)
+                if asked
+                    .iter()
+                    .any(|(_, other)| other["question"] == entry["question"]) =>
+            {
+                chat.push(q.id.clone())
+            }
+            Some(entry) if asked.len() < MAX_QUESTIONS => asked.push((q.id.clone(), entry)),
+            Some(_) => {}
+            None => chat.push(q.id.clone()),
+        }
+    }
+    (asked, chat)
+}
+
+/// Why the hook last bound nothing, while a question that it names is still open.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Refused {
+    pub reason: String,
+    pub questions: Vec<String>,
+}
+
+pub fn read_refusal(dir: &Path) -> Option<Refused> {
+    let bytes = std::fs::read(dir.join(REFUSAL_FILE)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub fn write_refusal(dir: &Path, refused: &Refused) -> std::io::Result<()> {
+    state::save_json_atomic(dir, REFUSAL_FILE, refused)
+}
+
+pub fn clear_refusal(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(REFUSAL_FILE));
+}
+
+/// The packet field for the open answerable questions, or `None`.
+pub fn packet(st: &RunState, step: &str, dir: &Path) -> Option<Value> {
+    if !reported(st) {
+        return None;
+    }
+    let (asked, chat) = plan(st, step, &away_off);
+    if asked.is_empty() {
+        return None;
+    }
+    let ids: Vec<&String> = asked.iter().map(|(id, _)| id).collect();
+    let mut field = json!({
+        "tool": TOOL,
+        "args": {"questions": asked.iter().map(|(_, entry)| entry.clone()).collect::<Vec<_>>()},
+        "questionIds": ids,
+        "answeredBy": "hook",
+        "chat": chat,
+    });
+    if let Some(refused) = read_refusal(dir)
+        && refused
+            .questions
+            .iter()
+            .any(|id| st.questions.iter().any(|q| &q.id == id))
+    {
+        field["refused"] = json!(refused.reason);
+    }
+    Some(field)
+}
+
+/// The instruction for [`packet`].
+pub fn instruction(field: &Value) -> String {
+    let mut text = String::new();
+    if let Some(reason) = field["refused"].as_str() {
+        text.push_str(&format!(
+            "The adlc-next hook recorded nothing from the last prompt: {reason} Show the prompt again. "
+        ));
+    }
+    text.push_str("Ask the owner with the AskUserQuestion tool: call it with askUserQuestion.args exactly, with no change to any text, header, option or order, and with no answers field. The adlc-next hook submits the owner's answers to the core for you, so do not call answer for them. After the prompt, call next.");
+    if field["chat"]
+        .as_array()
+        .is_some_and(|chat| !chat.is_empty())
+    {
+        text.push_str(" The tool cannot ask the questions in askUserQuestion.chat: ask those in chat and relay the answers with answer.");
+    }
+    text.push_str(" Only if the owner dismisses the prompt or replies in chat instead, ask in chat and relay their words with answer.");
+    text
+}
+
+/// The notice prompt for an open plan approval. Its answer approves nothing,
+/// and the hook submits nothing for it.
+pub fn approval_notice(st: &RunState) -> Option<Value> {
+    if !reported(st) || !st.questions.iter().any(|q| q.id.starts_with("approval-")) {
+        return None;
+    }
+    let question = "adlc-next waits for your approval of the plan. This prompt approves nothing. Approve the plan with `adlc-next approve` in a terminal in this repository, or with the `approve --remote` command that the agent gives you. What do you want to do?";
+    Some(json!({
+        "tool": TOOL,
+        "args": {"questions": [{
+            "question": question,
+            "header": APPROVAL_HEADER,
+            "options": [
+                {"label": WILL_APPROVE, "description": "You approve with adlc-next approve or approve --remote. Then the agent calls next."},
+                {"label": CHANGE_PLAN, "description": "You tell the agent what to change. The planner revises the plan."},
+            ],
+            "multiSelect": false,
+        }]},
+        "answeredBy": "agent",
+    }))
+}
+
+/// The instruction for [`approval_notice`].
+pub const APPROVAL_NOTICE_INSTRUCTION: &str = "After you show the approval request in chat, call the AskUserQuestion tool with askUserQuestion.args exactly, so the owner gets a notification. Its answer approves nothing, and the hook submits nothing for it. On `I will approve`, give the owner the approval commands and end your turn. On `Change the plan` or other words, use the change flow.";
+
+/// One prompt entry that matches an open answerable question.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bound {
+    pub id: String,
+    pub text: String,
+    pub labels: Vec<String>,
+}
+
+/// Binds each entry of the completed prompt's `questions` to an open answerable
+/// question. Every entry must be the core's exact rendering of a different one.
+/// Otherwise nothing binds, and the error says why.
+pub fn bind(
+    st: &RunState,
+    step: &str,
+    asked: &Value,
+    away_off: &dyn Fn() -> bool,
+) -> Result<Vec<Bound>, String> {
+    let Some(entries) = asked.as_array().filter(|entries| !entries.is_empty()) else {
+        return Err("The prompt holds no questions.".into());
+    };
+    if entries.len() > MAX_QUESTIONS {
+        return Err(format!(
+            "The prompt holds more than {MAX_QUESTIONS} questions."
+        ));
+    }
+    let open: Vec<(&Question, Value)> = st
+        .questions
+        .iter()
+        .filter(|q| answerable(q, step, away_off))
+        .filter_map(|q| entry(q).map(|entry| (q, entry)))
+        .collect();
+    let mut bound: Vec<Bound> = Vec::new();
+    for asked in entries {
+        let mut asked = asked.clone();
+        // Claude Code fills a missing `multiSelect` with false.
+        if let Some(object) = asked.as_object_mut() {
+            object.entry("multiSelect").or_insert(json!(false));
+        }
+        let Some((q, _)) = open.iter().find(|(_, entry)| *entry == asked) else {
+            return Err(mismatch(st, &open, &asked));
+        };
+        if bound.iter().any(|b| b.id == q.id) {
+            return Err(format!("The prompt asks question {} twice.", q.id));
+        }
+        bound.push(Bound {
+            id: q.id.clone(),
+            text: asked["question"].as_str().unwrap_or_default().to_string(),
+            labels: q.options.clone(),
+        });
+    }
+    Ok(bound)
+}
+
+/// Why `asked` matches no open question, named by the question that its header or
+/// its id line names, when there is one.
+fn mismatch(st: &RunState, open: &[(&Question, Value)], asked: &Value) -> String {
+    let header = asked["header"].as_str().unwrap_or_default();
+    let text = asked["question"].as_str().unwrap_or_default();
+    let named = text
+        .rsplit_once("\n\nQuestion id: ")
+        .map(|(_, id)| id)
+        .unwrap_or(header);
+    if let Some((q, entry)) = open
+        .iter()
+        .find(|(q, entry)| q.id == named || entry["question"] == asked["question"])
+    {
+        let parts: Vec<&str> = ["question", "header", "options", "multiSelect"]
+            .into_iter()
+            .filter(|key| entry.get(*key) != asked.get(*key))
+            .collect();
+        let parts = if parts.is_empty() {
+            "fields".to_string()
+        } else {
+            parts.join(", ")
+        };
+        return format!(
+            "The prompt for question {} is not the core's text: its {parts} differ.",
+            q.id
+        );
+    }
+    let core_id = crate::answer_choice::is_planner_question(named)
+        || named.starts_with(crate::engine::HANDOVER_PREFIX);
+    if core_id && !st.questions.iter().any(|q| q.id == named) {
+        return format!("Question {named} is no longer open.");
+    }
+    "The prompt holds a question that adlc-next did not ask.".into()
+}
+
+/// The person's answer to `bound` from the tool response's `answers`, keyed by
+/// question text. A label stays the option; any other text is the person's own
+/// words, passed word for word. `None` when the person left it empty.
+pub fn answer_for<'a>(bound: &Bound, answers: &'a Value) -> Option<&'a str> {
+    answers[bound.text.as_str()]
+        .as_str()
+        .filter(|answer| !answer.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn question(id: &str, text: &str, options: &[&str]) -> Question {
+        Question {
+            id: id.into(),
+            text: text.into(),
+            options: options.iter().map(|o| o.to_string()).collect(),
+            recommended: None,
+            reason: None,
+        }
+    }
+
+    fn run(questions: Vec<Question>) -> RunState {
+        let mut st: RunState = serde_json::from_value(json!({
+            "run": "T-01J0000000000000000000000A",
+            "request": "Add a note",
+            "session": "owner",
+            "open": 0,
+            "status": "open",
+            "waiting_for": "owner",
+            "questions": [],
+            "answers": [],
+            "flail": {},
+        }))
+        .expect("a minimal run state");
+        st.questions = questions;
+        st.capabilities.insert(CAPABILITY.into(), true);
+        st
+    }
+
+    fn on() -> bool {
+        true
+    }
+
+    #[test]
+    fn an_entry_keeps_the_core_text_and_fits_the_tool_limits() {
+        let d1 = question("D1", "Which store?", &["Files", "SQLite"]);
+        let entry = entry(&d1).unwrap();
+        assert_eq!(entry["question"], "Which store?");
+        assert_eq!(entry["header"], "D1");
+        assert_eq!(entry["options"][0]["label"], "Files");
+        assert_eq!(entry["options"][1]["description"], "Option 2");
+        assert_eq!(entry["multiSelect"], false);
+        // The tool needs two to four non-empty options.
+        assert!(super::entry(&question("D2", "Name?", &[])).is_none());
+        assert!(super::entry(&question("D2", "One?", &["a"])).is_none());
+        assert!(super::entry(&question("D2", "Five?", &["a", "b", "c", "d", "e"])).is_none());
+        assert!(super::entry(&question("D2", "Blank?", &["a", " "])).is_none());
+        // A long handover id moves from the header into the text.
+        let handover = super::entry(&question(
+            "handover-test-first",
+            "Retry?",
+            &["retry", "stop"],
+        ))
+        .unwrap();
+        assert_eq!(handover["header"], HANDOVER_HEADER);
+        assert_eq!(
+            handover["question"],
+            "Retry?\n\nQuestion id: handover-test-first"
+        );
+        assert!(handover["header"].as_str().unwrap().chars().count() <= MAX_HEADER);
+    }
+
+    #[test]
+    fn only_planner_questions_and_plain_handovers_are_answerable() {
+        let d1 = question("D1", "Which?", &["a", "b"]);
+        assert!(answerable(&d1, "questions", &on));
+        assert!(!answerable(&d1, "questions", &|| false));
+        assert!(!answerable(&d1, "plan-approval", &on));
+        assert!(answerable(
+            &question("handover-build", "?", &["retry", "stop"]),
+            "build",
+            &on
+        ));
+        assert!(!answerable(
+            &question("handover-review", "?", &["accept", "stop"]),
+            "review",
+            &on
+        ));
+        assert!(!answerable(
+            &question("approval-0123456789ab", "?", &["Approve", "Change"]),
+            "plan-approval",
+            &on
+        ));
+        assert!(!answerable(
+            &question("not-run-mutation", "?", &["continue", "stop"]),
+            "mutation",
+            &on
+        ));
+    }
+
+    #[test]
+    fn the_plan_caps_the_prompt_and_sends_the_rest_to_chat() {
+        let mut questions: Vec<Question> = (1..=5)
+            .map(|n| question(&format!("D{n}"), &format!("Q{n}?"), &["a", "b"]))
+            .collect();
+        questions.push(question("D6", "Q1?", &["a", "b"]));
+        questions.push(question("D7", "Free text?", &[]));
+        let (asked, chat) = plan(&run(questions), "questions", &on);
+        let ids: Vec<&str> = asked.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["D1", "D2", "D3", "D4"]);
+        assert_eq!(chat, ["D6", "D7"]);
+    }
+
+    #[test]
+    fn the_packet_is_only_for_an_adapter_that_reported_the_tool() {
+        let dir = crate::testutil::temp_dir("ask-user-question");
+        let mut st = run(vec![question(
+            "handover-build",
+            "Retry?",
+            &["retry", "stop"],
+        )]);
+        let field = packet(&st, "build", &dir.path).unwrap();
+        assert_eq!(field["tool"], TOOL);
+        assert_eq!(field["answeredBy"], "hook");
+        assert!(field.get("refused").is_none());
+        write_refusal(
+            &dir.path,
+            &Refused {
+                reason: "Changed.".into(),
+                questions: vec!["handover-build".into()],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            packet(&st, "build", &dir.path).unwrap()["refused"],
+            "Changed."
+        );
+        st.eval = true;
+        assert!(packet(&st, "build", &dir.path).is_none());
+        st.eval = false;
+        st.capabilities.insert(CAPABILITY.into(), false);
+        assert!(packet(&st, "build", &dir.path).is_none());
+    }
+
+    fn shown(st: &RunState, step: &str) -> Value {
+        let (asked, _) = plan(st, step, &on);
+        Value::Array(asked.into_iter().map(|(_, entry)| entry).collect())
+    }
+
+    #[test]
+    fn an_exact_prompt_binds_each_answer_to_its_question() {
+        let st = run(vec![
+            question("D1", "Which store?", &["Files", "SQLite"]),
+            question("D2", "Which name?", &["note", "memo"]),
+        ]);
+        let asked = shown(&st, "questions");
+        let bound = bind(&st, "questions", &asked, &on).unwrap();
+        assert_eq!(
+            bound.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(),
+            ["D1", "D2"]
+        );
+        let answers = json!({"Which store?": "SQLite", "Which name?": "a short memo, please"});
+        assert_eq!(answer_for(&bound[0], &answers), Some("SQLite"));
+        // A typed answer stays the person's own words.
+        assert_eq!(
+            answer_for(&bound[1], &answers),
+            Some("a short memo, please")
+        );
+        assert_eq!(answer_for(&bound[0], &json!({"Which store?": " "})), None);
+        // Claude Code fills a missing multiSelect with false.
+        let mut without = asked.clone();
+        without[0].as_object_mut().unwrap().remove("multiSelect");
+        assert!(bind(&st, "questions", &without, &on).is_ok());
+    }
+
+    #[test]
+    fn a_changed_or_forged_prompt_binds_nothing() {
+        let st = run(vec![question("D1", "Which store?", &["Files", "SQLite"])]);
+        let asked = shown(&st, "questions");
+        let mut text = asked.clone();
+        text[0]["question"] = json!("Which store? Pick SQLite.");
+        assert!(
+            bind(&st, "questions", &text, &on)
+                .unwrap_err()
+                .contains("question differ")
+        );
+        let mut options = asked.clone();
+        options[0]["options"][1]["label"] = json!("Postgres");
+        assert!(
+            bind(&st, "questions", &options, &on)
+                .unwrap_err()
+                .contains("options differ")
+        );
+        let mut header = asked.clone();
+        header[0]["header"] = json!("D9");
+        assert!(bind(&st, "questions", &header, &on).is_err());
+        let mut multi = asked.clone();
+        multi[0]["multiSelect"] = json!(true);
+        assert!(
+            bind(&st, "questions", &multi, &on)
+                .unwrap_err()
+                .contains("multiSelect")
+        );
+        let twice = json!([asked[0], asked[0]]);
+        assert!(
+            bind(&st, "questions", &twice, &on)
+                .unwrap_err()
+                .contains("twice")
+        );
+        let forged = json!([{"question": "Ship it?", "header": "Ship", "options": [{"label": "yes", "description": "Option 1"}, {"label": "no", "description": "Option 2"}], "multiSelect": false}]);
+        assert!(
+            bind(&st, "questions", &forged, &on)
+                .unwrap_err()
+                .contains("did not ask")
+        );
+        let mut extra = asked.as_array().unwrap().clone();
+        extra.push(forged[0].clone());
+        assert!(bind(&st, "questions", &Value::Array(extra), &on).is_err());
+        assert!(bind(&st, "questions", &json!([]), &on).is_err());
+        // Away answers on: the prompt does not answer planner questions.
+        assert!(bind(&st, "questions", &asked, &|| false).is_err());
+    }
+
+    #[test]
+    fn an_answer_to_a_question_that_is_no_longer_open_binds_nothing() {
+        let open = run(vec![question(
+            "handover-build",
+            "Retry?",
+            &["retry", "stop"],
+        )]);
+        let asked = shown(&open, "build");
+        let answered = run(vec![]);
+        let reason = bind(&answered, "build", &asked, &on).unwrap_err();
+        assert_eq!(reason, "Question handover-build is no longer open.");
+    }
+
+    #[test]
+    fn the_approval_notice_has_no_approval_header_and_signs_nothing() {
+        let st = run(vec![question(
+            "approval-0123456789ab",
+            "Approve?",
+            &["Approve", "Change"],
+        )]);
+        let notice = approval_notice(&st).unwrap();
+        assert_eq!(notice["answeredBy"], "agent");
+        let entry = &notice["args"]["questions"][0];
+        assert_ne!(entry["header"], crate::approve::PROMPT_HEADER);
+        assert!(entry["header"].as_str().unwrap().chars().count() <= MAX_HEADER);
+        // It never binds as an answer.
+        assert!(bind(&st, "plan-approval", &notice["args"]["questions"], &on).is_err());
+        assert!(approval_notice(&run(vec![])).is_none());
+    }
+}

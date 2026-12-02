@@ -6,6 +6,7 @@ mod advisory_step;
 mod affected_tests;
 mod answer_choice;
 pub mod approve;
+mod ask_user_question;
 pub mod away;
 pub mod build_info;
 mod build_steps;

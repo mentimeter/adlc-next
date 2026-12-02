@@ -7,7 +7,7 @@ pub const NUDGE_LIMIT: u32 = 3;
 /// the owner handover opens. A verifier is not tracked, so this bounds the
 /// wait by turns without progress instead.
 pub const REVIEW_TURN_LIMIT: u32 = 10;
-pub const CAPABILITIES: [&str; 12] = [
+pub const CAPABILITIES: [&str; 13] = [
     "toolHook",
     "subagents",
     "modelPerDispatch",
@@ -20,6 +20,7 @@ pub const CAPABILITIES: [&str; 12] = [
     "confirmPrompt",
     "usage",
     "judgeDispatch",
+    "askUserQuestion",
 ];
 
 /// The command text for `/adlc-next` with no argument when the branch has

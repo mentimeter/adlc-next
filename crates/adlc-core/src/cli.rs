@@ -1604,10 +1604,19 @@ fn hook_stdio(
             .as_deref()
             .and_then(crate::session_learnings::at_session_start)
     };
+    // Only this hook path reaches the prompt answers; no op of `handle` does.
+    let mut prompt_answers = |session: &str, hook_input: &Value| match &engine {
+        Ok(engine) => engine.prompt_answers(session, hook_input),
+        Err(error) => Some(format!(
+            "The core cannot read this prompt: {} {}",
+            error.message, error.next
+        )),
+    };
     let output = crate::claude_code::hook_with_learnings(
         event,
         &input,
         &mut handle,
+        &mut prompt_answers,
         env_file
             .as_mut()
             .map(|file| file as &mut dyn crate::claude_code::EnvFile),

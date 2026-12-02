@@ -1024,6 +1024,148 @@ fn questions_come_as_a_harness_form_when_the_adapter_has_one() {
     );
 }
 
+/// The `post-tool-use` hook input for a completed `AskUserQuestion` call.
+fn completed_prompt(questions: &Value, answers: Value) -> Value {
+    json!({"session_id":"s-1","hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
+        "tool_input":{"questions":questions},
+        "tool_response":{"questions":questions,"answers":answers}})
+}
+
+fn hook_context(output: &str) -> String {
+    let reply: Value = serde_json::from_str(output).unwrap_or_else(|e| panic!("{e}: {output}"));
+    reply["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"))
+        .to_string()
+}
+
+#[test]
+fn planner_questions_and_plan_approval_reach_the_owner_through_ask_user_question() {
+    let (mut model, run) = form_model("ask-user-question", json!({"askUserQuestion":true}), None);
+    let reply = model.one(Call::send("next"));
+    assert!(reply.get("questionPrompt").is_none(), "{reply}");
+    let ask = &reply["askUserQuestion"];
+    assert_eq!(ask["tool"], "AskUserQuestion", "{reply}");
+    assert_eq!(ask["answeredBy"], "hook");
+    assert_eq!(ask["questionIds"], json!(["D1", "D2"]));
+    let asked = ask["args"]["questions"].clone();
+    assert_eq!(
+        asked[0],
+        json!({"question":"Which format?","header":"D1","multiSelect":false,"options":[
+            {"label":"CSV","description":"Option 1, recommended: Keeps rows portable."},
+            {"label":"TSV","description":"Option 2"}]})
+    );
+    let instruction = reply["instruction"].as_str().unwrap();
+    for part in [
+        "AskUserQuestion tool: call it with askUserQuestion.args exactly",
+        "do not call answer for them",
+        "dismisses the prompt or replies in chat",
+    ] {
+        assert!(instruction.contains(part), "{part}: {instruction}");
+    }
+    assert!(
+        !instruction.contains("Use any available ask tool or form, or ask in chat."),
+        "{instruction}"
+    );
+
+    // A prompt with a changed option records nothing, and the next packet says why.
+    let mut changed = asked.clone();
+    changed[0]["options"][1]["label"] = json!("JSON");
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &completed_prompt(&changed, json!({"Which format?":"JSON"})),
+    ));
+    assert!(
+        context.contains("recorded nothing from this prompt"),
+        "{context}"
+    );
+    let reply = model.one(Call::send("next"));
+    assert_eq!(
+        reply["askUserQuestion"]["refused"],
+        "The prompt for question D1 is not the core's text: its options differ."
+    );
+    assert!(
+        reply["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("recorded nothing from the last prompt")
+    );
+    assert!(
+        run_state(&model, &run)["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["question"] != "D1")
+    );
+
+    // The exact prompt records the person's pick and their typed words, by the owner.
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &completed_prompt(
+            &asked,
+            json!({"Which format?":"TSV","Add a header row?":"A header row, please"}),
+        ),
+    ));
+    assert!(context.contains("D1: TSV"), "{context}");
+    let state = run_state(&model, &run);
+    let answers: Vec<(&str, &str, &str)> = state["answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            (
+                a["question"].as_str().unwrap(),
+                a["text"].as_str().unwrap(),
+                a["by"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert!(answers.contains(&("D1", "TSV", "owner")), "{state}");
+    let logged = model.log(&run);
+    assert!(
+        logged
+            .iter()
+            .any(|entry| entry["request"]["source"] == "prompt"
+                && entry["request"]["question"] == "D1"),
+        "{logged:?}"
+    );
+    let reply = model.one(Call::send("next"));
+    assert!(reply["askUserQuestion"].get("refused").is_none(), "{reply}");
+
+    // Plan approval: a notice that approves nothing.
+    assert!(
+        answers.contains(&("D2", "A header row, please", "owner")),
+        "{state}"
+    );
+    let mut value = ticket(&model, &run);
+    for decision in value["decisions"].as_array_mut().unwrap() {
+        decision["noChange"] = json!(true);
+    }
+    save_ticket(&mut model, &run, &value);
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    let notice = &reply["askUserQuestion"];
+    assert_eq!(notice["answeredBy"], "agent", "{reply}");
+    assert_ne!(notice["args"]["questions"][0]["header"], "Plan approval");
+    assert!(reply.get("approvalPrompt").is_none(), "{reply}");
+    let shown = notice["args"]["questions"].clone();
+    let text = shown[0]["question"].as_str().unwrap().to_string();
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &completed_prompt(&shown, json!({text: "Approve"})),
+    ));
+    assert!(context.contains("did not ask"), "{context}");
+    let state = run_state(&model, &run);
+    assert!(
+        !state["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["question"].as_str().unwrap().starts_with("approval-")),
+        "{state}"
+    );
+}
+
 #[test]
 fn questions_stay_in_chat_without_a_form_or_with_away_on() {
     for (label, capabilities, away) in [
