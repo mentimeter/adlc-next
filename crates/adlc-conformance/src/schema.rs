@@ -1023,6 +1023,32 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "signing/approval-evidence.jsonl",
+        id_prefix: "signing.approval-evidence.",
+        fields: &[
+            // Entries of `{name, digest}`. A digest of `$v3`, `$v2` or `$checks`
+            // stands for the sample plan's schema 3 or schema 2 digest, or its
+            // checks digest.
+            req("evidence", Ty::List),
+            // Whether the approval time is before the schema 3 cutoff.
+            req("beforeCutoff", Ty::Bool),
+            req(
+                "expect",
+                Ty::OneOf(&["covers", "not-covered", "newer-schema", "not-an-approval"]),
+            ),
+        ],
+        check: |v| {
+            for entry in v["evidence"].as_array().into_iter().flatten() {
+                check_fields(
+                    entry,
+                    &[req("name", Ty::NonEmptyStr), req("digest", Ty::NonEmptyStr)],
+                    "evidence[]",
+                )?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "signing/local-signature.jsonl",
         id_prefix: "signing.local.",
         fields: &[

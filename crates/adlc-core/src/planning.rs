@@ -801,6 +801,12 @@ pub fn approval_statement(
                     name: "approved-checks".into(),
                     digest: checks,
                 },
+                // The schema of the `approved-plan` digest, so a gate that does
+                // not know it can say so (contract §9.3).
+                EvidenceRef {
+                    name: APPROVAL_SCHEMA_EVIDENCE.into(),
+                    digest: adlc_ticket::approval::SCHEMA.into(),
+                },
             ],
             tool: Tool {
                 version: crate::version().into(),

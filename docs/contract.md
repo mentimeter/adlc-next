@@ -468,6 +468,8 @@ How the tool treats an approval with a schema 2 digest:
   changed. It never approves the current plan.
 - The gate accepts a schema 2 digest only when the statement `time` is before the cutoff (§10, "Approval schema").
   So chains certified under schema 2 keep their result.
+- Each approval statement names the schema of its digest in an `approval-schema` evidence entry (§9.3). A gate that
+  does not know the schema says that the gate needs an update.
 - [The approval digest vectors](../conformance/vectors/signing/approval-digest.jsonl) pin both schemas. The checks are
   `approval_digest_vectors_contract`, `older_approval_digests_are_unchanged` and
   `a_schema_2_request_approves_nothing_and_shows_what_changed` in
@@ -9305,14 +9307,17 @@ committer email is in the organisation's email domain. The project stores no key
 - The run log also gets a `plan-approved` event with `source`, `commit`, `planCommit` and `digest`. `planCommit` is
   the repository HEAD at approval (§4).
 - A `plan-approval` without exactly one `person` actor is evidence only (`approval-by-run`).
-- Approval binds the ticket, the preceding statement, and two evidence entries, in this order:
-  `{name: "approved-plan", digest: Covered::hash()}` and `{name: "approved-checks", digest: <checks digest>}`. Changed
-  covered text voids the approval.
+- Approval binds the ticket, the preceding statement, and three evidence entries, in this order:
+  `{name: "approved-plan", digest: Covered::hash()}`, `{name: "approved-checks", digest: <checks digest>}` and
+  `{name: "approval-schema", digest: "adlc.approval/3"}`. Changed covered text voids the approval.
+- The `approval-schema` entry names the schema of the `approved-plan` digest (§4, "Approval schema"). Its `digest`
+  field holds the schema name, not a hash.
 - The checks digest is [`checks_hash`](../crates/adlc-ticket/src/approval.rs) of `spec.md` at approval. It is SHA-256
   over `adlc.approved-checks/1`, the number of checks, and each check's number and command in number order. Each part
   is prefixed with its length.
-- An approval written before `approved-checks` existed has only `approved-plan`. Any other evidence shape is not a
-  plan approval of the current text.
+- An approval written before `approved-checks` existed has only `approved-plan`. An approval written before
+  `approval-schema` existed has `approved-plan` and `approved-checks`. Both older shapes stay valid. Any other evidence
+  shape is not a plan approval of the current text.
 - The approval's `signals` field records the run's signals at approval. These are the signals that the approval
   covers. An existing-work approval always records `existing-work`.
 - An older approval records only `existing-work`, or no signal. So it covers no `trust-root-change` or
@@ -9967,18 +9972,34 @@ Plan approval freezes the Appendix checks (§4). The gate reads the latest passi
 
 The gate compares the `approved-plan` digest with the plan at head: the spec at head and the ticket at head (§4).
 
-| `approved-plan` | Result |
-|---|---|
-| Equals the schema 3 digest | The approval covers the plan |
-| Equals the schema 2 digest, statement `time` before `2026-12-08T00:00:00Z` | The approval covers the plan |
-| Any other digest or time | A finding: the approval does not cover the plan |
+| `approval-schema` | `approved-plan` | Result |
+|---|---|---|
+| None, or `adlc.approval/3` | Equals the schema 3 digest | The approval covers the plan |
+| None, or `adlc.approval/2` | Equals the schema 2 digest, statement `time` before `2026-12-08T00:00:00Z` | The approval covers the plan |
+| `adlc.approval/N`, N above 3 | Any | A finding: the schema is newer than this gate |
+| Any | Any other digest or time | A finding: the approval does not cover the plan |
+
+The finding for a newer schema names the schema and the gate as the thing to update:
+
+```text
+Approval schema adlc.approval/4 is newer than this gate; update adlc-next on the gate.
+```
 
 - The cutoff is `APPROVAL_V3_SINCE` in [`checks.rs`](../crates/adlc-gate/src/checks.rs). Approvals from that time on
   must cover the ticket's `tests` field.
 - A `time` that is not `YYYY-MM-DDTHH:MM:SSZ` is never before the cutoff.
 - The same rules apply to the plan approval that a config-only exception reads (§6).
-- The conformance checks are `a_schema_2_plan_digest_passes_only_before_the_cutoff_contract` and
-  `a_tests_change_after_approval_fails_the_gate_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+- N is a decimal number without leading zeros. Any other schema name gives the finding that the approval does not
+  cover the plan.
+- The rules are [`plan_verdict`](../crates/adlc-ticket/src/approval.rs).
+  [The approval evidence vectors](../conformance/vectors/signing/approval-evidence.jsonl) pin the old and the new
+  evidence shapes. The check is `approval_evidence_vectors_contract` in
+  [`approval.rs`](../crates/adlc-ticket/tests/approval.rs).
+- The conformance checks are `a_schema_2_plan_digest_passes_only_before_the_cutoff_contract`,
+  `a_tests_change_after_approval_fails_the_gate_contract`,
+  `approval_evidence_that_names_its_schema_passes_contract`,
+  `a_digest_of_another_schema_than_the_named_one_fails_contract` and
+  `a_newer_approval_schema_names_the_gate_update_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
 
 The finding for changed checks is:
 
@@ -11744,6 +11765,39 @@ config (§7.5). No repository strength or effort override applies to it.
   - The lock is best effort. When the core cannot open or take the lock file, it prints a warning and runs the
     check without the lock. `doctor` prints a `machine-lock: warning` line when it cannot open the lock files.
   - The lock is released when the check ends, before a judge reads the diff.
+
+#### The run's writer
+
+Each save of `state.json` records the core build that wrote it, in `writer`:
+
+- `version`: the core version, such as `0.1.0-alpha.6`.
+- `build`: the build identity. It is the version plus the build commit (`+commit.<sha>`), or plus a fingerprint of the
+  binary (`+binary.<hash>`) when the build has no commit. The mutation cache key uses the same identity
+  ([`binary_version`](../crates/adlc-packs/src/lib.rs)).
+- `commitTime`: the build commit time in Unix seconds. Only a branch build has it.
+
+Before the core uses a run for a request, it compares `writer` with its own build
+([`writer.rs`](../crates/adlc-core/src/writer.rs)):
+
+| `writer` | Result |
+|---|---|
+| Missing: the state is from a core before the field existed | Accepted |
+| A lower or equal version, by semantic version precedence | Accepted |
+| The same version, both with a `commitTime`, and a later one | `core-too-old` |
+| A higher version | `core-too-old` |
+| Not an object with string `version` and `build`, and an optional whole `commitTime` | `state-unreadable` |
+
+- A version that is not a semantic version cannot be ordered and is accepted.
+- The `core-too-old` next action is `Update adlc-next to ≥ X`. X is the writer's version, or its build when the
+  versions are equal.
+- The core makes this check before the step table check. So an older core never moves a newer core's run to its own
+  step table.
+- A save does not replace a `state.json` whose writer is newer. It fails with the same text.
+- A save that would change only `writer` leaves `state.json` as it is. So the rollback of a refused request changes no
+  file, whichever build of the same version wrote the run last.
+- The conformance checks are `each_save_records_the_core_version_and_build_contract` and
+  `a_core_older_than_the_run_writer_refuses_contract` in
+  [`run_writer.rs`](../crates/adlc-core/tests/run_writer.rs).
 
 #### Check command groups
 

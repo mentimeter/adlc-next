@@ -72,10 +72,16 @@ fn approved_before_checks(statement: &Statement) -> bool {
     approved_before(statement, APPROVED_CHECKS_SINCE)
 }
 
-/// Whether the approved plan digest covers `covered`: the schema 3 digest, or
+/// Whether the approval evidence covers `covered`: the schema 3 digest, or
 /// the schema 2 digest for an approval made before [`APPROVAL_V3_SINCE`].
-fn approves_plan(plan: &str, legacy: bool, covered: &adlc_ticket::approval::Covered) -> bool {
-    plan == covered.hash() || legacy && plan == covered.hash_v2()
+/// Evidence with a newer approval schema does not cover it here.
+fn approves_plan(
+    evidence: &adlc_evidence::ApprovalEvidence<'_>,
+    legacy: bool,
+    covered: &adlc_ticket::approval::Covered,
+) -> bool {
+    adlc_ticket::approval::plan_verdict(evidence, legacy, covered)
+        == adlc_ticket::approval::PlanVerdict::Covers
 }
 
 /// Whether the statement `time` is a well-formed time before `since`.
@@ -587,7 +593,13 @@ pub(crate) fn check(
             let approval = adlc_evidence::approval_evidence(&statement.predicate.evidence);
             let checks = adlc_ticket::approval::checks_hash(&spec);
             let legacy = approved_before(statement, APPROVAL_V3_SINCE);
-            if approval.is_none_or(|approval| !approves_plan(approval.plan, legacy, &covered)) {
+            let verdict = approval
+                .map(|approval| adlc_ticket::approval::plan_verdict(&approval, legacy, &covered));
+            if let Some(adlc_ticket::approval::PlanVerdict::NewerSchema(schema)) = &verdict {
+                findings.push(format!(
+                    "Approval schema {schema} is newer than this gate; update adlc-next on the gate."
+                ));
+            } else if verdict != Some(adlc_ticket::approval::PlanVerdict::Covers) {
                 findings.push(
                     "Plan approval does not cover the current spec and decisions; ask the owner to approve the updated plan.".into(),
                 );
@@ -1282,7 +1294,7 @@ fn config_plan_at(
         return Ok(false);
     };
     Ok(approves_plan(
-        approval.plan,
+        &approval,
         legacy,
         &adlc_ticket::approval::covered_ticket(&spec, &ticket),
     ) && approval
@@ -1482,7 +1494,7 @@ fn approved_config_at_proof(
         return Ok(false);
     };
     Ok(approves_plan(
-        evidence.plan,
+        &evidence,
         approved_before(approval, APPROVAL_V3_SINCE),
         &covered,
     ) && match evidence.checks {
