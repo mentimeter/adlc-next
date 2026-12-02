@@ -279,15 +279,20 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         return crate::update::main(&rest).map_err(usage);
     }
     if matches!(verb.as_str(), "enable" | "disable" | "uninstall") {
-        let project = verb == "enable" && rest == ["--project"];
-        if explicit_session || run_id.is_some() || !(rest.is_empty() || project) {
+        let enable = if verb == "enable" {
+            enable_options(&rest)
+        } else {
+            rest.is_empty().then_some((false, None))
+        };
+        let Some((project, only)) = enable.filter(|_| !explicit_session && run_id.is_none()) else {
             return Err(usage(&format!(
-                "Use adlc-next {verb} without arguments, --session or --run. Only enable takes --project."
+                "Use adlc-next {verb} without arguments, --session or --run. Only enable takes --project and --only claude-code|opencode, and --project needs Claude Code."
             )));
-        }
+        };
         return Ok(crate::doctor::lifecycle(
             &verb,
             project,
+            only,
             &mut io::stdout().lock(),
         ));
     }
@@ -845,13 +850,56 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         }
     }
     let engine = engine()?.with_eval(eval).with_grant(grant);
-    let reply: Value = engine.handle(&request);
+    let mut reply: Value = engine.handle(&request);
+    if claude.is_none()
+        && matches!(verb.as_str(), "start" | "next")
+        && let Some(unknown) = crate::claude_code::unknown_harness(&|name| std::env::var(name).ok())
+    {
+        explain_unknown_harness(&mut reply, unknown);
+    }
     print_reply(&verb, &reply, force_json);
     Ok(if reply["ok"] == Value::Bool(true) {
         0
     } else {
         1
     })
+}
+
+/// Under Claude Code without the session-start hook, the reply says why the harness is
+/// unknown. The dispatch's agent entry, which would only say that the adapter reported no
+/// agents, takes the same reason.
+fn explain_unknown_harness(reply: &mut Value, unknown: Value) {
+    if reply["ok"] != Value::Bool(true) {
+        return;
+    }
+    if let Some(entries) = reply["dispatch"]["unmapped"].as_array_mut() {
+        for entry in entries.iter_mut().filter(|entry| entry["field"] == "agent") {
+            entry["reason"] = unknown["reason"].clone();
+            entry["next"] = unknown["next"].clone();
+        }
+    }
+    reply["harnessUnknown"] = unknown;
+}
+
+/// The options of `enable`: `--project`, and `--only` with one adapter. `None` is a usage
+/// error. `--project` adds Claude Code hooks, so it cannot go with `--only opencode`.
+fn enable_options(rest: &[String]) -> Option<(bool, Option<crate::doctor::Adapter>)> {
+    let mut project = false;
+    let mut only = None;
+    let mut args = rest.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--project" if !project => project = true,
+            "--only" if only.is_none() => {
+                only = Some(crate::doctor::Adapter::parse(args.next()?)?);
+            }
+            _ => return None,
+        }
+    }
+    if project && only == Some(crate::doctor::Adapter::OpenCode) {
+        return None;
+    }
+    Some((project, only))
 }
 
 /// Only verbs that accept `--json` get a readable view, so every caller can opt out.

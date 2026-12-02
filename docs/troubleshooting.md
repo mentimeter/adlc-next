@@ -27,6 +27,9 @@ every line.
 | `remote: missing:` | Origin refuses the run's evidence refs, so `adlc-next start` refuses here. Doctor prints it first. | See [the remote cannot hold a run](#the-remote-cannot-hold-a-run). |
 | `publication:` | Where origin holds a run's evidence. `branch mirror` means `refs/heads/adlc/*`. | On `missing`, see [the remote cannot hold a run](#the-remote-cannot-hold-a-run). |
 | `plugin:` | The folder of the OpenCode plugin. | Nothing. |
+| `claude-code-hooks:` | Whether the Claude Code hooks are in place and can run. | On `not installed`, `missing` or `not active`, follow the printed fix. Then start a new Claude Code session. |
+| `harness:` | The harness whose shell runs doctor: `claude-code`, `opencode`, `openchamber` or `none detected`. | Nothing. |
+| `claude-code-session:` | Whether the session-start hook recorded the Claude Code session that runs doctor. | On `missing`, start a new session after `adlc-next enable`. For a cloud session, see [cloud sessions](../adapters/claude-code/README.md#cloud-sessions). |
 | `skill:`, `settings-skill:` | The installed skills. | Nothing. |
 | `opencode: warning:` | OpenCode reads a different config folder. | Unset the variable it names, then run doctor again. |
 | `opencode: note:` | `opencode` is not on `PATH`. Doctor did not install the plugin. | Install OpenCode and run doctor again, or ignore the line when you use only the command line. |
