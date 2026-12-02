@@ -181,3 +181,42 @@ fn contract_states_team_lint_rules() {
         assert!(text.contains(test), "{path} must keep {test}");
     }
 }
+
+#[test]
+fn contract_states_the_review_eval() {
+    let root = vectors::repo_root();
+    let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
+    let eval = section(&contract, "#### Review eval\n");
+    for text in [
+        "Head rules reach a packet only in this eval,\nnever in a run.",
+        "The core reads them from the base commit only.",
+        "| `needs-owner` | The change edits `.adlc/review-evals/` together with team rules. It never passes alone. |",
+        "| `block` | Security catches drop, a new rule id has no probe that review catches, or a lint example fails. |",
+        "`AI_GATEWAY_API_KEY`",
+    ] {
+        assert!(eval.contains(text), "Review eval must say {text}");
+    }
+    let verb = section(&contract, "#### Review eval: `adlc-next review-eval`");
+    assert!(verb.contains("`--max-cost` to 2.00 US dollars"));
+    for (path, test) in [
+        (
+            "crates/adlc-review/tests/review_eval.rs",
+            "fn weakened_rules_that_drop_a_security_catch_block()",
+        ),
+        (
+            "crates/adlc-review/tests/review_eval.rs",
+            "fn rules_and_examples_changed_together_need_the_owner_and_use_base_examples()",
+        ),
+        (
+            "crates/adlc-review/tests/review_eval.rs",
+            "fn a_new_rule_without_a_caught_probe_blocks()",
+        ),
+        (
+            ".github/workflows/review-eval.yml",
+            "secrets.AI_GATEWAY_API_KEY",
+        ),
+    ] {
+        let text = fs::read_to_string(root.join(path)).unwrap();
+        assert!(text.contains(test), "{path} must keep {test}");
+    }
+}

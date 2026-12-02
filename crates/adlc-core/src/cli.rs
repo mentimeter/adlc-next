@@ -677,6 +677,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             );
         }
         "debug" => return crate::debug::provider(&rest, run_id.as_deref()).map_err(Usage),
+        "review-eval" => return crate::review_eval::run(&rest).map_err(Usage),
         "start" => {
             let text = match rest.as_slice() {
                 [flag, id, text @ ..] if flag == "--grant" => {
