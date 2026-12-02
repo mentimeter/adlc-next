@@ -3765,7 +3765,9 @@ The request starts here, as without the setting, when any of these is true:
 | Another branch | A direction for new work | New work. |
 | Another branch | Anything else | Unclear. The core asks the question below. |
 
-A direction is the whole request, without case, extra spaces or a final full stop. `this branch`, `continue`,
+A direction is the whole request, without case, extra spaces or a final full stop. A direction inside a longer
+request does not count. The [direction vectors](../conformance/vectors/adapter/worktree-direction.jsonl) pin the
+near misses. `this branch`, `continue`,
 `continue this branch`, `continue on this branch`, `finish this`, `finish this branch`, `keep working on this branch`,
 `these commits` and `check these commits` are for this branch. `new work` and the new-work directions of §7.2
 ("Existing work: selecting it") are for new work. The core makes no paid call to sort a request.
@@ -3790,15 +3792,18 @@ checkout keeps its own copy of the changes. The core takes the same lock. Then:
 
 1. It refuses when a merge, rebase, cherry-pick, revert or bisect is in progress, when the index has conflicts, when an
    index entry is marked skip-worktree or assume-unchanged, or when a submodule has changes.
-2. It reads, without a change to the checkout, the tree of the index and the tree of the working files. The second
-   tree holds untracked files that are not ignored, and it leaves out deleted files. Ignored files stay behind.
+2. It reads the tree of the index and the tree of the working files from a private copy of the index. The real index
+   does not change. The second tree holds untracked files that are not ignored, and it leaves out deleted files.
+   Ignored files, such as `.env` files and build output, stay behind. The private copy is removed on every path.
 3. It takes a managed worktree at the branch's commit, with a detached HEAD, as in steps 2 and 3 above. The worktree
    must have no change after checkout.
 4. It refuses when a file that the worktree does not track, such as an ignored build file, is where the copy needs a
    path. Then it writes the working files and the index into the worktree, and checks that both trees match exactly.
 5. It reads the session checkout again. Any change since step 2 refuses.
-6. It detaches HEAD in the session checkout at the same commit. No file changes. Then it checks out the branch in the
-   worktree. When that fails, it checks out the branch in the session checkout again.
+6. It detaches HEAD in the session checkout at the same commit with `git update-ref --no-deref`. No file and not the
+   index change. This is the only change that the session checkout ever gets. Then it checks out the branch in the
+   worktree. When that fails, and the branch is still at the same commit and in no worktree, it points HEAD in the
+   session checkout at the branch again with `git symbolic-ref`.
 7. It writes the hand-off time, the commit, the branch and the request to the worktree's `adlc-next-worktree` file.
 
 When a step fails, nothing moves, the request starts here and the text names the failure. A failure after step 3
@@ -3849,8 +3854,9 @@ The core never takes a worktree that is not idle, and never removes a worktree.
 **The reply.** A hand-off reply has no `request`, so the adapter clears the session's saved text. It holds:
 
 - `text`: the agent's instruction. It names the folder and the commit, and tells the agent not to call `start` here. It
-  gives the owner the command below, word for word. For this branch, it also says that the session checkout keeps a
-  copy of the changes with a detached HEAD.
+  gives the owner the command below, word for word. For this branch, it also says that ignored files, such as `.env`
+  files and build output, were not copied, and that the session checkout keeps a copy of the changes with a detached
+  HEAD.
 - `worktree`: an object with `path`, `reused`, `base` (the commit), `branch` and `command`. `branch` is the carried
   branch, or null for new work.
 - `command` opens OpenCode in the folder with the request, for example

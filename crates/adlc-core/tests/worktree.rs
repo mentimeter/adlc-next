@@ -312,6 +312,44 @@ fn dirty_topic(f: &Fixture) -> String {
     head
 }
 
+/// Every byte of the checkout's files, its index and its HEAD file.
+fn bytes(f: &Fixture) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut stack = vec![f.main.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path == f.common() {
+                continue;
+            }
+            if entry.file_type().unwrap().is_dir() {
+                stack.push(path);
+            } else {
+                found.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    for name in ["index", "HEAD"] {
+        let path = f.common().join(name);
+        found.insert(path.clone(), std::fs::read(&path).unwrap());
+    }
+    found
+}
+
+/// No private index copy stays behind.
+fn no_scratch_left(f: &Fixture) {
+    let left: Vec<_> = std::fs::read_dir(f.common().join("adlc-next"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with("carry-"))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 fn state(dir: &Path) -> (String, String) {
     (
         git(dir, &["status", "--porcelain", "--untracked-files=all"]),
@@ -354,9 +392,14 @@ fn continuing_this_branch_carries_the_uncommitted_changes_to_a_worktree() {
     assert!(f.main.join("build/out.bin").is_file());
     let text = worktree::hand_off_text(&hand_off, "Continue this branch");
     assert!(
-        text.contains("Do not call start here") && text.contains("detached"),
+        text.contains("Do not call start here")
+            && text.contains("detached")
+            && text.contains("Ignored files")
+            && text.contains(".env")
+            && text.contains(&path.display().to_string()),
         "{text}"
     );
+    no_scratch_left(&f);
     // `start` in the worktree knows that the owner chose this branch.
     let repo = adlc_core::git::discover(path).unwrap();
     assert!(worktree::carried(&repo, " Continue this branch "));
@@ -424,9 +467,14 @@ fn carrying_fails_closed_and_leaves_the_checkout_as_it_was() {
     let before = state(&f.main);
     // Hidden index flags hide changes from git.
     git(&f.main, &["update-index", "--assume-unchanged", "new.txt"]);
+    let exact = bytes(&f);
     let Decision::Here(Here::Failed, Some(why)) = carry(&f) else {
         panic!("expected a refusal");
     };
+    assert!(
+        bytes(&f) == exact,
+        "the session checkout is byte for byte the same"
+    );
     assert!(why.contains("assume-unchanged"), "{why}");
     git(
         &f.main,
@@ -468,10 +516,16 @@ fn a_file_in_the_way_stops_the_copy_and_the_worktree_is_cleaned() {
     std::fs::write(f.main.join("cache.txt"), "the owner's file\n").unwrap();
     git(&f.main, &["add", "--force", "cache.txt"]);
     let before = state(&f.main);
+    let exact = bytes(&f);
     let Decision::Here(Here::Failed, Some(why)) = carry(&f) else {
         panic!("expected a refusal");
     };
     assert!(why.contains("do not apply cleanly"), "{why}");
+    assert!(
+        bytes(&f) == exact,
+        "the session checkout is byte for byte the same"
+    );
+    no_scratch_left(&f);
     assert_eq!(git(&f.main, &["branch", "--show-current"]), "topic");
     assert_eq!(state(&f.main), before);
     assert_eq!(
@@ -480,6 +534,69 @@ fn a_file_in_the_way_stops_the_copy_and_the_worktree_is_cleaned() {
         "the worktree's own file stays"
     );
     assert_eq!(git(&idle, &["status", "--porcelain"]), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_branch_move_attaches_the_session_checkout_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new("worktree-carry-reattach");
+    dirty_topic(&f);
+    let before = state(&f.main);
+    let exact = bytes(&f);
+    // Right after the session checkout detaches, lock HEAD in every linked worktree, so the
+    // branch checkout there fails.
+    let hooks = f.common().join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("reference-transaction");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\ncat >/dev/null\n[ \"$1\" = committed ] || exit 0\n[ \"$(pwd -P)\" = '{main}' ] || exit 0\nGIT_DIR='{common}' git symbolic-ref -q HEAD >/dev/null && exit 0\nfor admin in '{common}'/worktrees/*; do : > \"$admin/HEAD.lock\"; done\n",
+            main = f.main.display(),
+            common = f.common().display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let Decision::Here(Here::Failed, Some(why)) = carry(&f) else {
+        panic!("expected a refusal");
+    };
+    assert!(why.contains("checkout failed"), "{why}");
+    std::fs::remove_file(&hook).unwrap();
+    // The session checkout is on its branch again, byte for byte as before.
+    assert_eq!(git(&f.main, &["branch", "--show-current"]), "topic");
+    let now = bytes(&f);
+    let changed: Vec<_> = now
+        .keys()
+        .filter(|k| exact.get(*k) != now.get(*k))
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "the session checkout is byte for byte the same: {changed:?}"
+    );
+    assert_eq!(state(&f.main), before);
+    no_scratch_left(&f);
+    // The worktree never got the branch.
+    let _ = std::fs::remove_file(
+        PathBuf::from(git(&f.slot(1), &["rev-parse", "--absolute-git-dir"])).join("HEAD.lock"),
+    );
+    assert_eq!(git(&f.slot(1), &["branch", "--show-current"]), "");
+}
+
+#[test]
+fn direction_vectors_pass() {
+    let cases = adlc_conformance::vectors::load("adapter/worktree-direction.jsonl").unwrap();
+    assert!(!cases.is_empty());
+    for case in &cases {
+        let request = case.value["request"].as_str().unwrap();
+        let expected = match case.value["expect"].as_str().unwrap() {
+            "this-branch" => Some(Work::ThisBranch),
+            "new" => Some(Work::New),
+            _ => None,
+        };
+        assert_eq!(worktree::about(request), expected, "{}", case.id());
+    }
 }
 
 fn command(cwd: &Path, settings: &Path, arguments: &str) -> Value {

@@ -67,12 +67,43 @@ pub(super) fn hand_off(
         }
         Err(why) => return Err(undo(why)),
     }
-    // A detached HEAD at the same commit changes no file. It frees the branch for the worktree.
-    if let Err(why) = run_git(top, &["checkout", "--quiet", "--detach"]) {
+    // Detach HEAD at the same commit. `update-ref` touches no file and not the index, so this
+    // is the only change the session checkout gets. It frees the branch for the worktree.
+    let reference = format!("refs/heads/{branch}");
+    let message = format!("adlc-next: move {branch} to {}", path.display());
+    if let Err(why) = run_git(
+        top,
+        &[
+            "update-ref",
+            "--no-deref",
+            "-m",
+            &message,
+            "HEAD",
+            &before.head,
+        ],
+    ) {
         return Err(undo(why));
     }
     if let Err(why) = run_git(&path, &["checkout", "--quiet", branch]) {
-        let why = match run_git(top, &["checkout", "--quiet", branch]) {
+        // Attach the branch again, but only while no worktree has it and it did not move.
+        let free = read(&path, &["symbolic-ref", "--quiet", "HEAD"]).as_deref() != Some(&reference)
+            && read(top, &["rev-parse", "--verify", "--quiet", &reference]).as_deref()
+                == Some(before.head.as_str());
+        let back = if free {
+            run_git(
+                top,
+                &[
+                    "symbolic-ref",
+                    "-m",
+                    "adlc-next: move failed",
+                    "HEAD",
+                    &reference,
+                ],
+            )
+        } else {
+            Err(format!("{branch} moved or is checked out elsewhere"))
+        };
+        let why = match back {
             Ok(()) => why,
             Err(back) => format!(
                 "{why}; this checkout stays detached at {short} ({back}). Run git checkout {branch} here"
@@ -170,14 +201,16 @@ fn snapshot(top: &Path, branch: &str, scratch: &Path) -> Result<Snapshot, String
                 .into(),
         );
     }
-    let index = output(top, &["write-tree"], None)?;
-    let files = files(top, scratch)?;
+    let (index, files) = trees(top, scratch)?;
     Ok(Snapshot { head, index, files })
 }
 
-/// The tree of the working files, built in a private copy of the index so the real index
-/// stays as it is. Untracked files that are not ignored count; deletions count.
-fn files(dir: &Path, scratch: &Path) -> Result<String, String> {
+/// The tree of the index and the tree of the working files. Both come from a private copy of
+/// the index, so the real index stays byte for byte as it is. The working-file tree holds
+/// untracked files that are not ignored, and leaves out deleted files. The copy is removed on
+/// every path. The objects that git writes are unreachable, and git's own garbage collection
+/// removes them.
+fn trees(dir: &Path, scratch: &Path) -> Result<(String, String), String> {
     std::fs::create_dir_all(scratch)
         .map_err(|error| format!("cannot create {}: {error}", scratch.display()))?;
     let temp = scratch.join(format!("carry-{}.index", std::process::id()));
@@ -192,10 +225,13 @@ fn files(dir: &Path, scratch: &Path) -> Result<String, String> {
             std::fs::copy(&index, &temp)
                 .map_err(|error| format!("cannot copy the index: {error}"))?;
         }
+        let staged = output(dir, &["write-tree"], Some(&temp))?;
         output(dir, &["add", "--all", "--", "."], Some(&temp))?;
-        output(dir, &["write-tree"], Some(&temp))
+        let files = output(dir, &["write-tree"], Some(&temp))?;
+        Ok((staged, files))
     })();
     let _ = std::fs::remove_file(&temp);
+    let _ = std::fs::remove_file(temp.with_extension("index.lock"));
     result
 }
 
@@ -237,8 +273,7 @@ fn apply(path: &Path, snapshot: &Snapshot, scratch: &Path) -> Result<(), String>
         .map_err(|why| format!("the changes do not apply cleanly in the worktree: {why}"))?;
     run_git(path, &["read-tree", &snapshot.index])?;
     let _ = run_git(path, &["update-index", "-q", "--refresh"]);
-    let index = output(path, &["write-tree"], None)?;
-    let files = files(path, scratch)?;
+    let (index, files) = trees(path, scratch)?;
     if index != snapshot.index || files != snapshot.files {
         return Err("the copy in the worktree does not match this checkout; nothing moved".into());
     }

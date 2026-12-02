@@ -543,7 +543,7 @@ pub fn hand_off_text(hand_off: &HandOff, request: &str) -> String {
     let how = if hand_off.reused { "reused" } else { "created" };
     let mut text = if hand_off.carried {
         format!(
-            "This request continues the branch {branch}, so it runs in its own worktree on that branch. Do not call start here. adlc-next {how} {path} on {branch} at {short} and copied the uncommitted changes there. This checkout keeps its own copy of the changes, with HEAD detached at {short}, so the branch can be checked out in the worktree. Work on in the worktree.",
+            "This request continues the branch {branch}, so it runs in its own worktree on that branch. Do not call start here. adlc-next {how} {path} on {branch} at {short} and copied the uncommitted changes there. Ignored files, such as .env files and build output, were not copied; copy the ones the work needs to {path} by hand. This checkout keeps its own copy of the changes, with HEAD detached at {short}, so the branch can be checked out in the worktree. Work on in the worktree.",
             branch = hand_off.branch,
             path = hand_off.path.display(),
         )

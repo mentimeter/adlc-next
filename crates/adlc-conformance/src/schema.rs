@@ -2009,6 +2009,15 @@ pub const SPECS: &[Spec] = &[
         check: check_serve,
     },
     Spec {
+        file: "adapter/worktree-direction.jsonl",
+        id_prefix: "worktree-direction.",
+        fields: &[
+            req("request", Ty::Str),
+            req("expect", Ty::OneOf(&["this-branch", "new", "unclear"])),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
         file: "adapter/claude-code.jsonl",
         id_prefix: "claude-code.",
         fields: &[
