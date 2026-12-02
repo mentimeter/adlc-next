@@ -214,6 +214,14 @@ pub const VERBS: &[Verb] = &[
         help: "  feedback [--run ID]     list CI failures, review comments and bot findings on the run's pull request, with reply drafts",
     },
     Verb {
+        name: "learn",
+        aliases: &[],
+        flags: &[valued("--days", Values::Free), valued("--runs", Values::Free)],
+        args: &[Values::Fixed(&["report"])],
+        help: "  learn report [--days N] [--runs N]
+                          count recurring finding fingerprints in merged, certified runs (read-only)",
+    },
+    Verb {
         name: "verify",
         aliases: &[],
         flags: &[

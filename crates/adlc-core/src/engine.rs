@@ -3100,6 +3100,7 @@ impl Engine {
                     )?);
                     evidence.extend(crate::statements::gate_record_evidence(repo, st)?);
                     evidence.extend(crate::grant::evidence(repo, st)?);
+                    evidence.extend(crate::learn::evidence(repo, st)?);
                     let signals = crate::signals::signal_ids(&dir, &self.table)?;
                     let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
                     let packs = crate::statements::rule_pack_records(repo, st)?;

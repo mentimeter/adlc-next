@@ -3232,6 +3232,50 @@ It scrubs the whole bundle like evidence. It writes nothing.
 - With no run, it prints `run: none` and exits 0.
 - An unknown or invalid run id exits 1.
 
+#### Recurring findings: `adlc-next learn report`
+
+`adlc-next learn report [--days N] [--runs N]` counts recurring finding fingerprints (§9.2) in merged, certified runs.
+It prints one JSON object. It writes nothing, calls no model and opens no pull request.
+
+The report reads the local `refs/adlc/cert/*` chains. A run counts when all of these are true:
+
+- Its chain passes the chain check without a signer identity check. Use `verify --chain` for identities (§7.3).
+- The last statement is a passing real `certificate`, not an eval statement, for the ticket of the ref.
+- The run merged: the default branch (§9.3) holds `.adlc/changes/<ticket id>/ticket.json`, or the certified commit is
+  an ancestor of the default branch.
+
+The window is the newest `--runs` runs (default 50) whose certificate `time` is within `--days` days (default 60).
+
+| Rule | Value |
+|---|---|
+| Cluster key | The exact fingerprint `id` |
+| A run's ticket | The `request.source.ref` of the merged ticket when its kind is `issue`. Otherwise the ticket id |
+| Recurrence | A run with a `confirmed` or `survived` entry for the `id` |
+| Shown cluster | 3 or more recurring runs across 2 or more tickets. 2 runs when a `confirmed` entry is high or critical |
+| Refutations | `refutedRuns` counts runs with a `refuted` entry for the `id`. They never make a cluster |
+| Narrowing candidate | A `kind` and `category` with `refuted` entries in 3 or more runs, in `noisy` |
+
+The reply has these fields:
+
+- `ok`: `true`.
+- `window`: `days`, `runs` and `base`, the default branch commit.
+- `runs`: counts of `scanned`, `withFingerprints`, `noFindings`, `withoutFingerprints`, `badEvidence` and
+  `notMergedOrNotCertified`.
+- `clusters`: one object for each shown cluster with `id`, `kind`, `category`, `bucket`, `check`, `severity`, `runs`,
+  `tickets`, `refutedRuns`, `threshold` and `refs`. Each ref is `{ticket, certificate}`. Most runs first, then by `id`.
+- `belowThreshold`: the number of other clusters with a recurring run.
+- `noisy`: one `{kind, category, refutedRuns}` for each narrowing candidate.
+
+A certificate without a `findings` entry counts in `withoutFingerprints` when a `review` or `second-opinion`
+statement of its chain has a confirmed or dismissed finding. Otherwise it counts in `noFindings`. The report never
+reads raw review evidence to fill in a missing entry. A `findings` entry that is missing locally, repeated, or not
+valid counts in `badEvidence`. These runs add no cluster.
+
+- The report shows structured fields and references only, never finding text. It scrubs its output like evidence.
+- No default branch refuses `learn-no-base` and exits 1. A bad flag exits 2.
+- Fetch the certificate and evidence refs first, for example
+  `git fetch origin '+refs/adlc/*:refs/adlc/*'`.
+
 #### The chat command
 
 One command, `/adlc-next`, drives the core from the chat. Not built yet: after the final switch, the command is
@@ -9106,6 +9150,38 @@ the run usage summary.
 The `statements.eval-record` and `statements.usage` [vectors](../conformance/vectors/evidence/statements.jsonl) pin the
 references. The [lifecycle tests](../crates/adlc-core/tests/full_lifecycle.rs) check the stored records and their
 digests.
+
+#### Finding fingerprints
+
+A fingerprint names one kind of finding with structured fields only. A real run's closing statement carries one
+`findings` evidence entry when the run has at least one fingerprint. A run without one, and an eval run, has no entry,
+so its statement keeps its bytes.
+
+The entry's JSON is `{"schema": "adlc.findings/1", "fingerprints": [...]}`. Each fingerprint has these fields:
+
+| Field | Value |
+|---|---|
+| `id` | `fp:` and the first 16 hex digits of the SHA-256 of `kind`, `category`, `bucket` and `check`, joined by NUL bytes. A null `check` is an empty field |
+| `kind` | `review` or `mutation-survivor` |
+| `category` | For `review`, the reviewer id. For `mutation-survivor`, the mutation rule id |
+| `bucket` | The nearest folder above the path, below the repository root, that holds `Cargo.toml` or `package.json` in the certified tree. Without one, the path's parent folder. `/` separators, `.` for a file at the root |
+| `check` | Null |
+| `outcome` | `confirmed` or `refuted` for `review`, from the verifier verdict. `survived` for `mutation-survivor` |
+| `severity` | The highest severity of the counted findings. Only `review` has it |
+| `count` | The number of findings or mutants with this `id` and `outcome`. At least 1 |
+
+- The core builds the entry at close from the verdicts of `review` and `second-opinion` and from the mutation result.
+  It does not call a model.
+- A low finding without a verdict has no fingerprint. A path with `..` or a control character has none.
+- The entry holds no finding text, line, finding id, command or model output.
+- `category`, `bucket` and `check` are at most 200 bytes and have no control character. Each `id` and `outcome` pair
+  is unique. The fingerprints are sorted by `kind` (`review` first), then `category`, `bucket` and `outcome`
+  (`confirmed`, `refuted`, `survived`).
+- The core stores the entry like `gate-record`, through the evidence writer. The gate does not act on it.
+
+The `statements.findings` [vector](../conformance/vectors/evidence/statements.jsonl) pins the reference. The
+[fingerprint vectors](../conformance/vectors/evidence/findings.jsonl) pin the ids, the record rules and the clusters of
+`learn report` (§7.1).
 
 #### A clean tree at start
 

@@ -151,6 +151,18 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         );
         return Ok(if reply["ok"] == true { 0 } else { 1 });
     }
+    if verb == "learn" {
+        if explicit_session || run_id.is_some() {
+            return Err(usage(LEARN_FORM));
+        }
+        let window = learn_window(&rest)?;
+        // The report only reads: no eval setup, no engine, no run lock and no model.
+        let reply = crate::learn::report(&cwd, window).unwrap_or_else(|refusal| refusal.to_json());
+        let known = adlc_evidence::known_from_env();
+        let known: Vec<_> = known.iter().map(String::as_str).collect();
+        println!("{}", adlc_evidence::scrub(&reply.to_string(), &known));
+        return Ok(if reply["ok"] == true { 0 } else { 1 });
+    }
     if verb == "update" {
         if explicit_session || run_id.is_some() {
             return Err(usage(
@@ -815,6 +827,54 @@ impl crate::approve::Confirm for TerminalConfirm {
         let mut line = String::new();
         io::stdin().read_line(&mut line).is_ok() && line.trim() == "approve"
     }
+}
+
+const LEARN_FORM: &str =
+    "Use adlc-next learn report [--days N] [--runs N], without --session or --run.";
+
+/// The window of `learn report`. Each flag at most once, each value a whole number above 0.
+fn learn_window(args: &[String]) -> Result<crate::learn::Window, Usage> {
+    let mut window = crate::learn::Window {
+        days: crate::learn::DEFAULT_DAYS,
+        runs: crate::learn::DEFAULT_RUNS,
+        now: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |time| time.as_secs()),
+    };
+    let Some((report, mut rest)) = args.split_first() else {
+        return Err(usage(LEARN_FORM));
+    };
+    if report != "report" {
+        return Err(usage(LEARN_FORM));
+    }
+    let (mut days, mut runs) = (false, false);
+    while let [flag, value, tail @ ..] = rest {
+        let number = value
+            .parse::<u64>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| {
+                usage(&format!(
+                    "{flag} needs a whole number above 0. {LEARN_FORM}"
+                ))
+            })?;
+        match flag.as_str() {
+            "--days" if !days => {
+                days = true;
+                window.days = number;
+            }
+            "--runs" if !runs => {
+                runs = true;
+                window.runs = usize::try_from(number).unwrap_or(usize::MAX);
+            }
+            _ => return Err(usage(LEARN_FORM)),
+        }
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(usage(LEARN_FORM));
+    }
+    Ok(window)
 }
 
 fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> Result<i32, Usage> {
