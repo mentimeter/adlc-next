@@ -631,6 +631,17 @@ impl Packet {
         let mut rules = crate::rules::read(top, base, &governing)?;
         let (controls, control_notices) = crate::controls::read(&rules.guides);
         rules.notices.extend(control_notices);
+        // External packs add reviewer prose after the controls are read, so pack prose never
+        // holds a rule control (§11.2, "External rule packs").
+        let packs = crate::external::base_packs(top, base)?;
+        rules
+            .guides
+            .extend(crate::external::reviewer_guides(&packs, &guide_paths));
+        rules.notices.extend(
+            packs
+                .iter()
+                .filter_map(adlc_packs::external::External::notice),
+        );
         rules
             .notices
             .extend(crate::rules::freshness(top, base, &governing, &rules)?);

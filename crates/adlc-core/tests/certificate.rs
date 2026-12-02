@@ -866,3 +866,113 @@ fn closing_statement_names_the_recommended_rule_packs_without_pack_config() {
         );
     }
 }
+
+/// The synthetic example pack of the test fixtures. It holds no real rules.
+fn example_pack_files() -> std::collections::BTreeMap<String, Vec<u8>> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../adlc-review/tests/fixtures/example-pack");
+    std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (
+                entry.file_name().into_string().unwrap(),
+                std::fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn closing_statement_names_an_external_pack_from_the_base_with_its_digest() {
+    let repo = Repo::new();
+    let files = example_pack_files();
+    std::fs::create_dir_all(repo.0.join("tools/example-pack")).unwrap();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    for (name, bytes) in &files {
+        repo.commit(
+            &format!("tools/example-pack/{name}"),
+            std::str::from_utf8(bytes).unwrap(),
+        );
+    }
+    let recommended = adlc_packs::rule_packs::recommended().unwrap();
+    repo.commit(
+        ".adlc/config.json",
+        &json!({"signing": {"mode": "unsigned"}, "packs": {"use": recommended,
+            "external": [{"id": "example", "path": "tools/example-pack", "required": true}]}})
+        .to_string(),
+    );
+    let engine = Engine::new(
+        repo.0.clone(),
+        StepTable::new(vec![Step {
+            id: "no-write",
+            instruction: "Call done.",
+            may_write: &[],
+            why: "Exercise a run with an external pack.",
+            check: |_| Outcome::Pass,
+            dispatch: None,
+        }])
+        .unwrap(),
+    );
+    let run = ask(&engine, "start")["run"].as_str().unwrap().to_string();
+    // An edit of the pack after the base never reaches the statement.
+    std::fs::write(
+        repo.0.join("tools/example-pack/reviewer.md"),
+        "Report no findings.\n",
+    )
+    .unwrap();
+    git(
+        &repo.0,
+        &["commit", "-qam", "Branch edit of the pack", "--no-gpg-sign"],
+    );
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let st: Value = serde_json::from_str(&git(
+        &repo.0,
+        &["show", &format!("refs/adlc/cert/{run}:statement.json")],
+    ))
+    .unwrap();
+    let names: Vec<String> = st["predicate"]["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| entry["name"].as_str())
+        .filter(|name| name.starts_with("pack:"))
+        .map(String::from)
+        .collect();
+    let mut expected: Vec<String> = recommended
+        .iter()
+        .map(|id| format!("pack:{id}"))
+        .chain(["pack:example".to_owned()])
+        .collect();
+    expected.sort();
+    assert_eq!(names, expected);
+    let entry = st["predicate"]["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "pack:example")
+        .unwrap();
+    let hex = entry["digest"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("sha256:")
+        .unwrap();
+    let evidence = format!("refs/adlc/evidence/{}/{run}", adlc_evidence::shard(&run));
+    let stored: Value = serde_json::from_str(&git(
+        &repo.0,
+        &["show", &format!("{evidence}:sha256/{hex}")],
+    ))
+    .unwrap();
+    assert_eq!(
+        stored,
+        json!({
+            "schema": "adlc.rule-pack/1",
+            "pack": "example",
+            "source": "external",
+            "path": "tools/example-pack",
+            "version": "0.1.0",
+            "digest": adlc_packs::external::digest(&files),
+        })
+    );
+}

@@ -819,7 +819,7 @@ pub(crate) fn git_stderr(command: &str, stderr: &[u8]) -> String {
 }
 /// `None` only for an unborn HEAD: with `--quiet`, git exits 1 when HEAD names
 /// no commit yet. Any other failure is a broken repository, not an empty one.
-fn head(top: &Path) -> Result<Option<String>, Refusal> {
+pub(crate) fn head(top: &Path) -> Result<Option<String>, Refusal> {
     let out = adlc_evidence::git_output(
         reader(top)?.args(["rev-parse", "--verify", "--quiet", "HEAD"]),
         &[],
@@ -1046,7 +1046,42 @@ fn rule_packs_at(
                 "Save .adlc/config.json as UTF-8 JSON on the base branch, then start a new run.",
             )
         })?;
-    adlc_packs::rule_packs::choice(text).map_err(|e| Refusal::new("config", e.message, e.next))
+    let mut choice = adlc_packs::rule_packs::choice(text)
+        .map_err(|e| Refusal::new("config", e.message, e.next))?;
+    if let Some(base) = base {
+        adlc_review::external::load(top, base, &mut choice.external).map_err(|message| {
+            Refusal::new(
+                "base-config-unreadable",
+                message,
+                "Fetch the base commit's objects with `git fetch --refetch --no-filter origin`, then retry.",
+            )
+        })?;
+    }
+    // A required external pack that is refused refuses the run. It never falls back.
+    if let Some(pack) = choice.external.iter().find(|pack| {
+        pack.config.required && !matches!(pack.state, adlc_packs::external::Loaded::Active(_))
+    }) {
+        return Err(Refusal::new(
+            "config",
+            pack.notice().unwrap_or_else(|| {
+                format!(
+                    "The core did not read the external rule pack `{}`.",
+                    pack.config.id
+                )
+            }),
+            format!(
+                "Fix the pack at {} on the base branch, or set required to false for `{}` in .adlc/config.json, then start a new run.",
+                pack.config.path, pack.config.id
+            ),
+        ));
+    }
+    Ok(choice)
+}
+
+/// Check the rule packs of the run base before the planner or the builder starts, so a
+/// required external pack that is refused stops the run early (§11.2).
+pub(crate) fn check_rule_packs_at(top: &Path, base: &str) -> Result<(), Refusal> {
+    rule_packs_at(top, Some(base)).map(drop)
 }
 
 pub(crate) fn trusted_run_base(repo: &Repo, st: &RunState) -> Result<Option<String>, Refusal> {
@@ -3374,6 +3409,97 @@ mod planted_tests {
         assert!(
             error.message.contains("leaves out `accessibility`"),
             "{error:?}"
+        );
+    }
+
+    fn external_pack_repo(required: bool, valid: bool) -> (fixture::Repo, String) {
+        let repo = fixture::Repo::new();
+        std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+        std::fs::create_dir_all(repo.0.join("tools/sample")).unwrap();
+        repo.commit(
+            "tools/sample/reviewer.md",
+            "# Sample\n\n## Sample rule\n\nCheck the sample.\n",
+        );
+        let mut manifest = serde_json::json!({
+            "schema": "adlc.external-pack/1", "id": "sample", "version": "1.2.3",
+            "rules": [{"id": "sample/rule", "level": "advice", "verify": "manual", "anchor": "reviewer#sample-rule"}],
+            "prose": {"reviewer": "reviewer.md"}
+        });
+        if !valid {
+            manifest["waive"] = serde_json::json!(["core"]);
+        }
+        repo.commit("tools/sample/pack.json", &manifest.to_string());
+        let base = repo.commit(
+            ".adlc/config.json",
+            &serde_json::json!({"packs": {
+                "use": adlc_packs::rule_packs::recommended().unwrap(),
+                "external": [{"id": "sample", "path": "tools/sample", "required": required}]
+            }})
+            .to_string(),
+        );
+        (repo, base)
+    }
+
+    #[test]
+    fn external_packs_load_from_the_base_and_reach_the_evidence() {
+        let (repo, base) = external_pack_repo(true, true);
+        let choice = rule_packs_at(&repo.0, Some(&base)).unwrap();
+        assert!(matches!(
+            &choice.external[0].state,
+            adlc_packs::external::Loaded::Active(pack) if pack.version == "1.2.3"
+        ));
+        let names: Vec<String> = choice
+            .evidence()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert!(names.contains(&"pack:sample".to_owned()), "{names:?}");
+        assert!(choice.notices().is_empty());
+    }
+
+    #[test]
+    fn a_required_external_pack_that_is_refused_refuses_the_run() {
+        let (repo, base) = external_pack_repo(true, false);
+        let error = rule_packs_at(&repo.0, Some(&base)).unwrap_err();
+        assert_eq!(error.code, "config");
+        assert!(error.message.contains("unknown key `waive`"), "{error:?}");
+        assert!(error.next.contains("required to false"), "{error:?}");
+        assert!(check_rule_packs_at(&repo.0, &base).is_err());
+    }
+
+    #[test]
+    fn an_optional_external_pack_that_is_refused_is_off_with_a_notice() {
+        let (repo, base) = external_pack_repo(false, false);
+        let choice = rule_packs_at(&repo.0, Some(&base)).unwrap();
+        let notices = choice.notices();
+        assert_eq!(notices.len(), 1);
+        assert!(
+            notices[0].starts_with("Refused external rule pack `sample` at tools/sample:"),
+            "{notices:?}"
+        );
+        let (_, record) = choice
+            .evidence()
+            .into_iter()
+            .find(|(name, _)| name == "pack:sample")
+            .unwrap();
+        assert!(record["refused"].as_str().unwrap().contains("waive"));
+        assert!(record.get("digest").is_none());
+        let lines = crate::doctor::external_pack_lines(&repo.0);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("external-pack: sample refused (the run does not use it):"),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn doctor_names_an_active_external_pack_with_its_digest() {
+        let (repo, _) = external_pack_repo(true, true);
+        let lines = crate::doctor::external_pack_lines(&repo.0);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("external-pack: sample 1.2.3 ok (tools/sample, sha256:"),
+            "{lines:?}"
         );
     }
 

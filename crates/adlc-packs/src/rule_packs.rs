@@ -58,6 +58,8 @@ pub struct Choice {
     pub packs: Vec<RulePack>,
     /// Rules turned off, sorted by rule.
     pub off: Vec<RuleOff>,
+    /// External packs of `packs.external`, sorted by id (§11.2, "External rule packs").
+    pub external: Vec<crate::external::External>,
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -138,6 +140,7 @@ pub fn parse(config: Option<&str>) -> Result<Choice, PackError> {
         source: Source::Recommended,
         packs: builtin.to_vec(),
         off: vec![],
+        external: vec![],
     };
     let Some(text) = config else {
         return Ok(recommended());
@@ -155,7 +158,7 @@ pub fn parse(config: Option<&str>) -> Result<Choice, PackError> {
         .ok_or_else(|| config_error("packs must be an object.", SHAPE))?;
     if let Some(key) = packs
         .keys()
-        .find(|key| !["use", "off"].contains(&key.as_str()))
+        .find(|key| !["use", "off", "external"].contains(&key.as_str()))
     {
         return Err(config_error(format!("Unknown key `packs.{key}`."), SHAPE));
     }
@@ -262,10 +265,24 @@ pub fn parse(config: Option<&str>) -> Result<Choice, PackError> {
         });
     }
     off.sort_by(|a, b| a.rule.cmp(&b.rule));
+    let external = match packs.get("external") {
+        None => vec![],
+        Some(entries) => {
+            let ids: Vec<&str> = builtin.iter().map(|pack| pack.id.as_str()).collect();
+            crate::external::parse_refs(entries, &ids)?
+                .into_iter()
+                .map(|config| crate::external::External {
+                    config,
+                    state: crate::external::Loaded::Unread,
+                })
+                .collect()
+        }
+    };
     Ok(Choice {
         source: Source::Config,
         packs: active,
         off,
+        external,
     })
 }
 
@@ -303,9 +320,11 @@ pub fn choice(config: Option<&str>) -> Result<Choice, PackError> {
 }
 
 impl Choice {
-    /// The certificate evidence: one `(name, JSON)` pair for each active pack, by id.
+    /// The certificate evidence: one `(name, JSON)` pair for each built-in pack and each
+    /// external pack, by id. A refused external pack has an entry that names the reason.
     pub fn evidence(&self) -> Vec<(String, Value)> {
-        self.packs
+        let mut records: Vec<(String, Value)> = self
+            .packs
             .iter()
             .map(|pack| {
                 (
@@ -318,6 +337,21 @@ impl Choice {
                     }),
                 )
             })
+            .collect();
+        records.extend(
+            self.external
+                .iter()
+                .map(crate::external::External::evidence),
+        );
+        records.sort_by(|a, b| a.0.cmp(&b.0));
+        records
+    }
+
+    /// The notices of refused external packs, for `doctor` and the run.
+    pub fn notices(&self) -> Vec<String> {
+        self.external
+            .iter()
+            .filter_map(crate::external::External::notice)
             .collect()
     }
 }
