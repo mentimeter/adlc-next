@@ -861,7 +861,7 @@ fn tracking_default(repo: &Path) -> Result<Option<String>, Error> {
     )
 }
 
-fn remote_default(
+pub(crate) fn remote_default(
     publisher: &crate::program::Publisher,
     destination: &str,
 ) -> Result<Option<String>, Error> {
@@ -874,7 +874,7 @@ fn remote_default(
         .map(str::to_owned))
 }
 
-fn ls_remote(
+pub(crate) fn ls_remote(
     publisher: &crate::program::Publisher,
     destination: &str,
     mode: &str,
@@ -975,7 +975,7 @@ pub(crate) fn push_grant(
     push_specs(publisher, "origin", &[format!("{reference}:{reference}")])
 }
 
-fn push_specs(
+pub(crate) fn push_specs(
     publisher: &crate::program::Publisher,
     remote: &str,
     specs: &[String],

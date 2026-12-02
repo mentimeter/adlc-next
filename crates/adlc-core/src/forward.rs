@@ -10,7 +10,7 @@ pub(crate) const REFUSAL: &str = "Nothing was signed or confirmed. Call adlc_nex
 // uses SipHash-1-3 with 128-bit OS-seeded keys (cached per thread and varied
 // per state). Hashing several outputs mixes values unpredictable without those
 // keys. The standard library does not promise this algorithm or a CSPRNG API.
-fn random() -> io::Result<[u8; 32]> {
+pub(crate) fn random() -> io::Result<[u8; 32]> {
     let mut bytes = [0; 32];
     #[cfg(unix)]
     {

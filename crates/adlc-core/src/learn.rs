@@ -15,6 +15,9 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+pub mod propose;
+pub mod sanitize;
+
 /// The schema of the `findings` evidence entry.
 pub const SCHEMA: &str = "adlc.findings/1";
 /// The name of the evidence entry on a closing statement.
@@ -485,18 +488,45 @@ struct Counts {
     skipped: usize,
 }
 
-/// A read-only report of recurring findings in merged, certified runs. It reads local
-/// `refs/adlc/cert/*` chains and the default branch. It writes nothing and calls no model.
-pub fn report(cwd: &Path, window: Window) -> Result<Value, Refusal> {
-    let repo = crate::git::discover(cwd)?;
-    let top = &repo.top;
-    let base = match adlc_evidence::default_base(top) {
-        Ok(adlc_evidence::DefaultBase::Found(reference)) => crate::git::git(
-            top,
-            &["rev-parse", "--verify", "--end-of-options", reference],
-        )
-        .map(|text| text.trim().to_string())
-        .map_err(|_| no_base())?,
+/// The merged, certified runs of a window, before clustering.
+pub(crate) struct Gathered {
+    /// The default branch commit.
+    pub(crate) base: String,
+    /// The default branch reference that names `base`.
+    pub(crate) base_ref: &'static str,
+    counts: Counts,
+    /// Each run with the commit that its certificate certified.
+    pub(crate) runs: Vec<(RunInput, String)>,
+}
+
+impl Gathered {
+    /// The `runs` counts of a reply.
+    pub(crate) fn counts(&self) -> Value {
+        let counts = &self.counts;
+        json!({
+            "scanned": counts.scanned,
+            "withFingerprints": counts.with,
+            "withoutFingerprints": counts.without,
+            "noFindings": counts.no_findings,
+            "badEvidence": counts.bad_evidence,
+            "notMergedOrNotCertified": counts.skipped,
+        })
+    }
+}
+
+/// Reads the window of merged, certified runs from local `refs/adlc/cert/*` chains and the
+/// default branch. It writes nothing and calls no model.
+pub(crate) fn gather(top: &Path, window: Window) -> Result<Gathered, Refusal> {
+    let (base_ref, base) = match adlc_evidence::default_base(top) {
+        Ok(adlc_evidence::DefaultBase::Found(reference)) => (
+            reference,
+            crate::git::git(
+                top,
+                &["rev-parse", "--verify", "--end-of-options", reference],
+            )
+            .map(|text| text.trim().to_string())
+            .map_err(|_| no_base())?,
+        ),
         _ => return Err(no_base()),
     };
     let listing = crate::git::git(
@@ -557,30 +587,42 @@ pub fn report(cwd: &Path, window: Window) -> Result<Value, Refusal> {
                 continue;
             }
         };
-        runs.push(RunInput {
-            issue: found.issue.unwrap_or_else(|| found.ticket.clone()),
-            ticket: found.ticket,
-            certificate: found.certificate,
-            fingerprints,
-        });
+        runs.push((
+            RunInput {
+                issue: found.issue.unwrap_or_else(|| found.ticket.clone()),
+                ticket: found.ticket,
+                certificate: found.certificate,
+                fingerprints,
+            },
+            found.subject,
+        ));
     }
+    Ok(Gathered {
+        base,
+        base_ref,
+        counts,
+        runs,
+    })
+}
+
+/// A read-only report of recurring findings in merged, certified runs. It reads local
+/// `refs/adlc/cert/*` chains and the default branch. It writes nothing and calls no model.
+pub fn report(cwd: &Path, window: Window) -> Result<Value, Refusal> {
+    let repo = crate::git::discover(cwd)?;
+    let gathered = gather(&repo.top, window)?;
+    let runs: Vec<RunInput> = gathered.runs.iter().map(|(run, _)| run.clone()).collect();
     let mut reply = clusters(&runs);
     reply["ok"] = json!(true);
-    reply["window"] = json!({"days": window.days, "runs": window.runs, "base": base});
-    reply["runs"] = json!({
-        "scanned": counts.scanned,
-        "withFingerprints": counts.with,
-        "withoutFingerprints": counts.without,
-        "noFindings": counts.no_findings,
-        "badEvidence": counts.bad_evidence,
-        "notMergedOrNotCertified": counts.skipped,
-    });
+    reply["window"] = json!({"days": window.days, "runs": window.runs, "base": gathered.base});
+    reply["runs"] = gathered.counts();
     Ok(reply)
 }
 
 struct Found {
     ticket: String,
     certificate: String,
+    /// The commit that the certificate certified.
+    subject: String,
     time: u64,
     statement: Statement,
     issue: Option<String>,
@@ -642,6 +684,7 @@ fn certified_run(top: &Path, base: &str, ticket: &str) -> Option<Found> {
     Some(Found {
         ticket: ticket.into(),
         certificate: (*commit).clone(),
+        subject: subject.clone(),
         time: utc_seconds(&last.predicate.time)?,
         statement: last.clone(),
         issue,

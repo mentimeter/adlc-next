@@ -12,13 +12,14 @@ Each term has one meaning in these docs.
 | **Certificate** | The chain of statements for one run. The pull request gate verifies it. |
 | **Core** | The `adlc-next` binary. It owns the workflow, the rules and every check. |
 | **Family** | The vendor group of a model. It is the text before the first `/` of the model id, such as `acme` in `acme/medium`. A model under a [virtual family](configuration.md#model-families) prefix is its own family. |
-| **Finding fingerprint** | A short id for one kind of finding, built from structured fields only: the evidence kind, the reviewer or mutation rule, and the folder. It holds no finding text. `adlc-next learn report` counts them across merged runs. See [the contract](contract.md#finding-fingerprints). |
+| **Finding fingerprint** | A short id for one kind of finding, built from structured fields only: the evidence kind, the reviewer or mutation rule, and the folder. It holds no finding text. `adlc-next learn report` counts them across merged runs, and `adlc-next learn propose` turns recurring ones into review rules and agent notes. See [the contract](contract.md#finding-fingerprints). |
 | **Fixer** | An AI subagent that fixes the review findings that the verifier confirmed. |
 | **Frozen tests** | The tests that `test-first` or `base-proof` accepted. After that, no step may change them, except in a re-freeze. |
 | **Re-freeze** | An owner-confirmed fix to a wrong frozen test at `build`. The core proves the new tests still fail without the change, then freezes them again. See [the contract](contract.md#re-freezing-at-build). |
 | **Gate** | The pull request gate. It runs in CI and verifies the certificate of a pull request. |
 | **Human gate** | A run decision that a person may need to make, such as a plan approval. The `humanGates` setting says which ones need a person. See [the contract](contract.md#repository-humangates). It is not the pull request gate. |
 | **Model approver** | The packet-only `approver` role. After the rules, it approves or escalates a human gate decision that a person's run grant opens. Any doubt means a person decides. See [the contract](contract.md#the-model-approver). |
+| **Remote decision** | A person's signed approval, stop or archive of one run, made in a clone on another machine. An owner key in `humanGates.grantKeys` signs it, and the run's core acts on it once. See [the contract](contract.md#remote-decisions). |
 | **Run grant** | A person's signed permission for runs to settle the human gates that it names without them. A grant key outside the repository signs it. See [the contract](contract.md#run-grants). |
 | **Harness** | The agent app that runs AI sessions, for example OpenCode. |
 | **Judge** | An AI role that decides signals that rules cannot decide. |

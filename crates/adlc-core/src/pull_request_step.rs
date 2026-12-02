@@ -78,6 +78,11 @@ fn host_error(message: impl Into<String>) -> Refusal {
         "Set GH_TOKEN to a GitHub read token (for example from `gh auth token`), or run `gh auth login`; check GITHUB_API_URL and origin, then call done.",
     )
 }
+/// A GitHub client for the origin repository, with the token of GH_TOKEN, GITHUB_TOKEN or
+/// `gh auth token`. `error` builds the refusal for each failure.
+pub(crate) fn github_for(top: &Path, error: impl Fn(String) -> Refusal) -> Result<GitHub, Refusal> {
+    GitHubPullRequests::connect(top, error, "A GitHub token is missing.").map(|host| host.0)
+}
 impl GitHubPullRequests {
     pub fn from_env(top: &Path) -> Result<Self, Refusal> {
         Self::connect(top, host_error, "A GitHub read token is missing.")

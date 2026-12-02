@@ -268,6 +268,45 @@ pub fn grants_reply(v: &Value) -> Value {
     };
     json!({"id": v["id"], "settles": settles, "approver": gates::approver(decided)})
 }
+/// Replies to a `signing/remote-decision.jsonl` vector: whether the decision holds for the
+/// expected run. A vector with `signature` checks it against no listed key.
+pub fn remote_decision_reply(v: &Value) -> Value {
+    use crate::remote::{Action, Decision, Expected, Refused, id};
+    let bytes = v["decision"].to_string();
+    let refused = |why: Refused| json!({"id": v["id"], "error": why.as_str()});
+    let Ok(decision) = Decision::parse(bytes.as_bytes()) else {
+        return refused(Refused::Invalid);
+    };
+    let seen = strings(&v["seen"]);
+    if seen.contains(&id(bytes.as_bytes())) {
+        return refused(Refused::Used);
+    }
+    let e = &v["expected"];
+    let expected = Expected {
+        repository: e["repository"].as_str(),
+        run: e["run"].as_str().unwrap_or_default(),
+        action: Action::parse(e["action"].as_str().unwrap_or_default()).unwrap_or(Action::Stop),
+        question: e["question"].as_str(),
+        plan: e["plan"].as_str(),
+        checks: e["checks"].as_str(),
+        at: e["at"].as_str().unwrap_or_default(),
+    };
+    let checked = match v.get("signature") {
+        Some(signature) => crate::remote::check(
+            std::path::Path::new("."),
+            &[],
+            bytes.as_bytes(),
+            signature.as_str().unwrap_or_default().as_bytes(),
+            &expected,
+        )
+        .map(|_| ()),
+        None => decision.binds(&expected),
+    };
+    match checked {
+        Ok(()) => json!({"id": v["id"], "bound": true}),
+        Err((why, _)) => refused(why),
+    }
+}
 pub fn steps_reply(v: &Value) -> Value {
     let mut set = SignalSet::default();
     set.merge(strings(&v["signals"]).iter().filter_map(|id| {

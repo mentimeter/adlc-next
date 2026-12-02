@@ -99,7 +99,10 @@ pub(crate) struct Held {
     pub(crate) grant: Grant,
 }
 
-fn base_table(repo: &Repo, st: &RunState) -> Result<adlc_signals::gates::Effective, String> {
+pub(crate) fn base_table(
+    repo: &Repo,
+    st: &RunState,
+) -> Result<adlc_signals::gates::Effective, String> {
     let base = crate::signals::trusted_run_base(repo, st)
         .ok()
         .flatten()
