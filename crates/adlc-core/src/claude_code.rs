@@ -440,7 +440,12 @@ fn stop(input: &Value, session: String, handle: &mut dyn FnMut(&Value) -> Value)
     if input["agent_id"].as_str().is_some_and(|a| !a.is_empty()) {
         return HookOutput::silent();
     }
-    let reply = handle(&json!({"op": "turn-ended", "session": session}));
+    let mut request = json!({"op": "turn-ended", "session": session});
+    if input["stop_hook_active"].as_bool() == Some(true) {
+        // The agent is already carrying an earlier block of this hook. The core caps repeats.
+        request["stopHookActive"] = json!(true);
+    }
+    let reply = handle(&request);
     if reply["ok"] != true {
         return HookOutput::notice(format!(
             "{} {}",
@@ -1092,6 +1097,15 @@ mod tests {
         assert_eq!(
             stdout(&output),
             json!({"decision":"block","reason":"Call done."})
+        );
+        let (_, sent) = run(
+            "stop",
+            json!({"session_id":"s-1","hook_event_name":"Stop","stop_hook_active":true}),
+            json!({"ok":true,"nudge":"Call done."}),
+        );
+        assert_eq!(
+            sent,
+            [json!({"op":"turn-ended","session":"s-1","stopHookActive":true})]
         );
         let (output, _) = run(
             "stop",
