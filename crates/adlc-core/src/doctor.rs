@@ -1105,7 +1105,8 @@ impl Adapter {
 }
 
 /// Change the user-level integration, without touching run data. `project` asks `enable` to
-/// also add the Claude Code hooks to the repository's `.claude/settings.json`. `only` limits
+/// also add the Claude Code hooks to the repository's `.claude/settings.json`, and the MCP server
+/// to its `.mcp.json`. `only` limits
 /// `enable` to one adapter.
 pub fn lifecycle(verb: &str, project: bool, only: Option<Adapter>, out: &mut impl Write) -> i32 {
     let result = (|| -> io::Result<()> {
@@ -1389,6 +1390,22 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
         .map(|repo| repo.common_dir);
     if let Some(line) = crate::claude_code::session_line(&env, common_dir.as_deref()) {
         writeln!(out, "{line}")?;
+    }
+    if let Ok(target) = crate::claude_install::target(env) {
+        let read = |path: &Path| std::fs::read_to_string(path).ok();
+        let user = read(&target.config_file);
+        let project_file = project
+            .as_deref()
+            .map(crate::claude_install::project_mcp_file);
+        let project_text = project_file.as_deref().and_then(read);
+        let project_mcp = project_file
+            .as_deref()
+            .map(|path| (path, project_text.as_deref()));
+        if let Some(line) =
+            crate::claude_code::mcp_line(&env, (&target.config_file, user.as_deref()), project_mcp)
+        {
+            writeln!(out, "{line}")?;
+        }
     }
     // scratch: allow: doctor reads the real temporary folder and makes no folder
     if let Some(line) = crate::machine_lock::probe(&std::env::temp_dir()) {

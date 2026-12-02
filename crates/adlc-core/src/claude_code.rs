@@ -137,6 +137,53 @@ pub fn session_line(
     })
 }
 
+/// Claude Code sets this variable to `true` in the shell of a cloud session.
+const CLAUDE_REMOTE_ENV: &str = "CLAUDE_CODE_REMOTE";
+
+/// What a person does when a cloud session does not load the adapter's MCP server.
+pub const CLOUD_MCP_FIX: &str = "a person runs adlc-next enable --only claude-code --project in the repository, which adds the adlc-next entry of adapters/claude-code/mcp.json under mcpServers in .mcp.json at the repository root, commits .mcp.json, and starts a new session; until then the agent runs the agent verbs in the shell. See adapters/claude-code/README.md, section Cloud sessions";
+
+/// Whether a config text names an MCP server `adlc-next` under `mcpServers`.
+fn names_mcp_server(text: Option<&str>) -> bool {
+    text.and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .is_some_and(|config| config["mcpServers"][MCP_SERVER].is_object())
+}
+
+/// Doctor's `claude-code-mcp` line: whether Claude Code loads the `adlc-next` MCP server, and so
+/// gives the agent the `adlc_next` tool. `user` is the user's config file and `project` is the
+/// repository's `.mcp.json`, each with its text when it could be read. A Claude Code cloud
+/// session does not load MCP servers from the user's config file, even when `claude mcp list`
+/// shows them. `None` outside Claude Code when no file names the server.
+pub fn mcp_line(
+    get: &dyn Fn(&str) -> Option<String>,
+    user: (&Path, Option<&str>),
+    project: Option<(&Path, Option<&str>)>,
+) -> Option<String> {
+    if let Some((path, text)) = project
+        && names_mcp_server(text)
+    {
+        return Some(format!("claude-code-mcp: ok ({})", path.display()));
+    }
+    let in_user = names_mcp_server(user.1);
+    let inside = inside_claude_code(get);
+    let cloud = get(CLAUDE_REMOTE_ENV).is_some_and(|value| value == "true" || value == "1");
+    Some(match (in_user, inside && cloud) {
+        (true, false) => format!("claude-code-mcp: ok ({})", user.0.display()),
+        (true, true) => format!(
+            "claude-code-mcp: not loaded: this is a Claude Code cloud session, and it does not load MCP servers from {}. `claude mcp list` reads that file and shows adlc-next, but the agent gets no {MCP_TOOL} tool. Fix: {CLOUD_MCP_FIX}",
+            user.0.display()
+        ),
+        (false, true) => format!(
+            "claude-code-mcp: missing: no MCP server `{MCP_SERVER}` in .mcp.json at the repository root, and a Claude Code cloud session loads no other, so the agent gets no {MCP_TOOL} tool. Fix: {CLOUD_MCP_FIX}"
+        ),
+        (false, false) if inside => format!(
+            "claude-code-mcp: missing: no MCP server `{MCP_SERVER}` in {}, so the agent gets no {MCP_TOOL} tool and runs the agent verbs in the shell. Fix: a person runs adlc-next enable, then starts a new Claude Code session",
+            user.0.display()
+        ),
+        (false, false) => return None,
+    })
+}
+
 /// Maps a Claude Code tool call to the tool names and argument names that the guard reads.
 /// A tool without a mapping keeps its name and arguments, so the guard reads them by
 /// argument names.
@@ -1508,6 +1555,63 @@ mod tests {
                 .unwrap();
         settings["hooks"][claude_event] = json!([group]);
         settings.to_string()
+    }
+
+    #[test]
+    fn doctor_says_a_cloud_session_does_not_load_the_user_mcp_server() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| value.to_string())
+            }
+        };
+        let user = Path::new("/home/a/.claude.json");
+        let project = Path::new("/repo/.mcp.json");
+        let entry = include_str!("../../../adapters/claude-code/mcp.json");
+        let other = r#"{"mcpServers":{"mine":{"command":"mine"}}}"#;
+        let local = env(&[("CLAUDECODE", "1")]);
+        let cloud = env(&[("CLAUDECODE", "1"), ("CLAUDE_CODE_REMOTE", "true")]);
+        let outside = env(&[]);
+
+        let line = mcp_line(&local, (user, Some(entry)), None).unwrap();
+        assert_eq!(line, "claude-code-mcp: ok (/home/a/.claude.json)");
+        let line = mcp_line(&outside, (user, Some(entry)), None).unwrap();
+        assert_eq!(line, "claude-code-mcp: ok (/home/a/.claude.json)");
+
+        // The case of the bug: the server is in the user's config file, which a cloud
+        // session does not load, so the agent has no tool.
+        let line = mcp_line(&cloud, (user, Some(entry)), Some((project, None))).unwrap();
+        assert!(line.starts_with("claude-code-mcp: not loaded: this is a Claude Code cloud session, and it does not load MCP servers from /home/a/.claude.json."), "{line}");
+        assert!(line.contains("`claude mcp list` reads that file"), "{line}");
+        assert!(line.contains("Fix: a person runs adlc-next enable --only claude-code --project in the repository, which adds the adlc-next entry of adapters/claude-code/mcp.json under mcpServers in .mcp.json at the repository root, commits .mcp.json"), "{line}");
+
+        // The repository's .mcp.json is loaded everywhere, so it counts first.
+        for get in [&local as &dyn Fn(&str) -> Option<String>, &cloud, &outside] {
+            let line = mcp_line(get, (user, None), Some((project, Some(entry)))).unwrap();
+            assert_eq!(line, "claude-code-mcp: ok (/repo/.mcp.json)");
+        }
+
+        let line = mcp_line(&cloud, (user, Some(other)), Some((project, Some(other)))).unwrap();
+        assert!(line.starts_with("claude-code-mcp: missing: no MCP server `adlc-next` in .mcp.json at the repository root, and a Claude Code cloud session loads no other"), "{line}");
+        let line = mcp_line(&local, (user, None), Some((project, Some("not json")))).unwrap();
+        assert!(
+            line.starts_with(
+                "claude-code-mcp: missing: no MCP server `adlc-next` in /home/a/.claude.json"
+            ),
+            "{line}"
+        );
+        assert!(line.contains("a person runs adlc-next enable"), "{line}");
+        assert_eq!(mcp_line(&outside, (user, Some(other)), None), None);
+
+        // Only a cloud session's own shell says so; a value other than true is not a cloud session.
+        let not_cloud = env(&[("CLAUDECODE", "1"), ("CLAUDE_CODE_REMOTE", "false")]);
+        let line = mcp_line(&not_cloud, (user, Some(entry)), None).unwrap();
+        assert_eq!(line, "claude-code-mcp: ok (/home/a/.claude.json)");
+        let setup_script = env(&[("CLAUDE_CODE_REMOTE", "true")]);
+        let line = mcp_line(&setup_script, (user, Some(entry)), None).unwrap();
+        assert_eq!(line, "claude-code-mcp: ok (/home/a/.claude.json)");
     }
 
     #[test]

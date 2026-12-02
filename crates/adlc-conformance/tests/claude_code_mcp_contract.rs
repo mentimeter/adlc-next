@@ -56,6 +56,9 @@ fn contract_states_the_mcp_tool_rules() {
     for text in [
         "Enable adds the entry under `mcpServers` only when no server has the name `adlc-next`.",
         "Removal removes the entry only when it is exactly the adapter's entry.",
+        "Also merges the hooks into `.claude/settings.json` of the current repository, and the MCP server into `.mcp.json` at its root.",
+        "Removes the adapter's MCP server from the user's config file and from `.mcp.json` of the current repository.",
+        "The same rules apply to `.mcp.json` at the repository root, with the rules for a repository file: a symlinked `.mcp.json` is refused.",
     ] {
         assert!(lifecycle.contains(text), "§7.1 must say {text}");
     }
@@ -98,6 +101,39 @@ fn contract_states_the_mcp_tool_rules() {
         "claude-code.config-write-denied-in-run",
         "tool-before.mcp-server-verb",
         "tool-before.mcp-server-verb-inline",
+    ] {
+        assert!(ids.iter().any(|known| known == id), "missing vector {id}");
+    }
+}
+
+#[test]
+fn contract_states_the_mcp_line_of_doctor() {
+    let contract = fs::read_to_string(vectors::repo_root().join("docs/contract.md")).unwrap();
+    let section = section(
+        &contract,
+        "#### The `adlc_next` MCP tool",
+        "#### Chat approval",
+    );
+    for text in [
+        "Doctor then prints one `claude-code-mcp:` line.",
+        "A Claude Code **cloud session** is one whose shell has `CLAUDECODE` set and `CLAUDE_CODE_REMOTE` set to `true`.",
+        "It does not load MCP servers from the user's config file (§7.1), even when `claude mcp list` shows them. It loads the servers of `.mcp.json` at the repository root.",
+        "`claude-code-mcp: ok (<file>)` when `.mcp.json` at the repository root has an `adlc-next` server, or otherwise when the user's config file has one and the session is not a cloud session.",
+        "`claude-code-mcp: not loaded: this is a Claude Code cloud session, and it does not load MCP servers from <file>. …. Fix: …` when only the user's config file has the server, in a cloud session.",
+        "`claude-code-mcp: missing: …. Fix: …` when no file has the server, in a Claude Code shell.",
+        "the fix says that a person runs `adlc-next enable --only claude-code --project` in the repository, which adds the `adlc-next` entry of [mcp.json](../adapters/claude-code/mcp.json) under `mcpServers` in `.mcp.json` at the repository root, commits `.mcp.json`, and starts a new session.",
+    ] {
+        assert!(section.contains(text), "§8 must say {text}");
+    }
+    let ids: Vec<String> = vectors::load("adapter/claude-code.jsonl")
+        .unwrap()
+        .iter()
+        .filter_map(|case| case.value["id"].as_str().map(str::to_string))
+        .collect();
+    for id in [
+        "claude-code.mcp-cloud-session-skips-user-config",
+        "claude-code.mcp-local-session-loads-user-config",
+        "claude-code.mcp-cloud-session-loads-project-config",
     ] {
         assert!(ids.iter().any(|known| known == id), "missing vector {id}");
     }

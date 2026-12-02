@@ -464,7 +464,9 @@ fn project_files(project: &Path) -> io::Result<[PathBuf; 2]> {
 }
 
 /// `adlc-next enable`: installs the adapter files and merges the hooks into the user's
-/// settings, and into the project's `.claude/settings.json` when `project` is given.
+/// settings, and into the project's `.claude/settings.json` when `project` is given. It merges
+/// the MCP server into the user's config file, and into the project's `.mcp.json` when
+/// `project` is given.
 /// Without `project`, it skips Claude Code when the Claude Code folder does not exist.
 /// Returns whether anything changed.
 pub fn enable(target: &Target, project: Option<&Path>, out: &mut impl Write) -> io::Result<bool> {
@@ -515,7 +517,20 @@ pub fn enable(target: &Target, project: Option<&Path>, out: &mut impl Write) -> 
     let change = update_file(&target.config_file, true, true, merge_mcp)?;
     changed |= change != FileChange::Unchanged;
     report(out, "claude-code-mcp", &target.config_file, &change)?;
+    // A cloud session loads MCP servers only from the repository's `.mcp.json`.
+    if let Some(project) = project {
+        let path = project_mcp_file(project);
+        let change = update_file(&path, true, false, merge_mcp)?;
+        changed |= change != FileChange::Unchanged;
+        report(out, "claude-code-mcp", &path, &change)?;
+    }
     Ok(changed)
+}
+
+/// The repository's MCP server file, which Claude Code loads in every session of the
+/// repository, cloud sessions included.
+pub fn project_mcp_file(project: &Path) -> PathBuf {
+    project.join(".mcp.json")
 }
 
 /// `adlc-next disable` and `uninstall`: removes the adapter's hook entries from the user's
@@ -551,18 +566,22 @@ pub fn remove_all(
             )?;
         }
     }
-    if let FileChange::Changed { backup } =
-        update_file(&target.config_file, false, true, |config| {
-            Ok(remove_mcp(config))
-        })?
-    {
-        changed = true;
-        writeln!(
-            out,
-            "claude-code-mcp: removed ({}); the old file is at {}",
-            target.config_file.display(),
-            backup.display()
-        )?;
+    let mut mcp_files = vec![(target.config_file.clone(), true)];
+    if let Some(project) = project {
+        mcp_files.push((project_mcp_file(project), false));
+    }
+    for (path, follow_link) in mcp_files {
+        if let FileChange::Changed { backup } =
+            update_file(&path, false, follow_link, |config| Ok(remove_mcp(config)))?
+        {
+            changed = true;
+            writeln!(
+                out,
+                "claude-code-mcp: removed ({}); the old file is at {}",
+                path.display(),
+                backup.display()
+            )?;
+        }
     }
     for (name, _) in OWNED_FILES {
         let path = target.dir.join(name);

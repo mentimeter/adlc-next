@@ -3443,10 +3443,10 @@ These commands also handle the [Claude Code adapter](#the-claude-code-adapter). 
 | Command | Claude Code adapter |
 |---|---|
 | `enable` | Writes the adapter files. Merges the adapter's hooks into the user's `settings.json`, and its MCP server into the user's Claude Code config file. Skips Claude Code when its folder does not exist. |
-| `enable --project` | Also merges the hooks into `.claude/settings.json` of the current repository. Creates the folder for the adapter files when needed. |
+| `enable --project` | Also merges the hooks into `.claude/settings.json` of the current repository, and the MCP server into `.mcp.json` at its root. Creates the folder for the adapter files when needed. |
 | `enable --only claude-code` | Does the Claude Code part only, and creates the Claude Code folder when it does not exist. Reads no OpenCode folder, and leaves the OpenCode plugin, its skills and the disabled marker as they are. Prints `opencode: skipped (--only claude-code)`. |
 | `enable --only opencode` | Does the OpenCode part only, and leaves the Claude Code files as they are. Prints `claude-code: skipped (--only opencode)`. |
-| `disable`, `uninstall` | Removes the adapter's hook entries from the user's `settings.json`, and from `.claude/settings.json` and `.claude/settings.local.json` of the current repository. Removes the adapter's MCP server from the user's config file. Then removes the adapter files. |
+| `disable`, `uninstall` | Removes the adapter's hook entries from the user's `settings.json`, and from `.claude/settings.json` and `.claude/settings.local.json` of the current repository. Removes the adapter's MCP server from the user's config file and from `.mcp.json` of the current repository. Then removes the adapter files. |
 
 A hook entry is the adapter's when its command is exactly a command of
 [settings.json](../adapters/claude-code/settings.json). With `CLAUDE_CONFIG_DIR`, the command names that folder in
@@ -3472,6 +3472,8 @@ MCP server is the `adlc-next` entry of [mcp.json](../adapters/claude-code/mcp.js
   becomes empty.
 - The other rules for a user settings file apply: refusals, the atomic write, the followed symlink, the backup and
   the check for a newer change.
+- The same rules apply to `.mcp.json` at the repository root, with the rules for a repository file: a symlinked
+  `.mcp.json` is refused. Claude Code loads this file in every session of the repository, cloud sessions included.
 
 Restart Claude Code after a change to its hooks. The command says so when one changed.
 
@@ -8946,6 +8948,24 @@ record of the current session. The line does not fail doctor, and doctor never w
 
 The fix says that a person runs `adlc-next enable` before the session starts and then starts a new session. In a
 cloud session, the environment's setup script installs the binary and runs `adlc-next enable --only claude-code`.
+
+Doctor then prints one `claude-code-mcp:` line. It says whether Claude Code loads the `adlc-next` MCP server, and
+so gives the agent the `adlc_next` tool. The line does not fail doctor.
+
+- A Claude Code **cloud session** is one whose shell has `CLAUDECODE` set and `CLAUDE_CODE_REMOTE` set to `true`. It
+  does not load MCP servers from the user's config file (§7.1), even when `claude mcp list` shows them. It loads the
+  servers of `.mcp.json` at the repository root.
+- `claude-code-mcp: ok (<file>)` when `.mcp.json` at the repository root has an `adlc-next` server, or otherwise
+  when the user's config file has one and the session is not a cloud session.
+- `claude-code-mcp: not loaded: this is a Claude Code cloud session, and it does not load MCP servers from
+  <file>. …. Fix: …` when only the user's config file has the server, in a cloud session.
+- `claude-code-mcp: missing: …. Fix: …` when no file has the server, in a Claude Code shell.
+- No line outside a Claude Code shell when no file has the server.
+
+In a cloud session, the fix says that a person runs `adlc-next enable --only claude-code --project` in the
+repository, which adds the `adlc-next` entry of [mcp.json](../adapters/claude-code/mcp.json) under `mcpServers` in
+`.mcp.json` at the repository root, commits `.mcp.json`, and starts a new session. Until then the agent runs the agent verbs in the shell. Elsewhere, the fix says that a
+person runs `adlc-next enable` and starts a new session.
 
 When the command line runs `start` or `next` in a Claude Code shell without `ADLC_NEXT_HARNESS`, the reply says why
 the harness is unknown. This happens when the session-start hook did not run in the session.
