@@ -21,6 +21,12 @@ const GENERIC_STEMS: [&str; 10] = [
     "index", "main", "init", "__init__", "test", "tests", "spec", "util", "utils", "README",
 ];
 
+/// Common words that spec text uses as flags, file names and verbs. A name on this list
+/// is not searched, so a test file that holds only these words is not a hint.
+const STOP_WORDS: [&str; 7] = [
+    "json", "session", "schema", "contract", "test", "run", "step",
+];
+
 /// The test files that hold a searched name, and whether the search stopped early.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Hints {
@@ -41,7 +47,7 @@ pub(crate) struct Hints {
 ///
 /// A name must have at least [`MIN_TERM_CHARS`] characters and look like code: it holds
 /// `_`, `-` or a digit, has a capital letter after its first character, or comes from a
-/// path or a flag.
+/// path or a flag. A name on the [`STOP_WORDS`] list is left out, in any letter case.
 pub(crate) fn terms(spec: &str, is_test: &dyn Fn(&str) -> bool) -> (Vec<String>, bool) {
     let mut terms: Vec<String> = Vec::new();
     let mut truncated = false;
@@ -115,6 +121,12 @@ fn term(span: &str, is_test: &dyn Fn(&str) -> bool) -> Option<String> {
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
         || name.chars().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    if STOP_WORDS
+        .iter()
+        .any(|word| name.eq_ignore_ascii_case(word))
     {
         return None;
     }
@@ -261,6 +273,12 @@ mod tests {
     fn generic_file_stems_and_numbers_are_left_out() {
         assert!(names("`src/index.ts` `lib/main.rs` `1234` `--x`").is_empty());
         assert_eq!(names("`--level=2` `flags.json`"), ["level", "flags"]);
+    }
+
+    #[test]
+    fn common_words_are_not_searched_but_identifiers_are() {
+        let spec = "Add `--json`, `--session`, `schema.rs`, `docs/contract.md`, `run` and `Step`.\nKeep `json_out`, `session_id` and `schema_v2.rs`.";
+        assert_eq!(names(spec), ["json_out", "session_id", "schema_v2"]);
     }
 
     #[test]
