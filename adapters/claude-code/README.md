@@ -20,7 +20,8 @@ install its own guard: Claude Code can deny the write to `.claude/settings.json`
 | The `hooks` of [`settings.json`](settings.json) | Merged into `~/.claude/settings.json` |
 | The MCP server of [`mcp.json`](mcp.json) | Merged into `~/.claude.json` |
 
-- `adlc-next enable --project` also merges the hooks into `.claude/settings.json` of the current repository.
+- `adlc-next enable --project` also merges the hooks into `.claude/settings.json` of the current repository, and the
+  MCP server into `.mcp.json` at its root.
 - `adlc-next enable --only claude-code` reads no OpenCode folder, and creates the Claude Code folder when it does not
   exist.
 - `adlc-next disable` and `adlc-next uninstall` remove only these files, hook entries and the server entry. Your own
@@ -29,13 +30,14 @@ install its own guard: Claude Code can deny the write to `.claude/settings.json`
 - With `CLAUDE_CONFIG_DIR`, that folder replaces `~/.claude`, and `.claude.json` in it replaces `~/.claude.json`.
 
 The rules are in [the contract](../../docs/contract.md#disable-enable-or-uninstall). Then start a new Claude Code
-session and ask the agent to run `adlc-next doctor`. Three lines are about Claude Code:
+session and ask the agent to run `adlc-next doctor`. Four lines are about Claude Code:
 
 | Line | What it says |
 |---|---|
 | `claude-code-hooks:` | Whether all three hooks are in place and can run. `not active` means that a setting turns the hooks off, a matcher is too narrow, a command has another shape, or `hook.mjs` is not at the path that the settings name. |
 | `harness:` | The harness whose shell runs doctor. In Claude Code it is `claude-code`. |
 | `claude-code-session:` | Whether the session-start hook ran in this session. `missing` means that the session started before the hooks were in place. |
+| `claude-code-mcp:` | Whether Claude Code loads the `adlc-next` MCP server, which gives the agent the `adlc_next` tool. `not loaded` means a cloud session; see [cloud sessions](#cloud-sessions). |
 
 ## Cloud sessions
 
@@ -62,8 +64,26 @@ runs in each new container, before the session starts.
 3. Start a new session in that environment. The session that is already running stays without the hooks.
 4. In the new session, ask the agent to run `adlc-next doctor`. Check that `claude-code-session` says `ok`.
 
-`adlc-next enable --project` also writes the hooks to the repository's `.claude/settings.json`, so each clone has
-them. The hooks still need the binary and `hook.mjs` in the container, so keep the setup script.
+### The `adlc_next` tool in a cloud session
+
+A cloud session does not load MCP servers from `~/.claude.json`. So the server that `enable` adds there gives the
+agent no `adlc_next` tool, even though `claude mcp list` shows it as connected. The agent then runs the agent verbs in
+the shell, which also works.
+
+Doctor's `claude-code-mcp` line says `not loaded` in this case. To give the agent the tool, add the server to the
+repository's `.mcp.json`, which a cloud session loads:
+
+1. In a terminal in the repository, run `adlc-next enable --only claude-code --project`. It adds the `adlc-next`
+   entry of [mcp.json](mcp.json) under `mcpServers` in `.mcp.json` at the repository root, and keeps the other
+   servers. The guard denies an agent write to this file, so a person runs the command.
+2. Commit `.mcp.json`, and start a new session.
+3. In the new session, ask the agent to run `adlc-next doctor`. Check that `claude-code-mcp` says `ok`.
+
+The setup script must still install the binary, because the server entry runs `adlc-next mcp`. In a local session,
+Claude Code asks once whether to use a server of `.mcp.json`.
+
+`adlc-next enable --project` also writes the hooks to the repository's `.claude/settings.json`, and the MCP server
+to its `.mcp.json`, so each clone has them. The hooks still need the binary and `hook.mjs` in the container, so keep the setup script.
 
 Do not run `adlc-next hook session-start` from the agent's shell to repair a running session. The session-start
 record must hold what Claude Code started with, not what the agent's shell holds.

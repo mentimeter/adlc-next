@@ -39,6 +39,9 @@ pub struct RunSignals {
     /// The judgment signals that the planner retracted, with its reasons (§5).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retracted: Vec<adlc_signals::retract::Retraction>,
+    /// Why `outside-dependency` is absent when no judge existed and the code facts in scope left it out (§5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_facts: Option<String>,
     /// The run whose ticket the branch carried at `start` (§3, "The stack parent").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stack_parent: Option<String>,
@@ -926,6 +929,7 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
         )));
     }
     let candidate = String::from_utf8(candidate.stdout).map_err(start_read_failure)?;
+    refuse_run_branch_base(top, reference)?;
     let base = adlc_evidence::git_output(
         reader(top)?.args(["merge-base", candidate.trim(), head]),
         &[],
@@ -964,6 +968,63 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
         return Err(start_read_failure("git merge-base returned no commit"));
     }
     Ok((base.into(), label.into()))
+}
+/// Refuses a run base that is the run branch itself. A single-branch clone,
+/// such as `git clone --depth 1 --branch X`, points `origin/HEAD` at `X`, so
+/// the base would be the run's own tip and the run would see no change. In a
+/// clone that tracks every branch, origin's default branch can be the run
+/// branch, so that clone passes.
+fn refuse_run_branch_base(top: &Path, reference: &str) -> Result<(), Refusal> {
+    let Some((tracking, _)) = default_branch(top, reference)? else {
+        return Ok(());
+    };
+    let current = adlc_evidence::git_output(
+        reader(top)?.args(["symbolic-ref", "--short", "-q", "HEAD"]),
+        &[],
+    )
+    .map_err(start_read_failure)?;
+    // A detached HEAD has no run branch to compare.
+    if !current.status.success() {
+        return Ok(());
+    }
+    let current = String::from_utf8_lossy(&current.stdout).trim().to_owned();
+    if tracking.strip_prefix("refs/remotes/origin/") != Some(current.as_str()) {
+        return Ok(());
+    }
+    let fetch = adlc_evidence::git_output(
+        reader(top)?.args(["config", "--get-all", "remote.origin.fetch"]),
+        &[],
+    )
+    .map_err(start_read_failure)?;
+    // Exit 1 means no value. Anything else that fails is a broken read.
+    if !fetch.status.success() && fetch.status.code() != Some(1) {
+        return Err(start_read_failure(git_stderr("config", &fetch.stderr)));
+    }
+    let every_branch = String::from_utf8_lossy(&fetch.stdout)
+        .lines()
+        .any(|spec| spec.contains('*'));
+    // No `remote.origin.fetch` means no configured origin: nothing to track.
+    if every_branch || fetch.stdout.iter().all(u8::is_ascii_whitespace) {
+        return Ok(());
+    }
+    // A clone of the default branch, run on that branch, is a normal start.
+    // Anything that origin does not confirm, an unreadable origin included,
+    // refuses.
+    if adlc_evidence::origin_head_branch(top)
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some(current.as_str())
+    {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        "base-is-run-branch",
+        format!(
+            "The run base {reference} names the run branch `{current}` itself, and this clone tracks only that branch. Origin does not confirm it as its default branch, so the run could see no change."
+        ),
+        "Read origin's default branch with `git ls-remote --symref origin HEAD`. Then run `git remote set-branches --add origin <default>`, `git fetch origin <default>` and `git remote set-head origin --auto`, then call start again. In a shallow clone, add `--unshallow` to the fetch. To track every branch instead, use `git remote set-branches origin '*'`.",
+    ))
 }
 /// The run whose ticket the branch already carries between the run base and the
 /// starting commit. With tickets of several runs, the parent is the one that no
@@ -1153,6 +1214,147 @@ pub(crate) fn check_rule_packs_at(top: &Path, base: &str) -> Result<(), Refusal>
         })?
         .map_err(|e| Refusal::new("config", e.message, e.next))?;
     required_packs_loaded(&choice.external)
+}
+
+/// The run's signals, checked against run state and the saved digest.
+pub(crate) fn checked(top: &Path, dir: &Path, st: &RunState) -> Result<RunSignals, Refusal> {
+    verified(top, dir, st, &[])
+}
+
+/// The run's signals and steps derived again on `to`, as `start` derives them, with `to` as
+/// both the run base and the starting commit (contract 7.2, "Move a run onto a newer base").
+///
+/// A run with no commits past its base has no branch diff, so only the request rules depend on
+/// the base. Judged signals answer questions about the request text, which does not change. A
+/// base whose rules would ask the judge a different question refuses, and so does a change to
+/// the steps up to the open step. The bool says whether the signals or the steps changed.
+pub(crate) fn rederive_at(
+    top: &Path,
+    dir: &Path,
+    st: &RunState,
+    table: &StepTable,
+    mode: Option<&crate::eval::EvalMode>,
+    from: &str,
+    to: &str,
+) -> Result<(RunSignals, bool), Refusal> {
+    let restart = "Ask the owner to stop this run with the `confirm` action, kind `stop`, then call start <request> for a new run on the current default branch.";
+    let old = verified(top, dir, st, &[])?;
+    check_rule_packs_at(top, to)?;
+    let outcome = |commit: &str| -> Result<RuleOutcome, Refusal> {
+        // After the move, the working tree's config is the base's, so the union of the two is
+        // the base's rules.
+        let text = base_config(top, Some(commit))?;
+        let rules = repository_rules(
+            text.as_deref().map(String::from_utf8_lossy).as_deref(),
+            st.eval,
+        )?;
+        let mut outcome = adlc_signals::request_rules(&st.request, &rules);
+        if st.named_issue.as_ref().is_some_and(|issue| issue.read) {
+            outcome
+                .undecided
+                .retain(|u| u.id != SignalId::UnclearRequest);
+        }
+        Ok(outcome)
+    };
+    let before = outcome(from)?;
+    let after = outcome(to)?;
+    let questions = |outcome: &RuleOutcome| {
+        let mut ids: Vec<SignalId> = outcome.undecided.iter().map(|u| u.id).collect();
+        ids.sort();
+        ids
+    };
+    if questions(&before) != questions(&after) {
+        return Err(Refusal::new(
+            "rebase-rules-changed",
+            "The newer base's rules ask the judge about other signals for this request, so the run's judged signals do not hold there.",
+            restart,
+        ));
+    }
+    let retracted: Vec<SignalId> = old.retracted.iter().map(|r| r.id).collect();
+    let mut signals = SignalSet::default();
+    signals.merge(
+        old.signals
+            .iter()
+            .filter(|signal| !before.raised.contains(signal))
+            .cloned(),
+    );
+    signals.merge(
+        after
+            .raised
+            .into_iter()
+            .filter(|signal| !retracted.contains(&signal.id)),
+    );
+    // Ids that this core does not know stay, as `start` keeps them.
+    signals.merge_chain(
+        old.signals
+            .ids()
+            .into_iter()
+            .filter(|id| SignalId::parse(id).is_none()),
+    );
+    let derived = derive_run_steps(&signals, table, mode)?;
+    let open = st.open + 1;
+    if derived.steps.get(..open) != old.derived.steps.get(..open) {
+        return Err(Refusal::new(
+            "rebase-steps-changed",
+            format!(
+                "On the newer base, the run's steps would be {}, not {}. The steps up to the open step must stay the same.",
+                derived.steps.join(", "),
+                old.derived.steps.join(", ")
+            ),
+            restart,
+        ));
+    }
+    if as_value(&derived.not_run) != as_value(&old.derived.not_run) {
+        let names = |steps: &RunSteps| {
+            let names: Vec<&str> = steps.not_run.iter().map(|n| n.step.as_str()).collect();
+            if names.is_empty() {
+                "none".to_owned()
+            } else {
+                names.join(", ")
+            }
+        };
+        return Err(Refusal::new(
+            "rebase-steps-changed",
+            format!(
+                "On the newer base, the steps that cannot run would be {}, not {}. Each needs its own not-run statement and owner decision, which only start records.",
+                names(&derived),
+                names(&old.derived)
+            ),
+            restart,
+        ));
+    }
+    let changed =
+        signals.ids() != old.signals.ids() || as_value(&derived) != as_value(&old.derived);
+    let mut run = old;
+    run.signals = signals;
+    run.derived = derived;
+    run.base = Some(to.to_owned());
+    run.start_head = Some(to.to_owned());
+    Ok((run, changed))
+}
+
+/// The JSON form of a value, to compare derived steps.
+fn as_value(value: &impl Serialize) -> Value {
+    serde_json::to_value(value).unwrap_or(Value::Null)
+}
+
+/// Saves `run`, derived on `to` by [`rederive_at`], as the run's signals, and moves the recorded
+/// base and starting commit to `to`: the base file, the signal baseline in run state and
+/// signals.json. The caller has checked that the run has no commit past its base.
+pub(crate) fn move_base(
+    top: &Path,
+    dir: &Path,
+    st: &mut RunState,
+    to: &str,
+    run: &RunSignals,
+) -> Result<(), Refusal> {
+    adlc_packs::changes::record_base_at(top, dir, to)
+        .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+    st.signal_base = Some(SignalBase {
+        base: Some(to.to_owned()),
+        start_head: Some(to.to_owned()),
+    });
+    save(dir, run, st)
 }
 
 pub(crate) fn trusted_run_base(repo: &Repo, st: &RunState) -> Result<Option<String>, Refusal> {
@@ -1751,8 +1953,22 @@ pub(crate) fn start(
     };
     // A provider route wins. Without one, the harness answers when the adapter can dispatch it.
     let harness = harness.filter(|_| route.is_none());
+    let mut outside_facts = None;
     if route.is_none() && harness.is_none() {
-        adlc_signals::without_judge(&st.request, &mut request);
+        let scope = if request
+            .undecided
+            .iter()
+            .any(|u| u.id == SignalId::OutsideDependency)
+        {
+            scope_facts(
+                &repo.top,
+                &st.request,
+                branch.as_ref().map(|(diff, _)| diff),
+            )
+        } else {
+            adlc_signals::ScopeFacts::Read(vec![])
+        };
+        outside_facts = adlc_signals::without_judge(&st.request, &mut request, &scope);
     }
     let start_judge = (judge_request || judge_diff)
         .then(|| match (&route, harness) {
@@ -1807,6 +2023,7 @@ pub(crate) fn start(
             .then(|| UNAVAILABLE_JUDGE.to_string()),
         start_judge,
         retracted: vec![],
+        outside_facts,
         stack_parent,
     };
     crate::engine::check_start_git_deadline(adlc_evidence::git_deadline().is_some())?;
@@ -1844,10 +2061,132 @@ pub(crate) fn start(
     Ok(notice)
 }
 
+/// The most paths that the no-judge scope read takes from the request text, and the most files and bytes that it
+/// reads. A larger scope fails closed.
+const SCOPE_PATHS: usize = 50;
+const SCOPE_FILES: usize = 2000;
+const SCOPE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Reads the code facts in a change's scope for the request judgment without a judge (§5,
+/// "`outside-dependency`"). The scope is each path that the request names and that exists, and the changed
+/// files of existing work. A named folder holds its tracked and untracked files that git does not ignore.
+/// Any read failure, a symbolic link or a scope over the limits makes the scope unreadable, so the signal
+/// is added.
+fn scope_facts(top: &Path, request: &str, existing: Option<&Diff>) -> adlc_signals::ScopeFacts {
+    use adlc_signals::ScopeFacts;
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut bytes = 0u64;
+    let mut take = |path: String, text: String| -> Result<(), String> {
+        bytes += text.len() as u64;
+        if files.len() >= SCOPE_FILES || bytes > SCOPE_BYTES {
+            return Err(format!(
+                "the scope holds more than {SCOPE_FILES} files or {SCOPE_BYTES} bytes"
+            ));
+        }
+        if !files.iter().any(|(p, _)| *p == path) {
+            files.push((path, text));
+        }
+        Ok(())
+    };
+    // Request text is untrusted. Each path must resolve inside the worktree, also through a linked parent folder.
+    let root = std::fs::canonicalize(top).map_err(|e| format!("the worktree: {e}"));
+    let inside = |path: &str| -> Result<(), String> {
+        let root = root.as_ref().map_err(Clone::clone)?;
+        let real = std::fs::canonicalize(top.join(path)).map_err(|e| format!("{path}: {e}"))?;
+        if real.starts_with(root) {
+            Ok(())
+        } else {
+            Err(format!("{path} resolves outside the worktree"))
+        }
+    };
+    let read = |path: &str| -> Result<String, String> {
+        let full = top.join(path);
+        let meta = std::fs::symlink_metadata(&full).map_err(|e| format!("{path}: {e}"))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("{path} is a symbolic link"));
+        }
+        inside(path)?;
+        if !meta.is_file() {
+            return Err(format!("{path} is not a regular file"));
+        }
+        if meta.len() > SCOPE_BYTES {
+            return Err(format!("{path} is larger than {SCOPE_BYTES} bytes"));
+        }
+        std::fs::read(&full)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .map_err(|e| format!("{path}: {e}"))
+    };
+    let mut collect = || -> Result<(), String> {
+        for file in existing
+            .map(|diff| diff.files.as_slice())
+            .unwrap_or_default()
+        {
+            if file.binary || adlc_signals::ignored(&file.path) {
+                continue;
+            }
+            if let Some(text) = &file.new {
+                take(file.path.clone(), text.clone())?;
+            }
+        }
+        let mut named = 0;
+        for path in adlc_signals::request_paths(request) {
+            let meta = match std::fs::symlink_metadata(top.join(&path)) {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                // A word such as `a.b/c` can name no path at all on some systems.
+                Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => continue,
+                Err(e) => return Err(format!("{path}: {e}")),
+            };
+            named += 1;
+            if named > SCOPE_PATHS {
+                return Err(format!(
+                    "the request names more than {SCOPE_PATHS} paths that exist"
+                ));
+            }
+            if !meta.is_dir() {
+                take(path.clone(), read(&path)?)?;
+                continue;
+            }
+            inside(&path)?;
+            let mut command = adlc_evidence::git_read_command(top).map_err(|e| e.message)?;
+            command.args([
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "--",
+                &path,
+            ]);
+            let out = adlc_evidence::git_output(&mut command, &[])
+                .map_err(|e| format!("git ls-files {path}: {e}"))?;
+            if !out.status.success() {
+                return Err(format!("{path}: {}", git_stderr("ls-files", &out.stderr)));
+            }
+            for listed in out.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+                let listed = std::str::from_utf8(listed)
+                    .map_err(|_| format!("{path} holds a path that is not UTF-8"))?;
+                if adlc_signals::ignored(listed) {
+                    continue;
+                }
+                take(listed.to_string(), read(listed)?)?;
+            }
+        }
+        Ok(())
+    };
+    match collect() {
+        Ok(()) => ScopeFacts::Read(files),
+        Err(cause) => ScopeFacts::Unreadable(cause),
+    }
+}
+
 /// Names the local tracking ref of origin's default branch that `base_ref`
 /// reads, and origin's own name for that branch. `None` when the run base
 /// does not come from such a ref.
-fn default_branch(top: &Path, base_ref: &str) -> Result<Option<(String, String)>, Refusal> {
+pub(crate) fn default_branch(
+    top: &Path,
+    base_ref: &str,
+) -> Result<Option<(String, String)>, Refusal> {
     let tracking = if base_ref == "refs/remotes/origin/HEAD" {
         let out = adlc_evidence::git_output(
             reader(top)?.args(["symbolic-ref", "--quiet", base_ref]),

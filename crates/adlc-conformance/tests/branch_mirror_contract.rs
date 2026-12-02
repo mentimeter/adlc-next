@@ -139,6 +139,7 @@ fn the_probe_uses_one_ref_per_remote_and_start_reuses_a_fresh_result() {
             "`<key>` is the first 16 hex digits of the SHA-256 of origin's push URLs, one per line. A remote has one probe ref, so probes never pile up.",
             "It pushes `HEAD` to `refs/adlc/probe/<key>` with the publication pins and a force-with-lease.",
             "When the push URLs of origin hold different objects there, the probe forces its own ref.",
+            "the probe result names the ref once and says that it is harmless: it holds one commit and no run reads it. The result asks for no action.",
             "The next probe of that remote updates the kept ref and adds no second one.",
             "`<git common dir>/adlc-next/publication-probe.json`",
             "A refused, unreachable or kept-ref result is never kept.",

@@ -79,3 +79,8 @@ fn has_identifier(line: &str) -> bool {
 pub(super) fn added_identifier(old: &str, new: &str) -> bool {
     super::adds_line(old, new, has_identifier)
 }
+
+/// True when a line of `text` names an outside dependency, by the same identifiers as the diff rule.
+pub(super) fn names_identifier(text: &str) -> bool {
+    text.lines().any(has_identifier)
+}

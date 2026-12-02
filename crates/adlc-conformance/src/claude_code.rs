@@ -1,6 +1,7 @@
 //! Drive the Claude Code adapter: each hook step runs `node adapters/claude-code/hook.mjs`,
 //! which runs `adlc-next hook`, as Claude Code would. Command line steps run the binary; git steps set up the repository.
 //! MCP steps start `adlc-next mcp` and call its `adlc_next` tool, as Claude Code would.
+//! Doctor steps run `adlc-next doctor` and read one of its lines.
 use crate::core;
 use serde_json::Value;
 use std::io::Write;
@@ -58,6 +59,8 @@ pub fn run_vectors(bin: &Path, scratch_base: &Path, select: impl Fn(&Value) -> b
                 hook_step(&shim, &core_bin, cwd, &env_file, event, step)
             } else if step.get("mcp").is_some() {
                 mcp_step(bin, cwd, step)
+            } else if step.get("doctor").is_some() {
+                doctor_step(bin, cwd, step)
             } else if let Some(args) = step["git"].as_array() {
                 let args: Vec<&str> = args.iter().filter_map(Value::as_str).collect();
                 git(cwd, &args);
@@ -295,4 +298,35 @@ fn mcp_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
         return Err(format!("isError should be {is_error}: {call}"));
     }
     includes(text, expect, "includes")
+}
+
+/// Runs `adlc-next doctor` in the repository with the step's `env`, and checks the line that
+/// starts with `expect.line`. Doctor's exit code is not checked: other lines may fail.
+fn doctor_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
+    let mut command = core::isolated_command(bin);
+    command
+        .arg("doctor")
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        // The step's env says whether this is a Claude Code cloud session, not the test runner's.
+        .env_remove("CLAUDE_CODE_REMOTE")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .envs(step_env(step, cwd));
+    let output = command
+        .output()
+        .map_err(|e| format!("cannot run {} doctor: {e}", bin.display()))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let expect = &step["expect"];
+    let prefix = expect["line"].as_str().unwrap();
+    let line = stdout
+        .lines()
+        .find(|line| line.starts_with(prefix))
+        .ok_or_else(|| format!("no {prefix:?} line in {stdout:?}"))?;
+    for part in expect["excludes"].as_array().into_iter().flatten() {
+        let part = part.as_str().unwrap();
+        if line.contains(part) {
+            return Err(format!("excludes: {part:?} is in {line:?}"));
+        }
+    }
+    includes(line, expect, "includes")
 }

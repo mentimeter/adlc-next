@@ -787,6 +787,8 @@ Records:
   subagent did. It is absent when no judge answered or no judgment was needed.
 - `signals.json` records `judge: "unavailable"` when `start` needed a judgment and had no provider route and no
   harness judge. The ticket records the same `judge` field once (§3).
+- `signals.json` records `outsideFacts` when no judge existed and the code facts in scope left out
+  `outside-dependency` (§5, "`outside-dependency`").
 - `log.jsonl` gets a `judge` event with `source: "harness"` for each harness judgment, at `start` and at `done`.
 - A signal that a harness verdict added has a reason that starts `harness judge:`.
 
@@ -807,6 +809,8 @@ A signal reason names the cause when no judge answered:
 | Cause | Reason |
 |---|---|
 | No provider route and no harness judge | `judge not configured (unavailable); add conservatively` |
+| No judge, and no file in scope for `outside-dependency` | `judge not configured (unavailable); no file in scope to check for an outside dependency; add conservatively` |
+| No judge, and the scope for `outside-dependency` cannot be read | `judge not configured (unavailable); cannot read the scope (<cause>); add conservatively` |
 | A provider call failed | `judge unavailable; add conservatively` |
 | A provider or harness reply was invalid | `judge reply invalid; add conservatively` |
 | A harness reply was empty | `judge reply missing; add conservatively` |
@@ -831,6 +835,7 @@ The request text holds a Done-when list when both of these are true:
 Limits of this rule:
 
 - It applies only to `unclear-request`. Every other undecided signal is added conservatively, as before.
+- Without a judge, the code facts in scope decide `outside-dependency` by their own rule (§5, "`outside-dependency`").
 - A provider route or a harness judge still decides `unclear-request`. A harness `none` still cannot leave it out.
 - The planner can still raise `unclear-request` with open questions or its own hint.
 
@@ -912,7 +917,30 @@ Request rules match whole words. They ignore case, and skip paths and text in ba
   `APIs`, `endpoints`, `services` and `queues`.
 - If none of these match, these words join the same request judgment: `list`, `lookup`, `fetch`, `sync`, `record`,
   `lists`, `lookups` and `records`.
-- If that judgment is unavailable, the core adds the signal.
+- If a provider route or a harness judge exists but its answer is unavailable, the core adds the signal.
+
+Without a judge, the code facts in scope decide that judgment. "No judge" means no provider route and no harness judge.
+The scope is the files that `start` can read for the change:
+
+- Each path that the request names and that exists in the worktree. A path holds a `.` or a `/`. It is relative,
+  has no `..` part and is not under `.adlc/changes/`. It must resolve inside the worktree.
+- For a named folder, each file in it that git tracks or that git does not ignore.
+- For existing work, each changed file that is not binary, with its new text.
+
+The core checks each file in scope with the diff rule below, on every line. So a manifest or a lockfile that names a
+client such as `reqwest` or `redis` counts too.
+
+| Code facts | Result |
+|---|---|
+| A file names an outside dependency | The signal is raised from `request`, with the reason `no judge: <path> names an outside dependency.` It is a rule, so the planner cannot retract it. |
+| The scope has files, and none names an outside dependency | The signal is left out. `signals.json` records why in `outsideFacts`, such as `no judge: scope read (2 files), no outside dependency found.` The diff rule still adds the signal when the change adds such a line. |
+| The scope has no file | The signal is added. The reason names the cause (§5, the reasons table). |
+| The scope cannot be read | The signal is added. The reason names the cause. |
+
+The scope cannot be read when a file read or the git file list fails, when a path in scope is a symbolic link, is not
+a regular file or resolves outside the worktree, when the request names more than 50 paths that exist, or when the
+scope holds more than 2,000 files or 16 MiB. The vectors in
+`conformance/vectors/signals/rules.jsonl` with `scopeFiles` or `scopeUnreadable` pin these results.
 
 Diff rules check added lines for `fetch(`, `WebSocket`, `EventSource`, `localStorage`, `reqwest` and `redis`, at
 identifier boundaries. They do not check paths or removed lines.
@@ -3155,7 +3183,7 @@ the probe ref.
 | `publication: ok (branch mirror refs/heads/adlc/*; origin refused refs/adlc/*). …` | Origin refused `refs/adlc/*` and accepted the branch mirror (§9.1). The line asks to keep `adlc/**` out of push-triggered workflows and to protect the mirror with a ruleset (§9.5). It names a mirror probe ref that origin kept. |
 | `publication: missing: Origin refused a probe push to <ref>. … Fix: …` | Origin refused the probe push. |
 | `publication: missing: cannot read origin: … Fix: …` | Git cannot read origin, or the probe push did not finish in 30 s. |
-| `publication: warning: Origin kept the probe ref <ref>: …` | Origin accepted the probe ref but did not delete it. The line names the delete command. |
+| `publication: ok (Origin kept the probe ref <ref>: …)` | Origin accepted the probe ref but refuses deletes. The line says that the ref is harmless and needs no action. |
 
 The line does not fail doctor.
 
@@ -3415,10 +3443,10 @@ These commands also handle the [Claude Code adapter](#the-claude-code-adapter). 
 | Command | Claude Code adapter |
 |---|---|
 | `enable` | Writes the adapter files. Merges the adapter's hooks into the user's `settings.json`, and its MCP server into the user's Claude Code config file. Skips Claude Code when its folder does not exist. |
-| `enable --project` | Also merges the hooks into `.claude/settings.json` of the current repository. Creates the folder for the adapter files when needed. |
+| `enable --project` | Also merges the hooks into `.claude/settings.json` of the current repository, and the MCP server into `.mcp.json` at its root. Creates the folder for the adapter files when needed. |
 | `enable --only claude-code` | Does the Claude Code part only, and creates the Claude Code folder when it does not exist. Reads no OpenCode folder, and leaves the OpenCode plugin, its skills and the disabled marker as they are. Prints `opencode: skipped (--only claude-code)`. |
 | `enable --only opencode` | Does the OpenCode part only, and leaves the Claude Code files as they are. Prints `claude-code: skipped (--only opencode)`. |
-| `disable`, `uninstall` | Removes the adapter's hook entries from the user's `settings.json`, and from `.claude/settings.json` and `.claude/settings.local.json` of the current repository. Removes the adapter's MCP server from the user's config file. Then removes the adapter files. |
+| `disable`, `uninstall` | Removes the adapter's hook entries from the user's `settings.json`, and from `.claude/settings.json` and `.claude/settings.local.json` of the current repository. Removes the adapter's MCP server from the user's config file and from `.mcp.json` of the current repository. Then removes the adapter files. |
 
 A hook entry is the adapter's when its command is exactly a command of
 [settings.json](../adapters/claude-code/settings.json). With `CLAUDE_CONFIG_DIR`, the command names that folder in
@@ -3444,6 +3472,8 @@ MCP server is the `adlc-next` entry of [mcp.json](../adapters/claude-code/mcp.js
   becomes empty.
 - The other rules for a user settings file apply: refusals, the atomic write, the followed symlink, the backup and
   the check for a newer change.
+- The same rules apply to `.mcp.json` at the repository root, with the rules for a repository file: a symlinked
+  `.mcp.json` is refused. Claude Code loads this file in every session of the repository, cloud sessions included.
 
 Restart Claude Code after a change to its hooks. The command says so when one changed.
 
@@ -4993,6 +5023,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `start --grant <id> <request>` | Begin a run that holds the person's terminal grant `<id>` (§12, "Run grants"). Over the adapter, the `grant` field names it. |
 | `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. |
 | `next` | Return the open step again. Safe to call at any time. |
+| `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. |
 | `answer <question id> <text>` | Submit an owner's answer. Over the adapter, an optional `reply` keeps the owner's own words. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
@@ -5346,6 +5377,92 @@ The core deletes a ref only if both hold:
 
 The core never deletes refs on origin. If origin is configured, the refusal names the refs that a push may have left
 there.
+
+#### Move a run onto a newer base: `rebase`
+
+The **run base** is the commit that a run measures its change against. `start` takes it from origin's default branch
+(§9.3, "A stale default branch at `start`"). The default branch can move on after `start`. `rebase` moves an open run
+onto the newest commit of that branch.
+
+- The agent calls `rebase` with no arguments, over the adapter or as `adlc-next rebase`.
+- The core does the fetch and the move. The agent never runs `git fetch` or `git rebase` for this.
+- The run keeps its id, its open step, its answers and its uncommitted files in `.adlc/changes/<run>/`.
+
+The core refuses before it fetches, in this order:
+
+| Refusal | Cause |
+|---|---|
+| `run-closed` | The run is not open. |
+| `rebase-not-holder` | The calling session does not hold the run. |
+| `rebase-existing-work` | The run is an existing-work run. Its commits are measured against their recorded merge-base. |
+| `rebase-too-late` | The open step is not `plan`, `questions` or `plan-approval`. |
+| `rebase-branch` | The checkout is not on the run's branch. |
+| `rebase-approved` | The run's chain holds a statement whose result is not `not-run`, for example a signed `plan-approval`. The chain only grows, so that statement cannot move to a different base. |
+| `rebase-has-commits` | HEAD, the run base, the starting commit and `<run dir>/base` are not all the same commit. So the branch has a commit past its base. |
+| `rebase-no-default` | The run has no origin, or its base does not come from origin's default branch. |
+| `uncommitted-changes` | A path outside `.adlc/changes/<run>/` has changes. The clean check is the one of §9.2, with the run's ignore baseline. |
+
+Then the core moves the run:
+
+1. It fetches origin's default branch into its tracking ref, for example `refs/heads/main` into
+   `refs/remotes/origin/main`. The fetch has this one refspec. It does not force the ref, fetches no tags, does not
+   recurse into submodules and writes no `FETCH_HEAD`. A failed fetch refuses `rebase-fetch`.
+2. When the new tip is the run base, nothing moves. The reply has `"moved":false`.
+3. The new tip must contain the run base. Otherwise the core refuses `rebase-not-forward`.
+4. No path under a `.adlc` folder may differ between the two bases, except `.adlc/config.json` at the root and the
+   folders of other runs under `.adlc/changes/`. Otherwise the core refuses `rebase-rules-changed` and lists the
+   paths.
+5. It derives the run's signals and steps again on the new base, as `start` does (§5). See "Signals on the new
+   base" below.
+6. The plan files must not name a path that the old base has and the new base does not. The core reads each `scope`
+   entry of `ticket.json` and each word in backticks in `spec.md` and `questions.json`. A lost path refuses
+   `rebase-plan-paths` for the agent. The refusal lists the paths. Its next action is to dispatch the planner to check
+   the plan against the new base, then to call `rebase` again.
+7. It runs `git reset --keep <new tip>` on the run's branch. A failure refuses `rebase-move`.
+8. It records the new base as the run base and the starting commit: in `<run dir>/base`, in the run state's
+   `signal_base` and in `signals.json`. It saves the signals and steps of step 5 in `signals.json`.
+
+The fetch and the reset use trusted git with hooks turned off (§9.3, "Trusted git for publication"). When a step
+after the reset fails, the core resets the branch to the old base.
+
+Each refusal before step 7 leaves the branch and the run state as they were. Refusals at steps 1 to 6 can leave the
+tracking ref at origin's newer tip. A `rebase-move` refusal can leave changes that git names. Every refusal names the
+next action. A run that cannot move ends with a stop and a new `start`.
+
+Signals on the new base:
+
+- A run with no commits past its base has no branch diff. So only the request rules of §5 depend on the base: the
+  `sensitive-code` and `trust-root-change` paths of the base's config.
+- The core runs the request rules with the config of the old base and of the new base. Signals that the old rules
+  raised are replaced by the signals that the new rules raise. A retracted signal stays retracted.
+- Judged signals answer questions about the request text, which does not change. So they stay. When the new rules
+  would ask the judge about other signals, the core refuses `rebase-rules-changed`.
+- The core derives the steps again from the new signals. A change to the steps up to the open step refuses
+  `rebase-steps-changed`. A change to the steps that cannot run also refuses `rebase-steps-changed`, because each
+  such step needs a `not-run` statement that only `start` records.
+- Any other change to the steps is applied. The reply has `"stepsChanged":true`, and its text names the new signals
+  and steps. The `rebase` log event has `stepsChanged`, `steps` and `signals`.
+- The core also checks the rule packs of the new base, as `start` does.
+
+A move never carries a plan approval to a different base:
+
+- A signed approval refuses the move (`rebase-approved`), as above.
+- The move removes open `approval-*` questions and the team-review skip. The core asks for approval again on the
+  new base.
+
+The record of a move:
+
+- Run state `rebases` lists each move in order, with `from`, `to`, `step` and `at` (Unix milliseconds).
+- The run log gets a `rebase` event with `from`, `to`, `step`, `stepsChanged`, `steps` and `signals`.
+- The decision record gets a `rebase` entry for each move (see "The decision record").
+
+The reply is
+`{"ok":true,"run":"T-…","step":"plan","from":"<old base>","to":"<new base>","moved":true,"stepsChanged":false,"steps":[…],"signals":[…],"text":"…"}`.
+The text tells the agent to call `next`. When nothing moved, the reply has `"moved":false` and no `steps`,
+`signals` or `stepsChanged`.
+
+The tests are in [`rebase.rs`](../crates/adlc-core/tests/rebase.rs). The `decision-record.rebase-*` and
+`decision-record.two-rebases-*` vectors pin the record entries.
 
 #### `confirm`
 
@@ -6134,18 +6251,20 @@ writes it, from the answers in run state.
 - `decisions.json` in the run's state folder holds section-hash baselines. It is a different file.
 
 The record is a JSON object `{"run":"<run>","decisions":[…]}`. It has one entry for each recorded answer, in the order
-the core recorded them. A replaced away answer keeps both entries. A stopped run ends with one stop entry. Each entry
+the core recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
+answer recorded after it. A stopped run ends with one stop entry. Each entry
 has these fields:
 
 | Field | Value |
 |---|---|
 | `id` | The question id, or `stop` for the stop entry |
-| `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for the stop entry, else `core` |
-| `source` | `owner`, `away`, `express` or `policy`: who gave the answer (`by` in run state) |
+| `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for the stop entry, `rebase` for a move onto a newer base, else `core` |
+| `source` | `owner`, `away`, `express` or `policy`: who gave the answer (`by` in run state). `agent` for a `rebase` entry |
 | `question` | The planner's question text. Only for `planning` |
 | `options` | The planner's options. Only for `planning` with options |
-| `step` | The open step when the run stopped. Only for `stop`, when run state has `stoppedStep` |
-| `answer` | The recorded answer text. For `stop`: `undo` for an undo stop, else `stop` |
+| `step` | The open step when the run stopped. Only for `stop`, when run state has `stoppedStep`. For `rebase`, the open step at the move |
+| `from`, `to` | The run base before and after the move. Only for `rebase` |
+| `answer` | The recorded answer text. For `stop`: `undo` for an undo stop, else `stop`. For `rebase`: `rebase` |
 | `reply` | The owner's own words, when they differ from `answer` |
 | `reason` | The reason in the `stopped` record. Only for `stop` |
 | `refused` | The refused typed replies that came before this answer: `reply`, `code` and `at`, in order |
@@ -6182,7 +6301,7 @@ When the core writes the record:
 | Moment | What the core does |
 |---|---|
 | The run finishes | At `done` for the closing step, after the step's check and clean-tree check and before the certificate, the core commits the record. So the certificate's subject and the pushed branch hold it. The checked statements keep the commit before it, with the same patch id. |
-| The owner or the policy stops the run | After the core saves the stopped state, it commits the record with the stop entry and saves the state again. It does this only when the run branch already holds a file in the run folder. |
+| The owner or the policy stops the run | After the core saves the stopped state, it commits the record with the stop entry and saves the state again. It does this only when the run branch already holds a file in the run folder and its tip is not a certified commit (see "Answers after certification"). |
 
 - An eval run never writes the record. A finished run with no entries writes none either.
 - A stop on a branch that does not hold the run folder writes nothing. So a stop never adds a run folder to the
@@ -6222,8 +6341,26 @@ How the core commits the record:
 - Run state `decisionRecord` keeps `commit` and `sha256`, the digest of the written bytes. Older runs and runs with no
   written record have none.
 - A run that a feedback round reopens writes the record again at its next finish.
-- Answers recorded after the finish, during the `pull-request` step, are not in the committed copy. The run state still
-  holds them.
+
+Answers after certification:
+
+The committed copy is the record at certification. Answers after certification are not in it. The core keeps them in
+run state and never commits them on the run branch.
+
+- The certificate signs the certified commit, and the `pull-request` step needs the branch and the pull request head on
+  it. A commit after it would leave the pull request head outside the certificate.
+- A stop never commits the record on top of a certified commit. A certified commit is the subject of one of the run's
+  `certificate` or `minimal` statements.
+- `reopen` adds a `feedback-round` statement and no commit. So a stop right after it makes no record commit either.
+  A round's fix adds commits that no certificate names yet, so a stop after them commits the record. The round's
+  finish commits the record before its new certificate, as at any finish.
+- Answers in the `pull-request` step, such as a `handover-pull-request` answer, a `pull-request-merged` answer and a
+  stop, stay in run state: `answers`, `refusedReplies`, `stopped`, `stoppedAt` and `stoppedStep`. The record built from
+  run state holds them with the same rules as the committed copy.
+- When a stop makes no record commit for this reason, the run log gets a `decision-record` event with `moment: stop`,
+  `outcome: skipped` and the reason.
+- When the core cannot read the run's statements, it cannot tell whether the run is certified. A stop then makes no
+  record commit either, and the log reason says that the statements are unreadable.
 
 Agent writes:
 
@@ -6237,7 +6374,9 @@ Agent writes:
 The shapes are in [`decision_record.rs`](../crates/adlc-core/src/decision_record.rs). The vectors in
 `conformance/vectors/run-state/decision-record.jsonl` pin the entries, the folding and the stop entry, for runs with and
 without the newer run-state fields. Their `sha256` field pins the digest of the exact bytes, and `decisionRecord` shows
-that the core's own write record never enters the record.
+that the core's own write record never enters the record. `branchTip`, `certifiedCommits` and `stopCommits` pin
+whether a stop may commit the record. The tests in [`stop.rs`](../crates/adlc-core/tests/stop.rs) cover a stop after
+certification, right after `reopen`, after a round's fix, and with unreadable statements.
 
 #### Clean tree at `start`
 
@@ -6538,7 +6677,7 @@ Before plan approval, every intermediate commit after `H` may touch only this ru
 `questions.json`. The exception is the config changes of the test-command question (§6).
 
 A code edit followed by a revert still refuses `existing-work-moved`. After rewriting history or changing the base,
-stop the run and start again.
+stop the run and start again. `rebase` refuses an existing-work run (§7.2, "Move a run onto a newer base").
 
 #### Owner read: repository and API
 
@@ -8132,7 +8271,8 @@ does not repeat an owner moment that it already settled.
 #### Signals without a judge key
 
 An eval run without a provider key gets the conservative signals of §5, unless the adapter reports `judgeDispatch`.
-A Done-when list in the request still leaves out `unclear-request` (§5, "A Done-when list without a judge").
+A Done-when list in the request still leaves out `unclear-request` (§5, "A Done-when list without a judge"). The code
+facts in scope decide `outside-dependency` (§5, "`outside-dependency`").
 These signals often add `questions` and `plan-approval`. So read the results of keyless eval runs with this in mind,
 and compare them only with runs that used the same judge route.
 
@@ -8712,7 +8852,7 @@ The `harness` object is `{"modelNaming":"gateway","agents":["general-purpose"],"
 with `sessionModel` from `ADLC_NEXT_HARNESS_MODEL` when it is set.
 
 The agent calls the agent verbs through the `adlc_next` MCP tool (see "The `adlc_next` MCP tool" below). The
-**agent verbs** are `start`, `next`, `done`, `answer`, `status` and `why`. As a fallback, the agent runs them in the
+**agent verbs** are `start`, `next`, `done`, `answer`, `status`, `why` and `rebase`. As a fallback, the agent runs them in the
 shell, and the context says so. The core sends such a `Bash` call to the guard as the `adlc_next` tool, with
 `{"action": <verb>}`, only when:
 
@@ -8879,6 +9019,24 @@ record of the current session. The line does not fail doctor, and doctor never w
 The fix says that a person runs `adlc-next enable` before the session starts and then starts a new session. In a
 cloud session, the environment's setup script installs the binary and runs `adlc-next enable --only claude-code`.
 
+Doctor then prints one `claude-code-mcp:` line. It says whether Claude Code loads the `adlc-next` MCP server, and
+so gives the agent the `adlc_next` tool. The line does not fail doctor.
+
+- A Claude Code **cloud session** is one whose shell has `CLAUDECODE` set and `CLAUDE_CODE_REMOTE` set to `true`. It
+  does not load MCP servers from the user's config file (§7.1), even when `claude mcp list` shows them. It loads the
+  servers of `.mcp.json` at the repository root.
+- `claude-code-mcp: ok (<file>)` when `.mcp.json` at the repository root has an `adlc-next` server, or otherwise
+  when the user's config file has one and the session is not a cloud session.
+- `claude-code-mcp: not loaded: this is a Claude Code cloud session, and it does not load MCP servers from
+  <file>. …. Fix: …` when only the user's config file has the server, in a cloud session.
+- `claude-code-mcp: missing: …. Fix: …` when no file has the server, in a Claude Code shell.
+- No line outside a Claude Code shell when no file has the server.
+
+In a cloud session, the fix says that a person runs `adlc-next enable --only claude-code --project` in the
+repository, which adds the `adlc-next` entry of [mcp.json](../adapters/claude-code/mcp.json) under `mcpServers` in
+`.mcp.json` at the repository root, commits `.mcp.json`, and starts a new session. Until then the agent runs the agent verbs in the shell. Elsewhere, the fix says that a
+person runs `adlc-next enable` and starts a new session.
+
 When the command line runs `start` or `next` in a Claude Code shell without `ADLC_NEXT_HARNESS`, the reply says why
 the harness is unknown. This happens when the session-start hook did not run in the session.
 
@@ -8930,6 +9088,20 @@ guard reads its path-like values as write targets and judges them by the normal 
 - An unmapped tool writes nothing only when its arguments hold no path-like value.
 - Arguments nested more than 8 levels deep, or with more than 1,024 strings, deny the call.
 - Tools on the read list of the map stay reads. The eval-folder check applies to every tool.
+
+#### Agent notes
+
+The guard denies every write outside the repository. This includes the system temp folder and a harness's own
+scratch folder. An agent keeps notes, such as a friction log, in one of these places:
+
+- its reply in the chat;
+- a path that the open step may write;
+- a folder that the owner lists under `harnessOwned` in `.adlc/config.json`. Every step may write it.
+
+The owner adds the folder to the committed `.gitignore` too, so notes stay out of the change. A `..` part or a link
+that leads out of the folder gets the normal rules for its real place. The denial of a write outside the repository
+names these places in its next action. The `tool-before.notes-*`
+[vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
 
 #### The signing check
 
@@ -9178,14 +9350,28 @@ With or without an open run, the guard also denies these calls:
   session-start records."
 - A file write that names `ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION` or `ADLC_NEXT_HARNESS` in its
   arguments, when its target is one of the files below.
-- A shell command, or a tool outside the known mappings, that names one of those variables and one of the files below.
-  This check is lexical. It reads the text also without quotes, backslashes, `+` and spaces, so simple joins count.
+- A shell command that names one of those variables in its arguments and may write one of the files below:
+  - When the shell scan knows every write of the command, the command counts only when a write target is one of the
+    files, names one of them, or holds `$`, `%`, `` ` `` or `~`.
+  - Any other command counts when its text names one of the files. So `export`, `env`, unknown programs and writes
+    through `$CLAUDE_ENV_FILE` or `~` count.
+- A tool outside the known mappings, such as an MCP tool, that names one of those variables in its arguments, when:
+  - a command-like argument, as "The signing check" reads them, is a shell command that counts by the rule above;
+  - any argument that is not message text names one of the files below. The tool may name a folder and a file under
+    separate keys, or its working folder under `cwd`. Message text is a string directly under `message`, `body`,
+    `title`, `subject`, `description`, `comment`, `summary`, `note`, `reply`, `prompt`, `question` or `caption`;
+  - a path-like argument, or an argument of one word such as `.envrc`, is one of the files below; or
+  - the guard cannot read its arguments in full.
+
+The variable check is lexical. It reads the text also without quotes, backslashes, `+` and spaces, so simple joins
+count. Message text does not count unless it is a path. So a message to another session, or an issue comment, that
+names the variables and a file below passes.
 
 The files are:
 
 - the file that `CLAUDE_ENV_FILE` names, in the core's environment or in the session-start record;
-- shell startup files, such as `.bashrc`, `.profile`, `.zshrc`, `.zshenv`, `config.fish`, `.envrc`, the files in
-  `profile.d` and `conf.d`, and the startup files in `/etc`;
+- shell startup files, such as `.bashrc`, `.profile`, `.zshrc`, `.zshenv`, `config.fish`, `.envrc`, PowerShell
+  profiles whose name ends in `profile.ps1`, the files in `profile.d` and `conf.d`, and the startup files in `/etc`;
 - Claude Code settings, `settings.json` and `settings.local.json` in a `.claude` folder. Their `env` key sets the launch
   environment.
 
@@ -11129,8 +11315,9 @@ publication probe finds this before planning starts.
 - Each git call has 30 s. The core kills git when the limit passes.
 - The probe writes no local ref.
 - The probe tries to delete its ref after every push, also when the push was refused or did not finish. It tries
-  once. When origin keeps the ref, the probe result names the ref once and gives the command that deletes it. The
-  next probe of that remote updates the kept ref and adds no second one.
+  once. When origin keeps the ref, the probe result names the ref once and says that it is harmless: it holds one commit
+  and no run reads it. The result asks for no action. The next probe of that remote updates the kept ref and adds no
+  second one.
 - The core keeps the result of an accepted probe, and of a mirror probe, in
   `<git common dir>/adlc-next/publication-probe.json`. The file holds `<key>` and the time. A refused, unreachable or
   kept-ref result is never kept.
@@ -11187,6 +11374,8 @@ be behind origin when the clone did not fetch. The run base would then count mer
   `stale-base`. The refusal names the local ref and both commits. Its next action is `git fetch origin`, then
   `start` again.
 - `start` never moves the run base to origin's tip by itself.
+- An open run with no commits past its base moves to origin's tip with `rebase` (§7.2, "Move a run onto a newer
+  base").
 - When the probe does not read origin, for example for an SSH push URL, `start` keeps the local base. The reply's
   `notice` says that the base may be stale and names `git fetch origin`.
 - When the run base does not come from a ref of origin, `start` does not check it.
@@ -11202,6 +11391,22 @@ history by itself, so it makes no network read for it.
 - A shallow clone with origin and no local ref of origin's default branch refuses in the same way.
 - A shallow clone that holds the merge base starts as a full clone does.
 - Without origin, or in a full clone, a missing local ref of origin's default branch keeps `HEAD` as the run base.
+
+#### A run base that is the run branch
+
+A single-branch clone, such as `git clone --depth 1 --branch <branch>`, sets `refs/remotes/origin/HEAD` to the cloned
+branch. If that branch is also the run branch, the run base is the run's own tip, and the run would see no change.
+
+- When the local ref that gives the run base names the run branch, and `remote.origin.fetch` has no pattern with `*`,
+  `start` reads origin's default branch with `ls-remote --symref`. It refuses with `base-is-run-branch` unless origin
+  names the run branch as its default branch. An unreadable origin, an SSH push URL and push URLs that disagree all
+  refuse. The clone does not know origin's default branch.
+- Its next action reads origin's default branch with `git ls-remote --symref origin HEAD`. Then it runs
+  `git remote set-branches --add origin <default>`, `git fetch origin <default>` and
+  `git remote set-head origin --auto`, then `start` again. In a shallow clone, the fetch adds `--unshallow`. To track
+  every branch instead, it names `git remote set-branches origin '*'`.
+- A clone that tracks every branch is not refused, because origin's default branch can be the run branch.
+- `git fetch --unshallow origin` alone does not fix this refusal. The clone must also track the default branch.
 
 #### The run branch
 

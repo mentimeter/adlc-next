@@ -229,6 +229,251 @@ fn a_stop_adds_no_run_folder_to_a_branch_without_one() {
     assert_eq!(event["outcome"], "skipped");
 }
 
+/// Commits the run folder and certifies HEAD with an unsigned certificate. Returns the branch.
+fn certify(path: &Path, run: &str) -> String {
+    let folder = path.join(format!(".adlc/changes/{run}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("spec.md"), "# Spec\n").unwrap();
+    git(path, &["add", "-A"]);
+    git(path, &["commit", "-q", "-m", "Certified change"]);
+    let branch = git_out(path, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .trim()
+        .to_owned();
+    let report = adlc_evidence::close_run(&adlc_evidence::CloseRun {
+        repo: path,
+        ticket: run,
+        branch: Some(&branch),
+        signals: &[],
+        signer: &adlc_evidence::Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
+    });
+    assert_eq!(report.event, "certificate", "{report:?}");
+    branch
+}
+
+fn git_input(dir: &Path, args: &[&str], input: &str) -> String {
+    use std::io::Write;
+    let mut child = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "git {args:?} failed");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn last_log_event(dir: &Path) -> Value {
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    serde_json::from_str(log.lines().last().unwrap()).unwrap()
+}
+
+/// Adds a `feedback-round` statement after the certificate, as `reopen` does. The stop reads
+/// only the steps and subjects of the chain, so an unsigned statement commit stands in for it.
+fn open_feedback_round(path: &Path, run: &str) {
+    let chain = adlc_evidence::read_chain(path, run).unwrap();
+    let (certificate, bytes) = chain.last().unwrap();
+    let mut statement: Value = serde_json::from_slice(bytes).unwrap();
+    statement["predicate"]["step"] = json!(adlc_evidence::FEEDBACK_ROUND_STEP);
+    let file = path.join("statement.json");
+    std::fs::write(&file, serde_json::to_vec(&statement).unwrap()).unwrap();
+    let blob = git_out(path, &["hash-object", "-w", "statement.json"]);
+    std::fs::remove_file(&file).unwrap();
+    let tree = git_input(
+        path,
+        &["mktree"],
+        &format!("100644 blob {}\tstatement.json\n", blob.trim()),
+    );
+    let round = git_out(
+        path,
+        &["commit-tree", tree.trim(), "-p", certificate, "-m", "round"],
+    );
+    git(
+        path,
+        &["update-ref", &format!("refs/adlc/cert/{run}"), round.trim()],
+    );
+}
+
+#[test]
+fn a_stop_right_after_reopen_keeps_the_branch_at_the_certified_commit() {
+    let (path, _, run) = setup("stop-record-reopened");
+    certify(&path, &run);
+    open_feedback_round(&path, &run);
+    let certified = git_out(&path, &["rev-parse", "HEAD"]);
+    let repo = git::discover(&path).unwrap();
+    let dir = state::run_dir(&repo.common_dir, &run);
+    stop::stop(&repo, None, &mut Choice(true)).unwrap();
+    assert_eq!(
+        git_out(&path, &["rev-parse", "HEAD"]),
+        certified,
+        "the round has no new commit, so the tip is still certified"
+    );
+    let saved = state::load(&repo.common_dir, &run).unwrap();
+    assert_eq!(saved.status, RunStatus::Stopped);
+    assert_eq!(saved.decision_record, None);
+    let event = last_log_event(&dir);
+    assert_eq!(event["outcome"], "skipped");
+    assert!(
+        event["reason"].as_str().unwrap().contains("certified"),
+        "{event}"
+    );
+}
+
+#[test]
+fn a_stop_in_a_feedback_round_with_new_commits_commits_the_record() {
+    let (path, _, run) = setup("stop-record-round");
+    certify(&path, &run);
+    open_feedback_round(&path, &run);
+    // The round's fix is a new commit that no certificate names yet.
+    std::fs::write(path.join("fix.txt"), "fix\n").unwrap();
+    git(&path, &["add", "-A"]);
+    git(&path, &["commit", "-q", "-m", "Round fix"]);
+    let fix = git_out(&path, &["rev-parse", "HEAD"]);
+    let repo = git::discover(&path).unwrap();
+    let dir = state::run_dir(&repo.common_dir, &run);
+    stop::stop(&repo, None, &mut Choice(true)).unwrap();
+    let saved = state::load(&repo.common_dir, &run).unwrap();
+    let written = saved.decision_record.expect("the stop writes the record");
+    assert_eq!(
+        written.commit,
+        git_out(&path, &["rev-parse", "HEAD"]).trim()
+    );
+    assert_eq!(
+        git_out(&path, &["rev-parse", "HEAD^"]),
+        fix,
+        "the record commit follows the uncertified fix"
+    );
+    assert_eq!(last_log_event(&dir)["outcome"], "written");
+}
+
+#[test]
+fn a_stop_with_unreadable_statements_adds_no_commit() {
+    let (path, _, run) = setup("stop-record-unreadable");
+    certify(&path, &run);
+    // The certificate ref names a commit that is not a statement.
+    let head = git_out(&path, &["rev-parse", "HEAD"]);
+    git(
+        &path,
+        &["update-ref", &format!("refs/adlc/cert/{run}"), head.trim()],
+    );
+    let repo = git::discover(&path).unwrap();
+    let dir = state::run_dir(&repo.common_dir, &run);
+    stop::stop(&repo, None, &mut Choice(true)).unwrap();
+    assert_eq!(git_out(&path, &["rev-parse", "HEAD"]), head);
+    let saved = state::load(&repo.common_dir, &run).unwrap();
+    assert_eq!(saved.status, RunStatus::Stopped);
+    assert_eq!(saved.decision_record, None);
+    let event = last_log_event(&dir);
+    assert_eq!(event["outcome"], "skipped");
+    assert!(
+        event["reason"].as_str().unwrap().contains("cannot read"),
+        "{event}"
+    );
+}
+
+#[test]
+fn a_stop_after_certification_keeps_the_branch_at_the_certified_commit() {
+    let (path, _, run) = setup("stop-record-certified");
+    let repo = git::discover(&path).unwrap();
+    let dir = state::run_dir(&repo.common_dir, &run);
+    // The finish committed the record with the answers up to certification.
+    let mut st = state::load(&repo.common_dir, &run).unwrap();
+    st.answers.push(state::Answer {
+        question: "handover-build".into(),
+        text: "accept".into(),
+        reply: None,
+        by: state::AnswerBy::Owner,
+        at: 10,
+    });
+    let folder = path.join(format!(".adlc/changes/{run}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("spec.md"), "# Spec\n").unwrap();
+    let certified_bytes = decision_record::bytes(&st);
+    std::fs::write(path.join(decision_record::path(&run)), &certified_bytes).unwrap();
+    git(&path, &["add", "-A"]);
+    git(&path, &["commit", "-q", "-m", "Certified change"]);
+    let certified = git_out(&path, &["rev-parse", "HEAD"]).trim().to_owned();
+    st.decision_record = Some(decision_record::Written {
+        commit: certified.clone(),
+        sha256: adlc_evidence::sha256(&certified_bytes),
+    });
+    let branch = git_out(&path, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let report = adlc_evidence::close_run(&adlc_evidence::CloseRun {
+        repo: &path,
+        ticket: &run,
+        branch: Some(branch.trim()),
+        signals: &[],
+        signer: &adlc_evidence::Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
+    });
+    assert_eq!(report.event, "certificate", "{report:?}");
+    assert_eq!(report.subject.as_deref(), Some(certified.as_str()));
+    // The owner answers during the pull-request step, after certification.
+    st.answers.push(state::Answer {
+        question: "handover-pull-request".into(),
+        text: "accept".into(),
+        reply: Some("looks fine".into()),
+        by: state::AnswerBy::Owner,
+        at: 20,
+    });
+    state::save_atomic(&dir, &st).unwrap();
+    let reply = stop::stop(&repo, None, &mut Choice(true)).unwrap();
+    assert_eq!(reply["status"], "stopped", "{reply}");
+    assert_eq!(
+        git_out(&path, &["rev-parse", "HEAD"]).trim(),
+        certified,
+        "the stop adds no commit after the certified commit"
+    );
+    assert_eq!(
+        git_out(
+            &path,
+            &["rev-parse", &format!("refs/heads/{}", branch.trim())]
+        )
+        .trim(),
+        certified
+    );
+    assert_eq!(
+        git_out(
+            &path,
+            &["show", &format!("HEAD:{}", decision_record::path(&run))]
+        )
+        .as_bytes(),
+        certified_bytes,
+        "the committed copy stays the record at certification"
+    );
+    assert_eq!(git_out(&path, &["status", "--porcelain"]), "");
+    // Run state keeps the answer given after certification and the stop.
+    let saved = state::load(&repo.common_dir, &run).unwrap();
+    assert_eq!(saved.decision_record, st.decision_record);
+    let record = decision_record::build(&saved);
+    let decisions = record["decisions"].as_array().unwrap();
+    let ids: Vec<&str> = decisions
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["handover-build", "handover-pull-request", "stop"]);
+    assert_eq!(decisions[1]["reply"], "looks fine");
+    assert_eq!(decisions[2]["step"], "stub-one");
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    let event: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(event["event"], "decision-record");
+    assert_eq!(event["moment"], "stop");
+    assert_eq!(event["outcome"], "skipped");
+    assert!(
+        event["reason"].as_str().unwrap().contains("certified"),
+        "{event}"
+    );
+    assert!(event.get("commit").is_none(), "{event}");
+}
+
 fn git_out(dir: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .args(args)

@@ -437,14 +437,31 @@ pub const SPECS: &[Spec] = &[
             opt("stoppedAt", Ty::Count),
             // The open step when the run stopped. Older stopped runs have none.
             opt("stoppedStep", Ty::NonEmptyStr),
+            // The run state's moves onto a newer base, in order (§7.2, "Move a run onto a newer base").
+            opt("rebases", Ty::List),
             // The run state's `decisionRecord`: the record that the core last wrote.
             opt("decisionRecord", Ty::Obj),
             // The record's `decisions` list.
             req("expect", Ty::List),
             // The `sha256:` digest of the record's exact bytes, as `decisionRecord` keeps it.
             opt("sha256", Ty::NonEmptyStr),
+            // The tip of the run branch when the run stops.
+            opt("branchTip", Ty::NonEmptyStr),
+            // The commits that the run's `certificate` and `minimal` statements name.
+            opt("certifiedCommits", Ty::StrList),
+            // Whether a stop may commit the record on the run branch. Needs the two fields above.
+            opt("stopCommits", Ty::Bool),
         ],
         check: |v| {
+            let stop_fields = ["branchTip", "certifiedCommits", "stopCommits"]
+                .iter()
+                .filter(|field| v.get(**field).is_some())
+                .count();
+            if stop_fields != 0 && stop_fields != 3 {
+                return Err(
+                    "`branchTip`, `certifiedCommits` and `stopCommits` come together.".into(),
+                );
+            }
             if let Some(written) = v.get("decisionRecord") {
                 check_fields(
                     written,
@@ -530,6 +547,23 @@ pub const SPECS: &[Spec] = &[
                     "answer",
                 )?;
             }
+            for rebase in v
+                .get("rebases")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                check_fields(
+                    rebase,
+                    &[
+                        req("from", Ty::NonEmptyStr),
+                        req("to", Ty::NonEmptyStr),
+                        req("step", Ty::NonEmptyStr),
+                        req("at", Ty::Count),
+                    ],
+                    "rebase",
+                )?;
+            }
             for entry in v["expect"].as_array().unwrap() {
                 check_fields(
                     entry,
@@ -537,9 +571,14 @@ pub const SPECS: &[Spec] = &[
                         req("id", Ty::NonEmptyStr),
                         req(
                             "kind",
-                            Ty::OneOf(&["planning", "approval", "handover", "core", "stop"]),
+                            Ty::OneOf(&[
+                                "planning", "approval", "handover", "core", "stop", "rebase",
+                            ]),
                         ),
-                        req("source", Ty::OneOf(&["owner", "away", "express", "policy"])),
+                        req(
+                            "source",
+                            Ty::OneOf(&["owner", "away", "express", "policy", "agent"]),
+                        ),
                         opt("question", Ty::Str),
                         opt("options", Ty::StrList),
                         opt("step", Ty::NonEmptyStr),
@@ -551,15 +590,35 @@ pub const SPECS: &[Spec] = &[
                         opt("askedAt", Ty::Count),
                         // Only a stop entry of an older run has no time.
                         opt("answeredAt", Ty::Count),
+                        // Only a rebase entry has the bases before and after the move.
+                        opt("from", Ty::NonEmptyStr),
+                        opt("to", Ty::NonEmptyStr),
                     ],
                     "decision",
                 )?;
                 let stop = entry["kind"] == "stop";
+                let rebase = entry["kind"] == "rebase";
                 if !stop && entry.get("answeredAt").is_none() {
                     return Err("Only a stop entry may leave out answeredAt.".into());
                 }
-                if !stop && (entry.get("step").is_some() || entry.get("reason").is_some()) {
-                    return Err("Only a stop entry has step and reason.".into());
+                if !stop && entry.get("reason").is_some() {
+                    return Err("Only a stop entry has reason.".into());
+                }
+                if !stop && !rebase && entry.get("step").is_some() {
+                    return Err("Only a stop or rebase entry has step.".into());
+                }
+                if rebase
+                    != (entry.get("from").is_some()
+                        && entry.get("to").is_some()
+                        && entry.get("step").is_some())
+                    || (!rebase && (entry.get("from").is_some() || entry.get("to").is_some()))
+                {
+                    return Err(
+                        "A rebase entry, and only a rebase entry, has step, from and to.".into(),
+                    );
+                }
+                if rebase != (entry["source"] == "agent") {
+                    return Err("A rebase entry, and only a rebase entry, has source agent.".into());
                 }
                 if entry.get("retries").is_some() && entry["kind"] != "handover" {
                     return Err("Only a handover entry has retries.".into());
@@ -1988,6 +2047,8 @@ pub const SPECS: &[Spec] = &[
             opt("jevListed", Ty::Bool),
             opt("judgeRoute", Ty::OneOf(&["harness", "none"])),
             opt("harnessReply", Ty::Str),
+            opt("scopeFiles", Ty::Obj),
+            opt("scopeUnreadable", Ty::Str),
             opt("tests", Ty::StrList),
             opt("manifests", Ty::StrList),
             opt("manifestsUnreadable", Ty::Bool),
@@ -2575,6 +2636,19 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
     if v.get("harnessReply").is_some() && v["judgeRoute"] != "harness" {
         return Err("harnessReply needs judgeRoute harness".into());
     }
+    if (v.get("scopeFiles").is_some() || v.get("scopeUnreadable").is_some())
+        && v["judgeRoute"] != "none"
+    {
+        return Err("scopeFiles and scopeUnreadable need judgeRoute none".into());
+    }
+    if v.get("scopeFiles").is_some() && v.get("scopeUnreadable").is_some() {
+        return Err("scopeFiles and scopeUnreadable cannot both be set".into());
+    }
+    if let Some(files) = v.get("scopeFiles").and_then(Value::as_object)
+        && files.values().any(|text| !text.is_string())
+    {
+        return Err("scopeFiles maps each path to its text".into());
+    }
     if let Some(ids) = v.get("plannerSignals") {
         check_signal_ids(ids)?;
     }
@@ -2635,6 +2709,7 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
             req("signals", Ty::List),
             req("judgeAsked", Ty::StrList),
             opt("reasonHas", Ty::Obj),
+            opt("outsideFacts", Ty::NonEmptyStr),
             opt("judgeModel", Ty::NonEmptyStr),
             opt("judgeSource", Ty::OneOf(&["jev", "fallback", "pinned"])),
             opt("judgeCalls", Ty::Count),
@@ -3365,6 +3440,29 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
                     &format!("{what}.expect"),
                 )?;
             }
+        } else if step.get("doctor").is_some() {
+            // Runs `adlc-next doctor` and reads one of its lines.
+            if v.get("binary").is_some() {
+                return Err(format!("{what}: a missing binary runs only hook steps"));
+            }
+            check_fields(
+                step,
+                &[
+                    req("doctor", Ty::Bool),
+                    opt("env", Ty::Obj),
+                    req("expect", Ty::Obj),
+                ],
+                &what,
+            )?;
+            check_fields(
+                &step["expect"],
+                &[
+                    req("line", Ty::NonEmptyStr),
+                    opt("includes", Ty::StrList),
+                    opt("excludes", Ty::StrList),
+                ],
+                &format!("{what}.expect"),
+            )?;
         } else if step.get("git").is_some() {
             // Sets up the repository, such as a detached HEAD. Git must succeed.
             if v.get("binary").is_some() {

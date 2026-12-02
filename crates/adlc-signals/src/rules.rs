@@ -399,14 +399,106 @@ fn list_item_with_text(line: &str) -> bool {
         .unwrap_or(rest);
     !rest.trim().is_empty()
 }
-/// With no judge at all, an explicit Done-when list settles `unclear-request` as clear. Every other undecided
-/// signal stays and is added conservatively.
-pub fn without_judge(text: &str, outcome: &mut RuleOutcome) {
+/// What the core read of the files in a change's scope, for the request judgment without a judge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScopeFacts {
+    /// Each file in scope, as its path and its text.
+    Read(Vec<(String, String)>),
+    /// The core could not read the scope. The text names the cause.
+    Unreadable(String),
+}
+
+const NO_SCOPE: &str = "judge not configured (unavailable); no file in scope to check for an outside dependency; add conservatively";
+
+/// The paths that a request names, in order and without repeats. A path holds a `.` or a `/`, is relative, has no
+/// `..` part and is not run data. The core checks which of them exist.
+pub fn request_paths(text: &str) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    let mut add = |raw: &str| {
+        let path = raw.trim_start_matches("./").trim_end_matches('/');
+        let named = raw.contains(['.', '/'])
+            && path.chars().any(char::is_alphanumeric)
+            && !path.starts_with('/')
+            && !path.split('/').any(|part| part == ".." || part.is_empty())
+            && !path.contains("://")
+            && !ignored(path)
+            && !path
+                .get(..".adlc/changes".len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(".adlc/changes"));
+        if named && !paths.iter().any(|p| p == path) {
+            paths.push(path.to_string());
+        }
+    };
+    for word in text.split_whitespace() {
+        for piece in
+            word.split(|c: char| !c.is_alphanumeric() && !['.', '/', '_', '-'].contains(&c))
+        {
+            add(piece.trim_end_matches(['.', ',', ':', ';']));
+        }
+    }
+    paths
+}
+
+/// With no judge at all, two request judgments are settled without one:
+///
+/// - An explicit Done-when list settles `unclear-request` as clear.
+/// - `outside-dependency` comes from the code facts in `scope`. A file that names an outside dependency raises it
+///   as a rule. A read scope without such a file leaves it out.
+///
+/// A scope that the core could not read, or that holds no file, has no facts. Then `outside-dependency` stays
+/// undecided, so the missing judgment adds it, and a raised signal records the cause. The raised signal comes first,
+/// so its reason is the one that the run keeps. Every other undecided signal stays and is added conservatively.
+///
+/// Returns the reason why `outside-dependency` is left out, when the code facts leave it out. The run records it,
+/// so a person can see why the signal is absent.
+pub fn without_judge(text: &str, outcome: &mut RuleOutcome, scope: &ScopeFacts) -> Option<String> {
     if done_when_list(text) {
         outcome
             .undecided
             .retain(|u| u.id != SignalId::UnclearRequest);
     }
+    if !outcome
+        .undecided
+        .iter()
+        .any(|u| u.id == SignalId::OutsideDependency)
+    {
+        return None;
+    }
+    let clean =
+        |text: &str| -> String { text.chars().filter(|c| !c.is_control()).take(200).collect() };
+    let reason = match scope {
+        ScopeFacts::Unreadable(cause) => format!(
+            "judge not configured (unavailable); cannot read the scope ({}); add conservatively",
+            clean(cause)
+        ),
+        ScopeFacts::Read(files) if files.is_empty() => NO_SCOPE.into(),
+        ScopeFacts::Read(files) => {
+            outcome
+                .undecided
+                .retain(|u| u.id != SignalId::OutsideDependency);
+            match files
+                .iter()
+                .find(|(_, text)| outside::names_identifier(text))
+            {
+                Some((path, _)) => {
+                    format!("no judge: {} names an outside dependency.", clean(path))
+                }
+                None => {
+                    let count = match files.len() {
+                        1 => "1 file".to_string(),
+                        n => format!("{n} files"),
+                    };
+                    return Some(format!(
+                        "no judge: scope read ({count}), no outside dependency found."
+                    ));
+                }
+            }
+        }
+    };
+    outcome
+        .raised
+        .push(signal(SignalId::OutsideDependency, Source::Request, reason));
+    None
 }
 pub fn plan_rules(questions: &[String], signals: &[Signal]) -> Vec<Signal> {
     if !questions.is_empty() || signals.iter().any(|s| s.id == SignalId::UnclearRequest) {

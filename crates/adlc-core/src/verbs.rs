@@ -148,6 +148,13 @@ pub const VERBS: &[Verb] = &[
         help: "  status [--json]         where the run is and who is waiting",
     },
     Verb {
+        name: "rebase",
+        aliases: &[],
+        flags: &[],
+        args: &[],
+        help: "  rebase                  move a run with no commits onto the newest default branch",
+    },
+    Verb {
         name: "dashboard",
         aliases: &["dash"],
         flags: &[
@@ -373,6 +380,7 @@ pub const VERBS: &[Verb] = &[
         args: &[],
         help: "  enable                  enable the OpenCode integration and the Claude Code hooks
   enable --project        also add the Claude Code hooks to this repository's .claude/settings.json
+                          and the MCP server to its .mcp.json
   enable --only claude-code|opencode  install one adapter only; the other stays as it is",
     },
     Verb {

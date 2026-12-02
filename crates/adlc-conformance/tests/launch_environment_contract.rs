@@ -36,6 +36,12 @@ fn contract_states_that_only_the_claude_code_launch_environment_grants() {
         "the file that `CLAUDE_ENV_FILE` names, in the core's environment or in the session-start record;",
         "Claude Code settings, `settings.json` and `settings.local.json` in a `.claude` folder.",
         "The launch environment is set only by the person who starts the harness.",
+        "When the shell scan knows every write of the command, the command counts only when a write target is one of the files, names one of them, or holds `$`, `%`, `` ` `` or `~`.",
+        "So `export`, `env`, unknown programs and writes through `$CLAUDE_ENV_FILE` or `~` count.",
+        "a path-like argument, or an argument of one word such as `.envrc`, is one of the files below; or",
+        "the guard cannot read its arguments in full.",
+        "any argument that is not message text names one of the files below.",
+        "Message text does not count unless it is a path. So a message to another session, or an issue comment, that names the variables and a file below passes.",
     ] {
         assert!(rule.contains(text), "§8 must say {text}");
     }
@@ -68,6 +74,8 @@ fn contract_states_that_only_the_claude_code_launch_environment_grants() {
         "claude-code.launch-grant-other-session",
         "claude-code.launch-grant-from-launch-environment",
         "claude-code.launch-variables-in-startup-files",
+        "claude-code.launch-names-only-pass",
+        "claude-code.launch-writes-and-settings-denied",
     ] {
         assert!(ids.iter().any(|known| known == id), "missing vector {id}");
     }
