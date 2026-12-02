@@ -193,19 +193,46 @@ fn shell_syntax_and_missing_program_are_refused_before_execution() {
 fn timeout_kills_the_process_group() {
     let top = support::scratch("timeout");
     let script = top.join("wait");
+    // The background child writes its process id, then waits far past the timeout
+    // before it touches `escaped`. Only a kill can stop the touch.
     evidence_repo::write_executable(
         &script,
-        "#!/bin/sh\n(sleep 2 && touch escaped) &\nwait\n",
+        "#!/bin/sh\nsh -c 'echo $$ > child.tmp && mv child.tmp child.pid && sleep 30 && touch escaped' &\nwait\n",
         0o755,
     );
     let limits = Limits {
         timeout: Duration::from_millis(300),
         ..Limits::default()
     };
-    let ran = run(&top, "./wait", &limits).unwrap();
+    // Wait for the event: the timeout must come after the child started. A slow start
+    // only repeats the run; it never lets the test pass without a child to kill.
+    let (ran, child) = (0..20)
+        .find_map(|_| {
+            let _ = std::fs::remove_file(top.join("child.pid"));
+            let ran = run(&top, "./wait", &limits).unwrap();
+            let pid = std::fs::read_to_string(top.join("child.pid")).ok()?;
+            Some((ran, pid.trim().to_owned()))
+        })
+        .expect("the background child never started before the timeout");
     assert_eq!(ran.exit, Exit::TimedOut);
     assert!(ran.took < Duration::from_secs(2));
-    std::thread::sleep(Duration::from_secs(2));
+    // Wait for the second event: the child is gone. A zombie no longer runs.
+    let gone = || {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &child])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&out.stdout);
+        stat.trim().is_empty() || stat.trim_start().starts_with('Z')
+    };
+    let limit = std::time::Instant::now() + Duration::from_secs(20);
+    while !gone() {
+        assert!(
+            std::time::Instant::now() < limit,
+            "the background child survived the kill"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(!top.join("escaped").exists());
 }
 

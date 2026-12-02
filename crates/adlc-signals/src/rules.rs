@@ -5,7 +5,9 @@ mod dependency;
 mod links;
 mod lint_ignore;
 mod outside;
+mod removal;
 mod wide;
+pub use removal::{Removed, RemovedName, code_file, definitions, removed, test_like};
 pub use wide::{manifest_dirs, wide_change};
 
 const TRUST: &[&str] = &[
@@ -280,6 +282,19 @@ pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
         outside::RequestMatch::Weak => outcome.undecided.push(Undecided {
             id: SignalId::OutsideDependency,
             question: "Does the request touch an outside dependency whose states could change what the code must do?",
+            files: vec![],
+        }),
+        outside::RequestMatch::None => {}
+    }
+    match removal::request(text) {
+        outside::RequestMatch::Strong => outcome.raised.push(signal(
+            SignalId::Removal,
+            Source::Request,
+            "The request retires, deprecates or sunsets a feature.",
+        )),
+        outside::RequestMatch::Weak => outcome.undecided.push(Undecided {
+            id: SignalId::Removal,
+            question: "Does the request remove a feature, a public name, a command, a flag or a file, so that tests of the old behavior no longer apply?",
             files: vec![],
         }),
         outside::RequestMatch::None => {}
@@ -811,6 +826,20 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
         }
     }
     set.merge(links::signals(diff, repo));
+    let removed = removal::removed(diff);
+    if let Some(path) = removed.files.first() {
+        set.merge([signal(
+            SignalId::Removal,
+            Source::Diff,
+            format!("{path} is a code file that the change deletes."),
+        )]);
+    } else if let Some(gone) = removed.names.first() {
+        set.merge([signal(
+            SignalId::Removal,
+            Source::Diff,
+            format!("{} no longer defines `{}`.", gone.path, gone.name),
+        )]);
+    }
     let undecided = if !set.contains(SignalId::BehaviorChange) && !pending.is_empty() {
         vec![Undecided {
             id: SignalId::BehaviorChange,

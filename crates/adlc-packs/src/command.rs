@@ -16,7 +16,7 @@ use std::{
 mod group;
 pub use group::{
     GROUPS_DIR, TOKEN_ENV as GROUP_TOKEN_ENV, end_recorded as end_recorded_groups, process_lives,
-    process_start, recording_in as recording_groups_in,
+    process_start, recording_in as recording_groups_in, stale_recorded as stale_recorded_groups,
 };
 pub(crate) use group::{Record as GroupRecord, spawn as spawn_group};
 
