@@ -69,14 +69,13 @@ fn commit_of(top: &Path, reference: &str) -> Result<Option<String>, Refusal> {
         .filter(|oid| !oid.is_empty()))
 }
 
-/// Paths under a `.adlc` folder that differ between the two bases, except the run folders of
-/// other runs. The run's rules, config and rule packs come from its base.
-fn changed_rules(top: &Path, run: &str, from: &str, to: &str) -> Result<Vec<String>, Refusal> {
+/// The paths that differ between two commits, with git's status letter.
+fn changed_paths(top: &Path, from: &str, to: &str) -> Result<Vec<(char, String)>, Refusal> {
     let out = trusted(
         top,
         &[
             "diff",
-            "--name-only",
+            "--name-status",
             "-z",
             "--no-renames",
             "--no-ext-diff",
@@ -95,14 +94,89 @@ fn changed_rules(top: &Path, run: &str, from: &str, to: &str) -> Result<Vec<Stri
             "Check that both commits are in the repository, then call rebase again.",
         ));
     }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut fields = text.split('\0').filter(|field| !field.is_empty());
+    let mut paths = Vec::new();
+    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+        paths.push((status.chars().next().unwrap_or('M'), path.to_owned()));
+    }
+    Ok(paths)
+}
+
+/// Paths under a `.adlc` folder that differ between the two bases. The root config is not
+/// listed: [`crate::signals::rederive_at`] derives the run's signals and steps from it again.
+/// The run folders of other runs are not listed either.
+fn changed_rules(changed: &[(char, String)], run: &str) -> Vec<String> {
     let own = format!(".adlc/changes/{run}/");
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .split('\0')
-        .filter(|path| !path.is_empty())
+    changed
+        .iter()
+        .map(|(_, path)| path)
         .filter(|path| path.split('/').any(|part| part == ".adlc"))
+        .filter(|path| path.as_str() != ".adlc/config.json")
         .filter(|path| !path.starts_with(".adlc/changes/") || path.starts_with(&own))
-        .map(str::to_owned)
-        .collect())
+        .cloned()
+        .collect()
+}
+
+/// Words of the plan files that name a path the old base has and the new base lost: a
+/// `scope` entry of `ticket.json`, or a word in backticks in `spec.md` or `questions.json`.
+fn lost_plan_paths(
+    top: &Path,
+    run: &str,
+    to: &str,
+    changed: &[(char, String)],
+) -> Result<Vec<String>, Refusal> {
+    let deleted: Vec<&str> = changed
+        .iter()
+        .filter(|(status, _)| *status == 'D')
+        .map(|(_, path)| path.as_str())
+        .collect();
+    if deleted.is_empty() {
+        return Ok(vec![]);
+    }
+    let folder = top.join(".adlc/changes").join(run);
+    let mut words: Vec<String> = Vec::new();
+    if let Ok(bytes) = std::fs::read(folder.join("ticket.json"))
+        && let Ok(ticket) = serde_json::from_slice::<Value>(&bytes)
+    {
+        words.extend(
+            ticket["scope"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+    }
+    for name in ["spec.md", "questions.json"] {
+        let text = std::fs::read_to_string(folder.join(name)).unwrap_or_default();
+        for (index, quoted) in text.split('`').enumerate() {
+            if index % 2 == 1 {
+                words.extend(quoted.split_whitespace().map(str::to_owned));
+            }
+        }
+    }
+    let mut lost = Vec::new();
+    for word in words {
+        let path = word
+            .trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ':' | '(' | ')'))
+            .trim_start_matches("./")
+            .trim_end_matches('/');
+        if path.is_empty() || lost.iter().any(|seen| seen == path) {
+            continue;
+        }
+        let gone = deleted.contains(&path)
+            || (deleted.iter().any(|file| {
+                file.strip_prefix(path)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            }) && !trusted(top, &["cat-file", "-e", &format!("{to}:{path}")], false)?
+                .status
+                .success());
+        if gone {
+            lost.push(path.to_owned());
+        }
+    }
+    Ok(lost)
 }
 
 /// Checks that the run can move, fetches origin's default branch and moves the run onto it.
@@ -113,6 +187,8 @@ pub(crate) fn rebase(
     st: &mut RunState,
     session: &str,
     request: &Value,
+    table: &crate::steps::StepTable,
+    mode: Option<&crate::eval::EvalMode>,
 ) -> Result<Value, Refusal> {
     if st.status != RunStatus::Open {
         return Err(Refusal::new(
@@ -226,7 +302,8 @@ pub(crate) fn rebase(
         ),
     )?;
 
-    // The fetch never forces the tracking ref, so a rewritten default branch fails here.
+    // One refspec into the tracking ref, no tags and no submodules. The fetch never forces the
+    // tracking ref, so a rewritten default branch fails here.
     let refspec = format!("{remote}:{tracking}");
     let fetched = trusted(
         &repo.top,
@@ -235,6 +312,7 @@ pub(crate) fn rebase(
             "--quiet",
             "--no-tags",
             "--no-write-fetch-head",
+            "--no-recurse-submodules",
             "origin",
             &refspec,
         ],
@@ -281,7 +359,8 @@ pub(crate) fn rebase(
             RESTART_NEXT,
         ));
     }
-    let rules = changed_rules(&repo.top, &st.run, &from, &to)?;
+    let changed = changed_paths(&repo.top, &from, &to)?;
+    let rules = changed_rules(&changed, &st.run);
     if !rules.is_empty() {
         let listed: Vec<&str> = rules.iter().map(String::as_str).collect();
         return Err(Refusal::new(
@@ -291,6 +370,23 @@ pub(crate) fn rebase(
                 crate::statements::list_paths(&listed)
             ),
             RESTART_NEXT,
+        ));
+    }
+    let (signals, steps_changed) =
+        crate::signals::rederive_at(&repo.top, dir, st, table, mode, &from, &to)?;
+    let lost = lost_plan_paths(&repo.top, &st.run, &to, &changed)?;
+    if !lost.is_empty() {
+        let listed: Vec<&str> = lost.iter().map(String::as_str).collect();
+        return Err(Refusal::new(
+            "rebase-plan-paths",
+            format!(
+                "The plan files name paths that the newer base {} no longer has: {}.",
+                short(&to),
+                crate::statements::list_paths(&listed)
+            ),
+            format!(
+                "Dispatch the planner to check the plan against the newer base and to drop or replace those paths. It can read the newer base with `git show {tracking}:<path>` and `git log {from}..{tracking} -- <path>`. Then call rebase again."
+            ),
         ));
     }
 
@@ -316,7 +412,7 @@ pub(crate) fn rebase(
             "Check git status, then call rebase again.",
         )));
     }
-    crate::signals::move_base(&repo.top, dir, st, &to).map_err(undo)?;
+    crate::signals::move_base(&repo.top, dir, st, &to, &signals).map_err(undo)?;
     let before = st.questions.len();
     st.questions.retain(|q| !q.id.starts_with("approval-"));
     let approval_dropped = st.questions.len() != before || st.team_review_skip.is_some();
@@ -332,11 +428,23 @@ pub(crate) fn rebase(
         at,
     });
     reply["moved"] = json!(true);
+    reply["stepsChanged"] = json!(steps_changed);
+    reply["steps"] = json!(signals.derived.steps);
+    reply["signals"] = json!(signals.signals.ids());
     reply["text"] = json!(format!(
-        "The core moved run {} on branch {branch} from {} onto {}, the tip of {tracking}. {}Call next.",
+        "The core moved run {} on branch {branch} from {} onto {}, the tip of {tracking}. {}{}Call next.",
         st.run,
         short(&from),
         short(&to),
+        if steps_changed {
+            format!(
+                "On the newer base the run's signals are {} and its steps are {}. ",
+                signals.signals.ids().join(", "),
+                signals.derived.steps.join(", ")
+            )
+        } else {
+            String::new()
+        },
         if approval_dropped {
             "The plan approval will be asked again. "
         } else {
@@ -345,7 +453,9 @@ pub(crate) fn rebase(
     ));
     state::append_log(
         dir,
-        &json!({"ts": at, "event": "rebase", "from": from, "to": to, "step": step}),
+        &json!({"ts": at, "event": "rebase", "from": from, "to": to, "step": step,
+                "stepsChanged": steps_changed, "steps": signals.derived.steps,
+                "signals": signals.signals.ids()}),
     )
     .map_err(|e| crate::engine::state_io(dir, &e))?;
     crate::engine::persist(dir, st, request, &reply, None)?;

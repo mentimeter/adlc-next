@@ -5323,23 +5323,44 @@ The core refuses before it fetches, in this order:
 Then the core moves the run:
 
 1. It fetches origin's default branch into its tracking ref, for example `refs/heads/main` into
-   `refs/remotes/origin/main`. The fetch does not force the ref and writes no tags. A failed fetch refuses
-   `rebase-fetch`.
+   `refs/remotes/origin/main`. The fetch has this one refspec. It does not force the ref, fetches no tags, does not
+   recurse into submodules and writes no `FETCH_HEAD`. A failed fetch refuses `rebase-fetch`.
 2. When the new tip is the run base, nothing moves. The reply has `"moved":false`.
 3. The new tip must contain the run base. Otherwise the core refuses `rebase-not-forward`.
-4. No path under a `.adlc` folder may differ between the two bases, except the folders of other runs under
-   `.adlc/changes/`. The run's config, rule packs and signals come from its base. Otherwise the core refuses
-   `rebase-rules-changed` and lists the paths.
-5. It runs `git reset --keep <new tip>` on the run's branch. A failure refuses `rebase-move`.
-6. It records the new base as the run base and the starting commit: in `<run dir>/base`, in the run state's
-   `signal_base` and in `signals.json`.
+4. No path under a `.adlc` folder may differ between the two bases, except `.adlc/config.json` at the root and the
+   folders of other runs under `.adlc/changes/`. Otherwise the core refuses `rebase-rules-changed` and lists the
+   paths.
+5. It derives the run's signals and steps again on the new base, as `start` does (§5). See "Signals on the new
+   base" below.
+6. The plan files must not name a path that the old base has and the new base does not. The core reads each `scope`
+   entry of `ticket.json` and each word in backticks in `spec.md` and `questions.json`. A lost path refuses
+   `rebase-plan-paths` for the agent. The refusal lists the paths. Its next action is to dispatch the planner to check
+   the plan against the new base, then to call `rebase` again.
+7. It runs `git reset --keep <new tip>` on the run's branch. A failure refuses `rebase-move`.
+8. It records the new base as the run base and the starting commit: in `<run dir>/base`, in the run state's
+   `signal_base` and in `signals.json`. It saves the signals and steps of step 5 in `signals.json`.
 
 The fetch and the reset use trusted git with hooks turned off (§9.3, "Trusted git for publication"). When a step
 after the reset fails, the core resets the branch to the old base.
 
-Each refusal before step 5 leaves the branch and the run state as they were. Refusals at steps 1 to 4 can leave the
+Each refusal before step 7 leaves the branch and the run state as they were. Refusals at steps 1 to 6 can leave the
 tracking ref at origin's newer tip. A `rebase-move` refusal can leave changes that git names. Every refusal names the
 next action. A run that cannot move ends with a stop and a new `start`.
+
+Signals on the new base:
+
+- A run with no commits past its base has no branch diff. So only the request rules of §5 depend on the base: the
+  `sensitive-code` and `trust-root-change` paths of the base's config.
+- The core runs the request rules with the config of the old base and of the new base. Signals that the old rules
+  raised are replaced by the signals that the new rules raise. A retracted signal stays retracted.
+- Judged signals answer questions about the request text, which does not change. So they stay. When the new rules
+  would ask the judge about other signals, the core refuses `rebase-rules-changed`.
+- The core derives the steps again from the new signals. A change to the steps up to the open step refuses
+  `rebase-steps-changed`. A change to the steps that cannot run also refuses `rebase-steps-changed`, because each
+  such step needs a `not-run` statement that only `start` records.
+- Any other change to the steps is applied. The reply has `"stepsChanged":true`, and its text names the new signals
+  and steps. The `rebase` log event has `stepsChanged`, `steps` and `signals`.
+- The core also checks the rule packs of the new base, as `start` does.
 
 A move never carries a plan approval to a different base:
 
@@ -5350,11 +5371,13 @@ A move never carries a plan approval to a different base:
 The record of a move:
 
 - Run state `rebases` lists each move in order, with `from`, `to`, `step` and `at` (Unix milliseconds).
-- The run log gets a `rebase` event with `from`, `to` and `step`.
+- The run log gets a `rebase` event with `from`, `to`, `step`, `stepsChanged`, `steps` and `signals`.
 - The decision record gets a `rebase` entry for each move (see "The decision record").
 
-The reply is `{"ok":true,"run":"T-…","step":"plan","from":"<old base>","to":"<new base>","moved":true,"text":"…"}`.
-The text tells the agent to call `next`.
+The reply is
+`{"ok":true,"run":"T-…","step":"plan","from":"<old base>","to":"<new base>","moved":true,"stepsChanged":false,"steps":[…],"signals":[…],"text":"…"}`.
+The text tells the agent to call `next`. When nothing moved, the reply has `"moved":false` and no `steps`,
+`signals` or `stepsChanged`.
 
 The tests are in [`rebase.rs`](../crates/adlc-core/tests/rebase.rs). The `decision-record.rebase-*` and
 `decision-record.two-rebases-*` vectors pin the record entries.

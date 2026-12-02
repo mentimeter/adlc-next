@@ -1134,25 +1134,140 @@ pub(crate) fn checked(top: &Path, dir: &Path, st: &RunState) -> Result<RunSignal
     verified(top, dir, st, &[])
 }
 
-/// Moves the run's recorded base and starting commit to `to`: the base file, the
-/// signal baseline in run state and signals.json (contract 7.2, "Move a run onto a
-/// newer base"). The caller has checked that the run has no commit past its base.
+/// The run's signals and steps derived again on `to`, as `start` derives them, with `to` as
+/// both the run base and the starting commit (contract 7.2, "Move a run onto a newer base").
+///
+/// A run with no commits past its base has no branch diff, so only the request rules depend on
+/// the base. Judged signals answer questions about the request text, which does not change. A
+/// base whose rules would ask the judge a different question refuses, and so does a change to
+/// the steps up to the open step. The bool says whether the signals or the steps changed.
+pub(crate) fn rederive_at(
+    top: &Path,
+    dir: &Path,
+    st: &RunState,
+    table: &StepTable,
+    mode: Option<&crate::eval::EvalMode>,
+    from: &str,
+    to: &str,
+) -> Result<(RunSignals, bool), Refusal> {
+    let restart = "Ask the owner to stop this run with the `confirm` action, kind `stop`, then call start <request> for a new run on the current default branch.";
+    let old = verified(top, dir, st, &[])?;
+    check_rule_packs_at(top, to)?;
+    let outcome = |commit: &str| -> Result<RuleOutcome, Refusal> {
+        // After the move, the working tree's config is the base's, so the union of the two is
+        // the base's rules.
+        let text = base_config(top, Some(commit))?;
+        let rules = repository_rules(
+            text.as_deref().map(String::from_utf8_lossy).as_deref(),
+            st.eval,
+        )?;
+        let mut outcome = adlc_signals::request_rules(&st.request, &rules);
+        if st.named_issue.as_ref().is_some_and(|issue| issue.read) {
+            outcome
+                .undecided
+                .retain(|u| u.id != SignalId::UnclearRequest);
+        }
+        Ok(outcome)
+    };
+    let before = outcome(from)?;
+    let after = outcome(to)?;
+    let questions = |outcome: &RuleOutcome| {
+        let mut ids: Vec<SignalId> = outcome.undecided.iter().map(|u| u.id).collect();
+        ids.sort();
+        ids
+    };
+    if questions(&before) != questions(&after) {
+        return Err(Refusal::new(
+            "rebase-rules-changed",
+            "The newer base's rules ask the judge about other signals for this request, so the run's judged signals do not hold there.",
+            restart,
+        ));
+    }
+    let retracted: Vec<SignalId> = old.retracted.iter().map(|r| r.id).collect();
+    let mut signals = SignalSet::default();
+    signals.merge(
+        old.signals
+            .iter()
+            .filter(|signal| !before.raised.contains(signal))
+            .cloned(),
+    );
+    signals.merge(
+        after
+            .raised
+            .into_iter()
+            .filter(|signal| !retracted.contains(&signal.id)),
+    );
+    // Ids that this core does not know stay, as `start` keeps them.
+    signals.merge_chain(
+        old.signals
+            .ids()
+            .into_iter()
+            .filter(|id| SignalId::parse(id).is_none()),
+    );
+    let derived = derive_run_steps(&signals, table, mode)?;
+    let open = st.open + 1;
+    if derived.steps.get(..open) != old.derived.steps.get(..open) {
+        return Err(Refusal::new(
+            "rebase-steps-changed",
+            format!(
+                "On the newer base, the run's steps would be {}, not {}. The steps up to the open step must stay the same.",
+                derived.steps.join(", "),
+                old.derived.steps.join(", ")
+            ),
+            restart,
+        ));
+    }
+    if as_value(&derived.not_run) != as_value(&old.derived.not_run) {
+        let names = |steps: &RunSteps| {
+            let names: Vec<&str> = steps.not_run.iter().map(|n| n.step.as_str()).collect();
+            if names.is_empty() {
+                "none".to_owned()
+            } else {
+                names.join(", ")
+            }
+        };
+        return Err(Refusal::new(
+            "rebase-steps-changed",
+            format!(
+                "On the newer base, the steps that cannot run would be {}, not {}. Each needs its own not-run statement and owner decision, which only start records.",
+                names(&derived),
+                names(&old.derived)
+            ),
+            restart,
+        ));
+    }
+    let changed =
+        signals.ids() != old.signals.ids() || as_value(&derived) != as_value(&old.derived);
+    let mut run = old;
+    run.signals = signals;
+    run.derived = derived;
+    run.base = Some(to.to_owned());
+    run.start_head = Some(to.to_owned());
+    Ok((run, changed))
+}
+
+/// The JSON form of a value, to compare derived steps.
+fn as_value(value: &impl Serialize) -> Value {
+    serde_json::to_value(value).unwrap_or(Value::Null)
+}
+
+/// Saves `run`, derived on `to` by [`rederive_at`], as the run's signals, and moves the recorded
+/// base and starting commit to `to`: the base file, the signal baseline in run state and
+/// signals.json. The caller has checked that the run has no commit past its base.
 pub(crate) fn move_base(
     top: &Path,
     dir: &Path,
     st: &mut RunState,
     to: &str,
+    run: &RunSignals,
 ) -> Result<(), Refusal> {
-    let mut run = verified(top, dir, st, &[])?;
-    run.base = Some(to.to_owned());
-    run.start_head = Some(to.to_owned());
     adlc_packs::changes::record_base_at(top, dir, to)
         .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
     st.signal_base = Some(SignalBase {
         base: Some(to.to_owned()),
         start_head: Some(to.to_owned()),
     });
-    save(dir, &run, st)
+    save(dir, run, st)
 }
 
 pub(crate) fn trusted_run_base(repo: &Repo, st: &RunState) -> Result<Option<String>, Refusal> {

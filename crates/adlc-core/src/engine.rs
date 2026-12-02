@@ -960,7 +960,16 @@ impl Engine {
         crate::signals::check_existing_work(&repo.top, &dir, &st).map_err(logged)?;
         if op == "rebase" {
             // The move checks, fetches and saves under this lock, before any other op work.
-            return crate::rebase::rebase(&repo, &dir, &mut st, &session, req).map_err(logged);
+            return crate::rebase::rebase(
+                &repo,
+                &dir,
+                &mut st,
+                &session,
+                req,
+                &self.table,
+                self.eval.as_ref(),
+            )
+            .map_err(logged);
         }
         if matches!(op, "done" | "answer") {
             crate::existing_work::local::check_moved(&repo, &st).map_err(logged)?;

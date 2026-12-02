@@ -58,8 +58,16 @@ impl Run {
     }
 }
 
+/// The newer base's config: the request names `export`, which it marks as sensitive code.
+const CONFIG: &str =
+    r#"{"signing":{"mode":"unsigned"},"signals":{"sensitive-code":{"paths":["export"]}}}"#;
+
 /// A run at `plan` on branch `try`, started on the tip of origin's `main`.
 fn planning_run() -> Run {
+    planning_run_with(adlc_core::steps::signals_fixture())
+}
+
+fn planning_run_with(table: StepTable) -> Run {
     let repo = Repo::new();
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     repo.commit(".adlc/config.json", r#"{"signing":{"mode":"unsigned"}}"#);
@@ -71,7 +79,7 @@ fn planning_run() -> Run {
     git(&repo.0, &["fetch", "--quiet", "origin"]);
     git(&repo.0, &["switch", "--quiet", "-c", "try"]);
     let base = git(&repo.0, &["rev-parse", "HEAD"]);
-    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let engine = Engine::new(repo.0.clone(), table);
     let started = call(&engine, "start");
     assert_eq!(started["ok"], true, "{started}");
     assert_eq!(started["step"], "plan", "{started}");
@@ -158,9 +166,25 @@ fn a_run_at_plan_moves_onto_the_newest_default_branch() {
         state["team_review_skip"] = json!("sha256:synthetic");
     });
 
+    // The fetch reads one branch: no tags and no other branches.
+    git(
+        &r.repo.0,
+        &["push", "--quiet", "origin", "HEAD:refs/tags/v-synthetic"],
+    );
+    git(
+        &r.repo.0,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/side"],
+    );
+    // The push itself sets the local tracking ref; only the fetch could set it again.
+    git(&r.repo.0, &["update-ref", "-d", "refs/remotes/origin/side"]);
     let reply = r.rebase();
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["moved"], true, "{reply}");
+    assert_eq!(git(&r.repo.0, &["tag", "--list"]), "");
+    assert_eq!(
+        git(&r.repo.0, &["for-each-ref", "refs/remotes/origin/side"]),
+        ""
+    );
     assert_eq!(reply["from"], r.base, "{reply}");
     assert_eq!(reply["to"], tip, "{reply}");
     assert_eq!(reply["step"], "plan", "{reply}");
@@ -307,13 +331,13 @@ fn a_run_past_the_planning_steps_refuses() {
 }
 
 #[test]
-fn a_newer_base_that_changes_the_run_rules_refuses() {
+fn a_newer_base_that_changes_other_adlc_files_refuses() {
     let r = planning_run();
     let tip = advance_origin(
         &r.remote,
         &[(
-            ".adlc/config.json",
-            r#"{"signing":{"mode":"unsigned"},"testCommand":"true"}"#,
+            "docs/.adlc/config.json",
+            r#"{"signing":{"mode":"unsigned"}}"#,
         )],
     );
     let reply = r.rebase();
@@ -322,12 +346,132 @@ fn a_newer_base_that_changes_the_run_rules_refuses() {
         reply["refusal"]["message"]
             .as_str()
             .unwrap()
-            .contains(".adlc/config.json"),
+            .contains("docs/.adlc/config.json"),
         "{reply}"
     );
     assert_eq!(r.head(), r.base, "the branch does not move");
     assert_eq!(r.tracking(), tip, "the fetch ran");
     assert!(r.state().get("rebases").is_none());
+}
+
+#[test]
+fn a_root_config_change_derives_the_signals_again() {
+    let r = planning_run();
+    let before = std::fs::read(r.dir().join("signals.json")).unwrap();
+    assert!(!String::from_utf8_lossy(&before).contains("sensitive-code"));
+    // The request names `export`, which the newer base marks as sensitive code. The signal adds
+    // `second-opinion`, which this step table cannot run.
+    advance_origin(&r.remote, &[(".adlc/config.json", CONFIG)]);
+    let reply = r.rebase();
+    assert_eq!(refusal(&reply), "rebase-steps-changed", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("second-opinion"),
+        "{reply}"
+    );
+    assert_eq!(r.head(), r.base);
+    assert_eq!(std::fs::read(r.dir().join("signals.json")).unwrap(), before);
+}
+
+#[test]
+fn a_changed_step_list_is_applied_and_reported() {
+    let r = planning_run_with(adlc_core::steps::builtin());
+    let before: Value =
+        serde_json::from_slice(&std::fs::read(r.dir().join("signals.json")).unwrap()).unwrap();
+    advance_origin(&r.remote, &[(".adlc/config.json", CONFIG)]);
+    let reply = r.rebase();
+    assert_eq!(reply["moved"], true, "{reply}");
+    assert_eq!(reply["stepsChanged"], true, "{reply}");
+    assert!(
+        reply["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == "sensitive-code"),
+        "{reply}"
+    );
+    let after: Value =
+        serde_json::from_slice(&std::fs::read(r.dir().join("signals.json")).unwrap()).unwrap();
+    assert_ne!(after["steps"], before["steps"], "{after}");
+    assert_eq!(reply["steps"], after["steps"], "{reply}");
+    assert!(after.to_string().contains("sensitive-code"), "{after}");
+    assert!(
+        reply["text"].as_str().unwrap().contains("its steps are"),
+        "{reply}"
+    );
+    let log = std::fs::read_to_string(r.dir().join("log.jsonl")).unwrap();
+    assert!(
+        log.lines().any(|line| {
+            let entry: Value = serde_json::from_str(line).unwrap();
+            entry["event"] == "rebase" && entry["stepsChanged"] == true
+        }),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_root_config_change_that_keeps_the_signals_moves() {
+    let r = planning_run();
+    let tip = advance_origin(
+        &r.remote,
+        &[(
+            ".adlc/config.json",
+            r#"{"signing":{"mode":"unsigned"},"signals":{"sensitive-code":{"paths":["billing/**"]}}}"#,
+        )],
+    );
+    let reply = r.rebase();
+    assert_eq!(reply["moved"], true, "{reply}");
+    assert_eq!(reply["stepsChanged"], false, "{reply}");
+    assert_eq!(r.head(), tip);
+}
+
+#[test]
+fn plan_files_that_name_a_lost_path_refuse() {
+    let r = planning_run();
+    // The old base has `base.txt`; the newer base removes it.
+    let other = r.remote.with_file_name("lost-clone");
+    git(
+        &r.remote,
+        &[
+            "clone",
+            "--quiet",
+            r.remote.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    git(&other, &["config", "user.name", "Other Author"]);
+    git(&other, &["config", "user.email", "other@example.org"]);
+    git(&other, &["rm", "--quiet", "base.txt"]);
+    git(
+        &other,
+        &["commit", "--quiet", "--no-gpg-sign", "-m", "remove"],
+    );
+    git(
+        &other,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+    );
+    let spec = r.repo.0.join(format!(".adlc/changes/{}/spec.md", r.run));
+    std::fs::create_dir_all(spec.parent().unwrap()).unwrap();
+    std::fs::write(
+        &spec,
+        "# Draft\n\nChange `./base.txt`, and add `new.txt`.\n",
+    )
+    .unwrap();
+    let reply = r.rebase();
+    assert_eq!(refusal(&reply), "rebase-plan-paths", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains("base.txt"), "{reply}");
+    assert!(!message.contains("new.txt"), "{reply}");
+    assert_eq!(reply["refusal"]["audience"], "agent", "{reply}");
+    assert_eq!(r.head(), r.base);
+
+    // After the planner drops the lost path, the run moves.
+    std::fs::write(&spec, "# Draft\n\nAdd `new.txt`.\n").unwrap();
+    let reply = r.rebase();
+    assert_eq!(reply["moved"], true, "{reply}");
+    assert!(!r.repo.0.join("base.txt").exists());
 }
 
 #[test]
