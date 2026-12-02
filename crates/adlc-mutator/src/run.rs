@@ -1,4 +1,4 @@
-use crate::{Mutant, MutatorError, RunResult, Runner};
+use crate::{Mutant, MutatorError, RunResult, Runner, SyntaxCheck};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -364,11 +364,13 @@ fn run_inner(
         }
         let ran = runner.run_mutant(mutant, allowed);
         let killing_file = runner.take_killing_file();
+        let syntax_check = runner.take_syntax_check();
         restore.restore()?;
         let ran = ran?;
         let cut = ran == RunResult::TimedOut && allowed < timeout;
         if !cut {
             mutant.killing_file = killing_file.filter(|_| ran == RunResult::Failed);
+            mutant.syntax_check = Some(syntax_check.unwrap_or_else(SyntaxCheck::not_run));
             mutant.outcome = match ran {
                 RunResult::Passed => "survived",
                 RunResult::Failed => "killed",

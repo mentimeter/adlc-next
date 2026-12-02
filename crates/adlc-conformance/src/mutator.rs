@@ -175,6 +175,30 @@ fn missing_tools_skip(name: &str, repo: &str, missing: &[String], ci: bool) -> O
     assert!(!ci, "{message}");
     Some(message)
 }
+/// Every mutant that ran records its syntaxCheck outcome. A survivor never ran the check. An
+/// unviable mutant failed it with a reason. A killed mutant either skipped it or passed it.
+fn check_syntax_check(mutants: &[Value]) -> Option<String> {
+    for m in mutants {
+        let id = m["id"].as_str().unwrap_or("?");
+        let check = &m["syntaxCheck"];
+        let status = check["status"].as_str();
+        let reason = check["reason"].as_str().unwrap_or("");
+        let bad = match m["outcome"].as_str() {
+            Some("invalid") => !check.is_null(),
+            Some("survived") => status != Some("not-run") || !reason.is_empty(),
+            Some("unviable") => status != Some("fail") || reason.is_empty(),
+            Some("killed") => !matches!(status, Some("not-run" | "pass")) || !reason.is_empty(),
+            _ => true,
+        };
+        if bad {
+            return Some(format!(
+                "mutant {id} records syntaxCheck {check} for outcome {}",
+                m["outcome"]
+            ));
+        }
+    }
+    None
+}
 fn check_mutation(case: &Case, reply: &Value) -> Option<String> {
     let Some(mutants) = reply["mutants"].as_array() else {
         return Some("the reply needs a mutants list".into());
@@ -206,6 +230,11 @@ fn check_mutation(case: &Case, reply: &Value) -> Option<String> {
         && killed < min
     {
         return Some(format!("{killed} killed mutants; at least {min} expected"));
+    }
+    if expect["syntaxCheckRecorded"] == Value::Bool(true)
+        && let Some(message) = check_syntax_check(mutants)
+    {
+        return Some(message);
     }
     if let Some(min) = count("mutantsMin")
         && total < min

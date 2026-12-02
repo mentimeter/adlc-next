@@ -627,6 +627,9 @@ fn statements_conformance_vectors_run_through_binary() {
     for (reply, vector) in replies.iter().zip(vectors) {
         assert_eq!(reply["id"], vector["id"]);
         assert_eq!(reply["outcome"], vector["expect"], "{}", vector["id"]);
+        if let Some(tip) = vector.get("chainTip") {
+            assert_eq!(reply["chainTip"], *tip, "{}", vector["id"]);
+        }
     }
 }
 

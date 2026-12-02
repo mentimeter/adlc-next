@@ -135,7 +135,15 @@ pub enum Action {
     Pass,
     Continue,
     Waiting(String),
-    StaleVerdict { message: String, next: String },
+    StaleVerdict {
+        message: String,
+        next: String,
+    },
+    /// `done` refuses with this message and this next action.
+    Refused {
+        message: String,
+        next: String,
+    },
     Owner(String),
     NotRun,
     Failed,
@@ -224,6 +232,52 @@ pub fn may_write_kind(dir: &Path, run: &str, kind: Kind) -> Result<Vec<String>> 
         }
         _ => vec![],
     })
+}
+/// A restore that an answer refusal asks for, bound to its round and reviewed tree.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Restore {
+    round: u8,
+    source: String,
+    paths: Vec<String>,
+    add: Vec<String>,
+    commit: Vec<String>,
+}
+fn restore_file(kind: Kind) -> String {
+    kind.file("-restore.json")
+}
+/// The restore that the open answer refusal asks for. `None` in any other
+/// phase, round or reviewed tree, and when the record cannot be read.
+pub fn pending_restore_kind(
+    dir: &Path,
+    kind: Kind,
+) -> Result<Option<adlc_paths::restore::PendingRestore>> {
+    let Some(state) = state::load_kind(dir, kind)? else {
+        return Ok(None);
+    };
+    if state.phase != Phase::Answering {
+        return Ok(None);
+    }
+    let Ok(bytes) = std::fs::read(dir.join(restore_file(kind))) else {
+        return Ok(None);
+    };
+    Ok(serde_json::from_slice::<Restore>(&bytes)
+        .ok()
+        .filter(|restore| restore.round == state.round && restore.source == state.to)
+        .map(|restore| adlc_paths::restore::PendingRestore {
+            source: restore.source,
+            paths: restore.paths,
+            add: restore.add,
+            commit: restore.commit,
+        }))
+}
+fn clear_restore(dir: &Path, kind: Kind) -> Result<()> {
+    match std::fs::remove_file(dir.join(restore_file(kind))) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!(
+            "Cannot remove {}. Make the run folder writable, then call done.",
+            restore_file(kind)
+        )),
+        _ => Ok(()),
+    }
 }
 pub fn frozen_kind(dir: &Path, run: &str, kind: Kind) -> Result<Vec<String>> {
     Ok(state::load_kind(dir, kind)?
@@ -759,6 +813,96 @@ fn start_harness(
     state.phase = Phase::Answering;
     Ok(Action::Continue)
 }
+/// Refuses files changed outside the reviewer answers. When every path can be
+/// restored safely, the next action is the one restore line the guard allows.
+fn outside_answers(
+    ctx: &StepContext,
+    state: &State,
+    outside: &[String],
+    current_path: &str,
+) -> Result<Action> {
+    let message = format!(
+        "Files changed outside the reviewer answers: {}.",
+        outside.join(", ")
+    );
+    // The guard checks frozen paths again with the step's full list.
+    let restorable = !outside.iter().any(|path| {
+        state
+            .frozen
+            .iter()
+            .any(|pattern| adlc_paths::glob::matches(pattern, path))
+    });
+    let restore = if restorable {
+        restore_for(ctx.top, &state.to, outside)?
+    } else {
+        None
+    };
+    let Some((restore, command)) = restore else {
+        clear_restore(ctx.run_dir, ctx.kind)?;
+        return Ok(Action::Refused {
+            message,
+            next: format!(
+                "Ask the owner to restore these files to the reviewed tree and commit them. Keep only {current_path} changed, commit it, then call done."
+            ),
+        });
+    };
+    state::write(
+        ctx.run_dir,
+        &restore_file(ctx.kind),
+        &Restore {
+            round: state.round,
+            source: restore.source,
+            paths: restore.paths,
+            add: restore.add,
+            commit: restore.commit,
+        },
+    )?;
+    Ok(Action::Refused {
+        message,
+        next: format!(
+            "Run `{command}` alone from the repository root. Keep only {current_path} changed, commit it, then call done."
+        ),
+    })
+}
+/// The restore of `paths` to `source`, with its command line. Git names a path
+/// only where it knows it, so the line stages paths that only the working tree
+/// holds and commits only paths in `HEAD` or in the source.
+fn restore_for(
+    top: &Path,
+    source: &str,
+    paths: &[String],
+) -> Result<Option<(adlc_paths::restore::PendingRestore, String)>> {
+    let probe = adlc_paths::restore::PendingRestore {
+        source: source.into(),
+        paths: paths.to_vec(),
+        add: vec![],
+        commit: vec![],
+    };
+    // Check the spelling before any path reaches git.
+    if probe.command().is_none() {
+        return Ok(None);
+    }
+    let in_source = crate::snapshot::present_paths(top, source, paths)?;
+    let in_head = match crate::snapshot::head_tree(top)? {
+        Some(head) => crate::snapshot::present_paths(top, &head, paths)?,
+        None => vec![],
+    };
+    let in_index = crate::snapshot::indexed_paths(top, paths)?;
+    let restore = adlc_paths::restore::PendingRestore {
+        add: paths
+            .iter()
+            .filter(|path| !in_source.contains(path) && !in_index.contains(path))
+            .cloned()
+            .collect(),
+        commit: paths
+            .iter()
+            .filter(|path| in_source.contains(path) || in_head.contains(path))
+            .cloned()
+            .collect(),
+        ..probe
+    };
+    Ok(restore.command().map(|command| (restore, command)))
+}
 fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let after = crate::snapshot::tree(ctx.top)?;
     let changed = crate::snapshot::paths(ctx.top, &state.to, &after)?;
@@ -772,11 +916,15 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         .iter()
         .map(|id| answer_path(ctx.run, state.round, id))
         .collect::<BTreeSet<_>>();
-    if let Some(path) = changed.iter().find(|path| !allowed.contains(*path)) {
-        return Err(format!(
-            "Files changed outside the reviewer answers: {path}. Restore them, keep only {current_path}, commit, then call done."
-        ));
+    let outside = changed
+        .iter()
+        .filter(|path| !allowed.contains(*path))
+        .cloned()
+        .collect::<Vec<_>>();
+    if !outside.is_empty() {
+        return outside_answers(ctx, state, &outside, &current_path);
     }
+    clear_restore(ctx.run_dir, ctx.kind)?;
     let packet = Packet::between(
         ctx.top,
         ctx.base,

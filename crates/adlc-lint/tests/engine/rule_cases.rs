@@ -123,6 +123,9 @@ struct Case {
     /// The config is refused before any check runs.
     #[serde(default)]
     refused: bool,
+    /// Text that the `fix` of every finding of this rule must contain.
+    #[serde(default, rename = "fixContains")]
+    fix_contains: Vec<String>,
 }
 
 pub fn check(doc: Doc, source: &str, ids: &[&str], advice: &[&str]) {
@@ -186,6 +189,13 @@ pub fn check(doc: Doc, source: &str, ids: &[&str], advice: &[&str]) {
                 line: f.line,
             })
             .collect();
+        for finding in report.findings.iter().filter(|f| f.rule == case.rule) {
+            for part in &case.fix_contains {
+                if !finding.fix.contains(part.as_str()) {
+                    failures.push(format!("{}: fix `{}` lacks `{part}`", case.id, finding.fix));
+                }
+            }
+        }
         if actual != case.expect {
             failures.push(format!(
                 "{}: expected {:?}, got {actual:?}",

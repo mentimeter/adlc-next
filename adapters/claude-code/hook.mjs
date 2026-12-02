@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Claude Code runs this file for each hook: node hook.mjs <event>, with the hook JSON on stdin.
 // It forwards the hook to `adlc-next hook <event>` and prints the core's output unchanged.
-// The only logic here is the outage rule of contract section 8, because then the core is down.
+// The only logic here is the outage rule of contract section 8, because then the core is down or failed.
 import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -26,13 +26,17 @@ const core = spawnSync(process.env.ADLC_NEXT_BIN || "adlc-next", ["hook", event]
 });
 
 // The core exits 0, or 1 for a notice that Claude Code shows and passes over.
-if (!core.error && (core.status === 0 || core.status === 1)) {
+// Claude Code passes over a tool call whose hook exits 1, so for the tool guard only exit 0 with nothing
+// or a deny decision on stdout is a core answer. Anything else is a failed core.
+const guard = event === "pre-tool-use";
+const answered = guard ? core.status === 0 && guardReply(core.stdout) : core.status === 0 || core.status === 1;
+if (!core.error && answered) {
   process.stdout.write(core.stdout ?? "");
   process.stderr.write(core.stderr ?? "");
   process.exit(core.status);
 }
 
-if (event !== "pre-tool-use") {
+if (!guard) {
   // Only the tool guard must fail closed. Other hooks pass over a failed core.
   process.stderr.write(`${INSTALL}\n`);
   process.exit(1);
@@ -57,6 +61,18 @@ process.stdout.write(
   })}\n`,
 );
 process.exit(0);
+
+// True for empty output or one PreToolUse deny decision, the only replies the core gives the tool guard.
+function guardReply(stdout) {
+  const text = (stdout ?? "").trim();
+  if (text === "") return true;
+  try {
+    const out = JSON.parse(text)?.hookSpecificOutput;
+    return out?.hookEventName === "PreToolUse" && out.permissionDecision === "deny";
+  } catch {
+    return false;
+  }
+}
 
 // True when a run entry exists, or when the check cannot prove that none does.
 function openRun(start) {
