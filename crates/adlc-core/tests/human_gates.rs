@@ -608,3 +608,34 @@ fn the_model_approver_never_sees_what_the_rules_keep_for_a_person() {
         );
     }
 }
+
+#[test]
+fn a_mixed_plan_names_the_approver_of_each_gate() {
+    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
+    let Some((mut model, run, _keys)) =
+        granted("approver-mixed", ALL_GATES, approver_models(), &stub)
+    else {
+        return;
+    };
+    ask(&mut model, &run, &["unclear-request", "sensitive-code"]);
+    let reply = link(&mut model, &run);
+    assert_eq!(reply["waitingFor"], "agent", "{reply}");
+    assert_eq!(
+        approval_actor(&model.repo, &run),
+        ("policy".into(), Some("model"))
+    );
+    let status = model.one(Call::send("status"));
+    let approver = |gate: &str| {
+        status["automated"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|decision| decision["gate"] == gate)
+            .unwrap_or_else(|| panic!("{gate}: {status}"))["approver"]
+            .clone()
+    };
+    // The rules settle the low-risk gate alone; the model approves the granted one.
+    assert_eq!(approver("planApproval.unclear-request"), "rules");
+    assert_eq!(approver("planApproval.sensitive-code"), "model");
+    assert_eq!(stub.requests().len(), 1);
+}

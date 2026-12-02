@@ -1052,10 +1052,21 @@ impl Engine {
             None => (false, None),
         };
         // The human gate policy settles its gates in a real run (contract §12).
+        // A `done` that waits for the owner still lets the model approver decide an
+        // open question that a grant opens: only `done` asks it (contract §7.2).
+        let waiting_done = op == "done"
+            && result
+                .as_ref()
+                .is_err_and(|refusal| refusal.code == "waiting-for-owner");
         let policy_settled = self.eval.is_none()
             && !(judge_timeout || hygiene_refusal)
-            && result.is_ok()
+            && (result.is_ok() || waiting_done)
             && self.settle_policy(&repo, &mut st, eval_deadline);
+        let result = if waiting_done && policy_settled {
+            Ok(json!({}))
+        } else {
+            result
+        };
         // A refusal that stopped the run during settlement is the reply to a
         // packet request, as if the packet itself had refused.
         let result = match (result, settle_error) {

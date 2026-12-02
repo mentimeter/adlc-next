@@ -22,6 +22,8 @@ pub(crate) const PACKET_LIMIT: usize = 64 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Verdict {
     Approve,
+    /// No time is left in this `done`: the next `done` asks again.
+    Later,
     /// A person decides. The cause names why, without the model's text.
     Escalate(&'static str),
 }
@@ -76,7 +78,7 @@ pub(crate) fn decide(
         .timeout
         .min(deadline.saturating_duration_since(Instant::now()));
     if resolution.timeout.is_zero() {
-        return Verdict::Escalate("provider-call-failed");
+        return Verdict::Later;
     }
     let text = packet.to_string();
     if text.len() > PACKET_LIMIT {

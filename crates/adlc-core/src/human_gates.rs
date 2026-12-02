@@ -101,7 +101,7 @@ fn is_retry(text: &str) -> bool {
 pub(crate) fn decisions(repo: &Repo, st: &RunState) -> Vec<Value> {
     let log = std::fs::read_to_string(state::run_dir(&repo.common_dir, &st.run).join("log.jsonl"))
         .unwrap_or_default();
-    type Logged = (String, String, Option<String>, &'static str);
+    type Logged = (String, String, Option<String>, Vec<&'static str>);
     let gates: Vec<Logged> = log
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -111,11 +111,7 @@ pub(crate) fn decisions(repo: &Repo, st: &RunState) -> Vec<Value> {
                 event["question"].as_str()?.to_owned(),
                 event["gate"].as_str()?.to_owned(),
                 event["grant"].as_str().map(str::to_owned),
-                if event["approver"] == crate::approver::MODEL {
-                    crate::approver::MODEL
-                } else {
-                    APPROVER
-                },
+                logged_approvers(&event),
             ))
         })
         .collect();
@@ -123,15 +119,17 @@ pub(crate) fn decisions(repo: &Repo, st: &RunState) -> Vec<Value> {
         .iter()
         .filter(|answer| answer.by == AnswerBy::Policy)
         .flat_map(|answer| {
-            let (gate, grant, approver) = gates
+            let (gate, grant, approvers) = gates
                 .iter()
                 .rev()
                 .find(|(question, ..)| *question == answer.question)
-                .map_or(("unknown", None, APPROVER), |(_, gate, grant, approver)| {
-                    (gate.as_str(), grant.as_deref(), *approver)
+                .map_or(("unknown", None, &[][..]), |(_, gate, grant, approvers)| {
+                    (gate.as_str(), grant.as_deref(), approvers.as_slice())
                 });
             gate.split(", ")
-                .map(|gate| {
+                .enumerate()
+                .map(|(index, gate)| {
+                    let approver = approvers.get(index).copied().unwrap_or(APPROVER);
                     let mut decision = json!({"gate":gate,"question":answer.question,"answer":answer.text,"by":"policy","approver":approver,"at":answer.at});
                     if let Some(grant) = grant {
                         decision["grant"] = json!(grant);
@@ -141,6 +139,25 @@ pub(crate) fn decisions(repo: &Repo, st: &RunState) -> Vec<Value> {
                 .collect::<Vec<_>>()
         })
         .collect()
+}
+
+/// The approver of each gate of a logged decision, in gate order. A model decision
+/// that predates per-gate approvers names `model` for every gate.
+fn logged_approvers(event: &Value) -> Vec<&'static str> {
+    let named = |value: &Value| {
+        if value == crate::approver::MODEL {
+            crate::approver::MODEL
+        } else {
+            APPROVER
+        }
+    };
+    let count = event["gate"]
+        .as_str()
+        .map_or(1, |gate| gate.split(", ").count());
+    match event["approvers"].as_array() {
+        Some(list) => list.iter().map(named).collect(),
+        None => vec![named(&event["approver"]); count],
+    }
 }
 
 /// The `gate-record` of a run's closing statement (contract §9.2). `None` when the run
@@ -280,8 +297,8 @@ struct PolicySettler<'a> {
     provider: Option<&'a dyn adlc_models::Provider>,
     /// The approver of the decision that `choose` returned.
     approver: adlc_evidence::Approver,
-    /// Whether a question waits for the model approver in a later `done`.
-    pending: bool,
+    /// The questions that wait for the model approver in a later `done`.
+    pending: Vec<String>,
 }
 
 impl PolicySettler<'_> {
@@ -308,13 +325,17 @@ impl PolicySettler<'_> {
             return Choice::Leave;
         }
         let Some(deadline) = self.deadline else {
-            self.pending = true;
+            self.pending.push(q.id.clone());
             return Choice::Leave;
         };
         match crate::approver::decide(repo, st, self.provider, deadline, &packet()) {
             crate::approver::Verdict::Approve => {
                 self.approver = adlc_evidence::Approver::Model;
                 choice
+            }
+            crate::approver::Verdict::Later => {
+                self.pending.push(q.id.clone());
+                Choice::Leave
             }
             crate::approver::Verdict::Escalate(cause) => {
                 crate::approver::log_escalation(repo, st, &q.id, gates, cause);
@@ -391,6 +412,20 @@ impl PolicySettler<'_> {
         if let Some(grant) = grant {
             event["grant"] = json!(grant);
         }
+        // Rules, then model, gate by gate: in a plan approval that the model approved,
+        // a gate that the rules settle alone keeps the approver `rules`.
+        if self.approver == adlc_evidence::Approver::Model {
+            let approvers: Vec<&str> = gate
+                .split(", ")
+                .map(
+                    |gate| match adlc_signals::gates::approver(self.policy.settles(gate)) {
+                        crate::approver::MODEL => crate::approver::MODEL,
+                        _ => APPROVER,
+                    },
+                )
+                .collect();
+            event["approvers"] = json!(approvers);
+        }
         state::append_log(&state::run_dir(&repo.common_dir, &st.run), &event).map_err(|_| {
             Refusal::new(
                 "state-io",
@@ -454,7 +489,8 @@ impl Settler for PolicySettler<'_> {
             self.approver,
         )?;
         let grant = self.policy.grant_for(&gates);
-        self.log(repo, st, &gates.join(", "), q, "approve", grant)
+        self.log(repo, st, &gates.join(", "), q, "approve", grant)?;
+        Ok(())
     }
 
     fn answered(
@@ -546,7 +582,7 @@ impl Engine {
             return false;
         };
         let before = st.answers.len();
-        let mut pending = false;
+        let mut pending = Vec::new();
         if st
             .questions
             .iter()
@@ -563,7 +599,7 @@ impl Engine {
                 deadline,
                 provider: provider.as_ref().map(|p| p as &dyn adlc_models::Provider),
                 approver: adlc_evidence::Approver::Rules,
-                pending: false,
+                pending: Vec::new(),
             };
             self.settle(repo, st, &mut settler);
             pending = settler.pending;
@@ -575,9 +611,9 @@ impl Engine {
         // `onPersonNeeded: stop`: a run that needs a person stops instead of waiting.
         // A question that waits for the model approver in `done` does not need a person yet.
         if policy.table.on_person_needed == adlc_signals::gates::OnPersonNeeded::Stop
-            && !pending
             && st.status == RunStatus::Open
             && let Some(q) = st.questions.first().cloned()
+            && !pending.contains(&q.id)
         {
             let gates = self.needed_gates(repo, st, &policy, &q);
             stop_for_person(repo, st, &q, &gates);

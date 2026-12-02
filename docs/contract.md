@@ -4603,8 +4603,16 @@ names who approves each human gate: `rules`, `model` or `person`.
   packet over 64 KiB. The question then stays for a person, or the run stops under `onPersonNeeded: stop` (§12).
 - An escalation logs `policy-escalated` with `question`, `gates`, `approver: "model"` and `cause`. The log never copies
   the model's text. An escalation is final: the core does not ask the model approver about that question again.
-- Only `done` asks the model approver, within the 120-second owner-call deadline of eval mode (§7.5). Other requests
-  leave the question open for the next `done`, and `onPersonNeeded: stop` waits for it.
+- Only `done` asks the model approver, within the 120-second owner-call deadline of eval mode (§7.5). A `done` that
+  the run refuses with `waiting-for-owner` still asks it. Other requests leave the question open for the next `done`.
+  `onPersonNeeded: stop` waits only while the first open question waits for the model approver.
+- When no time is left in that deadline, the core does not call. The question waits for the next `done`.
+- In a plan approval that the model approved, each gate keeps its own approver in the decisions and the
+  `gate-record`: `rules` for a gate that the rules settle alone, `model` for a gate that the grant opens.
+- The model approver is a second check against an honest but wrong run. It is not a boundary against the agent: the
+  agent's process environment chooses the provider, and the run's signer is in reach (§8). The boundary is the gate:
+  it accepts `model` only for a gate that the trusted base and the valid grant open, which is what the grant alone
+  allows.
 - The models config comes from the run's base commit, as the policy does. The call uses `GatewayProvider::from_env`.
   Usage lands in `spend.jsonl` under step and role `approver`.
 
