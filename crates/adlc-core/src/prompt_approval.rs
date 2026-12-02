@@ -41,6 +41,10 @@ pub struct Code {
     pub code: String,
     pub question: String,
     pub digest: String,
+    /// The run's trusted base when the core drew the code. A move onto a newer base
+    /// (`rebase`) voids it.
+    #[serde(default)]
+    pub base: String,
     pub issued: u64,
     pub used: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,10 +56,12 @@ pub struct Code {
 
 impl Code {
     /// Whether the code still holds for `question` and `digest` at `now`.
-    pub fn holds(&self, question: &str, digest: &str, now: u64) -> bool {
+    pub fn holds(&self, question: &str, digest: &str, base: &str, now: u64) -> bool {
         !self.used
             && self.question == question
             && self.digest == digest
+            && !base.is_empty()
+            && self.base == base
             && now < self.issued.saturating_add(LIFETIME_MS)
     }
 }
@@ -66,6 +72,14 @@ pub fn read(dir: &Path) -> Option<Code> {
 
 pub fn write(dir: &Path, code: &Code) -> std::io::Result<()> {
     state::save_json_atomic(dir, FILE, code)
+}
+
+/// The run's trusted base commit, or an empty string when it cannot be read.
+pub fn run_base(repo: &Repo, st: &RunState) -> String {
+    crate::signals::trusted_run_base(repo, st)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
 /// Whether the run's trusted base allows prompt approvals. Never the working tree.
@@ -105,7 +119,7 @@ pub fn entry(repo: &Repo, st: &RunState, covered: &Covered, code: &str) -> Optio
     let body = crate::approve::required_question_body(covered, repo, st).ok()?;
     let digest = covered.hash();
     Some(json!({
-        "question": format!("{body}\n\nPlan {} · code {code}. Approve this plan?", &digest[7..19]),
+        "question": format!("{body}\n\nPlan {digest} · code {code}. Approve this plan?"),
         "header": HEADER,
         "options": [
             {"label": APPROVE, "description": "Signs the plan approval as you, from this prompt."},
@@ -123,8 +137,11 @@ pub fn prompt_digest(questions: &Value) -> String {
 /// The code that holds now for the open approval, drawn again when the last one is
 /// used, old or for another plan. `None` when no random bytes can be read or the file
 /// cannot be written: then the packet offers no approval prompt.
-fn current_code(dir: &Path, id: &str, digest: &str, now: u64) -> Option<Code> {
-    if let Some(code) = read(dir).filter(|code| code.holds(id, digest, now)) {
+fn current_code(dir: &Path, id: &str, digest: &str, base: &str, now: u64) -> Option<Code> {
+    if base.is_empty() {
+        return None;
+    }
+    if let Some(code) = read(dir).filter(|code| code.holds(id, digest, base, now)) {
         return Some(code);
     }
     let random = crate::forward::random().ok()?;
@@ -132,6 +149,7 @@ fn current_code(dir: &Path, id: &str, digest: &str, now: u64) -> Option<Code> {
         code: random[..6].iter().map(|b| format!("{b:02x}")).collect(),
         question: id.to_string(),
         digest: digest.to_string(),
+        base: base.to_string(),
         issued: now,
         used: false,
         allowed: None,
@@ -150,7 +168,13 @@ pub fn packet(repo: &Repo, st: &RunState) -> Option<Value> {
     }
     let (covered, id) = open(repo, st)?;
     let dir = state::run_dir(&repo.common_dir, &st.run);
-    let code = current_code(&dir, &id, &covered.hash(), crate::engine::now_millis())?;
+    let code = current_code(
+        &dir,
+        &id,
+        &covered.hash(),
+        &run_base(repo, st),
+        crate::engine::now_millis(),
+    )?;
     let entry = entry(repo, st, &covered, &code.code)?;
     let mut field = json!({
         "tool": ask::TOOL,
@@ -199,7 +223,9 @@ pub fn record_allowed(repo: &Repo, session: &str, call: &str, questions: &Value)
         return;
     };
     let now = crate::engine::now_millis();
-    let Some(mut code) = read(&dir).filter(|code| code.holds(&id, &covered.hash(), now)) else {
+    let base = run_base(repo, &st);
+    let Some(mut code) = read(&dir).filter(|code| code.holds(&id, &covered.hash(), &base, now))
+    else {
         return;
     };
     if entry(repo, &st, &covered, &code.code).map(|entry| json!([entry])) != Some(questions.clone())
@@ -251,6 +277,10 @@ fn check(
     }
     if code.question != id || code.digest != covered.hash() {
         return Err("The prompt is for another plan than the open one.".into());
+    }
+    let base = run_base(repo, st);
+    if base.is_empty() || code.base != base {
+        return Err("The approval code is for another run base: the run moved onto a newer base after the core drew it.".into());
     }
     if now >= code.issued.saturating_add(LIFETIME_MS) {
         return Err("The approval code is older than 30 minutes.".into());
@@ -388,18 +418,32 @@ mod tests {
             code: "0123456789ab".into(),
             question: "approval-aaaaaaaaaaaa".into(),
             digest: "sha256:x".into(),
+            base: "b1".into(),
             issued: 1_000,
             used: false,
             allowed: None,
             refused: None,
         };
-        assert!(code.holds("approval-aaaaaaaaaaaa", "sha256:x", 1_000));
-        assert!(code.holds("approval-aaaaaaaaaaaa", "sha256:x", 1_000 + LIFETIME_MS - 1));
-        assert!(!code.holds("approval-aaaaaaaaaaaa", "sha256:x", 1_000 + LIFETIME_MS));
-        assert!(!code.holds("approval-bbbbbbbbbbbb", "sha256:x", 1_000));
-        assert!(!code.holds("approval-aaaaaaaaaaaa", "sha256:y", 1_000));
+        assert!(code.holds("approval-aaaaaaaaaaaa", "sha256:x", "b1", 1_000));
+        assert!(code.holds(
+            "approval-aaaaaaaaaaaa",
+            "sha256:x",
+            "b1",
+            1_000 + LIFETIME_MS - 1
+        ));
+        assert!(!code.holds(
+            "approval-aaaaaaaaaaaa",
+            "sha256:x",
+            "b1",
+            1_000 + LIFETIME_MS
+        ));
+        assert!(!code.holds("approval-bbbbbbbbbbbb", "sha256:x", "b1", 1_000));
+        assert!(!code.holds("approval-aaaaaaaaaaaa", "sha256:y", "b1", 1_000));
+        // A move onto a newer base voids the code.
+        assert!(!code.holds("approval-aaaaaaaaaaaa", "sha256:x", "b2", 1_000));
+        assert!(!code.holds("approval-aaaaaaaaaaaa", "sha256:x", "", 1_000));
         let used = Code { used: true, ..code };
-        assert!(!used.holds("approval-aaaaaaaaaaaa", "sha256:x", 1_000));
+        assert!(!used.holds("approval-aaaaaaaaaaaa", "sha256:x", "b1", 1_000));
     }
 
     #[test]

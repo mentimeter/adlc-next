@@ -9058,18 +9058,20 @@ folder. Only the core writes it.
 | `code` | 12 random hex digits |
 | `question` | The approval question id of the covered plan |
 | `digest` | The covered plan's digest |
+| `base` | The run's trusted base commit when the core drew the code |
 | `issued` | When the core drew it, in Unix milliseconds |
 | `used` | Whether a signature used it |
 | `allowed` | The prompt that the guard let through: the tool call's id, the session, and the SHA-256 of the prompt's questions |
 | `refused` | Why the last approval prompt signed nothing |
 
-- The core draws a new code when the packet is built and no code holds. A code holds for its question and digest,
-  while it is unused, for 30 minutes.
+- The core draws a new code when the packet is built and no code holds. A code holds for its question, digest and
+  base, while it is unused, for 30 minutes. A move onto a newer base (`rebase`, §7.2) voids it.
 - The agent can read the code. It is not a secret. It binds one prompt to one plan, one use and a short time.
 
 **The prompt.** The packet's `nativeQuestion` carries the approval prompt (§7.2). Its one entry has the header
 `Approve plan`, the text of the chat approval question (§7.2, "Packet field: `approvalPrompt`"), then
-`Plan <12 hex digits of the plan digest> · code <code>. Approve this plan?`, and the options `Approve plan` and
+`Plan <the full plan digest> · code <code>. Approve this plan?` The owner can match the digest against the plan in
+chat., and the options `Approve plan` and
 `Change the plan`.
 
 **Before the call.** When the guard allows the harness's question call, the hook gives the core the call's id and its
@@ -9081,7 +9083,8 @@ lock:
 
 - The trusted base still allows prompt approvals, and the session holds the run.
 - The tool reports that it showed the questions that the agent asked.
-- The code is unused, is for the open approval question and the current plan digest, and is less than 30 minutes old.
+- The code is unused, is for the open approval question, the current plan digest and the current run base, and is
+  less than 30 minutes old.
 - The questions are exactly the core's approval prompt with that code.
 - `allowed` holds the same call id, the same session and the same questions.
 - The answer is exactly `Approve plan`.
@@ -9107,7 +9110,7 @@ and `Adlc-Approval-Source: prompt`. The run log entry `plan-approved` has `sourc
 
 The planning [tests](../crates/adlc-core/tests/planning.rs)
 `a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fresh_code`,
-`a_stale_code_or_a_code_for_another_plan_signs_nothing` and
+`a_stale_code_or_a_code_for_another_plan_or_base_signs_nothing` and
 `without_the_opt_in_the_prompt_only_notifies_and_never_signs` cover these rules.
 
 Known limits:

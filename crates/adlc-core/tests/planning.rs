@@ -4084,7 +4084,7 @@ fn without_the_opt_in_the_prompt_only_notifies_and_never_signs() {
 }
 
 #[test]
-fn a_stale_code_or_a_code_for_another_plan_signs_nothing() {
+fn a_stale_code_or_a_code_for_another_plan_or_base_signs_nothing() {
     let (model, run, reply) =
         prompt_approval_model("prompt-approval-stale", json!({"promptApproval":"allowed"}));
     let questions = reply["nativeQuestion"]["args"]["questions"].clone();
@@ -4103,6 +4103,12 @@ fn a_stale_code_or_a_code_for_another_plan_signs_nothing() {
             "question",
             json!("approval-000000000000"),
             "for another plan",
+        ),
+        // As after a move onto a newer base (`rebase`).
+        (
+            "base",
+            json!("0000000000000000000000000000000000000000"),
+            "for another run base",
         ),
         ("used", json!(true), "already used"),
     ] {
