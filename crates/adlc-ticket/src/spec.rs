@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 mod outside;
 mod readability;
 
+pub use readability::text_limits;
+
 /// The `##` sections of a spec, in their required order. Every section before
 /// [`Section::Appendix`] is the human part, above the `---` line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

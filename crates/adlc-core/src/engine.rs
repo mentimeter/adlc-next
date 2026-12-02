@@ -52,6 +52,8 @@ pub const OPS: [&str; 10] = [
 pub(crate) const HANDOVER_PREFIX: &str = "handover-";
 const WAIT_FOR_DISPATCH: &str = "If it is still running, wait for it to return, commit its file, then call done. Dispatch it again only if it ended without writing the file.";
 const DISPATCH_DESCRIPTION: &str = " Pass dispatch.title as the subagent tool's description.";
+/// What the agent does when a planner dispatch ends without handing back a report.
+const PLANNER_WITHOUT_REPORT: &str = " If the planner ends without a report, call done anyway: the core checks the plan files, not the report. If done says a plan file is missing, dispatch the planner again with this brief.";
 
 pub struct Engine {
     cwd: PathBuf,
@@ -4954,11 +4956,15 @@ impl Engine {
         // Existing-work build asks the holder to call done directly. It publishes a
         // builder brief for fallback without asking the holder to dispatch.
         let describe_dispatch = !existing_build && packet["dispatch"]["title"].is_string();
-        if describe_dispatch || relay {
+        let planner = packet["dispatch"]["role"] == "planner";
+        if describe_dispatch || relay || planner {
             let mut instruction = packet["instruction"]
                 .as_str()
                 .unwrap_or_default()
                 .to_owned();
+            if planner {
+                instruction.push_str(PLANNER_WITHOUT_REPORT);
+            }
             if describe_dispatch {
                 instruction.push_str(DISPATCH_DESCRIPTION);
             }

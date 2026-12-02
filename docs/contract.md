@@ -352,7 +352,10 @@ The planner brief asks for:
 - one boundary line;
 - Done-when outcomes whose first line reads alone.
 
-Each planner brief states the targets of the table above, not the refusal limits. The briefs that write a new plan
+Each planner brief states the targets of this table and of "Length of the approved text", not the refusal limits.
+It also states the rules against a parenthetical of three or more items and against a nested list in
+`## Behavior choices` and `## Out of scope`. The core builds that brief text from the same values that the checks use.
+The briefs that write a new plan
 also carry the ticket shape and the Appendix part order: optional `### Changes`, `### Implementation choices` and
 `### Test plan`, then `### Checks` last. In a run for existing work, the ticket shape sets `request.source.kind` to
 `existing-work`.
@@ -390,6 +393,21 @@ empty `## Out of scope`. The refusal names the section and line, quotes the firs
 item each.
 
 [The planning vectors](../conformance/vectors/planning/spec-readability.jsonl) pin both refusals and the valid forms.
+
+#### Count of changed tests
+
+At the same steps, with the same exemptions, a count of existing tests in the text above `---` must match
+`## Changed tests`.
+
+- A count is a number followed by `existing test` or `existing tests`. The number is in digits or a word from `zero`
+  to `twenty`. Case and the punctuation around each word do not matter.
+- The count must equal the number of files that `## Changed tests` lists, or zero without that section.
+- Other counts, such as a count of new tests, are not checked.
+
+The refusal names the section, the line and both numbers. It asks to make the count match the list, or to remove the
+count, because `## Changed tests` lists the files.
+[The planning vectors](../conformance/vectors/planning/spec-readability.jsonl) pin a match, a mismatch and a count
+without the section.
 
 #### Behavior choices and implementation choices
 
@@ -7093,6 +7111,12 @@ The core records each planner or builder offer apart from run state. An offer al
 - After ten minutes without a tool call, the next dispatch says to make sure the earlier agent has stopped. Then the
   agent may dispatch again.
 - Tracking failures do not change the operation or the guard.
+
+A planner can end without a report to the agent. Each packet with a planner `dispatch` says what to do then:
+
+- The agent calls `done` anyway. The core checks the plan files, not the report.
+- When `ticket.json` or `spec.md` is missing, `done` refuses with `<file> is missing.` The next action says to call
+  `next`, dispatch the planner again with that brief, then call `done`.
 
 Another session may receive a builder dispatch for a step that the named builder still serves or continues into. When
 no started, live dispatch record exists:
