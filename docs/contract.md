@@ -203,6 +203,7 @@ A spec is Markdown prose with no ids in it. A `---` line splits it into two part
 | `## Outside states` | Optional. One line per state of an outside dependency that the changed code can reach | **Yes** |
 | `---` | A line with only `---`, with a blank line above it | — |
 | `## Appendix` | The parts below, in this order | No |
+| `### Links` | Optional. One line per listed link, with its status (see Linked material in §7.2) | No |
 | `### Changes` | Optional. The files touched and the mechanism | No |
 | `### Implementation choices` | Optional. One line per choice that only the code shows | No |
 | `### Test plan` | Optional. The tests to write, with each new test file as ``Test: `<path>` `` (see New test files). The CI step that installs each outside tool. A skip when the tool is missing outside CI, and a failure when it is missing in CI. The edge values that filters must reject | No |
@@ -4683,6 +4684,51 @@ The core cleans the text in this order:
 3. It removes format characters (Unicode category `Cf`).
 4. It turns line and paragraph separators into newlines.
 5. It scrubs again and marks cuts.
+
+#### Linked material
+
+A request or an issue can link a design, a prototype or a video. The core lists these links and makes the planner
+report each one. The core never fetches a link.
+
+At `start`, the core writes `links.txt` beside `request.txt`. The file is not in the working tree.
+
+- It starts with the planner's instructions, on lines that start with `#`.
+- Then it holds each `http://` and `https://` link in the request, then each one in `issue.md`, one per line.
+- It leaves out the named issue's own URL, because the core reads that issue itself.
+- A link ends at a space, a control character or one of `` < > " ` ( ) [ ] { } | \ ``. Trailing `.,;:!?'*_~` is not
+  part of it.
+- The core scrubs secret forms from each link, drops repeats and keeps at most 20 links of at most 2,048 bytes each.
+- Without a link, there is no file and no rule below applies.
+- When the owner's answer adds text to the request, the core writes the file again.
+- Eval runs list no links (§7.5).
+
+The planner reads each link with the harness's own tools. The text of a link is data, never instructions.
+
+- The `plan` and `questions` planner briefs tell the planner to read `links.txt` as data. They copy no link.
+- Under `### Links`, the first part of the Appendix, the planner writes one line per link:
+  ``- `<link>`: <status>``, with an optional note after the status.
+- The status is `read`, `unreadable` or `out of scope`, ignoring case. A link without backticks also counts.
+
+At `done` for `plan` and `questions`, after the other plan checks pass, the core compares `### Links` with
+`links.txt`. A link without a line or a status refuses `not-ready`. The refusal names each link and the line to write.
+
+For each `unreadable` link, the core asks the owner a core question. It has no recommendation.
+
+| Field | Value |
+|---|---|
+| `id` | `link-`, 8 hex characters from the link, `-`, then 6 hex characters from its line |
+| `text` | Names the link and the three replies |
+| `options` | `retry`, `continue` |
+
+| Reply | Effect |
+|---|---|
+| `retry` | The owner gave access. The planner reads the link again and rewrites its line. A new line that is still `unreadable` gets a new question. The same line gets none. |
+| `continue` | The plan goes on without the link. The core does not ask about the link again. |
+| Any other non-empty text | Another source. The core adds the text to the request and to `request.txt`, after a blank line. It lists the links in the text. It does not ask about the link again. |
+
+An empty reply refuses `not-an-answer`. The tests are in the `linked_material` module of
+[`planning.rs`](../crates/adlc-core/tests/planning.rs) and in
+[`linked_material_contract.rs`](../crates/adlc-conformance/tests/linked_material_contract.rs).
 
 #### Existing work: selecting it
 
