@@ -733,6 +733,15 @@ pub fn paths_raising(diff: &Diff, repo: &RepoRules, id: SignalId) -> Vec<String>
     }
     paths
 }
+/// Whether every file of a non-empty diff only changes dependency versions. Run data, renames
+/// and any other file make it false. The gate's bot account rule reads it (contract §10).
+pub fn dependency_only(diff: &Diff) -> bool {
+    !diff.files.is_empty()
+        && diff.files.iter().all(|f| {
+            !ignored(&f.path) && f.status.renamed_from().is_none() && dependency::version_only(f)
+        })
+}
+
 pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
     let mut set = SignalSet::default();
     let mut pending = vec![];
