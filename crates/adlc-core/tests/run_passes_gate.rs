@@ -2325,6 +2325,70 @@ fn late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verif
 }
 
 #[test]
+fn late_codeowners_change_asks_a_person_without_a_second_opinion() {
+    if fixture::isolated("late_codeowners_change_asks_a_person_without_a_second_opinion") {
+        return;
+    }
+    let run = Run::build_open();
+    std::fs::create_dir_all(run.repo.0.join(".github")).unwrap();
+    run.repo
+        .commit(".github/CODEOWNERS", "* @example/synthetic-owners\n");
+    let late = run.call(&["done"]);
+    // The earlier approval did not cover the ownership change, so a person approves again.
+    assert_eq!(late["step"], "plan-approval", "{late}");
+    let question = late["questions"][0]["text"].as_str().unwrap_or_default();
+    assert!(
+        question.contains("`ownership-change`: `.github/CODEOWNERS`"),
+        "{late}"
+    );
+    assert!(!question.contains("`trust-root-change`"), "{late}");
+    let why = question
+        .split("#### Why a person decides")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no Why a person decides block: {late}"));
+    for part in [
+        "`ownership-change`",
+        "`ownershipChange` needs a person",
+        "The second opinion does not run",
+        "`humanGates.gates.ownershipChange`",
+        "`signals.trust-root-change.paths`",
+        "`.adlc/config.json`",
+    ] {
+        assert!(why.contains(part), "{part}: {late}");
+    }
+    support::signing::approve_signal_plan(&run.repo.0, &run.id);
+    let approval = run
+        .chain()
+        .into_iter()
+        .rfind(|(_, st)| st.predicate.step == "plan-approval")
+        .unwrap()
+        .1;
+    assert!(
+        approval
+            .predicate
+            .signals
+            .iter()
+            .any(|id| id == "ownership-change"),
+        "{:?}",
+        approval.predicate.signals
+    );
+    // A person approved; the schedule holds no second opinion for an ownership-only run.
+    let steps = step_ids(&run);
+    assert!(
+        steps.iter().any(|step| step == "plan-approval"),
+        "{steps:?}"
+    );
+    assert!(
+        !steps.iter().any(|step| step == "second-opinion"),
+        "{steps:?}"
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert_ne!(packet["step"], "plan-approval", "{packet}");
+    assert_ne!(packet["step"], "second-opinion", "{packet}");
+}
+
+#[test]
 fn real_run_passes_verify_in_enforce_mode() {
     if fixture::isolated("real_run_passes_verify_in_enforce_mode") {
         return;

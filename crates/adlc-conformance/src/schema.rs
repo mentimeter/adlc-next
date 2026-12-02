@@ -2028,6 +2028,7 @@ const SIGNAL_IDS: &[&str] = &[
     "behavior-change",
     "sensitive-code",
     "trust-root-change",
+    "ownership-change",
     "unclear-request",
     "existing-work",
     "existing-test-change",

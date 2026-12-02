@@ -102,6 +102,7 @@ Some examples:
 | `behavior-change` | The change alters what the code does. | Failing tests first, mutation testing, correctness and test reviewers. |
 | `sensitive-code` | The change touches security-related code. | Security review, plan approval, a second opinion. |
 | `trust-root-change` | The change touches CI, agent instructions or other files that control the process. | Plan approval, a second opinion. |
+| `ownership-change` | The change touches CODEOWNERS files. | Plan approval by a person. With no other trust-root file, no second opinion. |
 | `unclear-request` | The request is ambiguous. | Questions for the owner, plan approval. |
 | `existing-work` | The work is already on the branch, made without `adlc-next`. | Plan approval, a base proof instead of failing tests first, a review against the spec. |
 

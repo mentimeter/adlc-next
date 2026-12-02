@@ -85,8 +85,12 @@ pub fn preset(level: Level, gate: &str) -> GateValue {
 }
 
 /// The highest value that `max` lets a gate reach. A named floor gate can reach `grant`
-/// under `autonomous`, as a risky gate can.
+/// under `autonomous`, as a risky gate can. `ownershipChange` alone can reach `policy`
+/// under `autonomous`, and only from the repository's own section (see [`effective`]).
 pub fn cap(max: Level, gate: &str) -> GateValue {
+    if gate == OWNERSHIP_CHANGE && max == Level::Autonomous {
+        return GateValue::Policy;
+    }
     match (kind(gate), max) {
         (Kind::LowRisk, Level::Standard | Level::Autonomous) => GateValue::Policy,
         (Kind::Risky | Kind::Floor, Level::Autonomous) => GateValue::Grant,
@@ -156,12 +160,16 @@ pub enum OnPersonNeeded {
 /// Plan approval for a trust-root change. It belongs to the floor.
 const TRUST_ROOT_APPROVAL: &str = "planApproval.trust-root-change";
 
+/// Plan approval for `ownership-change`, a change to CODEOWNERS files only. It belongs to
+/// the adjustable floor, as [`TRUST_ROOT_APPROVAL`] does.
+pub const OWNERSHIP_CHANGE: &str = "ownershipChange";
+
 /// Every gate name, in the order that the table shows them: low-risk, risky, then the floor.
 pub fn gate_names() -> Vec<String> {
     LOW_RISK
         .iter()
         .chain(RISKY)
-        .chain(&[TRUST_ROOT_APPROVAL])
+        .chain(&[TRUST_ROOT_APPROVAL, OWNERSHIP_CHANGE])
         .chain(ADJUSTABLE_FLOOR)
         .chain(&[POLICY_CHANGE])
         .map(|name| name.to_string())
@@ -387,13 +395,36 @@ pub fn approver(settles: Option<Settles>) -> &'static str {
 }
 
 /// The plan-approval gate of a signal that adds `plan-approval`. `gate-policy-change`
-/// maps to the fixed gate `policyChange`.
+/// maps to the fixed gate `policyChange`, and `ownership-change` to `ownershipChange`.
 pub fn approval_gate(signal: &str) -> String {
     if signal == "gate-policy-change" {
         POLICY_CHANGE.into()
+    } else if signal == "ownership-change" {
+        OWNERSHIP_CHANGE.into()
     } else {
         format!("planApproval.{signal}")
     }
+}
+
+/// The heading of the block that says why a person approves an ownership-only change.
+pub const WHY_PERSON_HEADING: &str = "Why a person decides";
+
+/// The "Why a person decides" block for a run with these signals. It names the signal,
+/// the setting that changes the human gate and where to set it. `None` unless the run is
+/// ownership-only: `ownership-change` without `trust-root-change`.
+pub fn why_person(signals: &[crate::SignalId]) -> Option<String> {
+    use crate::SignalId;
+    if !signals.contains(&SignalId::OwnershipChange) || signals.contains(&SignalId::TrustRootChange)
+    {
+        return None;
+    }
+    Some(format!(
+        "#### {WHY_PERSON_HEADING}\n\
+         - Signal: `ownership-change`. The change edits CODEOWNERS files and no other trust-root path.\n\
+         - Human gate: `{OWNERSHIP_CHANGE}` needs a person, so a person approves the plan. The second opinion does not run for this signal.\n\
+         - To let a run settle it: in `.adlc/config.json`, set `{KEY}.gates.{OWNERSHIP_CHANGE}` to `grant` (a person's grant opens it) or `policy` (the rules settle it). Both need `{KEY}.max` `autonomous`, the default, in `.adlc/config.json` and in the organisation policy.\n\
+         - To keep the second opinion: in `.adlc/config.json`, add the CODEOWNERS path to `signals.trust-root-change.paths`."
+    ))
 }
 
 /// The plan-approval gates of a set of signals: one for each signal that adds
@@ -552,6 +583,16 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
                 (cap(max, &gate), max_source)
             } else {
                 (value, source)
+            };
+            // `policy` for an ownership-only change holds only when the repository names
+            // it; any other source of that value falls back to `grant` (contract §12).
+            let value = if gate == OWNERSHIP_CHANGE
+                && value == GateValue::Policy
+                && source != Origin::Repository
+            {
+                GateValue::Grant
+            } else {
+                value
             };
             Row {
                 gate,
@@ -749,9 +790,70 @@ mod tests {
         for id in crate::SignalId::ALL {
             let gate = format!("planApproval.{}", id.as_str());
             let adds = crate::steps::added_by(id).contains(&"plan-approval");
-            let expected = adds && id != crate::SignalId::GatePolicyChange;
+            let renamed = [
+                crate::SignalId::GatePolicyChange,
+                crate::SignalId::OwnershipChange,
+            ];
+            let expected = adds && !renamed.contains(&id);
             assert_eq!(names.contains(&gate), expected, "{gate}");
+            if adds {
+                assert!(names.contains(&approval_gate(id.as_str())), "{gate}");
+            }
         }
+    }
+
+    #[test]
+    fn why_person_names_the_signal_the_setting_and_where_to_set_it() {
+        use crate::SignalId::{GatePolicyChange, OwnershipChange, TrustRootChange};
+        let text = why_person(&[OwnershipChange]).unwrap();
+        assert!(text.starts_with("#### Why a person decides\n"), "{text}");
+        for part in [
+            "`ownership-change`",
+            "`ownershipChange` needs a person",
+            "The second opinion does not run",
+            "set `humanGates.gates.ownershipChange` to `grant`",
+            "or `policy` (the rules settle it)",
+            "`humanGates.max` `autonomous`",
+            "in the organisation policy",
+            "`signals.trust-root-change.paths`",
+            "in `.adlc/config.json`",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert_eq!(text.lines().count(), 5, "{text}");
+        assert_eq!(why_person(&[OwnershipChange, GatePolicyChange]), Some(text));
+        assert_eq!(why_person(&[OwnershipChange, TrustRootChange]), None);
+        assert_eq!(why_person(&[TrustRootChange]), None);
+        assert_eq!(why_person(&[]), None);
+    }
+
+    #[test]
+    fn ownership_change_is_an_adjustable_floor_gate() {
+        assert_eq!(approval_gate("ownership-change"), OWNERSHIP_CHANGE);
+        for level in Level::ALL {
+            assert_eq!(preset(level, OWNERSHIP_CHANGE), GateValue::Person);
+        }
+        assert_eq!(cap(Level::Autonomous, OWNERSHIP_CHANGE), GateValue::Policy);
+        assert_eq!(cap(Level::Standard, OWNERSHIP_CHANGE), GateValue::Person);
+        assert_eq!(
+            cap(Level::Autonomous, TRUST_ROOT_APPROVAL),
+            GateValue::Grant
+        );
+        assert!(parse(json!({"gates": {"ownershipChange": "grant"}})).is_ok());
+        assert!(parse(json!({"gates": {"ownershipChange": "policy"}})).is_ok());
+        assert!(parse(json!({"max": "standard", "gates": {"ownershipChange": "grant"}})).is_err());
+        let policy = parse(json!({"gates": {"ownershipChange": "policy"}}))
+            .unwrap()
+            .unwrap();
+        let value = |repository: Option<&HumanGates>, organisation: Option<&HumanGates>| {
+            effective(repository, organisation).value(OWNERSHIP_CHANGE, &[])
+        };
+        assert_eq!(value(Some(&policy), None), GateValue::Policy);
+        // Only the repository's own section sets `policy`; from the organisation, it is `grant`.
+        assert_eq!(value(None, Some(&policy)), GateValue::Grant);
+        // A lower organisation max caps it.
+        let standard = parse(json!({"max": "standard"})).unwrap().unwrap();
+        assert_eq!(value(Some(&policy), Some(&standard)), GateValue::Person);
     }
 
     #[test]
