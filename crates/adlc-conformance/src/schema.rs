@@ -1218,6 +1218,39 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "packs/test-modules.jsonl",
+        id_prefix: "test-modules.",
+        fields: &[
+            req("path", Ty::NonEmptyStr),
+            opt("before", Ty::StrList),
+            req("source", Ty::StrList),
+            req(
+                "expect",
+                Ty::OneOf(&["modules", "unparsed", "no-rule", "change"]),
+            ),
+            opt("modules", Ty::StrList),
+            opt("digest", Ty::NonEmptyStr),
+            opt(
+                "change",
+                Ty::OneOf(&["tests", "code", "unchanged", "none", "unparsed"]),
+            ),
+        ],
+        check: |v| {
+            let expect = v["expect"].as_str().unwrap();
+            let has = |name: &str| v.get(name).is_some();
+            if (expect == "modules") != (has("modules") && has("digest")) {
+                return Err("modules and digest belong to expect `modules` only".into());
+            }
+            if (expect == "change") != has("change") {
+                return Err("change belongs to expect `change` only".into());
+            }
+            if has("before") && expect != "change" {
+                return Err("before belongs to expect `change` only".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "packs/rule-packs.jsonl",
         id_prefix: "rule-packs.",
         fields: &[
@@ -2096,6 +2129,12 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
                 ],
                 &format!("{what}.expect"),
             )?;
+        } else if step.get("git").is_some() {
+            // Sets up the repository, such as a detached HEAD. Git must succeed.
+            if v.get("binary").is_some() {
+                return Err(format!("{what}: a missing binary runs only hook steps"));
+            }
+            check_fields(step, &[req("git", Ty::StrList)], &what)?;
         } else {
             if v.get("binary").is_some() {
                 return Err(format!("{what}: a missing binary runs only hook steps"));

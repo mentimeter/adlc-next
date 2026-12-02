@@ -716,7 +716,7 @@ fn install_report_skill(target: &Path) -> io::Result<PluginState> {
     })
 }
 
-fn temp_name(target: &Path) -> PathBuf {
+pub(crate) fn temp_name(target: &Path) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -776,7 +776,7 @@ description: Change your adlc-next personal settings and see which choices are a
     Ok(state)
 }
 
-fn write_plugin_file(target: &Path, content: &str, tmp: &Path) -> io::Result<()> {
+pub(crate) fn write_plugin_file(target: &Path, content: &str, tmp: &Path) -> io::Result<()> {
     // Never follow or truncate a file planted at the temporary path.
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -951,9 +951,21 @@ fn remove_integration(config: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Change the user-level integration, without touching repositories or run data.
-pub fn lifecycle(verb: &str, out: &mut impl Write) -> i32 {
+/// Change the user-level integration, without touching run data. `project` asks `enable` to
+/// also add the Claude Code hooks to the repository's `.claude/settings.json`.
+pub fn lifecycle(verb: &str, project: bool, out: &mut impl Write) -> i32 {
     let result = (|| -> io::Result<()> {
+        let claude = crate::claude_install::target(|name| std::env::var(name).ok())
+            .map_err(io::Error::other)?;
+        let top = std::env::current_dir()
+            .ok()
+            .and_then(|cwd| crate::git::discover(&cwd).ok())
+            .map(|repo| repo.top);
+        if project && top.is_none() {
+            return Err(io::Error::other(
+                "enable --project needs a Git repository. Run it inside the repository",
+            ));
+        }
         let config = opencode_config_dir(|name| std::env::var_os(name))
             .ok_or_else(|| io::Error::other(CONFIG_ACTION))?;
         if let Some(reads) = opencode_reads_dir(|name| std::env::var_os(name))
@@ -969,6 +981,7 @@ pub fn lifecycle(verb: &str, out: &mut impl Write) -> i32 {
         check_integration_paths(&config)?;
         let was_disabled = disabled(&config)?;
         let marker = config.join("adlc-next.disabled");
+        let claude_changed;
         match verb {
             "disable" => {
                 if !was_disabled {
@@ -976,6 +989,7 @@ pub fn lifecycle(verb: &str, out: &mut impl Write) -> i32 {
                     write_plugin_file(&marker, "disabled\n", &temp_name(&marker))?;
                 }
                 remove_integration(&config)?;
+                claude_changed = crate::claude_install::remove_all(&claude, top.as_deref(), out)?;
                 writeln!(out, "ADLC Next integration disabled.")?;
             }
             "enable" => {
@@ -1019,6 +1033,8 @@ pub fn lifecycle(verb: &str, out: &mut impl Write) -> i32 {
                     plugin_path(&config).display()
                 )?;
                 writeln!(out, "plugin-binary: {} (pinned)", pin.display())?;
+                let project = if project { top.as_deref() } else { None };
+                claude_changed = crate::claude_install::enable(&claude, project, out)?;
                 writeln!(out, "ADLC Next integration enabled.")?;
             }
             "uninstall" => {
@@ -1026,6 +1042,7 @@ pub fn lifecycle(verb: &str, out: &mut impl Write) -> i32 {
                 if was_disabled {
                     remove_if_present(&marker)?;
                 }
+                claude_changed = crate::claude_install::remove_all(&claude, top.as_deref(), out)?;
                 writeln!(
                     out,
                     "ADLC Next integration uninstalled. Settings and run data were kept."
@@ -1037,6 +1054,12 @@ pub fn lifecycle(verb: &str, out: &mut impl Write) -> i32 {
             out,
             "Restart OpenCode for this change to take effect. Existing runs are not stopped."
         )?;
+        if claude_changed {
+            writeln!(
+                out,
+                "Restart Claude Code for the hook change to take effect."
+            )?;
+        }
         if verb == "uninstall" {
             crate::uninstall_binary::offer(out)?;
         }
@@ -1055,6 +1078,16 @@ pub fn lifecycle(verb: &str, out: &mut impl Write) -> i32 {
 }
 
 fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
+    // The probe runs first: a remote that cannot hold a run is the first line.
+    let publication = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| crate::git::discover(&cwd).ok())
+        .map(|repo| adlc_evidence::probe_publication(&repo.top, true));
+    if let Some(Ok(probe)) = &publication
+        && let Some(line) = crate::publication::cannot_hold_run_line(probe)
+    {
+        writeln!(out, "{line}")?;
+    }
     let config = opencode_config_dir(|name| std::env::var_os(name))
         .ok_or_else(|| io::Error::other(CONFIG_ACTION))?;
     let running = running_binary()?;
@@ -1198,7 +1231,9 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
                 error.message, error.next
             )?,
         }
-        writeln!(out, "{}", publication_line(&repo.top))?;
+        if let Some(probe) = &publication {
+            writeln!(out, "{}", publication_line(probe))?;
+        }
         let lookup = adlc_ticket::program::Lookup::from_env(&repo.top);
         match pack_tools(&repo.top, Path::is_file, |command| {
             lookup.find(command).is_ok()
@@ -1303,18 +1338,20 @@ fn eval_line(top: Option<&Path>, value: &std::ffi::OsStr) -> String {
 }
 
 /// One line that says whether origin accepts pushes to `refs/adlc/*`.
-fn publication_line(top: &Path) -> String {
+fn publication_line(
+    probe: &Result<adlc_evidence::PublicationProbe, adlc_evidence::Error>,
+) -> String {
     use adlc_evidence::PublicationProbe;
     let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match adlc_evidence::probe_publication(top, true) {
+    match probe {
         Ok(PublicationProbe::Accepted) => "publication: ok".into(),
         Ok(PublicationProbe::NoOrigin) => "publication: ok (no origin; runs stay local)".into(),
         Ok(PublicationProbe::NoCommit) => "publication: ok (no commit to probe yet)".into(),
         Ok(PublicationProbe::SkippedSsh) => "publication: ok (not probed)".into(),
-        Ok(PublicationProbe::Left(text)) => format!("publication: warning: {}", one_line(&text)),
+        Ok(PublicationProbe::Left(text)) => format!("publication: warning: {}", one_line(text)),
         Ok(PublicationProbe::Unreachable(why)) => format!(
             "publication: missing: cannot read origin: {} Fix: check origin's URL, network and credentials, then run doctor again.",
-            one_line(&why)
+            one_line(why)
         ),
         Ok(PublicationProbe::Refused(error)) | Err(error) => format!(
             "publication: missing: {} Fix: {}",
