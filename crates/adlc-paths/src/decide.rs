@@ -98,11 +98,42 @@ impl Decision {
 const PLANNING_PACKET_NEXT: &str =
     "Follow the current step packet. If you do not have it, ask the run's holder for it.";
 
-fn planning_tools_next() -> String {
+/// The next action of a planning-step denial. It names only tools of `harness`.
+fn planning_tools_next(harness: &str) -> String {
+    if harness == "claude-code" {
+        let mut next = format!(
+            "{PLANNING_PACKET_NEXT} When the packet permits, use Read, Glob or Grep to inspect files, and AskUserQuestion to ask the owner."
+        );
+        for tool in crate::tools::message_tools(harness) {
+            next.push_str(&format!(
+                " To send a message to a person or another session, use `{tool}`."
+            ));
+        }
+        return next;
+    }
     format!(
         "{PLANNING_PACKET_NEXT} When the packet permits, use read, glob or grep to inspect files. To discover the session tool in an allowed turn, send `return search({{\"namespace\":\"openchamber\"}})` as the whole execute code. To look for sessions in an allowed turn, send one literal read-only call such as `return await tools.openchamber({{\"action\": \"session.list\", \"parameters\": {{}}}})`."
     )
 }
+
+/// The reason of a planning-step denial for a tool outside the allowed set.
+fn planning_tools_reason(ctx: &StepContext) -> String {
+    let mut reason = format!(
+        "Step `{}` allows only the read, write, shell and adlc_next tools",
+        ctx.step
+    );
+    let messages: Vec<_> = crate::tools::message_tools(&ctx.harness)
+        .map(|tool| format!("`{tool}`"))
+        .collect();
+    if !messages.is_empty() {
+        reason.push_str(&format!(", and the message tool {}", messages.join(", ")));
+    }
+    reason.push('.');
+    reason
+}
+
+/// The next action when an agent tries to push while the run waits for the owner.
+pub const OWNER_WAIT_PUSH_NEXT: &str = "Do not push while the run waits for the owner. Pushing waits until a later step: the core pushes the run branch itself when the owner needs it, and the pull-request step publishes it. If a hook asks you to push now, reply that the push waits for a later step of this run, and end your turn.";
 
 fn deny(reason: String, next: String) -> Decision {
     Decision::Deny { reason, next }
@@ -256,7 +287,9 @@ pub(crate) fn decide_guarded(
             return core_update_denial(denial);
         }
     }
-    if crate::tools::is_render_tool(tool) {
+    // A page or a message can carry signing text to a person or another session, so
+    // every string of its arguments passes the signing scan.
+    if crate::tools::is_render_tool(tool) || crate::tools::is_message_tool(&ctx.harness, tool) {
         fn scan(value: &Value, depth: usize, count: &mut usize) -> Result<bool, ()> {
             *count += 1;
             if depth > 8 || *count > 1024 {
@@ -296,10 +329,10 @@ pub(crate) fn decide_guarded(
             Ok(false) => {}
         }
     }
-    if ctx.harness != "opencode" {
+    if !crate::tools::supported_harness(&ctx.harness) {
         return deny(
             format!("The harness `{}` is not supported.", ctx.harness),
-            "Run this change in opencode; only opencode is supported.".into(),
+            "Run this change in opencode or Claude Code; only opencode and claude-code are supported.".into(),
         );
     }
     if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
@@ -323,20 +356,23 @@ pub(crate) fn decide_guarded(
         );
     }
     if crate::tools::check_command_arguments(tool) {
-        // Planning steps allow one literal session call; it still passes the
-        // signing scan below (#503).
+        // Planning steps allow one literal OpenChamber session call, and the message
+        // tools of the harness in use. Both still pass the signing scan below.
         let planning_session = if !crate::tools::known_tool(tool)
+            && !crate::tools::is_message_tool(&ctx.harness, tool)
             && matches!(ctx.step.as_str(), "questions" | "plan-approval")
         {
-            match crate::session_tools::session_call(tool, args) {
+            let call = if ctx.harness == "opencode" {
+                crate::session_tools::session_call(tool, args)
+            } else {
+                None
+            };
+            match call {
                 Some(call) => Some(call),
                 None => {
                     return deny(
-                        format!(
-                            "Step `{}` allows only the read, write, shell and adlc_next tools.",
-                            ctx.step
-                        ),
-                        planning_tools_next(),
+                        planning_tools_reason(ctx),
+                        planning_tools_next(&ctx.harness),
                     );
                 }
             }
@@ -414,6 +450,15 @@ pub(crate) fn decide_guarded(
                     || !root_workdir(&ctx.root, args)
             })
     {
+        if args["command"].as_str().is_some_and(shell::pushes) {
+            return deny(
+                format!(
+                    "Step `{}` waits for the owner, and `git push` is not allowed in it.",
+                    ctx.step
+                ),
+                OWNER_WAIT_PUSH_NEXT.into(),
+            );
+        }
         if scoped_commit_attempt(ctx, tool, args) {
             return deny(
                 format!(

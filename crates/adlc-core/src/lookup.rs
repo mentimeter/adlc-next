@@ -18,8 +18,8 @@ use std::{
     path::Path,
 };
 
-/// The only harness the path rules support.
-const HARNESS: &str = "opencode";
+/// The harness that the path rules assume when a request names none.
+pub const DEFAULT_HARNESS: &str = "opencode";
 
 /// Looks runs up in the store of `repo`, for one call.
 ///
@@ -35,6 +35,9 @@ pub struct StoreLookup<'a> {
     outside: Vec<state::RunState>,
     /// The eval mode of the process, which decides how approvals verify.
     eval: Option<&'a crate::eval::EvalMode>,
+    /// The harness that sent the call. It picks the harness's message tools and the tool
+    /// names in denials.
+    harness: &'a str,
 }
 
 impl<'a> StoreLookup<'a> {
@@ -159,12 +162,19 @@ impl<'a> StoreLookup<'a> {
             runs,
             outside,
             eval: None,
+            harness: DEFAULT_HARNESS,
         }
     }
 
     /// Verify approvals with the process's eval mode.
     pub fn with_eval(mut self, eval: Option<&'a crate::eval::EvalMode>) -> Self {
         self.eval = eval;
+        self
+    }
+
+    /// Judge calls as calls of `harness`, one of [`adlc_paths::tools::HARNESSES`].
+    pub fn with_harness(mut self, harness: &'a str) -> Self {
+        self.harness = harness;
         self
     }
 
@@ -258,6 +268,7 @@ impl RunLookup for StoreLookup<'_> {
         if session != self.session {
             return StoreLookup::new(self.repo, self.table, session, None)
                 .with_eval(self.eval)
+                .with_harness(self.harness)
                 .guarded_runs_for_session(session);
         }
         self.runs.as_ref().map_err(Clone::clone)?
@@ -278,6 +289,7 @@ impl RunLookup for StoreLookup<'_> {
         if session != self.session {
             return StoreLookup::new(self.repo, self.table, session, None)
                 .with_eval(self.eval)
+                .with_harness(self.harness)
                 .outside_runs_for_session(session);
         }
         self.outside
@@ -563,7 +575,7 @@ impl StoreLookup<'_> {
             })
             .collect();
         let context = StepContext {
-            harness: HARNESS.to_string(),
+            harness: self.harness.to_string(),
             root: self.repo.top.to_string_lossy().into_owned(),
             step: step.id.to_string(),
             may_write: if crate::second_opinion_step::review_like(step.id) {

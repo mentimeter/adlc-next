@@ -1,8 +1,9 @@
 //! Which files a tool call reads or writes.
 //!
 //! The core, not the adapter, knows which argument of which tool is a path
-//! (contract section 8). The map covers the tools of OpenCode. A tool the map
-//! does not know is checked by the names of its arguments.
+//! (contract section 8). The map covers the tools of OpenCode. The Claude Code
+//! adapter maps its tools to these names first. A tool the map does not know is
+//! checked by the names of its arguments.
 
 use crate::{patch, shell};
 use serde_json::Value;
@@ -54,6 +55,38 @@ const READ_TOOLS: &[&str] = &[
     "skill",
     "question",
 ];
+
+/// The harnesses whose tool calls the guard reads. Claude Code calls reach the guard
+/// in the OpenCode names, as the Claude Code adapter maps them; unmapped tools keep
+/// their own names.
+pub const HARNESSES: &[&str] = &["opencode", "claude-code"];
+
+/// Whether the guard reads the tool calls of `harness`.
+pub fn supported_harness(harness: &str) -> bool {
+    HARNESSES.contains(&harness)
+}
+
+/// Message-only tools, by harness (contract section 8, "Message tools"). Each sends text to
+/// a person or to another session and writes no file. A name must match exactly, in the
+/// same letter case, under its own harness. Every string of its arguments passes the
+/// signing scan. A session that the tool reaches is outside this run's session tree.
+pub const MESSAGE_TOOLS: &[(&str, &str)] =
+    &[("claude-code", "mcp__claude-code-remote__send_message")];
+
+/// Whether `tool` is a message-only tool of `harness`.
+pub fn is_message_tool(harness: &str, tool: &str) -> bool {
+    MESSAGE_TOOLS
+        .iter()
+        .any(|(name, message)| *name == harness && *message == tool)
+}
+
+/// The message-only tools of `harness`.
+pub fn message_tools(harness: &str) -> impl Iterator<Item = &'static str> + '_ {
+    MESSAGE_TOOLS
+        .iter()
+        .filter(move |(name, _)| *name == harness)
+        .map(|(_, tool)| *tool)
+}
 
 /// A harness page renderer, independent of its namespace prefix.
 pub fn is_render_tool(tool: &str) -> bool {
@@ -270,10 +303,14 @@ pub(crate) fn classify_for_step(
     pull_request: Option<shell::PullRequest>,
     root: Option<&Path>,
 ) -> Access {
-    if harness != "opencode" {
+    if !supported_harness(harness) {
         return Access::Unknown {
             why: format!("the harness `{harness}` is not supported"),
         };
+    }
+    if is_message_tool(harness, tool) {
+        // Its arguments are a message and an address, not paths.
+        return Access::Read;
     }
     let name = tool.to_ascii_lowercase();
     match name.as_str() {

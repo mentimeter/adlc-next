@@ -8831,6 +8831,8 @@ prints the core's output unchanged. The core holds the mapping:
 
 - The session is `session_id`. A call with `agent_id` belongs to the child session `<session_id>:<agent_id>`, with
   `session_id` as its parent. A stop with `agent_id` sends nothing.
+- `tool-before` carries `harness: "claude-code"`. The core accepts `opencode` and `claude-code` there and refuses any
+  other value. The field picks the message tools ("Message tools") and the tool names in denials.
 - The adapter has no `PostToolUse` hook. The core records no completed tool call.
 - `SubagentStop` has no hook. The `stop` hook refuses any input whose `hook_event_name` is not `Stop`. It exits 1 with
   a message that names both events, and it sends nothing to the core.
@@ -9702,10 +9704,23 @@ commit forms are the exception.
 - The working directory must resolve to the repository root.
 - Test runners, package runners and scripts are denied, even when their files are inside `mayWrite`.
 - The normal path rules still apply to writes and redirects.
-- Only the known read, write and shell tools and `adlc_next` are allowed. Other tools are denied.
+- Only the known read, write and shell tools, `adlc_next` and the message tools of the harness in use ("Message
+  tools") are allowed. Other tools are denied.
 - The read tools include `question`, which shows the chat approval prompt. They also include `task` (`subagent` in
   OpenCode 2).
 - `approve` works only while `plan-approval` is open.
+- The denial's next action names only tools of the harness in use. Under Claude Code it names `Read`, `Glob`,
+  `Grep`, `AskUserQuestion` and the Claude Code message tools. Under OpenCode it names the OpenChamber forms of
+  "Session discovery in planning steps".
+
+`questions` and `plan-approval` wait for the owner, so the agent does not push in them.
+
+- `git push`, in any form, is denied. The reason says that the step waits for the owner.
+- The next action says that pushing waits until a later step. The core pushes the run branch itself when the owner
+  needs it ("Packet field: `approveElsewhere`"), and the `pull-request` step publishes it.
+- A harness hook, such as a Stop hook of a cloud session that asks for unpushed commits, does not change this rule.
+  The next action asks the agent to reply that the push waits for a later step of the run, and to end its turn.
+- The `tool-before.*-git-push-waits` vectors pin this rule.
 
 Tools whose names end in `openchamber_render` are read tools in every step.
 
@@ -9716,9 +9731,40 @@ Tools whose names end in `openchamber_render` are read tools in every step.
 - In an eval run, a page that asks for an answer is denied.
 - Rendered arguments are not consent.
 
+#### Message tools
+
+A message tool sends text to a person or to another session and writes no file. The guard knows these tools from an
+exact list for each harness, `MESSAGE_TOOLS` in [tools.rs](../crates/adlc-paths/src/tools.rs).
+
+| Harness | Message tools |
+|---|---|
+| `claude-code` | `mcp__claude-code-remote__send_message` |
+| `opencode` | None |
+
+- A name matches only under its own harness, exactly, in the same letter case. Any other spelling, prefix or server
+  is an unmapped tool.
+- A message tool is a read in every step. The guard does not read its arguments as paths. In `questions` and
+  `plan-approval` it passes the tool check of "Planning steps".
+- Every string of its arguments passes the signing scan, as for a rendered page. So a message that names a signing
+  command, such as `adlc-next approve`, is denied.
+- Its arguments still pass the launch-variable checks ("The launch environment under Claude Code").
+- The tool can start a turn in the session that it reaches. That session is outside this run's session tree. While
+  the run is open in this worktree, the guard denies that session's writes here when the session runs with the
+  adapter's hooks ("Guarded sessions").
+- Known limit: the tool can also reach the owner's other sessions, such as Remote Control sessions on the owner's
+  computer. A reached session without the hooks, in a clone that shares this worktree's files, is not guarded. The
+  owner controls which sessions run without the hooks.
+- Other session tools are not on the list. Examples are OpenChamber's `session.send` and Claude Code's
+  `SendMessage`.
+- The harness in use is the `harness` field of `tool-before` ("The Claude Code adapter"). Without it, the core reads
+  the call as an OpenCode call.
+- The `tool-before.*-message-tool-*` vectors and the `claude-code.message-tool-launch-checks` vector pin these rules.
+
 #### Session discovery in planning steps
 
 `questions` and `plan-approval` allow one more call: read-only session discovery. It has two forms.
+
+Session discovery applies only to OpenCode calls. Under Claude Code, these forms are unmapped tools.
 
 The direct form is the tool `openchamber`, in any letter case. Its arguments hold only `action` and, if present, a
 `parameters` object.

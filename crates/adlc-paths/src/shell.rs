@@ -3856,6 +3856,16 @@ pub(crate) fn planning_commit(command: &str) -> Option<(Vec<String>, bool)> {
 /// Whether a command line stages or commits with git, in any form. A refusal
 /// uses this only to name the accepted commit form; it allows nothing.
 pub(crate) fn stages_or_commits(command: &str) -> bool {
+    runs_git(command, &["add", "commit"])
+}
+
+/// Whether a command on the line runs `git push`.
+pub(crate) fn pushes(command: &str) -> bool {
+    runs_git(command, &["push"])
+}
+
+/// Whether a command on the line runs one of the Git subcommands `subcommands`.
+fn runs_git(command: &str, subcommands: &[&str]) -> bool {
     let Ok(commands) = tokenise(command).and_then(split_commands) else {
         return false;
     };
@@ -3871,7 +3881,7 @@ pub(crate) fn stages_or_commits(command: &str) -> bool {
                     words.next();
                 }
                 option if option.starts_with('-') => {}
-                sub => return matches!(sub, "add" | "commit"),
+                sub => return subcommands.contains(&sub),
             }
         }
         false
