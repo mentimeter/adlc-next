@@ -3842,11 +3842,15 @@ The proposal checks each active learning of the ledger in this order. The first 
 | `floor` | The category is a security-floor reviewer: `security` or `contract` (§11.2, "Rule controls") | Nothing. The learning is skipped and never retired |
 | `target-gone` | The target file is gone, or it holds no line with the learning id | Deletes the probe files that are left |
 | `target-edited` | The learning's section or line no longer matches its template, appears twice, or is outside the learned section | Keeps the text, which a person now owns. It only adds the `retired` line |
-| `rot` | The text matches its template, but the folders that it names hold no file other than a `REVIEW.md`. Or the check of a lint rule is no longer learnable (§9.2) | Removes the section or line and deletes the probe files |
+| `rot` | The text matches its template, and every file that its folders held at the learning's `window.base` was deleted. Or the check of a lint rule is no longer learnable (§9.2) | Removes the section or line and deletes the probe files |
 | `decayed` | The newest `quietRuns` runs in a row that held the learning have no recurrence of it | Removes the section or line and deletes the probe files |
 
 - A review rule and a lint rule name their scope folder. The root `.` never rots. A note names up to 3 folders. A
   note that names more folders than it shows never rots.
+- A folder still holds code when it holds a file other than a `REVIEW.md`. When no folder of a learning holds code,
+  the core compares the learning's `window.base` with the base, with rename detection over the whole tree. A file
+  that was renamed or moved, a `window.base` that is not present locally, or a folder that held no file at that
+  commit makes the learning `uncertain`. An uncertain learning is skipped, not retired.
 - The template match ignores the counts of the source line. Any other change is an edit.
 - A lint rule's section is its prose and one `adlc-lint` block. The block must hold one rule, with the learning id as
   its id and the severity `error`. The matcher is not compared, because it comes from the pack data of the version
@@ -3856,7 +3860,8 @@ The proposal checks each active learning of the ledger in this order. The first 
   after in `stats`: a `confirmed` or `survived` entry for a rule's fingerprint, or a `confirmed` `review` entry of a
   note's category.
 - The window is every merged, certified run (see `learn report`) within `days` days, up to 2000 runs. A learning
-  with fewer held runs than `quietRuns` never decays. So a quiet repository keeps its learnings.
+  with fewer held runs than `quietRuns` never decays. So a learning that no run held is kept: no data is not a quiet
+  cluster.
 - A rule file that holds nothing after the removal is deleted. `AGENTS.md` is never deleted, and its learned section
   keeps its markers.
 - At most 3 learnings go in one pull request: `target-gone`, then `rot`, then `target-edited`, then `decayed`, then by
@@ -3923,7 +3928,7 @@ The reply has these fields:
   report`) and `inputDigest`.
 - `retirements`: one `{id, form, category, scope, target, reason, heldRuns, quietRuns}` for each learning.
 - `skipped`: one `{id, form, category, scope, reason}` for each learning that was not retired. `reason` is `floor`,
-  `over-limit`, or why the target cannot be read, such as `target-not-file`.
+  `uncertain`, `over-limit`, or why the target cannot be read, such as `target-not-file`.
 - `kept`: the number of active learnings that still earn their keep.
 - `files`: one `{path, mode, added, removed}` for each touched file. `mode` is `add` or `create` for the ledger,
   `remove` for a target that loses lines and `delete` for a deleted file.

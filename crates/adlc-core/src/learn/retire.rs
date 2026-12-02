@@ -623,6 +623,95 @@ fn code_gone(top: &Path, base: &str, folder: &str) -> bool {
     })
 }
 
+/// What became of a folder's code between the learning's base and the current base.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fate {
+    /// The folder still holds code.
+    Kept,
+    /// Every file that the folder held at the learning's base was deleted, not moved.
+    Deleted,
+    /// The code may have moved, or the history cannot tell.
+    Uncertain,
+}
+
+/// What became of `folder` from `from`, the base commit that the learning came from, to
+/// `base`. A file renamed or moved out of the folder, a base that is not present locally, or a
+/// folder with no file at `from` is uncertain. Only a folder whose files were all deleted rots.
+fn folder_fate(top: &Path, from: &str, base: &str, folder: &str) -> Fate {
+    if !code_gone(top, base, folder) {
+        return Fate::Kept;
+    }
+    let present = crate::git::git(
+        top,
+        &[
+            "cat-file",
+            "-e",
+            "--end-of-options",
+            &format!("{from}^{{commit}}"),
+        ],
+    )
+    .is_ok();
+    if !present {
+        return Fate::Uncertain;
+    }
+    let prefix = format!("{folder}/");
+    let Ok(listing) = crate::git::git(
+        top,
+        &["ls-tree", "-r", "-z", "--name-only", from, "--", &prefix],
+    ) else {
+        return Fate::Uncertain;
+    };
+    let old: Vec<&str> = listing
+        .split('\0')
+        .filter(|path| path.starts_with(&prefix))
+        .filter(|path| path.rsplit('/').next() != Some("REVIEW.md"))
+        .collect();
+    if old.is_empty() {
+        return Fate::Uncertain;
+    }
+    // Rename detection over the whole tree, so a move to any folder shows as a rename.
+    let Ok(diff) = crate::git::git(
+        top,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--find-renames",
+            "--name-status",
+            "-z",
+            "--end-of-options",
+            from,
+            base,
+        ],
+    ) else {
+        return Fate::Uncertain;
+    };
+    let mut deleted = BTreeSet::new();
+    let mut fields = diff.split('\0').filter(|field| !field.is_empty());
+    while let Some(status) = fields.next() {
+        let Some(path) = fields.next() else { break };
+        match status.as_bytes().first() {
+            Some(b'R' | b'C') => {
+                // The new path follows; a source in the folder moved.
+                if fields.next().is_none() {
+                    break;
+                }
+                if old.contains(&path) {
+                    return Fate::Uncertain;
+                }
+            }
+            Some(b'D') => {
+                deleted.insert(path);
+            }
+            _ => {}
+        }
+    }
+    if old.iter().all(|path| deleted.contains(path)) {
+        Fate::Deleted
+    } else {
+        Fate::Uncertain
+    }
+}
+
 /// The ids of the active learnings in the ledger of a commit. A ledger that cannot be read
 /// holds none.
 fn held_ids(top: &Path, commit: &str) -> BTreeSet<String> {
@@ -755,10 +844,21 @@ pub fn retire(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, Re
                         .check
                         .as_deref()
                         .is_some_and(adlc_packs::learned_lint::learnable);
-                let gone = check_gone
-                    || (!more && folders.iter().all(|folder| code_gone(top, &base, folder)));
-                if gone {
+                let fates: Vec<Fate> = if more {
+                    // A note that names more folders than it shows never rots.
+                    vec![Fate::Kept]
+                } else {
+                    folders
+                        .iter()
+                        .map(|folder| folder_fate(top, &learning.window.base, &base, folder))
+                        .collect()
+                };
+                if check_gone || fates.iter().all(|fate| *fate == Fate::Deleted) {
                     Some(Reason::Rot)
+                } else if !fates.contains(&Fate::Kept) {
+                    // The code may have moved. When in doubt, the learning stays.
+                    skipped.push(skip("uncertain"));
+                    continue;
                 } else if decayed(&recurred, &settings) {
                     Some(Reason::Decayed)
                 } else {

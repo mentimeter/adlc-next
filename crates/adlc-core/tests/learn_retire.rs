@@ -358,11 +358,53 @@ fn a_quiet_learning_gets_one_retire_pull_request() {
 }
 
 #[test]
+fn a_learning_without_runs_never_decays() {
+    // No run held the learning yet: the runs that made it came before it. Absence of data is
+    // not quietness.
+    let repo = learned_rule("learn-retire-no-runs");
+    let reply = repo.retire(false).unwrap();
+    assert_eq!(reply["retirements"], json!([]), "{reply}");
+    assert_eq!(reply["kept"], 1);
+    assert_eq!(reply["runs"]["scanned"], 3, "{reply}");
+}
+
+#[test]
+fn a_moved_folder_is_uncertain_and_a_deleted_one_rots() {
+    let mut repo = Repo::new("learn-retire-moved");
+    for issue in ["acme/app#1", "acme/app#1", "acme/app#2"] {
+        repo.run(issue, &[("correctness", "a"), ("correctness", "b")]);
+    }
+    repo.learn();
+    assert_eq!(repo.ledger().len(), 2);
+    // a moved to another folder; b was deleted.
+    git(&repo.dir, &["mv", "a/x.txt", "moved.txt"]);
+    git(&repo.dir, &["rm", "--quiet", "b/x.txt"]);
+    repo.commit("Move a, delete b");
+    let reply = repo.retire(false).unwrap();
+    let id = |bucket: &str| {
+        repo.ledger()
+            .into_iter()
+            .find(|l| l.scope == bucket)
+            .unwrap()
+            .id
+    };
+    assert_eq!(reply["retirements"].as_array().unwrap().len(), 1, "{reply}");
+    assert_eq!(reply["retirements"][0]["id"], id("b"));
+    assert_eq!(reply["retirements"][0]["reason"], "rot");
+    assert_eq!(
+        reply["skipped"],
+        json!([{"id": id("a"), "form": "review-rule", "category": "correctness",
+            "scope": "a", "reason": "uncertain"}]),
+        "{reply}"
+    );
+}
+
+#[test]
 fn a_recurring_cluster_keeps_its_learning() {
     let mut repo = learned_rule("learn-retire-recur");
-    // The recurrence sits between quiet runs, so no 10 quiet runs come in a row, whatever the
-    // order of runs certified in the same second.
-    repo.clean_runs(5);
+    // 10 runs held the learning and one of them recurred, so no 10 quiet runs come in a row,
+    // whatever the order of runs certified in the same second.
+    repo.clean_runs(4);
     repo.run("acme/app#7", &[("correctness", "src/api")]);
     repo.clean_runs(5);
     let reply = repo.retire(false).unwrap();
