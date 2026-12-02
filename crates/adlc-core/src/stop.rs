@@ -130,6 +130,11 @@ pub(crate) enum StopSource<'a> {
         session: &'a str,
         check: &'a mut dyn FnMut(&RunState) -> Result<(), Refusal>,
     },
+    /// An owner's signed remote decision, already checked against the run base's keys
+    /// (contract §7.2, "Remote decisions").
+    Signed {
+        decision: &'a str,
+    },
 }
 
 pub(crate) fn stop_confirmed(
@@ -159,8 +164,13 @@ pub(crate) fn stop_confirmed(
     let mut st = state::load(&repo.common_dir, run)?;
     crate::eval::check_process(eval, repo, &st)?;
     require_open(&st)?;
+    let decision = match &source {
+        StopSource::Signed { decision } => Some(*decision),
+        _ => None,
+    };
     let (source, session, confirmation, words) = match source {
         StopSource::Terminal | StopSource::Dashboard => ("terminal", "cli", None, None),
+        StopSource::Signed { .. } => ("remote-signed", "remote", None, None),
         StopSource::Remote { session, check } => {
             check(&st)?;
             ("remote-page", session, None, None)
@@ -208,8 +218,11 @@ pub(crate) fn stop_confirmed(
         reply["restoredMutant"] = json!(file);
     }
     let mut request = json!({"op":"stop","session":session,"run":st.run,"source":source});
-    if source == "remote-page" {
+    if matches!(source, "remote-page" | "remote-signed") {
         request["holder"] = json!(st.session);
+    }
+    if let Some(decision) = decision {
+        request["decision"] = json!(decision);
     }
     if let Some(words) = words {
         request["words"] = json!(words);
@@ -219,7 +232,7 @@ pub(crate) fn stop_confirmed(
     }
     if let Err(error) = persist(dir, &st, &request, &reply, None) {
         // A relayed or remote stop must say that the stop is saved even when its log entry is not.
-        if (words.is_some() || source == "remote-page")
+        if (words.is_some() || matches!(source, "remote-page" | "remote-signed"))
             && state::load(&repo.common_dir, run)
                 .is_ok_and(|saved| saved.status == RunStatus::Stopped)
         {

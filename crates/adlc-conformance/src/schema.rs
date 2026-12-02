@@ -1204,6 +1204,59 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "signing/remote-decision.jsonl",
+        id_prefix: "signing.remote-decision.",
+        fields: &[
+            req("decision", Ty::Obj),
+            req("expected", Ty::Obj),
+            opt("seen", Ty::StrList),
+            opt("signature", Ty::Str),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expected"],
+                &[
+                    opt("repository", Ty::Str),
+                    req("run", Ty::NonEmptyStr),
+                    req("action", Ty::OneOf(&["approve", "stop", "archive"])),
+                    opt("question", Ty::Str),
+                    opt("plan", Ty::Str),
+                    opt("checks", Ty::Str),
+                    req("at", Ty::NonEmptyStr),
+                ],
+                "expected",
+            )?;
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("bound", Ty::Bool),
+                    opt(
+                        "error",
+                        Ty::OneOf(&[
+                            "remote-invalid",
+                            "remote-key",
+                            "remote-repository",
+                            "remote-run",
+                            "remote-action",
+                            "remote-question",
+                            "remote-plan",
+                            "remote-checks",
+                            "remote-expired",
+                            "remote-not-yet",
+                            "remote-used",
+                        ]),
+                    ),
+                ],
+                "expect",
+            )?;
+            if v["expect"].get("bound").is_some() == v["expect"].get("error").is_some() {
+                return Err("expect exactly one of bound or error".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "signing/local-signature.jsonl",
         id_prefix: "signing.local.",
         fields: &[

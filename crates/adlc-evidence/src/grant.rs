@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 /// The SSH signature namespace of a grant. A signature for another use does not verify.
 pub const GRANT_NAMESPACE: &str = "adlc-next-grant";
 
+/// The SSH signature namespace of a remote decision (contract §7.2, "Remote decisions").
+/// A grant signature never verifies as a decision, and a decision never as a grant.
+pub const REMOTE_NAMESPACE: &str = "adlc-next-remote";
+
 /// The principal that the allowed-signers file gives every grant key.
 const PRINCIPAL: &str = "adlc-next-grant";
 
@@ -36,10 +40,7 @@ impl Scratch {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_nanos();
-            let path = temp.join(format!(
-                "adlc-grant-{}-{stamp}-{attempt}",
-                std::process::id()
-            ));
+            let path = temp.join(format!("adlc-ssh-{}-{stamp}-{attempt}", std::process::id()));
             let mut builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -50,7 +51,7 @@ impl Scratch {
             }
         }
         Err(Error::new(
-            "Cannot create a private folder to check the grant signature.",
+            "Cannot create a private folder for the SSH signature check.",
             "Make the system temporary folder writable, then retry.",
         ))
     }
@@ -70,31 +71,87 @@ pub fn verify_grant_signature(
     grant: &[u8],
     signature: &[u8],
 ) -> Result<(), Error> {
+    verify_ssh_signature(repo, keys, GRANT_NAMESPACE, grant, signature).map_err(|failure| {
+        match failure {
+            SshFailure::NoKey => Error::new(
+                "The base policy lists no usable grant key (humanGates.grantKeys).",
+                "Ask a maintainer to add the grant key's SSH public key to humanGates.grantKeys on the default branch, then start a new run.",
+            ),
+            SshFailure::Bad => Error::new(
+                "The grant signature does not verify with a key in humanGates.grantKeys.",
+                format!(
+                    "Sign the grant file with a listed grant key: ssh-keygen -Y sign -n {GRANT_NAMESPACE} -f <key> <grant file>. Then start a new run."
+                ),
+            ),
+            SshFailure::Other(error) => error,
+        }
+    })
+}
+
+/// Checks that `signature` is an SSH signature of `decision` by one of `keys`, for the
+/// remote decision namespace. `repo` is only where the trusted `ssh-keygen` lookup starts.
+pub fn verify_remote_signature(
+    repo: &Path,
+    keys: &[String],
+    decision: &[u8],
+    signature: &[u8],
+) -> Result<(), Error> {
+    verify_ssh_signature(repo, keys, REMOTE_NAMESPACE, decision, signature).map_err(|failure| {
+        match failure {
+            SshFailure::NoKey => Error::new(
+                "The run base lists no usable owner key (humanGates.grantKeys).",
+                "Ask a maintainer to add the owner's SSH public key to humanGates.grantKeys on the default branch, then start a new run.",
+            ),
+            SshFailure::Bad => Error::new(
+                "The remote decision's signature does not verify with a key in humanGates.grantKeys.",
+                "Sign the decision again with a listed key: adlc-next approve, stop or archive with --remote.",
+            ),
+            SshFailure::Other(error) => error,
+        }
+    })
+}
+
+enum SshFailure {
+    NoKey,
+    Bad,
+    Other(Error),
+}
+
+fn verify_ssh_signature(
+    repo: &Path,
+    keys: &[String],
+    namespace: &str,
+    data: &[u8],
+    signature: &[u8],
+) -> Result<(), SshFailure> {
     let allowed: Vec<String> = keys.iter().filter_map(|key| key_fields(key)).collect();
     if allowed.is_empty() {
-        return Err(Error::new(
-            "The base policy lists no usable grant key (humanGates.grantKeys).",
-            "Ask a maintainer to add the grant key's SSH public key to humanGates.grantKeys on the default branch, then start a new run.",
-        ));
+        return Err(SshFailure::NoKey);
     }
-    let scratch = Scratch::new()?;
+    let scratch = Scratch::new().map_err(SshFailure::Other)?;
     let signers = scratch.0.join("allowed_signers");
-    let sig = scratch.0.join("grant.sig");
+    let sig = scratch.0.join("data.sig");
     let lines: String = allowed
         .iter()
-        .map(|key| format!("{PRINCIPAL} namespaces=\"{GRANT_NAMESPACE}\" {key}\n"))
+        .map(|key| format!("{PRINCIPAL} namespaces=\"{namespace}\" {key}\n"))
         .collect();
     let io = |_| {
-        Error::new(
-            "Cannot write the grant signature check's input files.",
+        SshFailure::Other(Error::new(
+            "Cannot write the signature check's input files.",
             "Make the system temporary folder writable, then retry.",
-        )
+        ))
     };
     std::fs::write(&signers, lines).map_err(io)?;
     std::fs::write(&sig, signature).map_err(io)?;
-    let program = crate::program::trusted_program("ssh-keygen", repo)?;
+    let program = crate::program::trusted_program("ssh-keygen", repo).map_err(SshFailure::Other)?;
+    let cannot = || {
+        SshFailure::Other(Error::new(
+            "Cannot run ssh-keygen to check the signature.",
+            "Install ssh-keygen outside the repository, then retry.",
+        ))
+    };
     let mut child = std::process::Command::new(&program.executable)
-        .args(["-Y", "verify", "-I", PRINCIPAL, "-n", GRANT_NAMESPACE, "-f"])
+        .args(["-Y", "verify", "-I", PRINCIPAL, "-n", namespace, "-f"])
         .arg(&signers)
         .arg("-s")
         .arg(&sig)
@@ -102,31 +159,67 @@ pub fn verify_grant_signature(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
+        .map_err(|_| cannot())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // A failed write shows as a failed check below.
+        let _ = std::io::Write::write_all(&mut stdin, data);
+    }
+    let status = child.wait().map_err(|_| cannot())?;
+    if !status.success() {
+        return Err(SshFailure::Bad);
+    }
+    Ok(())
+}
+
+/// Signs `decision` with the SSH key at `key`, for the remote decision namespace. The
+/// key may be a private key, or a public key whose private half an SSH agent holds.
+/// Returns the armored signature. ssh-keygen may ask the person for a passphrase.
+pub fn sign_remote_decision(repo: &Path, key: &Path, decision: &[u8]) -> Result<Vec<u8>, Error> {
+    let scratch = Scratch::new()?;
+    let file = scratch.0.join("decision.json");
+    std::fs::write(&file, decision).map_err(|_| {
+        Error::new(
+            "Cannot write the decision to sign.",
+            "Make the system temporary folder writable, then retry.",
+        )
+    })?;
+    // The key is a path to an existing file, given as an absolute path, so ssh-keygen
+    // never reads it as an option. No shell reads any argument.
+    let key = std::fs::canonicalize(key)
+        .ok()
+        .filter(|path| path.is_file())
+        .ok_or_else(|| {
+            Error::new(
+                format!("The key {} is not a readable file.", key.display()),
+                "Pass --key with the path of your SSH key, then retry.",
+            )
+        })?;
+    let program = crate::program::trusted_program("ssh-keygen", repo)?;
+    let status = std::process::Command::new(&program.executable)
+        .args(["-Y", "sign", "-n", REMOTE_NAMESPACE, "-f"])
+        .arg(&key)
+        .arg(&file)
+        .stdout(std::process::Stdio::null())
+        .status()
         .map_err(|_| {
             Error::new(
-                "Cannot run ssh-keygen to check the grant signature.",
+                "Cannot run ssh-keygen to sign the decision.",
                 "Install ssh-keygen outside the repository, then retry.",
             )
         })?;
-    if let Some(mut stdin) = child.stdin.take() {
-        // A failed write shows as a failed check below.
-        let _ = std::io::Write::write_all(&mut stdin, grant);
-    }
-    let status = child.wait().map_err(|_| {
-        Error::new(
-            "Cannot run ssh-keygen to check the grant signature.",
-            "Install ssh-keygen outside the repository, then retry.",
-        )
-    })?;
+    let signature = scratch.0.join("decision.json.sig");
     if !status.success() {
         return Err(Error::new(
-            "The grant signature does not verify with a key in humanGates.grantKeys.",
-            format!(
-                "Sign the grant file with a listed grant key: ssh-keygen -Y sign -n {GRANT_NAMESPACE} -f <key> <grant file>. Then start a new run."
-            ),
+            "ssh-keygen did not sign the decision.",
+            "Check the key path given with --key, and that its private key or an SSH agent is available, then retry.",
         ));
     }
-    Ok(())
+    std::fs::read(&signature).map_err(|_| {
+        Error::new(
+            "Cannot read the signature that ssh-keygen wrote.",
+            "Make the system temporary folder readable, then retry.",
+        )
+    })
 }
 
 /// The ref of a terminal grant.
