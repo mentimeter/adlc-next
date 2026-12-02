@@ -141,7 +141,7 @@ pub fn session_line(
 const CLAUDE_REMOTE_ENV: &str = "CLAUDE_CODE_REMOTE";
 
 /// What a person does when a cloud session does not load the adapter's MCP server.
-pub const CLOUD_MCP_FIX: &str = "a person adds the adlc-next entry of adapters/claude-code/mcp.json under mcpServers in .mcp.json at the repository root, commits it, and starts a new session; until then the agent runs the agent verbs in the shell. See adapters/claude-code/README.md, section Cloud sessions";
+pub const CLOUD_MCP_FIX: &str = "a person runs adlc-next enable --only claude-code --project in the repository, which adds the adlc-next entry of adapters/claude-code/mcp.json under mcpServers in .mcp.json at the repository root, commits .mcp.json, and starts a new session; until then the agent runs the agent verbs in the shell. See adapters/claude-code/README.md, section Cloud sessions";
 
 /// Whether a config text names an MCP server `adlc-next` under `mcpServers`.
 fn names_mcp_server(text: Option<&str>) -> bool {
@@ -1585,7 +1585,7 @@ mod tests {
         let line = mcp_line(&cloud, (user, Some(entry)), Some((project, None))).unwrap();
         assert!(line.starts_with("claude-code-mcp: not loaded: this is a Claude Code cloud session, and it does not load MCP servers from /home/a/.claude.json."), "{line}");
         assert!(line.contains("`claude mcp list` reads that file"), "{line}");
-        assert!(line.contains("Fix: a person adds the adlc-next entry of adapters/claude-code/mcp.json under mcpServers in .mcp.json at the repository root"), "{line}");
+        assert!(line.contains("Fix: a person runs adlc-next enable --only claude-code --project in the repository, which adds the adlc-next entry of adapters/claude-code/mcp.json under mcpServers in .mcp.json at the repository root, commits .mcp.json"), "{line}");
 
         // The repository's .mcp.json is loaded everywhere, so it counts first.
         for get in [&local as &dyn Fn(&str) -> Option<String>, &cloud, &outside] {

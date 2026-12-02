@@ -380,6 +380,7 @@ pub const VERBS: &[Verb] = &[
         args: &[],
         help: "  enable                  enable the OpenCode integration and the Claude Code hooks
   enable --project        also add the Claude Code hooks to this repository's .claude/settings.json
+                          and the MCP server to its .mcp.json
   enable --only claude-code|opencode  install one adapter only; the other stays as it is",
     },
     Verb {

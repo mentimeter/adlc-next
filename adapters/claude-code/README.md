@@ -20,7 +20,8 @@ install its own guard: Claude Code can deny the write to `.claude/settings.json`
 | The `hooks` of [`settings.json`](settings.json) | Merged into `~/.claude/settings.json` |
 | The MCP server of [`mcp.json`](mcp.json) | Merged into `~/.claude.json` |
 
-- `adlc-next enable --project` also merges the hooks into `.claude/settings.json` of the current repository.
+- `adlc-next enable --project` also merges the hooks into `.claude/settings.json` of the current repository, and the
+  MCP server into `.mcp.json` at its root.
 - `adlc-next enable --only claude-code` reads no OpenCode folder, and creates the Claude Code folder when it does not
   exist.
 - `adlc-next disable` and `adlc-next uninstall` remove only these files, hook entries and the server entry. Your own
@@ -72,16 +73,17 @@ the shell, which also works.
 Doctor's `claude-code-mcp` line says `not loaded` in this case. To give the agent the tool, add the server to the
 repository's `.mcp.json`, which a cloud session loads:
 
-1. Copy the `adlc-next` entry of [mcp.json](mcp.json) under `mcpServers` in `.mcp.json` at the repository root.
-   Create the file when it does not exist. The guard denies an agent write to this file, so a person makes this change.
-2. Commit the file, and start a new session.
+1. In a terminal in the repository, run `adlc-next enable --only claude-code --project`. It adds the `adlc-next`
+   entry of [mcp.json](mcp.json) under `mcpServers` in `.mcp.json` at the repository root, and keeps the other
+   servers. The guard denies an agent write to this file, so a person runs the command.
+2. Commit `.mcp.json`, and start a new session.
 3. In the new session, ask the agent to run `adlc-next doctor`. Check that `claude-code-mcp` says `ok`.
 
 The setup script must still install the binary, because the server entry runs `adlc-next mcp`. In a local session,
 Claude Code asks once whether to use a server of `.mcp.json`.
 
-`adlc-next enable --project` also writes the hooks to the repository's `.claude/settings.json`, so each clone has
-them. The hooks still need the binary and `hook.mjs` in the container, so keep the setup script.
+`adlc-next enable --project` also writes the hooks to the repository's `.claude/settings.json`, and the MCP server
+to its `.mcp.json`, so each clone has them. The hooks still need the binary and `hook.mjs` in the container, so keep the setup script.
 
 Do not run `adlc-next hook session-start` from the agent's shell to repair a running session. The session-start
 record must hold what Claude Code started with, not what the agent's shell holds.
