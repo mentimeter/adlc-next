@@ -321,7 +321,8 @@ pub(crate) fn decide_guarded(
     let every_part_passes = parts.iter().all(|part| {
         let mut part_args = args.clone();
         part_args["command"] = Value::String(part.clone());
-        let kind = crate::shell::read_only_programs(part)
+        let kind = crate::shell::planning_commit(part).is_some()
+            || crate::shell::read_only_programs(part)
             || crate::read_only::proven_without_assignments(part)
             || bare_json_tool_read(ctx, &part_args);
         kind && decide_line(
@@ -936,7 +937,7 @@ fn transfer_folder(ctx: &StepContext, cmd: &shell::CommandWrites, target: &Targe
 }
 
 /// The one commit form that steps with a commit scope accept from the shell.
-const SCOPED_COMMIT_NEXT: &str = "Stage and commit in this exact form: `git add -- <paths>`, then `git commit -m \"<message>\" -- <paths>`. Run each command alone from the repository root, with no other options. Name files or a folder inside this step's mayWrite.";
+const SCOPED_COMMIT_NEXT: &str = "Stage and commit in this exact form: `git add -- <paths>`, then `git commit -m \"<message>\" -- <paths>`. Run them from the repository root, alone or joined by `&&`, with no other options. Name files or a folder inside this step's mayWrite.";
 
 /// A git add or commit in another form, in a step that accepts only the scoped form.
 fn scoped_commit_attempt(ctx: &StepContext, tool: &str, args: &Value) -> bool {
@@ -1483,7 +1484,7 @@ fn decide_scoped_commit(
     paths: &[String],
     test_config_repair: TestConfigRepair,
 ) -> Decision {
-    let next = "Run git add -- <paths> or git commit -m \"Step files\" -- <paths>, separately from the repository root, using only unfrozen paths in this step's mayWrite. Name changed files, not a folder that holds a frozen file.";
+    let next = "Run git add -- <paths> or git commit -m \"Step files\" -- <paths> from the repository root, alone or joined by `&&`, using only unfrozen paths in this step's mayWrite. Name changed files, not a folder that holds a frozen file.";
     if !root_workdir(&ctx.root, args) {
         return deny(
             "Scoped commits must run from the repository root.".into(),
