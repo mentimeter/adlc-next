@@ -1122,6 +1122,10 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
     {
         writeln!(out, "{line}")?;
     }
+    // scratch: allow: doctor reads the real temporary folder and makes no folder
+    if let Some(line) = crate::machine_lock::probe(&std::env::temp_dir()) {
+        writeln!(out, "{line}")?;
+    }
     // A PATH failure fails doctor, but only after the other checks ran.
     let path_failure = match path_check {
         BinaryCheck::Found(path) => {

@@ -1687,3 +1687,30 @@ fn doctor_shows_the_human_gate_table_only_with_a_section() {
         "{text}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn doctor_warns_when_the_machine_lock_cannot_be_opened() {
+    let root = scratch_repo("doctor-machine-lock");
+    let temp = root.join("tmp");
+    std::fs::create_dir_all(&temp).unwrap();
+    let uid = String::from_utf8(
+        std::process::Command::new("id")
+            .arg("-u")
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let name = format!("adlc-next-heavy-step-{}.lock", uid.trim());
+    std::os::unix::fs::symlink(root.join("elsewhere"), temp.join(&name)).unwrap();
+    let mut command = support::command();
+    command
+        .arg("doctor")
+        .current_dir(&root)
+        .env("HOME", root.join("home"))
+        .env("TMPDIR", &temp);
+    let text = String::from_utf8_lossy(&command.output().unwrap().stdout).into_owned();
+    assert!(text.contains("machine-lock: warning"), "{text}");
+    assert!(!root.join("elsewhere").exists(), "the link was followed");
+}
