@@ -1639,12 +1639,14 @@ pub(crate) fn policy_approvable(
 }
 
 /// Engine-only plan approval by the human gate policy, under the run lock. The
-/// statement carries `Adlc-Actor: policy` and `Adlc-Approver: rules`, never `person`.
+/// statement carries `Adlc-Actor: policy` and `Adlc-Approver: <approver>`, never
+/// `person`. The approver is `model` only after the model approver approved the plan.
 pub(crate) fn approve_policy(
     repo: &Repo,
     st: &mut state::RunState,
     table: &crate::steps::StepTable,
     policy: &crate::human_gates::Policy,
+    approver: adlc_evidence::Approver,
 ) -> Result<Vec<String>, Refusal> {
     let Some((covered, gates)) = policy_approvable(repo, st, table, policy)? else {
         return Err(Refusal::new(
@@ -1661,14 +1663,8 @@ pub(crate) fn approve_policy(
     let plan_commit = crate::statements::head(repo)?;
     let statement = planning::approval_statement(&repo.top, run, &covered)?;
     let signer = signing::for_run(repo, st, None)?.signer;
-    let commit = adlc_evidence::append_policy(
-        &repo.top,
-        run,
-        statement,
-        &signer,
-        adlc_evidence::Approver::Rules,
-    )
-    .map_err(signing::evidence_error)?;
+    let commit = adlc_evidence::append_policy(&repo.top, run, statement, &signer, approver)
+        .map_err(signing::evidence_error)?;
     let at = crate::engine::now_millis();
     st.answers.push(Answer {
         reply: None,
@@ -1688,7 +1684,7 @@ pub(crate) fn approve_policy(
     })?;
     state::append_log(
         &dir,
-        &json!({"ts":at,"event":"plan-approved","source":"policy","approver":"rules","gates":gates,"grant":policy.grant_for(&gates),"commit":commit,"planCommit":plan_commit,"digest":digest}),
+        &json!({"ts":at,"event":"plan-approved","source":"policy","approver":approver.as_str(),"gates":gates,"grant":policy.grant_for(&gates),"commit":commit,"planCommit":plan_commit,"digest":digest}),
     ).map_err(|_| Refusal::new("state-io", "Cannot log the policy approval.", "Make the run folder writable and retry done."))?;
     Ok(gates)
 }

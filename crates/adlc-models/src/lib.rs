@@ -33,7 +33,9 @@ pub use harness::{Harness, harness_dispatch};
 pub use judge_endpoint::JudgeProvider;
 pub use key::ApiKey;
 pub use provider::{ModelReply, ModelRequest, Provider, ProviderError, ScriptedProvider, Usage};
-pub use resolve::{Resolution, resolve, resolve_reviewer, resolve_second_opinion};
+pub use resolve::{
+    Resolution, resolve, resolve_approver, resolve_reviewer, resolve_second_opinion,
+};
 pub use role::{ModelId, Role, Strength};
 pub use route::{Dispatch, Route, route};
 pub use spend::{SpendSummary, Totals, record, summary};

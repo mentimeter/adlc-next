@@ -370,6 +370,7 @@ fn append_refuses_a_closed_run() {
         branch: None,
         signals: &[],
         signer: &Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
     });
     assert!(closed.commit.is_some(), "{closed:?}");
     assert!(

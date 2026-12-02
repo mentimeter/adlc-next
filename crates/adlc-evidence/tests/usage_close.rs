@@ -53,6 +53,7 @@ fn unicode_escaped_known_secret_is_not_stored() {
         branch: None,
         signals: &[],
         signer: &Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
     };
     let result = close_run_with_usage(&req, &[], Some(bytes.as_bytes()));
     assert_eq!(result.event, "certificate");
@@ -72,6 +73,7 @@ fn duplicate_usage_keys_are_not_stored() {
         branch: None,
         signals: &[],
         signer: &Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
     };
     let result = close_run_with_usage(&req, &[], Some(bytes));
     assert_eq!(result.event, "certificate");
@@ -95,6 +97,7 @@ fn invalid_usage_schema_is_not_stored() {
             branch: None,
             signals: &[],
             signer: &Signer::Unsigned,
+            namespace: adlc_evidence::Namespace::Adlc,
         };
         let result = close_run_with_usage(&req, &[], Some(bytes));
         assert_eq!(result.event, "certificate");
@@ -134,6 +137,7 @@ fn escaped_known_secret_is_not_stored_by_close() {
         branch: None,
         signals: &[],
         signer: &Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
     };
     let bytes = serde_json::json!({"schema":"adlc.usage/1","usage":secret}).to_string();
     let result = close_run_with_usage(&req, &[], Some(bytes.as_bytes()));
@@ -156,6 +160,7 @@ fn signing_failure_after_usage_storage_leaves_no_certificate() {
         branch: None,
         signals: &[],
         signer: &signer,
+        namespace: adlc_evidence::Namespace::Adlc,
     };
     let result = close_run_with_usage(&req, &[], Some(FIRST_USAGE));
     assert_eq!(result.event, "certificate-failed");
@@ -175,6 +180,7 @@ fn usage_bytes_are_stored_only_for_new_closes() {
         branch: None,
         signals: &[],
         signer: &Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
     };
     let first = close_run_with_usage(&req, &[], Some(FIRST_USAGE));
     let commit = first.commit.unwrap();
@@ -200,6 +206,7 @@ fn missing_branch_does_not_store_usage_bytes() {
         branch: Some("missing"),
         signals: &[],
         signer: &Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
     };
     let result = close_run_with_usage(&req, &[], Some(FIRST_USAGE));
     assert_eq!(result.event, "certificate-skipped");
@@ -215,6 +222,7 @@ fn usage_storage_failure_does_not_fail_close() {
         branch: None,
         signals: &[],
         signer: &Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
     };
     let reference = format!("refs/adlc/evidence/{}/{TICKET}", shard(TICKET));
     let head = git(&repo.0, &["rev-parse", "HEAD"]);
@@ -236,6 +244,7 @@ fn closed_chain_with_new_head_does_not_store_usage_bytes() {
         branch: None,
         signals: &[],
         signer: &Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
     };
     close_run_with_usage(&req, &[], Some(FIRST_USAGE))
         .commit
@@ -268,6 +277,7 @@ fn usage_close_keeps_order_and_retry_certificate() {
             branch: None,
             signals: &signals,
             signer: &signer,
+            namespace: adlc_evidence::Namespace::Adlc,
         };
         let mut other = put_evidence(&repo.0, TICKET, EvidenceKind::TestOutput, b"other").unwrap();
         other.name = if eval { "eval-record" } else { "existing-work" }.into();

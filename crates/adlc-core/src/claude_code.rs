@@ -791,8 +791,8 @@ fn event_problem(
     Some(problem)
 }
 
-/// The `doctor` line for the Claude Code hooks, or `None` when no settings file mentions
-/// adlc-next. `files` pairs each settings file with its text, when it could be read. `var`
+/// The `doctor` line for the Claude Code hooks. It says `not installed` when no settings file
+/// mentions adlc-next. `files` pairs each settings file with its text, when it could be read. `var`
 /// gives the value that a hook command sees for a shell variable, and `exists` tells if a
 /// file exists.
 pub fn doctor_line(
@@ -805,7 +805,9 @@ pub fn doctor_line(
         .filter(|(_, text)| text.as_deref().is_some_and(|t| t.contains("adlc-next")))
         .collect();
     if mentioned.is_empty() {
-        return None;
+        return Some(
+            "claude-code-hooks: not installed. Claude Code runs no adlc-next hook, so nothing is guarded there. Fix: a person runs adlc-next enable before the Claude Code session starts, then restarts the session".into(),
+        );
     }
     let where_ = mentioned
         .iter()
@@ -1354,11 +1356,17 @@ mod tests {
     fn doctor_names_missing_claude_code_hooks_only_when_adlc_next_is_configured() {
         let path = std::path::PathBuf::from("/synthetic/.claude/settings.json");
         let any = |_: &Path| true;
-        assert_eq!(
-            doctor_line(&[(path.clone(), None)], &synthetic_var, &any),
-            None
-        );
-        assert_eq!(doctor_for("{\"hooks\":{}}"), None);
+        let not_installed = |line: Option<String>| {
+            let line = line.unwrap();
+            assert!(
+                line.starts_with("claude-code-hooks: not installed."),
+                "{line}"
+            );
+            assert!(line.contains("a person runs adlc-next enable"), "{line}");
+        };
+        not_installed(doctor_line(&[(path.clone(), None)], &synthetic_var, &any));
+        not_installed(doctor_for("{\"hooks\":{}}"));
+        not_installed(doctor_line(&[], &synthetic_var, &any));
         let full = include_str!("../../../adapters/claude-code/settings.json");
         assert_eq!(
             doctor_for(full),

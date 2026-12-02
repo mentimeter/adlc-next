@@ -256,16 +256,17 @@ pub fn grants_reply(v: &Value) -> Value {
         };
     }
     let changed = strings(&v["changed"]);
-    let settles = match table.settles(
+    let decided = table.settles(
         v["gate"].as_str().unwrap_or_default(),
         &changed,
         grant.as_ref(),
-    ) {
+    );
+    let settles = match decided {
         Some(gates::Settles::Rules) => "rules",
         Some(gates::Settles::Grant) => "grant",
         None => "person",
     };
-    json!({"id": v["id"], "settles": settles})
+    json!({"id": v["id"], "settles": settles, "approver": gates::approver(decided)})
 }
 pub fn steps_reply(v: &Value) -> Value {
     let mut set = SignalSet::default();

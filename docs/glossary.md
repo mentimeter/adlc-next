@@ -8,6 +8,7 @@ Each term has one meaning in these docs.
 | **Adapter** | A small plugin that connects one harness to the core. It forwards events and holds no logic. |
 | **Main agent** | The AI session that the owner talks to. It relays questions and dispatches subagents. It writes code only on the `minimal` path. |
 | **Builder** | An AI subagent that writes tests and code. |
+| **Branch mirror** | The names `refs/heads/adlc/…` on origin that hold a run's evidence when origin refuses `refs/adlc/*`. See [the contract](contract.md#the-branch-mirror). |
 | **Certificate** | The chain of statements for one run. The pull request gate verifies it. |
 | **Core** | The `adlc-next` binary. It owns the workflow, the rules and every check. |
 | **Family** | The vendor group of a model. It is the text before the first `/` of the model id, such as `acme` in `acme/medium`. A model under a [virtual family](configuration.md#model-families) prefix is its own family. |
@@ -16,6 +17,7 @@ Each term has one meaning in these docs.
 | **Re-freeze** | An owner-confirmed fix to a wrong frozen test at `build`. The core proves the new tests still fail without the change, then freezes them again. See [the contract](contract.md#re-freezing-at-build). |
 | **Gate** | The pull request gate. It runs in CI and verifies the certificate of a pull request. |
 | **Human gate** | A run decision that a person may need to make, such as a plan approval. The `humanGates` setting says which ones need a person. See [the contract](contract.md#repository-humangates). It is not the pull request gate. |
+| **Model approver** | The packet-only `approver` role. After the rules, it approves or escalates a human gate decision that a person's run grant opens. Any doubt means a person decides. See [the contract](contract.md#the-model-approver). |
 | **Run grant** | A person's signed permission for runs to settle the human gates that it names without them. A grant key outside the repository signs it. See [the contract](contract.md#run-grants). |
 | **Harness** | The agent app that runs AI sessions, for example OpenCode. |
 | **Judge** | An AI role that decides signals that rules cannot decide. |

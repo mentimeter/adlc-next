@@ -664,6 +664,19 @@ pub const SPECS: &[Spec] = &[
         check: stack,
     },
     Spec {
+        file: "gate/publication.jsonl",
+        id_prefix: "publication.",
+        fields: &[
+            opt("canonical", Ty::NonEmptyStr),
+            opt("mirror", Ty::NonEmptyStr),
+            req(
+                "expect",
+                Ty::OneOf(&["canonical", "mirror", "missing", "publication-split"]),
+            ),
+        ],
+        check: publication,
+    },
+    Spec {
         file: "gate/test-growth.jsonl",
         id_prefix: "growth.",
         fields: &[
@@ -1038,6 +1051,32 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "signing/approval-evidence.jsonl",
+        id_prefix: "signing.approval-evidence.",
+        fields: &[
+            // Entries of `{name, digest}`. A digest of `$v3`, `$v2` or `$checks`
+            // stands for the sample plan's schema 3 or schema 2 digest, or its
+            // checks digest.
+            req("evidence", Ty::List),
+            // Whether the approval time is before the schema 3 cutoff.
+            req("beforeCutoff", Ty::Bool),
+            req(
+                "expect",
+                Ty::OneOf(&["covers", "not-covered", "newer-schema", "not-an-approval"]),
+            ),
+        ],
+        check: |v| {
+            for entry in v["evidence"].as_array().into_iter().flatten() {
+                check_fields(
+                    entry,
+                    &[req("name", Ty::NonEmptyStr), req("digest", Ty::NonEmptyStr)],
+                    "evidence[]",
+                )?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "signing/local-signature.jsonl",
         id_prefix: "signing.local.",
         fields: &[
@@ -1190,6 +1229,7 @@ pub const SPECS: &[Spec] = &[
                 &v["expect"],
                 &[
                     opt("settles", Ty::OneOf(&["rules", "grant", "person"])),
+                    opt("approver", Ty::OneOf(&["rules", "model", "person"])),
                     opt("bound", Ty::Bool),
                     opt(
                         "error",
@@ -1212,6 +1252,9 @@ pub const SPECS: &[Spec] = &[
                 .count();
             if answers != 1 {
                 return Err("expect exactly one of error, settles or bound".into());
+            }
+            if v["expect"].get("approver").is_some() && v["expect"].get("settles").is_none() {
+                return Err("an approver vector also needs settles".into());
             }
             if v["expect"].get("settles").is_some() && v.get("gate").is_none() {
                 return Err("a settles vector needs gate".into());
@@ -1543,6 +1586,19 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+/// The ref the gate reads: the canonical ref, its branch mirror, or neither (§10).
+/// An absent field means that origin has no such ref.
+fn publication(v: &Value) -> Result<(), String> {
+    for name in ["canonical", "mirror"] {
+        if let Some(oid) = v.get(name).and_then(Value::as_str)
+            && !(oid.len() == 40 && oid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        {
+            return Err(format!("{name} must be a 40-character lowercase object id"));
+        }
+    }
+    Ok(())
+}
+
 /// Changed tickets of a stacked pull request and the run the gate chooses (§10).
 fn stack(v: &Value) -> Result<(), String> {
     let tickets = v["tickets"].as_array().unwrap();

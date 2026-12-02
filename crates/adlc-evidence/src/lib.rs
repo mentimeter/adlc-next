@@ -41,10 +41,10 @@ pub use close::{
     close_run_with_usage,
 };
 pub use evidence::{
-    PUBLICATION_PROBE_LIMIT, PublicationProbe, UsageCheck, UsageError, check_usage,
-    check_usage_entries, local_refs, probe_publication, probe_publication_reading, publish,
-    publish_plan_branch, push, put_evidence, remove_created_refs, set_reviewed, unreferenced_usage,
-    usage_bytes_safe,
+    Namespace, PUBLICATION_PROBE_LIMIT, PublicationProbe, UsageCheck, UsageError, check_usage,
+    check_usage_entries, local_refs, mirror_name, probe_publication, probe_publication_reading,
+    probe_publication_with, publish, publish_plan_branch, publish_to, push, put_evidence,
+    remove_created_refs, set_reviewed, unreferenced_usage, usage_bytes_safe,
 };
 pub use existing_work::{existing_work_bytes, existing_work_digest};
 pub use flagged::crlf_checkout;

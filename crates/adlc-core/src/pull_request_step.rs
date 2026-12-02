@@ -928,6 +928,7 @@ mod tests {
             branch: Some("main"),
             signals: &[],
             signer: &adlc_evidence::Signer::Unsigned,
+            namespace: adlc_evidence::Namespace::Adlc,
         });
         assert_eq!(
             check_with(
@@ -999,6 +1000,7 @@ mod tests {
             branch: Some("main"),
             signals: &[],
             signer: &adlc_evidence::Signer::Unsigned,
+            namespace: adlc_evidence::Namespace::Adlc,
         });
         let server = host_fixture::Server::new();
         server.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"main","sha":sha,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"title":title,"body":body}]));

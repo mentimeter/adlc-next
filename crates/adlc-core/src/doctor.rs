@@ -325,6 +325,31 @@ pub fn prerequisite_checks(
     lines
 }
 
+/// Warns when the git email cannot sign owner approvals under `signing.emailDomain`.
+///
+/// `config` is the text of `.adlc/config.json`, `email` is `git config user.email`. Doctor
+/// prints no line when signing is off, no domain is set or the config cannot be read.
+pub fn signing_email_line(config: Option<&str>, email: Option<&str>) -> Option<String> {
+    let settings = adlc_evidence::signing_settings(config?).ok()?;
+    let domain = settings
+        .domain
+        .filter(|_| matches!(settings.signer, adlc_evidence::Signer::Git))?;
+    let domain = domain.as_str();
+    let email = email.map(str::trim).filter(|email| !email.is_empty());
+    let (what, ok) = match email {
+        None => ("git user.email is not set".to_owned(), false),
+        Some(email) => (
+            format!("git user.email {email} is not in signing.emailDomain {domain}"),
+            adlc_evidence::Domain::parse(domain).ok()?.matches(email),
+        ),
+    };
+    (!ok).then(|| {
+        format!(
+            "git-signing: warning: {what}, so the gate refuses your approvals of owner gates. Fix: git config user.email <name>@{domain}, with an email that is verified on your GitHub account"
+        )
+    })
+}
+
 /// Check GitHub access with the destination, token lookup and REST transport the core uses.
 fn github_access(top: Option<&Path>) -> GitHubAccess {
     use crate::pull_request_step::{GitHubDestination, github_destination};
@@ -1079,12 +1104,18 @@ pub fn lifecycle(verb: &str, project: bool, out: &mut impl Write) -> i32 {
 
 fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
     // The probe runs first: a remote that cannot hold a run is the first line.
-    let publication = std::env::current_dir()
+    // A config that cannot be read keeps the run off the branch mirror, as `start` refuses it.
+    let probe_repo = std::env::current_dir()
         .ok()
-        .and_then(|cwd| crate::git::discover(&cwd).ok())
-        .map(|repo| adlc_evidence::probe_publication(&repo.top, true));
+        .and_then(|cwd| crate::git::discover(&cwd).ok());
+    let mirror = probe_repo
+        .as_ref()
+        .is_some_and(|repo| crate::publication::branch_mirror_allowed(&repo.top).unwrap_or(false));
+    let publication = probe_repo.map(|repo| {
+        adlc_evidence::probe_publication_with(&repo.top, true, mirror, None).map(|(probe, _)| probe)
+    });
     if let Some(Ok(probe)) = &publication
-        && let Some(line) = crate::publication::cannot_hold_run_line(probe)
+        && let Some(line) = crate::publication::cannot_hold_run_line(probe, mirror)
     {
         writeln!(out, "{line}")?;
     }
@@ -1097,10 +1128,18 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
         _ => &running,
     };
     let integration_disabled = disabled(&config)?;
+    let opencode_present = opencode_on_path(std::env::var_os("PATH"));
     let current = if integration_disabled {
         writeln!(
             out,
             "plugin: disabled. Run adlc-next enable to restore the OpenCode integration."
+        )?;
+        false
+    } else if !opencode_present && !plugin_path(&config).exists() {
+        writeln!(
+            out,
+            "plugin: skipped (opencode is not on PATH, so doctor wrote nothing under {}). Fix: install OpenCode, then run adlc-next doctor again",
+            config.display()
         )?;
         false
     } else {
@@ -1134,7 +1173,7 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
             )?;
         }
     }
-    if !opencode_on_path(std::env::var_os("PATH")) {
+    if !opencode_present {
         writeln!(
             out,
             "opencode: note: opencode is not on PATH. The plugin works only after OpenCode is installed. Fix: install OpenCode, or ignore this line when you use the core through its CLI only."
@@ -1201,6 +1240,13 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
     ) {
         writeln!(out, "{line}")?;
     }
+    if let Some(repo) = &repo {
+        let config = std::fs::read_to_string(repo.top.join(".adlc/config.json")).ok();
+        let email = prerequisite_command("git", &["config", "--get", "user.email"]);
+        if let Some(line) = signing_email_line(config.as_deref(), email.as_deref()) {
+            writeln!(out, "{line}")?;
+        }
+    }
     if let Some(line) = cargo_test_wrapper_line(std::env::var_os(
         adlc_packs::command::CARGO_TEST_WRAPPER_ENV,
     )) {
@@ -1233,6 +1279,9 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
         }
         if let Some(probe) = &publication {
             writeln!(out, "{}", publication_line(probe))?;
+        }
+        if let Some(line) = shallow_line(&repo.top) {
+            writeln!(out, "{line}")?;
         }
         let lookup = adlc_ticket::program::Lookup::from_env(&repo.top);
         match pack_tools(&repo.top, Path::is_file, |command| {
@@ -1338,6 +1387,20 @@ fn eval_line(top: Option<&Path>, value: &std::ffi::OsStr) -> String {
 }
 
 /// One line that says whether origin accepts pushes to `refs/adlc/*`.
+/// The doctor line for a shallow clone, or `None` for a full clone or when git cannot say.
+pub fn shallow_line(top: &Path) -> Option<String> {
+    let out = adlc_evidence::git_output(
+        adlc_evidence::git_read_command(top)
+            .ok()?
+            .args(["rev-parse", "--is-shallow-repository"]),
+        &[],
+    )
+    .ok()?;
+    (out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true").then(|| {
+        "git-history: warning: this clone is shallow, so start can fail to find the run base. Fix: git fetch --unshallow origin".into()
+    })
+}
+
 fn publication_line(
     probe: &Result<adlc_evidence::PublicationProbe, adlc_evidence::Error>,
 ) -> String {
@@ -1345,6 +1408,12 @@ fn publication_line(
     let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     match probe {
         Ok(PublicationProbe::Accepted) => "publication: ok".into(),
+        Ok(PublicationProbe::Mirror(_, left)) => format!(
+            "publication: ok (branch mirror refs/heads/adlc/*; origin refused refs/adlc/*). Keep adlc/** out of push-triggered workflows, and protect adlc/cert/**, adlc/evidence/** and adlc/reviewed/** with a ruleset that blocks deletion and force push.{}",
+            left.as_deref()
+                .map(|text| format!(" {}", one_line(text)))
+                .unwrap_or_default()
+        ),
         Ok(PublicationProbe::NoOrigin) => "publication: ok (no origin; runs stay local)".into(),
         Ok(PublicationProbe::NoCommit) => "publication: ok (no commit to probe yet)".into(),
         Ok(PublicationProbe::SkippedSsh) => "publication: ok (not probed)".into(),
@@ -1538,6 +1607,27 @@ mod tests {
         };
         crate::testutil::write_executable(&path, &contents, 0o700);
         (root, path)
+    }
+
+    #[test]
+    fn shallow_line_reports_only_a_shallow_clone() {
+        let scratch = crate::testutil::temp_dir("doctor-shallow");
+        let top: &Path = &scratch;
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(top)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{args:?}");
+        };
+        git(&["init", "-q"]);
+        assert_eq!(shallow_line(top), None);
+        std::fs::write(top.join(".git/shallow"), "0".repeat(40) + "\n").unwrap();
+        let line = shallow_line(top).unwrap();
+        assert!(line.contains("this clone is shallow"), "{line}");
+        assert!(line.contains("git fetch --unshallow origin"), "{line}");
     }
 
     #[test]

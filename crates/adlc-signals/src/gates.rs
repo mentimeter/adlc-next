@@ -364,6 +364,18 @@ pub enum Settles {
     Grant,
 }
 
+/// Who approves a decision of the policy, rules first, then model: `rules` for a gate
+/// that the rules settle alone, `model` for a gate that a person's grant opens (the model
+/// approver must also approve it), and `person` for every other gate. The model approver
+/// never decides a gate that the rules keep for a person.
+pub fn approver(settles: Option<Settles>) -> &'static str {
+    match settles {
+        Some(Settles::Rules) => "rules",
+        Some(Settles::Grant) => "model",
+        None => "person",
+    }
+}
+
 /// The plan-approval gate of a signal that adds `plan-approval`. `gate-policy-change`
 /// maps to the fixed gate `policyChange`.
 pub fn approval_gate(signal: &str) -> String {

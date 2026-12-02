@@ -537,6 +537,37 @@ pub(crate) fn refs(ticket: &str) -> Result<Vec<String>, Error> {
     .collect()
 }
 
+/// Where origin holds a run's published refs (contract §9.1).
+///
+/// Local refs always stay under `refs/adlc/`. Only the name on origin changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Namespace {
+    /// `refs/adlc/<kind>/…` on origin.
+    #[default]
+    Adlc,
+    /// The branch mirror `refs/heads/adlc/<kind>/…` on origin.
+    Branches,
+}
+
+impl Namespace {
+    /// The name on origin for the local ref `local`, which starts with `refs/adlc/`.
+    pub fn remote_name(self, local: &str) -> String {
+        match self {
+            Self::Adlc => local.to_owned(),
+            Self::Branches => mirror_name(local),
+        }
+    }
+}
+
+/// The branch mirror name of a `refs/adlc/` ref: `refs/heads/adlc/…`.
+pub fn mirror_name(local: &str) -> String {
+    format!(
+        "refs/heads/{}",
+        local.strip_prefix("refs/").unwrap_or(local)
+    )
+}
+
 /// Reads the run's existing publication refs and their local object ids.
 pub fn local_refs(repo: &Path, ticket: &str) -> Result<Vec<(String, String)>, Error> {
     let mut local = Vec::new();
@@ -606,8 +637,13 @@ pub fn remove_created_refs(
 
 /// Publishes the run's differing refs once. Local-only repositories need no push.
 pub fn publish(repo: &Path, ticket: &str) -> Result<(), Error> {
+    publish_to(repo, ticket, Namespace::Adlc)
+}
+
+/// Publishes the run's differing refs once, under `namespace` on origin.
+pub fn publish_to(repo: &Path, ticket: &str, namespace: Namespace) -> Result<(), Error> {
     let publisher = crate::program::Publisher::new(repo)?;
-    publish_with(repo, ticket, None, &publisher)
+    publish_with(repo, ticket, None, namespace, &publisher)
         .map(|_| ())
         .map_err(PublishError::into_error)
 }
@@ -641,6 +677,7 @@ pub(crate) fn publish_with(
     repo: &Path,
     ticket: &str,
     branch: Option<(&str, &str)>,
+    namespace: Namespace,
     publisher: &crate::program::Publisher,
 ) -> Result<bool, PublishError> {
     if !publisher.text(&["remote"])?.lines().any(|r| r == "origin") {
@@ -660,11 +697,12 @@ pub(crate) fn publish_with(
     };
     let mut differing = std::collections::BTreeSet::new();
     let mut branch_differs = false;
+    let names: Vec<String> = local
+        .iter()
+        .map(|(reference, _)| namespace.remote_name(reference))
+        .collect();
     for destination in destinations.lines() {
-        let mut refs: Vec<_> = local
-            .iter()
-            .map(|(reference, _)| reference.as_str())
-            .collect();
+        let mut refs: Vec<_> = names.iter().map(String::as_str).collect();
         if let Some((_, _, reference)) = &branch {
             refs.push(reference);
         }
@@ -683,16 +721,21 @@ pub(crate) fn publish_with(
                 "certified",
             )?;
         }
-        for (reference, oid) in &local {
-            if remote.get(reference.as_str()).copied() != Some(oid.as_str()) {
+        for ((reference, oid), name) in local.iter().zip(&names) {
+            let found = remote.get(name.as_str()).copied();
+            if found != Some(oid.as_str()) {
+                if namespace == Namespace::Branches {
+                    mirror_fast_forward(repo, reference, name, oid, found)?;
+                }
                 differing.insert(reference.as_str());
             }
         }
     }
     let mut specs: Vec<_> = local
         .iter()
-        .filter(|(reference, _)| differing.contains(reference.as_str()))
-        .map(|(reference, _)| format!("{reference}:{reference}"))
+        .zip(&names)
+        .filter(|((reference, _), _)| differing.contains(reference.as_str()))
+        .map(|((reference, _), name)| format!("{reference}:{name}"))
         .collect();
     if let Some((_, certified, reference)) = &branch
         && branch_differs
@@ -704,6 +747,48 @@ pub(crate) fn publish_with(
             .map_err(|error| PublishError::Push { error, specs })?;
     }
     Ok(branch.is_some())
+}
+
+/// The core only fast-forwards a branch mirror. A mirror that the local ref
+/// does not contain refuses with a next action, before anything is pushed.
+fn mirror_fast_forward(
+    repo: &Path,
+    local: &str,
+    mirror: &str,
+    head: &str,
+    remote: Option<&str>,
+) -> Result<(), PublishError> {
+    let Some(oid) = remote else { return Ok(()) };
+    let out = git::output(
+        repo,
+        &["merge-base", "--is-ancestor", "--end-of-options", oid, head],
+        &[],
+    )
+    .map_err(|error| mirror_ancestry_error(mirror, &error.message))?;
+    match out.status.code() {
+        Some(0) => Ok(()),
+        Some(1) => Err(PublishError::BranchConflict(Error::new(
+            format!(
+                "origin's branch mirror `{mirror}` is at `{oid}`, which the local `{local}` at `{head}` does not contain. The core only fast-forwards a branch mirror and never forces it."
+            ),
+            format!(
+                "Check who moved `{mirror}`. If its commits are obsolete, ask the owner to delete it with `git push origin :{mirror}`, then retry the operation."
+            ),
+        ))),
+        _ => Err(mirror_ancestry_error(
+            mirror,
+            String::from_utf8_lossy(&out.stderr).trim(),
+        )),
+    }
+}
+
+fn mirror_ancestry_error(mirror: &str, detail: &str) -> PublishError {
+    PublishError::AncestryCheck(Error::new(
+        format!(
+            "Could not check whether the local evidence contains origin's branch mirror `{mirror}`: {detail}."
+        ),
+        format!("Fetch `{mirror}` from origin, then retry the operation."),
+    ))
 }
 
 fn branch_needs_push(
@@ -933,6 +1018,8 @@ fn push_args(
 fn ref_family(reference: &str) -> String {
     let keep = if reference.starts_with("refs/adlc/") {
         3
+    } else if reference.starts_with("refs/heads/adlc/") {
+        4
     } else {
         2
     };
@@ -980,13 +1067,21 @@ fn name_refused(error: Error, remote: &str, specs: &[String]) -> Error {
         refused.iter().map(|r| ref_family(r)).collect();
     let families: Vec<String> = families.into_iter().collect();
     let adlc = refused.iter().any(|r| r.starts_with("refs/adlc/"));
+    let mirror = refused.iter().any(|r| r.starts_with("refs/heads/adlc/"));
     let mut message = format!(
         "{}\n{remote} refused the push of {} (ref family {}).",
         error.message,
         refused.join(", "),
         families.join(", ")
     );
-    let next = if adlc {
+    let next = if mirror {
+        message.push_str(&format!(
+            " {remote} must accept fast-forward pushes to the branch mirror refs/heads/adlc/*."
+        ));
+        format!(
+            "Make {remote} accept pushes to refs/heads/adlc/*, or fix the git error above, then retry the operation."
+        )
+    } else if adlc {
         message.push_str(&format!(" {remote} must accept pushes to refs/adlc/*."));
         format!(
             "Make {remote} accept pushes to refs/adlc/*, or fix the git error above, then retry the operation."
@@ -1016,6 +1111,11 @@ pub enum PublicationProbe {
     Unreachable(String),
     /// Origin refused the probe push. The error names `refs/adlc/*` and the fix.
     Refused(Error),
+    /// Origin refused `refs/adlc/*` but accepted a branch mirror probe under
+    /// `refs/heads/adlc/`. The error is the `refs/adlc/*` refusal. The text,
+    /// when present, says that origin kept the mirror probe ref, for example
+    /// because a ruleset blocks its deletion.
+    Mirror(Error, Option<String>),
     /// A push URL uses SSH and the caller asked to skip SSH, so nothing ran.
     SkippedSsh,
 }
@@ -1054,11 +1154,27 @@ pub fn probe_publication_reading(
     ssh: bool,
     branch: Option<&str>,
 ) -> Result<(PublicationProbe, Vec<String>), Error> {
+    probe_publication_with(repo, ssh, false, branch)
+}
+
+/// Runs [`probe_publication_reading`]. With `mirror`, a refusal of
+/// `refs/adlc/*` is followed by a second probe of the branch mirror
+/// `refs/heads/adlc/probe/<nonce>`. When origin accepts it, the result is
+/// [`PublicationProbe::Mirror`].
+pub fn probe_publication_with(
+    repo: &Path,
+    ssh: bool,
+    mirror: bool,
+    branch: Option<&str>,
+) -> Result<(PublicationProbe, Vec<String>), Error> {
     let mut tips = Vec::new();
-    let probe = probe_publication_inner(repo, ssh, branch, &mut tips)?;
+    let probe = probe_publication_inner(repo, ssh, mirror, branch, &mut tips)?;
     if !matches!(
         probe,
-        PublicationProbe::Accepted | PublicationProbe::Left(_) | PublicationProbe::Refused(_)
+        PublicationProbe::Accepted
+            | PublicationProbe::Left(_)
+            | PublicationProbe::Refused(_)
+            | PublicationProbe::Mirror(..)
     ) {
         tips.clear();
     }
@@ -1068,6 +1184,7 @@ pub fn probe_publication_reading(
 fn probe_publication_inner(
     repo: &Path,
     ssh: bool,
+    mirror: bool,
     branch: Option<&str>,
     tips: &mut Vec<String>,
 ) -> Result<PublicationProbe, Error> {
@@ -1118,6 +1235,74 @@ fn probe_publication_inner(
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         publisher.bounded_text(&args, PUBLICATION_PROBE_LIMIT)
     };
+    let result = push_probe(&run, &head, &probe, limit)?;
+    let PublicationProbe::Refused(refused) = result else {
+        return Ok(result);
+    };
+    if !mirror {
+        return Ok(PublicationProbe::Refused(refused));
+    }
+    let branch_probe = mirror_name(&probe);
+    // A branch push can start push-triggered workflows, which read the pushed
+    // tree. So the mirror probe pushes a commit with an empty tree, not HEAD.
+    let Ok(inert) = inert_commit(&publisher) else {
+        return Ok(PublicationProbe::Refused(refused));
+    };
+    match push_probe(&run, &inert, &branch_probe, limit)? {
+        PublicationProbe::Accepted => Ok(PublicationProbe::Mirror(refused, None)),
+        // Origin took the branch but kept it: the mirror can hold the run.
+        PublicationProbe::Left(text) => Ok(PublicationProbe::Mirror(refused, Some(text))),
+        PublicationProbe::Refused(error) => Ok(PublicationProbe::Refused(Error::new(
+            format!(
+                "{} Origin also refused the branch mirror probe {branch_probe}: {}",
+                refused.message, error.message
+            ),
+            "Make origin accept pushes to refs/adlc/* or to the branch mirror refs/heads/adlc/*, for example in the server's ref rules or the git proxy, or point origin at a remote that accepts them. Then retry.",
+        ))),
+        // A mirror probe that did not finish keeps the run off the mirror.
+        _ => Ok(PublicationProbe::Refused(refused)),
+    }
+}
+
+/// A parentless commit with the empty tree. It writes no ref.
+fn inert_commit(publisher: &crate::program::Publisher) -> Result<String, Error> {
+    let limit = PUBLICATION_PROBE_LIMIT;
+    let timed_out = || Error::new("git did not finish.", "Retry the operation.");
+    let tree = publisher
+        .bounded_text(&["hash-object", "-t", "tree", "--stdin"], limit)?
+        .ok_or_else(timed_out)?;
+    publisher
+        .bounded_text(
+            &[
+                "-c",
+                "user.name=adlc-next",
+                "-c",
+                "user.email=probe@adlc-next.invalid",
+                "-c",
+                "commit.gpgSign=false",
+                "commit-tree",
+                "--no-gpg-sign",
+                "-m",
+                "adlc-next publication probe",
+                &tree,
+            ],
+            limit,
+        )?
+        .ok_or_else(timed_out)
+}
+
+/// Pushes `HEAD` to the probe ref `probe`, then deletes it.
+fn push_probe(
+    run: &dyn Fn(String) -> Result<Option<String>, Error>,
+    head: &str,
+    probe: &str,
+    limit: u64,
+) -> Result<PublicationProbe, Error> {
+    let family = if probe.starts_with("refs/heads/adlc/") {
+        "the branch mirror refs/heads/adlc/*"
+    } else {
+        "refs/adlc/*"
+    };
     match run(format!("{head}:{probe}")) {
         Ok(Some(_)) => {}
         Ok(None) => {
@@ -1128,7 +1313,7 @@ fn probe_publication_inner(
         Err(error) => {
             return Ok(PublicationProbe::Refused(Error::new(
                 format!(
-                    "Origin refused a probe push to {probe}. Publication pushes the run's evidence under refs/adlc/*, so a run cannot publish. {}",
+                    "Origin refused a probe push to {probe}. Publication pushes the run's evidence under {family}, so a run cannot publish. {}",
                     error.message
                 ),
                 "Make origin accept pushes to refs/adlc/*, for example in the server's ref rules or the git proxy, or point origin at a remote that accepts them. Then retry.",

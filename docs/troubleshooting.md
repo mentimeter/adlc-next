@@ -24,10 +24,12 @@ every line.
 | Line | What it means | What to do |
 |---|---|---|
 | `doctor:` | Doctor stopped. | Follow the fix it prints. |
+| `remote: missing:` | Origin refuses the run's evidence refs, so `adlc-next start` refuses here. Doctor prints it first. | See [the remote cannot hold a run](#the-remote-cannot-hold-a-run). |
+| `publication:` | Where origin holds a run's evidence. `branch mirror` means `refs/heads/adlc/*`. | On `missing`, see [the remote cannot hold a run](#the-remote-cannot-hold-a-run). |
 | `plugin:` | The folder of the OpenCode plugin. | Nothing. |
 | `skill:`, `settings-skill:` | The installed skills. | Nothing. |
 | `opencode: warning:` | OpenCode reads a different config folder. | Unset the variable it names, then run doctor again. |
-| `opencode: note:` | `opencode` is not on `PATH`. Doctor installed the plugin anyway. | Install OpenCode, or ignore the line when you use only the command line. |
+| `opencode: note:` | `opencode` is not on `PATH`. Doctor did not install the plugin. | Install OpenCode and run doctor again, or ignore the line when you use only the command line. |
 | `binary:` | The binary that this shell finds. | Check that it is the version you expect. `adlc-next --version` also names the branch and commit of a branch build. Run `adlc-next update` to change it. |
 | `plugin-binary:` | The binary path that the plugin is pinned to. | Nothing. |
 | `opencode-path:` | The desktop app's `PATH` would not find the binary, so doctor pinned its path. | Nothing. |
@@ -35,6 +37,7 @@ every line.
 | `curl:` | The curl version. | On a warning, install a newer curl. |
 | `cargo-test-wrapper:` | The Cargo test wrapper that this shell sets. Doctor prints it only when `ADLC_NEXT_CARGO_TEST_WRAPPER` is set. | On a warning, set an absolute path to an executable file, or unset it. Then restart OpenCode. |
 | `git-signing:` | A git signing key is set. | See [signing](#signing-problems). |
+| `git-signing: warning:` | `git config user.email` is not in `signing.emailDomain`, so the gate refuses your owner approvals. | Run the `git config user.email` command that the line prints. See [signing](#signing-problems). |
 | `git-signing: note:` | `commit.gpgsign` is set. `adlc-next` asks for signatures itself. | Nothing. |
 | `gateway:` | `AI_GATEWAY_API_KEY` is set in this shell. | See [the AI key](#the-ai-key-is-missing). |
 | `gh-auth:` | A GitHub token can read the current repository. The line names the cause when it cannot. | Follow the printed fix. |
@@ -69,10 +72,26 @@ The gate accepts a signature only when GitHub shows it as **Verified** with an e
 - Add the public key to GitHub as a **signing key**. An SSH authentication key alone is not enough.
 - In the repository, `git config user.email` must print an email that is verified on your GitHub account.
   A repository setting wins over the global one.
-- A GitHub `noreply` email cannot match the allowed domain.
+- A GitHub `noreply` email cannot match the allowed domain. Doctor warns when `user.email` is not in `signing.emailDomain`.
 - Do not turn off signing to pass a check.
 
 If your recent commits show **Verified** on GitHub with the right email, signing is set up.
+
+## An unattended run needs the owner
+
+An agent session has no terminal and no owner key. `approve` and the other owner steps need a terminal, and the core
+does not fake one. An agent never approves for itself.
+
+An unattended run reaches an owner gate in one of these ways:
+
+- A person signs a [launch grant or a standing grant](contract.md#run-grants) before the run. The grant names the gates
+  that runs may settle without a person. Set it up with `adlc-next grant`.
+- With a grant, the [model approver](contract.md#the-model-approver) can approve a decision that the rules would take.
+  It escalates every other decision to a person.
+- A person answers the gate in a terminal, for example `adlc-next approve` at plan approval.
+
+A person must also be able to sign. Run `adlc-next doctor` in the same environment. A `git-signing: warning:` line
+means `user.email` is not in `signing.emailDomain`, so the gate refuses the approval.
 
 ## The AI key is missing
 
@@ -91,6 +110,20 @@ child processes. Without it:
 - For GitHub Enterprise, set `GITHUB_API_URL`. The core does not pass `GH_ENTERPRISE_TOKEN` to `gh`. Set `GH_TOKEN`
   or `GITHUB_TOKEN` instead.
 - The pull request gate reads only `GITHUB_TOKEN`.
+
+## The remote cannot hold a run
+
+A run publishes signed evidence to origin. Origin must accept pushes to `refs/adlc/*`, or to the
+[branch mirror](contract.md#the-branch-mirror) `refs/heads/adlc/*`.
+
+- A git proxy that allows only branches uses the branch mirror. `start` says so in its notice.
+- A proxy that allows only one branch, such as an agent session branch, can hold neither. Run the agent where origin
+  accepts one of the two namespaces.
+- With the branch mirror, keep `adlc/**` out of workflows that run on every push: add `branches-ignore: ['adlc/**']`.
+- Protect `adlc/cert/**`, `adlc/evidence/**` and `adlc/reviewed/**` with a ruleset that blocks deletion and force
+  push. Leave `adlc/probe/**` out. Then nobody can rewind or remove a run's published mirror. See
+  [protection](contract.md#95-protection) for the limits.
+- When `publication.branchMirror` is `false` in `.adlc/config.json`, remove it to allow the mirror.
 
 ## Report a problem
 

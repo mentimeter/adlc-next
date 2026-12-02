@@ -199,6 +199,8 @@ result. Statements use the [in-toto](https://in-toto.io) format.
   **certificate**.
 - Raw evidence, such as test output, lives in other refs under `refs/adlc/`.
 - A normal clone downloads none of these refs. The repository stays small.
+- Some remotes accept only branches. Then origin holds the same refs as the
+  [branch mirror](contract.md#the-branch-mirror), under `refs/heads/adlc/`.
 - No copy of the diff is stored. A statement names the commits it covers.
 
 A signature shows who ran the step. It does not prove that the step ran correctly.

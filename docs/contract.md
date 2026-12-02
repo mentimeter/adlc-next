@@ -468,6 +468,8 @@ How the tool treats an approval with a schema 2 digest:
   changed. It never approves the current plan.
 - The gate accepts a schema 2 digest only when the statement `time` is before the cutoff (§10, "Approval schema").
   So chains certified under schema 2 keep their result.
+- Each approval statement names the schema of its digest in an `approval-schema` evidence entry (§9.3). A gate that
+  does not know the schema says that the gate needs an update.
 - [The approval digest vectors](../conformance/vectors/signing/approval-digest.jsonl) pin both schemas. The checks are
   `approval_digest_vectors_contract`, `older_approval_digests_are_unchanged` and
   `a_schema_2_request_approves_nothing_and_shows_what_changed` in
@@ -1388,10 +1390,13 @@ The rules approve the plan only when all of these hold:
 
 At level `standard`, only `unclear-request` meets these rules. Otherwise the request opens for a person as usual.
 
+Rules, then model: when the grant opened at least one of the plan's gates, the model approver must also approve the
+plan (§7.2, "Policy answers"). Otherwise the request opens for a person.
+
 The statement is the statement of a person's approval. The run's signer signs it with `Adlc-Actor: policy` and
-`Adlc-Approver: rules` (§9.3). The answer, the `plan-approved` event (`source: "policy"`, with its `gates`) and `status`
-record `by: policy`. So nobody reads it as a person's approval. When the grant opened a gate, the event also has
-`grant`.
+`Adlc-Approver: rules`, or `Adlc-Approver: model` after the model approver approved (§9.3). The answer, the
+`plan-approved` event (`source: "policy"`, with its `gates` and `approver`) and `status` record `by: policy`. So nobody
+reads it as a person's approval. When the grant opened a gate, the event also has `grant`.
 
 #### Changes to existing tests
 
@@ -2789,7 +2794,8 @@ When git does not ignore run documents, `init` leaves the root ignore file alone
 - The `next:` line first names the fix: make origin accept pushes to `refs/adlc/*`.
 - `init` still writes its settings and exits zero.
 
-Any other probe result adds no line.
+When origin refuses `refs/adlc/*` and accepts the branch mirror (§9.1), `init` adds a `publication: branch mirror.`
+line with the `start` notice. Any other probe result adds no line.
 
 #### Check the setup: `adlc-next doctor`
 
@@ -2830,7 +2836,9 @@ Exit codes and line order:
 - `OK`, when printed, is always the last line.
 
 When `opencode` is not an executable file on doctor's PATH, doctor prints an `opencode: note:` line after the plugin
-lines. It still installs the plugin. The line does not fail doctor.
+lines. The line does not fail doctor. Doctor then installs nothing under the OpenCode config folder and prints
+`plugin: skipped (opencode is not on PATH…)` in place of the plugin lines. A plugin that is already installed is still
+refreshed.
 
 **Eval config.** When `ADLC_NEXT_EVAL` is set (§7.5), doctor prints an `eval` line before the role lines. It loads the
 config with the same checks as an eval process. These include the key file and the `ssh-keygen` read of the key.
@@ -2854,22 +2862,33 @@ the probe ref.
 | `publication: ok` | Origin accepted the probe ref and the probe deleted it. |
 | `publication: ok (no origin; runs stay local)` | Origin is not configured. |
 | `publication: ok (no commit to probe yet)` | `HEAD` has no commit. |
+| `publication: ok (branch mirror refs/heads/adlc/*; origin refused refs/adlc/*). …` | Origin refused `refs/adlc/*` and accepted the branch mirror (§9.1). The line asks to keep `adlc/**` out of push-triggered workflows and to protect the mirror with a ruleset (§9.5). It names a mirror probe ref that origin kept. |
 | `publication: missing: Origin refused a probe push to <ref>. … Fix: …` | Origin refused the probe push. |
 | `publication: missing: cannot read origin: … Fix: …` | Git cannot read origin, or the probe push did not finish in 30 s. |
 | `publication: warning: Origin kept the probe ref <ref>: …` | Origin accepted the probe ref but did not delete it. The line names the delete command. |
 
 The line does not fail doctor.
 
-**A remote that cannot hold a run.** Doctor runs the probe before its other checks. When origin refuses the probe
-push, the first line of doctor is:
+**A remote that cannot hold a run.** Doctor runs the probe before its other checks, with the branch mirror as `start`
+would try it. When origin refuses the probe push, and the branch mirror is not allowed or origin refuses it too, the
+first line of doctor is:
 
 `remote: missing: this remote cannot hold a run. <the probe's reason> So adlc-next start refuses here with publication-refused. Fix: <the probe's next action>`
 
 - The `publication: missing` line keeps its place. Doctor runs the probe once for both lines.
+- When the config turned the branch mirror off, the line ends with how to allow it.
 - Any other probe result adds no remote line.
 - The line does not fail doctor.
 
 When `commit.gpgsign` is set, doctor prints a `git-signing: note:` line after the prerequisite checks.
+
+**Signing-email warning.** When `.adlc/config.json` has `signing.mode` `git` and a `signing.emailDomain`, doctor
+compares `git config user.email` with the domain, as the gate does. A mismatch or an unset email prints a
+`git-signing: warning:` line after the prerequisite checks. The line names the email and the domain, and ends with
+`Fix: git config user.email <name>@<domain>, …`.
+
+- Doctor prints no line when signing is `unsigned`, when no domain is set, or when the config cannot be read.
+- The line does not fail doctor. `git-signing: ok` keeps its meaning: git has a signing key.
 
 **Signing-key note.** The `signing: note:` line names the signing-key limit of §8 (Not a security boundary). It then
 names the key that git signs with, from `user.signingkey` and `gpg.format`, and ends with
@@ -4698,24 +4717,55 @@ uses the same settlement loop as eval mode (§7.5), with `by: policy`.
 - Every other question stays with a person. The policy never answers `accept`, `restart` or `stop`, and never waives
   a step.
 - A gate whose value is `grant` needs a person, unless the run holds a valid grant that names it (§12, "Run
-  grants"). Then the policy settles it as a `policy` gate.
+  grants"). Then the rules settle it as a `policy` gate, and the model approver must also approve it (see "The model
+  approver" below).
 - The policy reads only the run's base: `.adlc/config.json` and the policy file that it names, as the gate does (§10).
   A section only in the working tree decides nothing.
 - A `paths` entry caps each human gate for a change under its globs. The core matches the paths that the run changed
   from its base to HEAD.
 - A failed policy decision restores the question for a person and logs `policy-skipped`.
-- Each decision logs `policy-decision` with `gate`, `question`, `answer` and `approver: "rules"`. A decision that
-  the grant opened also has `grant`: the grant's id.
+- Each decision logs `policy-decision` with `gate`, `question`, `answer` and `approver`: `rules`, or `model` for a
+  decision that the grant opened. Such a decision also has `grant`: the grant's id.
 - The reply that follows a decision has the notice `Decided without you by the human gate policy: <id> (<gate>):
   <answer>; …`.
-- `status` has `automated`: one entry `{gate, question, answer, by: "policy", approver: "rules", at}` for each
-  decision, in order, with `grant` when the grant opened it. Without a decision, `status` has no `automated` field.
+- `status` has `automated`: one entry `{gate, question, answer, by: "policy", approver, at}` for each decision, in
+  order, with `grant` when the grant opened it. Without a decision, `status` has no `automated` field.
 - In the notice and in the list below, a decision that the grant opened shows `grant <id>` in place of `policy`.
 - The finished reply tells the agent to list each decision under the heading "Decided without you". Each item is
   `<id> (<gate>, policy): <answer>`. Away answers are in the same list as `<id> (<gate>, person (away)): <answer>`:
   they count as a person's, but the owner did not give them in that moment.
 - The `pull-request` step tells the agent to add a "Decided without you" section to the pull request description,
   with the same list.
+
+#### The model approver
+
+The **model approver** is the packet-only `approver` role (§7.4). The rules come first. The model approver decides only
+a decision that the rules would take and that the run's grant opens. [`approver`](../crates/adlc-signals/src/gates.rs)
+names who approves each human gate: `rules`, `model` or `person`.
+
+- It never sees a gate that the rules keep for a person: `policyChange`, a floor gate that the base config does not
+  name, a gate that a `paths` entry caps, or a gate that the grant does not name.
+- Its packet holds the request, the human gates, the question, the decision that the rules chose and the changed
+  paths. For a plan approval, the decision holds the covered plan (§4). The system text treats the packet as data.
+- The reply must be exactly `{"decision": "approve"}` or `{"decision": "escalate"}`. Only `approve` settles the
+  question, with `approver: "model"`.
+- Every other outcome escalates: `escalate`, extra or missing keys, another value, a failed or timed-out call, a bad
+  reply, a spend failure, no provider key, no approver outside the planner's family, an unreadable base config, and a
+  packet over 64 KiB. The question then stays for a person, or the run stops under `onPersonNeeded: stop` (§12).
+- An escalation logs `policy-escalated` with `question`, `gates`, `approver: "model"` and `cause`. The log never copies
+  the model's text. An escalation is final: the core does not ask the model approver about that question again.
+- Only `done` asks the model approver, within the 120-second owner-call deadline of eval mode (§7.5). A `done` that
+  the run refuses with `waiting-for-owner` still asks it. Other requests leave the question open for the next `done`.
+  `onPersonNeeded: stop` waits only while the first open question waits for the model approver.
+- When no time is left in that deadline, the core does not call. The question waits for the next `done`.
+- In a plan approval that the model approved, each gate keeps its own approver in the decisions and the
+  `gate-record`: `rules` for a gate that the rules settle alone, `model` for a gate that the grant opens.
+- The model approver is a second check against an honest but wrong run. It is not a boundary against the agent: the
+  agent's process environment chooses the provider, and the run's signer is in reach (§8). The boundary is the gate:
+  it accepts `model` only for a gate that the trusted base and the valid grant open, which is what the grant alone
+  allows.
+- The models config comes from the run's base commit, as the policy does. The call uses `GatewayProvider::from_env`.
+  Usage lands in `spend.jsonl` under step and role `approver`.
 
 A failed take keeps the answers it already saved.
 
@@ -6239,6 +6289,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
 | `premortem` | Direct call with a key; a fresh-context subagent without one | cheap | A provider, or the harness | At most 3 spec ambiguities or failure causes, by signal |
+| `approver` | Direct call | mid, from a model family other than the planner's | A provider | Approving or escalating a human gate decision that a person's grant opens (§7.2, "The model approver") |
 | `judge` | Direct call | System One endpoint for signals and chat approval, else Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals and chat approval |
 | `eval-owner` | Direct call, eval only | Model pinned in the startup eval config, no model fallback, at most the cheap call limit, no effort override | A provider | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
 | `advisor` | Not built yet. Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
@@ -6264,6 +6315,8 @@ The advisor call for an away owner uses the same `owner.away` setting and may an
 - The receiver returns a short result, not a transcript. The core checks the result itself before the run moves on.
 - A role that only reads a packet may run through a provider or through the harness. A role that reads or changes
   the repository runs through the harness.
+- The approver never shares the planner's family. An unpinned approver moves to the next model of its strength from
+  another family. A pinned approver in the planner's family, or no such model, means a person decides.
 - An unpinned reviewer moves to another configured model family when it shares the builder's family. A pinned model
   stays. The run output and doctor then show an advisory note. When only one family is available, the statement says
   so.
@@ -7276,8 +7329,8 @@ When `hook.mjs` cannot run the core, it applies the rule of "When the core canno
   `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS and
   `C:\Program Files\ClaudeCode\managed-settings.json` on Windows.
 
-When none of them names `adlc-next`, doctor prints nothing for Claude Code. Otherwise it prints one line, and the line
-does not fail doctor. A hook runs an event only when all of these are true:
+Doctor always prints one `claude-code-hooks:` line, and the line does not fail doctor. When none of the files names
+`adlc-next`, the line says `not installed`. A hook runs an event only when all of these are true:
 
 - No file sets `disableAllHooks` to `true`.
 - Its group has no matcher, an empty matcher or `*`.
@@ -7288,6 +7341,8 @@ does not fail doctor. A hook runs an event only when all of these are true:
 
 The line is one of:
 
+- `claude-code-hooks: not installed. …` when no file names `adlc-next`. The line says that a person runs
+  `adlc-next enable` before the Claude Code session starts.
 - `claude-code-hooks: ok (<files>)` when the files together run all three events.
 - `claude-code-hooks: not active: disableAllHooks is true in <file>…` when a file turns the hooks off.
 - `claude-code-hooks: not active: <Claude Code event>: <reason>; … in <files>. Fix: …` when a hook names
@@ -8706,6 +8761,26 @@ The core keeps one set of refs per ticket.
 
 `<shard>` is the first two hex characters of the SHA-256 of the ticket id. A normal clone downloads none of these refs.
 
+#### The branch mirror
+
+Some remotes refuse every ref outside `refs/heads/*`. A run on such a remote publishes to the branch mirror instead.
+
+- The branch mirror of `refs/adlc/<rest>` on origin is `refs/heads/adlc/<rest>`. Examples are
+  `refs/heads/adlc/cert/<ticket id>` and `refs/heads/adlc/evidence/<shard>/<ticket id>`.
+- Local refs always stay under `refs/adlc/`. Only the name on origin changes.
+- A run's publication namespace is `refs/adlc/*` or the branch mirror. `start` chooses it once (§9.3). The run never
+  changes it.
+- The mirror holds the same commits as the canonical refs. The trust rules of §9.3 and §10 do not change.
+- A normal clone downloads the mirror, because it is under `refs/heads/*`.
+- A workflow that runs on every push also runs on the mirror. Teams add `branches-ignore: ['adlc/**']` to such
+  workflows. A workflow with a `branches` filter that leaves out `adlc/**` needs no change.
+- A local or remote branch named `adlc` blocks the mirror. The probe then refuses.
+
+A remote that accepts only one branch, such as a session branch, can hold neither namespace. A route that carries the
+evidence on the working branch is possible but not built. Its branch tip would be a commit with the change's tree and
+the certificate as a second parent. A rebase merge would copy the statement commits to the base branch. On such a
+remote, run the agent where origin accepts `refs/adlc/*` or `refs/heads/adlc/*`.
+
 ### 9.2 A statement
 
 The shape follows the in-toto statement format, so standard tools can read it:
@@ -9236,14 +9311,17 @@ committer email is in the organisation's email domain. The project stores no key
 - The run log also gets a `plan-approved` event with `source`, `commit`, `planCommit` and `digest`. `planCommit` is
   the repository HEAD at approval (§4).
 - A `plan-approval` without exactly one `person` actor is evidence only (`approval-by-run`).
-- Approval binds the ticket, the preceding statement, and two evidence entries, in this order:
-  `{name: "approved-plan", digest: Covered::hash()}` and `{name: "approved-checks", digest: <checks digest>}`. Changed
-  covered text voids the approval.
+- Approval binds the ticket, the preceding statement, and three evidence entries, in this order:
+  `{name: "approved-plan", digest: Covered::hash()}`, `{name: "approved-checks", digest: <checks digest>}` and
+  `{name: "approval-schema", digest: "adlc.approval/3"}`. Changed covered text voids the approval.
+- The `approval-schema` entry names the schema of the `approved-plan` digest (§4, "Approval schema"). Its `digest`
+  field holds the schema name, not a hash.
 - The checks digest is [`checks_hash`](../crates/adlc-ticket/src/approval.rs) of `spec.md` at approval. It is SHA-256
   over `adlc.approved-checks/1`, the number of checks, and each check's number and command in number order. Each part
   is prefixed with its length.
-- An approval written before `approved-checks` existed has only `approved-plan`. Any other evidence shape is not a
-  plan approval of the current text.
+- An approval written before `approved-checks` existed has only `approved-plan`. An approval written before
+  `approval-schema` existed has `approved-plan` and `approved-checks`. Both older shapes stay valid. Any other evidence
+  shape is not a plan approval of the current text.
 - The approval's `signals` field records the run's signals at approval. These are the signals that the approval
   covers. An existing-work approval always records `existing-work`.
 - An older approval records only `existing-work`, or no signal. So it covers no `trust-root-change` or
@@ -9256,10 +9334,12 @@ for plan approval.
 - A waiver without exactly one `person` actor is evidence only (`waiver-not-by-person`).
 - An express or run waiver does not exist. The express lane never waives a step.
 
-A policy approval (§6) carries `Adlc-Actor: policy`, then `Adlc-Approver: rules`, before `Adlc-Signer`. It has no
-approval source. The run's signer signs it.
+A policy approval (§6) carries `Adlc-Actor: policy`, then `Adlc-Approver: rules` or `Adlc-Approver: model`, before
+`Adlc-Signer`. It has no approval source. The run's signer signs it.
 
-- `rules` is the only approver in this version. A missing, unknown or repeated `Adlc-Approver` names no approver.
+- `rules`: the rules settled every gate. `model`: the model approver approved after the rules, because the run's
+  grant opened a gate (§7.2, "The model approver").
+- A missing, unknown or repeated `Adlc-Approver` names no approver.
 - The core writes `policy` only for a decision of the human gate policy. It never writes `person` for one.
 - A policy approval is evidence only (`approval-by-policy`), unless the verifier allows it. The gate allows it only
   when the base policy lets the rules settle every plan-approval gate of the change, or the run's valid grant opens
@@ -9310,9 +9390,14 @@ Rules:
   retries still publish.
 - A checked step's retry still attempts publication.
 - Unchanged refs need no push.
+- Publication pushes each local `refs/adlc/…` ref to its name in the run's publication namespace (§9.1).
 - A failed push names the refs that origin refused and their ref family, after git's own output. When git names no
   single ref, every ref in the push counts as refused. When a refused ref is under `refs/adlc/`, the refusal says that
-  origin must accept pushes to `refs/adlc/*`.
+  origin must accept pushes to `refs/adlc/*`. When a refused ref is under `refs/heads/adlc/`, it names
+  `refs/heads/adlc/*`.
+- The core only fast-forwards a branch mirror. It never forces one. When origin's mirror is not an ancestor of the
+  local ref, publication pushes nothing. The refusal names the mirror and both commits. Its next action is to check
+  who moved the mirror, and to delete it on origin only when its commits are obsolete.
 
 #### The publication probe
 
@@ -9327,8 +9412,23 @@ publication probe finds this before planning starts.
 
 `start` runs the probe at its publication point when origin is configured, also when the run has no refs yet:
 
-- When origin refuses the probe push, `start` refuses with `publication-refused` for the owner. The refusal names
-  `refs/adlc/*` and the fix.
+- When origin refuses the probe push, and the branch mirror is allowed, the probe pushes a parentless commit with the
+  empty tree to `refs/heads/adlc/probe/<nonce>`, with the same pins. Then it deletes that ref. A branch push can start
+  push-triggered workflows, and they read the pushed tree, so the mirror probe never pushes `HEAD`.
+- The branch mirror is allowed unless `.adlc/config.json` in the working tree sets `publication.branchMirror` to
+  `false` (§12).
+- When origin accepts the mirror probe, the run's publication namespace is the branch mirror (§9.1). The `start` reply's
+  `notice` says so, and names `publication.branchMirror` to turn it off.
+- When origin refuses both probes, or refuses the first probe and the branch mirror is not allowed, `start` refuses with
+  `publication-refused` for the owner. The refusal names `refs/adlc/*` and the fix. When the probe tried the mirror,
+  the refusal also names `refs/heads/adlc/*`. When the config turned the mirror off, the next action also names
+  `publication.branchMirror`.
+- When origin keeps the mirror probe ref, for example because a ruleset blocks its deletion, the run still uses the
+  mirror. The notice names the kept ref.
+- When the mirror probe does not finish in time, the run stays on `refs/adlc/*`.
+- A run that already published under `refs/adlc/*` never moves to the mirror. `start` refuses instead.
+- A run branch named `adlc` or under `adlc/` refuses with `publication-refused` when the run would use the mirror. The
+  next action is to rename the branch.
 - When git cannot read origin, or the probe does not finish in time, `start` goes on. The first push that needs origin
   reports the error.
 - When a push URL uses SSH, `start` does not run the probe. So `start` never runs the SSH command.
@@ -9598,6 +9698,19 @@ URL credentials:
 A signature shows that a statement was not altered. It cannot show that a statement is missing. So the gate copies
 every statement it has verified to a place only CI can write. The gate fails when a statement it saw before is gone.
 
+Anyone who can push to origin can move or delete `refs/adlc/*`. A host's branch rules cannot protect that namespace. The
+branch mirror (§9.1) can be protected, within limits:
+
+- A chain only grows, so the core only fast-forwards the mirror.
+- A ruleset on `adlc/cert/**`, `adlc/evidence/**` and `adlc/reviewed/**` that blocks deletion and force push stops
+  anyone from rewinding or removing a mirror after it is published. This includes an agent that can push to origin.
+- The ruleset leaves out `adlc/probe/**`, so the probe can delete its ref. It must let the run's pusher create and
+  fast-forward the protected branches.
+- The ruleset protects only runs that published to the mirror. The gate does not know which name a run used. An
+  agent that can push can still delete a canonical `refs/adlc/cert/<ticket id>` and create a mirror with another
+  signed chain. The other chain must still pass every check of §10.
+- Adding a canonical ref next to a protected mirror only makes the gate refuse with `publication-split`.
+
 Not built yet: this protection. The gate status comment reports it as not checked.
 
 `verify --chain` covers one case without it. A chain whose tip is not a closing statement is `incomplete` (§7.3).
@@ -9610,7 +9723,15 @@ steps:
 1. Computes the signals from the diff.
 2. Finds the ticket in the pull request's files, or finds none. A stacked pull request has its own rule (see "Stacked
    pull requests" below).
-3. Fetches the certificate ref and verifies every signature against the allowed signers.
+3. Fetches the certificate ref and verifies every signature against the allowed signers. It reads only two
+   fixed names from origin's own repository, built from the ticket id:
+   - It lists `refs/adlc/cert/<ticket id>` and its branch mirror `refs/heads/adlc/cert/<ticket id>` (§9.1) in one
+     read.
+   - When only one exists, it reads that one. When both name the same commit, it reads it.
+   - When both exist and name different commits, it fails closed with `publication-split`. It reads neither chain.
+     The `publication.*` vectors pin this choice.
+   - When the ref moves between the listing and the fetch, it fails closed.
+   - The evidence ref `refs/adlc/evidence/<shard>/<ticket id>` follows the same rules.
 4. Checks the chain:
    - It has a passing statement for every step the signals require, or a valid waiver of a `not-run` step (see
      "Waived steps" below).
@@ -9759,11 +9880,14 @@ The gate checks each decision of the human gate policy (§12) against the effect
 - A plan approval with `Adlc-Actor: policy` counts as an owner approval only when every plan-approval gate of the
   gate's signals has the value `policy`, or the value `grant` and the run's valid grant names it ("Run grants at
   the gate" below). `gate-policy-change` maps to `policyChange`, which is always `person`.
-- The approval must name the approver `rules` (`Adlc-Approver`).
+- The approval must name the approver `rules` or `model` (`Adlc-Approver`). A `model` approval also needs a
+  plan-approval gate that the run's valid grant opens.
 - The closing statement must carry a `gate-record` when the policy approved the plan, or when a ticket decision is
   `by: policy`. The record must list the approval and each such decision.
-- Each decision in the record must have the approver `rules` and a gate whose value is `policy`. A decision of a
-  `grant` gate must name the run's valid grant, and the grant must name the gate.
+- Each decision in the record must have the approver `rules` or `model`, and a gate whose value is `policy`. A
+  decision of a `grant` gate must name the run's valid grant, and the grant must name the gate.
+- The approver `model` counts only for a `grant` gate that the run's valid grant opens. It never counts for a gate
+  that the rules settle alone.
 
 A violation fails the check in `warn` and in `enforce`. The finding names the human gate and ends with "a person must
 decide in a new run", or "a person must approve the plan in a new run" for an approval. When a `paths` entry caps the
@@ -9781,8 +9905,8 @@ Human gates: 1 decided by a person, 2 by the policy.
 Decided by the human gate policy (`rules`): `planApproval.unclear-request` for `approval-0123456789ab`: `approve`
 ```
 
-With a grant decision, the counts end with `, <n> under grant <id>`, and the decision's line names the grant:
-``Decided by the human gate policy (`rules`, grant `<id>`): …``.
+With a grant decision, the counts end with `, <n> under grant <id>`, and the decision's line names its approver and
+the grant: ``Decided by the human gate policy (`model`, grant `<id>`): …``.
 
 #### Run grants at the gate
 
@@ -9852,18 +9976,34 @@ Plan approval freezes the Appendix checks (§4). The gate reads the latest passi
 
 The gate compares the `approved-plan` digest with the plan at head: the spec at head and the ticket at head (§4).
 
-| `approved-plan` | Result |
-|---|---|
-| Equals the schema 3 digest | The approval covers the plan |
-| Equals the schema 2 digest, statement `time` before `2026-12-08T00:00:00Z` | The approval covers the plan |
-| Any other digest or time | A finding: the approval does not cover the plan |
+| `approval-schema` | `approved-plan` | Result |
+|---|---|---|
+| None, or `adlc.approval/3` | Equals the schema 3 digest | The approval covers the plan |
+| None, or `adlc.approval/2` | Equals the schema 2 digest, statement `time` before `2026-12-08T00:00:00Z` | The approval covers the plan |
+| `adlc.approval/N`, N above 3 | Any | A finding: the schema is newer than this gate |
+| Any | Any other digest or time | A finding: the approval does not cover the plan |
+
+The finding for a newer schema names the schema and the gate as the thing to update:
+
+```text
+Approval schema adlc.approval/4 is newer than this gate; update adlc-next on the gate.
+```
 
 - The cutoff is `APPROVAL_V3_SINCE` in [`checks.rs`](../crates/adlc-gate/src/checks.rs). Approvals from that time on
   must cover the ticket's `tests` field.
 - A `time` that is not `YYYY-MM-DDTHH:MM:SSZ` is never before the cutoff.
 - The same rules apply to the plan approval that a config-only exception reads (§6).
-- The conformance checks are `a_schema_2_plan_digest_passes_only_before_the_cutoff_contract` and
-  `a_tests_change_after_approval_fails_the_gate_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+- N is a decimal number without leading zeros. Any other schema name gives the finding that the approval does not
+  cover the plan.
+- The rules are [`plan_verdict`](../crates/adlc-ticket/src/approval.rs).
+  [The approval evidence vectors](../conformance/vectors/signing/approval-evidence.jsonl) pin the old and the new
+  evidence shapes. The check is `approval_evidence_vectors_contract` in
+  [`approval.rs`](../crates/adlc-ticket/tests/approval.rs).
+- The conformance checks are `a_schema_2_plan_digest_passes_only_before_the_cutoff_contract`,
+  `a_tests_change_after_approval_fails_the_gate_contract`,
+  `approval_evidence_that_names_its_schema_passes_contract`,
+  `a_digest_of_another_schema_than_the_named_one_fails_contract` and
+  `a_newer_approval_schema_names_the_gate_update_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
 
 The finding for changed checks is:
 
@@ -11086,6 +11226,18 @@ refuse with `.adlc/config.json`, the key and the action to fix it.
 Tokens only add to the built-in markers (§6). The core uses both the config of the run base and the config of the
 working tree. Other keys under `pullRequest` refuse `config` with the key and its fix.
 
+#### Repository `publication.branchMirror`
+
+`.adlc/config.json` may hold `{"publication":{"branchMirror":false}}`. It turns the branch mirror off (§9.1). Then a
+remote that refuses `refs/adlc/*` refuses `start`.
+
+- Absent, or `true`, allows the mirror.
+- Any other value, or another key under `publication`, refuses `start` with `config`. The error names the key and its
+  fix.
+- `start`, `init` and doctor read the working tree's config.
+- The key steers only the core. It is not a security control: the gate does not read it and accepts either name
+  (§10). Not built yet: a gate setting, read from the trusted base, that pins one name.
+
 #### Repository `signals`
 
 `.adlc/config.json` may hold `"signals": {"sensitive-code": {"paths": []}, "trust-root-change": {"paths": []}}`.
@@ -11119,8 +11271,8 @@ optional.
 
 `humanGates` says which run decisions need a person. A **human gate** is one such decision (see the
 [glossary](glossary.md)). It is not the pull request gate of §10. The core reads and shows the section, and raises
-`gate-policy-change` (§5). The rules settle a human gate whose value is `policy` (§7.2, "Policy answers"). A person
-settles the others.
+`gate-policy-change` (§5). The rules settle a human gate whose value is `policy` (§7.2, "Policy answers"). A
+`grant` gate that a person's grant opens needs the rules and then the model approver. A person settles the others.
 
 `.adlc/config.json` and the organisation policy file may each hold:
 
@@ -11145,7 +11297,7 @@ Values, from the most to the least supervised:
 | Value | Meaning |
 |---|---|
 | `person` | A person settles the human gate. |
-| `grant` | The run settles it when it holds a valid grant that names it ("Run grants" below). Without one, a person settles it. |
+| `grant` | The run settles it when it holds a valid grant that names it ("Run grants" below): the rules, then the model approver. Without such a grant, or when the model approver escalates, a person settles it. |
 | `policy` | The rules settle it. Answers and approvals are `by: policy`, never `person`. |
 
 The human gates, in the order of the table, with the value of each level preset:
@@ -11269,7 +11421,7 @@ the clone.
   gate, and a floor gate never moves.
 
 In a run that holds a grant, the policy settles a human gate when its value is `grant` and the grant's scope names
-it, as it settles a `policy` gate (§7.2, "Policy answers"). The core checks the grant again before each decision, at
+it: the rules first, as for a `policy` gate, then the model approver (§7.2, "The model approver"). The core checks the grant again before each decision, at
 the current time. A grant that no longer holds opens nothing. The run base's `max`, the organisation `max` and the
 `paths` caps apply first, so a grant never opens a gate whose value is `person`. The policy settles only questions,
 handovers and plan approvals. A grant does not waive a step or decide another floor gate in this version.
@@ -11595,8 +11747,8 @@ A file that parses with an invalid `signing` section is refused.
 
 #### Models
 
-The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`, `second-opinion`, `premortem` and
-`judge`.
+The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`, `second-opinion`, `premortem`,
+`approver` and `judge`.
 
 - A role points to a strength (`cheap`, `mid`, `frontier`) or to a model.
 - A role object has `strength` or `model`, an optional `effort` and an optional `fallback`.
@@ -11653,6 +11805,39 @@ config (§7.5). No repository strength or effort override applies to it.
   - The lock is best effort. When the core cannot open or take the lock file, it prints a warning and runs the
     check without the lock. `doctor` prints a `machine-lock: warning` line when it cannot open the lock files.
   - The lock is released when the check ends, before a judge reads the diff.
+
+#### The run's writer
+
+Each save of `state.json` records the core build that wrote it, in `writer`:
+
+- `version`: the core version, such as `0.1.0-alpha.6`.
+- `build`: the build identity. It is the version plus the build commit (`+commit.<sha>`), or plus a fingerprint of the
+  binary (`+binary.<hash>`) when the build has no commit. The mutation cache key uses the same identity
+  ([`binary_version`](../crates/adlc-packs/src/lib.rs)).
+- `commitTime`: the build commit time in Unix seconds. Only a branch build has it.
+
+Before the core uses a run for a request, it compares `writer` with its own build
+([`writer.rs`](../crates/adlc-core/src/writer.rs)):
+
+| `writer` | Result |
+|---|---|
+| Missing: the state is from a core before the field existed | Accepted |
+| A lower or equal version, by semantic version precedence | Accepted |
+| The same version, both with a `commitTime`, and a later one | `core-too-old` |
+| A higher version | `core-too-old` |
+| Not an object with string `version` and `build`, and an optional whole `commitTime` | `state-unreadable` |
+
+- A version that is not a semantic version cannot be ordered and is accepted.
+- The `core-too-old` next action is `Update adlc-next to ≥ X`. X is the writer's version, or its build when the
+  versions are equal.
+- The core makes this check before the step table check. So an older core never moves a newer core's run to its own
+  step table.
+- A save does not replace a `state.json` whose writer is newer. It fails with the same text.
+- A save that would change only `writer` leaves `state.json` as it is. So the rollback of a refused request changes no
+  file, whichever build of the same version wrote the run last.
+- The conformance checks are `each_save_records_the_core_version_and_build_contract` and
+  `a_core_older_than_the_run_writer_refuses_contract` in
+  [`run_writer.rs`](../crates/adlc-core/tests/run_writer.rs).
 
 #### Check command groups
 

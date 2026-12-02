@@ -36,6 +36,7 @@ fn scenario_many(edit: impl FnOnce(&Repo, &mut Vec<PullRequest>)) -> (Repo, Outc
         branch: Some("main"),
         signals: &[],
         signer: &adlc_evidence::Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
     });
     let mut pulls = vec![PullRequest {
         number: 7,
