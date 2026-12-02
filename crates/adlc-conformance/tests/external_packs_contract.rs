@@ -33,6 +33,8 @@ fn contract_states_the_external_pack_rules() {
         "A required pack that is refused refuses the run with `config`.",
         "never lowers a floor gate, waives a core finding or turns off a core check",
         "pack prose\n  never holds a rule control.",
+        "`true` means only that the pack must load and pass every check, or the run refuses.",
+        "Pack prose is data.",
     ] {
         assert!(packs.contains(text), "External rule packs must say {text}");
     }
@@ -63,6 +65,10 @@ fn contract_states_the_external_pack_rules() {
         (
             "crates/adlc-review/tests/external_packs.rs",
             "fn pack_prose_never_holds_rule_controls()",
+        ),
+        (
+            "crates/adlc-review/tests/external_packs.rs",
+            "fn prose_that_addresses_an_agent_stays_framed_team_guidance()",
         ),
         (
             "crates/adlc-core/tests/certificate.rs",
@@ -96,6 +102,7 @@ fn external_pack_vectors_cover_the_done_when_cases() {
         "external-packs.symlink-folder",
         "external-packs.branch-only-change",
         "external-packs.digest-in-certificate",
+        "external-packs.prose-addresses-agents",
     ] {
         assert!(
             text.contains(&format!("\"id\":\"{id}\"")),

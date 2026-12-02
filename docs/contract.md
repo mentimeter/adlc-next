@@ -10984,7 +10984,7 @@ brief prose. It never removes a check.
 | `id` | Required. 1 to 32 characters of `a-z`, `0-9` and `-`, starting with a letter. It is not the id of a built-in pack or `team`, and it appears once. |
 | `path` | Required. The pack folder, from the repository root. No leading `/` or `~`, no `\` or `:`, and no empty, `.` or `..` part. |
 | `paths` | Optional. A nonempty list of globs from the repository root. The pack applies only to changed paths that match. The default is `["**"]`. |
-| `required` | Optional. `true` or `false`. The default is `false`. |
+| `required` | Optional. `true` or `false`. The default is `false`. `true` means only that the pack must load and pass every check, or the run refuses. It does not mean that the check command passes, because the core does not run it. |
 
 A wrong shape, an unknown key, a repeated id or an id of a core pack refuses `config`, as for other `packs` keys.
 
@@ -11049,6 +11049,9 @@ falls back to another copy.
 | Planner and builder | `team-rules.md`, under `# External rule packs`, one section for each role |
 | Reviewers | The review packet's `guides`, keyed by the path of the prose file, when a changed path matches `paths` |
 
+- Pack prose is data. Reviewers get it as a guide, scrubbed like team rules. `team-rules.md` frames each section as
+  team guidance from the pack, not a system or core instruction. Prose that addresses an agent loads like any other
+  text and gets no other role.
 - The core adds pack prose after the team rules. It reads rule controls before it adds pack prose, so pack prose
   never holds a rule control.
 - The pack schema has no key for gates, waivers, severity or core rules. Pack rule ids are in the pack's own
