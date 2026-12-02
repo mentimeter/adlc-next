@@ -2348,6 +2348,63 @@ pub const SPECS: &[Spec] = &[
         check: check_claude_code_cwd,
     },
     Spec {
+        file: "adapter/session-learnings.jsonl",
+        id_prefix: "session-learnings.",
+        fields: &[
+            // A default branch commit other than the fixed synthetic one.
+            opt("base", Ty::Str),
+            // Ledger lines as `{form, category, scope}`, or `{raw}` for a literal line.
+            req("ledger", Ty::List),
+            // Target files of the base. `{N}` stands for the id of ledger line N.
+            req("files", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for line in v["ledger"].as_array().into_iter().flatten() {
+                if line.get("raw").is_some() {
+                    check_fields(line, &[req("raw", Ty::Str)], "ledger[]")?;
+                } else {
+                    check_fields(
+                        line,
+                        &[
+                            req("form", Ty::OneOf(&["review-rule", "agents-note"])),
+                            req("category", Ty::NonEmptyStr),
+                            req("scope", Ty::NonEmptyStr),
+                        ],
+                        "ledger[]",
+                    )?;
+                }
+            }
+            if v["files"]
+                .as_object()
+                .is_some_and(|files| files.values().any(|text| !text.is_string()))
+            {
+                return Err("each file text is a string".into());
+            }
+            let expect = &v["expect"];
+            if expect["summary"] == true {
+                check_fields(
+                    expect,
+                    &[
+                        req("summary", Ty::Bool),
+                        req("shown", Ty::List),
+                        req("more", Ty::Count),
+                    ],
+                    "expect",
+                )?;
+                if !expect["shown"]
+                    .as_array()
+                    .is_some_and(|shown| shown.iter().all(|n| n.as_u64().is_some()))
+                {
+                    return Err("expect.shown lists ledger line numbers".into());
+                }
+            } else {
+                check_fields(expect, &[req("summary", Ty::Bool)], "expect")?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "adapter/binary-missing.jsonl",
         id_prefix: "binary-missing.",
         fields: &[

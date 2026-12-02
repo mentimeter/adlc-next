@@ -8333,7 +8333,7 @@ prints the core's output unchanged. The core holds the mapping:
 
 | Hook event | Claude Code event | Request to the core | Hook output |
 |---|---|---|---|
-| `session-start` | `SessionStart` | None | Context for the agent, lines in `CLAUDE_ENV_FILE`, and the session-start record |
+| `session-start` | `SessionStart` | None | Context for the agent with the merged learnings, lines in `CLAUDE_ENV_FILE`, and the session-start record |
 | `pre-tool-use` | `PreToolUse` | `tool-before` | Nothing for `allow`; a `deny` decision with the reason and the next action |
 | `stop` | `Stop` | `turn-ended` | Nothing, or a `block` decision whose reason is the nudge |
 
@@ -8429,6 +8429,32 @@ A subagent shares the shell environment of its parent, and `ADLC_NEXT_SESSION` n
 
 The next action names the command with the child session. The command line then runs the verb as the child session. The `tool-before` call of the hook records its parent. Run-bound actions then require the holder
 or an ancestor, as for any child session.
+
+#### Merged learnings at session start
+
+The `session-start` context ends with a short summary of the repository's **merged learnings**: the ledger lines of
+"Propose learnings: `adlc-next learn propose`" (§7.1) whose target file still holds them. The summary delivers only.
+It is never a gate, and it never changes the hook's exit code or the rest of its output.
+
+The core reads the summary from the committed tree of the default branch commit (§9.3), never from the working tree
+or the current branch. So a learning shows from the first session start after it merges.
+
+| Rule | Value |
+|---|---|
+| Source | `.adlc/learnings/ledger.jsonl` and the target files of the default branch commit |
+| A rule holds | Its target `REVIEW.md` has the line `` ## Learned rule `<id>` `` |
+| A note holds | A line of the learned section of `AGENTS.md` starts with `` - `<id>`: `` |
+| Order | Ledger order. A repeated id shows once |
+| Cap | At most 10 learnings and 1200 bytes. One last line counts the learnings that do not fit |
+| Freshness | The first line names the first 12 hex digits of the default branch commit |
+
+- Each line comes from a fixed template and the checked ledger fields `id`, `form`, `category`, `scope` and `target`.
+  It never holds finding text, evidence references or text copied from a target file.
+- The finished summary must pass the prose checks of "The sanitizer" (§7.1).
+- No summary shows when any of these is true: no learning holds; there is no default branch or no ledger; a ledger
+  line breaks the schema; the ledger is over 256 KiB; the summary fails a check; or a read fails.
+- The OpenCode adapter has no session-start hook, so it shows no summary.
+- The [session-learnings vectors](../conformance/vectors/adapter/session-learnings.jsonl) pin which learnings show.
 
 #### The `adlc_next` MCP tool
 
