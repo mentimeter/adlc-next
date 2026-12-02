@@ -9384,14 +9384,16 @@ The guard has these rules for this route, in every step:
   passes a Claude Code hook event to a script or a renamed program".
 
 The rule for an unread name reads any place, because a value can expand to more than one word, such as
-`adlc-next --session`. So it also denies forms such as `$CARGO update`; the next action is to write the program name.
+`adlc-next --session`. So it also denies some ordinary commands in the steps that write. The common ones are
+`$CARGO update`, `$NPM update`, `$GIT archive` and `$CLAUDE mcp`. The next action is to spell the program literally.
 A variable with known literal values on the line is read as those values first, so `a=cargo; $a update` stays allowed.
 
 These rules read the command, not the files it runs. Known limits:
 
 - In a step that lets the agent write and run files, a script, a test or a build file can run `adlc-next hook` with a
   forged input. So can a copy of `hook.mjs` that sets its event in its own text. The guard does not read the files
-  that a command runs. The steps that wait for the owner allow only reads, so these forms are denied there.
+  that a command runs. The steps that wait for the owner, `plan-approval` included, allow only reads, so these forms
+  are denied there.
 - A command whose verb is also unread, such as `$CORE $VERB`, passes in a step that lets the agent write and run
   files.
 - `stop` and `dashboard` are not reserved words for an unread name, so `"$DOCKER" compose stop web` stays allowed. The
