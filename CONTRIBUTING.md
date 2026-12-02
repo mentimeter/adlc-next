@@ -73,6 +73,8 @@ The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `sig
 - A pull request skips the Rust jobs when it changes only Markdown files under `docs/`, Markdown files at the root, or
   files under `apps/`. A path that a Rust file under `crates/` names still runs them.
 - A push to `main`, a merge queue run and a manual run always run every job.
+- The `site` job builds the [website](apps/site/README.md) when a pull request changes a path that the site reads:
+  `apps/`, `docs/`, the pnpm workspace files, lint rule data or a schema. It is not a required check.
 - The required checks are `rust (ubuntu-latest)` and `secret-scan`. They run on every event and always report. When
   the Rust jobs skip, `rust (ubuntu-latest)` passes and says why.
 

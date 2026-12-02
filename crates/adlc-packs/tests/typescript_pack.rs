@@ -696,6 +696,80 @@ fn typescript_missing_installed_tools_names_install_or_override_action() {
     );
 }
 
+/// A scenario whose `src` folder is a nested package, with the shipped type check, at `static-checks`.
+fn nested_static_checks(label: &str, tool: Option<&str>) -> (Scenario, Verdict) {
+    let s = Scenario::with_files(
+        label,
+        false,
+        "node --version",
+        json!({}),
+        &[
+            (
+                "src/package.json",
+                "{\"name\":\"nested\",\"private\":true}\n",
+            ),
+            ("src/.gitignore", "node_modules/\n"),
+        ],
+    );
+    if let Some(tool) = tool {
+        let path = s.top.join("src/node_modules/typescript/bin/tsc");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, tool).unwrap();
+    }
+    s.change_source("\n// Changed source.\n");
+    s.built();
+    let outcome = steps::static_checks(&s.ctx());
+    (s, outcome)
+}
+
+#[test]
+fn static_checks_refuse_a_missing_nested_tool_and_name_the_package() {
+    if !support::needs_node(
+        "static_checks_refuse_a_missing_nested_tool_and_name_the_package",
+        false,
+    ) {
+        return;
+    }
+    let (_s, outcome) = nested_static_checks("static-nested-missing", None);
+    let Verdict::Setup { message, next } = outcome else {
+        panic!("expected setup, got {outcome:?}");
+    };
+    for text in [
+        "typescript/typecheck",
+        "nearest package of `src/shipping.ts` is `src`",
+    ] {
+        assert!(message.contains(text), "{message}");
+    }
+    assert!(next.contains("Install them in the `src` folder."), "{next}");
+    assert!(next.contains("staticChecks"), "{next}");
+    assert!(!next.contains("repository root"), "{next}");
+}
+
+#[test]
+fn static_checks_run_the_shipped_type_check_in_the_nearest_package() {
+    if !support::needs_node(
+        "static_checks_run_the_shipped_type_check_in_the_nearest_package",
+        false,
+    ) {
+        return;
+    }
+    let (s, outcome) = nested_static_checks(
+        "static-nested-tool",
+        Some(
+            "require('fs').appendFileSync(require('path').join(__dirname, 'ran.txt'), process.cwd() + '\\n');\n",
+        ),
+    );
+    assert_eq!(outcome, Verdict::Pass);
+    let ran = std::fs::read_to_string(s.top.join("src/node_modules/typescript/bin/ran.txt"))
+        .expect("the nested type check ran");
+    let first = std::path::Path::new(ran.lines().next().unwrap());
+    assert_eq!(
+        first.canonicalize().unwrap(),
+        s.top.join("src").canonicalize().unwrap(),
+        "the type check must start in the nested package"
+    );
+}
+
 #[test]
 fn static_override_skips_preflight_but_detects_a_missing_program_or_tool_output() {
     if !support::needs_node(

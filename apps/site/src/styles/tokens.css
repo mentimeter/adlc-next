@@ -1,0 +1,59 @@
+/*
+ * Design tokens of the site. Components and theme.css read only these variables.
+ * The values are placeholders written for this site. They do not come from a private design system.
+ * To change the look, change the values here.
+ */
+:root {
+  /* Color: a neutral scale and one accent. */
+  --adlc-color-ink: #14161c;
+  --adlc-color-ink-muted: #4a4f5c;
+  --adlc-color-paper: #ffffff;
+  --adlc-color-paper-raised: #f4f5f8;
+  --adlc-color-line: #dde0e7;
+  --adlc-color-accent: #3554d1;
+  --adlc-color-accent-soft: #e3e8fb;
+  --adlc-color-accent-strong: #22389a;
+  --adlc-color-danger: #b42318;
+  --adlc-color-success: #18794e;
+
+  /* Type: open-licence fonts from npm. Font files are never kept in git. */
+  --adlc-font-body: "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --adlc-font-mono: "JetBrains Mono Variable", ui-monospace, "SFMono-Regular", Menlo, monospace;
+
+  /* Type scale: a 1.2 ratio from 1rem. */
+  --adlc-text-xs: 0.833rem;
+  --adlc-text-sm: 0.9rem;
+  --adlc-text-base: 1rem;
+  --adlc-text-lg: 1.2rem;
+  --adlc-text-xl: 1.44rem;
+  --adlc-text-2xl: 1.728rem;
+  --adlc-text-3xl: 2.074rem;
+  --adlc-text-4xl: 2.488rem;
+
+  /* Spacing: a 4px grid. */
+  --adlc-space-1: 0.25rem;
+  --adlc-space-2: 0.5rem;
+  --adlc-space-3: 0.75rem;
+  --adlc-space-4: 1rem;
+  --adlc-space-6: 1.5rem;
+  --adlc-space-8: 2rem;
+
+  /* Radius. */
+  --adlc-radius-sm: 4px;
+  --adlc-radius-md: 8px;
+  --adlc-radius-lg: 16px;
+}
+
+/* The dark theme changes only the colors. Starlight sets data-theme on the root element. */
+:root[data-theme="dark"] {
+  --adlc-color-ink: #eceef3;
+  --adlc-color-ink-muted: #a9aebb;
+  --adlc-color-paper: #111318;
+  --adlc-color-paper-raised: #1a1d24;
+  --adlc-color-line: #2c303a;
+  --adlc-color-accent: #8ea2f5;
+  --adlc-color-accent-soft: #1e2850;
+  --adlc-color-accent-strong: #c3cdfa;
+  --adlc-color-danger: #f97066;
+  --adlc-color-success: #47cd89;
+}

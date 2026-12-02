@@ -1504,6 +1504,8 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
     ("steps.removal-adds-removal-check", &[]),
     ("steps.removal-with-behavior", &["correctness", "tests"]),
     ("steps.removal-check-not-built", &[]),
+    ("steps.ownership-only", &[]),
+    ("steps.ownership-mixed-trust-root", &[]),
 ];
 
 #[test]

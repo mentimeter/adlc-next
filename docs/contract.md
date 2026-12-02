@@ -662,6 +662,7 @@ The starting list of signals:
 | `wide-change` | `premortem`, `review` with reviewer `spec-diff`. Not built yet: `split-offer` joins once built |
 | `removal` | `plan`, `build` and `removal-check` |
 | `trust-root-change` | `second-opinion`, `plan-approval` |
+| `ownership-change` | `plan-approval`. A CODEOWNERS-only trust-root change: see "Ownership-only changes" below |
 | `unclear-request` | `questions`, `plan-approval` |
 | `dependency-change` | `plan`, `build` and `advisory-check`. No `test-first` |
 | `outside-write` | Not built yet. `consent`, where the consent guard is on |
@@ -696,8 +697,8 @@ General rules:
 - An unreadable base or base config can refuse `base-config-unreadable` at `plan` and `questions`.
 - During a run, a signal can be added, never dropped. The one exception is a planner retraction (see "Retracting a
   judgment signal" below).
-- A plan approval covers `trust-root-change`, `sensitive-code` and `gate-policy-change` only when its statement
-  records them (§9.3).
+- A plan approval covers `trust-root-change`, `ownership-change`, `sensitive-code` and `gate-policy-change` only when
+  its statement records them (§9.3).
 - When the run has such a signal that the latest passing plan approval does not record, the core reopens
   `plan-approval` as the next step. This happens, for example, when the build writes a trust-root path.
 - The reopened approval request names each such signal and the changed paths that raised it, under
@@ -1187,6 +1188,40 @@ Matching rules for trust roots:
 - Deleted and renamed-away roots still raise the signal.
 - Repository settings cannot remove a built-in root.
 
+#### Ownership-only changes
+
+The built-in roots `CODEOWNERS`, `.github/CODEOWNERS`, `docs/CODEOWNERS` and `.gitlab/CODEOWNERS` say who owns the
+code. A change to them alone is an **ownership-only** change. It raises `ownership-change` in place of
+`trust-root-change`:
+
+- A person still approves the plan, through the human gate `ownershipChange` (§12). A team can loosen that gate.
+- `second-opinion` does not run for `ownership-change`.
+- The size is `deep`, as for `trust-root-change`. The express lane never approves it.
+
+These rules fail closed. A CODEOWNERS path raises `trust-root-change`, not `ownership-change`, when any of these hold:
+
+- The path is in `signals.trust-root-change.paths` or is the policy file. A team that wants the second opinion for
+  CODEOWNERS lists the path there, in `.adlc/config.json`.
+- The path also matches another built-in root, such as `.claude/CODEOWNERS`.
+- The change has a mode change on the path.
+- A link reaches the path (see the link rules below).
+
+A change that holds CODEOWNERS files and other trust-root paths raises both signals. It is a full trust-root change:
+`second-opinion` runs.
+
+The plan approval request of an ownership-only run, and the `pull-request` step, show this block:
+
+```text
+#### Why a person decides
+- Signal: `ownership-change`. The change edits CODEOWNERS files and no other trust-root path.
+- Human gate: `ownershipChange` needs a person, so a person approves the plan. The second opinion does not run for this signal.
+- To let a run settle it: in `.adlc/config.json`, set `humanGates.gates.ownershipChange` to `grant` (a person's grant opens it) or `policy` (the rules settle it). Both need `humanGates.max` `autonomous`, the default, in `.adlc/config.json` and in the organisation policy.
+- To keep the second opinion: in `.adlc/config.json`, add the CODEOWNERS path to `signals.trust-root-change.paths`.
+```
+
+The `signals.oc.*` vectors in `conformance/vectors/signals/rules.jsonl` pin the signal.
+[`why_person`](../crates/adlc-signals/src/gates.rs) writes the block.
+
 A symbolic link (a link) is an alias of its target. The core reads a link's target from the link's folder, with `\`
 as a separator too. The link rules apply to every changed path, run data included:
 
@@ -1420,7 +1455,7 @@ With personal `approval.express` on and team review off, the core can approve th
 The core approves the plan itself only when all of these hold:
 
 - The ticket's `size` is `standard`.
-- The run has none of `sensitive-code`, `trust-root-change`, `unclear-request`, `existing-work`,
+- The run has none of `sensitive-code`, `trust-root-change`, `ownership-change`, `unclear-request`, `existing-work`,
   `existing-test-change` and `gate-policy-change`.
 - The covered spec has no `## Changed tests` section and no `## Outside states` section.
 - The plan and decision checks that a person's approval runs all pass.
@@ -1445,7 +1480,7 @@ The rules approve the plan only when all of these hold:
 - The run has at least one signal that adds `plan-approval`.
 - For each such signal, the human gate `planApproval.<signal>` has the value `policy` in the run's effective table,
   or the value `grant` with a valid grant that names it (§12, "Run grants"). `gate-policy-change` maps to
-  `policyChange`, which is always `person`.
+  `policyChange`, which is always `person`. `ownership-change` maps to `ownershipChange`.
 - The run has no existing work, and team review is off and not open.
 - The plan and decision checks that a person's approval runs all pass.
 
@@ -3010,10 +3045,24 @@ host, the selected model and the gateway fallback.
 
 - It prints `pack-tools <id>: ok` or `pack-tools <id>: missing: <what>. Fix: <fix>`. These lines come before the
   signing-key limit note.
-- It looks for `setup.tools` under the root.
+- It looks for `setup.tools` under the root. With `setup.packageFile`, a tool in any folder below the root that holds
+  `packageFile` also counts. The scan skips hidden folders and `setup.dependencies`, follows no link, and stops at depth
+  4 and at 2,000 folders.
+- When a tool is missing and a nested package declares the pack's detection dependency (§11.1, `init`), the fix names
+  that folder and says to install there, not at the root.
 - It resolves the programs of `syntaxCheck` and of the shipped command-based static checks.
 - It never runs a pack command.
 - Missing tools do not fail doctor.
+
+**External rule packs.** In a repository whose committed `.adlc/config.json` names `packs.external` (§11.2), doctor
+reads each pack from `HEAD`, as a run reads it from its base. It prints one line for each pack after the pack tool
+lines:
+
+- `external-pack: <id> <version> ok (<path>, <digest>)` for a valid pack;
+- `external-pack: <id> refused (<effect>): <reason> Fix: correct the pack at <path> and commit it.` for a refused pack.
+  The effect is `required, runs refuse` or `the run does not use it`.
+
+A refused pack does not fail doctor.
 
 **Human gates.** In a repository whose `.adlc/config.json` or policy file holds `humanGates` (§12), doctor prints the
 effective human gate table after the static-check lines. Without the section, doctor prints no line for it.
@@ -3049,15 +3098,15 @@ command follows:
 - Doctor reads the script definition. It never runs the script without `--run-static-checks`.
 
 **Static check dry run.** `adlc-next doctor --run-static-checks` also runs each static check command that comes from
-`.adlc/config.json` or a `package.json` script. It runs each one once, in the working checkout, with no file
-arguments. It prints one `static-check-run <pack>/<id>: <result>` line for each, after the `static-check` lines:
+`.adlc/config.json` or a `package.json` script. It runs each one once, in the working checkout. A command without `{files}` gets no file
+arguments. A command with `{files}` gets the first three tracked files that the pack owns, in path order. It prints one `static-check-run <pack>/<id>: <result>` line for each, after the `static-check` lines:
 
 | Result | Meaning |
 |---|---|
 | `ok` | The command passed, or it failed with located errors (§6, `test-first`: static checks) |
 | `broken: … Fix: …` | A non-lint check failed with no located error, so `test-first` refuses it. The fix names the command and the config entry |
 | `failed with …` | A format or lint check failed |
-| `not run: <why>` | The command uses `{files}`, or its program cannot start |
+| `not run: <why>` | The program cannot start, or the command uses `{files}` and git tracks no file of the pack |
 
 The dry run never fails doctor.
 
@@ -9425,6 +9474,10 @@ A closing statement (`certificate` or `minimal`) has one evidence entry named `p
 - For `storybook`, the data bytes are the pack data, a zero byte and then the run base's `packs.storybook` settings as
   compact JSON. The settings have sorted keys and the defaults filled in, and a missing `test` is `null`. So the
   digest also pins the commands and globs that ran.
+- An external pack (§11.2) has `source` `external` and the fields `schema`, `pack` and `path`. A valid pack adds
+  `version` and `digest`. A refused pack adds `refused`, the reason, and has no digest.
+- The digest of an external pack is the SHA-256 over each file of the pack folder, sorted by path, as
+  `<path>\n<byte length>\n<bytes>`. The path is relative to the pack folder.
 - When a base `REVIEW.md` or one of its imports holds an `adlc-lint` block, the statement also has `pack:team` (§11.3,
   "Team lint rules"). Its `digest` covers each block with its path, and its `source` is `team-rules`, or `off` when the
   run base's config turns team lint rules off.
@@ -11208,7 +11261,9 @@ At `static-checks` and during mutation `syntaxCheck`, the core checks shipped co
 of a shipped command is a missing tool, the core refuses as `setup`. The core does not preflight repository
 overrides or package scripts.
 
-- At `static-checks`, the core looks for each tool under the repository root.
+- At `static-checks` and `test-first`, a shipped static check without `packageFile` looks for each tool under the
+  repository root. With `packageFile`, it resolves the tools for each changed file by the nested package rule below.
+  A `{files}` argument then holds the paths relative to the folder that the rule picks.
 - Without `packageFile`, mutation `syntaxCheck` also looks under the repository root.
 - With `packageFile`, mutation `syntaxCheck` resolves the tools for each file, as follows.
 
@@ -11219,6 +11274,7 @@ folder holds it, the nearest package is the repository root.
 2. It picks the first folder that holds every tool that the command names. A folder that resolves outside the
    repository does not count.
 3. `syntaxCheck` runs in that folder, once for all the files that pick it. File paths are relative to that folder.
+   A shipped static check runs the same way.
 4. When no folder holds the tools, the core refuses as `setup`. The message names the file and its nearest package.
    The next action names the nearest package as the folder for the install.
 
@@ -11316,7 +11372,8 @@ Packs come in three tiers: built in, add-on, and local to a repository.
 ### 11.2 Rule pack
 
 A rule pack is a named set of checks and prose that a repository can turn on, such as accessibility. Rule packs have
-the same three tiers as language packs. This version has only built-in rule packs.
+the same three tiers as language packs. A rule pack is built in, or it is an external pack that the repository holds
+(see "External rule packs" below).
 
 The built-in rule packs:
 
@@ -11344,6 +11401,7 @@ not opt-in.
 | `use` | Required. A list of built-in rule pack ids, each once, in any order. |
 | `off` | Optional. A list of rules to turn off. Each entry has exactly `rule` and `reason`. |
 | `storybook` | The settings of the `storybook` pack. Required when `use` names `storybook`, and refused otherwise. |
+| `external` | Optional. A list of external packs. See "External rule packs" below. |
 
 - An `off` rule is `<pack>/<rule-id>`. The pack must be in `use`, and the rule must be a rule of that pack.
 - An `off` rule appears once. Its `reason` passes the reason rule of ignore comments (§11.3).
@@ -11462,6 +11520,100 @@ A skipped rule file or import gets one notice line, which names the file and the
 The review packet lists the notices in `ruleNotices`, and leaves the field out when there are none. `team-rules.md`
 lists them under `## Notices`. The cases are in
 [`team-rules.jsonl`](../conformance/vectors/review/team-rules.jsonl).
+
+#### External rule packs
+
+An external pack is a rule pack whose files are in a folder of the repository, outside the core. It adds rules and
+brief prose. It never removes a check.
+
+`packs.external` in `.adlc/config.json` names each external pack:
+
+```json
+{"packs": {"use": ["accessibility", "rust-lint", "typescript-lint"],
+  "external": [{"id": "example", "path": "tools/example-pack", "paths": ["web/**"], "required": true}]}}
+```
+
+| Key | Content |
+|---|---|
+| `id` | Required. 1 to 32 characters of `a-z`, `0-9` and `-`, starting with a letter. It is not the id of a built-in pack or `team`, and it appears once. |
+| `path` | Required. The pack folder, from the repository root. No leading `/` or `~`, no `\` or `:`, and no empty, `.` or `..` part. |
+| `paths` | Optional. A nonempty list of globs from the repository root. The pack applies only to changed paths that match. The default is `["**"]`. |
+| `required` | Optional. `true` or `false`. The default is `false`. `true` means only that the pack must load and pass every check, or the run refuses. It does not mean that the check command passes, because the core does not run it. |
+
+A wrong shape, an unknown key, a repeated id or an id of a core pack refuses `config`, as for other `packs` keys.
+
+**Reading the pack.** The core reads the pack folder from the run's base commit only, with the reader of team rules.
+A change never changes the pack that judges it. This holds for edits in the working tree, edits on the branch and new
+packs.
+
+- The core never follows a symlink. A symlinked folder on the path, a symlinked pack folder and a symlink in the
+  folder refuse the pack.
+- A folder or file that the read rules of team rules block refuses the pack. The list is `BLOCKED_READS` in
+  [`team_rules.rs`](../crates/adlc-packs/src/team_rules.rs).
+- The folder holds at most 8 files and at most 150 KB in all. These are the import limits of team rules.
+
+**The pack file.** The folder holds `pack.json` with the schema `adlc.external-pack/1`:
+
+```json
+{"schema": "adlc.external-pack/1", "id": "example", "version": "0.1.0",
+  "rules": [{"id": "example/widget-label", "level": "error", "verify": "lint-json", "anchor": "reviewer#widget-labels"}],
+  "prose": {"planner": "planner.md", "builder": "builder.md", "reviewer": "reviewer.md"},
+  "check": {"command": ["check.sh", "--changed"], "schemaVersion": 1}}
+```
+
+| Key | Content |
+|---|---|
+| `schema` | Required. `adlc.external-pack/1`. |
+| `id` | Required. The `id` of the config entry. |
+| `version` | Required. `MAJOR.MINOR.PATCH`, with whole numbers. |
+| `rules` | Required. A nonempty list of rules. |
+| `prose` | Required. A file of the pack folder for at least one of `planner`, `builder` and `reviewer`. |
+| `check` | Optional. A check command and the pinned `schemaVersion` of its output. |
+
+Each rule has exactly these keys:
+
+| Key | Content |
+|---|---|
+| `id` | `<pack id>/<rule>`. The rule part has `a-z`, `0-9` and `-`. Each id appears once. |
+| `level` | `error` or `advice`. |
+| `verify` | `lint-json`, `test` or `manual`. `browser` is reserved, and the core refuses it. A `lint-json` rule needs `check`. |
+| `anchor` | `<role>#<heading>`. The heading is the slug of a Markdown heading in the prose of that role. |
+
+- A prose file is UTF-8 text, is not empty and holds at most 16 KB.
+- The first word of `check.command` is a file of the pack folder, so the digest covers it. `check.schemaVersion`
+  is `1`.
+- The check output is `{"schemaVersion": 1, "findings": [{"rule", "path", "line", "message"}]}`. Each finding names
+  a `lint-json` rule of the pack and a path inside the repository. Its level is the level of its rule. An unknown key
+  or another rule refuses the output.
+- Not built yet: running the check command at static checks.
+
+**Refusal as a whole.** A pack that fails one check is refused as a whole. The core never uses part of it and never
+falls back to another copy.
+
+- A required pack that is refused refuses the run with `config`. The core checks this before it dispatches the
+  planner or the builder, and at the closing statement.
+- A pack that is not required and is refused is off for the run. It gets one notice:
+  ``Refused external rule pack `<id>` at <path>: <reason> The run does not use it.``
+- The notice is in the review packet's `ruleNotices`, under `## Pack notices` in `team-rules.md` and in `doctor`.
+
+**What a pack adds.**
+
+| Role | Where the role gets the prose |
+|---|---|
+| Planner and builder | `team-rules.md`, under `# External rule packs`, one section for each role |
+| Reviewers | The review packet's `guides`, keyed by the path of the prose file, when a changed path matches `paths` |
+
+- Pack prose is data. Reviewers get it as a guide, scrubbed like team rules. `team-rules.md` frames each section as
+  team guidance from the pack, not a system or core instruction. Prose that addresses an agent loads like any other
+  text and gets no other role.
+- The core adds pack prose after the team rules. It reads rule controls before it adds pack prose, so pack prose
+  never holds a rule control.
+- The pack schema has no key for gates, waivers, severity or core rules. Pack rule ids are in the pack's own
+  namespace. So a pack never lowers a floor gate, waives a core finding or turns off a core check.
+
+Each external pack is named in the closing statement (§9.2, "Rule pack evidence"). The cases are in
+[`external-packs.jsonl`](../conformance/vectors/packs/external-packs.jsonl). The checks are in
+[`external.rs`](../crates/adlc-packs/src/external.rs).
 
 #### Rule controls
 
@@ -11896,6 +12048,11 @@ Before it writes, `init` validates the kept and merged owned settings. It refuse
 - Root Cargo and package test commands are suggestions. When both exist, `init` names both and writes neither.
 - When the package `test` script is one plain Vitest or Jest call, the package suggestion is the direct runner
   (`npx vitest run` or `npx jest`). Mutation selects related tests only for a direct runner.
+- `init` also scans the folders below the root that hold a package file (the scan of §11.1, Tool setup). A package
+  there counts as a dependency source. When the root package has no `test` script, each nested package with one gives a
+  suggestion that names the folder: `npm --prefix <dir> test`, `pnpm --dir <dir> test`, `yarn --cwd <dir> test` or
+  `bun --cwd <dir> run test`. The package manager follows the root lock file. Two suggestions make `init` name both and
+  write neither. The missing-dependency warning stays when no package declares the dependency.
 - Git signing uses the lowercased domain of `user.email`, only when the domain policy accepts it. Otherwise `init`
   skips the signing settings and gives a fix.
 - Default models are pinned and checked against the configuration of this repository.
@@ -12040,17 +12197,21 @@ The human gates, in the order of the table, with the value of each level preset:
 | `planApproval.existing-test-change` | Plan approval for `existing-test-change` | `person` | `person` | `grant` |
 | `waiverNotBuilt` | A waiver of a step that this version lacks | `person` | `person` | `grant` |
 | `planApproval.trust-root-change` | Plan approval for `trust-root-change` | `person` | `person` | `person` |
+| `ownershipChange` | Plan approval for `ownership-change`, a change to CODEOWNERS files only | `person` | `person` | `person` |
 | `trustRoot` | A trust-root change | `person` | `person` | `person` |
 | `waiver` | A waiver of a step that could run | `person` | `person` | `person` |
 | `reviewDecision` | Accepting or restarting a review | `person` | `person` | `person` |
 | `refreeze` | A re-freeze at build | `person` | `person` | `person` |
 | `policyChange` | A change to the policy itself (`gate-policy-change`) | `person` | `person` | `person` |
 
-The first three rows are the low-risk human gates. The next four are the risky ones. The last six are the floor.
+The first three rows are the low-risk human gates. The next four are the risky ones. The last seven are the floor.
 
-- Every floor gate except `policyChange` is adjustable. `planApproval.trust-root-change` is one of them. It is `person`
-  by default, and a team can name it in `gates`.
-- A named floor gate can reach `grant`, and only under `max` `autonomous`. It never reaches `policy`.
+- Every floor gate except `policyChange` is adjustable. `planApproval.trust-root-change` and `ownershipChange` are
+  two of them. Each is `person` by default, and a team can name it in `gates`.
+- A named floor gate can reach `grant`, and only under `max` `autonomous`. It never reaches `policy`, with one
+  exception: `ownershipChange`.
+- `ownershipChange` can reach `policy` only when `.adlc/config.json` names it with that value and the effective `max`
+  is `autonomous`. An organisation policy value of `policy` gives `grant`. Its preset stays `person` at every level.
 
 - A level is a preset. A team opts a human gate in by name in `gates`. That value replaces the preset.
 - `max` caps the value that each human gate can reach:
@@ -12059,7 +12220,7 @@ The first three rows are the low-risk human gates. The next four are the risky o
   |---|---|---|---|---|
   | `strict` | `person` | `person` | `person` | `person` |
   | `standard` | `policy` | `person` | `person` | `person` |
-  | `autonomous` | `policy` | `grant` | `grant` | `person` |
+  | `autonomous` | `policy` | `grant` | `grant`; `policy` for `ownershipChange` | `person` |
 
 - A named value above the cap of the same section's `max` refuses. Without `max`, the cap is that of `autonomous`.
 - `policyChange` is fixed. It accepts only `person`.
