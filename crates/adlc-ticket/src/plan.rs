@@ -102,6 +102,14 @@ fn draft(top: &Path, run: &str, lookup: &program::Lookup) -> Result<Plan, Box<Re
             problems.extend(errors);
             Some(spec)
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            problems.push(problem(
+                "spec.md",
+                "spec.md is missing.".into(),
+                ticket::MISSING_PLAN_FILE_NEXT.into(),
+            ));
+            None
+        }
         Err(e) => {
             problems.extend(io_problem("spec.md", e));
             None

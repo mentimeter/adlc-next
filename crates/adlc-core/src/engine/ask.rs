@@ -15,6 +15,17 @@ use serde_json::{Value, json};
 const ASK_AGAIN: &str = "The run keeps waiting. Call next, then ask again with the packet's nativeQuestion.args exactly.";
 
 impl Engine {
+    /// Records the prompt that the guard let through, when it is the current approval
+    /// prompt. Only the `PreToolUse` hook calls this, after the guard allowed the call.
+    pub fn native_prompt_allowed(&self, session: &str, call: &str, questions: &Value) {
+        if self.eval.is_some() {
+            return;
+        }
+        if let Ok(repo) = crate::git::discover(self.cwd()) {
+            crate::prompt_approval::record_allowed(&repo, session, call, questions);
+        }
+    }
+
     /// Records the person's answers from one completed native question prompt of
     /// `session`. `completed` holds the harness-neutral fields: `tool`, `questions` as
     /// the agent asked them, `shown` as the tool returned them, and `answers` keyed by
@@ -25,6 +36,12 @@ impl Engine {
         let st = state::find_open_run_of(&repo.common_dir, session)?;
         if self.eval.is_some() || !ask::reported(&st) {
             return None;
+        }
+        // An approval prompt signs or refuses on its own path.
+        if crate::prompt_approval::is_approval_prompt(&completed["questions"]) {
+            return Some(crate::prompt_approval::complete(
+                &repo, &st, session, completed,
+            ));
         }
         let dir = state::run_dir(&repo.common_dir, &st.run);
         let step = state::step_id(&dir, st.open).unwrap_or_default();

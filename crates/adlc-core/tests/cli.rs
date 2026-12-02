@@ -197,7 +197,14 @@ fn cli_verbs_round_trip() {
 #[test]
 fn usage_errors_exit_2() {
     let repo = scratch_repo("cli-usage");
-    for args in [&[][..], &["frobnicate"], &["start"], &["answer", "q"]] {
+    for args in [
+        &[][..],
+        &["frobnicate"],
+        &["start", "--grant"],
+        &["answer", "q"],
+        &["answer", "q", "--reply"],
+        &["answer", "q", "text", "--reply", "words"],
+    ] {
         let out = support::command()
             .args(args)
             .current_dir(&repo)
@@ -209,6 +216,29 @@ fn usage_errors_exit_2() {
             "usage errors say what to do: {args:?}"
         );
     }
+}
+
+/// `start` with no request text is the contract's `start` with no request: it reaches the
+/// core, which checks the branch for existing work. A branch with none is refused, not started.
+#[test]
+fn start_without_a_request_reaches_the_core() {
+    let repo = scratch_repo("cli-start-empty");
+    for args in [&["start"][..], &["start", "--grant", "grant-0123456789ab"]] {
+        let (code, reply) = run(&repo, args);
+        assert_eq!(code, 1, "{args:?}: {reply}");
+        assert_eq!(
+            reply["refusal"]["code"], "no-existing-work",
+            "{args:?}: {reply}"
+        );
+        assert!(
+            reply["refusal"]["next"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("call start with a request"),
+            "{args:?}: {reply}"
+        );
+    }
+    assert!(!repo.join(".adlc/changes").exists());
 }
 
 #[test]
@@ -1383,4 +1413,110 @@ fn hook_stops_when_its_parent_dies() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert!(gone, "the core kept running after its parent died");
+}
+
+/// Runs `adlc-next start` as a Claude Code shell does, in a cloud session or not.
+fn start_in_claude_code(repo: &Path, cloud: bool) -> Value {
+    let mut command = support::command();
+    command
+        .env("ADLC_NEXT_STEP_TABLE", "stubs")
+        .env("CLAUDECODE", "1")
+        .args(["start", "Export rows"])
+        .current_dir(repo);
+    if cloud {
+        command.env("CLAUDE_CODE_REMOTE", "true");
+    }
+    let out = command.output().expect("cannot run adlc-next");
+    assert!(out.status.success(), "{out:?}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn commit_config(repo: &Path, config: &Value) {
+    std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+    std::fs::write(repo.join(".adlc/config.json"), config.to_string()).unwrap();
+    for args in [
+        &["add", "--", ".adlc/config.json"][..],
+        &["commit", "-q", "--no-gpg-sign", "-m", "Config"][..],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+}
+
+const NO_ROUTE: &str = "The run base lists no key in humanGates.grantKeys";
+
+#[test]
+fn start_says_when_the_base_requires_remote_approvals_but_lists_no_key() {
+    let repo = scratch_repo("cli-required-no-grant-key");
+    commit_config(
+        &repo,
+        &json!({"signing":{"mode":"unsigned"},"humanGates":{"remoteApproval":"required"}}),
+    );
+    // Not a cloud session: the base alone closes the terminal and chat routes.
+    let reply = start_in_claude_code(&repo, false);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let notice = reply["notice"].as_str().unwrap_or_default();
+    assert!(
+        notice.contains("The run base sets humanGates.remoteApproval to required"),
+        "{reply}"
+    );
+    assert!(notice.contains(NO_ROUTE), "{reply}");
+}
+
+#[test]
+fn start_in_a_cloud_session_says_when_the_base_lists_no_grant_key() {
+    let repo = scratch_repo("cli-cloud-no-grant-key");
+    commit_config(&repo, &json!({"signing":{"mode":"unsigned"}}));
+    let reply = start_in_claude_code(&repo, true);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let notice = reply["notice"].as_str().unwrap_or_default();
+    assert!(
+        notice.contains("This is a cloud session: the owner has no terminal here"),
+        "{reply}"
+    );
+    assert!(notice.contains(NO_ROUTE), "{reply}");
+    assert!(
+        notice.contains("Add the owner's SSH public key to humanGates.grantKeys in .adlc/config.json on the default branch"),
+        "{reply}"
+    );
+    assert!(
+        notice.contains("stop this run and start a new one"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn start_gives_no_route_notice_outside_a_cloud_session_or_with_a_grant_key() {
+    let local = scratch_repo("cli-local-no-grant-key");
+    commit_config(&local, &json!({"signing":{"mode":"unsigned"}}));
+    let reply = start_in_claude_code(&local, false);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(
+        !reply["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(NO_ROUTE),
+        "{reply}"
+    );
+
+    let keyed = scratch_repo("cli-cloud-grant-key");
+    // A key line of the shape that grantKeys holds, made at run time.
+    let key = format!("ssh-ed25519 {} synthetic", "A".repeat(68));
+    commit_config(
+        &keyed,
+        &json!({"signing":{"mode":"unsigned"},"humanGates":{"grantKeys":[key]}}),
+    );
+    let reply = start_in_claude_code(&keyed, true);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(
+        !reply["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(NO_ROUTE),
+        "{reply}"
+    );
 }

@@ -744,12 +744,18 @@ fn git(repo: &Path, args: &[&str]) -> String {
 fn agent_commit(serve: &mut Serve, repo: &Path, text: &str, folder: &str) {
     for args in [
         vec!["add", "--", folder],
-        vec!["commit", "-m", "Plan files", "--", folder],
+        vec![
+            "commit",
+            "-m",
+            "chore(plan): update plan files",
+            "--",
+            folder,
+        ],
     ] {
         let command = if args[0] == "add" {
             format!("git add -- {folder}")
         } else {
-            format!("git commit -m \"Plan files\" -- {folder}")
+            format!("git commit -m \"chore(plan): update plan files\" -- {folder}")
         };
         assert!(
             text.contains(&command),

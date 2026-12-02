@@ -643,6 +643,14 @@ impl Fixture {
                 append_policy(&self.repo.0, ID, st, &Signer::Unsigned, Approver::Rules)
             } else if *step == "plan-approval" && approver == "model" {
                 append_policy(&self.repo.0, ID, st, &Signer::Unsigned, Approver::Model)
+            } else if *step == "plan-approval" && approver == "prompt" {
+                append_person_from(
+                    &self.repo.0,
+                    ID,
+                    st,
+                    &Signer::Unsigned,
+                    ApprovalSource::Prompt,
+                )
             } else if *step == "plan-approval" && approver == "remote" {
                 append_person_from(
                     &self.repo.0,
@@ -5406,6 +5414,67 @@ fn a_base_that_requires_remote_approvals_refuses_other_person_approvals_contract
         false,
     );
     assert_eq!(optional.verdict, Verdict::Pass, "{}", optional.text);
+}
+
+/// A chain whose plan approval by `approver` is an ordinary approval of the plan, against a
+/// base with the `humanGates` section `gates`.
+fn approval_report(approver: &str, gates: serde_json::Value) -> Report {
+    let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":gates})
+        .to_string();
+    let mut f = Fixture::new(&config);
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
+    let plan = head_covered(&f.repo.0, spec).hash();
+    let checks = adlc_ticket::approval::checks_hash(&adlc_ticket::spec::parse(spec).unwrap());
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    reuse_object_reads(|| {
+        f.chain_steps_by(&steps, true, approver, |_, st| {
+            if st.predicate.step == "plan-approval" {
+                st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+                st.predicate.evidence = plan_and_checks(plan.clone(), checks.clone());
+                st.predicate
+                    .evidence
+                    .push(entry(APPROVAL_SCHEMA_EVIDENCE, "adlc.approval/3".into()));
+            }
+        })
+    });
+    f.run(Mode::Enforce, &RepoHost, &Secret::new(String::new()))
+}
+
+#[test]
+fn a_prompt_approval_holds_only_where_the_trusted_base_allows_it_contract() {
+    let allowed = approval_report(
+        "prompt",
+        json!({"level":"strict","promptApproval":"allowed"}),
+    );
+    assert_eq!(allowed.verdict, Verdict::Pass, "{}", allowed.text);
+    for gates in [
+        json!({"level":"strict"}),
+        json!({"level":"strict","promptApproval":"off"}),
+    ] {
+        let refused = approval_report("prompt", gates);
+        assert_eq!(refused.verdict, Verdict::Fail, "{}", refused.text);
+        assert!(
+            refused.text.contains("humanGates.promptApproval"),
+            "{}",
+            refused.text
+        );
+    }
+    // A base that requires remote approvals accepts no prompt approval.
+    let remote_only = approval_report(
+        "prompt",
+        json!({"level":"strict","promptApproval":"allowed","remoteApproval":"required"}),
+    );
+    assert_eq!(remote_only.verdict, Verdict::Fail, "{}", remote_only.text);
+    assert!(
+        remote_only.text.contains("humanGates.remoteApproval"),
+        "{}",
+        remote_only.text
+    );
+    // The opt-in changes nothing for a terminal approval.
+    let terminal = approval_report("person", json!({"level":"strict"}));
+    assert_eq!(terminal.verdict, Verdict::Pass, "{}", terminal.text);
 }
 
 #[test]

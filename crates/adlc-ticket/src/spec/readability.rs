@@ -157,6 +157,22 @@ pub const SENTENCE_WORDS: (usize, usize) = (25, 27);
 pub const PARAGRAPH_WORDS: (usize, usize) = (50, 55);
 pub const ITEM_WORDS: (usize, usize) = (40, 44);
 
+/// The plan text limits that the checks enforce, as one line for a planner brief. It names
+/// each target, built from the constants above, so the brief and the checks cannot differ.
+/// The checks refuse only above a target plus its margin.
+pub fn text_limits() -> String {
+    format!(
+        "Aim ≤{} words/sentence, ≤{}/paragraph, ≤{}/list-item, ≤{}/Intent, ≤{}/outcome, ≤{}/outcomes, ≤{}/above---; choices/exclusions: no nested lists; no 3+-item parentheticals.",
+        SENTENCE_WORDS.0,
+        PARAGRAPH_WORDS.0,
+        ITEM_WORDS.0,
+        INTENT_WORDS.0,
+        OUTCOME_WORDS.0,
+        OUTCOMES.0,
+        APPROVED_WORDS.0,
+    )
+}
+
 fn over(
     problems: &mut Vec<Problem>,
     line: Option<usize>,
@@ -355,6 +371,187 @@ impl Spec {
             APPROVED_WORDS,
             "words",
         );
+        problems.extend(self.check_changed_test_counts());
         problems
+    }
+
+    /// A count of existing tests in the text above `---`, such as "two existing tests", must
+    /// match the number of files that `## Changed tests` lists, or zero without the section.
+    fn check_changed_test_counts(&self) -> Vec<Problem> {
+        let listed = self.changed_test_paths().len();
+        let mut problems = Vec::new();
+        for section in [
+            Section::Intent,
+            Section::DoneWhen,
+            Section::BehaviorChoices,
+            Section::OutOfScope,
+            Section::KnownGaps,
+            Section::OutsideStates,
+        ] {
+            let Some(body) = self.section(section) else {
+                continue;
+            };
+            let mut fence = None;
+            for (offset, line) in body.lines().enumerate() {
+                let fenced = fence.is_some();
+                track_fence(line, &mut fence);
+                if fenced || fence.is_some() {
+                    continue;
+                }
+                let Some((said, phrase)) = existing_test_count(line) else {
+                    continue;
+                };
+                if said != listed {
+                    problems.push(problem(
+                        Some(self.starts[&section] + offset),
+                        format!(
+                            "## {} says `{phrase}`, a count of {said}, but ## Changed tests lists {listed} {}.",
+                            section.name(),
+                            if listed == 1 { "file" } else { "files" },
+                        ),
+                        "Make the count match the files under ## Changed tests, or remove the count, because ## Changed tests lists the files. Update spec.md, then call done.".into(),
+                    ));
+                    break;
+                }
+            }
+        }
+        problems
+    }
+}
+
+/// The number words that a count of existing tests may use.
+const NUMBER_WORDS: [&str; 21] = [
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+    "twenty",
+];
+
+/// The count and the exact words of the first count of existing tests in a line, or
+/// `None`. A count is `<N> existing tests` or `<N> existing test files`, or, for one,
+/// `<N> existing test` or `<N> existing test file` at the end of a phrase. `<N>` is a
+/// number in digits or a number word up to twenty, in any case. So "two existing test
+/// fixtures" and "no existing tests" are not counts.
+pub(crate) fn existing_test_count(line: &str) -> Option<(usize, String)> {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let bare = |token: &str| {
+        token
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    // Whether a token ends a phrase: punctuation follows its last letter.
+    let ends = |token: &str| token.ends_with(|c: char| !c.is_alphanumeric());
+    (0..tokens.len().saturating_sub(2)).find_map(|at| {
+        let number = bare(tokens[at]);
+        let count = number
+            .parse::<usize>()
+            .ok()
+            .filter(|count| *count <= 1000)
+            .or_else(|| NUMBER_WORDS.iter().position(|word| *word == number))?;
+        if bare(tokens[at + 1]) != "existing" || ends(tokens[at]) || ends(tokens[at + 1]) {
+            return None;
+        }
+        let test = tokens[at + 2];
+        let next = tokens.get(at + 3).map(|token| bare(token));
+        let last = match (bare(test).as_str(), next.as_deref()) {
+            ("tests", Some("files")) if !ends(test) => at + 3,
+            ("tests", _) => at + 2,
+            ("test", Some("files")) if !ends(test) => at + 3,
+            ("test", Some("file")) if !ends(test) && count == 1 => at + 3,
+            ("test", _) if count == 1 && (ends(test) || next.is_none()) => at + 2,
+            _ => return None,
+        };
+        let phrase = tokens[at..=last].join(" ");
+        Some((
+            count,
+            phrase
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_string(),
+        ))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{existing_test_count, text_limits};
+
+    #[test]
+    fn a_count_of_existing_tests_is_read_in_digits_or_words() {
+        for (line, found) in [
+            (
+                "- Two existing tests change.",
+                Some((2, "Two existing tests")),
+            ),
+            ("Rows keep 1 existing test.", Some((1, "1 existing test"))),
+            ("(three existing tests)", Some((3, "three existing tests"))),
+            (
+                "TWENTY existing tests move.",
+                Some((20, "TWENTY existing tests")),
+            ),
+            (
+                "Zero existing tests change.",
+                Some((0, "Zero existing tests")),
+            ),
+            (
+                "Two existing test files change.",
+                Some((2, "Two existing test files")),
+            ),
+            (
+                "One existing test file changes.",
+                Some((1, "One existing test file")),
+            ),
+            // Near misses: other words, other senses and other numbers.
+            ("Two new tests cover it.", None),
+            ("No existing tests change.", None),
+            ("Two existing helpers change.", None),
+            ("Existing tests stay.", None),
+            ("Two existing test fixtures change.", None),
+            ("One existing test helper changes.", None),
+            ("Step two. Existing tests stay.", None),
+            ("Twenty-one existing tests change.", None),
+            ("version 2, existing tests pass.", None),
+        ] {
+            let got = existing_test_count(line);
+            assert_eq!(
+                got.as_ref()
+                    .map(|(count, phrase)| (*count, phrase.as_str())),
+                found,
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_brief_limits_name_the_targets_not_the_refusal_limits() {
+        let limits = text_limits();
+        for (target, limit) in [
+            super::SENTENCE_WORDS,
+            super::PARAGRAPH_WORDS,
+            super::ITEM_WORDS,
+            super::INTENT_WORDS,
+            super::OUTCOME_WORDS,
+            super::OUTCOMES,
+            super::APPROVED_WORDS,
+        ] {
+            assert!(limits.contains(&format!("≤{target}")), "{target}: {limits}");
+            assert!(!limits.contains(&format!("≤{limit}")), "{limit}: {limits}");
+        }
     }
 }

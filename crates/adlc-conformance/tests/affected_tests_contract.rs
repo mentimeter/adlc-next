@@ -206,6 +206,18 @@ pub fn run_affected_tests_contract(bin: &Path) {
     assert_ne!(planned["refusal"]["code"], "not-ready", "{planned}");
     assert_ne!(planned["step"], "plan", "{planned}");
 
+    // A short note in parentheses after the path still keeps the file.
+    let (repo, mut serve, run, _stub) = start(bin);
+    write_spec(
+        &repo,
+        &run,
+        "",
+        "- Unchanged: `tests/rows.rs` (old helper): It checks the old helper, which stays.\n",
+    );
+    let planned = done(&mut serve, &repo, &run);
+    assert_ne!(planned["refusal"]["code"], "not-ready", "{planned}");
+    assert_ne!(planned["step"], "plan", "{planned}");
+
     run_hint_scope_and_tries(bin);
 }
 
@@ -219,7 +231,7 @@ fn run_hint_scope_and_tries(bin: &Path) {
         ),
         (
             "tests/std_only.rs".to_string(),
-            "#[test]\nfn std_only() {\n    let _ = (\"serde_json\", \"symlink_metadata\");\n}\n"
+            "#[test]\nfn std_only() {\n    let _ = (\"serde_json\", \"symlink_metadata\", \"to_json\", \"verbs\");\n}\n"
                 .to_string(),
         ),
         (
@@ -236,7 +248,7 @@ fn run_hint_scope_and_tries(bin: &Path) {
     let (repo, mut serve, run, _stub) = start_with(bin, &extra);
     let text = SPEC.replace(
         "Rows always use the new layout.",
-        "Rows always use the new layout. Also drop `LegacyWriter`, `serde_json`, `std::fs::symlink_metadata`, `shared_store`, `--mode` and `--state`.",
+        "Rows always use the new layout. Also drop `LegacyWriter`, `serde_json`, `std::fs::symlink_metadata`, `to_json`, `src/verbs.rs`, `shared_store`, `--mode` and `--state`.",
     );
     let flail = |serve: &mut Serve| ask(serve, "status", json!({}))["flail"]["count"].clone();
 

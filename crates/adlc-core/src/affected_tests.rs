@@ -24,17 +24,19 @@ const GENERIC_STEMS: [&str; 10] = [
 
 /// Common words that spec text uses as flags, file names and verbs. A name on this list
 /// is not searched, so a test file that holds only these words is not a hint.
-const STOP_WORDS: [&str; 24] = [
+const STOP_WORDS: [&str; 25] = [
     "json", "session", "schema", "contract", "test", "run", "step", "state", "status", "config",
     "error", "errors", "result", "output", "input", "value", "types", "model", "models", "setup",
-    "build", "package", "helpers", "common",
+    "build", "package", "helpers", "common", "verbs",
 ];
 
 /// Names from standard libraries and common crates. Many tests use them, so a test
 /// file that holds one is not a hint.
-const STD_NAMES: [&str; 40] = [
+const STD_NAMES: [&str; 42] = [
     "serde",
     "serde_json",
+    "to_json",
+    "from_json",
     "symlink_metadata",
     "read_to_string",
     "read_dir",
@@ -399,6 +401,12 @@ mod tests {
     fn common_words_are_not_searched_but_identifiers_are() {
         let spec = "Add `--json`, `--session`, `schema.rs`, `docs/contract.md`, `run` and `Step`.\nKeep `json_out`, `session_id` and `schema_v2.rs`.";
         assert_eq!(names(spec), ["json_out", "session_id", "schema_v2"]);
+    }
+
+    #[test]
+    fn serialization_helpers_and_verbs_are_not_searched() {
+        let spec = "Change `to_json`, `Row::from_json()`, `src/verbs.rs` and `--verbs`.\nKeep `to_json_rows` and `verbs_table`.";
+        assert_eq!(names(spec), ["to_json_rows", "verbs_table"]);
     }
 
     #[test]

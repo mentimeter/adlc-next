@@ -328,6 +328,9 @@ fn spec_readability_vectors_run_at_planning_stages() {
             fs::write(path, ticket.to_string()).unwrap();
             spec = spec.replace("\n---", "\n## Known gaps\nNone.\n\n---");
         }
+        if let Some(changed) = case.value.get("changedTests").and_then(Value::as_str) {
+            spec = spec.replacen("\n---", &format!("\n## Changed tests\n{changed}\n\n---"), 1);
+        }
         // A vector with more outcomes names one check per outcome.
         if let Some(count) = case.value.get("checks").and_then(Value::as_u64) {
             let checks: Vec<_> = (1..=count)
