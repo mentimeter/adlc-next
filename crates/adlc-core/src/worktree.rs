@@ -18,45 +18,70 @@ pub const HOLD: Duration = Duration::from_secs(12 * 60 * 60);
 /// The longest wait for `git fetch` of origin's default branch.
 pub const FETCH_LIMIT: Duration = Duration::from_secs(20);
 
+mod carry;
+pub mod choice;
+
+pub use carry::carried;
+
 /// Why a request runs where the session is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Here {
     /// `worktree.mode` is `off`.
     Off,
-    /// `worktree.mode` is `ask`. The question is not asked yet, so the run starts here.
-    Ask,
     /// The folder is not in a git checkout.
     NoRepository,
     /// The session already works in a linked worktree.
     LinkedWorktree,
-    /// HEAD is detached or on a branch other than origin's default branch.
-    OtherBranch,
+    /// HEAD is detached.
+    Detached,
     /// The branch has an open run.
     OpenRun,
     /// There is no local ref of origin's default branch.
     NoOrigin,
     /// Eval mode never moves a run.
     Eval,
-    /// Creating or reusing the worktree failed. The text says why.
+    /// Creating, reusing or filling the worktree failed. The text says why.
     Failed,
+}
+
+/// What a hand-off moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Work {
+    /// New work: a worktree at the latest origin default branch.
+    New,
+    /// The current branch: a worktree on that branch, with its uncommitted changes.
+    ThisBranch,
+}
+
+/// The one question the core asks before it moves a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Choice {
+    /// `worktree.mode` is `ask`: run here, or as new work in a worktree.
+    HereOrNew,
+    /// The request does not say whether it is for this branch or new work.
+    BranchOrNew,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandOff {
     pub path: PathBuf,
     pub reused: bool,
-    /// Origin's default branch, for example `main`.
+    /// Origin's default branch for new work, or the carried branch.
     pub branch: String,
     /// The commit that the worktree has checked out.
     pub base: String,
     /// Set when the fetch of origin's default branch failed.
     pub notice: Option<String>,
+    /// True when the worktree holds the session's branch and its uncommitted changes.
+    pub carried: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     Here(Here, Option<String>),
     HandOff(HandOff),
+    Ask(Choice),
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -65,6 +90,15 @@ struct Marker {
     claimed: u64,
     /// The commit that the hand-off checked out.
     base: String,
+    /// Set when the hand-off carried a branch and its changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    carried: Option<Carried>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Carried {
+    branch: String,
+    request: String,
 }
 
 /// One worktree that adlc-next made.
@@ -76,44 +110,113 @@ pub struct Managed {
     marker: Option<Marker>,
 }
 
-/// Decides where a new request runs and prepares the worktree for a hand-off.
-pub fn decide(cwd: &Path, mode: WorktreeMode, now: u64) -> Decision {
-    match mode {
-        WorktreeMode::Off => return Decision::Here(Here::Off, None),
-        WorktreeMode::Ask => return Decision::Here(Here::Ask, None),
-        WorktreeMode::Reuse | WorktreeMode::New => {}
-    }
-    let Ok(repo) = crate::git::discover(cwd) else {
-        return Decision::Here(Here::NoRepository, None);
-    };
+/// The state that lets a request move.
+struct Facts {
+    repo: crate::git::Repo,
+    branch: String,
+    /// Origin's default branch, for example `main`.
+    default: String,
+}
+
+fn facts(cwd: &Path) -> Result<Facts, Here> {
+    let repo = crate::git::discover(cwd).map_err(|_| Here::NoRepository)?;
     // A linked worktree, or a submodule, has a `.git` file instead of a folder.
     if !repo.top.join(".git").is_dir() {
-        return Decision::Here(Here::LinkedWorktree, None);
+        return Err(Here::LinkedWorktree);
     }
-    let Some(branch) = repo.branch.clone() else {
-        return Decision::Here(Here::OtherBranch, None);
-    };
-    let Some(default) = default_branch(&repo.top) else {
-        return Decision::Here(Here::NoOrigin, None);
-    };
-    if branch != default {
-        return Decision::Here(Here::OtherBranch, None);
-    }
+    let branch = repo.branch.clone().ok_or(Here::Detached)?;
+    let default = default_branch(&repo.top).ok_or(Here::NoOrigin)?;
     if state::find_run(&repo.common_dir, &branch).is_some_and(|run| run.status == RunStatus::Open) {
-        return Decision::Here(Here::OpenRun, None);
+        return Err(Here::OpenRun);
     }
-    match hand_off(&repo, &default, mode, now) {
+    Ok(Facts {
+        repo,
+        branch,
+        default,
+    })
+}
+
+/// Reads whether a request on a branch other than the default says what it is for. Only
+/// complete, plain directions count. Anything else is unclear, and the core asks.
+pub fn about(request: &str) -> Option<Work> {
+    let text = request
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    let text = text.strip_suffix('.').unwrap_or(&text);
+    match text {
+        "this branch"
+        | "continue"
+        | "continue this branch"
+        | "continue on this branch"
+        | "finish this"
+        | "finish this branch"
+        | "keep working on this branch" => return Some(Work::ThisBranch),
+        "new work" => return Some(Work::New),
+        _ => {}
+    }
+    use crate::existing_work::relation::{Relation, directive};
+    match directive(request)? {
+        Relation::Related => Some(Work::ThisBranch),
+        Relation::Unrelated => Some(Work::New),
+        Relation::Unclear => None,
+    }
+}
+
+/// Decides where a new request runs and prepares the worktree for a hand-off.
+pub fn decide(cwd: &Path, mode: WorktreeMode, request: &str, now: u64) -> Decision {
+    if mode == WorktreeMode::Off {
+        return Decision::Here(Here::Off, None);
+    }
+    let facts = match facts(cwd) {
+        Ok(facts) => facts,
+        Err(here) => return Decision::Here(here, None),
+    };
+    if mode == WorktreeMode::Ask {
+        return Decision::Ask(Choice::HereOrNew);
+    }
+    let work = if facts.branch == facts.default {
+        Work::New
+    } else {
+        match about(request) {
+            Some(work) => work,
+            None => return Decision::Ask(Choice::BranchOrNew),
+        }
+    };
+    act(&facts, work, mode, request, now)
+}
+
+/// Moves a request as `work` after the owner chose it. The checks of `decide` run again.
+pub fn hand_off_as(
+    cwd: &Path,
+    work: Work,
+    mode: WorktreeMode,
+    request: &str,
+    now: u64,
+) -> Decision {
+    if mode == WorktreeMode::Off {
+        return Decision::Here(Here::Off, None);
+    }
+    match facts(cwd) {
+        Ok(facts) => act(&facts, work, mode, request, now),
+        Err(here) => Decision::Here(here, None),
+    }
+}
+
+fn act(facts: &Facts, work: Work, mode: WorktreeMode, request: &str, now: u64) -> Decision {
+    let result = match work {
+        Work::New => new_work(&facts.repo, &facts.default, mode, now),
+        Work::ThisBranch => carry::hand_off(&facts.repo, &facts.branch, mode, request, now),
+    };
+    match result {
         Ok(hand_off) => Decision::HandOff(hand_off),
         Err(why) => Decision::Here(Here::Failed, Some(why)),
     }
 }
 
-fn hand_off(
-    repo: &crate::git::Repo,
-    branch: &str,
-    mode: WorktreeMode,
-    now: u64,
-) -> Result<HandOff, String> {
+/// Takes the lock that serializes hand-offs in one repository.
+fn lock(repo: &crate::git::Repo) -> Result<std::fs::File, String> {
     let dir = repo.common_dir.join("adlc-next");
     std::fs::create_dir_all(&dir)
         .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
@@ -127,6 +230,16 @@ fn hand_off(
         .map_err(|error| format!("cannot open {}: {error}", lock_path.display()))?;
     lock.lock()
         .map_err(|error| format!("cannot lock {}: {error}", lock_path.display()))?;
+    Ok(lock)
+}
+
+fn new_work(
+    repo: &crate::git::Repo,
+    branch: &str,
+    mode: WorktreeMode,
+    now: u64,
+) -> Result<HandOff, String> {
+    let _lock = lock(repo)?;
     let notice = fetch(&repo.top, branch).err().map(|why| {
         format!(
             "Could not fetch origin's {branch} ({why}). The worktree starts from the local origin/{branch}; run git fetch origin there if start reports a stale base."
@@ -143,43 +256,52 @@ fn hand_off(
         ],
     )
     .ok_or_else(|| format!("cannot read {tracking}"))?;
-    if mode == WorktreeMode::Reuse {
+    // `ask` reuses like `reuse` once the owner chose a worktree.
+    if mode != WorktreeMode::New {
         for managed in list(&repo.common_dir) {
             if !idle(&managed, &repo.common_dir, now) {
                 continue;
             }
             // The tree is clean, so a detached checkout loses nothing.
             if run_git(&managed.path, &["checkout", "--quiet", "--detach", &base]).is_ok() {
-                claim(&managed.admin, &base, now)?;
+                claim(&managed.admin, &base, now, None)?;
                 return Ok(HandOff {
                     path: managed.path,
                     reused: true,
                     branch: branch.into(),
                     base,
                     notice,
+                    carried: false,
                 });
             }
         }
     }
-    let path = new_path(&repo.top).ok_or("the repository folder has no parent folder")?;
-    let text = path
-        .to_str()
-        .ok_or_else(|| format!("{} is not UTF-8", path.display()))?;
-    run_git(
-        &repo.top,
-        &["worktree", "add", "--quiet", "--detach", text, &base],
-    )?;
-    let admin = read(&path, &["rev-parse", "--absolute-git-dir"])
-        .map(PathBuf::from)
-        .ok_or_else(|| format!("cannot read the git folder of {}", path.display()))?;
-    claim(&admin, &base, now)?;
+    let (path, admin) = add(repo, &base)?;
+    claim(&admin, &base, now, None)?;
     Ok(HandOff {
         path,
         reused: false,
         branch: branch.into(),
         base,
         notice,
+        carried: false,
     })
+}
+
+/// Adds a managed worktree with a detached HEAD at `base`. Returns its folder and git folder.
+fn add(repo: &crate::git::Repo, base: &str) -> Result<(PathBuf, PathBuf), String> {
+    let path = new_path(&repo.top).ok_or("the repository folder has no parent folder")?;
+    let text = path
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", path.display()))?;
+    run_git(
+        &repo.top,
+        &["worktree", "add", "--quiet", "--detach", text, base],
+    )?;
+    let admin = read(&path, &["rev-parse", "--absolute-git-dir"])
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("cannot read the git folder of {}", path.display()))?;
+    Ok((path, admin))
 }
 
 /// The name of origin's default branch, from its local ref.
@@ -276,16 +398,24 @@ pub fn idle(managed: &Managed, common_dir: &Path, now: u64) -> bool {
         Some(text) if text.trim().is_empty() => {}
         _ => return false,
     }
-    let waiting = branch.is_none()
+    // A hand-off waits for its run: HEAD is still at the hand-off commit, detached or on the
+    // carried branch.
+    let on_hand_off_branch = match (&branch, &marker.carried) {
+        (None, _) => true,
+        (Some(branch), Some(carried)) => *branch == carried.branch,
+        (Some(_), None) => false,
+    };
+    let waiting = on_hand_off_branch
         && head == marker.base
         && now.saturating_sub(marker.claimed) < HOLD.as_secs();
     !waiting
 }
 
-fn claim(admin: &Path, base: &str, now: u64) -> Result<(), String> {
+fn claim(admin: &Path, base: &str, now: u64, carried: Option<Carried>) -> Result<(), String> {
     let marker = Marker {
         claimed: now,
         base: base.into(),
+        carried,
     };
     let text = serde_json::to_string(&marker).expect("serializable marker");
     let path = admin.join(MARKER);
@@ -411,11 +541,19 @@ pub fn open_command(path: &Path, request: &str) -> Option<(String, bool)> {
 pub fn hand_off_text(hand_off: &HandOff, request: &str) -> String {
     let short = &hand_off.base[..hand_off.base.len().min(12)];
     let how = if hand_off.reused { "reused" } else { "created" };
-    let mut text = format!(
-        "This request is new work, so it runs in its own worktree. Do not call start here. adlc-next {how} {} at origin's {} ({short}).",
-        hand_off.path.display(),
-        hand_off.branch
-    );
+    let mut text = if hand_off.carried {
+        format!(
+            "This request continues the branch {branch}, so it runs in its own worktree on that branch. Do not call start here. adlc-next {how} {path} on {branch} at {short} and copied the uncommitted changes there. This checkout keeps its own copy of the changes, with HEAD detached at {short}, so the branch can be checked out in the worktree. Work on in the worktree.",
+            branch = hand_off.branch,
+            path = hand_off.path.display(),
+        )
+    } else {
+        format!(
+            "This request is new work, so it runs in its own worktree. Do not call start here. adlc-next {how} {} at origin's {} ({short}).",
+            hand_off.path.display(),
+            hand_off.branch
+        )
+    };
     if let Some(notice) = &hand_off.notice {
         text.push(' ');
         text.push_str(notice);

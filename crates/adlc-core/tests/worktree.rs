@@ -1,7 +1,7 @@
 //! New work in its own worktree: the decision, create, reuse and the hand-off reply.
 mod support;
 use adlc_core::settings::WorktreeMode;
-use adlc_core::worktree::{self, Decision, Here, MARKER};
+use adlc_core::worktree::{self, Choice, Decision, Here, MARKER, Work};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -96,7 +96,7 @@ impl Fixture {
     }
 
     fn decide(&self, mode: WorktreeMode, now: u64) -> Decision {
-        worktree::decide(&self.main, mode, now)
+        worktree::decide(&self.main, mode, "Add a note", now)
     }
 
     fn hand_off(&self, mode: WorktreeMode, now: u64) -> worktree::HandOff {
@@ -220,35 +220,277 @@ fn the_request_runs_here_where_no_worktree_applies() {
         f.decide(WorktreeMode::Off, NOW),
         Decision::Here(Here::Off, None)
     );
-    assert_eq!(
-        f.decide(WorktreeMode::Ask, NOW),
-        Decision::Here(Here::Ask, None)
-    );
     let linked = f.hand_off(WorktreeMode::Reuse, NOW).path;
     assert_eq!(
-        worktree::decide(&linked, WorktreeMode::Reuse, NOW),
+        worktree::decide(&linked, WorktreeMode::Reuse, "Add a note", NOW),
         Decision::Here(Here::LinkedWorktree, None)
     );
-    git(&f.main, &["checkout", "--quiet", "-b", "topic"]);
     assert_eq!(
-        f.decide(WorktreeMode::Reuse, NOW),
-        Decision::Here(Here::OtherBranch, None)
+        worktree::decide(&linked, WorktreeMode::Ask, "Add a note", NOW),
+        Decision::Here(Here::LinkedWorktree, None)
     );
     git(&f.main, &["checkout", "--quiet", "--detach"]);
     assert_eq!(
         f.decide(WorktreeMode::Reuse, NOW),
-        Decision::Here(Here::OtherBranch, None)
+        Decision::Here(Here::Detached, None)
     );
     let plain = adlc_conformance::target_scratch!("worktree-no-origin");
     support::init_repo(&plain);
     assert_eq!(
-        worktree::decide(&plain, WorktreeMode::Reuse, NOW),
+        worktree::decide(&plain, WorktreeMode::Reuse, "Add a note", NOW),
         Decision::Here(Here::NoOrigin, None)
     );
     assert_eq!(worktree::list(&f.common()).len(), 1);
 }
 
+#[test]
+fn ask_mode_and_an_unclear_request_ask_one_question() {
+    let f = Fixture::new("worktree-questions");
+    assert_eq!(
+        f.decide(WorktreeMode::Ask, NOW),
+        Decision::Ask(Choice::HereOrNew)
+    );
+    git(&f.main, &["checkout", "--quiet", "-b", "topic"]);
+    assert_eq!(
+        f.decide(WorktreeMode::Ask, NOW),
+        Decision::Ask(Choice::HereOrNew)
+    );
+    for mode in [WorktreeMode::Reuse, WorktreeMode::New] {
+        assert_eq!(f.decide(mode, NOW), Decision::Ask(Choice::BranchOrNew));
+    }
+    // No question moved anything.
+    assert!(worktree::list(&f.common()).is_empty());
+    assert_eq!(git(&f.main, &["branch", "--show-current"]), "topic");
+}
+
+#[test]
+fn only_plain_directions_say_what_a_request_is_for() {
+    for request in [
+        "this branch",
+        " Continue this branch. ",
+        "finish this",
+        "Check these commits",
+    ] {
+        assert_eq!(
+            worktree::about(request),
+            Some(Work::ThisBranch),
+            "{request}"
+        );
+    }
+    for request in ["New work", "Start new unrelated work: add a payment retry"] {
+        assert_eq!(worktree::about(request), Some(Work::New), "{request}");
+    }
+    for request in [
+        "Add CSV export",
+        "do not continue this branch",
+        "continue this branch and add a test",
+        "new work on this branch",
+    ] {
+        assert_eq!(worktree::about(request), None, "{request}");
+    }
+}
+
+/// Puts a topic branch with every kind of uncommitted change in the main checkout.
+fn dirty_topic(f: &Fixture) -> String {
+    git(&f.main, &["checkout", "--quiet", "-b", "topic"]);
+    std::fs::write(f.main.join("gone.txt"), "removed later\n").unwrap();
+    std::fs::write(f.main.join(".gitignore"), "build/\n").unwrap();
+    git(&f.main, &["add", "gone.txt", ".gitignore"]);
+    git(&f.main, &["commit", "--quiet", "-m", "Topic"]);
+    let head = git(&f.main, &["rev-parse", "HEAD"]);
+    // Staged, then changed again: the index and the file differ.
+    std::fs::write(f.main.join("README.md"), "staged\n").unwrap();
+    git(&f.main, &["add", "README.md"]);
+    std::fs::write(f.main.join("README.md"), "staged, then edited\n").unwrap();
+    std::fs::write(f.main.join("new.txt"), "a new staged file\n").unwrap();
+    git(&f.main, &["add", "new.txt"]);
+    std::fs::create_dir_all(f.main.join("notes")).unwrap();
+    std::fs::write(f.main.join("notes/draft.txt"), "untracked\n").unwrap();
+    std::fs::remove_file(f.main.join("gone.txt")).unwrap();
+    std::fs::create_dir_all(f.main.join("build")).unwrap();
+    std::fs::write(f.main.join("build/out.bin"), "ignored\n").unwrap();
+    head
+}
+
+fn state(dir: &Path) -> (String, String) {
+    (
+        git(dir, &["status", "--porcelain", "--untracked-files=all"]),
+        git(dir, &["diff", "--cached"]),
+    )
+}
+
+#[test]
+fn continuing_this_branch_carries_the_uncommitted_changes_to_a_worktree() {
+    let f = Fixture::new("worktree-carry");
+    let head = dirty_topic(&f);
+    let before = state(&f.main);
+    let hand_off = match worktree::decide(&f.main, WorktreeMode::Reuse, "Continue this branch", NOW)
+    {
+        Decision::HandOff(hand_off) => hand_off,
+        other => panic!("expected a hand-off, got {other:?}"),
+    };
+    assert!(hand_off.carried);
+    assert_eq!(
+        (
+            hand_off.path.clone(),
+            hand_off.branch.as_str(),
+            hand_off.base.as_str()
+        ),
+        (f.slot(1), "topic", head.as_str())
+    );
+    let path = &hand_off.path;
+    assert_eq!(git(path, &["branch", "--show-current"]), "topic");
+    assert_eq!(state(path), before, "the worktree has the same changes");
+    assert_eq!(
+        std::fs::read_to_string(path.join("README.md")).unwrap(),
+        "staged, then edited\n"
+    );
+    assert!(!path.join("gone.txt").exists());
+    assert!(!path.join("build").exists(), "ignored files stay behind");
+    // The session checkout keeps its own copy, detached at the same commit.
+    assert_eq!(state(&f.main), before);
+    assert_eq!(git(&f.main, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&f.main, &["branch", "--show-current"]), "");
+    assert!(f.main.join("build/out.bin").is_file());
+    let text = worktree::hand_off_text(&hand_off, "Continue this branch");
+    assert!(
+        text.contains("Do not call start here") && text.contains("detached"),
+        "{text}"
+    );
+    // `start` in the worktree knows that the owner chose this branch.
+    let repo = adlc_core::git::discover(path).unwrap();
+    assert!(worktree::carried(&repo, " Continue this branch "));
+    assert!(!worktree::carried(&repo, "Add CSV export"));
+    let main = adlc_core::git::discover(&f.main).unwrap();
+    assert!(!worktree::carried(&main, "Continue this branch"));
+}
+
+#[test]
+fn a_clean_carried_worktree_waits_for_its_run_and_is_not_reused() {
+    let f = Fixture::new("worktree-carry-hold");
+    git(&f.main, &["checkout", "--quiet", "-b", "topic"]);
+    git(&f.main, &["push", "--quiet", "origin", "topic"]);
+    let carried = match worktree::hand_off_as(
+        &f.main,
+        Work::ThisBranch,
+        WorktreeMode::Reuse,
+        "Add a note",
+        NOW,
+    ) {
+        Decision::HandOff(hand_off) => hand_off,
+        other => panic!("expected a hand-off, got {other:?}"),
+    };
+    assert_eq!(git(&carried.path, &["status", "--porcelain"]), "");
+    let managed = worktree::list(&f.common());
+    assert!(!worktree::idle(&managed[0], &f.common(), NOW + 60));
+    let later = NOW + worktree::HOLD.as_secs() + 1;
+    assert!(worktree::idle(&managed[0], &f.common(), later));
+}
+
+#[test]
+fn a_new_work_answer_from_a_branch_starts_from_origin() {
+    let f = Fixture::new("worktree-branch-new");
+    dirty_topic(&f);
+    let before = state(&f.main);
+    let latest = f.advance_origin();
+    let hand_off = match worktree::decide(&f.main, WorktreeMode::Reuse, "New work", NOW) {
+        Decision::HandOff(hand_off) => hand_off,
+        other => panic!("expected a hand-off, got {other:?}"),
+    };
+    assert!(!hand_off.carried);
+    assert_eq!(
+        (hand_off.branch.as_str(), hand_off.base.as_str()),
+        ("main", latest.as_str())
+    );
+    assert_eq!(git(&hand_off.path, &["status", "--porcelain"]), "");
+    assert_eq!(git(&f.main, &["branch", "--show-current"]), "topic");
+    assert_eq!(state(&f.main), before);
+}
+
+fn carry(f: &Fixture) -> Decision {
+    worktree::hand_off_as(
+        &f.main,
+        Work::ThisBranch,
+        WorktreeMode::Reuse,
+        "Add a note",
+        NOW,
+    )
+}
+
+#[test]
+fn carrying_fails_closed_and_leaves_the_checkout_as_it_was() {
+    let f = Fixture::new("worktree-carry-closed");
+    dirty_topic(&f);
+    let before = state(&f.main);
+    // Hidden index flags hide changes from git.
+    git(&f.main, &["update-index", "--assume-unchanged", "new.txt"]);
+    let Decision::Here(Here::Failed, Some(why)) = carry(&f) else {
+        panic!("expected a refusal");
+    };
+    assert!(why.contains("assume-unchanged"), "{why}");
+    git(
+        &f.main,
+        &["update-index", "--no-assume-unchanged", "new.txt"],
+    );
+    // A merge in progress.
+    let merge_head = f.common().join("MERGE_HEAD");
+    std::fs::write(
+        &merge_head,
+        format!("{}\n", git(&f.main, &["rev-parse", "HEAD"])),
+    )
+    .unwrap();
+    let Decision::Here(Here::Failed, Some(why)) = carry(&f) else {
+        panic!("expected a refusal");
+    };
+    assert!(why.contains("in progress"), "{why}");
+    std::fs::remove_file(&merge_head).unwrap();
+    assert_eq!(git(&f.main, &["branch", "--show-current"]), "topic");
+    assert_eq!(state(&f.main), before);
+    assert!(worktree::list(&f.common()).is_empty());
+}
+
+#[test]
+fn a_file_in_the_way_stops_the_copy_and_the_worktree_is_cleaned() {
+    let f = Fixture::new("worktree-carry-conflict");
+    // An idle worktree whose ignored build file sits where the copy needs a file.
+    let idle = f.hand_off(WorktreeMode::Reuse, NOW).path;
+    expire(&idle);
+    git(&f.main, &["checkout", "--quiet", "-b", "topic"]);
+    std::fs::write(idle.join("cache.txt"), "the worktree's own build output\n").unwrap();
+    let exclude = f.common().join("info").join("exclude");
+    std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    std::fs::write(&exclude, "/cache.txt\n").unwrap();
+    assert!(worktree::idle(
+        &worktree::list(&f.common())[0],
+        &f.common(),
+        NOW
+    ));
+    std::fs::write(f.main.join("cache.txt"), "the owner's file\n").unwrap();
+    git(&f.main, &["add", "--force", "cache.txt"]);
+    let before = state(&f.main);
+    let Decision::Here(Here::Failed, Some(why)) = carry(&f) else {
+        panic!("expected a refusal");
+    };
+    assert!(why.contains("do not apply cleanly"), "{why}");
+    assert_eq!(git(&f.main, &["branch", "--show-current"]), "topic");
+    assert_eq!(state(&f.main), before);
+    assert_eq!(
+        std::fs::read_to_string(idle.join("cache.txt")).unwrap(),
+        "the worktree's own build output\n",
+        "the worktree's own file stays"
+    );
+    assert_eq!(git(&idle, &["status", "--porcelain"]), "");
+}
+
 fn command(cwd: &Path, settings: &Path, arguments: &str) -> Value {
+    serve(
+        cwd,
+        settings,
+        json!({"id":"c-1","session":"s-1","op":"command","arguments":arguments}),
+    )
+}
+
+fn serve(cwd: &Path, settings: &Path, request: Value) -> Value {
     let mut child = Command::new(BIN)
         .arg("serve")
         .current_dir(cwd)
@@ -258,7 +500,6 @@ fn command(cwd: &Path, settings: &Path, arguments: &str) -> Value {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let request = json!({"id":"c-1","session":"s-1","op":"command","arguments":arguments});
     child
         .stdin
         .take()
@@ -303,4 +544,116 @@ fn the_command_reply_hands_the_request_to_the_worktree() {
     let reply = command(&f.main, &settings, "");
     assert!(reply.get("worktree").is_none(), "{reply}");
     assert_eq!(worktree::list(&f.common()).len(), 1);
+}
+
+fn answer(cwd: &Path, settings: &Path, question: &Value, text: &str) -> Value {
+    serve(
+        cwd,
+        settings,
+        json!({"id":"a-1","session":"s-1","op":"answer","question":question,"text":text}),
+    )
+}
+
+#[test]
+fn the_owner_answers_this_branch_and_the_branch_moves() {
+    let f = Fixture::new("worktree-answer-branch");
+    let settings = f.main.parent().unwrap().join("settings.json");
+    let head = dirty_topic(&f);
+    let before = state(&f.main);
+    let request = "Add CSV export";
+    let reply = command(&f.main, &settings, request);
+    assert_eq!(
+        reply["request"], request,
+        "the adapter keeps the text: {reply}"
+    );
+    assert!(reply.get("worktree").is_none(), "{reply}");
+    let question = &reply["questions"][0];
+    assert_eq!(
+        question["options"],
+        json!(["This branch", "New work"]),
+        "{reply}"
+    );
+    assert!(
+        question["text"].as_str().unwrap().contains("topic"),
+        "{reply}"
+    );
+    let id = question["id"].clone();
+    assert!(
+        reply["text"]
+            .as_str()
+            .unwrap()
+            .contains(id.as_str().unwrap())
+    );
+    // The run cannot start before the owner answers.
+    let start = serve(
+        &f.main,
+        &settings,
+        json!({"id":"s","session":"s-1","op":"start","request":request}),
+    );
+    assert_eq!(
+        start["refusal"]["code"], "worktree-choice-pending",
+        "{start}"
+    );
+    let unclear = answer(&f.main, &settings, &id, "yes");
+    assert_eq!(unclear["refusal"]["code"], "unclear-answer", "{unclear}");
+    let wrong = answer(
+        &f.main,
+        &settings,
+        &json!("worktree-choice-0"),
+        "This branch",
+    );
+    assert_eq!(
+        wrong["refusal"]["code"], "worktree-choice-missing",
+        "{wrong}"
+    );
+    let moved = answer(&f.main, &settings, &id, "this branch");
+    assert_eq!(moved["ok"], true, "{moved}");
+    assert_eq!(moved["worktree"]["path"], json!(f.slot(1)), "{moved}");
+    assert_eq!(moved["worktree"]["branch"], "topic", "{moved}");
+    assert_eq!(moved["worktree"]["base"], json!(head), "{moved}");
+    assert!(
+        moved["worktree"]["command"]
+            .as_str()
+            .unwrap()
+            .contains("Add CSV export"),
+        "{moved}"
+    );
+    assert_eq!(state(&f.slot(1)), before);
+    assert_eq!(git(&f.slot(1), &["branch", "--show-current"]), "topic");
+    // The question is used up.
+    let again = answer(&f.main, &settings, &id, "This branch");
+    assert_eq!(
+        again["refusal"]["code"], "worktree-choice-missing",
+        "{again}"
+    );
+}
+
+#[test]
+fn ask_mode_here_starts_where_the_session_is() {
+    let f = Fixture::new("worktree-answer-here");
+    let settings = f.main.parent().unwrap().join("settings.json");
+    std::fs::write(&settings, r#"{"worktree":{"mode":"ask"}}"#).unwrap();
+    let reply = command(&f.main, &settings, "Add a note");
+    let question = &reply["questions"][0];
+    assert_eq!(question["options"], json!(["Here", "New work"]), "{reply}");
+    let here = answer(&f.main, &settings, &question["id"], "Here");
+    assert_eq!(here["request"], "Add a note", "{here}");
+    assert!(here.get("worktree").is_none(), "{here}");
+    assert!(
+        here["text"].as_str().unwrap().contains("action start"),
+        "{here}"
+    );
+    // A new question, then a new commit: the old answer is stale.
+    let reply = command(&f.main, &settings, "Add a note");
+    std::fs::write(f.main.join("NEWS.md"), "Later\n").unwrap();
+    git(&f.main, &["add", "NEWS.md"]);
+    git(&f.main, &["commit", "--quiet", "-m", "Later"]);
+    let stale = answer(&f.main, &settings, &reply["questions"][0]["id"], "New work");
+    assert_eq!(stale["refusal"]["code"], "worktree-choice-stale", "{stale}");
+    // `new work` from ask mode hands off.
+    let reply = command(&f.main, &settings, "Add a note");
+    let moved = answer(&f.main, &settings, &reply["questions"][0]["id"], "New work");
+    assert_eq!(moved["worktree"]["path"], json!(f.slot(1)), "{moved}");
+    assert!(moved["worktree"]["branch"].is_null(), "{moved}");
+    assert!(moved.get("request").is_none(), "{moved}");
 }
