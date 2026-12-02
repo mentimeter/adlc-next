@@ -68,6 +68,9 @@ pub struct State {
     /// One line for each finding that a rule control changed, in every round.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rule_actions: Vec<String>,
+    /// The reviewed tree that the review eval last ran on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_eval: Option<String>,
 }
 fn is_false(value: &bool) -> bool {
     !*value

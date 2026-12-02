@@ -5066,3 +5066,107 @@ fn a_remote_approval_outside_its_time_window_fails_contract() {
         assert!(report.text.contains(needle), "{needle}: {}", report.text);
     }
 }
+
+/// A standard fixture whose base REVIEW.md imports docs/rules.md, and whose head
+/// also edits that import, so the pull request changes team rules.
+fn team_rules_fixture() -> Fixture {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc/changes").join(ID)).unwrap();
+    std::fs::create_dir_all(repo.0.join("tests")).unwrap();
+    std::fs::create_dir_all(repo.0.join("docs")).unwrap();
+    repo.commit("REVIEW.md", "Read @docs/rules.md\n");
+    repo.commit("docs/rules.md", "Name errors by the next action.\n");
+    let base = repo.commit(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#,
+    );
+    let ticket = json!({"schema":"adlc.ticket/1","id":ID,"title":"Synthetic change","request":{"text":"Change behavior","source":{"kind":"test","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"}],"steps":STEPS,"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}}});
+    repo.commit(
+        &format!(".adlc/changes/{ID}/ticket.json"),
+        &ticket.to_string(),
+    );
+    let first = repo.commit(
+        "tests/behavior.rs",
+        "#[test] fn behavior() { assert!(false); }\n",
+    );
+    repo.commit("src.rs", "fn answer() -> u8 { 42 }\n");
+    let head = repo.commit("docs/rules.md", "Name errors. Check auth.\n");
+    Fixture {
+        repo,
+        base,
+        head,
+        first,
+        comments: FakeComments::default(),
+    }
+}
+
+/// A full chain for [`team_rules_fixture`]; `report` is the review eval report of
+/// the review statement, if any.
+fn team_rules_chain(report: Option<serde_json::Value>) -> Report {
+    let f = team_rules_fixture();
+    let tree = subject(&f.repo.0, &f.head, Some(&f.base)).unwrap().git_tree;
+    let evidence = report.map(|mut report| {
+        if report["head"] == "TREE" {
+            report["head"] = json!(tree);
+        }
+        let mut evidence = put_evidence(
+            &f.repo.0,
+            ID,
+            EvidenceKind::TestOutput,
+            report.to_string().as_bytes(),
+        )
+        .unwrap();
+        evidence.name = "review-eval".into();
+        evidence
+    });
+    f.chain_steps(STEPS, true, |_, st| {
+        if st.predicate.step == "review"
+            && let Some(evidence) = &evidence
+        {
+            st.predicate.evidence.push(evidence.clone());
+        }
+    });
+    f.report(Mode::Enforce)
+}
+
+fn eval_report(outcome: &str) -> serde_json::Value {
+    json!({"schema":"adlc.review-eval/1","base":"b","head":"TREE","outcome":outcome,"reasons":[]})
+}
+
+#[test]
+fn a_change_to_team_rules_needs_a_passing_review_eval_on_its_review() {
+    let missing = team_rules_chain(None);
+    assert_eq!(missing.verdict, Verdict::Fail, "{}", missing.text);
+    assert!(
+        missing
+            .text
+            .contains("changes team rules, but no passing review or second-opinion statement records a passing review eval (the latest has no review-eval evidence)"),
+        "{}",
+        missing.text
+    );
+    for outcome in ["pass", "warn"] {
+        let r = team_rules_chain(Some(eval_report(outcome)));
+        assert_eq!(r.verdict, Verdict::Pass, "{outcome}: {}", r.text);
+    }
+    for outcome in ["block", "needs-owner", "partial"] {
+        let r = team_rules_chain(Some(eval_report(outcome)));
+        assert_eq!(r.verdict, Verdict::Fail, "{outcome}: {}", r.text);
+        assert!(r.text.contains("did not pass"), "{outcome}: {}", r.text);
+    }
+    let mut other = eval_report("pass");
+    other["head"] = json!("0".repeat(40));
+    let r = team_rules_chain(Some(other));
+    assert!(
+        r.text.contains("a review eval of another tree"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn a_change_without_team_rules_needs_no_review_eval() {
+    let f = Fixture::standard();
+    f.chain_steps(STEPS, true, |_, _| {});
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}

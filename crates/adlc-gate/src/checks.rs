@@ -661,6 +661,7 @@ pub(crate) fn check(
     .map(|reason| secret.scrub(&reason))
     .collect();
     let flaky = crate::flaky::check(reader, top, id, &statements, secret, &mut findings);
+    crate::review_eval::check(reader, top, id, base, head, &statements, &mut findings);
     let summary = if existing {
         crate::existing_work::check(view, id, ticket, &mut findings, secret)?
     } else {

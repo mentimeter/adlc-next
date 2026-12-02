@@ -31,7 +31,7 @@ pub fn parse(value: &Value) -> Result<Settings> {
         .as_object()
         .ok_or_else(|| invalid("review", "Use an object"))?;
     for key in review.keys() {
-        if !["rounds", "reviewers", "lintRules"].contains(&key.as_str()) {
+        if !["rounds", "reviewers", "lintRules", "evalMaxCost"].contains(&key.as_str()) {
             return Err(invalid(&format!("review.{key}"), "Remove the unknown key"));
         }
     }

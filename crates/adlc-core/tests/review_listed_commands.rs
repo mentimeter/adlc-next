@@ -115,6 +115,7 @@ impl Fixture {
                     restart: false,
                     controls: vec![],
                     rule_actions: vec![],
+                    review_eval: None,
                 },
                 Kind::for_step(step),
             )
