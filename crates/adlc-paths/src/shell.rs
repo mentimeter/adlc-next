@@ -173,7 +173,7 @@ pub(crate) fn targets_for_step(
 /// Best-effort protection of the direct signing and certificate commands in
 /// every step. Only an unreadable command falls back to reserved text markers.
 pub fn reserved_signing(command: &str) -> bool {
-    signing_denial(command).is_some()
+    signing_denial_as(command, false).is_some()
 }
 
 /// The words of a single literal command, without shell quoting or operators.
@@ -469,7 +469,7 @@ fn names_core_package(args: &[Word]) -> bool {
 /// Whether a command updates the installed core, or names an update where the guard cannot read it. The
 /// core checks this for every agent shell call, with or without an open run.
 pub fn core_update_denial(command: &str) -> Option<CoreUpdateDenial> {
-    let (_, state) = signing_read(command);
+    let (_, state) = signing_read(command, true);
     let markers = update_markers(command);
     if state.update || pty_update(command) {
         Some(CoreUpdateDenial::Update)
@@ -1270,6 +1270,60 @@ const PROCESS_PATH: &str = "__ADLC_PROCESS_PATH";
 /// Substitutions stay opaque words, not command text or options. Heredoc bodies
 /// stay opaque reads on their own command. Group markers retain stdin scope.
 /// This view is only for refusals, never to infer file writes or execute a command.
+/// The command text inside each `$(…)` and backtick substitution of `text`, outer ones first.
+/// `None` when a quote or a substitution does not close.
+fn substitution_texts(text: &str) -> Option<Vec<String>> {
+    fn close(chars: &[char], mut at: usize, quote: char) -> Option<usize> {
+        while at < chars.len() {
+            if chars[at] == quote {
+                return Some(at);
+            }
+            if chars[at] == '\\' && quote != '\'' {
+                at += 1;
+            }
+            at += 1;
+        }
+        None
+    }
+    let chars: Vec<_> = text.chars().collect();
+    let mut found = Vec::new();
+    let mut double = false;
+    let mut at = 0;
+    while at < chars.len() {
+        match chars[at] {
+            '\\' => at += 2,
+            '\'' if !double => at = close(&chars, at + 1, '\'')? + 1,
+            '"' => {
+                double = !double;
+                at += 1;
+            }
+            '`' => {
+                let end = close(&chars, at + 1, '`')?;
+                found.push(chars[at + 1..end].iter().collect());
+                at = end + 1;
+            }
+            '$' if chars.get(at + 1) == Some(&'(') => {
+                let start = at + 2;
+                let mut level = 1;
+                at = start;
+                while level > 0 {
+                    match *chars.get(at)? {
+                        '\\' => at += 1,
+                        quote @ ('\'' | '"' | '`') => at = close(&chars, at + 1, quote)?,
+                        '(' => level += 1,
+                        ')' => level -= 1,
+                        _ => {}
+                    }
+                    at += 1;
+                }
+                found.push(chars[start..at - 1].iter().collect());
+            }
+            _ => at += 1,
+        }
+    }
+    Some(found)
+}
+
 fn unreadable_code(text: &str) -> Option<Vec<Command>> {
     fn quoted_end(chars: &[char], start: usize, quote: char) -> Option<usize> {
         let mut i = start;
@@ -1746,6 +1800,9 @@ struct SigningRead {
     hook_copy: bool,
     /// The program name is not literal, and an argument names a reserved `adlc-next` verb.
     unread_program: bool,
+    /// The text is a shell command, not message or page text. Only then do the rules for an
+    /// unread program name and for hook copies apply.
+    shell: bool,
     variable_verb: bool,
     /// The `adlc-next` verb, or a global option value before it, is not literal.
     unknown_verb: bool,
@@ -1756,13 +1813,18 @@ struct SigningRead {
 }
 
 pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
+    signing_denial_as(command, true)
+}
+
+/// `shell` is false for message and page text, which the signing scan reads as if it were shell.
+fn signing_denial_as(command: &str, shell: bool) -> Option<SigningDenial> {
     if names_eval_variable(command) {
         return Some(SigningDenial::Eval);
     }
     if names_grant_variable(command) {
         return Some(SigningDenial::Grant);
     }
-    let (reserved, state) = signing_read(command);
+    let (reserved, state) = signing_read(command, shell);
     reserved.then(|| {
         if state.too_deep {
             SigningDenial::TooDeep
@@ -1810,7 +1872,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
 }
 
 /// Reads a command for reserved actions: whether it is reserved, and what the reading found.
-fn signing_read(command: &str) -> (bool, SigningRead) {
+fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
     fn reserved(
         command: &str,
         depth: usize,
@@ -1821,6 +1883,17 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
         state.stop |= stop_markers(command);
         if depth > 8 {
             state.too_deep = true;
+            return true;
+        }
+        // The ordinary view hides substitutions. Their text can still run the hook or a
+        // reserved verb under an unread name, as in `echo $($X hook post-tool-use)`.
+        if state.shell
+            && substitution_texts(command).is_some_and(|texts| {
+                texts
+                    .iter()
+                    .any(|text| unread_shell_code(text, depth, state, inherited, inherited_pipe))
+            })
+        {
             return true;
         }
         let commands = match tokenise(command).and_then(split_commands) {
@@ -1842,7 +1915,8 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
             names: assigned_names(&commands),
             markers: signing_markers(command)
                 || dashboard_markers(command)
-                || update_markers(command),
+                || update_markers(command)
+                || state.shell && (hook_markers(command) || mcp_markers(command)),
             writes: signing_writes(&commands),
             values: literal_program_values(&commands),
         };
@@ -1901,6 +1975,32 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
             program(words, depth, state, &facts, piped, &cmd.redirects)
         })
     }
+    /// Shell code that the outer shell expands first, such as `sh -c "$X hook post-tool-use"`.
+    /// The guard reads its text as written for an unread program name or a hook call only.
+    fn unread_shell_code(
+        text: &str,
+        depth: usize,
+        state: &mut SigningRead,
+        facts: Option<&SigningFacts>,
+        piped: bool,
+    ) -> bool {
+        if !state.shell {
+            return false;
+        }
+        let mut inner = SigningRead {
+            shell: true,
+            ..SigningRead::default()
+        };
+        if !reserved(text, depth + 1, &mut inner, facts, piped) {
+            return false;
+        }
+        state.too_deep |= inner.too_deep;
+        state.unread_program |= inner.unread_program;
+        state.hook_copy |= inner.hook_copy;
+        state.hook |= inner.hook;
+        state.mcp |= inner.mcp;
+        inner.too_deep || inner.unread_program || inner.hook_copy || inner.hook || inner.mcp
+    }
     fn program(
         mut words: &[Word],
         depth: usize,
@@ -1957,7 +2057,7 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
             }
             // The name may expand to adlc-next, to several words, or to a copy of it. So a
             // reserved verb or a hook event in any argument may reach the core (contract §8).
-            if names_reserved_verb(args) {
+            if state.shell && names_reserved_verb(args) {
                 state.unread_program = true;
                 return true;
             }
@@ -1983,7 +2083,7 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
             state.hidden_code |= hidden;
             return hidden;
         };
-        if name != "adlc-next" && hook_event_call(&name, args) {
+        if state.shell && name != "adlc-next" && hook_event_call(&name, args) {
             state.hook_copy = true;
             return true;
         }
@@ -2012,7 +2112,12 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
             } else {
                 let hidden = facts.markers || args.iter().any(|word| facts.names.used_by(word));
                 state.hidden_code |= hidden;
-                hidden
+                let text = args
+                    .iter()
+                    .map(|word| word.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                hidden || unread_shell_code(&text, depth, state, Some(facts), piped)
             };
         }
         // Bun is a package manager too; read its install words before its code.
@@ -2057,6 +2162,8 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
                     let hidden = facts.markers || facts.names.used_by(word);
                     state.hidden_code |= hidden;
                     hidden
+                        || kind == CodeRunner::Shell
+                            && unread_shell_code(&word.text, depth, state, Some(facts), piped)
                 } else if matches!(kind, CodeRunner::Shell | CodeRunner::Cmd) {
                     reserved(&word.text, depth + 1, state, Some(facts), piped)
                 } else {
@@ -2077,7 +2184,9 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
                         return !data;
                     }
                     if word.literal().is_err() {
-                        facts.markers || facts.names.used_by(word)
+                        facts.markers
+                            || facts.names.used_by(word)
+                            || unread_shell_code(&word.text, depth, state, Some(facts), piped)
                     } else {
                         reserved(&word.text, depth + 1, state, Some(facts), piped)
                     }
@@ -2329,7 +2438,9 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
                         return true;
                     }
                     if word.literal().is_err() {
-                        facts.markers || facts.names.used_by(word)
+                        facts.markers
+                            || facts.names.used_by(word)
+                            || unread_shell_code(&word.text, depth, state, Some(facts), piped)
                     } else {
                         reserved(&word.text, depth + 1, state, Some(facts), piped)
                     }
@@ -2340,7 +2451,9 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
             "env"
                 if env_split_codes(args).iter().any(|word| {
                     if word.literal().is_err() {
-                        facts.markers || facts.names.used_by(word)
+                        facts.markers
+                            || facts.names.used_by(word)
+                            || unread_shell_code(&word.text, depth, state, Some(facts), piped)
                     } else {
                         let options = wrapper_options("env", args, false);
                         let rest = args
@@ -2680,7 +2793,7 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
         if word.literal().is_err() {
             let hidden = facts.markers || facts.names.used_by(word);
             state.hidden_code |= hidden;
-            hidden
+            hidden || unread_shell_code(&word.text, depth, state, Some(facts), piped)
         } else {
             reserved(&word.text, depth + 1, state, Some(facts), piped)
         }
@@ -2711,7 +2824,10 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
         state.hook |= hook;
         stop || update || completion || mcp || hook || signing_markers(&word.text)
     }
-    let mut state = SigningRead::default();
+    let mut state = SigningRead {
+        shell,
+        ..SigningRead::default()
+    };
     let reserved = reserved(command, 0, &mut state, None, false);
     (reserved, state)
 }
