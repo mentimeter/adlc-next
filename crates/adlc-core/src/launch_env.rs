@@ -94,7 +94,7 @@ pub fn record(common_dir: &Path, session: &str, launch: &Launch<'_>) -> std::io:
 
 /// The record of `session`. `Ok(None)` means the hook never recorded this session. A
 /// record that is not a regular file, is too large or is not valid is an error.
-fn read_record(common_dir: &Path, session: &str) -> Result<Option<Value>, String> {
+pub(crate) fn read_record(common_dir: &Path, session: &str) -> Result<Option<Value>, String> {
     let path = record_file(common_dir, session);
     let meta = match std::fs::symlink_metadata(&path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),

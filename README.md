@@ -5,7 +5,8 @@ AI agents write the plan, the tests and the code.
 A separate program, the **core**, decides each step and runs every check itself.
 You approve the plan when it matters, and you decide whether to merge.
 
-> **Status: early pre-release.** It works with [OpenCode](https://opencode.ai), on macOS (Apple silicon) and Linux.
+> **Status: early pre-release.** It works with [OpenCode](https://opencode.ai) and
+> [Claude Code](https://code.claude.com), on macOS (Apple silicon) and Linux.
 > It supports Rust and TypeScript repositories. Start with a small repository and review every result.
 
 ## Why it exists
@@ -41,7 +42,7 @@ In `adlc-next`, the workflow is code:
 
 ## How a run works
 
-You type `/adlc-next <request>` in OpenCode. The core then leads the agent through these steps:
+You type `/adlc-next <request>` in OpenCode or Claude Code. The core then leads the agent through these steps:
 
 ```mermaid
 flowchart LR
@@ -68,7 +69,7 @@ Not every change needs every step. Facts about the change, called **signals**, a
 For example, a change to sensitive code adds a security review and your approval.
 A change with no signals takes the shortest path.
 
-## Use it without OpenCode
+## Use it from a shell
 
 You can drive a run from a shell with the `adlc-next` command. The agent part is then yours: you or your own agent
 does the work that each step asks for.
@@ -84,7 +85,7 @@ does the work that each step asks for.
 | `adlc-next runs` | Lists every open run in this repository, as JSON. |
 
 Plan approval needs a person. `adlc-next approve` refuses when its input or output is not a terminal, so a script or
-an agent cannot approve. Without the OpenCode adapter, a person must run it in a terminal.
+an agent cannot approve. Without an adapter, a person must run it in a terminal.
 
 Without an AI key, the core cannot ask its judge whether a request is clear. It then adds the `unclear-request` signal,
 which adds a questions step and plan approval. A request with an explicit Done-when list skips this:
@@ -100,7 +101,9 @@ The other signals stay. [The contract](docs/contract.md) holds the exact rule.
 
 ## Get started
 
-- [Try a first change](docs/getting-started.md): install, set up a repository and run one small change.
+- [Try a first change](docs/getting-started.md): install, set up a repository and run one small change, in
+  OpenCode or in Claude Code.
+- [The Claude Code adapter](adapters/claude-code/README.md): the hooks, the `/adlc-next` command and cloud sessions.
 - [How it works](docs/how-it-works.md): the parts of the system and how they fit together.
 - [Configuration](docs/configuration.md): repository and personal settings.
 - [Troubleshooting](docs/troubleshooting.md): what to do when a run stops.

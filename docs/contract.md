@@ -3379,8 +3379,9 @@ network or a model. When its answer is not ready within 50 ms, it prints nothing
 
 #### Disable, enable or uninstall
 
-These commands take no arguments, `--session` or `--run`, except `enable --project`. Extra arguments are a usage
-error.
+These commands take no arguments, `--session` or `--run`, except `enable --project` and
+`enable --only claude-code|opencode`. Extra arguments are a usage error, and so is `--only opencode` with
+`--project`.
 
 `adlc-next disable` removes the OpenCode `adlc-next` plugin files and the `adlc-next-report-issue` and
 `adlc-next-user-config` skills. It records the disabled state in `adlc-next.disabled` in the OpenCode config folder and
@@ -3403,6 +3404,8 @@ These commands also handle the [Claude Code adapter](#the-claude-code-adapter). 
 |---|---|
 | `enable` | Writes the adapter files. Merges the adapter's hooks into the user's `settings.json`, and its MCP server into the user's Claude Code config file. Skips Claude Code when its folder does not exist. |
 | `enable --project` | Also merges the hooks into `.claude/settings.json` of the current repository. Creates the folder for the adapter files when needed. |
+| `enable --only claude-code` | Does the Claude Code part only, and creates the Claude Code folder when it does not exist. Reads no OpenCode folder, and leaves the OpenCode plugin, its skills and the disabled marker as they are. Prints `opencode: skipped (--only claude-code)`. |
+| `enable --only opencode` | Does the OpenCode part only, and leaves the Claude Code files as they are. Prints `claude-code: skipped (--only opencode)`. |
 | `disable`, `uninstall` | Removes the adapter's hook entries from the user's `settings.json`, and from `.claude/settings.json` and `.claude/settings.local.json` of the current repository. Removes the adapter's MCP server from the user's config file. Then removes the adapter files. |
 
 A hook entry is the adapter's when its command is exactly a command of
@@ -8706,6 +8709,47 @@ The line is one of:
 - `claude-code-hooks: not active: <Claude Code event>: <reason>; … in <files>. Fix: …` when a hook names
   `adlc-next` for an event but cannot run it.
 - `claude-code-hooks: missing: <Claude Code events> in <files>. Fix: …` otherwise.
+
+Doctor names the harness whose shell runs it, in one `harness:` line after the `claude-code-hooks:` line. The line
+does not fail doctor.
+
+| Line | When |
+|---|---|
+| `harness: claude-code (CLAUDECODE is set)` | `CLAUDECODE` is set and is not `0`. |
+| `harness: openchamber (OPENCHAMBER_RUNTIME is set)` | Otherwise, `OPENCHAMBER_RUNTIME` is set. |
+| `harness: opencode (OPENCODE is set)` | Otherwise, `OPENCODE` is set. |
+| `harness: none detected (…)` | None of these is set. |
+
+When the harness is Claude Code, the `gateway` fix and the `gh-auth` fix name "the shell or app that starts Claude
+Code". Otherwise they name OpenCode.
+
+When the harness is Claude Code, doctor then prints one `claude-code-session:` line. It checks the session-start
+record of the current session. The line does not fail doctor, and doctor never writes a record.
+
+- The current session is `ADLC_NEXT_SESSION`, or `CLAUDE_CODE_SESSION_ID` when that is unset.
+- `claude-code-session: ok (session `<id>`)` when the record of that session exists and is valid.
+- `claude-code-session: missing: this shell has no ADLC_NEXT_SESSION, …. Fix: …` when neither variable is set.
+- `claude-code-session: missing: the adlc-next session-start hook did not record session `<id>`, …. Fix: …` when
+  the record does not exist.
+- `claude-code-session: missing: the session-start record of session `<id>` is unusable: …. Fix: …` when the file
+  is not a valid record.
+- `claude-code-session: skipped: no Git repository here, …` outside a repository.
+
+The fix says that a person runs `adlc-next enable` before the session starts and then starts a new session. In a
+cloud session, the environment's setup script installs the binary and runs `adlc-next enable --only claude-code`.
+
+When the command line runs `start` or `next` in a Claude Code shell without `ADLC_NEXT_HARNESS`, the reply says why
+the harness is unknown. This happens when the session-start hook did not run in the session.
+
+- An `ok` reply gets `harnessUnknown`, an object with `reason` and `next`. The reason says that the session-start
+  hook did not run. The next action says to act as each role or start a subagent, and to ask the person to run
+  doctor.
+- The `agent` entry of `dispatch.unmapped`, when there is one, takes the same `reason` and `next`.
+- A refusal, and a reply outside Claude Code, have no `harnessUnknown`.
+
+The `harness:` line, the `claude-code-session:` line and `harnessUnknown` only inform. The agent's shell can set
+`CLAUDECODE`, `OPENCODE`, `OPENCHAMBER_RUNTIME` and `CLAUDE_CODE_SESSION_ID`. So no gate, guard, grant, eval check or
+step decision reads these variables, and none of them changes what the core allows.
 
 #### Chat approval
 

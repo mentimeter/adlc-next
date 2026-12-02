@@ -217,6 +217,12 @@ fn cli_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
     if reply["ok"] != expect["ok"] {
         return Err(format!("ok should be {}: {reply}", expect["ok"]));
     }
+    for part in expect["excludes"].as_array().into_iter().flatten() {
+        let part = part.as_str().unwrap();
+        if stdout.contains(part) {
+            return Err(format!("excludes: {part:?} is in {stdout:?}"));
+        }
+    }
     includes(&stdout, expect, "includes")
 }
 
