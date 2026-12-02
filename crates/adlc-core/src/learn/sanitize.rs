@@ -48,6 +48,9 @@ pub enum Profile {
     /// A synthetic probe diff. Code may hold markup and operators, so only the URL,
     /// agent-instruction, secret, control and length checks apply.
     Diff,
+    /// The `adlc-lint` block of a learned lint rule. Its matcher holds query syntax, so the
+    /// same checks as a diff apply.
+    Lint,
 }
 
 /// The longest bucket that a learning names.
@@ -70,6 +73,14 @@ pub fn category_ok(category: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
         && !category.ends_with('-')
         && !category.contains("--")
+}
+
+/// A check is `<pack>/<rule>`: two lowercase ids, as in `packs.off`. Whether the rule may be
+/// learned is a separate question for the built-in pack data.
+pub fn check_ok(check: &str) -> bool {
+    check
+        .split_once('/')
+        .is_some_and(|(pack, rule)| category_ok(pack) && category_ok(rule))
 }
 
 /// A bucket is `.` or folder names joined by `/`. A name holds letters, digits, `.`, `_` and
@@ -243,6 +254,10 @@ mod tests {
             assert!(!bucket_ok(bad), "{bad}");
         }
         assert!(!bucket_ok(&"a/".repeat(61)));
+        assert!(check_ok("rust-lint/dropped-error"));
+        for bad in ["", "rust-lint", "/x", "x/", "a/b/c", "Rust/x", "a/b c"] {
+            assert!(!check_ok(bad), "{bad}");
+        }
     }
 
     #[test]

@@ -105,7 +105,7 @@ pub fn for_paths(top: &Path, base: &str, paths: &[String]) -> Result<TeamLint, P
 }
 
 /// Every built-in grammar once, so team rules can use queries in any language.
-fn grammars(packs: &[Pack]) -> Result<Vec<Grammar>, PackError> {
+pub(crate) fn grammars(packs: &[Pack]) -> Result<Vec<Grammar>, PackError> {
     let mut seen = BTreeSet::new();
     let mut out = vec![];
     for pack in packs {
@@ -167,7 +167,7 @@ pub fn docs(
 }
 
 /// Prefix rule ids with [`RULE_PREFIX`] and scope rule globs to `folder`.
-fn scoped(block: &str, folder: &str) -> Result<String, String> {
+pub(crate) fn scoped(block: &str, folder: &str) -> Result<String, String> {
     let mut value: Value =
         serde_json::from_str(block).map_err(|_| "it is not valid JSON".to_string())?;
     let rules = value["rules"]

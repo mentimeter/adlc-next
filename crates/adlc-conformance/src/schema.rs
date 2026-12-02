@@ -28,6 +28,8 @@ pub enum Ty {
     Null,
     /// A whole number, zero or more, or `null`.
     CountOrNull,
+    /// A nonempty string, or `null`.
+    NonEmptyStrOrNull,
 }
 
 /// One field of an object.
@@ -1252,6 +1254,10 @@ pub const SPECS: &[Spec] = &[
             opt("clusters", Ty::StrList),
             opt("noisy", Ty::StrList),
             opt("belowThreshold", Ty::Count),
+            // The check of a review finding from the advice findings of the lint report.
+            opt("finding", Ty::Obj),
+            opt("advice", Ty::List),
+            opt("expectCheck", Ty::NonEmptyStrOrNull),
         ],
         check: |v| {
             let has = |names: &[&str]| names.iter().all(|name| v.get(*name).is_some());
@@ -1259,13 +1265,35 @@ pub const SPECS: &[Spec] = &[
             let id = ["fingerprint", "expectBucket", "expectId"];
             let record = ["record", "valid"];
             let runs = ["runs", "clusters", "noisy", "belowThreshold"];
-            let shapes = [
-                has(&id) && none(&record) && none(&runs),
-                has(&record) && none(&id) && none(&runs),
-                has(&runs) && none(&id) && none(&record),
-            ];
-            if shapes.iter().filter(|shape| **shape).count() != 1 {
-                return Err("a vector has exactly one of: fingerprint with expectBucket and expectId; record with valid; runs with clusters, noisy and belowThreshold".into());
+            let check = ["finding", "advice", "expectCheck"];
+            let groups = [&id[..], &record[..], &runs[..], &check[..]];
+            let shapes = groups.iter().enumerate().filter(|(at, group)| {
+                has(group)
+                    && groups
+                        .iter()
+                        .enumerate()
+                        .all(|(other, names)| other == *at || none(names))
+            });
+            if shapes.count() != 1 {
+                return Err("a vector has exactly one of: fingerprint with expectBucket and expectId; record with valid; runs with clusters, noisy and belowThreshold; finding with advice and expectCheck".into());
+            }
+            if let Some(finding) = v.get("finding") {
+                check_fields(
+                    finding,
+                    &[req("path", Ty::NonEmptyStr), req("line", Ty::Count)],
+                    "finding",
+                )?;
+            }
+            for advice in v["advice"].as_array().into_iter().flatten() {
+                check_fields(
+                    advice,
+                    &[
+                        req("rule", Ty::NonEmptyStr),
+                        req("path", Ty::NonEmptyStr),
+                        req("line", Ty::Count),
+                    ],
+                    "advice[]",
+                )?;
             }
             if let Some(fingerprint) = v.get("fingerprint") {
                 check_fields(
@@ -1274,7 +1302,8 @@ pub const SPECS: &[Spec] = &[
                         req("kind", Ty::OneOf(&["review", "mutation-survivor"])),
                         req("category", Ty::NonEmptyStr),
                         req("path", Ty::NonEmptyStr),
-                        req("check", Ty::Null),
+                        // A built-in advice rule `<pack>/<rule>`, or `null`.
+                        req("check", Ty::NonEmptyStrOrNull),
                         // Folders that hold a package manifest.
                         opt("packages", Ty::StrList),
                     ],
@@ -1356,6 +1385,8 @@ pub const SPECS: &[Spec] = &[
                         req("kind", Ty::OneOf(&["review", "mutation-survivor"])),
                         req("category", Ty::NonEmptyStr),
                         req("bucket", Ty::NonEmptyStr),
+                        // The fingerprint check, when the cluster has one.
+                        opt("check", Ty::NonEmptyStr),
                         opt(
                             "severity",
                             Ty::OneOf(&["low", "medium", "high", "critical"]),
@@ -1397,7 +1428,10 @@ pub const SPECS: &[Spec] = &[
                 check_fields(
                     learning,
                     &[
-                        req("form", Ty::OneOf(&["review-rule", "agents-note"])),
+                        req(
+                            "form",
+                            Ty::OneOf(&["review-rule", "agents-note", "lint-rule"]),
+                        ),
                         req("category", Ty::NonEmptyStr),
                         req("scope", Ty::NonEmptyStr),
                         req("recurringRuns", Ty::Count),
@@ -1414,11 +1448,11 @@ pub const SPECS: &[Spec] = &[
         id_prefix: "propose.",
         fields: &[
             // A field of a learning and whether its schema admits it.
-            opt("field", Ty::OneOf(&["category", "bucket"])),
+            opt("field", Ty::OneOf(&["category", "bucket", "check"])),
             opt("value", Ty::Str),
             opt("valid", Ty::Bool),
             // A generated text and the sanitizer's answer.
-            opt("profile", Ty::OneOf(&["prose", "diff"])),
+            opt("profile", Ty::OneOf(&["prose", "diff", "lint"])),
             opt("text", Ty::Str),
             opt("expect", Ty::OneOf(&["pass", "reject"])),
             opt(
@@ -1498,6 +1532,8 @@ pub const SPECS: &[Spec] = &[
                         &[
                             req("category", Ty::NonEmptyStr),
                             req("bucket", Ty::NonEmptyStr),
+                            // The fingerprint check, when the fingerprint has one.
+                            opt("check", Ty::NonEmptyStr),
                             req("outcome", Ty::OneOf(&["confirmed", "refuted"])),
                             req(
                                 "severity",
@@ -2707,6 +2743,7 @@ fn check_type(value: &Value, ty: Ty) -> Result<(), String> {
             .as_array()
             .is_some_and(|a| a.iter().all(Value::is_string)),
         Ty::Null => value.is_null(),
+        Ty::NonEmptyStrOrNull => value.is_null() || value.as_str().is_some_and(|s| !s.is_empty()),
         Ty::OneOf(options) => {
             return match value.as_str() {
                 Some(s) if options.contains(&s) => Ok(()),

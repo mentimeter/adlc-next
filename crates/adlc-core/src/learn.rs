@@ -9,6 +9,7 @@ use crate::{
     state::{self, RunState},
 };
 use adlc_evidence::{EvidenceRef, Statement, StepResult};
+use adlc_packs::learned_lint::{Advice, nearest_check};
 use adlc_review::{findings::Severity, step::Kind as ReviewKind, verify::Verdict};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -192,18 +193,25 @@ struct Seen {
     kind: Kind,
     category: String,
     bucket: String,
+    check: Option<String>,
     outcome: Outcome,
     severity: Option<Severity>,
 }
 
-/// Kind, category, bucket and outcome.
-type GroupKey = (Kind, String, String, Outcome);
+/// Kind, category, bucket, outcome and check.
+type GroupKey = (Kind, String, String, Outcome, Option<String>);
 
 fn record_of(seen: Vec<Seen>) -> Record {
     let mut grouped: BTreeMap<GroupKey, (u32, Option<Severity>)> = BTreeMap::new();
     for item in seen {
         let entry = grouped
-            .entry((item.kind, item.category, item.bucket, item.outcome))
+            .entry((
+                item.kind,
+                item.category,
+                item.bucket,
+                item.outcome,
+                item.check,
+            ))
             .or_insert((0, None));
         entry.0 += 1;
         entry.1 = entry.1.max(item.severity);
@@ -211,12 +219,12 @@ fn record_of(seen: Vec<Seen>) -> Record {
     let fingerprints = grouped
         .into_iter()
         .map(
-            |((kind, category, bucket, outcome), (count, severity))| Fingerprint {
-                id: fingerprint_id(kind, &category, &bucket, None),
+            |((kind, category, bucket, outcome, check), (count, severity))| Fingerprint {
+                id: fingerprint_id(kind, &category, &bucket, check.as_deref()),
                 kind,
                 category,
                 bucket,
-                check: None,
+                check,
                 outcome,
                 severity,
                 count,
@@ -237,11 +245,37 @@ fn unreadable(name: &str) -> Refusal {
     )
 }
 
+/// The advice findings of the run's last static-check lint report. A missing or unreadable
+/// report has none: the check of a fingerprint is a hint, and it never blocks the close.
+fn lint_advice(dir: &Path) -> Vec<Advice> {
+    let Ok(bytes) = std::fs::read(dir.join("lint.json")) else {
+        return vec![];
+    };
+    let Ok(report) = serde_json::from_slice::<Value>(&bytes) else {
+        return vec![];
+    };
+    report["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|finding| finding["severity"] == "advice")
+        .filter_map(|finding| {
+            Some(Advice {
+                rule: finding["rule"].as_str()?.to_string(),
+                path: finding["path"].as_str()?.to_string(),
+                line: finding["line"].as_u64()?,
+            })
+        })
+        .collect()
+}
+
 /// The fingerprints of one run folder: verdicts of `review` and `second-opinion`, and the
 /// mutants that survived. Low findings without a verdict are not fingerprinted. `top` is the
-/// certified working tree, where package manifests name the buckets.
+/// certified working tree, where package manifests name the buckets. A review finding next to
+/// a learnable advice finding of the run's lint report gets that rule as its check.
 pub fn collect(top: &Path, dir: &Path) -> Result<Record, Refusal> {
     let mut seen = Vec::new();
+    let advice = lint_advice(dir);
     for kind in [ReviewKind::Review, ReviewKind::SecondOpinion] {
         let Some(review) = adlc_review::state::load_kind(dir, kind)
             .map_err(|_| unreadable(&kind.file(".json")))?
@@ -266,10 +300,13 @@ pub fn collect(top: &Path, dir: &Path) -> Result<Record, Refusal> {
             let Some(bucket) = tree_bucket(top, &finding.path) else {
                 continue;
             };
+            let check = nearest_check(&finding.path, u64::from(finding.line), &advice)
+                .filter(|c| field_ok(c));
             seen.push(Seen {
                 kind: Kind::Review,
                 category: finding.reviewer.clone(),
                 bucket,
+                check,
                 outcome: match decision.verdict {
                     Verdict::Confirmed => Outcome::Confirmed,
                     Verdict::Dismissed => Outcome::Refuted,
@@ -298,6 +335,7 @@ pub fn collect(top: &Path, dir: &Path) -> Result<Record, Refusal> {
                     kind: Kind::MutationSurvivor,
                     category: rule.into(),
                     bucket,
+                    check: None,
                     outcome: Outcome::Survived,
                     severity: None,
                 });
@@ -818,6 +856,7 @@ mod tests {
             kind: Kind::Review,
             category: "security".into(),
             bucket: "src".into(),
+            check: None,
             outcome: Outcome::Confirmed,
             severity: Some(Severity::High),
         }]);
@@ -830,6 +869,7 @@ mod tests {
             kind: Kind::MutationSurvivor,
             category: "x".repeat(MAX_FIELD_BYTES + 1),
             bucket: "src".into(),
+            check: None,
             outcome: Outcome::Survived,
             severity: None,
         }])

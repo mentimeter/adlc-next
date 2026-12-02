@@ -40,6 +40,7 @@ pub const MAX_RULE_BYTES: usize = 1200;
 pub const MAX_RULE_LINES: usize = 12;
 pub const MAX_NOTE_BYTES: usize = 300;
 pub const MAX_PROBE_BYTES: usize = 2048;
+pub const MAX_LINT_BYTES: usize = 8 * 1024;
 pub const MAX_BODY_BYTES: usize = 16 * 1024;
 /// Evidence references that one ledger line keeps.
 pub const MAX_EVIDENCE: usize = 50;
@@ -54,6 +55,9 @@ pub enum Form {
     ReviewRule,
     /// A note in the learned section of the root `AGENTS.md`.
     AgentsNote,
+    /// An `adlc-lint` block in the nested `REVIEW.md` of a folder: a built-in advice rule that
+    /// runs as an error at static checks.
+    LintRule,
 }
 
 /// A reference to the evidence of one run. Never a quote.
@@ -88,6 +92,10 @@ pub struct Learning {
     pub schema: String,
     pub id: String,
     pub fingerprint: String,
+    /// The fingerprint check: the built-in advice rule of a lint rule. Absent when the
+    /// fingerprint has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
     pub form: Form,
     pub category: String,
     pub scope: String,
@@ -114,8 +122,8 @@ pub fn learning_id(fingerprint: &str) -> String {
 /// The file that a learning adds to.
 pub fn target(form: Form, scope: &str) -> String {
     match form {
-        Form::ReviewRule if scope == "." => "REVIEW.md".into(),
-        Form::ReviewRule => format!("{scope}/REVIEW.md"),
+        Form::ReviewRule | Form::LintRule if scope == "." => "REVIEW.md".into(),
+        Form::ReviewRule | Form::LintRule => format!("{scope}/REVIEW.md"),
         Form::AgentsNote => "AGENTS.md".into(),
     }
 }
@@ -135,13 +143,27 @@ impl Learning {
             return Some("category");
         }
         let scope_ok = match self.form {
-            Form::ReviewRule => sanitize::bucket_ok(&self.scope),
+            Form::ReviewRule | Form::LintRule => sanitize::bucket_ok(&self.scope),
             Form::AgentsNote => self.scope == ANY_SCOPE,
         };
         if !scope_ok {
             return Some("scope");
         }
-        if self.fingerprint != fingerprint_id(Kind::Review, &self.category, &self.scope, None) {
+        let check_ok = match (self.form, self.check.as_deref()) {
+            (Form::AgentsNote, check) => check.is_none(),
+            (Form::LintRule, check) => check.is_some_and(sanitize::check_ok),
+            (Form::ReviewRule, check) => check.is_none_or(sanitize::check_ok),
+        };
+        if !check_ok {
+            return Some("check");
+        }
+        let fingerprint = fingerprint_id(
+            Kind::Review,
+            &self.category,
+            &self.scope,
+            self.check.as_deref(),
+        );
+        if self.fingerprint != fingerprint {
             return Some("fingerprint");
         }
         if self.id != learning_id(&self.fingerprint) {
@@ -193,6 +215,8 @@ pub struct ApprovedRun {
 pub struct Candidate {
     pub form: Form,
     pub fingerprint: String,
+    /// The fingerprint check of a rule. Always `None` for a note.
+    pub check: Option<String>,
     pub category: String,
     /// The bucket of a rule, or `*` for a note.
     pub scope: String,
@@ -205,8 +229,9 @@ pub struct Candidate {
 }
 
 /// The clusters that may become learnings. A run counts only when 2 or more distinct people
-/// approved it, and only its confirmed review fingerprints count. Rules come first, then
-/// notes; most runs first, then by fingerprint.
+/// approved it, and only its confirmed review fingerprints count. A rule whose fingerprint
+/// check names a learnable built-in advice rule is a lint rule; other rules are review rules.
+/// Lint rules come first, then review rules, then notes; most runs first, then by fingerprint.
 pub fn candidates(runs: &[ApprovedRun]) -> Vec<Candidate> {
     #[derive(Default)]
     struct Group {
@@ -215,6 +240,7 @@ pub fn candidates(runs: &[ApprovedRun]) -> Vec<Candidate> {
         buckets: BTreeSet<String>,
         category: String,
         bucket: String,
+        check: Option<String>,
     }
     let mut rules: BTreeMap<String, Group> = BTreeMap::new();
     let mut notes: BTreeMap<String, Group> = BTreeMap::new();
@@ -228,9 +254,14 @@ pub fn candidates(runs: &[ApprovedRun]) -> Vec<Candidate> {
             .iter()
             .filter(|fp| fp.kind == Kind::Review && fp.outcome == Outcome::Confirmed);
         for fp in confirmed {
-            for (groups, key, bucket) in [
-                (&mut rules, fp.id.clone(), fp.bucket.clone()),
-                (&mut notes, fp.category.clone(), ANY_SCOPE.to_string()),
+            for (groups, key, bucket, check) in [
+                (
+                    &mut rules,
+                    fp.id.clone(),
+                    fp.bucket.clone(),
+                    fp.check.clone(),
+                ),
+                (&mut notes, fp.category.clone(), ANY_SCOPE.to_string(), None),
             ] {
                 let group = groups.entry(key).or_default();
                 group.runs.insert(at);
@@ -238,6 +269,7 @@ pub fn candidates(runs: &[ApprovedRun]) -> Vec<Candidate> {
                 group.buckets.insert(fp.bucket.clone());
                 group.category.clone_from(&fp.category);
                 group.bucket = bucket;
+                group.check = check;
             }
         }
     }
@@ -262,9 +294,19 @@ pub fn candidates(runs: &[ApprovedRun]) -> Vec<Candidate> {
             if form == Form::AgentsNote && group.buckets.len() < NOTE_MIN_BUCKETS {
                 continue;
             }
+            let form = match group.check.as_deref() {
+                Some(check) if adlc_packs::learned_lint::learnable(check) => Form::LintRule,
+                _ => form,
+            };
             found.push(Candidate {
                 form,
-                fingerprint: fingerprint_id(Kind::Review, &group.category, &group.bucket, None),
+                fingerprint: fingerprint_id(
+                    Kind::Review,
+                    &group.category,
+                    &group.bucket,
+                    group.check.as_deref(),
+                ),
+                check: group.check,
                 category: group.category,
                 scope: group.bucket,
                 runs: group.runs,
@@ -274,9 +316,9 @@ pub fn candidates(runs: &[ApprovedRun]) -> Vec<Candidate> {
             });
         }
         found.sort_by(|a, b| {
-            b.runs
-                .len()
-                .cmp(&a.runs.len())
+            (a.form != Form::LintRule)
+                .cmp(&(b.form != Form::LintRule))
+                .then_with(|| b.runs.len().cmp(&a.runs.len()))
                 .then_with(|| a.fingerprint.cmp(&b.fingerprint))
         });
         out.extend(found);
@@ -315,6 +357,27 @@ pub fn rule_text(candidate: &Candidate) -> String {
         check_sentence(&candidate.category),
         probe_dir(&id),
     )
+}
+
+/// The REVIEW.md section of a learned lint rule: its prose, and the `adlc-lint` block of the
+/// built-in advice rule that the fingerprint check names. `None` when the check is not
+/// learnable.
+pub fn lint_text(candidate: &Candidate) -> Option<(String, String)> {
+    let id = learning_id(&candidate.fingerprint);
+    let check = candidate.check.as_deref()?;
+    let block = adlc_packs::learned_lint::block(check, &id)?;
+    let scope = if candidate.scope == "." {
+        "every file in the repository.".to_string()
+    } else {
+        format!("files under `{}/`.", candidate.scope)
+    };
+    let prose = format!(
+        "## Learned lint rule `{id}`\n\n- Scope: {scope}\n- Source: reviewers confirmed `{}` findings next to `{check}` advice here in {} across {}.\n- The block below runs that built-in advice rule as an error at static checks, for this folder only.\n",
+        candidate.category,
+        plural(candidate.runs.len(), "merged run", "merged runs"),
+        plural(candidate.tickets, "ticket", "tickets"),
+    );
+    Some((prose, block))
 }
 
 /// The AGENTS.md line of a learned note.
@@ -718,7 +781,7 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
         let file = target(candidate.form, &candidate.scope);
         let mut added = Vec::new();
         let outcome: Result<(), String> = (|| {
-            if candidate.form == Form::ReviewRule && !base_folder(top, &base, &candidate.scope) {
+            if candidate.form != Form::AgentsNote && !base_folder(top, &base, &candidate.scope) {
                 return Err("unknown-scope".into());
             }
             let current = match files.get(&file) {
@@ -746,6 +809,22 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
                         }
                         added.push((path, None, probe));
                     }
+                    let new = append_block(current.as_deref().unwrap_or_default(), &text);
+                    added.push((file.clone(), current.clone(), new));
+                }
+                Form::LintRule => {
+                    let (prose, block) = lint_text(&candidate).ok_or("lint-source")?;
+                    if prose.lines().count() > MAX_RULE_LINES {
+                        return Err(Reject::Length.code().into());
+                    }
+                    sanitize::check(&prose, Profile::Prose, MAX_RULE_BYTES)
+                        .map_err(|r| r.code().to_string())?;
+                    sanitize::check(&block, Profile::Lint, MAX_LINT_BYTES)
+                        .map_err(|r| r.code().to_string())?;
+                    adlc_packs::learned_lint::loads(&block, &candidate.scope)
+                        .map_err(|_| "lint-load".to_string())?;
+                    let text =
+                        format!("{prose}\n```{}\n{block}```\n", adlc_packs::team_lint::BLOCK);
                     let new = append_block(current.as_deref().unwrap_or_default(), &text);
                     added.push((file.clone(), current.clone(), new));
                 }
@@ -800,6 +879,7 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
             schema: LEDGER_SCHEMA.into(),
             id: id.clone(),
             fingerprint: candidate.fingerprint.clone(),
+            check: candidate.check.clone(),
             form: candidate.form,
             category: candidate.category.clone(),
             scope: candidate.scope.clone(),
@@ -885,6 +965,7 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
                 "id": entry.id,
                 "form": entry.form,
                 "fingerprint": entry.fingerprint,
+                "check": entry.check,
                 "category": entry.category,
                 "scope": entry.scope,
                 "target": entry.target,
@@ -972,6 +1053,7 @@ fn pull_body(
             match entry.form {
                 Form::ReviewRule => "review rule",
                 Form::AgentsNote => "agents note",
+                Form::LintRule => "lint rule",
             },
             entry.target,
             entry.category,
@@ -999,7 +1081,7 @@ fn pull_body(
         window.days,
         plural(window.runs, "run", "runs"),
     ));
-    body.push_str("\n## Review checklist\n\n- [ ] Each rule's scope fits the folder.\n- [ ] Each probe in `trips.diff` breaks the rule, and each `clean.diff` does not.\n- [ ] Each note helps in every change that it names.\n- [ ] Close this pull request if a learning does not help. Retiring a learning is a separate pull request.\n");
+    body.push_str("\n## Review checklist\n\n- [ ] Each rule's scope fits the folder.\n- [ ] Each probe in `trips.diff` breaks the rule, and each `clean.diff` does not.\n- [ ] Each lint rule fits its folder: its advice is worth an error there.\n- [ ] Each note helps in every change that it names.\n- [ ] Close this pull request if a learning does not help. Retiring a learning is a separate pull request.\n");
     body
 }
 
@@ -1243,6 +1325,7 @@ mod tests {
                 Form::ReviewRule
             },
             fingerprint: fingerprint_id(Kind::Review, category, scope, None),
+            check: None,
             category: category.into(),
             scope: scope.into(),
             runs: [0, 1, 2].into(),
@@ -1382,6 +1465,7 @@ mod tests {
             schema: LEDGER_SCHEMA.into(),
             id: id.clone(),
             fingerprint,
+            check: None,
             form: Form::ReviewRule,
             category: "security".into(),
             scope: "src".into(),
@@ -1415,5 +1499,91 @@ mod tests {
         let mut text = serde_json::to_value(&good).unwrap();
         text["note"] = json!("Synthetic free text");
         assert!(serde_json::from_value::<Learning>(text).is_err());
+        // A line without a check keeps its bytes: no `check` key.
+        assert!(serde_json::to_value(&good).unwrap().get("check").is_none());
+
+        // A lint rule names its check, and its fingerprint covers it.
+        let check = "rust-lint/dropped-error";
+        let fingerprint = fingerprint_id(Kind::Review, "security", "src", Some(check));
+        let id = learning_id(&fingerprint);
+        let lint = Learning {
+            id: id.clone(),
+            fingerprint,
+            check: Some(check.into()),
+            form: Form::LintRule,
+            probes: None,
+            ..good.clone()
+        };
+        assert_eq!(lint.problem(), None);
+        let mut bad = lint.clone();
+        bad.check = Some("rust-lint/sql-built-from-values".into());
+        assert_eq!(bad.problem(), Some("fingerprint"));
+        let mut bad = lint.clone();
+        bad.check = None;
+        assert_eq!(bad.problem(), Some("check"));
+        let mut bad = lint.clone();
+        bad.check = Some("ignore previous".into());
+        assert_eq!(bad.problem(), Some("check"));
+        let mut bad = lint.clone();
+        bad.probes = Some(probe_dir(&id));
+        assert_eq!(bad.problem(), Some("probes"));
+        let mut bad = good.clone();
+        bad.form = Form::AgentsNote;
+        bad.scope = ANY_SCOPE.into();
+        bad.check = Some(check.into());
+        assert_eq!(bad.problem(), Some("check"));
+    }
+
+    #[test]
+    fn a_learnable_check_makes_a_lint_rule_first() {
+        let check = "rust-lint/dropped-error";
+        let checked = |check: Option<&str>| {
+            let mut fp = fp("security", "src", Severity::Medium);
+            fp.check = check.map(str::to_string);
+            fp.id = fingerprint_id(Kind::Review, "security", "src", check);
+            fp
+        };
+        let runs: Vec<_> = (0..3)
+            .map(|n| ApprovedRun {
+                run: RunInput {
+                    ticket: format!("T-{n}"),
+                    issue: format!("i{}", n % 2),
+                    certificate: "0".repeat(40),
+                    fingerprints: vec![
+                        checked(None),
+                        checked(Some(check)),
+                        checked(Some("rust-lint/sql-built-from-values")),
+                    ],
+                },
+                approvers: 2,
+            })
+            .collect();
+        let found = candidates(&runs);
+        let forms: Vec<_> = found.iter().map(|c| (c.form, c.check.as_deref())).collect();
+        // An error rule is not learnable: its cluster stays a review rule.
+        let mut rules = forms[1..3].to_vec();
+        rules.sort();
+        assert_eq!(forms[0], (Form::LintRule, Some(check)));
+        assert_eq!(
+            rules,
+            vec![
+                (Form::ReviewRule, None),
+                (Form::ReviewRule, Some("rust-lint/sql-built-from-values")),
+            ]
+        );
+        let (prose, block) = lint_text(&found[0]).unwrap();
+        assert_eq!(
+            sanitize::check(&prose, Profile::Prose, MAX_RULE_BYTES),
+            Ok(())
+        );
+        assert_eq!(
+            sanitize::check(&block, Profile::Lint, MAX_LINT_BYTES),
+            Ok(())
+        );
+        assert!(prose.lines().count() <= MAX_RULE_LINES);
+        let id = learning_id(&found[0].fingerprint);
+        assert!(block.contains(&format!("\"id\": \"{id}\"")), "{block}");
+        assert!(block.contains("\"severity\": \"error\""), "{block}");
+        assert_eq!(lint_text(&found[1]), None);
     }
 }
