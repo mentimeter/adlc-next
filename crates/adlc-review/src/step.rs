@@ -586,7 +586,9 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         let mut variant = approved_packet.take().unwrap_or_else(|| packet.clone());
         variant.add_test_neighbors(ctx.top, ctx.base)?;
         variant.add_mutation_tests(ctx.top, ctx.run);
-        (variant.has_new_tests() || variant.has_changed_tests()).then_some(variant)
+        variant.add_flaky_tests(ctx.top, ctx.run);
+        (variant.has_new_tests() || variant.has_changed_tests() || variant.has_flaky_tests())
+            .then_some(variant)
     } else {
         None
     };

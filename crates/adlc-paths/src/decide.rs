@@ -2182,10 +2182,38 @@ pub fn eval_boundary_at(
         tool.to_ascii_lowercase().as_str(),
         "write" | "edit" | "multiedit"
     );
-    let reached = scan
-        .folders
-        .iter()
-        .any(|cwd| names(args, cwd, folders, unknown, 0, file_content));
+    // Compare the shell parser's quote-removed words too, so that quotes and
+    // escapes around whole path segments do not hide a folder.
+    let (simple, overflow) = crate::eval_folders::simple_commands(&commands);
+    let quote_removed = Value::Array(
+        simple
+            .iter()
+            .flatten()
+            .map(|(word, _)| Value::String(word.clone()))
+            .collect(),
+    );
+    // A recursive reader, or the grep, glob or list tool, reads every eval
+    // folder under its root. A root that the scan cannot name fails closed.
+    let mut roots = crate::eval_folders::command_roots(&simple);
+    let tool_roots = crate::eval_folders::tool_roots(tool, args);
+    roots.unknown |= tool_roots.unknown;
+    roots.roots.extend(tool_roots.roots);
+    let walks_a_folder = roots.unknown
+        || roots.roots.iter().any(|root| {
+            (unknown && !std::path::Path::new(root).has_root())
+                || scan.folders.iter().any(|cwd| {
+                    let root = crate::eval_folders::fold(&cwd.join(root));
+                    folders
+                        .iter()
+                        .any(|folder| crate::eval_folders::holds(&root, folder))
+                })
+        });
+    let reached = overflow
+        || walks_a_folder
+        || scan.folders.iter().any(|cwd| {
+            names(args, cwd, folders, unknown, 0, file_content)
+                || names(&quote_removed, cwd, folders, unknown, 0, false)
+        });
     reached.then(|| {
         eval_denial("Leave the eval folders unchanged and continue the step without them.")
     })

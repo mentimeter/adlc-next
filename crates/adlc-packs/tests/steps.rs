@@ -1355,3 +1355,145 @@ fn unreadable_new_tests_ask_for_read_access_not_a_run_restart() {
     );
     assert!(!s.state.join("output/test-first").exists());
 }
+
+/// A fake `cargo` for the rerun scenarios. Its first run in build prints Cargo's
+/// failed-target list for `target`. `rerun` is what a run with `--test <target>` does.
+#[cfg(unix)]
+fn flaky_scenario(label: &str, command: &str, target: &str, rerun: &str) -> Scenario {
+    let s = Scenario::new(label, true, command);
+    let cargo = s.top.join("cargo");
+    evidence_repo::write_executable(&cargo, "#!/bin/sh\nexit 1\n", 0o755);
+    s.red();
+    std::fs::write(s.top.join("src/flaky.rs"), "// Synthetic change.\n").unwrap();
+    evidence_repo::write_executable(
+        &cargo,
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in\n  *'--test {target}'*) {rerun} ;;\nesac\nprintf '%s\\n' 'test result: FAILED. 0 passed; 1 failed' 'error: 1 target failed:' '    `-p shipping --test {target}`'\nexit 101\n"
+        ),
+        0o755,
+    );
+    s
+}
+
+#[cfg(unix)]
+#[test]
+fn build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files() {
+    let s = flaky_scenario(
+        "flaky-pass",
+        "./cargo test --no-fail-fast",
+        "passing",
+        "echo 'test result: ok. 1 passed'; exit 0",
+    );
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let output = s.state.join("output/build");
+    assert!(output.join("test.log").exists());
+    assert!(output.join("test-rerun.log").exists());
+    assert!(
+        steps::statement_flaky(&s.state, "build", &"0".repeat(40))
+            .unwrap_err()
+            .message
+            .contains("another tree")
+    );
+    let record: adlc_evidence::FlakyEvidence =
+        serde_json::from_slice(&std::fs::read(s.state.join(steps::FLAKY_FILE)).unwrap()).unwrap();
+    assert_eq!(record.shape_problem(), None);
+    assert_eq!(record.step, "build");
+    assert_eq!(
+        record.tree,
+        support::git(&s.top, &["rev-parse", "HEAD^{tree}"])
+    );
+    let [rerun] = record.reruns.as_slice() else {
+        panic!("one flaky command: {record:?}");
+    };
+    assert_eq!(rerun.command, "./cargo test --no-fail-fast");
+    assert_eq!(rerun.rerun, "./cargo test --no-fail-fast --test passing");
+    assert_eq!(rerun.exit, 101);
+    assert_eq!(rerun.failed, ["passing"]);
+    assert!(rerun.first_log.contains("1 target failed"), "{rerun:?}");
+    assert!(rerun.rerun_log.contains("test result: ok"), "{rerun:?}");
+    let bytes = steps::statement_flaky(&s.state, "build", &record.tree)
+        .unwrap()
+        .expect("the build statement names the flaky pass");
+    assert_eq!(
+        bytes,
+        std::fs::read(s.state.join(steps::FLAKY_FILE)).unwrap()
+    );
+    assert_eq!(
+        steps::statement_flaky(&s.state, "static-checks", &record.tree).unwrap(),
+        None
+    );
+    // A later passing build without a flake clears the record.
+    evidence_repo::write_executable(&s.top.join("cargo"), "#!/bin/sh\nexit 0\n", 0o755);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert!(!s.state.join(steps::FLAKY_FILE).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_test_that_fails_on_its_rerun_too_is_a_real_failure() {
+    let s = flaky_scenario(
+        "flaky-real-failure",
+        "./cargo test --no-fail-fast",
+        "passing",
+        "echo 'test result: FAILED. 0 passed; 1 failed'; exit 101",
+    );
+    let message = refusal(steps::build(&s.ctx()), "failed with exit code 101");
+    assert!(
+        message.contains(
+            "(`./cargo test --no-fail-fast --test passing`) failed too, so this is a real failure"
+        ),
+        "{message}"
+    );
+    assert!(s.state.join("output/build/test-rerun.log").exists());
+    assert!(!s.state.join(steps::FLAKY_FILE).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_test_command_stopped_at_its_time_limit_gets_no_rerun() {
+    let s = flaky_scenario(
+        "flaky-timeout",
+        "./cargo test --no-fail-fast",
+        "passing",
+        "exit 0",
+    );
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        "#!/bin/sh\ncase \"$*\" in\n  *'--test passing'*) exit 0 ;;\nesac\nprintf '%s\\n' 'error: 1 target failed:' '    `--test passing`'\nexec sleep 30\n",
+        0o755,
+    );
+    let message = refusal(
+        steps::build(&s.budget(Duration::from_secs(3))),
+        "failed with a timeout",
+    );
+    assert!(!message.contains("rerun"), "{message}");
+    assert!(!s.state.join("output/build/test-rerun.log").exists());
+    assert!(!s.state.join(steps::FLAKY_FILE).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_frozen_test_is_never_rerun() {
+    // tests/new.rs is the test that test-first froze for this run.
+    let s = flaky_scenario(
+        "flaky-frozen",
+        "./cargo test --no-fail-fast",
+        "new",
+        "exit 0",
+    );
+    let message = refusal(steps::build(&s.ctx()), "failed with exit code 101");
+    assert!(!message.contains("rerun"), "{message}");
+    assert!(!s.state.join("output/build/test-rerun.log").exists());
+    assert!(!s.state.join(steps::FLAKY_FILE).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fail_fast_cargo_run_gets_no_rerun() {
+    // Without --no-fail-fast, Cargo stops at the first failed target, so later
+    // targets never ran and a rerun of the failed one proves nothing about them.
+    let s = flaky_scenario("flaky-fail-fast", "./cargo test", "passing", "exit 0");
+    refusal(steps::build(&s.ctx()), "failed with exit code 101");
+    assert!(!s.state.join("output/build/test-rerun.log").exists());
+    assert!(!s.state.join(steps::FLAKY_FILE).exists());
+}

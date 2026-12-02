@@ -497,7 +497,7 @@
       "severity": "advice",
       "message": "The test locates an element by DOM structure.",
       "fix": "Find the element by its accessible role, label or visible text.",
-      "query": "((call_expression function: (member_expression property: (property_identifier) @method)) @finding (#match? @method \"^(querySelector(All)?|getElementById|getElementsBy\\\\w+|closest)$\"))\n((call_expression function: (member_expression object: (identifier) @object)) @finding (#eq? @object \"fireEvent\"))\n((member_expression property: (property_identifier) @property) @finding (#match? @property \"^(parentElement|parentNode)$\"))",
+      "query": "((call_expression function: (member_expression property: (property_identifier) @method)) @finding (#match? @method \"^(querySelector(All)?|getElementById|getElementsBy\\\\w+|closest)$\"))\n((call_expression function: (member_expression object: (identifier) @object property: (property_identifier) @event)) @finding (#eq? @object \"fireEvent\") (#not-match? @event \"^(change|input)$\"))\n((member_expression property: (property_identifier) @property) @finding (#match? @property \"^(parentElement|parentNode)$\"))",
       "tests": "only"
     },
     {
