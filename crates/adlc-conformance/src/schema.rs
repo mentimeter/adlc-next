@@ -445,8 +445,23 @@ pub const SPECS: &[Spec] = &[
             req("expect", Ty::List),
             // The `sha256:` digest of the record's exact bytes, as `decisionRecord` keeps it.
             opt("sha256", Ty::NonEmptyStr),
+            // The tip of the run branch when the run stops.
+            opt("branchTip", Ty::NonEmptyStr),
+            // The commits that the run's `certificate` and `minimal` statements name.
+            opt("certifiedCommits", Ty::StrList),
+            // Whether a stop may commit the record on the run branch. Needs the two fields above.
+            opt("stopCommits", Ty::Bool),
         ],
         check: |v| {
+            let stop_fields = ["branchTip", "certifiedCommits", "stopCommits"]
+                .iter()
+                .filter(|field| v.get(**field).is_some())
+                .count();
+            if stop_fields != 0 && stop_fields != 3 {
+                return Err(
+                    "`branchTip`, `certifiedCommits` and `stopCommits` come together.".into(),
+                );
+            }
             if let Some(written) = v.get("decisionRecord") {
                 check_fields(
                     written,

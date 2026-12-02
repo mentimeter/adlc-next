@@ -721,8 +721,66 @@ fn folder_on_branch(top: &Path, st: &RunState) -> bool {
     }
 }
 
+/// Whether a stop may commit the record on top of the run branch tip `tip`, given the commits
+/// that the run's certificates name. No commit may follow a certified commit: the certificate
+/// signs it, and the pull request head stays on it. A feedback round with new commits has a tip
+/// that no certificate names yet, so its stop may commit.
+pub fn stop_may_commit(tip: &str, certified: &[&str]) -> bool {
+    !certified.contains(&tip)
+}
+
+/// The commits that the run's `certificate` and `minimal` statements name, oldest first.
+fn certified_commits(top: &Path, run: &str) -> Result<Vec<String>, String> {
+    let chain = adlc_evidence::read_chain(top, run).map_err(|error| error.message)?;
+    let mut commits = Vec::new();
+    for (commit, bytes) in chain {
+        let statement: adlc_evidence::Statement = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("statement {commit}: {error}"))?;
+        if ["certificate", "minimal"].contains(&statement.predicate.step.as_str())
+            && let Some(subject) = statement.subject.first()
+        {
+            commits.push(subject.digest.git_commit.clone());
+        }
+    }
+    Ok(commits)
+}
+
+/// Why a stop must not commit the record on the run branch, or `None` when it may. A stop
+/// never commits on top of a certified commit. When the core cannot read the run's
+/// statements, it cannot tell, so the stop makes no commit either.
+pub fn certified_reason(top: &Path, st: &RunState) -> Option<String> {
+    let branch = st.branch.as_deref()?;
+    let tip = crate::git::git_input(
+        top,
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("refs/heads/{branch}^{{commit}}"),
+        ],
+        &[],
+    )
+    .ok()
+    .filter(|output| output.status.success())
+    .map(|output| line(output.stdout))?;
+    match certified_commits(top, &st.run) {
+        Err(error) => Some(format!(
+            "The core cannot read the run's statements ({error}), so the stop adds no commit that could follow a certified commit."
+        )),
+        Ok(certified) => {
+            let certified: Vec<&str> = certified.iter().map(String::as_str).collect();
+            (!stop_may_commit(&tip, &certified)).then(|| {
+                format!(
+                    "The tip {tip} of the run branch is certified, so the stop adds no commit after it. Run state and the run log keep the answers given after certification."
+                )
+            })
+        }
+    }
+}
+
 /// Writes the record after the run stopped and saves the state again. An eval run, an eval
-/// stop, or a branch without the run folder writes nothing. A failure never undoes the stop: the run log keeps the reason.
+/// stop, a branch without the run folder, or a certified run writes nothing. A failure never
+/// undoes the stop: the run log keeps the reason.
 pub(crate) fn after_stop(repo: &crate::git::Repo, st: &mut RunState) {
     let by_eval = st
         .stopped
@@ -739,6 +797,12 @@ pub(crate) fn after_stop(repo: &crate::git::Repo, st: &mut RunState) {
         event["reason"] = json!(
             "The run branch does not hold the run folder, so the stop adds no run folder to it."
         );
+        let _ = crate::state::append_log(&dir, &event);
+        return;
+    }
+    if let Some(reason) = certified_reason(&repo.top, st) {
+        event["outcome"] = json!("skipped");
+        event["reason"] = json!(reason);
         let _ = crate::state::append_log(&dir, &event);
         return;
     }
