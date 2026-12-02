@@ -12,6 +12,7 @@ Each term has one meaning in these docs.
 | **Certificate** | The chain of statements for one run. The pull request gate verifies it. |
 | **Core** | The `adlc-next` binary. It owns the workflow, the rules and every check. |
 | **Family** | The vendor group of a model. It is the text before the first `/` of the model id, such as `acme` in `acme/medium`. A model under a [virtual family](configuration.md#model-families) prefix is its own family. |
+| **Feedback round** | A person's reopen of a finished run to address picked pull request feedback. The fix goes through build, the run's checks and review of the new diff, and a new certificate updates the same pull request. See [the contract](contract.md#pull-request-a-feedback-round). |
 | **Finding fingerprint** | A short id for one kind of finding, built from structured fields only: the evidence kind, the reviewer or mutation rule, and the folder. It holds no finding text. `adlc-next learn report` counts them across merged runs, and `adlc-next learn propose` turns recurring ones into review rules and agent notes. See [the contract](contract.md#finding-fingerprints). |
 | **Fixer** | An AI subagent that fixes the review findings that the verifier confirmed. |
 | **Frozen tests** | The tests that `test-first` or `base-proof` accepted. After that, no step may change them, except in a re-freeze. |

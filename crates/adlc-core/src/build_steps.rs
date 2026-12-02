@@ -187,13 +187,15 @@ fn builder(_: &CheckCtx) -> Option<Dispatch> {
 }
 /// Whether the build at `open` only reruns the checks after a passing review.
 /// Such a build has nothing to change, so it offers no dispatch to track.
+/// A feedback round's build is not one: the person picked items for the builder.
 pub(crate) fn reopened_after_review(dir: &std::path::Path, open: usize) -> bool {
-    crate::signals::load(dir).is_ok_and(|signals| {
-        signals.is_some_and(|signals| {
-            signals.derived.steps.get(open).map(String::as_str) == Some("build")
-                && crate::signals::build_after_review(&signals.derived.steps, open)
+    crate::reopen::round_at(dir, open).is_none()
+        && crate::signals::load(dir).is_ok_and(|signals| {
+            signals.is_some_and(|signals| {
+                signals.derived.steps.get(open).map(String::as_str) == Some("build")
+                    && crate::signals::build_after_review(&signals.derived.steps, open)
+            })
         })
-    })
 }
 fn dispatch(brief: &'static str) -> Option<Dispatch> {
     Some(Dispatch {

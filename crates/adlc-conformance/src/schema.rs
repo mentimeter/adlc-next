@@ -706,6 +706,32 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "feedback/reopen.jsonl",
+        id_prefix: "feedback.reopen.",
+        fields: &[
+            req("listing", Ty::Obj),
+            req("pick", Ty::StrList),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_type(&v["listing"]["items"], Ty::List)?;
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("ids", Ty::StrList),
+                    opt("items", Ty::Obj),
+                    opt("error", Ty::NonEmptyStr),
+                    opt("messageExcludes", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            if v["expect"].get("error").is_some() == v["expect"].get("ids").is_some() {
+                return Err("expect needs exactly one of ids and error".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "existing-work/intent.jsonl",
         id_prefix: "intent.",
         fields: &[
@@ -1301,6 +1327,7 @@ pub const SPECS: &[Spec] = &[
                     "bad-result",
                     "mixed-eval-chain",
                     "bad-waiver",
+                    "bad-feedback-round",
                 ]),
             ),
         ],

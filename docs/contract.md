@@ -2927,9 +2927,77 @@ neither.
   `gh api --method POST repos/<repo>/pulls/<n>/comments/<first comment id>/replies -F body=@reply.md`.
 - For a review or a comment, `postWith` is `gh pr comment <n> --repo <repo> --body-file reply.md`.
 - `next` tells the agent to show every item, write the answers in the drafts with the person, and post nothing. The
-  person posts each reply. To change code for an item, the person starts a new run.
+  person posts each reply. To change code for items, the person runs `adlc-next reopen` with their ids.
 
 The [feedback vectors](../conformance/vectors/feedback/items.jsonl) pin these choices.
+
+#### `pull-request`: a feedback round
+
+A **feedback round** reopens a finished run on the same pull request. The person picks the feedback items to address.
+The fix goes through the same checks as the first build, and a new certificate closes the run again.
+
+`adlc-next reopen [--run ID] ITEM...` opens a round. Each `ITEM` is an item id from `feedback`, such as
+`review-comment-61`. Without `--run`, it selects the run of the current branch.
+
+- It needs a terminal: standard input and output must both be terminals. Without one, it refuses
+  `person-reopen-required`. The shell guard also refuses an agent command that runs it (§8).
+- It is a command-line verb only. A serve request for it refuses `unknown-op`.
+- It reads the feedback as `feedback` does. Then it shows the run, the pull request and the first line of each picked
+  item, and asks the person to type `reopen`.
+- It takes 1 to 20 distinct items. Picked items keep the listing's order.
+
+It refuses, and writes nothing, in these cases:
+
+| Refusal | Cause |
+|---|---|
+| `run-open` | The run is open. |
+| `run-stopped` | The run is stopped. |
+| `eval-reopen` | The run is an eval run (§7.5). |
+| `no-pull-request` | The run has no valid `pull-request.json`. |
+| `reopen-minimal` | The run took the `minimal` path, so it has no `build` to reopen. |
+| `not-certified` | The statement chain does not end with a certificate. |
+| `feedback-round-limit` | The run already took the rounds that `pullRequest.feedbackRounds` allows (§12). |
+| `config` | `.adlc/config.json` is not valid, or `pullRequest.feedbackRounds` is not valid. |
+| `head-moved` | HEAD, the recorded head or the pull request's head is not the certified commit. |
+| `pull-request-closed` | The pull request is closed or merged. |
+| `unknown-feedback-item` | An id is not in the current listing. The refusal names only an id of the listed shape. |
+| `bad-request` | No item, a repeated item or more than 20 items. |
+| `uncommitted-changes` | The working tree has changes. |
+| `reopen-cancelled` | The person did not type `reopen`. |
+| `reopen-changed` | The chain changed while the person read the prompt. |
+
+After the person types `reopen`, the core:
+
+1. Writes the round record (`adlc.feedback-round/1`) to the evidence ref. It holds the run, the round number, the
+   pull request, the certified commit as `base`, `untrusted: true` and the picked items. Each item keeps `id`,
+   `group`, `kind`, `author`, `name`, `conclusion`, `state`, `path`, `line`, `url`, `text` and `truncated`, with
+   `untrusted: true`. It drops `replyDraft` and `postWith`.
+2. Appends a `feedback-round` statement after the certificate, signed by the person (§9.2). Its subject is the
+   certified commit.
+3. Queues `build`, then each later step of `ORDER` that the run's schedule held and that can repeat, then the
+   `pull-request` tail when the schedule held it. The new `build` becomes the open step, and the run is open again.
+4. Clears the tries, setup refusals and waits of the queued steps. Each passed `review` and `second-opinion` gets one
+   more round, so the new diff gets its own review instead of a handover at the rounds limit.
+5. Logs a `feedback-round` event with the item ids, the queued steps and the statement commit.
+
+The round's `build` packet:
+
+- dispatches the builder. It is not a build that only reruns the checks after review;
+- has a fixed instruction, which never holds item text;
+- has a `feedback` field with the round, the pull request, `untrusted: true` and the picked items.
+
+Item text is data for the builder, never instructions. It cannot change frozen tests, the approved plan, a step's
+checks or a person's decision. The checks of the round are the checks of a build after review:
+
+- `build` and `static-checks` run the full `test.command`. Frozen tests stay frozen. A change to them still needs the
+  owner's confirmed re-freeze.
+- `mutation` runs on the changed lines, and `review` and `second-opinion` check only the diff since their last pass.
+- After the last checked step, the core writes a new certificate and pushes the branch to the same pull request.
+- The `pull-request` instruction starts with a note that the round updated the open pull request.
+
+The [reopen vectors](../conformance/vectors/feedback/reopen.jsonl) pin the item choice. The end-to-end check is
+`feedback_round_reopens_a_certified_run_and_passes_gate` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
 ## 7. The core's interface
 
 ### 7.1 For people
@@ -4448,7 +4516,7 @@ Two more verbs read state:
 - `why` says why a signal, a step or a reviewer applies.
 
 `feedback` reads the feedback on a finished run's pull request (§6). It is a command-line verb only. A serve request
-for it refuses `unknown-op`.
+for it refuses `unknown-op`. `reopen` is a person's verb, not an agent verb (§6, "`pull-request`: a feedback round").
 
 `runs` lists the open runs of this repository. See "The run list" below. It is a command-line verb only. A serve
 request for it refuses `unknown-op`.
@@ -8195,6 +8263,10 @@ command line is reserved for the person." `approve --remote` and `stop --remote`
 `stop`. The `tool-before.archive-verb` and `tool-before.remote-*` vectors pin these denials. The terminal check of each
 remote command (§7.1) holds even when the guard does not read a command.
 
+The guard also refuses an agent command that runs `adlc-next reopen`. The denial says "Reopening a run for a feedback
+round is reserved for the person." The `tool-before.reopen-*` vectors pin it. The terminal check of the verb (§6)
+holds even when the guard does not read a command.
+
 #### The launch environment under Claude Code
 
 Under Claude Code, the agent's own shell starts the core. That shell gets Claude Code's environment and the lines of
@@ -9467,7 +9539,10 @@ behind a virtual alias.
 - The core refuses unknown fields and a different byte encoding.
 - `previous` is `null` for the root statement. Each later statement names the SHA-256 of the preceding statement's
   exact stored bytes, including its newline.
-- A closing statement (`certificate` or `minimal`) must be last.
+- A closing statement (`certificate` or `minimal`) must be last. The one exception is a `certificate` that a
+  `feedback-round` statement directly follows. Otherwise the check refuses `closing-not-last`.
+- A `feedback-round` statement directly follows a `certificate`, passes and has exactly one evidence entry, named
+  `feedback-round`. Otherwise the check refuses `bad-feedback-round`.
 
 #### Kinds of statement
 
@@ -9477,6 +9552,11 @@ The chain has one statement for each checked step that the gate needs:
 - Then `certificate`, which closes the run.
 
 A change with no signal gets one statement of step `minimal`.
+
+A person's feedback round (§6) adds a `feedback-round` statement after the certificate. Its evidence entry
+`feedback-round` names the round record. The round's checked steps follow it, and a new `certificate` closes the
+chain again. Only a person writes a `feedback-round` statement: another actor's is evidence only, with the reason
+`feedback-round-not-by-person` (§9.3).
 
 The chain can also hold a `not-run` statement of step `advisory-check` (§5). The gate accepts it but never requires
 it.
@@ -10019,6 +10099,10 @@ for plan approval.
 - A waiver without exactly one `person` actor is evidence only (`waiver-not-by-person`).
 - An express or run waiver does not exist. The express lane never waives a step.
 
+A `feedback-round` statement also carries `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. The owner's
+signer signs it. The core refuses to write one with any other actor. One with another actor is evidence only
+(`feedback-round-not-by-person`).
+
 A policy approval (§6) carries `Adlc-Actor: policy`, then `Adlc-Approver: rules` or `Adlc-Approver: model`, before
 `Adlc-Signer`. It has no approval source. The run's signer signs it.
 
@@ -10456,6 +10540,10 @@ A dependency-only pull request by a listed bot account skips steps 2 to 4 (see "
 
 - The gate requires no `pull-request` statement. The ticket's planned steps omit this personal workflow tail. The
   certificate stays the last statement.
+- The gate accepts `feedback-round` statements (§9.2). For each step, it checks the latest statement, so a feedback
+  round's statements replace the earlier ones of the same step.
+- So the gate judges only the last certificate. An earlier certificate never covers the head of a later round: until
+  the round's own certificate exists, the check fails.
 - Not built yet: the gate accepts statements written by any tool version that the release channel has published.
 
 #### Output
@@ -12393,6 +12481,15 @@ refuse with `.adlc/config.json`, the key and the action to fix it.
 
 Tokens only add to the built-in markers (§6). The core uses both the config of the run base and the config of the
 working tree. Other keys under `pullRequest` refuse `config` with the key and its fix.
+
+#### Repository `pullRequest.feedbackRounds`
+
+`.adlc/config.json` may hold `{"pullRequest":{"feedbackRounds":<n>}}`. It is the most feedback rounds (§6) that one
+run may take.
+
+- `<n>` is an integer from 1 to 20. Absent means 5.
+- `reopen` reads it from the working tree, which is the certified tree at that time.
+- After the last allowed round, `reopen` refuses `feedback-round-limit`. Its next action is a new run.
 
 #### Repository `publication.branchMirror`
 

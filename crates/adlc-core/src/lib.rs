@@ -55,6 +55,7 @@ pub mod refusal;
 pub mod remote_decision;
 mod remote_run;
 mod removal_step;
+pub mod reopen;
 mod report;
 mod restart;
 pub mod review_eval;

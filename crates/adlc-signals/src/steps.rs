@@ -83,9 +83,10 @@ pub fn repeatable(step: &str) -> bool {
 }
 
 /// Whether a run's schedule may hold `step` more than once. Besides the
-/// repeatable steps, a late signal can reopen `plan-approval` (contract §5).
+/// repeatable steps, a late signal can reopen `plan-approval` (contract §5),
+/// and each feedback round ends with the `pull-request` tail again (contract §6).
 pub fn may_recur(step: &str) -> bool {
-    repeatable(step) || step == "plan-approval"
+    repeatable(step) || step == "plan-approval" || TAIL.contains(&step)
 }
 
 fn post_build(step: &str) -> bool {
@@ -123,7 +124,9 @@ pub fn reschedule_with_build(
     let mut pending = Vec::new();
     for step in derived {
         let not_passed = !completed.contains(step);
-        let already_queued = repeatable(step) && queued.contains(step);
+        // A feedback round queues the tail again after the tail has passed once.
+        let already_queued =
+            (repeatable(step) || TAIL.contains(&step.as_str())) && queued.contains(step);
         let build_again = step == "build" && (rebuild || force_build);
         let check_after_build = post_build(step) && pending.iter().any(|step| step == "build");
         if not_passed || already_queued || build_again || check_after_build {

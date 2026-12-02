@@ -4,6 +4,7 @@ mod chain;
 mod close;
 mod evidence;
 mod existing_work;
+mod feedback_round;
 mod flagged;
 mod flaky;
 mod git;
@@ -29,12 +30,13 @@ mod statement;
 mod time;
 pub mod visual;
 mod waiver;
+pub use feedback_round::{FEEDBACK_ROUND_EVIDENCE, FEEDBACK_ROUND_STEP, feedback_round_evidence};
 pub use not_run::{NotRun, not_run};
 pub use waiver::{WAIVABLE_STEPS, WAIVED_PREFIX, WAIVER_STEP, WaiverTarget, waived, waiver_target};
 
 pub use chain::{
-    append, append_express, append_local, append_person, append_person_from, append_policy,
-    append_waiver, chain_signals, check_chain, check_chain_entries_with_approvals,
+    append, append_express, append_feedback_round, append_local, append_person, append_person_from,
+    append_policy, append_waiver, chain_signals, check_chain, check_chain_entries_with_approvals,
     check_chain_entries_with_express, check_chain_with_express, check_statements, checked_chain,
     closed_tip, closing, entry_signals, eval_tip, read_chain,
 };

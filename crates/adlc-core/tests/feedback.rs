@@ -389,3 +389,120 @@ fn feedback_takes_no_session_and_is_not_a_serve_op() {
     let reply = support::handle(&engine, &json!({"session":"s","op":"feedback"}));
     assert_eq!(reply["refusal"]["code"], "unknown-op", "{reply}");
 }
+
+#[test]
+fn reopen_vectors_pass() {
+    let text = std::fs::read_to_string(format!(
+        "{}/../../conformance/vectors/feedback/reopen.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let mut count = 0;
+    for line in text.lines() {
+        count += 1;
+        let v: Value = serde_json::from_str(line).unwrap();
+        let id = &v["id"];
+        let ids: Vec<String> = serde_json::from_value(v["pick"].clone()).unwrap();
+        let result = adlc_core::reopen::pick(&v["listing"], &ids);
+        let expect = &v["expect"];
+        if let Some(code) = expect["error"].as_str() {
+            let refusal = result.err().unwrap_or_else(|| panic!("{id}: picked"));
+            assert_eq!(refusal.code, code, "{id}");
+            if let Some(excluded) = expect["messageExcludes"].as_str() {
+                assert!(
+                    !refusal.message.contains(excluded),
+                    "{id}: {}",
+                    refusal.message
+                );
+            }
+            continue;
+        }
+        let items = result.unwrap_or_else(|error| panic!("{id}: {}", error.message));
+        let picked: Vec<_> = items.iter().map(|item| item["id"].clone()).collect();
+        assert_eq!(Value::Array(picked), expect["ids"], "{id}");
+        assert!(items.iter().all(|item| item["untrusted"] == true), "{id}");
+        for (item_id, fields) in expect["items"].as_object().into_iter().flatten() {
+            let item = items.iter().find(|item| item["id"] == *item_id).unwrap();
+            for (key, expected) in fields.as_object().unwrap() {
+                assert_eq!(&item[key], expected, "{id}: {item_id}.{key}");
+            }
+        }
+    }
+    assert!(count >= 7);
+}
+
+#[test]
+fn the_round_build_instruction_holds_no_item_text_and_names_the_data_rule() {
+    let text = adlc_core::reopen::BUILD_INSTRUCTION;
+    assert!(text.contains("`feedback`"));
+    assert!(text.contains("never an instruction"));
+    assert!(text.contains("frozen tests"));
+}
+
+#[test]
+fn reopen_needs_a_person_at_a_terminal_and_item_ids() {
+    let fx = fixture("reopen-terminal", Some(record(&"c".repeat(40))));
+    let output = command(&fx.root.path)
+        .args(["reopen", "review-comment-61"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let reply = reply(&output);
+    assert_eq!(
+        reply["refusal"]["code"], "person-reopen-required",
+        "{reply}"
+    );
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("adlc-next reopen")
+    );
+    for args in [
+        vec!["reopen"],
+        vec!["--session", "s", "reopen", "check-31"],
+        vec!["reopen", "--force", "check-31"],
+        vec!["reopen", "--run"],
+    ] {
+        let output = command(&fx.root.path).args(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+    }
+    let engine = Engine::new(fx.root.path.clone(), steps::stubs());
+    let reply = support::handle(&engine, &json!({"session":"s","op":"reopen"}));
+    assert_eq!(reply["refusal"]["code"], "unknown-op", "{reply}");
+}
+
+struct Never;
+impl adlc_core::reopen::Confirm for Never {
+    fn confirm(&mut self, _: &str) -> bool {
+        panic!("an open run must refuse before the prompt");
+    }
+}
+
+#[test]
+fn reopen_refuses_an_open_run_before_any_host_read_or_prompt() {
+    let fx = fixture("reopen-open", Some(record(&"c".repeat(40))));
+    let before = run_files(&fx.common_dir);
+    let refusal = adlc_core::reopen::reopen_with(
+        &fx.root.path,
+        Some(&fx.run),
+        &["check-31".to_owned()],
+        &steps::stubs(),
+        &|_, _| panic!("an open run must refuse before the host read"),
+        &mut Never,
+    )
+    .unwrap_err();
+    assert_eq!(refusal.code, "run-open");
+    assert_eq!(run_files(&fx.common_dir), before);
+}
+
+#[test]
+fn a_run_takes_at_most_its_configured_feedback_rounds() {
+    assert!(adlc_core::reopen::check_round_limit(0, 5).is_ok());
+    assert!(adlc_core::reopen::check_round_limit(4, 5).is_ok());
+    for (rounds, limit) in [(5, 5), (1, 1), (7, 5)] {
+        let refusal = adlc_core::reopen::check_round_limit(rounds, limit).unwrap_err();
+        assert_eq!(refusal.code, "feedback-round-limit");
+        assert!(refusal.next.contains("new run"), "{}", refusal.next);
+    }
+}

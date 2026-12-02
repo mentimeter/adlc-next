@@ -41,3 +41,23 @@ fn derive_without_tail_reports_no_not_run() {
     assert_eq!(run.steps, ["minimal"]);
     assert!(run.not_run.is_empty());
 }
+#[test]
+fn a_feedback_round_keeps_its_queued_pull_request_tail() {
+    let owned = |ids: &[&str]| ids.iter().map(|id| (*id).to_string()).collect::<Vec<_>>();
+    let derived = owned(&["plan", "build", "static-checks", "review", "pull-request"]);
+    let recorded = owned(&[
+        "plan",
+        "build",
+        "static-checks",
+        "review",
+        "pull-request",
+        "build",
+        "static-checks",
+        "review",
+        "pull-request",
+    ]);
+    // The round's build is open; its checks and the tail stay queued.
+    assert_eq!(steps::reschedule(&recorded, 5, &derived), recorded);
+    assert!(steps::may_recur("pull-request"));
+    assert!(!steps::may_recur("plan"));
+}
