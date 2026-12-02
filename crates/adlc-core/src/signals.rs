@@ -2555,10 +2555,29 @@ mod existing_test_change_tests {
     }
 
     #[test]
+    fn appended_marker_spellings_count_as_an_existing_test_change() {
+        for appended in [
+            "it . only('focused', checkFocused);",
+            "it. only('focused', checkFocused);",
+            "it['only']('focused', checkFocused);",
+            "const {only} = it; only('focused', checkFocused);",
+            "describe [ \"skip\" ]('skipped', checkSkipped);",
+        ] {
+            let diff = appended_test("ready.test.ts", appended);
+            assert_eq!(
+                existing_test_changes(&diff).unwrap(),
+                ["ready.test.ts"],
+                "{appended}"
+            );
+        }
+    }
+
+    #[test]
     fn appended_text_without_a_matching_pack_marker_does_not_count() {
         for (path, appended) in [
             ("ready.test.js", "it('new', checkNew);"),
             ("ready.test.js", "exit(1);"),
+            ("ready.test.js", "it['onlyOnce']('new', checkNew);"),
             ("ready.test.js", "// #[ignore] is a Rust attribute"),
             ("ready.js", "it.only('focused', checkFocused);"),
         ] {

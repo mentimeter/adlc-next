@@ -137,6 +137,13 @@ pub const VERBS: &[Verb] = &[
                           show a live dashboard or a run table",
     },
     Verb {
+        name: "runs",
+        aliases: &[],
+        flags: &[],
+        args: &[],
+        help: "  runs                    list every open run in this repository as JSON",
+    },
+    Verb {
         name: "why",
         aliases: &[],
         flags: &[flag("--json")],

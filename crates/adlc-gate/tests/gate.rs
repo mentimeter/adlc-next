@@ -3949,6 +3949,47 @@ fn a_policy_decision_that_the_base_needs_a_person_for_fails_in_every_mode() {
 }
 
 #[test]
+fn a_bad_gate_record_decision_gets_its_own_reason() {
+    let cases = [
+        (
+            json!({"gate":"questions","question":"D1","answer":"CSV","approver":"person"}),
+            "- The gate-record decides `questions` for `D1` with the approver `person`, but the approver must be `rules`; a person must decide in a new run.\n",
+        ),
+        (
+            json!({"gate":"unknownGate","question":"D1","answer":"CSV","approver":"rules"}),
+            "- The gate-record decides `unknownGate` for `D1`, but `unknownGate` is not a human gate; a person must decide in a new run.\n",
+        ),
+        (
+            json!({"gate":"questions ","question":"D1","answer":"CSV","approver":"rules"}),
+            "but `questions ` is not a human gate;",
+        ),
+        (
+            json!({"gate":"PlanApproval.unclear-request","question":"D1","answer":"CSV","approver":"rules"}),
+            "but `PlanApproval.unclear-request` is not a human gate;",
+        ),
+    ];
+    for mode in [Mode::Warn, Mode::Enforce] {
+        for (decision, line) in &cases {
+            let report = policy_report(
+                POLICY_SIGNED,
+                "policy",
+                Some(gate_record(json!([decision]))),
+                mode,
+            );
+            assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
+            assert!(report.text.contains(line), "{line}: {}", report.text);
+            assert!(
+                !report
+                    .text
+                    .contains("the base policy needs a person for it"),
+                "{}",
+                report.text
+            );
+        }
+    }
+}
+
+#[test]
 fn no_policy_decision_passes_with_gate_policy_change() {
     for mode in [Mode::Warn, Mode::Enforce] {
         let mut f = Fixture::new(POLICY_SIGNED);
@@ -4048,6 +4089,89 @@ fn a_paths_cap_names_the_changed_path_and_the_gate() {
         ] {
             assert!(report.text.contains(line), "{line}: {}", report.text);
         }
+    }
+}
+
+/// A full passing chain whose `build` statement records a flaky pass. `edit` changes
+/// the record before the core would store it.
+fn flaky_chain(edit: impl FnOnce(&mut serde_json::Value)) -> Report {
+    let f = Fixture::standard();
+    let tree = subject(&f.repo.0, &f.head, Some(&f.base)).unwrap().git_tree;
+    let mut value = serde_json::to_value(FlakyEvidence {
+        schema: FLAKY_SCHEMA.into(),
+        step: "build".into(),
+        tree,
+        reruns: vec![FlakyRerun {
+            command: "cargo test --no-fail-fast".into(),
+            exit: 101,
+            failed: vec!["slow".into()],
+            rerun: "cargo test --no-fail-fast --test slow".into(),
+            first_log: "test slow::waits ... FAILED".into(),
+            rerun_log: "test result: ok".into(),
+        }],
+    })
+    .unwrap();
+    edit(&mut value);
+    let mut evidence = put_evidence(
+        &f.repo.0,
+        ID,
+        EvidenceKind::TestOutput,
+        value.to_string().as_bytes(),
+    )
+    .unwrap();
+    evidence.name = FLAKY_EVIDENCE.into();
+    f.chain_steps(STEPS, true, |_, st| {
+        if st.predicate.step == "build" {
+            st.predicate.evidence.push(evidence.clone());
+        }
+    });
+    f.report(Mode::Enforce)
+}
+
+#[test]
+fn gate_comment_names_a_flaky_pass_at_build() {
+    let r = flaky_chain(|_| {});
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    assert!(
+        r.text.contains(
+            "Flaky pass at build: `slow` failed in `cargo test --no-fail-fast`, then passed on one rerun of only the failed test files (`cargo test --no-fail-fast --test slow`). It spent no try."
+        ),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn flaky_evidence_must_match_its_statement() {
+    for (edit, expected) in [
+        (
+            json!({"tree": "0".repeat(40)}),
+            "names another step or tree than its statement",
+        ),
+        (
+            json!({"step": "static-checks"}),
+            "names another step or tree",
+        ),
+        (
+            json!({"schema": "adlc.flaky-test/0"}),
+            "it has an unknown schema",
+        ),
+        (json!({"extra": true}), "is not readable"),
+    ] {
+        let r = flaky_chain(|value| {
+            for (key, field) in edit.as_object().unwrap() {
+                value[key] = field.clone();
+            }
+        });
+        assert_eq!(r.exit_code(), 1, "{}", r.text);
+        assert!(
+            r.text
+                .contains("records a flaky pass, but its flaky-test evidence")
+                && r.text.contains(expected),
+            "{expected}: {}",
+            r.text
+        );
+        assert!(!r.text.contains("Flaky pass at build"), "{}", r.text);
     }
 }
 

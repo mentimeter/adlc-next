@@ -1,6 +1,6 @@
 //! The command line of `adlc-next`:
 //! `adlc-next [--session S] [--run ID] start <request…> | next | done [--step ID]
-//! | answer <qid> <text…> | status | why [signal | step | reviewer.<id>] | report [--run ID] | feedback [--run ID]
+//! | answer <qid> <text…> | status | runs | why [signal | step | reviewer.<id>] | report [--run ID] | feedback [--run ID]
 //! | serve | conformance <area>
 //! | update [v<version> | <branch>]`.
 //! `adlc-next -V | --version` prints the version.
@@ -122,6 +122,35 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         println!("{}", adlc_evidence::scrub(&reply.to_string(), &known));
         return Ok(if reply["ok"] == true { 0 } else { 1 });
     }
+    if verb == "runs" {
+        if explicit_session || run_id.is_some() || !rest.is_empty() {
+            return Err(usage(
+                "Use adlc-next runs without arguments, --session or --run.",
+            ));
+        }
+        // The run list only reads: no eval setup, no engine and no run lock.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |time| time.as_millis() as u64);
+        let reply = match crate::runs::list(&cwd, now) {
+            Ok(runs) => serde_json::to_value(&runs).unwrap_or_else(|error| {
+                crate::refusal::Refusal::new(
+                    "runs-unreadable",
+                    format!("Cannot encode the run list: {error}."),
+                    "Retry adlc-next runs, then report this error.",
+                )
+                .to_json()
+            }),
+            Err(refusal) => refusal.to_json(),
+        };
+        let known = adlc_evidence::known_from_env();
+        let known: Vec<_> = known.iter().map(String::as_str).collect();
+        println!(
+            "{}",
+            crate::runs::escape_display(&adlc_evidence::scrub(&reply.to_string(), &known))
+        );
+        return Ok(if reply["ok"] == true { 0 } else { 1 });
+    }
     if verb == "update" {
         if explicit_session || run_id.is_some() {
             return Err(usage(
@@ -184,6 +213,22 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         && let Some(id) = &claude.session
     {
         session = id.clone();
+    }
+    // Under Claude Code, the agent's shell starts the core. A grant or eval value counts only
+    // when the session-start hook saw it in Claude Code's launch environment (contract §8).
+    if claude.is_some()
+        && let Err(refusal) = crate::launch_env::check(
+            crate::git::discover(&cwd)
+                .ok()
+                .map(|repo| repo.common_dir)
+                .as_deref(),
+            &session,
+            std::env::var_os(crate::grant::VARIABLE).as_deref(),
+            crate::eval::process_env().as_deref(),
+        )
+    {
+        println!("{}", refusal.to_json());
+        return Ok(2);
     }
     let eval = match crate::eval::EvalMode::from_env(&cwd) {
         Ok(eval) => eval,
@@ -375,7 +420,11 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     return Err(crate::refusal::Refusal::new(
                         "person-stop-required",
                         "Only a person can stop a run.",
-                        "Ask the owner to use the `confirm` action with kind `stop` to stop the run, or run adlc-next stop in a terminal.",
+                        if eval.is_some() {
+                            crate::approve::EVAL_STOP_NEXT
+                        } else {
+                            "Ask the owner to use the `confirm` action with kind `stop` to stop the run, or run adlc-next stop in a terminal."
+                        },
                     ));
                 }
                 let cwd = std::env::current_dir().map_err(|_| {
@@ -900,10 +949,30 @@ fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> R
                     return Ok(1);
                 }
             }
+            let unreferenced = match adlc_evidence::unreferenced_usage(&top, chain, &entries) {
+                Ok(unreferenced) => unreferenced,
+                Err(error) => {
+                    eprintln!("adlc-next: {error}");
+                    return Ok(1);
+                }
+            };
+            for digest in &unreferenced {
+                eprintln!(
+                    "usage: unreferenced blob {digest}. No statement names it, so the chain may have lost statements. Restore the original certificate ref from the remote with git fetch, or start a new run."
+                );
+            }
+            let incomplete = report.signatures.summary == crate::signing::INCOMPLETE;
+            if incomplete {
+                eprintln!(
+                    "chain: incomplete. The last statement is not `certificate` or `minimal`. Finish the run with `done`, or restore the original certificate ref from the remote with git fetch."
+                );
+            }
             Ok(
                 if mode == "enforce"
-                    && report.signatures.summary != "certified"
-                    && !(allow_eval && report.eval)
+                    && (incomplete
+                        || !unreferenced.is_empty()
+                        || (report.signatures.summary != "certified"
+                            && !(allow_eval && report.eval)))
                 {
                     1
                 } else {
@@ -939,6 +1008,17 @@ fn engine_at(cwd: std::path::PathBuf) -> Result<Engine, Usage> {
     let name = std::env::var_os("ADLC_NEXT_STEP_TABLE");
     let table = select_table(name.as_deref(), cfg!(feature = "fixture-tables"))?;
     Ok(Engine::new(cwd, table).with_repo_list(crate::dashboard::repos::configured_path()))
+}
+
+/// The engine for a confirmed action in another worktree, with this process's step table.
+pub(crate) fn engine_for(cwd: std::path::PathBuf) -> Result<Engine, crate::refusal::Refusal> {
+    engine_at(cwd).map_err(|Usage(message)| {
+        crate::refusal::Refusal::new(
+            "config",
+            format!("Cannot load the step table: {message}"),
+            "Fix ADLC_NEXT_STEP_TABLE, then request the confirmation again.",
+        )
+    })
 }
 
 fn select_table(name: Option<&std::ffi::OsStr>, fixtures: bool) -> Result<steps::StepTable, Usage> {
@@ -1005,6 +1085,9 @@ fn hook_stdio(
         Ok(engine) => engine.handle(request),
         Err(error) => error.to_json(),
     };
+    if event == "session-start" {
+        record_launch(&input);
+    }
     let env_path = std::env::var_os("CLAUDE_ENV_FILE").map(std::path::PathBuf::from);
     let mut env_file = env_path.as_deref().map(crate::claude_code::ClaudeEnvFile);
     let output = crate::claude_code::hook(
@@ -1022,6 +1105,31 @@ fn hook_stdio(
         eprintln!("{text}");
     }
     output.code
+}
+
+/// Records what the session-start hook sees in Claude Code's launch environment. Without a
+/// record, the command line accepts no launch grant and no eval mode, so a failure only warns.
+fn record_launch(input: &str) {
+    let Some(session) = serde_json::from_str::<Value>(input)
+        .ok()
+        .and_then(|input| input["session_id"].as_str().map(str::to_string))
+        .filter(|session| !session.trim().is_empty())
+    else {
+        return;
+    };
+    let cwd = std::env::var_os("CLAUDE_PROJECT_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|dir| dir.is_dir())
+        .or_else(|| std::env::current_dir().ok());
+    let Some(repo) = cwd.and_then(|cwd| crate::git::discover(&cwd).ok()) else {
+        return;
+    };
+    if let Err(error) = crate::launch_env::record_from_env(&repo.common_dir, &session) {
+        eprintln!(
+            "adlc-next: cannot record the launch environment in {}: {error}. A launch grant or eval mode will not apply in this session. Fix the folder, then restart Claude Code.",
+            crate::launch_env::records_dir(&repo.common_dir).display()
+        );
+    }
 }
 
 fn serve_stdio(

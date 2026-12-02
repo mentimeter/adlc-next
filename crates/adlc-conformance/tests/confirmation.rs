@@ -652,7 +652,7 @@ fn relay_refuses_away_and_eval_without_consuming_the_pending_request() {
         "confirm",
         json!({"kind":"stop","reply":"Go ahead"}),
     );
-    assert_eq!(refused["refusal"]["code"], "eval-approval", "{refused}");
+    assert_eq!(refused["refusal"]["code"], "eval-confirm", "{refused}");
     assert_eq!(run_state(&repo, run)["status"], "open");
     drop(eval);
     std::fs::remove_dir_all(eval_folder).unwrap();
@@ -797,4 +797,67 @@ fn only_the_owner_page_accepts_or_restarts_a_review_wait() {
     );
     assert_eq!(run_state(&repo, run)["status"], "open");
     assert_eq!(run_state(&repo, run)["answers"], json!([]));
+}
+
+#[test]
+fn a_remote_run_action_needs_the_requesting_chats_page_click() {
+    let Some(bin) = core::bin_or_skip("a_remote_run_action_needs_the_requesting_chats_page_click")
+    else {
+        return;
+    };
+    let (repo, mut serve) = setup(&bin, r#"{"signing":{"mode":"unsigned"}}"#);
+    let settings = repo.0.join(".git/personal/settings.json");
+    let start = ask(
+        &mut serve,
+        "holder",
+        "start",
+        json!({"request":"Add a note"}),
+    );
+    let run = start["run"].as_str().unwrap().to_owned();
+    let params = json!({"run":run,"action":"stop"});
+    let request = json!({"kind":"remote-run","params":params,"reason":"From the run list"});
+    // A session of unknown ancestry cannot request it.
+    let unknown = ask(&mut serve, "remote", "confirm", request.clone());
+    assert_eq!(
+        unknown["refusal"]["code"], "confirmation-session",
+        "{unknown}"
+    );
+    let root = ask(
+        &mut serve,
+        "remote",
+        "tool-before",
+        json!({"parentSession":null,"tool":"read","args":{"path":"README.md"}}),
+    );
+    assert_eq!(root["ok"], true, "{root}");
+    let prompt = ask(&mut serve, "remote", "confirm", request);
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    // Relayed words do not confirm this kind.
+    let relay = ask(
+        &mut serve,
+        "remote",
+        "confirm",
+        json!({"kind":"remote-run","params":params,"reply":"yes, stop it"}),
+    );
+    assert_eq!(relay["refusal"]["code"], "confirmation-kind", "{relay}");
+    let click = |session: &str| {
+        json!({"session":session,"tool":"openchamber_render","input":prompt["confirmPage"],
+            "data":{"button":"Yes, stop this run"},"nonces":[prompt["forward"]]})
+    };
+    // The holder cannot answer another chat's page.
+    let holder = chat(&bin, &repo.0, &settings, click("holder"));
+    assert_eq!(holder["ok"], false, "{holder}");
+    assert_eq!(run_state(&repo, &run)["status"], "open");
+    let reply = chat(&bin, &repo.0, &settings, click("remote"));
+    assert_eq!(reply["status"], "stopped", "{reply}");
+    let saved = run_state(&repo, &run);
+    assert_eq!(saved["status"], "stopped");
+    assert_eq!(saved["session"], "holder");
+    let dir = repo.0.join(format!(".git/adlc-next/runs/{run}"));
+    let logged = events(&dir)
+        .into_iter()
+        .filter(|entry| entry["request"]["source"] == "remote-page")
+        .count();
+    assert_eq!(logged, 1);
+    let replay = chat(&bin, &repo.0, &settings, click("remote"));
+    assert_eq!(replay["ok"], false, "{replay}");
 }

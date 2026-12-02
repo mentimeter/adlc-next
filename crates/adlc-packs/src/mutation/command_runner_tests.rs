@@ -48,6 +48,7 @@ fn mutation_records_baseline_mutant_and_syntax_kinds() {
             log: None,
             setup_error: None,
             killing_file: None,
+            syntax_check: None,
         };
         adlc_mutator::run(
             top,
@@ -112,6 +113,7 @@ fn mutant_missing_tool_diagnostic_does_not_change_classification() {
             log: None,
             setup_error: None,
             killing_file: None,
+            syntax_check: None,
         };
         adlc_mutator::run(
             top,
@@ -272,6 +274,7 @@ fn main() {
             log: Some(top.join("test.log")),
             setup_error: None,
             killing_file: None,
+            syntax_check: None,
         };
         assert_eq!(
             runner
@@ -297,6 +300,16 @@ fn main() {
             "{report}"
         );
         assert_eq!(runner.take_killing_file(), None, "{report}");
+        // The syntaxCheck outcome is recorded only when the check ran, and a failure names a reason.
+        let syntax = runner.take_syntax_check();
+        if proves_assertion {
+            assert_eq!(syntax, None, "{report}");
+        } else {
+            let syntax = syntax.unwrap_or_else(|| panic!("{report}: syntaxCheck must be recorded"));
+            assert_eq!(syntax.status, adlc_mutator::SyntaxStatus::Fail, "{report}");
+            assert!(syntax.reason.is_some_and(|r| !r.is_empty()), "{report}");
+        }
+        assert_eq!(runner.take_syntax_check(), None, "{report}");
     }
 }
 
@@ -408,6 +421,7 @@ fn main() {
         log: None,
         setup_error: None,
         killing_file: None,
+        syntax_check: None,
     };
     adlc_mutator::run(
         top,

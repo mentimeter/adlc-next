@@ -1,9 +1,11 @@
 //! Pull request verification using only trusted-base policy and git objects.
 use adlc_evidence::{HostVerifier, Secret};
+pub mod bots;
 mod checks;
 pub mod cli;
 pub mod comment;
 mod existing_work;
+mod flaky;
 pub mod git;
 mod mode;
 pub mod policy;
@@ -75,6 +77,8 @@ fn verify_scoped(
     let mut eval_report = None;
     let mut eval_seen = false;
     let mut stacked = None;
+    let mut bot = None;
+    let mut bot_note = None;
     let checked = (|| {
         let merge = git::text(&view.path, &["merge-base", &view.base, &view.head])?;
         let mut diff =
@@ -85,6 +89,15 @@ fn verify_scoped(
                 )
             })?;
         adlc_signals::mark_generated(&view.path, &merge, &mut diff);
+        // A listed bot account's dependency-only pull request needs no run (contract §10).
+        match bots::check(&view, &diff, &policy, comments, input.pr) {
+            bots::Outcome::Passed(login) => {
+                bot = Some(login);
+                return Ok(checks::Checked::default());
+            }
+            bots::Outcome::NotApplied(reason) => bot_note = Some(reason),
+            bots::Outcome::Skipped => {}
+        }
         let ticket::Found {
             id,
             ticket,
@@ -122,6 +135,7 @@ fn verify_scoped(
         express_approved,
         config_only_no_test,
         refrozen,
+        flaky,
         checks_not_frozen,
         waived,
         violations,
@@ -170,6 +184,19 @@ fn verify_scoped(
                 .map(|id| report::name(id))
                 .collect::<Vec<_>>()
                 .join(", ")
+        ));
+    }
+    if let Some(login) = &bot {
+        text.push_str(&format!(
+            "Dependency update by the bot account {} (gate.botAccounts): the diff raises only `dependency-change`, so the gate required no run.\n",
+            report::name(login)
+        ));
+    }
+    if let Some(reason) = &bot_note {
+        text.push_str(&format!(
+            "The bot account rule (gate.botAccounts) did not apply: {}. The normal rules apply.\n",
+            // Reasons are fixed text with names already quoted by report::name.
+            reason.trim_end_matches('.')
         ));
     }
     for finding in violations.iter().chain(&findings) {
@@ -222,6 +249,10 @@ fn verify_scoped(
             "Frozen tests changed at build with the owner's confirmation. Reason: {}\n",
             report::quoted(reason, 200)
         ));
+    }
+    for line in &flaky {
+        text.push_str(line);
+        text.push('\n');
     }
     if let Some(summary) = &existing_work {
         text.push_str(&summary.text(config_only_no_test));

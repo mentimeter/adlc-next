@@ -1,0 +1,92 @@
+// Runs hook.mjs against stub cores. The stub core is Node itself: `node hook <event>` runs the file `hook`
+// in the current folder, so the test needs no executable script and works on every platform.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const HOOK = join(import.meta.dirname, "..", "hook.mjs");
+const RUN = "T-01J0000000000000000000000A";
+const DENY = {
+  hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "adlc-next: No." },
+};
+
+// Runs hook.mjs for `event` with a stub core that prints `stdout` and exits with `status`.
+function hook({ event = "pre-tool-use", tool = "Bash", status = 0, stdout = "", openRun = true }) {
+  const dir = mkdtempSync(join(tmpdir(), "adlc-claude-hook-"));
+  try {
+    if (openRun) mkdirSync(join(dir, ".git", "adlc-next", "runs", RUN), { recursive: true });
+    else mkdirSync(join(dir, ".git"));
+    writeFileSync(join(dir, "hook"), `process.stdout.write(${JSON.stringify(stdout)});process.exit(${status});\n`);
+    const env = { ...process.env, ADLC_NEXT_BIN: process.execPath, CLAUDE_PROJECT_DIR: dir };
+    delete env.GIT_DIR;
+    delete env.GIT_COMMON_DIR;
+    delete env.NODE_OPTIONS;
+    const out = spawnSync(process.execPath, [HOOK, event], {
+      cwd: dir,
+      env,
+      input: JSON.stringify({ session_id: "s-1", tool_name: tool, tool_input: {} }),
+      encoding: "utf8",
+    });
+    return { status: out.status, stdout: out.stdout.trim(), stderr: out.stderr };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function decision(stdout) {
+  return JSON.parse(stdout).hookSpecificOutput.permissionDecision;
+}
+
+test("a core deny decision passes through unchanged", () => {
+  const out = hook({ stdout: `${JSON.stringify(DENY)}\n` });
+  assert.equal(out.status, 0);
+  assert.deepEqual(JSON.parse(out.stdout), DENY);
+});
+
+test("a silent core allow passes through", () => {
+  const out = hook({ stdout: "" });
+  assert.equal(out.status, 0);
+  assert.equal(out.stdout, "");
+});
+
+test("a core that exits 1 on pre-tool-use is an outage and denies with an open run", () => {
+  const out = hook({ status: 1, stdout: "" });
+  assert.equal(out.status, 0);
+  assert.equal(decision(out.stdout), "deny");
+});
+
+test("a core that exits 2 or more on pre-tool-use is an outage and denies with an open run", () => {
+  for (const status of [2, 101]) {
+    const out = hook({ status, stdout: JSON.stringify(DENY) });
+    assert.equal(out.status, 0, `exit ${status}`);
+    assert.equal(decision(out.stdout), "deny", `exit ${status}`);
+    assert.match(out.stdout, /adlc-next is unavailable/);
+  }
+});
+
+test("garbage or a non-deny decision on exit 0 is an outage and denies with an open run", () => {
+  const allow = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" } };
+  for (const stdout of ["garbage", "{}", "null", "[]", JSON.stringify(allow), `${JSON.stringify(DENY)} trailing`]) {
+    const out = hook({ stdout });
+    assert.equal(out.status, 0, stdout);
+    assert.equal(decision(out.stdout), "deny", stdout);
+    assert.match(out.stdout, /adlc-next is unavailable/, stdout);
+  }
+});
+
+test("during an outage known reads pass, and other tools pass with no run entry", () => {
+  assert.deepEqual(hook({ status: 1, tool: "Read" }).stdout, "");
+  assert.deepEqual(hook({ stdout: "garbage", tool: "Grep" }).stdout, "");
+  const out = hook({ status: 1, openRun: false });
+  assert.equal(out.status, 0);
+  assert.equal(out.stdout, "");
+});
+
+test("other hooks still forward a core notice that exits 1", () => {
+  const out = hook({ event: "stop", status: 1, stdout: "" });
+  assert.equal(out.status, 1);
+  assert.equal(out.stdout, "");
+});

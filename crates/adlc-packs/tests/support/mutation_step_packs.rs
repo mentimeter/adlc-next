@@ -204,13 +204,10 @@ impl Scenario {
         let summary: Value =
             serde_json::from_slice(&fs::read(self.state.join("mutation/summary.json")).unwrap())
                 .unwrap();
-        assert!(
-            summary["message"]
-                .as_str()
-                .unwrap()
-                .contains("src/value.unit"),
-            "{summary}"
-        );
+        let message = summary["message"].as_str().unwrap();
+        assert!(message.contains("src/value.unit"), "{summary}");
+        assert!(!message.contains("Ignored explanations"), "{summary}");
+        assert!(!message.contains(": ."), "{summary}");
     }
 }
 
@@ -822,6 +819,18 @@ fn mixed_step_reports_unmatched_source_and_requires_supported_survivor_notes() {
     assert_eq!(report["unmatched"], json!(["src/value.unit"]));
     let mutants = report["mutants"].as_array().unwrap();
     assert!(!mutants.is_empty());
+    for m in mutants {
+        let shown = format!(
+            "{} ({} → {})",
+            m["id"].as_str().unwrap(),
+            m["original"].as_str().unwrap(),
+            m["replacement"].as_str().unwrap()
+        );
+        assert!(
+            message.contains(&shown),
+            "refusal must show `{shown}`: {message}"
+        );
+    }
     assert!(
         mutants
             .iter()
