@@ -37,6 +37,7 @@ Some vectors run through a library or the core, not through a binary area. This 
 | Lint | `cargo test -p adlc-lint --test engine` |
 | Reviewer choice | `cargo test -p adlc-review --test choice reviewer_choice_vectors_pass` |
 | Team rules | `cargo test -p adlc-review --test team_rules team_rule_vectors_pass` |
+| Rule controls | `cargo test -p adlc-review --test team_rules rule_control_vectors_pass` |
 | Dispatch, in process | `cargo test -p adlc-core --test adapter_ops dispatch_vectors` |
 | Dispatch, over Serve | `cargo test -p adlc-core --test dispatch_vectors` |
 | Existing work | `cargo test -p adlc-core --test existing_work_vectors` |

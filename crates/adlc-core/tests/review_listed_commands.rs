@@ -113,6 +113,8 @@ impl Fixture {
                     granted_rounds: 0,
                     accepted: false,
                     restart: false,
+                    controls: vec![],
+                    rule_actions: vec![],
                 },
                 Kind::for_step(step),
             )

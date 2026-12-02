@@ -10867,6 +10867,51 @@ The review packet lists the notices in `ruleNotices`, and leaves the field out w
 lists them under `## Notices`. The cases are in
 [`team-rules.jsonl`](../conformance/vectors/review/team-rules.jsonl).
 
+#### Rule controls
+
+A `REVIEW.md` in the base can hold one rule control block. It is a fenced code block with the info string
+`adlc-review` and a JSON object:
+
+```json
+{"severity": [{"paths": ["docs/**"], "set": "low"}], "exclude": ["vendor/**"], "maxLow": 5}
+```
+
+| Key | Effect |
+|---|---|
+| `severity` | Sets the severity of each finding on a path that matches one of `paths`. `set` is `low`, `medium`, `high` or `critical`. |
+| `exclude` | Drops each finding on a matching path. |
+| `maxLow` | Keeps at most this many low findings under the folder of the `REVIEW.md`, in reviewer order. |
+
+- Globs are relative to the folder of the `REVIEW.md`. A glob that starts with `/` or holds `..` or `.` is invalid.
+- Only a `REVIEW.md` holds controls. A block in an imported file is prose only.
+- Controls apply from the root folder down. A later severity rule wins over an earlier one.
+- The order is: severity rules, then `exclude`, then `maxLow`. Then low findings become follow-ups and the others go
+  to the verifier (§6, "Review: rounds").
+- An invalid block, an unknown key or a second block in one file applies nothing. It gets a notice in `ruleNotices`.
+- The review packet lists the controls that apply, as the core read them, in `ruleControls`. Each entry names its
+  `source` file, and its globs are from the repository root.
+- The review state lists one line in `rule_actions` for each finding that a control changed. The reviewer answers in
+  the evidence keep every finding as the reviewer wrote it.
+
+The security floor is fixed in [`controls.rs`](../crates/adlc-review/src/controls.rs):
+
+- No control changes the severity of, excludes or caps a finding that the `security` or `contract` reviewer raised.
+  This includes a finding that such a reviewer raised as a merged duplicate.
+- So a control only changes the severity of other findings, and an excluded path never hides a security finding.
+
+The cases are in [`rule-controls.jsonl`](../conformance/vectors/review/rule-controls.jsonl).
+
+#### Rule freshness
+
+- The review packet manifest names the commit of the rules in `rulesFrom`. The statement's `review-packet` evidence
+  binds the manifest. The packet itself has `rulesFrom` only when the rules commit is not the packet's `from`.
+- `refs/remotes/origin/HEAD` names the remote default branch. The core reads this local ref and never fetches.
+- When that branch is not the base and not an ancestor of the base, the core reads its rules for the same paths. If
+  they differ from the base rules, `ruleNotices` gets: `Rules changed on <branch> since this run's base; rebase to use
+  them.`
+- The run keeps the rules of its base. The core never switches to the newer rules.
+- If the core cannot read the rules on that branch, the notice says so. The review goes on.
+
 ### 11.3 Lint rules
 
 #### The `run-data-reference` rule

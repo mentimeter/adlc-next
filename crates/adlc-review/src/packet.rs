@@ -99,6 +99,16 @@ pub struct Packet {
     /// Rule files and imports that were skipped, one line each.
     #[serde(default, rename = "ruleNotices", skip_serializing_if = "Vec::is_empty")]
     pub rule_notices: Vec<String>,
+    /// The commit the team rules came from, when it is not `from`.
+    #[serde(default, rename = "rulesFrom", skip_serializing_if = "Option::is_none")]
+    pub rules_from: Option<String>,
+    /// Rule controls from the base `REVIEW.md` files, as the core applies them.
+    #[serde(
+        default,
+        rename = "ruleControls",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub controls: Vec<crate::controls::Controls>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub review_findings: Vec<crate::findings::Finding>,
     #[serde(default, skip_serializing_if = "Lint::is_empty")]
@@ -617,7 +627,13 @@ impl Packet {
             });
             guide_paths.push(path);
         }
-        let rules = crate::rules::read(top, base, &crate::rules::governing(&guide_paths))?;
+        let governing = crate::rules::governing(&guide_paths);
+        let mut rules = crate::rules::read(top, base, &governing)?;
+        let (controls, control_notices) = crate::controls::read(&rules.guides);
+        rules.notices.extend(control_notices);
+        rules
+            .notices
+            .extend(crate::rules::freshness(top, base, &governing, &rules)?);
         let document = |name| -> Result<String> {
             let path = format!(".adlc/changes/{run}/{name}");
             let text = match base_text(top, base, &path)? {
@@ -647,6 +663,8 @@ impl Packet {
             ticket: document("ticket.json")?,
             guides: rules.guides,
             rule_notices: rules.notices,
+            rules_from: (base != from).then(|| base.to_string()),
+            controls,
             review_findings: vec![],
             lint,
         })
@@ -690,7 +708,7 @@ impl Packet {
         // A rebuild of `packetHash` needs the same gateway key when it was scrubbed.
         let gateway_key_scrubbed = rendered.contains(GATEWAY_KEY_MARKER);
         Ok(
-            json!({"schema":"adlc.review-packet/1", "round":self.round,"from":self.from,"to":self.to,"documentsFrom":self.documents_from,"scrubVersion":SCRUB_VERSION,"gatewayKeyScrubbed":gateway_key_scrubbed,"packetHash":hash(rendered.as_bytes()),"files":self.files.iter().map(|f| json!({"path":f.path,"digest":hash(f.diff.as_bytes())})).collect::<Vec<_>>(),"spec":hash(self.spec.as_bytes()),"ticket":hash(self.ticket.as_bytes()),"guides":self.guides.iter().map(|(path,text)| json!({"path":path,"digest":hash(text.as_bytes())})).collect::<Vec<_>>()}),
+            json!({"schema":"adlc.review-packet/1", "round":self.round,"from":self.from,"to":self.to,"documentsFrom":self.documents_from,"rulesFrom":self.rules_from.as_deref().unwrap_or(&self.from),"scrubVersion":SCRUB_VERSION,"gatewayKeyScrubbed":gateway_key_scrubbed,"packetHash":hash(rendered.as_bytes()),"files":self.files.iter().map(|f| json!({"path":f.path,"digest":hash(f.diff.as_bytes())})).collect::<Vec<_>>(),"spec":hash(self.spec.as_bytes()),"ticket":hash(self.ticket.as_bytes()),"guides":self.guides.iter().map(|(path,text)| json!({"path":path,"digest":hash(text.as_bytes())})).collect::<Vec<_>>()}),
         )
     }
 }
