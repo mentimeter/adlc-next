@@ -278,15 +278,24 @@ fn run_hint_scope_and_tries(bin: &Path) {
     assert!(message.contains("`tests/writer.rs`"), "{refused}");
     assert_eq!(flail(&mut serve), 1, "{refused}");
 
-    // One `Unchanged:` line keeps both files.
+    // One `Unchanged:` line keeps both files. The ## Changed tests entry asks for approval.
     write_spec_text(
         &repo,
         &run,
         &text,
-        "",
+        "\n## Changed tests\n- `tests/short.rs`: The mode flag goes.\n",
         "- Unchanged: `tests/rows.rs` and `tests/writer.rs`: They check helpers that stay.\n",
     );
     let planned = done(&mut serve, &repo, &run);
     assert_ne!(planned["refusal"]["code"], "not-ready", "{planned}");
     assert_ne!(planned["step"], "plan", "{planned}");
+
+    // The approval request names the names that the hint did not check.
+    assert_eq!(planned["step"], "plan-approval", "{planned}");
+    assert!(
+        planned
+            .to_string()
+            .contains("The existing-tests hint did not check `shared_store`"),
+        "{planned}"
+    );
 }

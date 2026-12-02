@@ -560,8 +560,9 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
     [`affected_tests.rs`](../crates/adlc-core/src/affected_tests.rs) holds the full lists. A longer name such as `json_out` is still searched.
   - A span that starts with `std::`, `core::` or `alloc::` gives no name.
 - The core searches the test files committed at `HEAD` for each name as literal text. It skips `.adlc/`.
-- A name that more than 10 test files hold is too common to be a hint. It finds no file. When the step is refused,
-  the next action names each such name.
+- A name that more than 10 test files hold is too common to be a hint. It finds no file.
+  - When the step is refused, the next action names each such name.
+  - The plan approval request names each such name too, so the owner sees what the hint did not check.
 - It refuses the step when a found file is neither listed under `## Changed tests` nor kept under `### Test plan`.
   - A kept file has the form ``Unchanged: `<test file>`: <reason>``. A kept line needs a reason.
   - One line can keep several files: ``Unchanged: `<a>`, `<b>` and `<c>`: <reason>``. Commas, `and` or spaces

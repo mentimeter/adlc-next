@@ -291,6 +291,35 @@ pub(crate) fn check(top: &Path, run: &str) -> Result<(), Refusal> {
     ))
 }
 
+/// The note for the approval request that names the names the hint did not check,
+/// because too many test files hold them. Empty when there are none.
+pub(crate) fn common_names_notice(top: &Path, run: &str) -> String {
+    let text = std::fs::read_to_string(top.join(format!(".adlc/changes/{run}/spec.md")))
+        .unwrap_or_default();
+    let Ok(is_test) = crate::signals::test_path_matcher() else {
+        return String::new();
+    };
+    let (terms, _) = terms(&text, &is_test);
+    let Ok(hints) = search(top, &terms, &is_test) else {
+        return String::new();
+    };
+    if hints.common.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\nThe existing-tests hint did not check {}: more than {MAX_TERM_FILES} test files hold each one. Check that the plan names the tests that it changes.",
+        quoted(&hints.common)
+    )
+}
+
+fn quoted(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// The trace cause of a hint refusal. The engine counts no try for a hint refusal that
 /// names a new file (contract section 6, tries).
 pub(crate) const HINT_CAUSE: &str = "existing-tests-hint";
@@ -331,11 +360,7 @@ fn refusal(
         );
     }
     if !common.is_empty() {
-        let names = common
-            .iter()
-            .map(|name| format!("`{name}`"))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let names = quoted(common);
         next.push_str(&format!(
             " Too many tests hold {names} for a hint. If the plan changes what one of these names does, list the affected tests too."
         ));
