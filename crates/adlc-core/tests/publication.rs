@@ -366,7 +366,7 @@ fn phased_named_issue_sends_issue_and_following_git_frames() {
         let dir = adlc_conformance::fixture::Scratch::temp("adlc-gh-phase");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         let gh = dir.join("gh");
-        std::fs::write(&gh, "#!/bin/sh\nprintf '%s\\n' '{\"number\":123,\"title\":\"Synthetic\",\"url\":\"https://github.com/example/project/issues/123\",\"body\":\"A note\",\"comments\":[]}'\n").unwrap();
+        std::fs::write(&gh, "#!/bin/sh\nif [ \"$1\" != api ]; then exit 1; fi\ncase \"$2\" in\n*/comments*) printf '%s\\n' '[]' ;;\n*) printf '%s\\n' '{\"number\":123,\"title\":\"Synthetic\",\"html_url\":\"https://github.com/example/project/issues/123\",\"body\":\"A note\"}' ;;\nesac\n").unwrap();
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = std::env::join_paths(
             std::iter::once(dir.path.clone())
