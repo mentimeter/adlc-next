@@ -9392,6 +9392,8 @@ publication probe finds this before planning starts.
 - It does not use `git push --dry-run`. A dry run never reaches the server's ref rules.
 - Each git call has 30 s. The core kills git when the limit passes.
 - The probe writes no local ref.
+- The probe tries to delete its ref after every push, also when the push was refused or did not finish. It tries
+  once. When origin keeps the ref, the probe result names the ref once and gives the command that deletes it.
 
 `start` runs the probe at its publication point when origin is configured, also when the run has no refs yet:
 

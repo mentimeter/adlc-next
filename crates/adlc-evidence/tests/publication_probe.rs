@@ -504,3 +504,37 @@ fn mirror_probe_pushes_an_empty_tree_and_keeps_the_mirror_when_origin_keeps_it()
         "the probe writes no local ref"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn refused_probe_still_tries_one_delete_of_its_ref() {
+    let repo = Repo::new();
+    let remote = repo.bare();
+    let Some(daemon) = Daemon::start(
+        "refused_probe_still_tries_one_delete_of_its_ref",
+        &repo,
+        &remote,
+    ) else {
+        return;
+    };
+    let log = remote.join("probe-updates.log");
+    // Log every update the hook sees, then refuse it.
+    write_executable(
+        &remote.join("hooks/pre-receive"),
+        &format!(
+            "#!/bin/sh\nwhile read old new name; do\n  echo \"$new $name\" >> '{}'\ndone\necho \"synthetic policy\" >&2\nexit 1\n",
+            log.display()
+        ),
+        0o755,
+    );
+    let _ = refused(&repo.0);
+    drop(daemon);
+    let seen = std::fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = seen.lines().collect();
+    assert_eq!(lines.len(), 2, "{seen}");
+    assert!(!lines[0].starts_with("0000"), "{seen}");
+    assert!(lines[1].starts_with("0000"), "{seen}");
+    let name = |line: &str| line.split_once(' ').unwrap().1.to_owned();
+    assert_eq!(name(lines[0]), name(lines[1]), "{seen}");
+    assert_eq!(remote_adlc_refs(&remote), "");
+}

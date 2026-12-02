@@ -1306,11 +1306,22 @@ fn push_probe(
     match run(format!("{head}:{probe}")) {
         Ok(Some(_)) => {}
         Ok(None) => {
+            // The ref may have arrived. Try one delete and report once.
+            let gone = matches!(run(format!(":{probe}")), Ok(Some(_)));
+            let advice = if gone {
+                String::new()
+            } else {
+                format!(" If it arrived, delete it with `git push origin :{probe}`.")
+            };
             return Ok(PublicationProbe::Unreachable(format!(
-                "The probe push of {probe} to origin did not finish within {limit} s. If it arrived, delete it with `git push origin :{probe}`."
+                "The probe push of {probe} to origin did not finish within {limit} s.{advice}"
             )));
         }
         Err(error) => {
+            // A refused push normally leaves no ref. Try one delete in case a
+            // hook refused after origin took the ref. A failure here is
+            // expected, so it is not reported.
+            let _ = run(format!(":{probe}"));
             return Ok(PublicationProbe::Refused(Error::new(
                 format!(
                     "Origin refused a probe push to {probe}. Publication pushes the run's evidence under {family}, so a run cannot publish. {}",
@@ -1320,17 +1331,14 @@ fn push_probe(
             )));
         }
     }
-    let mut left = None;
-    for _ in 0..2 {
-        match run(format!(":{probe}")) {
-            Ok(Some(_)) => return Ok(PublicationProbe::Accepted),
-            Ok(None) => left = Some(format!("the delete did not finish within {limit} s")),
-            Err(error) => left = Some(error.message),
-        }
-    }
+    // One delete attempt. A failure is reported once, never retried.
+    let left = match run(format!(":{probe}")) {
+        Ok(Some(_)) => return Ok(PublicationProbe::Accepted),
+        Ok(None) => format!("the delete did not finish within {limit} s"),
+        Err(error) => error.message,
+    };
     Ok(PublicationProbe::Left(format!(
-        "Origin kept the probe ref {probe}: {}. Delete it with `git push origin :{probe}`.",
-        left.unwrap_or_default()
+        "Origin kept the probe ref {probe}: {left}. Delete it with `git push origin :{probe}`."
     )))
 }
 
