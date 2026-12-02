@@ -22,20 +22,24 @@ fn top(repo: &Repo, st: &RunState) -> Option<PathBuf> {
     if repo.branch == st.branch {
         return Some(repo.top.clone());
     }
-    let branch = st.branch.as_deref()?;
-    crate::dashboard::worktrees(&repo.common_dir)
-        .into_iter()
-        .find(|(_, b)| b.as_deref() == Some(branch))
-        .map(|(path, _)| path)
+    in_worktrees(&crate::dashboard::worktrees(&repo.common_dir), st)
 }
 
-fn find(repo: &Repo, st: &RunState, dir: &Path) -> Option<Found> {
+fn in_worktrees(worktrees: &[(PathBuf, Option<String>)], st: &RunState) -> Option<PathBuf> {
+    let branch = st.branch.as_deref()?;
+    worktrees
+        .iter()
+        .find(|(_, b)| b.as_deref() == Some(branch))
+        .map(|(path, _)| path.clone())
+}
+
+fn find(top: impl FnOnce() -> Option<PathBuf>, st: &RunState, dir: &Path) -> Option<Found> {
     let journal = dir.join("mutation/restore.json");
     match std::fs::symlink_metadata(&journal) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         _ => {}
     }
-    let Some(top) = top(repo, st) else {
+    let Some(top) = top() else {
         let branch = st.branch.as_deref().unwrap_or("(detached)");
         return Some(Found::Unchecked {
             message: format!(
@@ -101,13 +105,27 @@ fn refused(pending: &Pending, dir: &Path, again: &str) -> (String, String) {
 
 /// The `mutantLeftover` field of `status`: present while a mutant journal is left.
 pub(crate) fn status(repo: &Repo, st: &RunState, dir: &Path) -> Option<Value> {
-    report(repo, st, dir, "call status again")
+    report(|| top(repo, st), st, dir, "call status again")
+}
+
+/// The `mutantLeftover` field for a dashboard row. `worktrees` are the repository's worktrees.
+pub(crate) fn status_in(
+    worktrees: &[(PathBuf, Option<String>)],
+    st: &RunState,
+    dir: &Path,
+) -> Option<Value> {
+    report(|| in_worktrees(worktrees, st), st, dir, "call status again")
 }
 
 /// The `mutantLeftover` field. `again` names the command to repeat after a manual recovery.
-fn report(repo: &Repo, st: &RunState, dir: &Path, again: &str) -> Option<Value> {
+fn report(
+    top: impl FnOnce() -> Option<PathBuf>,
+    st: &RunState,
+    dir: &Path,
+    again: &str,
+) -> Option<Value> {
     let open = st.status == crate::state::RunStatus::Open;
-    match find(repo, st, dir)? {
+    match find(top, st, dir)? {
         Found::Unchecked { message, next } => Some(json!({
             "file": null, "state": "unchecked", "message": message, "next": next,
         })),
@@ -139,7 +157,7 @@ fn report(repo: &Repo, st: &RunState, dir: &Path, again: &str) -> Option<Value> 
 /// The `mutantLeftover` field of a `next` packet and the text that goes before its instruction.
 /// The text tells the agent to leave the journaled file alone.
 pub(crate) fn packet(repo: &Repo, st: &RunState, dir: &Path) -> Option<(Value, String)> {
-    let leftover = report(repo, st, dir, "call done again")?;
+    let leftover = report(|| top(repo, st), st, dir, "call done again")?;
     let file = leftover["file"]
         .as_str()
         .map_or("the journaled file".to_owned(), |file| format!("`{file}`"));
@@ -190,7 +208,7 @@ fn refusal(verb: Verb, message: String, next: String) -> Refusal {
 }
 
 fn check(repo: &Repo, st: &RunState, dir: &Path, verb: Verb) -> Result<(), Refusal> {
-    match find(repo, st, dir) {
+    match find(|| top(repo, st), st, dir) {
         None => Ok(()),
         Some(Found::Unchecked { message, next }) => Err(refusal(verb, message, next)),
         Some(Found::Journal(pending)) => match pending.leftover {
