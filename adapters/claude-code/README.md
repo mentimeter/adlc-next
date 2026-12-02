@@ -148,8 +148,13 @@ When adlc-next needs you, the agent asks with Claude Code's own `AskUserQuestion
   still open. Otherwise it records nothing, and the agent asks again.
 - A question that the prompt cannot show, such as a free-text question or one with more than four options, comes in
   the chat.
-- Plan approval: the prompt only tells you that the plan waits. It approves nothing. Approve with `adlc-next approve`
-  in a terminal, or with the `approve --remote` command that the agent gives you.
+- Plan approval: by default, the prompt only tells you that the plan waits. It approves nothing. Approve with
+  `adlc-next approve` in a terminal, or with the `approve --remote` command that the agent gives you.
+- If you have no terminal and no signing key, for example in a cloud session from the Claude app, the default branch's
+  `.adlc/config.json` can set `"humanGates": {"promptApproval": "allowed"}`. Then `Approve plan` in the prompt signs
+  the plan approval as you. Each prompt holds a one-time code for one plan and 30 minutes. The record is weaker than
+  `approve --remote`: it shows that the prompt was answered, not that a person answered it. See
+  [plan approval through the prompt](../../docs/contract.md#plan-approval-through-the-prompt).
 
 See [owner questions under Claude Code](../../docs/contract.md#owner-questions-under-claude-code) for the exact rules.
 

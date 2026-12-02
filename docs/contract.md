@@ -7178,7 +7178,7 @@ The page never signs a plan or confirms an action. `approve --chat` returns `tex
 #### Packet field: `nativeQuestion`
 
 `nativeQuestion` is present only when the adapter reported `nativeQuestion` at `start`, and the run is open and
-outside eval mode. It has two forms: the answer prompt and the approval notice.
+outside eval mode. It has three forms: the answer prompt, the approval prompt and the approval notice.
 
 **The answer prompt** is present when an open question qualifies:
 
@@ -7210,8 +7210,15 @@ The instruction tells the agent to:
 
 When `refused` is present, the instruction starts with it and asks the agent to show the prompt again.
 
+**The approval prompt** is present in `plan-approval` instead of the approval notice when the trusted base allows plan
+approval through the prompt (§8, "Plan approval through the prompt"). It has `answeredBy: "hook"`, `approval: true`,
+`questionIds` with the approval question id, and `refused` when the last approval prompt signed nothing. The
+instruction asks the agent to show the approval request in chat, then to call the tool with `args` exactly, and never
+to answer it or call `approve` for it.
+
 **The approval notice** is present in `plan-approval` when the approval question is open, the packet has neither
-`approvalPage` nor `approvalPrompt`, and team review does not block the approval.
+`approvalPage` nor `approvalPrompt`, team review does not block the approval, and the trusted base does not allow plan
+approval through the prompt.
 
 - It has `answeredBy: "agent"`. Its one entry has the header `Plan review`, never `Plan approval`, and the options
   `I will approve` and `Change the plan`.
@@ -9023,14 +9030,85 @@ When nothing binds, or the core refuses an answer:
 Only a harness hook reaches this binding. No op of the request interface does, so neither `serve` nor an MCP tool can
 submit a completed prompt.
 
-The binding never signs a plan approval:
+The binding of answers never signs a plan approval:
 
 - `approve --chat` binds an answer to a prompt through a nonce that the agent never sees (§7.1, "Nonces"). A one-shot
   hook cannot keep such a secret.
-- A harness's permission layer can answer a prompt in place of a person. A signed approval with `source: chat` would
-  claim a person's click.
-- So the owner approves with `adlc-next approve`, `approve --remote` (§7.1) or the approval page. The packet still
-  carries a notice prompt (§7.2, "Packet field: `nativeQuestion`"), so the person gets a notification.
+- A harness's permission layer can answer a prompt in place of a person.
+- So, by default, the owner approves with `adlc-next approve`, `approve --remote` (§7.1) or the approval page. The
+  packet still carries a notice prompt (§7.2, "Packet field: `nativeQuestion`"), so the person gets a notification.
+- A trusted base can opt in to plan approval through the prompt, with its own checks. See "Plan approval through the
+  prompt" below.
+
+##### Plan approval through the prompt
+
+An owner with no terminal and no signing key, such as one who uses the Claude app on a phone, can approve a plan in the
+native question prompt. This is off by default. It needs all of these:
+
+- The run's trusted base sets `humanGates.promptApproval` to `allowed`, and no file of the base sets it to `off` (§12).
+  The core reads the base, never the working tree.
+- The adapter reported `nativeQuestion`, the run is open and outside eval mode, and the open step is `plan-approval`
+  with the approval question of the current covered plan open.
+
+**The code.** For the open approval, the core keeps one **approval code** in `prompt-approval.json` in the run's state
+folder. Only the core writes it.
+
+| Field | Value |
+|---|---|
+| `code` | 12 random hex digits |
+| `question` | The approval question id of the covered plan |
+| `digest` | The covered plan's digest |
+| `issued` | When the core drew it, in Unix milliseconds |
+| `used` | Whether a signature used it |
+| `allowed` | The prompt that the guard let through: the tool call's id, the session, and the SHA-256 of the prompt's questions |
+| `refused` | Why the last approval prompt signed nothing |
+
+- The core draws a new code when the packet is built and no code holds. A code holds for its question and digest,
+  while it is unused, for 30 minutes.
+- The agent can read the code. It is not a secret. It binds one prompt to one plan, one use and a short time.
+
+**The prompt.** The packet's `nativeQuestion` carries the approval prompt (§7.2). Its one entry has the header
+`Approve plan`, the text of the chat approval question (§7.2, "Packet field: `approvalPrompt`"), then
+`Plan <12 hex digits of the plan digest> · code <code>. Approve this plan?`, and the options `Approve plan` and
+`Change the plan`.
+
+**Before the call.** When the guard allows the harness's question call, the hook gives the core the call's id and its
+questions. The core records them in `allowed` only when the questions are exactly the current approval prompt, the
+code holds, and the session holds the run. A call with an `answers` field never gets this far: the guard denies it.
+
+**After the call.** The core signs only when all of these hold. It checks them before signing and again under the run
+lock:
+
+- The trusted base still allows prompt approvals, and the session holds the run.
+- The tool reports that it showed the questions that the agent asked.
+- The code is unused, is for the open approval question and the current plan digest, and is less than 30 minutes old.
+- The questions are exactly the core's approval prompt with that code.
+- `allowed` holds the same call id, the same session and the same questions.
+- The answer is exactly `Approve plan`.
+
+Then the core marks the code used and signs the plan approval through the person path of §7.1: `Adlc-Actor: person`
+and `Adlc-Approval-Source: prompt`. The run log entry `plan-approved` has `source: prompt` and `code`.
+
+- `Change the plan` and any other answer sign nothing. The text for the agent asks it to use the change flow, or to
+  reply to the owner's words.
+- Any failed check signs nothing. The core keeps the reason in `refused`, and the next packet shows it as
+  `nativeQuestion.refused`.
+- A used code never signs again. The next packet carries a new code.
+
+**Known limits.** The owner opts in knowingly. The record is provenance, not proof of a person, so it is weaker than
+`approve --remote`:
+
+- The guard denies agent commands that run the hook, and the step `plan-approval` lets the agent run only reads. But a
+  process in the container that the guard does not see could run the hook with a forged input.
+- In a cloud session, the agent's container holds the owner's host token.
+- A harness permission handler without a prompt can answer in place of the person (see "Owner questions under Claude
+  Code").
+- The gate accepts the source only where the trusted base allows it (§10, "Prompt approvals").
+
+The planning [tests](../crates/adlc-core/tests/planning.rs)
+`a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fresh_code`,
+`a_stale_code_or_a_code_for_another_plan_signs_nothing` and
+`without_the_opt_in_the_prompt_only_notifies_and_never_signs` cover these rules.
 
 Known limits:
 
@@ -11569,11 +11647,13 @@ committer email is in the organisation's email domain. The project stores no key
 
 - Each statement commit carries `Adlc-Actor: run`. A statement written by an owner's approval carries
   `Adlc-Actor: person` instead. This is an owner approval.
-- An owner approval also carries `Adlc-Approval-Source: terminal`, `chat` or `remote`, before `Adlc-Signer`.
-  Agent-relayed approval uses `chat`. An approval from a remote decision (§7.2) uses `remote`. An owner approval
-  without this trailer is from the terminal.
+- An owner approval also carries `Adlc-Approval-Source: terminal`, `chat`, `remote` or `prompt`, before
+  `Adlc-Signer`. Agent-relayed approval uses `chat`. An approval from a remote decision (§7.2) uses `remote`. A plan
+  approval from the harness's native question prompt (§8) uses `prompt`. An owner approval without this trailer is
+  from the terminal.
 - The sources `terminal` and `chat` are a record. The gate accepts both. The gate accepts `remote` only with a remote
-  decision that holds (§10, "Remote approvals").
+  decision that holds (§10, "Remote approvals"), and `prompt` only where the trusted base allows it (§10, "Prompt
+  approvals").
 - When the same owner already approved the same plan with the same checks and the same signals, the existing statement
   and its first source stay.
 - The run log also gets a `plan-approved` event with `source`, `commit`, `planCommit` and `digest`. `planCommit` is
@@ -12308,6 +12388,18 @@ signature is judged as for any statement (§9.3). The
 `a_forged_replayed_or_misbound_remote_approval_fails_contract`,
 `a_remote_approval_outside_its_time_window_fails_contract` and
 `a_base_that_requires_remote_approvals_refuses_other_person_approvals_contract` cover these rules.
+
+#### Prompt approvals
+
+A plan approval with `Adlc-Approval-Source: prompt` holds only when the trusted base allows prompt approvals: its
+effective `humanGates.promptApproval` is `allowed` (§12). Otherwise it is a violation, in `warn` and in `enforce`. The
+finding names the statement and `humanGates.promptApproval`.
+
+- A prompt approval is not a remote approval. When the trusted base sets `humanGates.remoteApproval` to `required`, a
+  prompt approval is a violation too.
+- The source is a record of how the core signed, not a proof of a person (§8, "Plan approval through the prompt").
+- The [gate test](../crates/adlc-gate/tests/gate.rs)
+  `a_prompt_approval_holds_only_where_the_trusted_base_allows_it_contract` covers these rules.
 
 #### Remote reopens
 
@@ -14309,6 +14401,7 @@ optional.
 | `grantKeys` | At most 20 distinct public keys, each one line of 1 to 1000 characters. They sign run grants and remote decisions (§7.2) | None |
 | `onPersonNeeded` | `wait` or `stop`: what a run does when a human gate needs a person | `wait` |
 | `remoteApproval` | `optional` or `required`. `required` lets the gate accept a person's plan approval only from a remote decision (§10, "Remote approvals"). Either file can require it | `optional` |
+| `promptApproval` | `off` or `allowed`. `allowed` lets a person approve a plan in the harness's native question prompt (§8, "Plan approval through the prompt"; §10, "Prompt approvals"). It holds only when one file sets `allowed` and no file sets `off`, so the organisation policy can forbid it | `off` |
 
 Values, from the most to the least supervised:
 
@@ -14468,7 +14561,8 @@ can. The repository's value wins over the organisation's.
   issue, has no gate. The reason names the gates. The log gets `policy-stop`. The reply's notice says that the run stopped and that a new run can start when
   a person can answer. Use it for unattended runs.
 
-The `gates.on-person-needed-*` vectors pin the key. The `gates.remote-approval-*` vectors pin `remoteApproval`.
+The `gates.on-person-needed-*` vectors pin the key. The `gates.remote-approval-*` vectors pin `remoteApproval`. The
+`gates.prompt-approval-*` vectors pin `promptApproval`.
 
 #### Reading the config of the run base
 

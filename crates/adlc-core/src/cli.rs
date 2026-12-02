@@ -1606,6 +1606,15 @@ fn hook_stdio(
     };
     // Only this hook path reaches the prompt answers; no op of `handle` does.
     let mut prompt_answers = |session: &str, completed: &Value| match &engine {
+        // The PreToolUse hook reports a question call that the guard let through.
+        Ok(engine) if completed["phase"] == "allowed" => {
+            engine.native_prompt_allowed(
+                session,
+                completed["id"].as_str().unwrap_or_default(),
+                &completed["questions"],
+            );
+            None
+        }
         Ok(engine) => engine.native_answers(session, completed),
         Err(error) => Some(format!(
             "The core cannot read this prompt: {} {}",

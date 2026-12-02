@@ -145,6 +145,9 @@ pub struct HumanGates {
     /// `remoteApproval: "required"`: every person plan approval must come from a remote
     /// decision that an owner key signed (contract §10, "Remote approvals").
     pub remote_approval_required: Option<bool>,
+    /// `promptApproval: "allowed"` or `"off"`: whether a person may approve a plan through
+    /// the harness's native question prompt (contract §10, "Prompt approvals").
+    pub prompt_approval: Option<bool>,
 }
 
 /// What a run does when a human gate needs a person: wait for the person's answer, or
@@ -225,7 +228,7 @@ impl HumanGates {
         let fields = section.as_object().ok_or_else(|| {
             fix(
                 "",
-                "an object with level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded and remoteApproval",
+                "an object with level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval and promptApproval",
             )
         })?;
         let names = gate_names();
@@ -292,6 +295,13 @@ impl HumanGates {
                         _ => return Err(fix("remoteApproval", "optional or required")),
                     })
                 }
+                "promptApproval" => {
+                    gates.prompt_approval = Some(match value.as_str() {
+                        Some("off") => false,
+                        Some("allowed") => true,
+                        _ => return Err(fix("promptApproval", "off or allowed")),
+                    })
+                }
                 "grantKeys" => {
                     let invalid = || {
                         fix(
@@ -321,7 +331,7 @@ impl HumanGates {
                 other => {
                     return Err(ConfigError {
                         message: format!(
-                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded and remoteApproval."
+                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval and promptApproval."
                         ),
                     });
                 }
@@ -621,6 +631,13 @@ pub struct Effective {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub remote_approval_required: bool,
+    /// Whether a person may approve a plan through the native question prompt. It needs
+    /// `allowed` in one file and `off` in neither, so the organisation can forbid it.
+    #[serde(
+        rename = "promptApprovalAllowed",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub prompt_approval_allowed: bool,
     /// The organisation policy file that the base's `.adlc/config.json` names, as
     /// written. A change to it keeps every decision after the plan with a person. Set by
     /// the reader of the base policy; `effective` leaves it empty.
@@ -719,6 +736,14 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
             .into_iter()
             .chain(organisation)
             .any(|g| g.remote_approval_required == Some(true)),
+        prompt_approval_allowed: repository
+            .into_iter()
+            .chain(organisation)
+            .any(|g| g.prompt_approval == Some(true))
+            && !repository
+                .into_iter()
+                .chain(organisation)
+                .any(|g| g.prompt_approval == Some(false)),
         policy_files: Vec::new(),
     }
 }
@@ -921,6 +946,9 @@ impl Effective {
         }
         if self.remote_approval_required {
             lines.push("human-gates remoteApproval: required".into());
+        }
+        if self.prompt_approval_allowed {
+            lines.push("human-gates promptApproval: allowed".into());
         }
         lines
     }

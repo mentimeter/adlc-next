@@ -4950,6 +4950,22 @@ impl Engine {
             && !packet["planReview"]["state"]
                 .as_str()
                 .is_some_and(|state| matches!(state, "waiting" | "failed"))
+            && let Some(prompt) = crate::prompt_approval::packet(repo, st)
+        {
+            // The trusted base allows plan approval through the prompt (contract §8,
+            // "Plan approval through the prompt").
+            let instruction = packet["instruction"].as_str().unwrap_or_default();
+            packet["instruction"] = json!(format!(
+                "{} {instruction}",
+                crate::prompt_approval::instruction(&prompt)
+            ));
+            packet["nativeQuestion"] = prompt;
+        } else if step == "plan-approval"
+            && packet.get("approvalPage").is_none()
+            && packet.get("approvalPrompt").is_none()
+            && !packet["planReview"]["state"]
+                .as_str()
+                .is_some_and(|state| matches!(state, "waiting" | "failed"))
             && let Some(notice) = crate::native_question::approval_notice(st)
         {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
