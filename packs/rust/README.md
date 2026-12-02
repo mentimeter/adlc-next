@@ -32,7 +32,8 @@ static checks runs with `--manifest-path <package>/Cargo.toml`. Otherwise it run
 [Nearest package](../../docs/contract.md#nearest-package) in the contract gives the rules.
 
 A check can create `Cargo.lock` when the repository does not commit one. The pack declares it in `checkOutputs`, so the
-core removes a new `Cargo.lock` after the check. See [check outputs](../../docs/contract.md#check-outputs).
+core removes a new `Cargo.lock` after the check. It lists each removal in `check-outputs.jsonl` in the run's state
+folder. See [check outputs](../../docs/contract.md#check-outputs).
 
 If `adlc-next doctor` prints `cargo-target: warning`, the environment sets one Cargo target folder for every checkout.
 Unset it, so runs do not wait for each other.
