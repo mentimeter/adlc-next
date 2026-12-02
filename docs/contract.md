@@ -2878,6 +2878,14 @@ first line of doctor is:
 
 When `commit.gpgsign` is set, doctor prints a `git-signing: note:` line after the prerequisite checks.
 
+**Signing-email warning.** When `.adlc/config.json` has `signing.mode` `git` and a `signing.emailDomain`, doctor
+compares `git config user.email` with the domain, as the gate does. A mismatch or an unset email prints a
+`git-signing: warning:` line after the prerequisite checks. The line names the email and the domain, and ends with
+`Fix: git config user.email <name>@<domain>, …`.
+
+- Doctor prints no line when signing is `unsigned`, when no domain is set, or when the config cannot be read.
+- The line does not fail doctor. `git-signing: ok` keeps its meaning: git has a signing key.
+
 **Signing-key note.** The `signing: note:` line names the signing-key limit of §8 (Not a security boundary). It then
 names the key that git signs with, from `user.signingkey` and `gpg.format`, and ends with
 `See docs/signing-keys.md.`
