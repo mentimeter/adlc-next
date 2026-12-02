@@ -244,7 +244,16 @@ fn confirming_one_blocked_sibling_allows_its_resume() {
         "tool-before",
         json!({"session":"child-b","parentSession":"other-root","tool":"write","args":{"filePath":"src/new.txt","content":"note"}}),
     ));
-    assert_eq!(other_guard["decision"], "allow", "{other_guard}");
+    // The blocked sibling is not in the run's tree, so the run open in this
+    // worktree denies its write without applying its step rules.
+    assert_eq!(other_guard["decision"], "deny", "{other_guard}");
+    assert!(
+        other_guard["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("outside its session tree"),
+        "{other_guard}"
+    );
     let holder_guard = model.one(Call::send_with(
         "tool-before",
         json!({"session":"s-1","tool":"write","args":{"filePath":"src/new.txt","content":"note"}}),
