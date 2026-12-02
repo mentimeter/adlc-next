@@ -120,7 +120,9 @@ fn revised_team_review_waits_for_a_clean_committed_plan_after_hygiene_refusal() 
         "{guidance}"
     );
     assert!(
-        guidance.contains(&format!("git commit -m \"Plan files\" -- {spec}")),
+        guidance.contains(&format!(
+            "git commit -m \"chore(plan): update plan files\" -- {spec}"
+        )),
         "{guidance}"
     );
     assert!(
@@ -129,7 +131,7 @@ fn revised_team_review_waits_for_a_clean_committed_plan_after_hygiene_refusal() 
     );
     for command in [
         format!("git add -- {folder}"),
-        format!("git commit -m \"Plan files\" -- {folder}"),
+        format!("git commit -m \"chore(plan): update plan files\" -- {folder}"),
     ] {
         let guard = model.one(Call::send_with(
             "tool-before",

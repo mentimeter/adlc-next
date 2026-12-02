@@ -907,3 +907,27 @@ fn one_unchanged_line_keeps_several_files() {
         ]
     );
 }
+
+#[test]
+fn an_unchanged_path_may_carry_a_note_in_parentheses() {
+    let text = "# Flag\n\n## Intent\nRemove a flag.\n\n## Done when\nIt is gone.\n\n## Out of scope\n\n---\n\n## Appendix\n### Test plan\n- Unchanged: `tests/a.rs` (parser cases): They do not set the flag.\n- Unchanged: `tests/b.rs` (rows), `tests/c.rs` (writer) and `tests/d.rs`: Same.\n- Unchanged: `tests/e.rs` (no reason)\n- Unchanged: `tests/f.rs` (see `tests/g.rs`): A note cannot name a file.\n- Unchanged: `tests/h.rs` (a: b): A note holds no colon.\n- Unchanged: `tests/i.rs` (open: Unclosed note.\n### Checks\nCheck 1: `git --version`\n";
+    let spec = spec::parse(text).unwrap();
+    assert_eq!(
+        spec.unchanged_test_paths(),
+        ["tests/a.rs", "tests/b.rs", "tests/c.rs", "tests/d.rs"]
+    );
+    let unread: Vec<_> = spec
+        .unread_unchanged_lines()
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect();
+    assert_eq!(
+        unread,
+        [
+            "- Unchanged: `tests/e.rs` (no reason)",
+            "- Unchanged: `tests/f.rs` (see `tests/g.rs`): A note cannot name a file.",
+            "- Unchanged: `tests/h.rs` (a: b): A note holds no colon.",
+            "- Unchanged: `tests/i.rs` (open: Unclosed note."
+        ]
+    );
+}

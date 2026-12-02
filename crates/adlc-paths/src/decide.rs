@@ -374,7 +374,7 @@ fn decide_line(
         && let Some(command) = args.get("command").and_then(Value::as_str)
     {
         if let Some(denial) = crate::shell::signing_denial(command) {
-            return signing_denial(denial);
+            return signing_denial(denial, &ctx.harness);
         }
         if let Some(denial) = crate::shell::core_update_denial(command) {
             return core_update_denial(denial);
@@ -415,7 +415,7 @@ fn decide_line(
             }
         }
         match scan(args, 0, &mut 0) {
-            Ok(true) => return signing_denial(shell::SigningDenial::Command),
+            Ok(true) => return signing_denial(shell::SigningDenial::Command, &ctx.harness),
             Err(()) => {
                 return deny(
                     "Cannot read this page's arguments.".into(),
@@ -488,7 +488,7 @@ fn decide_line(
         };
         for command in commands {
             if let Some(denial) = shell::signing_denial(&command) {
-                return signing_denial(denial);
+                return signing_denial(denial, &ctx.harness);
             }
         }
         if planning_session == Some(crate::session_tools::SessionCall::Other) {
@@ -996,7 +996,7 @@ fn git_environment_denial() -> Decision {
     )
 }
 
-fn signing_denial(denial: shell::SigningDenial) -> Decision {
+fn signing_denial(denial: shell::SigningDenial, harness: &str) -> Decision {
     match denial {
         shell::SigningDenial::Eval => eval_denial(EVAL_VARIABLE_NEXT),
         shell::SigningDenial::Grant => grant_denial(),
@@ -1012,6 +1012,8 @@ fn signing_denial(denial: shell::SigningDenial) -> Decision {
         shell::SigningDenial::HookCommand => deny("`adlc-next hook` is the command that Claude Code's hooks run, not an agent command.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next. The owner answers prompts in Claude Code itself.".into()),
         shell::SigningDenial::McpServer => deny("`adlc-next mcp` is the MCP server that Claude Code starts, not an agent command.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next.".into()),
         shell::SigningDenial::VariableVerb => deny("Cannot establish that this adlc-next command avoids a reserved action.".into(), "Write the verb and reserved arguments literally. For an owner decision, use the `confirm` action with the appropriate kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`.".into()),
+        // Claude Code's adlc_next tool has no approve action, so the owner approves outside it.
+        shell::SigningDenial::Command if harness == "claude-code" => deny("Signing approvals and writing certificate refs are reserved for the core.".into(), "The adlc_next tool has no approve action. Ask the owner to approve the current plan with adlc-next approve in their terminal, with the approveElsewhere command from their own clone, or in the approval prompt when the packet's nativeQuestion offers it. Do not answer approval prompts or write refs/adlc/ from the agent.".into()),
         shell::SigningDenial::Command => deny("Signing approvals and writing certificate refs are reserved for the core.".into(), "If the owner approves in chat, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If the id is stale or you cannot identify the plan, ask for approval of the current plan. Do not answer approval prompts or write refs/adlc/ from the agent.".into()),
         shell::SigningDenial::ParseError => deny("Cannot read this shell command containing reserved signing text.".into(), "Rewrite the command without $(…), backticks or a here-document, so the core can read it.".into()),
         shell::SigningDenial::ProgramConfig => deny("Git config keys that name a program for git or the signer are reserved for the owner.".into(), "Ask the owner to set the key in their global git config. Reads with `git config --get` stay allowed.".into()),

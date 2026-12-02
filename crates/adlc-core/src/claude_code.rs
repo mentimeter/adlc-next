@@ -151,6 +151,28 @@ const CLAUDE_REMOTE_ENV: &str = "CLAUDE_CODE_REMOTE";
 /// What a person does when a cloud session does not load the adapter's MCP server.
 pub const CLOUD_MCP_FIX: &str = "a person runs adlc-next enable --only claude-code --project in the repository, which adds the adlc-next entry of adapters/claude-code/mcp.json under mcpServers in .mcp.json at the repository root, commits .mcp.json, and starts a new session; until then the agent runs the agent verbs in the shell. See adapters/claude-code/README.md, section Cloud sessions";
 
+/// Whether the shell is a Claude Code cloud session: Claude Code runs it, and
+/// `CLAUDE_CODE_REMOTE` is `true`. The agent can set both variables, so the answer only
+/// decides what doctor and `start` say. It never proves anything.
+pub fn cloud_session(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    inside_claude_code(get)
+        && get(CLAUDE_REMOTE_ENV).is_some_and(|value| value == "true" || value == "1")
+}
+
+/// Whether the Claude Code adapter gives the owner a way to approve in the chat.
+pub fn chat_approval() -> bool {
+    let capabilities = capabilities();
+    ["approvalPage", "approvalPrompt"]
+        .iter()
+        .any(|name| capabilities[*name] == true)
+}
+
+/// Whether the Claude Code adapter reports the native question prompt, which can approve a
+/// plan when the base allows `humanGates.promptApproval`.
+pub fn native_question() -> bool {
+    capabilities()["nativeQuestion"] == true
+}
+
 /// Whether a config text names an MCP server `adlc-next` under `mcpServers`.
 fn names_mcp_server(text: Option<&str>) -> bool {
     text.and_then(|text| serde_json::from_str::<Value>(text).ok())
@@ -174,8 +196,7 @@ pub fn mcp_line(
     }
     let in_user = names_mcp_server(user.1);
     let inside = inside_claude_code(get);
-    let cloud = get(CLAUDE_REMOTE_ENV).is_some_and(|value| value == "true" || value == "1");
-    Some(match (in_user, inside && cloud) {
+    Some(match (in_user, cloud_session(get)) {
         (true, false) => format!("claude-code-mcp: ok ({})", user.0.display()),
         (true, true) => format!(
             "claude-code-mcp: not loaded: this is a Claude Code cloud session, and it does not load MCP servers from {}. `claude mcp list` reads that file and shows adlc-next, but the agent gets no {MCP_TOOL} tool. Fix: {CLOUD_MCP_FIX}",
@@ -655,7 +676,7 @@ pub fn hook_with_learnings(
         };
     };
     match event {
-        "pre-tool-use" => pre_tool_use(&input, session, parent, handle),
+        "pre-tool-use" => pre_tool_use(&input, session, parent, handle, prompt_answers),
         "stop" => stop(&input, session, handle),
         "post-tool-use" => post_tool_use(&input, &session, prompt_answers),
         _ => session_start(&input, &session, env_file, learnings()),
@@ -777,6 +798,7 @@ fn pre_tool_use(
     session: String,
     parent: Option<String>,
     handle: &mut dyn FnMut(&Value) -> Value,
+    prompt_answers: &mut dyn FnMut(&str, &Value) -> Option<String>,
 ) -> HookOutput {
     let (tool, args) = match guard_call(input) {
         Ok(call) => call,
@@ -792,7 +814,22 @@ fn pre_tool_use(
     }));
     match (reply["ok"].as_bool(), reply["decision"].as_str()) {
         // Allow defers to Claude Code's own permission check; it never skips it.
-        (Some(true), Some("allow")) => HookOutput::silent(),
+        (Some(true), Some("allow")) => {
+            // The core records a question call that the guard let through, so the
+            // PostToolUse hook can tell that Claude Code showed that exact prompt.
+            if input["tool_name"].as_str() == Some(POST_TOOL_MATCHER) {
+                prompt_answers(
+                    &session,
+                    &json!({
+                        "phase": "allowed",
+                        "tool": POST_TOOL_MATCHER,
+                        "id": input["tool_use_id"],
+                        "questions": input["tool_input"]["questions"],
+                    }),
+                );
+            }
+            HookOutput::silent()
+        }
         (Some(true), Some("deny")) => HookOutput::deny(
             reply["reason"].as_str().unwrap_or_default(),
             reply["next"].as_str().unwrap_or_default(),
@@ -825,6 +862,7 @@ fn post_tool_use(
     // response, which Claude Code's permission prompt fills, never from the input.
     let completed = json!({
         "tool": POST_TOOL_MATCHER,
+        "id": input["tool_use_id"],
         "questions": input["tool_input"]["questions"],
         "shown": input["tool_response"]["questions"],
         "answers": input["tool_response"]["answers"],
@@ -1578,7 +1616,7 @@ mod tests {
             seen,
             [(
                 "s-1".to_string(),
-                json!({"tool":"AskUserQuestion","questions":[],"shown":[],"answers":{}})
+                json!({"tool":"AskUserQuestion","id":null,"questions":[],"shown":[],"answers":{}})
             )]
         );
         assert_eq!(
@@ -1808,6 +1846,47 @@ mod tests {
                 .unwrap();
         settings["hooks"][claude_event] = json!([group]);
         settings.to_string()
+    }
+
+    #[test]
+    fn a_cloud_session_needs_claude_code_and_the_remote_flag() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| value.to_string())
+            }
+        };
+        assert!(cloud_session(&env(&[
+            ("CLAUDECODE", "1"),
+            ("CLAUDE_CODE_REMOTE", "true")
+        ])));
+        assert!(cloud_session(&env(&[
+            ("CLAUDECODE", "1"),
+            ("CLAUDE_CODE_REMOTE", "1")
+        ])));
+        for pairs in [
+            &[("CLAUDECODE", "1")][..],
+            &[("CLAUDECODE", "1"), ("CLAUDE_CODE_REMOTE", "false")][..],
+            &[("CLAUDECODE", "0"), ("CLAUDE_CODE_REMOTE", "true")][..],
+            &[("CLAUDE_CODE_REMOTE", "true")][..],
+        ] {
+            let get = |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| value.to_string())
+            };
+            assert!(!cloud_session(&get), "{pairs:?}");
+        }
+    }
+
+    #[test]
+    fn the_claude_code_adapter_gives_no_chat_approval() {
+        // The owner approves in a terminal or with approve --remote, so a cloud session
+        // without grant keys has no route (contract §7.1).
+        assert!(!chat_approval());
     }
 
     #[test]

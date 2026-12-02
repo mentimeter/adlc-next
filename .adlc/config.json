@@ -72,6 +72,9 @@
     "mode": "git",
     "emailDomain": "mentimeter.com"
   },
+  "humanGates": {
+    "promptApproval": "allowed"
+  },
   "models": {
     "strengths": {
       "cheap": "openai/gpt-6-luna",

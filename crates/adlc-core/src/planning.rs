@@ -41,7 +41,7 @@ pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow:
     let guidance = match level {
         QuestionsLevel::Default => return brief.into(),
         QuestionsLevel::CloseCalls => {
-            "Ask only when there is no clear recommended answer, and record other choices in the spec."
+            "Ask only with no clear recommended answer; record other choices in the spec."
         }
         QuestionsLevel::EveryChoice => "Ask about each choice the spec makes.",
     };
@@ -49,7 +49,7 @@ pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow:
     // chosen question threshold. Keep the checks and the question format.
     let brief = brief.replace(
         standard_questions!(),
-        "check conflicts, relied-on behavior changes, safety and hidden scope/risk; for each question name the file and behavior, offer 2-3 alternatives, and recommend one safe option verbatim with a one-line reason; for options:[] suggest a free-text answer.",
+        "check conflicts, relied-on behavior changes, safety, hidden scope/risk; per question: name file/behavior, offer 2–3 alternatives, recommend one safe option verbatim with one-line reason; options:[]: suggest free-text answer.",
     );
     format!("{brief}\n{guidance}").into()
 }
@@ -58,14 +58,14 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
     // Make room in the signal-specific brief without changing the default one.
     let threshold = match level {
         QuestionsLevel::Default => "Ask about each concern.",
-        QuestionsLevel::CloseCalls => "Ask only about close calls; record other choices.",
+        QuestionsLevel::CloseCalls => "Ask only on close calls; record others.",
         QuestionsLevel::EveryChoice => "Ask about each choice.",
     };
     let brief = brief
         .replacen(
             request_check_plan!(),
             // Not format!: the test edit text holds the `{testFiles}` placeholder.
-            &concat!("Check requirements against code/tests/docs: conflicts, relied-on behavior, safety, hidden scope. {threshold} Name file and behavior; offer 2–3 choices; recommend one verbatim (existing behavior unless explicitly changed, never unsafe work) with a one-line reason; options:[]: suggest free-text answer.", predict_test_edits!()).replacen("{threshold}", threshold, 1),
+            &concat!("Check requirements vs code/tests/docs: conflicts, relied-on behavior, safety, hidden scope. {threshold} Name file/behavior; offer 2–3 choices; recommend one verbatim (existing behavior unless explicitly changed, never unsafe) with one-line reason; options:[]: suggest free text.", predict_test_edits!()).replacen("{threshold}", threshold, 1),
             1,
         )
         .replacen(
@@ -74,7 +74,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
             1,
         );
     format!(
-        "{brief}\nIf changed code reaches an outside dependency, list each reachable state under ## Outside states above ---: behavior, then Test: file or Cannot happen: reason; otherwise omit the section."
+        "{brief}\nOutside dependency reached? List reachable states under ## Outside states above ---: behavior, Test: file or Cannot happen: reason; otherwise omit the section."
     )
 }
 
@@ -87,7 +87,7 @@ Fill <placeholders>; keep steps/size/tests; append-only signals (unsure:{"id":"u
 "#,
     request_check_plan!(),
     r#"
-Above ---, plain words for product managers; other paths/code/commands below. Intent: outcome sentence+issue link if any; 2–4 reason bullets; one boundary line. Done-when first lines read alone. Aim ≤25 words/sentence, ≤50/paragraph, ≤40/list-item. Done-when line N: one Check N runnable here. Core runs the test command; don't repeat any part in checks. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Require Intent, Done when, Out of scope, Checks; omit empty optional sections.
+Above ---, plain words for product managers; other paths/code/commands below. Intent: outcome sentence+issue link if any; 2–4 reason bullets; one boundary line. Done-when first lines read alone. {textLimits} Done-when line N: one Check N runnable here. Core runs the test command; don't repeat any part in checks. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Require Intent, Done when, Out of scope, Checks; omit empty optional sections.
 spec.md:
 # <title>
 ## Intent
@@ -118,7 +118,7 @@ Update .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserv
     request_check_plan!(),
     r#"
 Under ### Test plan, name the CI step that installs each outside tool. Skip the test when the tool is missing outside CI and fail if missing in CI. Name edge values filters must reject, such as bare `--`.
-Keep one Check N under ### Checks per Done-when line. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep commands, other paths and code below ---. Aim ≤25 words/sentence, ≤50/paragraph, ≤40/list-item.
+Keep one Check N under ### Checks per Done-when line. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep commands, other paths and code below ---. {textLimits}
 Return the files without committing or calling done; the coordinator commits the revision and calls done for approval."#
 );
 
@@ -129,7 +129,7 @@ Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answ
     request_check_plan!(),
     r#"
 ### Test plan: name the CI step that installs each outside tool; its test skips without it outside CI and fails in CI. Name edge values filters must reject, such as bare `--`.
-One runnable Check N per Done-when line under ### Checks; other paths, commands and code below ---. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument; put pipes/redirects/`;`/`&&`/`$` in a repo script. Aim ≤25 words/sentence, ≤50/paragraph, ≤40/list-item.
+One runnable Check N per Done-when line under ### Checks; other paths, commands and code below ---. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument; put pipes/redirects/`;`/`&&`/`$` in a repo script. {textLimits}
 Return the files uncommitted; don't call done. The coordinator commits and calls done."#
 );
 
@@ -251,7 +251,7 @@ pub(crate) fn brief_with_issue_context(
 
 pub(crate) fn commit_next(run: &str) -> String {
     format!(
-        "From the repository root, run `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. Call done again; the core has updated the run fields. Keep these files committed in this planning step."
+        "From the repository root, run `git add -- .adlc/changes/{run}` then `git commit -m \"chore(plan): update plan files\" -- .adlc/changes/{run}`. Call done again; the core has updated the run fields. Keep these files committed in this planning step."
     )
 }
 
@@ -261,7 +261,7 @@ pub(crate) fn approval_commit_next(run: &str, state_dir: &std::path::Path) -> St
     }
     let spec = format!(".adlc/changes/{run}/spec.md");
     format!(
-        "The ticket is frozen. Ask the owner to commit spec.md in a terminal: `git add -- {spec}` then `git commit -m \"Plan files\" -- {spec}`. Ask the owner to restore any other listed files, then call done again."
+        "The ticket is frozen. Ask the owner to commit spec.md in a terminal: `git add -- {spec}` then `git commit -m \"chore(plan): update plan files\" -- {spec}`. Ask the owner to restore any other listed files, then call done again."
     )
 }
 
@@ -272,7 +272,7 @@ pub fn table() -> StepTable {
     StepTable::new(vec![
         Step { id: "plan", instruction: "Dispatch the planner to write .adlc/changes/{run}/ticket.json and spec.md, with a runnable check for each Done-when outcome. Call done before committing, so the core updates run fields first. Fix other refusals without committing and call done again. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
         Step { id: "questions", instruction: QUESTIONS_INSTRUCTION, may_write: &[".adlc/changes/{run}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(planner) },
-        Step { id: "plan-approval", instruction: "Show the core's approval request. If the packet has approvalPage, render its arguments exactly. Otherwise, if it has approvalPrompt, call its tool with its args exactly. Never answer either prompt yourself. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"Plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
+        Step { id: "plan-approval", instruction: "Show the core's approval request. If the packet has approvalPage, render its arguments exactly. Otherwise, if it has approvalPrompt, call its tool with its args exactly. Never answer either prompt yourself. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
     ]).expect("planning steps have unique ids and short instructions")
 }
 fn planner(ctx: &CheckCtx) -> Option<Dispatch> {
@@ -972,6 +972,42 @@ pub(crate) mod tests {
 
     const RUN: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
 
+    /// Each commit the core asks for in planning has a Conventional Commits message.
+    #[test]
+    fn plan_commit_messages_follow_conventional_commits() {
+        let dir = crate::testutil::temp_dir("plan-commit-message");
+        std::fs::write(dir.join("ticket-lock.json"), "{}").unwrap();
+        let steps = table();
+        let approval = steps
+            .steps()
+            .iter()
+            .find(|step| step.id == "plan-approval")
+            .unwrap()
+            .instruction_for(RUN);
+        for text in [commit_next(RUN), approval_commit_next(RUN, &dir), approval] {
+            let messages: Vec<&str> = text
+                .split("git commit -m \"")
+                .skip(1)
+                .map(|rest| rest.split('"').next().unwrap())
+                .collect();
+            assert!(!messages.is_empty(), "{text}");
+            for message in messages {
+                let (head, summary) = message.split_once(": ").unwrap();
+                let kind = head.split('(').next().unwrap();
+                assert!(
+                    [
+                        "feat", "fix", "docs", "test", "refactor", "perf", "ci", "build", "chore"
+                    ]
+                    .contains(&kind)
+                        && head.ends_with(')')
+                        && summary == summary.to_lowercase()
+                        && !summary.ends_with('.'),
+                    "{message}"
+                );
+            }
+        }
+    }
+
     pub(crate) fn assert_predicts_changed_tests(brief: &str) {
         assert!(
             brief.contains("Read tests beside changed files."),
@@ -1181,7 +1217,7 @@ pub(crate) mod tests {
     }
 
     /// Every planner brief states the readability targets, not the refusal limits.
-    const TARGETS: &str = "Aim ≤25 words/sentence, ≤50/paragraph, ≤40/list-item.";
+    const TARGETS: &str = "Aim ≤25 words/sentence, ≤50/paragraph, ≤40/list-item,";
 
     #[test]
     fn planner_briefs_state_readability_targets() {
@@ -1192,7 +1228,34 @@ pub(crate) mod tests {
             crate::existing_work::planner::BRIEF,
             crate::existing_work::planner::REQUEST_BRIEF,
         ] {
-            assert!(brief.contains(TARGETS), "{brief}");
+            // The brief holds the placeholder, and the core fills it from the constants
+            // that the spec checks use, so the two cannot differ.
+            assert!(brief.contains(crate::steps::TEXT_LIMITS), "{brief}");
+            let filled = crate::steps::fill(brief, RUN);
+            assert!(filled.contains(TARGETS), "{filled}");
+            assert!(
+                filled.contains(&adlc_ticket::spec::text_limits()),
+                "{filled}"
+            );
+            assert!(!filled.contains(crate::steps::TEXT_LIMITS), "{filled}");
+        }
+    }
+
+    #[test]
+    fn planner_briefs_state_each_plan_text_limit_the_checks_enforce() {
+        let limits = adlc_ticket::spec::text_limits();
+        for text in [
+            "words/sentence",
+            "/paragraph",
+            "/list-item",
+            "/Intent",
+            "/outcome,",
+            "/outcomes",
+            "/above---",
+            "choices/exclusions: no nested lists",
+            "no 3+-item parentheticals",
+        ] {
+            assert!(limits.contains(text), "{text}: {limits}");
         }
     }
 

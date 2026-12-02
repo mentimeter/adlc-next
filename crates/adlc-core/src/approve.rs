@@ -45,6 +45,13 @@ pub enum Source<'a> {
         /// The `remote-decision` record: the decision file and its signature.
         record: &'a [u8],
     },
+    /// The person's `Approve plan` in the harness's native question prompt, bound by a
+    /// one-time code, where the trusted base allows it (contract §8, "Plan approval
+    /// through the prompt").
+    Prompt {
+        /// The one-time code that the prompt showed.
+        code: &'a str,
+    },
 }
 
 impl Source<'_> {
@@ -53,6 +60,7 @@ impl Source<'_> {
             Self::Terminal => ApprovalSource::Terminal,
             Self::Chat | Self::ChatTyped { .. } | Self::AgentRelayed { .. } => ApprovalSource::Chat,
             Self::Remote { .. } => ApprovalSource::Remote,
+            Self::Prompt { .. } => ApprovalSource::Prompt,
         }
     }
 }
@@ -412,6 +420,7 @@ fn again(source: Source<'_>) -> &'static str {
         ApprovalSource::Remote => {
             "ask the owner to sign a new approval with adlc-next approve --remote"
         }
+        ApprovalSource::Prompt => "show the packet's nativeQuestion approval prompt again",
     }
 }
 
@@ -519,7 +528,9 @@ fn approve_person(
                 "Run adlc-next approve when the covered plan is ready.",
             )
             .for_owner(),
-            ApprovalSource::Chat | ApprovalSource::Remote => prompt_mismatch(),
+            ApprovalSource::Chat | ApprovalSource::Remote | ApprovalSource::Prompt => {
+                prompt_mismatch()
+            }
         });
     }
     // Do not hold a lock while the person reads. Reload under the same lock as
@@ -604,6 +615,9 @@ fn approve_person(
         }
         Source::Remote { id, .. } => {
             event["decision"] = json!(id);
+        }
+        Source::Prompt { code } => {
+            event["code"] = json!(code);
         }
         _ => {}
     }

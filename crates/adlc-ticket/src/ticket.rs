@@ -59,9 +59,23 @@ fn problem(message: String) -> Problem {
     }
 }
 
+/// What the agent does when the planner wrote no plan file, for example when its dispatch
+/// ended without a report.
+pub const MISSING_PLAN_FILE_NEXT: &str = "The planner did not write it. If its dispatch ended without a report, call next to see the planner dispatch, dispatch the planner again with that brief, then call done.";
+
 pub fn load(path: &Path, run: &str) -> Result<Value, Vec<Problem>> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| vec![problem(format!("Cannot read ticket.json: {e}."))])?;
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            vec![Problem {
+                file: "ticket.json",
+                line: None,
+                message: "ticket.json is missing.".into(),
+                next: MISSING_PLAN_FILE_NEXT.into(),
+            }]
+        } else {
+            vec![problem(format!("Cannot read ticket.json: {e}."))]
+        }
+    })?;
     from_bytes(text.as_bytes(), run)
 }
 

@@ -49,6 +49,7 @@ mod plan_hygiene;
 mod plan_hygiene_tests;
 pub mod planning;
 pub mod premortem_step;
+mod prompt_approval;
 mod publication;
 pub mod pull_request_step;
 mod rebase;

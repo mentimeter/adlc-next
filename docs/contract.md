@@ -352,7 +352,10 @@ The planner brief asks for:
 - one boundary line;
 - Done-when outcomes whose first line reads alone.
 
-Each planner brief states the targets of the table above, not the refusal limits. The briefs that write a new plan
+Each planner brief states the targets of this table and of "Length of the approved text", not the refusal limits.
+It also states the rules against a parenthetical of three or more items and against a nested list in
+`## Behavior choices` and `## Out of scope`. The core builds that brief text from the same values that the checks use.
+The briefs that write a new plan
 also carry the ticket shape and the Appendix part order: optional `### Changes`, `### Implementation choices` and
 `### Test plan`, then `### Checks` last. In a run for existing work, the ticket shape sets `request.source.kind` to
 `existing-work`.
@@ -390,6 +393,24 @@ empty `## Out of scope`. The refusal names the section and line, quotes the firs
 item each.
 
 [The planning vectors](../conformance/vectors/planning/spec-readability.jsonl) pin both refusals and the valid forms.
+
+#### Count of changed tests
+
+At the same steps, with the same exemptions, a count of existing tests in the text above `---` must match
+`## Changed tests`.
+
+- A count is a number followed by `existing tests` or `existing test files`. The number is in digits or a word from
+  `zero` to `twenty`. Case and the punctuation around the phrase do not matter.
+- For one, `existing test` and `existing test file` also count, when the phrase ends there.
+- Other phrases are not counts. Examples are `no existing tests`, `two existing test fixtures` and a number that ends
+  a sentence before `Existing tests`.
+- The count must equal the number of files that `## Changed tests` lists, or zero without that section.
+- Other counts, such as a count of new tests, are not checked.
+
+The refusal names the section and the line, quotes the phrase that it matched, and gives both numbers. It asks to make the count match the list, or to remove the
+count, because `## Changed tests` lists the files.
+[The planning vectors](../conformance/vectors/planning/spec-readability.jsonl) pin a match, a mismatch, a count
+without the section and phrases that are not counts.
 
 #### Behavior choices and implementation choices
 
@@ -555,8 +576,8 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
   - Other names must look like code: they hold `_`, `-`, a digit, or a capital letter after the first character.
   - A name has at least 5 characters. The search uses the first 32 names.
   - A name from the stop list is not searched, in any letter case. The stop list holds common words, such as `json`,
-    `session`, `schema`, `contract`, `state` and `config`. It also holds standard-library and common crate names,
-    such as `serde_json`, `symlink_metadata` and `HashMap`.
+    `session`, `schema`, `contract`, `state`, `config` and `verbs`. It also holds standard-library and common crate
+    names, such as `serde_json`, `symlink_metadata`, `HashMap` and `to_json`.
     [`affected_tests.rs`](../crates/adlc-core/src/affected_tests.rs) holds the full lists. A longer name such as `json_out` is still searched.
   - A span that starts with `std::`, `core::` or `alloc::` gives no name.
 - The core searches the test files committed at `HEAD` for each name as literal text. It skips `.adlc/`.
@@ -567,6 +588,8 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
   - A kept file has the form ``Unchanged: `<test file>`: <reason>``. A kept line needs a reason.
   - One line can keep several files: ``Unchanged: `<a>`, `<b>` and `<c>`: <reason>``. Commas, `and` or spaces
     separate the files.
+  - A file can have one short note in parentheses after it: ``Unchanged: `<test file>` (<note>): <reason>``. A note
+    holds no backtick, colon or parenthesis, so it never names a file.
 - The refusal names every such file, one line each, with each name that it holds.
 - The next action names the `Unchanged:` lines of `### Test plan` that keep no file, with the expected form.
 - When the spec names more than 32 names, the next action asks the planner to read the other tests too.
@@ -5161,6 +5184,36 @@ branch, or the command cannot read the key's public half, `notice` says so.
 
 `doctor` prints a `remote-key` line for the key that `--key` defaults to. It says whether `humanGates.grantKeys` on
 the local default branch ref lists it. Without such a key, doctor prints no line.
+
+- That key is git's `user.signingkey` when `gpg.format` is `ssh`. A literal `key::` value names no key.
+- Git expands the path, as `git config --type=path` does. So `~` is the `HOME` of the process.
+- A path that git cannot expand names no key.
+
+#### When only a remote approval is left
+
+The owner can approve a plan only with `approve --remote` in two cases:
+
+- The run base sets `humanGates.remoteApproval` to `required` (§12).
+- The session is a Claude Code cloud session (§8, "The `adlc_next` MCP tool"). The owner has no terminal on that
+  machine. The run's adapter reports no chat approval: neither `approvalPage` nor `approvalPrompt` (§8). And the
+  prompt cannot approve: the adapter does not report `nativeQuestion`, or the base does not allow
+  `humanGates.promptApproval` (§8, "Plan approval through the prompt").
+
+In either case, a run base that lists no key in `humanGates.grantKeys` leaves no route, so the run cannot pass plan
+approval. A run that has commits cannot move to a newer base, so the only fix is to add a key and start a new run.
+
+- `start` adds a notice to its reply. The notice says why only a remote approval is left and that the run base lists
+  no key. It names the fix: add the owner's SSH public key to `humanGates.grantKeys` in `.adlc/config.json` on the
+  default branch, then stop the run and start a new one. In a cloud session, it also names the other fix: allow
+  `humanGates.promptApproval` on the default branch. The command line and the `adlc_next` MCP tool check for a
+  cloud session. The JSON-lines server does not.
+- `doctor` prints a `remote-approval` line in either case, for the local default branch ref. It is `ok` with the
+  number of keys when the ref lists one or more. It is a `warning` with the same fix when the ref lists none. In other
+  cases, or without a default branch ref, doctor prints no line.
+
+The agent can set the variables that name a cloud session, and the adapter reports the capabilities. These values
+decide only whether the notice and the line show. They never approve, sign or open a gate. The keys,
+`remoteApproval` and `promptApproval` come from the run base commit or the default branch ref.
 ### 7.2 For the agent
 
 #### Agent verbs
@@ -5174,11 +5227,11 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 |---|---|
 | `start <request>` | Begin a run. See the existing-work rules below for how the core picks the kind of run. |
 | `start --grant <id> <request>` | Begin a run that holds the person's terminal grant `<id>` (§12, "Run grants"). Over the adapter, the `grant` field names it. |
-| `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. |
+| `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. On the command line, `adlc-next start` with no request text, or with only `--grant <id>`, sends it. |
 | `next` | Return the open step again. Safe to call at any time. |
 | `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. |
-| `answer <question id> <text>` | Submit an owner's answer. Over the adapter, an optional `reply` keeps the owner's own words. If `text` is absent, the core uses `reply` as `text`. |
+| `answer <question id> [--reply <words>] [<text>]` | Submit an owner's answer. An optional `reply` keeps the owner's own words: the `reply` field over the adapter, or one `--reply` argument right after the question id on the command line. `--reply` takes the owner's exact words only, never an agent's paraphrase. The core keeps that argument byte for byte. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
 | `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, change to frozen tests, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
 
@@ -7072,6 +7125,12 @@ The core records each planner or builder offer apart from run state. An offer al
   agent may dispatch again.
 - Tracking failures do not change the operation or the guard.
 
+A planner can end without a report to the agent. Each packet with a planner `dispatch` says what to do then:
+
+- The agent calls `done` anyway. The core checks the plan files, not the report.
+- When `ticket.json` or `spec.md` is missing, `done` refuses with `<file> is missing.` The next action says to call
+  `next`, dispatch the planner again with that brief, then call `done`.
+
 Another session may receive a builder dispatch for a step that the named builder still serves or continues into. When
 no started, live dispatch record exists:
 
@@ -7178,7 +7237,7 @@ The page never signs a plan or confirms an action. `approve --chat` returns `tex
 #### Packet field: `nativeQuestion`
 
 `nativeQuestion` is present only when the adapter reported `nativeQuestion` at `start`, and the run is open and
-outside eval mode. It has two forms: the answer prompt and the approval notice.
+outside eval mode. It has three forms: the answer prompt, the approval prompt and the approval notice.
 
 **The answer prompt** is present when an open question qualifies:
 
@@ -7210,8 +7269,17 @@ The instruction tells the agent to:
 
 When `refused` is present, the instruction starts with it and asks the agent to show the prompt again.
 
+**The approval prompt** is present in `plan-approval` instead of the approval notice when the trusted base allows plan
+approval through the prompt (§8, "Plan approval through the prompt"). It has `answeredBy: "hook"`, `approval: true`,
+`questionIds` with the approval question id, and `refused` when the last approval prompt signed nothing. The
+instruction asks the agent to show the approval request in chat, then to call the tool with `args` exactly, and never
+to answer it or call `approve` for it. It also asks the agent to tell the owner that the approval moves the run forward and that,
+where the run's signer is outside `signing.emailDomain`, as in a cloud container, the gate records it as evidence-only,
+like the run's other statements.
+
 **The approval notice** is present in `plan-approval` when the approval question is open, the packet has neither
-`approvalPage` nor `approvalPrompt`, and team review does not block the approval.
+`approvalPage` nor `approvalPrompt`, team review does not block the approval, and the trusted base does not allow plan
+approval through the prompt.
 
 - It has `answeredBy: "agent"`. Its one entry has the header `Plan review`, never `Plan approval`, and the options
   `I will approve` and `Change the plan`.
@@ -7542,7 +7610,9 @@ running. The core does not dispatch on its own. It never starts a second child f
 For the holder's `done`, a `not-ready` or refused step-check result adds no try for the first 10 in a row. The limit is
 `WAIT_LIMIT`, the same limit as for verifier waits below.
 
-- The next action starts with "A <role> is still running for <step>. Wait for it to return, then call done."
+- The next action starts with "The core has not seen the <role> for <step> return. If it is still running, wait for
+  it to return, then call done. If it has returned, act on the refusal:". The step's own next action follows. Some
+  harnesses report no child turn end, so the core does not claim that the child still runs.
 - Further results count.
 
 These count as before:
@@ -7645,8 +7715,9 @@ These clear the saved dirty message:
 
 Refusals that leave run state unchanged do not clear it. An example is unreadable signals.
 
-The next action names `git add -- .adlc/changes/<run>` and `git commit -m "Plan files" -- .adlc/changes/<run>`. The
-agent runs them separately from the repository root, then calls `done` again. When the ticket is frozen at approval,
+The next action names `git add -- .adlc/changes/<run>` and
+`git commit -m "chore(plan): update plan files" -- .adlc/changes/<run>`. The commit message follows Conventional
+Commits. The agent runs them separately from the repository root, then calls `done` again. When the ticket is frozen at approval,
 the next action instead asks the owner to commit only `spec.md` and restore any other changed files.
 
 Ticket bytes:
@@ -9023,18 +9094,104 @@ When nothing binds, or the core refuses an answer:
 Only a harness hook reaches this binding. No op of the request interface does, so neither `serve` nor an MCP tool can
 submit a completed prompt.
 
-The binding never signs a plan approval:
+The binding of answers never signs a plan approval:
 
 - `approve --chat` binds an answer to a prompt through a nonce that the agent never sees (§7.1, "Nonces"). A one-shot
   hook cannot keep such a secret.
-- A harness's permission layer can answer a prompt in place of a person. A signed approval with `source: chat` would
-  claim a person's click.
-- So the owner approves with `adlc-next approve`, `approve --remote` (§7.1) or the approval page. The packet still
-  carries a notice prompt (§7.2, "Packet field: `nativeQuestion`"), so the person gets a notification.
+- A harness's permission layer can answer a prompt in place of a person.
+- So, by default, the owner approves with `adlc-next approve`, `approve --remote` (§7.1) or the approval page. The
+  packet still carries a notice prompt (§7.2, "Packet field: `nativeQuestion`"), so the person gets a notification.
+- A trusted base can opt in to plan approval through the prompt, with its own checks. See "Plan approval through the
+  prompt" below.
+
+##### Plan approval through the prompt
+
+An owner with no terminal and no signing key, such as one who uses the Claude app on a phone, can approve a plan in the
+native question prompt. This is off by default. It needs all of these:
+
+- The run's trusted base sets `humanGates.promptApproval` to `allowed`, no file of the base sets it to `off`, and
+  `humanGates.remoteApproval` is not `required` (§12). The core reads the base, never the working tree.
+- The adapter reported `nativeQuestion`, the run is open and outside eval mode, and the open step is `plan-approval`
+  with the approval question of the current covered plan open.
+
+**The code.** For the open approval, the core keeps one **approval code** in `prompt-approval.json` in the run's state
+folder. Only the core writes it.
+
+| Field | Value |
+|---|---|
+| `code` | 12 random hex digits |
+| `question` | The approval question id of the covered plan |
+| `digest` | The covered plan's digest |
+| `base` | The run's trusted base commit when the core drew the code |
+| `issued` | When the core drew it, in Unix milliseconds |
+| `used` | Whether a signature used it |
+| `allowed` | The prompt that the guard let through: the tool call's id, the session, and the SHA-256 of the prompt's questions |
+| `refused` | Why the last approval prompt signed nothing |
+
+- The core draws a new code when the packet is built and no code holds. A code holds for its question, digest and
+  base, while it is unused, for 30 minutes. A move onto a newer base (`rebase`, §7.2) voids it.
+- The agent can read the code. It is not a secret. It binds one prompt to one plan, one use and a short time.
+
+**The prompt.** The packet's `nativeQuestion` carries the approval prompt (§7.2). Its one entry has the header
+`Approve plan`, the text of the chat approval question (§7.2, "Packet field: `approvalPrompt`"), then
+`Plan <the full plan digest> · code <code>. Approve this plan?`, and the options `Change the plan`, `Stop the run` and
+`Approve plan`, in that order. The owner can match the digest against the plan in chat. The first option acts on
+nothing, so a prompt that picks its first option by itself never approves or stops.
+
+**Before the call.** When the guard allows the harness's question call, the hook gives the core the call's id and its
+questions. The core records them in `allowed` only when the questions are exactly the current approval prompt, the
+code holds, and the session holds the run. A call with an `answers` field never gets this far: the guard denies it.
+
+**After the call.** The core signs only when all of these hold. It checks them before signing and again under the run
+lock:
+
+- The trusted base still allows prompt approvals, and the session holds the run.
+- The tool's result holds the questions that the agent asked. This only repeats the input. The answers that Claude
+  Code's prompt fills are what shows that the prompt ran.
+- The code is unused, is for the open approval question, the current plan digest and the current run base, and is
+  less than 30 minutes old.
+- The questions are exactly the core's approval prompt with that code.
+- `allowed` holds the same call id, the same session and the same questions.
+- The answer is exactly `Approve plan` or `Stop the run`.
+
+**Stop.** For `Stop the run`, the core rechecks the same binding under the run lock, marks the code used, and stops the
+run as a confirmed owner stop: `stopped.by` is `owner`, and the log request has `op: stop`, `source: prompt`, `code`
+and `holder`. The run's work stays. Archive has no prompt route.
+
+**Approve.** For `Approve plan`, the core marks the code used and signs the plan approval through the person path of §7.1: `Adlc-Actor: person`
+and `Adlc-Approval-Source: prompt`. The run log entry `plan-approved` has `source: prompt` and `code`.
+
+- `Change the plan` and any other answer act on nothing. The text for the agent asks it to use the change flow, or to
+  reply to the owner's words.
+- Any failed check signs nothing. The core keeps the reason in `refused`, and the next packet shows it as
+  `nativeQuestion.refused`.
+- A used code never signs again. The next packet carries a new code.
+
+**Known limits.** The owner opts in knowingly. The record is provenance, not proof of a person, so it is weaker than
+`approve --remote`:
+
+- The guard denies agent commands that run the hook, and the step `plan-approval` lets the agent run only reads. But a
+  process in the container that the guard does not see, such as one left running from an earlier step, can read the
+  code and run both hooks with a forged input, the call id included. The core then signs.
+- The opt-in gives that route a signature that the agent cannot otherwise get under Claude Code: the `adlc_next` tool
+  has no `approve` action, and the guard denies `adlc-next approve`.
+- The gate checks the source and the opt-in, not the binding. Only the run's signer and `signing.emailDomain` decide
+  whether it certifies the signature (§10, "Prompt approvals").
+- In a cloud session, the agent's container holds the owner's host token.
+- A harness permission handler without a prompt can answer in place of the person (see "Owner questions under Claude
+  Code").
+- The gate accepts the source only where the trusted base allows it (§10, "Prompt approvals").
+
+The planning [tests](../crates/adlc-core/tests/planning.rs)
+`a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fresh_code`,
+`a_stale_code_or_a_code_for_another_plan_or_base_signs_nothing`,
+`the_owner_stops_the_run_from_the_prompt_only_for_the_recorded_prompt` and
+`without_the_opt_in_the_prompt_only_notifies_and_never_signs` cover these rules.
 
 Known limits:
 
-- The route adds no authority. The agent can still relay the owner's chat answer with `answer`, by `owner`.
+- The binding of answers adds no authority. The agent can still relay the owner's chat answer with `answer`, by
+  `owner`. Plan approval through the prompt is different; see its known limits.
   `source: prompt` is a record, not a proof.
 - The prompt notifies the person only as the harness does. Without either capability, the packet keeps the chat path,
   and the core's own notifications (§12, "Notifications") apply when the owner turns on `notify.waiting`.
@@ -9143,6 +9300,12 @@ The Claude Code capabilities are `toolHook`, `subagents`, `turnEnded` and `nativ
   secret that the agent cannot read. The owner approves in a terminal or from another machine (§7.1).
 - `questions`: this names the OpenCode `question` form, whose answers the agent submits. Claude Code reports
   `nativeQuestion` instead.
+
+The `adlc_next` tool has no `approve` action, and the guard denies `adlc-next approve`. So for a run whose adapter
+reported `nativeQuestion`, the `plan-approval` instruction, the `person-approval-required` refusal and the signing
+denial do not ask the agent to relay an approval. They ask it to have the owner approve with `adlc-next approve`, the
+`approveElsewhere` command, or the approval prompt when the base allows it. The `tool-before.approve-verb-*`
+[vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin the denial's text for each harness.
 - `usage`, `judgeDispatch`, `notifications`, `commandExpansion`: not built for this adapter.
 
 The `harness` object is `{"modelNaming":"gateway","agents":["general-purpose"],"defaultAgent":"general-purpose"}`,
@@ -9213,8 +9376,8 @@ The guard has two rules for this route:
 
 In a step that lets the agent write and run files, the agent can still run the hook with a forged input: through a
 script file, a program name built from a variable, or a copy of `hook.mjs`. Those forms are denied in the steps that
-wait for the owner, which allow only reads. The route adds no authority beyond the agent's relayed `answer`, and the pull request gate and the
-owner's signed plan approval stay the boundary.
+wait for the owner, which allow only reads. For owner questions, the route adds no authority beyond the agent's relayed
+`answer`. For plan approval through the prompt, see that section's known limits.
 
 The `claude-code.ask-user-question-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) and the
 `tool-before.hook-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
@@ -11646,11 +11809,13 @@ committer email is in the organisation's email domain. The project stores no key
 
 - Each statement commit carries `Adlc-Actor: run`. A statement written by an owner's approval carries
   `Adlc-Actor: person` instead. This is an owner approval.
-- An owner approval also carries `Adlc-Approval-Source: terminal`, `chat` or `remote`, before `Adlc-Signer`.
-  Agent-relayed approval uses `chat`. An approval from a remote decision (§7.2) uses `remote`. An owner approval
-  without this trailer is from the terminal.
+- An owner approval also carries `Adlc-Approval-Source: terminal`, `chat`, `remote` or `prompt`, before
+  `Adlc-Signer`. Agent-relayed approval uses `chat`. An approval from a remote decision (§7.2) uses `remote`. A plan
+  approval from the harness's native question prompt (§8) uses `prompt`. An owner approval without this trailer is
+  from the terminal.
 - The sources `terminal` and `chat` are a record. The gate accepts both. The gate accepts `remote` only with a remote
-  decision that holds (§10, "Remote approvals").
+  decision that holds (§10, "Remote approvals"), and `prompt` only where the trusted base allows it (§10, "Prompt
+  approvals").
 - When the same owner already approved the same plan with the same checks and the same signals, the existing statement
   and its first source stay.
 - The run log also gets a `plan-approved` event with `source`, `commit`, `planCommit` and `digest`. `planCommit` is
@@ -12385,6 +12550,28 @@ signature is judged as for any statement (§9.3). The
 `a_forged_replayed_or_misbound_remote_approval_fails_contract`,
 `a_remote_approval_outside_its_time_window_fails_contract` and
 `a_base_that_requires_remote_approvals_refuses_other_person_approvals_contract` cover these rules.
+
+#### Prompt approvals
+
+A plan approval with `Adlc-Approval-Source: prompt` holds only when the trusted base allows prompt approvals: its
+effective `humanGates.promptApproval` is `allowed` (§12). Otherwise it is a violation, in `warn` and in `enforce`. The
+finding names the statement and `humanGates.promptApproval`.
+
+- A prompt approval is not a remote approval. When the trusted base sets `humanGates.remoteApproval` to `required`, a
+  prompt approval is a violation too, and the core offers no approval prompt.
+- A person plan approval whose `Adlc-Approval-Source` cannot be read, such as a repeated trailer, is a violation.
+- **The signer.** The signature judgement (§9.3) applies to a prompt approval as to any person approval: its
+  committer email must match `signing.emailDomain`. In a cloud container, the run's signer is often the container's
+  own identity outside that domain, so a prompt approval, like the run's other statements there, is evidence-only.
+  The gate cannot tell a prompt approval that the core wrote from a commit with the same trailers that something else
+  in the container signed, because the binding of §8 lives only in the run's state folder. So no setting trusts the
+  container's signer for prompt approvals.
+- The source is a record of how the core signed, not a proof of a person. A process in the agent's container that the
+  guard does not see, such as one left running from an earlier step, can run the hooks with a forged input and get a
+  `prompt` approval (§8, "Plan approval through the prompt"). Under Claude Code, the agent has no other way to sign a
+  plan approval, so the opt-in gives that process a route. Allow prompt approvals only where that risk is acceptable.
+- The [gate test](../crates/adlc-gate/tests/gate.rs)
+  `a_prompt_approval_holds_only_where_the_trusted_base_allows_it_contract` covers these rules.
 
 #### Remote reopens
 
@@ -14386,6 +14573,7 @@ optional.
 | `grantKeys` | At most 20 distinct public keys, each one line of 1 to 1000 characters. They sign run grants and remote decisions (§7.2) | None |
 | `onPersonNeeded` | `wait` or `stop`: what a run does when a human gate needs a person | `wait` |
 | `remoteApproval` | `optional` or `required`. `required` lets the gate accept a person's plan approval only from a remote decision (§10, "Remote approvals"). Either file can require it | `optional` |
+| `promptApproval` | `off` or `allowed`. `allowed` lets a person approve a plan in the harness's native question prompt (§8, "Plan approval through the prompt"; §10, "Prompt approvals"). It holds only when one file sets `allowed` and no file sets `off`, so the organisation policy can forbid it | `off` |
 
 Values, from the most to the least supervised:
 
@@ -14545,7 +14733,8 @@ can. The repository's value wins over the organisation's.
   issue, has no gate. The reason names the gates. The log gets `policy-stop`. The reply's notice says that the run stopped and that a new run can start when
   a person can answer. Use it for unattended runs.
 
-The `gates.on-person-needed-*` vectors pin the key. The `gates.remote-approval-*` vectors pin `remoteApproval`.
+The `gates.on-person-needed-*` vectors pin the key. The `gates.remote-approval-*` vectors pin `remoteApproval`. The
+`gates.prompt-approval-*` vectors pin `promptApproval`.
 
 #### Reading the config of the run base
 

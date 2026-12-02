@@ -1528,6 +1528,11 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
         if let Some(line) = crate::remote_decision::doctor_line(&repo.top) {
             writeln!(out, "{line}")?;
         }
+        if let Some(line) =
+            crate::remote_decision::approval_route_line(&repo.top, &|name| std::env::var(name).ok())
+        {
+            writeln!(out, "{line}")?;
+        }
         for line in crate::run_attention::lines(&repo.top, &repo.common_dir, repo.branch.as_deref())
         {
             writeln!(out, "{line}")?;
