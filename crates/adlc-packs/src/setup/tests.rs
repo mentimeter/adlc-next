@@ -36,6 +36,7 @@ fn runs(top: &Path, pack: &Pack, files: &[&str]) -> Result<Vec<SyntaxRun>, PackE
         "Pack `rust` baseline syntaxCheck",
         COMMAND,
         &files,
+        false,
         &command::Limits::default(),
     )
 }

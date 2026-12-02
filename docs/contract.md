@@ -3045,7 +3045,11 @@ host, the selected model and the gateway fallback.
 
 - It prints `pack-tools <id>: ok` or `pack-tools <id>: missing: <what>. Fix: <fix>`. These lines come before the
   signing-key limit note.
-- It looks for `setup.tools` under the root.
+- It looks for `setup.tools` under the root. With `setup.packageFile`, a tool in any folder below the root that holds
+  `packageFile` also counts. The scan skips hidden folders and `setup.dependencies`, follows no link, and stops at depth
+  4 and at 2,000 folders.
+- When a tool is missing and a nested package declares the pack's detection dependency (§11.1, `init`), the fix names
+  that folder and says to install there, not at the root.
 - It resolves the programs of `syntaxCheck` and of the shipped command-based static checks.
 - It never runs a pack command.
 - Missing tools do not fail doctor.
@@ -3094,15 +3098,15 @@ command follows:
 - Doctor reads the script definition. It never runs the script without `--run-static-checks`.
 
 **Static check dry run.** `adlc-next doctor --run-static-checks` also runs each static check command that comes from
-`.adlc/config.json` or a `package.json` script. It runs each one once, in the working checkout, with no file
-arguments. It prints one `static-check-run <pack>/<id>: <result>` line for each, after the `static-check` lines:
+`.adlc/config.json` or a `package.json` script. It runs each one once, in the working checkout. A command without `{files}` gets no file
+arguments. A command with `{files}` gets the first three tracked files that the pack owns, in path order. It prints one `static-check-run <pack>/<id>: <result>` line for each, after the `static-check` lines:
 
 | Result | Meaning |
 |---|---|
 | `ok` | The command passed, or it failed with located errors (§6, `test-first`: static checks) |
 | `broken: … Fix: …` | A non-lint check failed with no located error, so `test-first` refuses it. The fix names the command and the config entry |
 | `failed with …` | A format or lint check failed |
-| `not run: <why>` | The command uses `{files}`, or its program cannot start |
+| `not run: <why>` | The program cannot start, or the command uses `{files}` and git tracks no file of the pack |
 
 The dry run never fails doctor.
 
@@ -11234,7 +11238,9 @@ At `static-checks` and during mutation `syntaxCheck`, the core checks shipped co
 of a shipped command is a missing tool, the core refuses as `setup`. The core does not preflight repository
 overrides or package scripts.
 
-- At `static-checks`, the core looks for each tool under the repository root.
+- At `static-checks` and `test-first`, a shipped static check without `packageFile` looks for each tool under the
+  repository root. With `packageFile`, it resolves the tools for each changed file by the nested package rule below.
+  A `{files}` argument then holds the paths relative to the folder that the rule picks.
 - Without `packageFile`, mutation `syntaxCheck` also looks under the repository root.
 - With `packageFile`, mutation `syntaxCheck` resolves the tools for each file, as follows.
 
@@ -11245,6 +11251,7 @@ folder holds it, the nearest package is the repository root.
 2. It picks the first folder that holds every tool that the command names. A folder that resolves outside the
    repository does not count.
 3. `syntaxCheck` runs in that folder, once for all the files that pick it. File paths are relative to that folder.
+   A shipped static check runs the same way.
 4. When no folder holds the tools, the core refuses as `setup`. The message names the file and its nearest package.
    The next action names the nearest package as the folder for the install.
 
@@ -12018,6 +12025,11 @@ Before it writes, `init` validates the kept and merged owned settings. It refuse
 - Root Cargo and package test commands are suggestions. When both exist, `init` names both and writes neither.
 - When the package `test` script is one plain Vitest or Jest call, the package suggestion is the direct runner
   (`npx vitest run` or `npx jest`). Mutation selects related tests only for a direct runner.
+- `init` also scans the folders below the root that hold a package file (the scan of §11.1, Tool setup). A package
+  there counts as a dependency source. When the root package has no `test` script, each nested package with one gives a
+  suggestion that names the folder: `npm --prefix <dir> test`, `pnpm --dir <dir> test`, `yarn --cwd <dir> test` or
+  `bun --cwd <dir> run test`. The package manager follows the root lock file. Two suggestions make `init` name both and
+  write neither. The missing-dependency warning stays when no package declares the dependency.
 - Git signing uses the lowercased domain of `user.email`, only when the domain policy accepts it. Otherwise `init`
   skips the signing settings and gives a fix.
 - Default models are pinned and checked against the configuration of this repository.

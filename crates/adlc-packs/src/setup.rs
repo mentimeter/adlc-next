@@ -69,6 +69,45 @@ pub(crate) fn preflight(
     Ok(())
 }
 
+/// The folders below the repository root that hold `package_file`, sorted, as
+/// repository-relative paths with `/`. The scan skips hidden folders and any folder named
+/// `skip` (the pack's installed dependencies), follows no link, and stops at depth 4 and at
+/// 2,000 folders.
+pub fn nested_package_folders(top: &Path, package_file: &str, skip: Option<&str>) -> Vec<String> {
+    const DEPTH: usize = 4;
+    const VISITS: usize = 2000;
+    let mut found = Vec::new();
+    let mut pending = vec![(String::new(), 0usize)];
+    let mut visited = 0;
+    while let Some((folder, depth)) = pending.pop() {
+        let Ok(entries) = fs::read_dir(top.join(&folder)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if !kind.is_dir()
+                || name.starts_with('.')
+                || skip == Some(name.as_str())
+                || depth >= DEPTH
+                || visited >= VISITS
+            {
+                continue;
+            }
+            visited += 1;
+            let path = join(&folder, &name);
+            if entry.path().join(package_file).is_file() {
+                found.push(path.clone());
+            }
+            pending.push((path, depth + 1));
+        }
+    }
+    found.sort();
+    found
+}
+
 /// One `syntaxCheck` run: the repository-relative folder it starts in (`""` is the
 /// root) and its files, relative to that folder.
 #[derive(Debug, PartialEq)]
@@ -127,6 +166,7 @@ pub(crate) fn syntax_runs(
     label: &str,
     command: &str,
     files: &[String],
+    static_check: bool,
     limits: &command::Limits,
 ) -> Result<Vec<SyntaxRun>, PackError> {
     let words = command::words(command);
@@ -147,7 +187,7 @@ pub(crate) fn syntax_runs(
         .and_then(|setup| setup.package_file.as_deref());
     let (Some(package_file), false, false) = (package_file, named.is_empty(), files.is_empty())
     else {
-        preflight(top, pack, label, command, false, limits)?;
+        preflight(top, pack, label, command, static_check, limits)?;
         return Ok(vec![SyntaxRun {
             dir: String::new(),
             files: files.to_vec(),
@@ -184,7 +224,7 @@ pub(crate) fn syntax_runs(
                 ));
             }
             crate::trace::command(limits, Duration::ZERO, None);
-            return Err(error(Some(pack), message, false, Some(nearest)));
+            return Err(error(Some(pack), message, static_check, Some(nearest)));
         };
         let relative = if dir.is_empty() {
             file.clone()
@@ -197,6 +237,46 @@ pub(crate) fn syntax_runs(
         .into_iter()
         .map(|(dir, files)| SyntaxRun { dir, files })
         .collect())
+}
+
+/// Run a shipped `command` once for each folder that `syntax_runs` plans, and stop at the
+/// first run that does not pass. `static_check` says which refusal text a missing tool gets.
+/// The runs share `limits.timeout`.
+pub(crate) fn run_planned(
+    top: &Path,
+    pack: &Pack,
+    label: &str,
+    command: &str,
+    files: &[String],
+    static_check: bool,
+    limits: &command::Limits,
+) -> Result<command::Ran, PackError> {
+    let started = std::time::Instant::now();
+    let mut ran = None;
+    for run in syntax_runs(top, pack, label, command, files, static_check, limits)? {
+        let left = limits.timeout.saturating_sub(started.elapsed());
+        if ran.is_some() && left.is_zero() {
+            return Ok(command::Ran {
+                exit: command::Exit::TimedOut,
+                tail: String::new(),
+                took: started.elapsed(),
+            });
+        }
+        let limits = command::Limits {
+            kind: limits.kind,
+            id: limits.id.clone(),
+            timeout: left,
+            tail_bytes: limits.tail_bytes,
+            log: limits.log.clone(),
+        };
+        let next = command::run_args(&top.join(&run.dir), command, &run.files, &limits)
+            .map_err(|error| program(error, Some(pack), label, static_check))?;
+        if !next.passed() {
+            return Ok(next);
+        }
+        ran = Some(next);
+    }
+    Ok(ran.expect("syntax_runs plans at least one run"))
 }
 
 pub(crate) fn program(
