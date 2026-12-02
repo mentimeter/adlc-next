@@ -230,15 +230,25 @@ pub fn base_choice(top: &Path, base: &str) -> Result<std::result::Result<Choice,
                     "Set policy to a repository-relative path, such as `policy/org.json`, then start a new run.".into(),
                 );
             };
-            let Some((mode, id, _, _)) = find(&file) else {
+            let parts: Vec<&str> = file.split('/').collect();
+            if let Some(link) = (1..parts.len())
+                .map(|end| parts[..end].join("/"))
+                .find(|prefix| find(prefix).is_some_and(|record| record.0 == "120000"))
+            {
                 return refuse(
                     format!(
-                        "The organisation policy {file} that .adlc/config.json names is not in the run base, or a folder on its path is a symlink."
+                        "`{link}` on the path of the organisation policy {file} is a symlink in the run base."
                     ),
                     format!(
-                        "Restore {file} as a regular file on the base branch, or remove policy from .adlc/config.json, then start a new run."
+                        "Replace `{link}` with a folder on the base branch, then start a new run."
                     ),
                 );
+            }
+            // A policy file that the run base lacks gives no pack locks, like a config without
+            // policy. The gate refuses a missing policy, and code-owner review guards
+            // .adlc/config.json (§12, "Finding the policy").
+            let Some((mode, id, _, _)) = find(&file) else {
+                return finish(top, base, root.as_deref(), None, &entries);
             };
             if !matches!(mode.as_str(), "100644" | "100755") {
                 return refuse(
@@ -260,8 +270,20 @@ pub fn base_choice(top: &Path, base: &str) -> Result<std::result::Result<Choice,
             }
         }
     };
+    finish(top, base, root.as_deref(), policy.as_ref(), &entries)
+}
+
+/// Read the nested configs of `entries`, build the choice and load its external packs.
+fn finish(
+    top: &Path,
+    base: &str,
+    root: Option<&str>,
+    policy: Option<&adlc_packs::rule_packs::Policy>,
+    entries: &[(String, String, u64, String)],
+) -> Result<std::result::Result<Choice, PackError>> {
+    let refuse = |message: String, next: String| Ok(Err(PackError::config(message, next)));
     let mut nested = Vec::new();
-    for (mode, id, _, name) in &entries {
+    for (mode, id, _, name) in entries {
         if let Some(dir) = name.strip_suffix("/.adlc") {
             if mode == "120000" {
                 return refuse(
@@ -300,11 +322,10 @@ pub fn base_choice(top: &Path, base: &str) -> Result<std::result::Result<Choice,
             Err(error) => return Ok(Err(error)),
         }
     }
-    let mut choice =
-        match adlc_packs::rule_packs::choice_with(root.as_deref(), policy.as_ref(), &nested) {
-            Ok(choice) => choice,
-            Err(error) => return Ok(Err(error)),
-        };
+    let mut choice = match adlc_packs::rule_packs::choice_with(root, policy, &nested) {
+        Ok(choice) => choice,
+        Err(error) => return Ok(Err(error)),
+    };
     load(top, base, &mut choice.external)?;
     Ok(Ok(choice))
 }

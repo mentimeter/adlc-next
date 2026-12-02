@@ -12919,8 +12919,10 @@ The policy file may hold `packs`:
 - An external pack id is not a built-in pack id, so a lock on it refuses.
 - A run reads the policy file from the run base, with the rest of `packs` (§12, "Reading the config of the run base").
   The core finds the file as the gate does ("Finding the policy").
-- A policy path that is not a plain path inside the repository refuses `config`. So does a policy file that the run
-  base lacks, a symlinked policy file and a file under a symlinked folder.
+- A policy path that is not a plain path inside the repository refuses `config`. So do a symlinked policy file and a
+  file under a symlinked folder.
+- A policy file that the run base lacks gives no locks, as a config without `policy` does. The gate refuses a missing
+  policy file ("Finding the policy").
 
 A **locked pack** is a pack that the policy names in `packs.lock`.
 
