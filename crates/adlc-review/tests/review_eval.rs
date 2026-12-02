@@ -285,3 +285,114 @@ fn team_lint_rules_must_pass_their_examples() {
         ["team-no-todo does not flag `// FIXME x` in src/a.ts, as REVIEW.md expects it to."]
     );
 }
+
+fn advance(repo: &Repo, provider: &dyn Provider) -> adlc_review::step::Action {
+    adlc_review::step::advance(&adlc_review::step::Context {
+        top: &repo.top,
+        run_dir: &repo.dir,
+        run: support::RUN,
+        base: &repo.base,
+        reviewers: vec!["correctness".into()],
+        may_write: vec!["**".into()],
+        frozen: vec![],
+        signals: vec!["behavior-change".into()],
+        config: &ModelsConfig::builtin(),
+        provider: Some(provider),
+    })
+    .unwrap()
+}
+
+fn eval_evidence(repo: &Repo) -> Vec<String> {
+    adlc_review::state::load(&repo.dir)
+        .unwrap()
+        .unwrap()
+        .evidence
+        .iter()
+        .filter(|e| e.name == eval::EVIDENCE)
+        .map(|e| e.digest.clone())
+        .collect()
+}
+
+#[test]
+fn a_run_review_records_the_eval_of_a_rule_change() {
+    let repo = Repo::default();
+    repo.write("REVIEW.md", "Base rules only.\nAlso name errors.\n");
+    let provider = support::StandIn::default();
+    assert_eq!(advance(&repo, &provider), adlc_review::step::Action::Pass);
+    assert_eq!(eval_evidence(&repo).len(), 1);
+    // A later call on the same tree does not run the eval again.
+    assert_eq!(advance(&repo, &provider), adlc_review::step::Action::Pass);
+    assert_eq!(eval_evidence(&repo).len(), 1);
+}
+
+#[test]
+fn a_run_review_without_a_rule_change_records_no_eval() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "changed\n");
+    let provider = support::StandIn::default();
+    assert_eq!(advance(&repo, &provider), adlc_review::step::Action::Pass);
+    assert!(eval_evidence(&repo).is_empty());
+}
+
+#[test]
+fn a_blocked_eval_in_a_run_goes_to_the_owner() {
+    let repo = Repo::default();
+    repo.write(
+        "REVIEW.md",
+        "Base rules only.\n[rule:R9] A rule with no probe.\n",
+    );
+    let provider = support::StandIn::default();
+    let action = advance(&repo, &provider);
+    let adlc_review::step::Action::Owner(notice) = action else {
+        panic!("expected an owner handover, got {action:?}");
+    };
+    assert!(notice.contains("ended block"), "{notice}");
+    assert!(notice.contains("R9"), "{notice}");
+    assert_eq!(eval_evidence(&repo).len(), 1);
+}
+
+/// Finds nothing and charges $5 a call, so the default $2 cap stops an eval.
+struct Costly;
+impl Provider for Costly {
+    fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
+        Ok(ModelReply {
+            answer: json!({"findings": []}),
+            usage: Usage {
+                tokens_in: 1,
+                tokens_out: 1,
+                cost_usd: Some(5.0),
+            },
+            model: request.model.as_str().into(),
+            id: None,
+        })
+    }
+}
+
+#[test]
+fn a_capped_eval_in_a_run_refuses_and_names_the_cap_setting() {
+    let mut repo = Repo::default();
+    example(
+        &repo,
+        "bug",
+        "src/bug.rs",
+        json!({"kind":"bug","path":"src/bug.rs","line":1}),
+    );
+    repo.base = commit(&repo, "Example");
+    std::fs::write(repo.dir.join("base"), &repo.base).unwrap();
+    repo.write("REVIEW.md", "Base rules only.\nAlso name errors.\n");
+    let error = adlc_review::step::advance(&adlc_review::step::Context {
+        top: &repo.top,
+        run_dir: &repo.dir,
+        run: support::RUN,
+        base: &repo.base,
+        reviewers: vec!["correctness".into()],
+        may_write: vec!["**".into()],
+        frozen: vec![],
+        signals: vec!["behavior-change".into()],
+        config: &ModelsConfig::builtin(),
+        provider: Some(&Costly),
+    })
+    .unwrap_err();
+    assert!(error.contains("stopped before every trial ran"), "{error}");
+    assert!(error.contains("Raise review.evalMaxCost"), "{error}");
+}

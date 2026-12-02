@@ -2,7 +2,6 @@
 //! (contract §11.2, "Review eval"). The work is in [`adlc_review::eval`].
 
 use adlc_review::eval::{self, Eval, Options};
-use serde_json::Value;
 
 /// The usage line of the verb.
 pub const USAGE: &str =
@@ -12,6 +11,8 @@ struct Args {
     base: String,
     head: String,
     options: Options,
+    /// `--max-cost` was given; otherwise the base config's cap applies.
+    max_cost_given: bool,
     json: bool,
 }
 
@@ -19,6 +20,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
     let mut base = None;
     let mut head = "HEAD".to_string();
     let mut options = Options::default();
+    let mut max_cost_given = false;
     let mut json = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -39,6 +41,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
                     .ok_or_else(|| format!("--trials takes a whole number from 1 to 10. {USAGE}"))?
             }
             "--max-cost" => {
+                max_cost_given = true;
                 options.max_cost_usd = value()?
                     .parse()
                     .ok()
@@ -54,35 +57,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
         base,
         head,
         options,
+        max_cost_given,
         json,
     })
-}
-
-/// The models config of the base with every reviewer on the cheap strength.
-/// The head never picks the eval's models.
-fn cheap_config(base_config: Option<&str>) -> Result<adlc_models::ModelsConfig, String> {
-    let mut root: Value = match base_config {
-        Some(text) => serde_json::from_str(text)
-            .map_err(|_| "The base .adlc/config.json is not JSON. Fix it on the base branch.")?,
-        None => serde_json::json!({}),
-    };
-    let models = root
-        .as_object_mut()
-        .ok_or("The base .adlc/config.json is not an object. Fix it on the base branch.")?
-        .entry("models")
-        .or_insert_with(|| serde_json::json!({}));
-    let roles = models
-        .as_object_mut()
-        .ok_or("The base models setting is not an object. Fix it on the base branch.")?
-        .entry("roles")
-        .or_insert_with(|| serde_json::json!({}));
-    let roles = roles
-        .as_object_mut()
-        .ok_or("The base models.roles setting is not an object. Fix it on the base branch.")?;
-    roles.retain(|name, _| !name.starts_with("reviewer"));
-    roles.insert("reviewer".into(), Value::String("cheap".into()));
-    adlc_models::ModelsConfig::from_config_json(Some(&root.to_string()))
-        .map_err(|e| format!("{e} Fix models in the base .adlc/config.json."))
 }
 
 /// Usage errors return `Err`; eval results and failures print and return an exit code.
@@ -95,9 +72,12 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         let commit = |rev: &str| eval::commit(&repo.top, rev);
         let base = commit(&args.base)?;
         let head = commit(&args.head)?;
-        let config = cheap_config(
-            adlc_review::rules::base_text(&repo.top, &base, ".adlc/config.json")?.as_deref(),
-        )?;
+        let base_config = adlc_review::rules::base_text(&repo.top, &base, ".adlc/config.json")?;
+        let config = eval::cheap_config(base_config.as_deref())?;
+        let mut options = args.options;
+        if !args.max_cost_given {
+            options.max_cost_usd = eval::max_cost(&[base_config.as_deref()]);
+        }
         let provider = adlc_models::GatewayProvider::from_env().ok();
         let work = repo.common_dir.join("adlc-next/review-eval");
         eval::run(&Eval {
@@ -107,7 +87,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             provider: provider.as_ref().map(|p| p as &dyn adlc_models::Provider),
             config: &config,
             work_dir: &work,
-            options: args.options,
+            options,
         })
     })();
     match result {
@@ -169,7 +149,7 @@ mod tests {
 
     #[test]
     fn the_eval_config_puts_every_reviewer_on_cheap() {
-        let config = cheap_config(Some(
+        let config = eval::cheap_config(Some(
             r#"{"models":{"roles":{"reviewer.security":{"strength":"frontier"},"builder":"mid"}}}"#,
         ))
         .unwrap();

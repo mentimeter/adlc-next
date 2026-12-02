@@ -1104,13 +1104,13 @@ The run-data exemption:
 Built-in trust roots are `.github/workflows/**`, `.github/actions/**`, `.gitlab-ci.yml`, `.circleci/**`,
 `.buildkite/**`, `azure-pipelines.yml`, `Jenkinsfile`, `.adlc/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
 `docs/CODEOWNERS`, `.gitlab/CODEOWNERS`, `**/action.yml`, `**/action.yaml`, `**/Jenkinsfile`, `.gitlab/ci/**`,
-`**/install*.sh`, `**/install*.ps1`, `**/AGENTS.md`, `**/AGENT.md`, `**/CLAUDE.md`, `**/GEMINI.md`, `.claude/**`,
-`.cursor/**`, `.cursorrules`, `.windsurfrules`, `.windsurf/rules/**`, `.clinerules/**`, `.codex/**`, `.opencode/**`,
-`opencode.json`, `opencode.jsonc`, `.mcp.json`, `.gemini/**`, `.github/copilot-instructions.md`,
-`.github/instructions/**`, `.github/agents/**`, `.github/prompts/**`, `.husky/**`, `.githooks/**`, `.pre-commit-config.yaml`,
-`lefthook.yml`, `lefthook.yaml`, `.lefthook.yml`, `.lefthook.yaml`, `**/.gitattributes`, `.gitmodules`,
-`**/.cargo/config`, `**/.cargo/config.toml`, `.github/dependabot.yml`, `.github/dependabot.yaml`, `**/setup*.sh` and
-`**/setup*.ps1`.
+`**/install*.sh`, `**/install*.ps1`, `**/AGENTS.md`, `**/AGENT.md`, `**/CLAUDE.md`, `**/GEMINI.md`, `**/REVIEW.md`,
+`.claude/**`, `.cursor/**`, `.cursorrules`, `.windsurfrules`, `.windsurf/rules/**`, `.clinerules/**`, `.codex/**`,
+`.opencode/**`, `opencode.json`, `opencode.jsonc`, `.mcp.json`, `.gemini/**`, `.github/copilot-instructions.md`,
+`.github/instructions/**`, `.github/agents/**`, `.github/prompts/**`, `.husky/**`, `.githooks/**`,
+`.pre-commit-config.yaml`, `lefthook.yml`, `lefthook.yaml`, `.lefthook.yml`, `.lefthook.yaml`, `**/.gitattributes`,
+`.gitmodules`, `**/.cargo/config`, `**/.cargo/config.toml`, `.github/dependabot.yml`, `.github/dependabot.yaml`,
+`**/setup*.sh` and `**/setup*.ps1`.
 
 Matching rules for trust roots:
 
@@ -3235,8 +3235,8 @@ It scrubs the whole bundle like evidence. It writes nothing.
 #### Review eval: `adlc-next review-eval`
 
 `adlc-next review-eval --base REV [--head REV] [--trials N] [--max-cost USD] [--json]` shows whether a change to team
-rules weakens review. `--head` defaults to `HEAD`, `--trials` to 3 (1 to 10) and `--max-cost` to 2.00 US dollars. The
-rules are in §11.2, "Review eval".
+rules weakens review. `--head` defaults to `HEAD` and `--trials` to 3 (1 to 10). `--max-cost` defaults to
+`review.evalMaxCost` in the base config, and to 2.00 US dollars without it. The rules are in §11.2, "Review eval".
 
 - It prints a Markdown report, or with `--json` one `adlc.review-eval/1` object.
 - It exits 0 for `skip`, `pass` and `warn`, and 1 for `block`, `needs-owner`, `partial` or an error. A usage error
@@ -10163,6 +10163,20 @@ A dependency-only pull request by a listed bot account skips steps 2 to 4 (see "
   resolve the thread when the finding is gone.
 - Not built yet: inline comments where a person must decide.
 
+#### Team rule changes
+
+When the team rule text differs between the base and head of the pull request, the gate needs a passing `review` or
+`second-opinion` statement whose `review-eval` evidence passed (§11.2, "Review eval in a run").
+
+- The evidence must be exactly one `adlc.review-eval/1` report in the evidence ref. Its `head` is the statement's tree,
+  and its `outcome` is `pass` or `warn`.
+- Without one, the gate reports a `review-eval-missing` finding. Under `warn` it is a warning in the comment; under
+  `enforce` the check fails.
+- When a `REVIEW.md` changed and the chain has no passing `review` or `second-opinion` statement, the gate reports that
+  too.
+- Not built yet: an edit to an imported rule file alone raises no signal. Its run may have no review step, and the
+  gate then reports no finding.
+
 #### Flaky passes
 
 A flaky pass at `build` (§6) does not fail the gate. The status comment names each one in its own line: the step, the
@@ -11381,6 +11395,21 @@ The report line reads `security catches a/b → c/d · planted bugs a/b → c/d 
 n/m`. The `review-eval` workflow runs the eval on pull requests that change Markdown files or examples. It builds the
 core from the base, posts the report on the pull request and skips with a notice when the `AI_GATEWAY_API_KEY`
 repository secret is not set.
+
+#### Review eval in a run
+
+- A `REVIEW.md` is a trust root (§5). So a run that edits one gets plan approval and a `second-opinion` step.
+- When a `review` or `second-opinion` step would pass, the core runs the review eval with the run base as base and the
+  reviewed tree as head. Without a team rule change, it skips and records nothing.
+- Otherwise the step's statement carries one `review-eval` evidence entry: the `adlc.review-eval/1` report. The
+  person who signs the run signs that statement, so the eval needs no other signer.
+- An eval of the same reviewed tree runs once. A newer eval replaces the older entry.
+- `block` and `needs-owner` hand the step to the owner, with the report line and reasons. An owner who accepts it
+  passes the step as `needs-attention`, and the gate still reports the eval.
+- `partial` refuses the step and records nothing. The next action names the cap and the provider key. Cached trials
+  keep their results, so a retry pays only for the rest.
+- The cost cap is the highest `review.evalMaxCost` (US dollars) in the base config and the working tree config, and
+  at least 2.00. The cap only limits spend, so the working tree may raise it.
 
 ### 11.3 Lint rules
 

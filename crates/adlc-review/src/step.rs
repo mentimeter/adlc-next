@@ -417,6 +417,11 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
         Phase::Verifying => verify(ctx, &mut state)?,
         Phase::Fixing => fix(ctx, &mut state)?,
     };
+    let action = if action == Action::Pass {
+        review_eval(ctx, &mut state)?
+    } else {
+        action
+    };
     state::write(
         ctx.run_dir,
         &ctx.kind.file("-follow-ups.json"),
@@ -481,6 +486,7 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         restart: false,
         controls: vec![],
         rule_actions: vec![],
+        review_eval: None,
     })
 }
 fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
@@ -1366,6 +1372,70 @@ fn owner(ctx: &StepContext, state: &mut State, reason: &str) -> Result<Action> {
     let tree = state.to.clone();
     pin_snapshot(ctx, state, &tree)?;
     Ok(Action::Owner(state.notice().unwrap()))
+}
+/// A review of a change to team rules passes only with a review eval of the
+/// reviewed tree (contract §11.2, "Review eval in a run"). The eval's report is
+/// `review-eval` evidence of the review statement. Without a rule change the
+/// eval skips, records nothing and makes no model call.
+fn review_eval(ctx: &StepContext, state: &mut State) -> Result<Action> {
+    if state.review_eval.as_deref() == Some(state.to.as_str()) {
+        return Ok(Action::Pass);
+    }
+    let base_config = crate::rules::base_text(ctx.top, ctx.base, ".adlc/config.json")?;
+    let config = crate::eval::cheap_config(base_config.as_deref())?;
+    // The cap only limits spend, so the working tree may raise it.
+    let working = std::fs::read_to_string(ctx.top.join(".adlc/config.json")).ok();
+    let max_cost_usd = crate::eval::max_cost(&[base_config.as_deref(), working.as_deref()]);
+    let report = crate::eval::run(&crate::eval::Eval {
+        top: ctx.top,
+        base: ctx.base,
+        head: &state.to,
+        provider: ctx.provider,
+        config: &config,
+        work_dir: &ctx.run_dir.join("review-eval"),
+        options: crate::eval::Options {
+            max_cost_usd,
+            ..crate::eval::Options::default()
+        },
+    })?;
+    if report.outcome == crate::eval::Outcome::Partial {
+        // Cached trials keep their results, so a retry pays only for the rest.
+        return Err(format!(
+            "The review eval of this change to team rules stopped before every trial ran: {} Raise review.evalMaxCost in .adlc/config.json above {max_cost_usd:.2} (ask the owner when the config is frozen), or set AI_GATEWAY_API_KEY, then call done.",
+            report.reasons.join(" ")
+        ));
+    }
+    state.review_eval = Some(state.to.clone());
+    if report.outcome == crate::eval::Outcome::Skip {
+        state.evidence.retain(|e| e.name != crate::eval::EVIDENCE);
+        return Ok(Action::Pass);
+    }
+    let bytes = serde_json::to_vec(&report)
+        .map_err(|_| "Cannot encode the review eval report. Retry done.".to_string())?;
+    let mut evidence = adlc_evidence::put_evidence(
+        ctx.top,
+        ctx.run,
+        adlc_evidence::EvidenceKind::TestOutput,
+        &bytes,
+    )
+    .map_err(|e| e.to_string())?;
+    evidence.name = crate::eval::EVIDENCE.into();
+    // One eval report per statement: the eval of the current reviewed tree.
+    state.evidence.retain(|e| e.name != crate::eval::EVIDENCE);
+    add_evidence(state, evidence);
+    if report.exit_code() == 0 {
+        return Ok(Action::Pass);
+    }
+    owner(
+        ctx,
+        state,
+        &format!(
+            "The review eval of this change to team rules ended {}: {} {}",
+            report.outcome_name(),
+            report.line(),
+            report.reasons.join(" ")
+        ),
+    )
 }
 fn add_evidence(state: &mut State, evidence: adlc_evidence::EvidenceRef) {
     if !state.evidence.contains(&evidence) {

@@ -33,6 +33,8 @@ const TRUST: &[&str] = &[
     "**/agent.md",
     "**/claude.md",
     "**/gemini.md",
+    // Team rules: a change to them must not review itself (contract 11.2).
+    "**/review.md",
     ".claude/**",
     ".cursor/**",
     ".cursorrules",
