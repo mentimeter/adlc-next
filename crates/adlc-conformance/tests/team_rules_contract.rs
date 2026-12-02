@@ -61,6 +61,18 @@ fn contract_states_the_team_rules() {
             "crates/adlc-review/src/rules.rs",
             "fn blocked_reads_hold_every_secret_file_name_glob()",
         ),
+        (
+            "crates/adlc-review/tests/team_rules.rs",
+            "fn rule_control_vectors_pass()",
+        ),
+        (
+            "crates/adlc-review/src/controls.rs",
+            "fn no_control_lowers_or_drops_a_floor_finding()",
+        ),
+        (
+            "crates/adlc-review/tests/team_rules.rs",
+            "fn newer_rules_on_the_default_branch_add_a_notice_and_never_apply()",
+        ),
     ] {
         let text = fs::read_to_string(root.join(path)).unwrap();
         assert!(text.contains(test), "{path} must keep {test}");
@@ -86,6 +98,46 @@ fn team_rule_vectors_cover_each_way_around_the_base() {
         assert!(
             text.contains(&format!("\"id\":\"{id}\"")),
             "team-rules.jsonl must keep {id}"
+        );
+    }
+}
+
+#[test]
+fn contract_states_rule_controls_and_freshness() {
+    let root = vectors::repo_root();
+    let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
+    let controls = section(&contract, "#### Rule controls");
+    for text in [
+        "info string\n`adlc-review`",
+        "| `severity` |",
+        "| `exclude` |",
+        "| `maxLow` |",
+        "No control changes the severity of, excludes or caps a finding that the `security` or `contract` reviewer raised.",
+        "an excluded path never hides a security finding.",
+        "`ruleControls`",
+        "applies nothing. It gets a notice in `ruleNotices`.",
+    ] {
+        assert!(controls.contains(text), "Rule controls must say {text}");
+    }
+    let freshness = section(&contract, "#### Rule freshness");
+    for text in [
+        "`rulesFrom`",
+        "never fetches",
+        "`Rules changed on <branch> since this run's base; rebase to use\n  them.`",
+        "The core never switches to the newer rules.",
+    ] {
+        assert!(freshness.contains(text), "Rule freshness must say {text}");
+    }
+    let vectors =
+        fs::read_to_string(root.join("conformance/vectors/review/rule-controls.jsonl")).unwrap();
+    for id in [
+        "rule-controls.floor-security",
+        "rule-controls.floor-merged",
+        "rule-controls.invalid",
+    ] {
+        assert!(
+            vectors.contains(&format!("\"id\":\"{id}\"")),
+            "rule-controls.jsonl must keep {id}"
         );
     }
 }

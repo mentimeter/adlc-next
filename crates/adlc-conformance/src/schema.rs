@@ -77,6 +77,7 @@ pub struct Spec {
 }
 
 const DECISION: Ty = Ty::OneOf(&["allow", "deny"]);
+const SEVERITY: Ty = Ty::OneOf(&["low", "medium", "high", "critical"]);
 const OUTCOME: Ty = Ty::OneOf(&["killed", "survives"]);
 const STEP_TABLE: Ty = Ty::OneOf(&[
     "builtin",
@@ -788,6 +789,50 @@ pub const SPECS: &[Spec] = &[
             )?;
             for field in expected["unmappedFields"].as_array().into_iter().flatten() {
                 check_type(field, Ty::OneOf(&["model", "agent"]))?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "review/rule-controls.jsonl",
+        id_prefix: "rule-controls.",
+        fields: &[
+            req("guides", Ty::Obj),
+            req("findings", Ty::List),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for text in v["guides"].as_object().into_iter().flatten() {
+                check_type(text.1, Ty::Str)?;
+            }
+            for finding in v["findings"].as_array().into_iter().flatten() {
+                check_fields(
+                    finding,
+                    &[
+                        req("id", Ty::NonEmptyStr),
+                        req("reviewer", Ty::NonEmptyStr),
+                        req("severity", SEVERITY),
+                        req("path", Ty::NonEmptyStr),
+                        opt("merged", Ty::StrList),
+                    ],
+                    "finding",
+                )?;
+            }
+            check_fields(
+                &v["expect"],
+                &[
+                    req("findings", Ty::List),
+                    req("actions", Ty::StrList),
+                    req("notices", Ty::StrList),
+                ],
+                "expect",
+            )?;
+            for finding in v["expect"]["findings"].as_array().into_iter().flatten() {
+                check_fields(
+                    finding,
+                    &[req("id", Ty::NonEmptyStr), req("severity", SEVERITY)],
+                    "expect.findings",
+                )?;
             }
             Ok(())
         },
