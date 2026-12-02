@@ -25,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub mod adapter;
 pub(crate) mod handover;
 mod notifier;
+mod remote;
 mod session_titles;
 
 /// How many refused `done` calls on one step before the run hands over to the owner.
@@ -47,7 +48,7 @@ pub const OPS: [&str; 9] = [
     "tool-before",
 ];
 
-const HANDOVER_PREFIX: &str = "handover-";
+pub(crate) const HANDOVER_PREFIX: &str = "handover-";
 const WAIT_FOR_DISPATCH: &str = "If it is still running, wait for it to return, commit its file, then call done. Dispatch it again only if it ended without writing the file.";
 const DISPATCH_DESCRIPTION: &str = " Pass dispatch.title as the subagent tool's description.";
 
@@ -1130,6 +1131,42 @@ impl Engine {
             reply["ok"] = json!(true);
             return Ok(reply);
         }
+        if let Some(tool) = obj.get("tool").and_then(Value::as_str) {
+            let args = obj.get("args").cloned().unwrap_or(Value::Null);
+            let main_session = obj
+                .get("parentSession")
+                .and_then(Value::as_str)
+                .filter(|parent| !parent.trim().is_empty())
+                .unwrap_or(session);
+            let env_files: Vec<_> = std::env::var_os("CLAUDE_ENV_FILE")
+                .map(std::path::PathBuf::from)
+                .into_iter()
+                .chain(crate::launch_env::recorded_env_file(
+                    &repo.common_dir,
+                    main_session,
+                ))
+                .chain(crate::launch_env::recorded_env_file(
+                    &repo.common_dir,
+                    session,
+                ))
+                .flat_map(|file| {
+                    // Compare the real folder too, as the core resolves tool paths.
+                    let real = file
+                        .parent()
+                        .and_then(|dir| dir.canonicalize().ok())
+                        .zip(file.file_name())
+                        .map(|(dir, name)| dir.join(name));
+                    std::iter::once(file).chain(real)
+                })
+                .collect();
+            if let Some(denial) =
+                crate::launch_env::startup_write_denial(&repo.top, tool, &args, &env_files)
+            {
+                let mut reply = denial.to_json();
+                reply["ok"] = json!(true);
+                return Ok(reply);
+            }
+        }
         let Some(tool) = obj.get("tool").and_then(Value::as_str) else {
             return Err(bad_request(
                 "tool-before needs a `tool`.",
@@ -1209,7 +1246,9 @@ impl Engine {
                 return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
             }
         }
-        if let Some(denial) = crate::signals::harness_judge::guard_denial(repo, tool, args) {
+        if let Some(denial) = crate::signals::harness_judge::guard_denial(repo, tool, args)
+            .or_else(|| crate::launch_env::record_write_denial(repo, tool, args))
+        {
             let mut reply = denial.to_json();
             // The step-scope or frozen reason comes first; the decision is deny either way.
             let step = decide_for_session(&runs, session, tool, args).to_json();
@@ -2434,6 +2473,7 @@ impl Engine {
                 &self.machine_lock_dir,
                 &crate::machine_lock::holder(&run, open.id),
             )
+            .noting_in(&dir)
         });
         match (
             machine_lock.as_ref().and_then(|slot| slot.waits_for()),
@@ -5356,12 +5396,59 @@ mod tests {
             );
             let text = text.expect("the frame says what the run waits for");
             assert!(text.contains("Run T-other at mutation holds it"), "{text}");
+            // The dashboard reads the wait from a note in the run folder.
+            let run_dir = state::run_dir(
+                &crate::git::discover(&repo).unwrap().common_dir,
+                started["run"].as_str().unwrap(),
+            );
+            let note = (0..200)
+                .find_map(|_| {
+                    crate::machine_lock::waiting(&run_dir, now_millis()).or_else(|| {
+                        std::thread::sleep(Duration::from_millis(25));
+                        None
+                    })
+                })
+                .expect("the waiting run left a note");
+            assert!(note.1.contains("Run T-other at mutation"), "{note:?}");
             // The release marker: the other run's step ends.
             drop(holder);
-            done.join().unwrap()
+            let reply = done.join().unwrap();
+            assert!(
+                crate::machine_lock::waiting(&run_dir, now_millis()).is_none(),
+                "the note outlived the wait"
+            );
+            reply
         });
         assert_eq!(reply["ok"], true, "{reply}");
         assert!(waiting.try_recv().is_err(), "a second work frame followed");
+        // The wait is its own phase and the check phase does not count it.
+        let status = ask(&engine, "status", json!({}));
+        let log = std::fs::read_to_string(
+            state::run_dir(
+                &crate::git::discover(&repo).unwrap().common_dir,
+                started["run"].as_str().unwrap(),
+            )
+            .join("log.jsonl"),
+        )
+        .unwrap();
+        let done_line: Value = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|entry| entry["request"]["op"] == "done")
+            .unwrap();
+        let wait = done_line["phases"]["machine-wait"].as_u64().unwrap();
+        assert!(wait > 0, "{done_line}");
+        assert!(
+            done_line["phases"]["check"].as_u64().unwrap_or(0) + wait
+                <= done_line["ms"].as_u64().unwrap(),
+            "{done_line}"
+        );
+        assert_eq!(status["timing"]["build"]["machineWaitMs"], wait, "{status}");
+        assert!(
+            status["timing"]["build"]["coreMs"].as_u64().unwrap()
+                <= done_line["ms"].as_u64().unwrap() - wait + 1_000,
+            "{status}"
+        );
         // The lock is free again after the step.
         drop(
             crate::machine_lock::acquire(&locks, "T-next at build", Duration::ZERO, &mut |_| {

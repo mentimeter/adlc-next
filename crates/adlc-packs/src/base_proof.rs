@@ -10,6 +10,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+mod deps;
 mod tree;
 
 #[derive(Clone, Copy, Debug)]
@@ -429,6 +430,10 @@ fn run_ab(
                 let line = adlc_evidence::scrub(&line, &known);
                 let line: String = line.chars().take(512).collect();
                 error.message.push_str(&format!(" {label}: {line}"));
+            }
+            if let Some((reason, next)) = tree.missing_dependencies()? {
+                error.message.push_str(&reason);
+                error.next = next;
             }
             return Err(error);
         }

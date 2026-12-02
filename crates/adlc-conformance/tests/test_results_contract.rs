@@ -1,0 +1,52 @@
+//! Contract: at `build`, per-test results prove that each frozen test ran and
+//! passed, when its pack names a result format.
+
+use adlc_conformance::vectors;
+use std::fs;
+
+fn section<'a>(contract: &'a str, heading: &str) -> &'a str {
+    let start = contract
+        .find(heading)
+        .unwrap_or_else(|| panic!("contract must have {heading}"));
+    let section = &contract[start..];
+    &section[..section[4..]
+        .find("\n#")
+        .map_or(section.len(), |end| end + 4)]
+}
+
+#[test]
+fn contract_describes_per_test_results_at_build() {
+    let contract = fs::read_to_string(vectors::repo_root().join("docs/contract.md")).unwrap();
+    let results = section(&contract, "#### Per-test results at `build`");
+    for text in [
+        "The core sets `ADLC_NEXT_TEST_RESULTS` for each test command",
+        "`<id>.results` in that folder",
+        "outside the\n  working tree",
+        "The core refuses when the file exists before the command runs.",
+        "It does not follow a symlink",
+        "Empty results refuse",
+        "only when it is exactly that test's path from the repository top",
+        "A case whose paths name no\nfrozen test counts for none.",
+        "A missing file adds no test cases.",
+        "has no test case in the results, or when one of its cases was skipped or\n  did not pass",
+        "A deleted frozen\n  test needs none.",
+        "`build` does not reuse the quick test rerun",
+        "| `skipped` child of a `testcase` | The case was skipped |",
+        "| `failure` or `error` child of a `testcase` | The case did not pass |",
+        "../conformance/vectors/packs/test-results.jsonl",
+        "The shipped Rust and TypeScript packs name no format",
+        "With no format, `build` proves the frozen tests only from the test command's exit code.",
+    ] {
+        assert!(results.contains(text), "section must describe {text:?}");
+    }
+    let files = section(&contract, "#### Test files and results");
+    assert!(
+        files.contains("The core reads JUnit XML. It cannot\n  read TAP yet"),
+        "11.1 must say which formats the core reads"
+    );
+    let reuse = section(&contract, "#### Build reuse of the quick test rerun");
+    assert!(
+        reuse.contains("- No frozen test needs per-test results."),
+        "build reuse must exclude runs that need per-test results"
+    );
+}

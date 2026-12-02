@@ -45,7 +45,7 @@ pub fn run(area: &str, input: impl BufRead, mut output: impl Write) -> io::Resul
     }
     let reply = match area {
         "glob" => glob_reply,
-        "tool-before" => tool_before_reply,
+        "tool-before" => tool_before_or_hook_reply,
         "signing" => signing_reply,
         "local-signature" => local_signature_reply,
         "signals" => adlc_signals::conformance::reply,
@@ -71,6 +71,30 @@ pub fn run(area: &str, input: impl BufRead, mut output: impl Write) -> io::Resul
         output.flush()?;
     }
     Ok(())
+}
+
+/// `tool-before` with a Claude Code `PreToolUse` input under `hook` in place of `request`.
+/// The core maps the input as the `pre-tool-use` hook does, then decides the call.
+fn tool_before_or_hook_reply(input: &Value) -> Value {
+    let Some(hook) = input.get("hook") else {
+        return tool_before_reply(input);
+    };
+    if input.get("request").is_some() {
+        return json!({"id":input["id"], "error":"Send `request` or `hook`, not both."});
+    }
+    match crate::claude_code::guard_call(hook) {
+        Ok((tool, args)) => {
+            let mut input = input.clone();
+            if let Some(object) = input.as_object_mut() {
+                object.remove("hook");
+                object.insert("request".into(), json!({"tool": tool, "args": args}));
+            }
+            tool_before_reply(&input)
+        }
+        Err((reason, next)) => {
+            json!({"id":input["id"], "decision":"deny", "reason":reason, "next":next})
+        }
+    }
 }
 
 fn scrub_reply(input: &Value) -> Value {
@@ -109,15 +133,21 @@ fn statements_reply(input: &Value) -> Value {
             .map(|head| serde_json::from_value(head.clone()))
             .transpose()
             .map_err(|_| "Use a head digest with gitCommit and gitTree.")?;
-        Ok(adlc_evidence::check_statements(
-            ticket,
-            &entries,
-            head.as_ref(),
+        let tip = if adlc_evidence::closed_tip(&entries) {
+            "closed"
+        } else {
+            "incomplete"
+        };
+        Ok((
+            adlc_evidence::check_statements(ticket, &entries, head.as_ref()),
+            tip,
         ))
     })();
     let mut reply = match result {
-        Ok(Ok(())) => json!({"id":input["id"], "outcome":"valid"}),
-        Ok(Err(error)) => json!({"id":input["id"], "outcome":error.message.split(':').next()}),
+        Ok((Ok(()), tip)) => json!({"id":input["id"], "outcome":"valid", "chainTip":tip}),
+        Ok((Err(error), tip)) => {
+            json!({"id":input["id"], "outcome":error.message.split(':').next(), "chainTip":tip})
+        }
         Err(error) => json!({"id":input["id"], "error":error}),
     };
     if let Some(repo) = input.get("usageRepo") {

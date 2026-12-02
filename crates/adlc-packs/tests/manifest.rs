@@ -542,3 +542,34 @@ fn lint_checks_require_exactly_one_source_and_embed_their_data() {
         }
     }
 }
+
+#[test]
+fn setup_dependencies_is_a_plain_folder_next_to_the_package_file() {
+    let mut text: Value = serde_json::from_str(RUST).unwrap();
+    text["setup"] = json!({"tools":["bin/tool"],"missing":["not found"],"fix":"Install the tools.",
+        "packageFile":"pkg.toml","dependencies":"deps"});
+    let pack = parse("rust", &text.to_string()).unwrap();
+    assert_eq!(pack.setup.unwrap().dependencies.as_deref(), Some("deps"));
+    let typescript = builtin().unwrap().iter().find(|p| p.id == "typescript");
+    let setup = typescript.unwrap().setup.as_ref().unwrap();
+    assert_eq!(setup.dependencies.as_deref(), Some("node_modules"));
+    assert_eq!(setup.package_file.as_deref(), Some("package.json"));
+    for (folder, package_file, expected) in [
+        (json!("a/deps"), json!("pkg.toml"), "/setup/dependencies"),
+        (json!(".."), json!("pkg.toml"), "/setup/dependencies"),
+        (json!("deps"), Value::Null, "/setup/packageFile"),
+        (json!(""), json!("pkg.toml"), "dependencies"),
+    ] {
+        let mut changed = text.clone();
+        changed["setup"]["dependencies"] = folder;
+        if package_file.is_null() {
+            changed["setup"]
+                .as_object_mut()
+                .unwrap()
+                .remove("packageFile");
+        }
+        let error = parse("rust", &changed.to_string()).unwrap_err();
+        assert!(error.message.contains(expected), "{error}");
+        assert!(!error.next.trim().is_empty(), "{error}");
+    }
+}

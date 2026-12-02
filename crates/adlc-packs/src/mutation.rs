@@ -101,6 +101,7 @@ struct CommandRunner<'a> {
     log: Option<PathBuf>,
     setup_error: Option<PackError>,
     killing_file: Option<adlc_mutator::TestFile>,
+    syntax_check: Option<adlc_mutator::SyntaxCheck>,
 }
 pub(crate) mod carry;
 pub mod lint_worker;
@@ -173,6 +174,24 @@ fn run_tests(
     Ok(ran)
 }
 
+/// The first non-empty line of a failed check's output, without colour codes, cut to 200 characters.
+fn short_reason(tail: &str) -> String {
+    let mut plain = String::new();
+    let mut chars = tail.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            for next in chars.by_ref() {
+                if next.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            plain.push(c);
+        }
+    }
+    let line = plain.lines().map(str::trim).find(|l| !l.is_empty());
+    line.map_or_else(|| "no output".to_owned(), |l| l.chars().take(200).collect())
+}
 fn run_syntax(
     top: &Path,
     pack: &Pack,
@@ -254,6 +273,10 @@ impl Runner for CommandRunner<'_> {
         self.killing_file.take()
     }
 
+    fn take_syntax_check(&mut self) -> Option<adlc_mutator::SyntaxCheck> {
+        self.syntax_check.take()
+    }
+
     fn test_command(&self, file: &str) -> Option<(&str, TestSelection)> {
         Some(
             self.related
@@ -285,6 +308,7 @@ impl CommandRunner<'_> {
     ) -> Result<RunResult, MutatorError> {
         let start = Instant::now();
         self.killing_file = None;
+        self.syntax_check = None;
         let ran = self.run_tests(command, timeout)?;
         match ran.exit {
             Exit::Code(0) => return Ok(RunResult::Passed),
@@ -329,6 +353,12 @@ impl CommandRunner<'_> {
             },
         )
         .map_err(|error| self.capture_error(error))?;
+        self.syntax_check = match ran.exit {
+            Exit::Code(0) => Some(adlc_mutator::SyntaxCheck::pass()),
+            Exit::Code(_) => Some(adlc_mutator::SyntaxCheck::fail(short_reason(&ran.tail))),
+            Exit::TimedOut => Some(adlc_mutator::SyntaxCheck::fail("timed out")),
+            Exit::Signal => None,
+        };
         match ran.exit {
             Exit::Code(0) => Ok(RunResult::Failed),
             Exit::Code(_) => Ok(RunResult::Unviable),
@@ -566,6 +596,7 @@ pub fn mutate_reply(input: &Value) -> Value {
             log: None,
             setup_error: None,
             killing_file: None,
+            syntax_check: None,
         };
         adlc_mutator::run(
             top,
@@ -821,6 +852,7 @@ fn reuse_outcome(mutant: &mut adlc_mutator::Mutant, old: &Value) -> Result<(), P
         mutant.tests = serde_json::from_value(old["tests"].clone()).ok();
         mutant.carried = old["carried"] == true;
         mutant.killing_file = serde_json::from_value(old["killingFile"].clone()).ok();
+        mutant.syntax_check = serde_json::from_value(old["syntaxCheck"].clone()).ok();
     }
     Ok(())
 }
@@ -1651,6 +1683,7 @@ fn mutation_check(
             log: Some(ctx.run_dir.join("output/mutation/test.log")),
             setup_error: None,
             killing_file: None,
+            syntax_check: None,
         };
         let ran = adlc_mutator::run(
             ctx.top,

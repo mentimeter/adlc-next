@@ -425,13 +425,10 @@ impl Engine {
                         json!({"ok":true,"text":"Personal settings live in the adlc-next-user-config skill."}),
                     )
                 }
-                Some(Value::String(args)) => {
-                    let mut reply = json!({"ok":true,"text":command_text(args)});
-                    if !matches!(args.trim(), "" | "bug-report") {
-                        reply["request"] = json!(args);
-                    }
-                    Ok(reply)
+                Some(Value::String(args)) if args.trim() == "bug-report" => {
+                    Ok(json!({"ok":true,"text":command_text(args)}))
                 }
+                Some(Value::String(args)) => Ok(self.new_request_reply(args)),
                 _ => Err(bad_request(
                     "`arguments` must be text.",
                     "Pass the command's arguments as a string, or leave them out to resume.",
@@ -458,6 +455,44 @@ impl Engine {
             "usage" => Some(self.usage(session, obj)),
             "session-reverted" => Some(self.session_reverted(session, obj)),
             _ => None,
+        }
+    }
+
+    /// `/adlc-next <request>` starts here, or hands new work to a managed worktree.
+    fn new_request_reply(&self, args: &str) -> Value {
+        let mode = if self.eval.is_some() {
+            None
+        } else {
+            // Broken settings keep today's behaviour; `start` names the fix.
+            crate::settings::effective_worktree_mode(&self.cwd).ok()
+        };
+        let decision =
+            mode.map(|mode| crate::worktree::decide(&self.cwd, mode, crate::worktree::now_secs()));
+        match decision {
+            Some(crate::worktree::Decision::HandOff(hand_off)) => {
+                let command = crate::worktree::open_command(&hand_off.path, args);
+                json!({
+                    "ok":true,
+                    "text":crate::worktree::hand_off_text(&hand_off, args),
+                    "worktree":{
+                        "path":hand_off.path,
+                        "reused":hand_off.reused,
+                        "base":hand_off.base,
+                        "command":command.map(|(command, _)| command),
+                    },
+                })
+            }
+            Some(crate::worktree::Decision::Here(crate::worktree::Here::Failed, Some(why))) => {
+                json!({
+                    "ok":true,
+                    "text":format!(
+                        "Tell the owner: adlc-next could not prepare a worktree for this new work ({why}), so it runs here.\n\n{}",
+                        command_text(args)
+                    ),
+                    "request":args,
+                })
+            }
+            _ => json!({"ok":true,"text":command_text(args),"request":args}),
         }
     }
 

@@ -1543,9 +1543,34 @@ fn doctor_checks_the_claude_code_hooks_only_when_settings_name_adlc_next() {
         include_str!("../../../adapters/claude-code/settings.json"),
     )
     .unwrap();
+    // The settings name a hook file that is not installed, so node fails and every call passes.
+    let text = run();
+    assert!(
+        line_with(&text, "claude-code-hooks:")
+            .starts_with("claude-code-hooks: not active: SessionStart: the hook file "),
+        "{text}"
+    );
+    let hook_file = root.path.join(".claude/adlc-next/hook.mjs");
+    std::fs::create_dir_all(hook_file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook_file,
+        include_str!("../../../adapters/claude-code/hook.mjs"),
+    )
+    .unwrap();
     let text = run();
     assert!(
         line_with(&text, "claude-code-hooks:").starts_with("claude-code-hooks: ok ("),
+        "{text}"
+    );
+    // One setting turns every hook off, whatever the hooks say.
+    let mut disabled: serde_json::Value =
+        serde_json::from_str(include_str!("../../../adapters/claude-code/settings.json")).unwrap();
+    disabled["disableAllHooks"] = serde_json::Value::Bool(true);
+    std::fs::write(&settings, disabled.to_string()).unwrap();
+    let text = run();
+    assert!(
+        line_with(&text, "claude-code-hooks:")
+            .starts_with("claude-code-hooks: not active: disableAllHooks is true in "),
         "{text}"
     );
 }
@@ -1617,6 +1642,8 @@ fn doctor_shows_the_human_gate_table_only_with_a_section() {
     let output = model_doctor(&root, &stub, false);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(!text.contains("\nhuman-gate"), "{text}");
+    let worktrees = text.find("\nworktrees: none made by adlc-next\n").unwrap();
+    assert!(worktrees < text.find("\nsigning: note:").unwrap(), "{text}");
 
     std::fs::create_dir_all(root.join(".adlc")).unwrap();
     std::fs::create_dir_all(root.join("policy")).unwrap();
@@ -1659,4 +1686,31 @@ fn doctor_shows_the_human_gate_table_only_with_a_section() {
         text.contains("human-gates: missing: ") && text.contains("unknown key humanGates.levels"),
         "{text}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_warns_when_the_machine_lock_cannot_be_opened() {
+    let root = scratch_repo("doctor-machine-lock");
+    let temp = root.join("tmp");
+    std::fs::create_dir_all(&temp).unwrap();
+    let uid = String::from_utf8(
+        std::process::Command::new("id")
+            .arg("-u")
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let name = format!("adlc-next-heavy-step-{}.lock", uid.trim());
+    std::os::unix::fs::symlink(root.join("elsewhere"), temp.join(&name)).unwrap();
+    let mut command = support::command();
+    command
+        .arg("doctor")
+        .current_dir(&root)
+        .env("HOME", root.join("home"))
+        .env("TMPDIR", &temp);
+    let text = String::from_utf8_lossy(&command.output().unwrap().stdout).into_owned();
+    assert!(text.contains("machine-lock: warning"), "{text}");
+    assert!(!root.join("elsewhere").exists(), "the link was followed");
 }
