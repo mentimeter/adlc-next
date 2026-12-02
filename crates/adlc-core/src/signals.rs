@@ -1989,6 +1989,20 @@ pub(crate) fn late_signal_notice(repo: &Repo, st: &RunState) -> Result<String, R
     ))
 }
 
+/// The "Why a person decides" block of an ownership-only run (contract §5), with two
+/// leading newlines. Empty for any other run.
+pub(crate) fn why_person_notice(repo: &Repo, st: &RunState) -> Result<String, Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let Some(run) = load(&dir)? else {
+        return Ok(String::new());
+    };
+    let ids: Vec<SignalId> = run.signals.iter().map(|signal| signal.id).collect();
+    Ok(
+        adlc_signals::gates::why_person(&ids)
+            .map_or_else(String::new, |text| format!("\n\n{text}")),
+    )
+}
+
 /// The recorded schedule also tells the build checker and statement writer to use the full command.
 pub(crate) fn build_after_review(steps: &[String], open: usize) -> bool {
     let checked = steps.get(..=open).unwrap_or_default();

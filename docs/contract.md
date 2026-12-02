@@ -654,6 +654,7 @@ The starting list of signals:
 | `wide-change` | `premortem`, `review` with reviewer `spec-diff`. Not built yet: `split-offer` joins once built |
 | `removal` | `plan`, `build` and `removal-check` |
 | `trust-root-change` | `second-opinion`, `plan-approval` |
+| `ownership-change` | `plan-approval`. A CODEOWNERS-only trust-root change: see "Ownership-only changes" below |
 | `unclear-request` | `questions`, `plan-approval` |
 | `dependency-change` | `plan`, `build` and `advisory-check`. No `test-first` |
 | `outside-write` | Not built yet. `consent`, where the consent guard is on |
@@ -687,8 +688,8 @@ General rules:
 - An unreadable or invalid current signal config adds `sensitive-code` from `repo-config`.
 - An unreadable base or base config can refuse `base-config-unreadable` at `plan` and `questions`.
 - During a run, a signal can be added, never dropped.
-- A plan approval covers `trust-root-change`, `sensitive-code` and `gate-policy-change` only when its statement
-  records them (§9.3).
+- A plan approval covers `trust-root-change`, `ownership-change`, `sensitive-code` and `gate-policy-change` only when
+  its statement records them (§9.3).
 - When the run has such a signal that the latest passing plan approval does not record, the core reopens
   `plan-approval` as the next step. This happens, for example, when the build writes a trust-root path.
 - The reopened approval request names each such signal and the changed paths that raised it, under
@@ -1129,6 +1130,40 @@ Matching rules for trust roots:
 - Deleted and renamed-away roots still raise the signal.
 - Repository settings cannot remove a built-in root.
 
+#### Ownership-only changes
+
+The built-in roots `CODEOWNERS`, `.github/CODEOWNERS`, `docs/CODEOWNERS` and `.gitlab/CODEOWNERS` say who owns the
+code. A change to them alone is an **ownership-only** change. It raises `ownership-change` in place of
+`trust-root-change`:
+
+- A person still approves the plan, through the human gate `ownershipChange` (§12).
+- `second-opinion` does not run for `ownership-change`.
+- The size is `deep`, as for `trust-root-change`. The express lane never approves it.
+
+These rules fail closed. A CODEOWNERS path raises `trust-root-change`, not `ownership-change`, when any of these hold:
+
+- The path is in `signals.trust-root-change.paths` or is the policy file. A team that wants the second opinion for
+  CODEOWNERS lists the path there, in `.adlc/config.json`.
+- The path also matches another built-in root, such as `.claude/CODEOWNERS`.
+- The change has a mode change on the path.
+- A link reaches the path (see the link rules below).
+
+A change that holds CODEOWNERS files and other trust-root paths raises both signals. It is a full trust-root change:
+`second-opinion` runs.
+
+The plan approval request of an ownership-only run, and the `pull-request` step, show this block:
+
+```text
+#### Why a person decides
+- Signal: `ownership-change`. The change edits CODEOWNERS files and no other trust-root path.
+- Human gate: `ownershipChange` needs a person, so a person approves the plan. The second opinion does not run for this signal.
+- To let a run with a person's grant settle it: in `.adlc/config.json`, set `humanGates.gates.ownershipChange` to `grant`. `humanGates.max` must be `autonomous`, its default.
+- To keep the second opinion: in `.adlc/config.json`, add the CODEOWNERS path to `signals.trust-root-change.paths`.
+```
+
+The `signals.oc.*` vectors in `conformance/vectors/signals/rules.jsonl` pin the signal.
+[`why_person`](../crates/adlc-signals/src/gates.rs) writes the block.
+
 A symbolic link (a link) is an alias of its target. The core reads a link's target from the link's folder, with `\`
 as a separator too. The link rules apply to every changed path, run data included:
 
@@ -1362,7 +1397,7 @@ With personal `approval.express` on and team review off, the core can approve th
 The core approves the plan itself only when all of these hold:
 
 - The ticket's `size` is `standard`.
-- The run has none of `sensitive-code`, `trust-root-change`, `unclear-request`, `existing-work`,
+- The run has none of `sensitive-code`, `trust-root-change`, `ownership-change`, `unclear-request`, `existing-work`,
   `existing-test-change` and `gate-policy-change`.
 - The covered spec has no `## Changed tests` section and no `## Outside states` section.
 - The plan and decision checks that a person's approval runs all pass.
@@ -1387,7 +1422,7 @@ The rules approve the plan only when all of these hold:
 - The run has at least one signal that adds `plan-approval`.
 - For each such signal, the human gate `planApproval.<signal>` has the value `policy` in the run's effective table,
   or the value `grant` with a valid grant that names it (§12, "Run grants"). `gate-policy-change` maps to
-  `policyChange`, which is always `person`.
+  `policyChange`, which is always `person`. `ownership-change` maps to `ownershipChange`.
 - The run has no existing work, and team review is off and not open.
 - The plan and decision checks that a person's approval runs all pass.
 
@@ -11852,16 +11887,17 @@ The human gates, in the order of the table, with the value of each level preset:
 | `planApproval.existing-test-change` | Plan approval for `existing-test-change` | `person` | `person` | `grant` |
 | `waiverNotBuilt` | A waiver of a step that this version lacks | `person` | `person` | `grant` |
 | `planApproval.trust-root-change` | Plan approval for `trust-root-change` | `person` | `person` | `person` |
+| `ownershipChange` | Plan approval for `ownership-change`, a change to CODEOWNERS files only | `person` | `person` | `person` |
 | `trustRoot` | A trust-root change | `person` | `person` | `person` |
 | `waiver` | A waiver of a step that could run | `person` | `person` | `person` |
 | `reviewDecision` | Accepting or restarting a review | `person` | `person` | `person` |
 | `refreeze` | A re-freeze at build | `person` | `person` | `person` |
 | `policyChange` | A change to the policy itself (`gate-policy-change`) | `person` | `person` | `person` |
 
-The first three rows are the low-risk human gates. The next four are the risky ones. The last six are the floor.
+The first three rows are the low-risk human gates. The next four are the risky ones. The last seven are the floor.
 
-- Every floor gate except `policyChange` is adjustable. `planApproval.trust-root-change` is one of them. It is `person`
-  by default, and a team can name it in `gates`.
+- Every floor gate except `policyChange` is adjustable. `planApproval.trust-root-change` and `ownershipChange` are
+  two of them. Each is `person` by default, and a team can name it in `gates`.
 - A named floor gate can reach `grant`, and only under `max` `autonomous`. It never reaches `policy`.
 
 - A level is a preset. A team opts a human gate in by name in `gates`. That value replaces the preset.

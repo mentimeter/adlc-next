@@ -4075,6 +4075,13 @@ impl Engine {
                     " In the pull request description, add a section \"Decided without you\" that lists each decision of the human gate policy and each away answer: {items}."
                 ));
             }
+            // Last, as the block ends the instruction with its own lines.
+            let why = crate::signals::why_person_notice(repo, st).unwrap_or_default();
+            if !why.is_empty() {
+                instruction.push_str(&format!(
+                    " In the pull request description, add this \"Why a person decides\" block:{why}"
+                ));
+            }
         }
         // Plan approval belongs to the owner's exact prompt, not a relay child.
         let can_relay = |q: &Question| !st.eval && !q.id.starts_with("approval-");

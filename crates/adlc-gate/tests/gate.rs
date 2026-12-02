@@ -1730,6 +1730,92 @@ const LATE_TRUST_ROOT: &str =
     "The latest plan approval does not record the trust-root-change signal";
 const LATE_SENSITIVE: &str = "The latest plan approval does not record the sensitive-code signal";
 
+/// A chain for a change that writes `paths` after a plan approval that records
+/// `approved`. With `second_opinion`, the chain also holds a second opinion.
+fn ownership_report(
+    config: &str,
+    paths: &[&str],
+    approved: &[&str],
+    second_opinion: bool,
+) -> Report {
+    let mut f = Fixture::new(config);
+    f.repo
+        .commit(&format!(".adlc/changes/{ID}/spec.md"), CHECKS_SPEC);
+    for path in paths {
+        if let Some(parent) = f.repo.0.join(path).parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        f.head = f.repo.commit(path, "* @example/owners\n");
+    }
+    let parse = |text| adlc_ticket::spec::parse(text).unwrap();
+    let plan = head_covered(&f.repo.0, CHECKS_SPEC).hash();
+    let checks = adlc_ticket::approval::checks_hash(&parse(CHECKS_SPEC));
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    if second_opinion {
+        steps.insert(steps.len() - 1, "second-opinion");
+    }
+    f.chain_steps(&steps, true, |_, st| {
+        if st.predicate.step == "plan-approval" {
+            st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+            st.predicate.time = AFTER_CHECKS.into();
+            st.predicate.signals = approved.iter().map(|id| (*id).into()).collect();
+            st.predicate.evidence = plan_and_checks(plan.clone(), checks.clone());
+        }
+    });
+    f.report(Mode::Enforce)
+}
+
+const MISSING_SECOND_OPINION: &str = "Missing passing `second-opinion` statement";
+
+#[test]
+fn a_codeowners_only_change_needs_no_second_opinion() {
+    for path in ["CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"] {
+        let r = ownership_report(
+            STANDARD,
+            &[path],
+            &["behavior-change", "ownership-change"],
+            false,
+        );
+        assert_eq!(r.verdict, Verdict::Pass, "{path}: {}", r.text);
+        assert!(!r.text.contains(MISSING_SECOND_OPINION), "{}", r.text);
+    }
+}
+
+#[test]
+fn a_codeowners_only_change_still_needs_an_approval_that_records_it() {
+    let r = ownership_report(STANDARD, &["CODEOWNERS"], &["behavior-change"], false);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(
+        r.text
+            .contains("The latest plan approval does not record the ownership-change signal"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn a_mixed_codeowners_change_needs_the_second_opinion() {
+    let approved = ["behavior-change", "ownership-change", "trust-root-change"];
+    let paths = [".github/CODEOWNERS", WORKFLOW];
+    let r = ownership_report(STANDARD, &paths, &approved, false);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(r.text.contains(MISSING_SECOND_OPINION), "{}", r.text);
+    let r = ownership_report(STANDARD, &paths, &approved, true);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
+fn a_codeowners_path_listed_as_a_trust_root_needs_the_second_opinion() {
+    let config = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"trust-root-change":{"paths":["CODEOWNERS"]}}}"#;
+    let approved = ["behavior-change", "trust-root-change"];
+    let r = ownership_report(config, &["CODEOWNERS"], &approved, false);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(r.text.contains(MISSING_SECOND_OPINION), "{}", r.text);
+    let r = ownership_report(config, &["CODEOWNERS"], &approved, true);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
 #[test]
 fn a_trust_root_change_after_approval_fails_the_gate_contract() {
     let r = late_signal_report(

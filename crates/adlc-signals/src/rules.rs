@@ -77,6 +77,37 @@ pub fn ignored(path: &str) -> bool {
 fn matched(patterns: &[String], path: &str) -> bool {
     patterns.iter().any(|p| matches(p, path))
 }
+/// The CODEOWNERS files among the built-in trust roots. A change to them alone raises
+/// `ownership-change` in place of `trust-root-change` (contract §5).
+const OWNERSHIP: &[&str] = &[
+    "codeowners",
+    ".github/codeowners",
+    "docs/codeowners",
+    ".gitlab/codeowners",
+];
+/// Whether `path` is a trust root only as a CODEOWNERS file. A changed mode, another
+/// built-in root at the same path and a parent folder of a root fail closed: they stay
+/// `trust-root-change`.
+fn ownership_only(path: &str, mode_changed: bool) -> bool {
+    if mode_changed {
+        return false;
+    }
+    let path = fold_case(path);
+    let windows = fold_windows_names(&path);
+    let names = [path.as_str(), windows.as_str()];
+    let ownership = names
+        .iter()
+        .any(|path| suffixes(path).any(|path| OWNERSHIP.contains(&path)));
+    let other = names.iter().any(|path| {
+        suffixes(path).any(|path| {
+            TRUST
+                .iter()
+                .filter(|p| !OWNERSHIP.contains(p))
+                .any(|p| matches(p, path) || p.strip_suffix("/**") == Some(path))
+        })
+    });
+    ownership && !other
+}
 /// Built-in roots match at any depth, by folded case and by the Windows name without
 /// trailing dots and spaces. A root listed for the repository root also matches in a
 /// subfolder, as tools read nested copies too.
@@ -180,7 +211,18 @@ fn path_rules(path: &str, repo: &RepoRules, request: bool, mode_changed: bool) -
     }
     let built_in = built_in(path, mode_changed);
     let policy = repo.human_gates && repo.policy.iter().any(|policy| policy == path);
-    if built_in || policy || matched(&repo.trust_root, path) {
+    let listed = policy || matched(&repo.trust_root, path);
+    if built_in && !listed && ownership_only(path, mode_changed) {
+        out.push(signal(
+            SignalId::OwnershipChange,
+            if request {
+                Source::Request
+            } else {
+                Source::Diff
+            },
+            format!("{path} is a CODEOWNERS file"),
+        ));
+    } else if built_in || listed {
         out.push(signal(
             SignalId::TrustRootChange,
             if request {

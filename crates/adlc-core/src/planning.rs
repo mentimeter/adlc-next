@@ -506,7 +506,8 @@ fn check_with_ticket_write(
     } else {
         Vec::new()
     };
-    // A reopened approval names the signals raised after the last one (contract §5).
+    // A reopened approval names the signals raised after the last one, and an
+    // ownership-only run says why a person decides (contract §5).
     let late = if is_approval {
         late_notice(ctx)
     } else {
@@ -737,7 +738,10 @@ fn late_notice(ctx: &CheckCtx) -> String {
         return String::new();
     };
     crate::state::load_from_dir(ctx.state_dir, ctx.run)
-        .and_then(|st| crate::signals::late_signal_notice(&repo, &st))
+        .and_then(|st| {
+            Ok(crate::signals::late_signal_notice(&repo, &st)?
+                + &crate::signals::why_person_notice(&repo, &st)?)
+        })
         .unwrap_or_default()
 }
 

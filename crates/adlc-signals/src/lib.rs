@@ -36,6 +36,7 @@ pub enum SignalId {
     BehaviorChange,
     SensitiveCode,
     TrustRootChange,
+    OwnershipChange,
     UnclearRequest,
     ExistingWork,
     ExistingTestChange,
@@ -47,10 +48,11 @@ pub enum SignalId {
     Removal,
 }
 impl SignalId {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::BehaviorChange,
         Self::SensitiveCode,
         Self::TrustRootChange,
+        Self::OwnershipChange,
         Self::UnclearRequest,
         Self::ExistingWork,
         Self::ExistingTestChange,
@@ -66,6 +68,7 @@ impl SignalId {
             Self::BehaviorChange => "behavior-change",
             Self::SensitiveCode => "sensitive-code",
             Self::TrustRootChange => "trust-root-change",
+            Self::OwnershipChange => "ownership-change",
             Self::UnclearRequest => "unclear-request",
             Self::ExistingWork => "existing-work",
             Self::ExistingTestChange => "existing-test-change",
