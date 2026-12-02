@@ -109,6 +109,15 @@ fn planning_tools_next(harness: &str) -> String {
                 " To send a message to a person or another session, use `{tool}`."
             ));
         }
+        let reads: Vec<_> = crate::tools::harness_read_tools(harness)
+            .map(|tool| format!("`{tool}`"))
+            .collect();
+        if !reads.is_empty() {
+            next.push_str(&format!(
+                " To load a deferred tool or read queued notifications, use {}.",
+                reads.join(" or ")
+            ));
+        }
         return next;
     }
     format!(
@@ -127,6 +136,15 @@ fn planning_tools_reason(ctx: &StepContext) -> String {
         .collect();
     if !messages.is_empty() {
         reason.push_str(&format!(", and the message tool {}", messages.join(", ")));
+    }
+    let reads: Vec<_> = crate::tools::harness_read_tools(&ctx.harness)
+        .map(|tool| format!("`{tool}`"))
+        .collect();
+    if !reads.is_empty() {
+        reason.push_str(&format!(
+            ". It also allows the harness read tools {}",
+            reads.join(" and ")
+        ));
     }
     reason.push('.');
     reason
@@ -273,6 +291,78 @@ pub(crate) fn decide_guarded(
     test_config_repair: TestConfigRepair,
     hooks_confirmed: bool,
 ) -> Decision {
+    let decision = decide_line(
+        ctx,
+        listed,
+        tool,
+        args,
+        number,
+        test_config_repair,
+        hooks_confirmed,
+    );
+    if decision == Decision::Allow
+        || !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+    {
+        return decision;
+    }
+    // A list of commands passes when each part passes on its own and none of them can
+    // change what a later part's decision reads (contract section 8, "Command lists").
+    let Some(command) = args.get("command").and_then(Value::as_str) else {
+        return decision;
+    };
+    if crate::shell::signing_denial(command).is_some()
+        || crate::shell::core_update_denial(command).is_some()
+    {
+        return decision;
+    }
+    let Some(parts) = crate::shell::top_level_parts(command) else {
+        return decision;
+    };
+    let every_part_passes = parts.iter().all(|part| {
+        let mut part_args = args.clone();
+        part_args["command"] = Value::String(part.clone());
+        let kind = crate::shell::planning_commit(part).is_some()
+            || crate::shell::read_only_programs(part)
+            || crate::read_only::proven_without_assignments(part)
+            || bare_json_tool_read(ctx, &part_args);
+        kind && decide_line(
+            ctx,
+            listed,
+            tool,
+            &part_args,
+            number,
+            test_config_repair,
+            hooks_confirmed,
+        ) == Decision::Allow
+    });
+    if every_part_passes {
+        Decision::Allow
+    } else {
+        decision
+    }
+}
+
+/// `python3 -m json.tool` without `-I`, alone on the line, in a step that waits for the
+/// owner, at the repository root, when the root holds no Python module that the call
+/// could import in place of a standard one (contract section 8, "Read forms").
+fn bare_json_tool_read(ctx: &StepContext, args: &Value) -> bool {
+    matches!(ctx.step.as_str(), "questions" | "plan-approval")
+        && root_workdir(&ctx.root, args)
+        && args["command"]
+            .as_str()
+            .is_some_and(crate::shell::bare_json_tool)
+        && !crate::shell::python_modules_in(std::path::Path::new(&ctx.root))
+}
+
+fn decide_line(
+    ctx: &StepContext,
+    listed: &[Listed],
+    tool: &str,
+    args: &Value,
+    number: Option<u64>,
+    test_config_repair: TestConfigRepair,
+    hooks_confirmed: bool,
+) -> Decision {
     if let Some(denial) = eval_boundary(tool, args, &[]) {
         return denial;
     }
@@ -357,9 +447,10 @@ pub(crate) fn decide_guarded(
     }
     if crate::tools::check_command_arguments(tool) {
         // Planning steps allow one literal OpenChamber session call, and the message
-        // tools of the harness in use. Both still pass the signing scan below.
+        // and read tools of the harness in use. All still pass the signing scan below.
         let planning_session = if !crate::tools::known_tool(tool)
             && !crate::tools::is_message_tool(&ctx.harness, tool)
+            && !crate::tools::is_harness_read_tool(&ctx.harness, tool, args)
             && matches!(ctx.step.as_str(), "questions" | "plan-approval")
         {
             let call = if ctx.harness == "opencode" {
@@ -446,7 +537,8 @@ pub(crate) fn decide_guarded(
             .and_then(Value::as_str)
             .is_some_and(|command| {
                 !(crate::shell::read_only_programs(command)
-                    || crate::read_only::proven_without_assignments(command))
+                    || crate::read_only::proven_without_assignments(command)
+                    || bare_json_tool_read(ctx, args))
                     || !root_workdir(&ctx.root, args)
             })
     {
@@ -468,6 +560,19 @@ pub(crate) fn decide_guarded(
                 SCOPED_COMMIT_NEXT.into(),
             );
         }
+        if args["command"]
+            .as_str()
+            .is_some_and(crate::shell::bare_json_tool)
+        {
+            return deny(
+                format!(
+                    "Step `{}` cannot prove that `python3 -m json.tool` only reads here: Python imports modules from the working folder first.",
+                    ctx.step
+                ),
+                "Run `python3 -I -m json.tool <file>` from the repository root, or `jq . <file>`."
+                    .into(),
+            );
+        }
         return deny(format!("Step `{}` allows only listed read-only shell programs at the repository root, without environment assignments.", ctx.step), "Use read, write, edit or apply_patch for the plan files, or a listed read-only command such as cat, from the repository root without assignments.".into());
     }
     let pull_request = (ctx.step == "pull-request").then_some(shell::PullRequest { number });
@@ -486,6 +591,12 @@ pub(crate) fn decide_guarded(
         && args["command"]
             .as_str()
             .is_some_and(crate::read_only::proven)
+    {
+        access = Access::Read;
+    }
+    if matches!(access, Access::Unknown { .. })
+        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && bare_json_tool_read(ctx, args)
     {
         access = Access::Read;
     }
