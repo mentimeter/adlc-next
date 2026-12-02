@@ -20,7 +20,7 @@ Each term has one meaning in these docs.
 | **Gate** | The pull request gate. It runs in CI and verifies the certificate of a pull request. |
 | **Human gate** | A run decision that a person may need to make, such as a plan approval. The `humanGates` setting says which ones need a person. See [the contract](contract.md#repository-humangates). It is not the pull request gate. |
 | **Model approver** | The packet-only `approver` role. After the rules, it approves or escalates a human gate decision that a person's run grant opens. Any doubt means a person decides. See [the contract](contract.md#the-model-approver). |
-| **Remote decision** | A person's signed approval, stop, archive or reopen of one run, or answer to one open handover question, made in a clone on another machine. An owner key in `humanGates.grantKeys` signs it, and the run's core acts on it once. See [the contract](contract.md#remote-decisions). |
+| **Remote decision** | A person's signed approval, stop, archive or reopen of one run, answer to one open handover question, or install of one release core on the run's machine, made in a clone on another machine. An owner key in `humanGates.grantKeys` signs it, and the run's core acts on it once. See [the contract](contract.md#remote-decisions). |
 | **Run grant** | A person's signed permission for runs to settle the human gates that it names without them. A grant key outside the repository signs it. See [the contract](contract.md#run-grants). |
 | **Harness** | The agent app that runs AI sessions, for example OpenCode. |
 | **Judge** | An AI role that decides signals that rules cannot decide. |

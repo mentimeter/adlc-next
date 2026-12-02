@@ -37,6 +37,8 @@ pub enum Action {
     Reopen,
     /// Answer one open handover question, at one generation, with `retry` or `stop`.
     Answer,
+    /// Install one release binary, named by its SHA-256, as the core of the run's machine.
+    UpdateCore,
 }
 
 impl Action {
@@ -47,6 +49,7 @@ impl Action {
             Self::Archive => "archive",
             Self::Reopen => "reopen",
             Self::Answer => "answer",
+            Self::UpdateCore => "update-core",
         }
     }
 
@@ -57,6 +60,7 @@ impl Action {
             Self::Archive,
             Self::Reopen,
             Self::Answer,
+            Self::UpdateCore,
         ]
         .into_iter()
         .find(|action| action.as_str() == text)
@@ -93,6 +97,14 @@ pub struct Decision {
     pub answers: Option<u64>,
     /// The answer: one of [`ANSWERS`]. For an answer only.
     pub answer: Option<String>,
+    /// The release tag to install, such as `v1.2.3`. For an update-core only.
+    pub tag: Option<String>,
+    /// The Rust target of the machine that installs, one of [`TARGETS`]. For an
+    /// update-core only.
+    pub target: Option<String>,
+    /// The SHA-256 of the executable to install, `sha256:` and 64 lowercase hex digits.
+    /// For an update-core only.
+    pub binary: Option<String>,
     /// 32 lowercase hex digits.
     pub nonce: String,
     /// UTC times `YYYY-MM-DDTHH:MM:SSZ`. The decision holds from `issued` until before
@@ -141,6 +153,10 @@ pub enum Refused {
     Generation,
     /// The open question does not offer the answer.
     Answer,
+    /// The update-core decision is for another kind of machine.
+    Target,
+    /// The release's executable does not have the SHA-256 that the update-core names.
+    Binary,
     /// The decision expired.
     Expired,
     /// The decision is not valid yet.
@@ -165,6 +181,8 @@ impl Refused {
             Self::Item => "remote-item",
             Self::Generation => "remote-generation",
             Self::Answer => "remote-answer",
+            Self::Target => "remote-target",
+            Self::Binary => "remote-binary",
             Self::Expired => "remote-expired",
             Self::NotYet => "remote-not-yet",
             Self::Used => "remote-used",
@@ -217,6 +235,29 @@ pub fn generation(text: &str) -> bool {
         && text
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The longest time that an update-core decision may hold: one hour.
+pub const MAX_UPDATE_LIFETIME_SECONDS: u64 = 60 * 60;
+
+/// The Rust targets of the release downloads. An update-core decision names one.
+pub const TARGETS: [&str; 4] = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-musl",
+];
+
+/// Whether `text` is a release tag: `v`, a digit, then at most 63 more ASCII letters,
+/// digits, `.`, `-` or `+`.
+pub fn release_tag(text: &str) -> bool {
+    text.strip_prefix('v').is_some_and(|rest| {
+        rest.starts_with(|c: char| c.is_ascii_digit())
+            && rest.len() <= 64
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+    })
 }
 
 /// Whether `text` is a full git object id: 40 or 64 lowercase hex digits.
@@ -318,7 +359,7 @@ pub fn seconds(time: &str) -> Option<u64> {
 
 fn invalid(what: &str) -> String {
     format!(
-        "The decision file's {what}. Sign a new decision with adlc-next approve, stop, archive, reopen or answer and --remote."
+        "The decision file's {what}. Sign a new decision with adlc-next approve, stop, archive, reopen, answer or update and --remote."
     )
 }
 
@@ -349,6 +390,9 @@ impl Decision {
                     | "generation"
                     | "answers"
                     | "answer"
+                    | "tag"
+                    | "target"
+                    | "binary"
                     | "nonce"
                     | "issued"
                     | "expires"
@@ -366,9 +410,9 @@ impl Decision {
         let run = text("run")
             .filter(|text| ticket_id(text))
             .ok_or_else(|| invalid("run is not a run id"))?;
-        let action = text("action")
-            .and_then(Action::parse)
-            .ok_or_else(|| invalid("action is not approve, stop, archive, reopen or answer"))?;
+        let action = text("action").and_then(Action::parse).ok_or_else(|| {
+            invalid("action is not approve, stop, archive, reopen, answer or update-core")
+        })?;
         let question = text("question").ok_or_else(|| invalid("question is missing"))?;
         let digest = |key: &str| match value.get(key) {
             None => Ok(None),
@@ -382,6 +426,26 @@ impl Decision {
         };
         let plan = digest("plan")?;
         let checks = digest("checks")?;
+        let binary = digest("binary")?;
+        let tag = match value.get("tag") {
+            None => None,
+            Some(tag) => Some(
+                tag.as_str()
+                    .filter(|tag| release_tag(tag))
+                    .ok_or_else(|| invalid("tag is not a release tag such as v1.2.3"))?
+                    .to_string(),
+            ),
+        };
+        let target = match value.get("target") {
+            None => None,
+            Some(target) => Some(
+                target
+                    .as_str()
+                    .filter(|target| TARGETS.contains(target))
+                    .ok_or_else(|| invalid("target is not a release target"))?
+                    .to_string(),
+            ),
+        };
         let commit = match value.get("commit") {
             None => None,
             Some(commit) => Some(
@@ -461,6 +525,12 @@ impl Decision {
         };
         let reopen_fields = commit.is_some() || round.is_some() || items.is_some();
         let answer_fields = generation.is_some() || answers.is_some() || answer.is_some();
+        let update_fields = tag.is_some() || target.is_some() || binary.is_some();
+        if update_fields && action != Action::UpdateCore {
+            return Err(invalid(
+                "decision that is not an update-core names a tag, target or binary",
+            ));
+        }
         if answer_fields && action != Action::Answer {
             return Err(invalid(
                 "decision that is not an answer names a generation, answers or an answer",
@@ -504,6 +574,19 @@ impl Decision {
                     return Err(invalid("question is not the reopen question of its commit"));
                 }
             }
+            Action::UpdateCore => {
+                if plan.is_some() || checks.is_some() || reopen_fields {
+                    return Err(invalid(
+                        "update-core names a plan, checks, commit, round or items",
+                    ));
+                }
+                if tag.is_none() || target.is_none() || binary.is_none() {
+                    return Err(invalid("update-core does not name tag, target and binary"));
+                }
+                if question != action.as_str() {
+                    return Err(invalid("question is not the action"));
+                }
+            }
             Action::Stop | Action::Archive => {
                 if plan.is_some() || checks.is_some() || reopen_fields {
                     return Err(invalid(
@@ -535,6 +618,11 @@ impl Decision {
                 "expiry is not after its issue time and within seven days",
             ));
         }
+        if action == Action::UpdateCore && to - from > MAX_UPDATE_LIFETIME_SECONDS {
+            return Err(invalid(
+                "update-core expiry is more than one hour after its issue time",
+            ));
+        }
         Ok(Self {
             repository: repository.into(),
             run: run.into(),
@@ -548,6 +636,9 @@ impl Decision {
             generation,
             answers,
             answer,
+            tag,
+            target,
+            binary,
             nonce: nonce_text.into(),
             issued: issued.into(),
             expires: expires.into(),
@@ -580,6 +671,11 @@ impl Decision {
             fields.push(("generation", quote(generation)));
             fields.push(("answers", answers.to_string()));
             fields.push(("answer", quote(answer)));
+        }
+        if let (Some(tag), Some(target), Some(binary)) = (&self.tag, &self.target, &self.binary) {
+            fields.push(("tag", quote(tag)));
+            fields.push(("target", quote(target)));
+            fields.push(("binary", quote(binary)));
         }
         fields.push(("nonce", quote(&self.nonce)));
         fields.push(("issued", quote(&self.issued)));
@@ -638,7 +734,45 @@ pub struct Expected<'a> {
 
 impl Decision {
     /// Checks the decision against `expected`. The signature is checked apart, by [`check`].
+    /// An update-core decision never binds here: it binds only with its machine's target,
+    /// through [`Decision::binds_update`].
     pub fn binds(&self, expected: &Expected<'_>) -> Result<(), (Refused, String)> {
+        if self.action == Action::UpdateCore {
+            return Err((
+                Refused::Target,
+                "An update-core decision binds only to a known machine target. Ask the agent for the command with its target, then sign again.".into(),
+            ));
+        }
+        self.binds_common(expected)
+    }
+
+    /// Checks an update-core decision against `expected` and the Rust target of the
+    /// machine that would install it.
+    pub fn binds_update(
+        &self,
+        expected: &Expected<'_>,
+        target: &str,
+    ) -> Result<(), (Refused, String)> {
+        if self.action != Action::UpdateCore || expected.action != Action::UpdateCore {
+            return Err((
+                Refused::Action,
+                "Only an update-core decision installs a core. Sign a decision for what the run waits for.".into(),
+            ));
+        }
+        self.binds_common(expected)?;
+        if self.target.as_deref() != Some(target) {
+            return Err((
+                Refused::Target,
+                format!(
+                    "The decision installs the download for {}, but this machine needs {target}. Sign a new decision with --target {target}.",
+                    self.target.as_deref().unwrap_or("no target")
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn binds_common(&self, expected: &Expected<'_>) -> Result<(), (Refused, String)> {
         let Some(repository) = expected.repository else {
             return Err((
                 Refused::Repository,
@@ -805,13 +939,38 @@ impl Decision {
 }
 
 /// Checks a decision file and its signature by a key in `keys`, then binds it to
-/// `expected`. Returns the decision when it holds.
+/// `expected`. Returns the decision when it holds. An update-core decision never holds
+/// here; see [`check_update`].
 pub fn check(
     top: &Path,
     keys: &[String],
     decision: &[u8],
     signature: &[u8],
     expected: &Expected<'_>,
+) -> Result<Decision, (Refused, String)> {
+    check_with_target(top, keys, decision, signature, expected, None)
+}
+
+/// [`check`] for an update-core decision on a machine of the Rust target `target`.
+pub fn check_update(
+    top: &Path,
+    keys: &[String],
+    decision: &[u8],
+    signature: &[u8],
+    expected: &Expected<'_>,
+    target: &str,
+) -> Result<Decision, (Refused, String)> {
+    check_with_target(top, keys, decision, signature, expected, Some(target))
+}
+
+/// [`check`] or [`check_update`]: an update-core decision with `Some(target)`.
+pub fn check_with_target(
+    top: &Path,
+    keys: &[String],
+    decision: &[u8],
+    signature: &[u8],
+    expected: &Expected<'_>,
+    target: Option<&str>,
 ) -> Result<Decision, (Refused, String)> {
     let parsed = Decision::parse(decision).map_err(|reason| (Refused::Invalid, reason))?;
     if signature.len() > MAX_BYTES {
@@ -822,7 +981,10 @@ pub fn check(
     }
     adlc_evidence::verify_remote_signature(top, keys, decision, signature)
         .map_err(|error| (Refused::Key, format!("{} {}", error.message, error.next)))?;
-    parsed.binds(expected)?;
+    match target {
+        Some(target) => parsed.binds_update(expected, target)?,
+        None => parsed.binds(expected)?,
+    }
     Ok(parsed)
 }
 
@@ -889,6 +1051,73 @@ mod tests {
             "question":"reopen-0123456789ab","commit":format!("0123456789ab{}", "c".repeat(28)),
             "round":2,"items":["review-comment-61","check-31"],
             "nonce":"0123456789abcdef0123456789abcdef","issued":"2026-12-01T00:00:00Z","expires":"2026-12-02T00:00:00Z"})
+    }
+
+    fn update_core() -> Value {
+        json!({"schema":DECISION_SCHEMA,"repository":"acme/app","run":RUN,"action":"update-core",
+            "question":"update-core","tag":"v1.2.3","target":"x86_64-unknown-linux-musl",
+            "binary":format!("sha256:{}", "c".repeat(64)),
+            "nonce":"0123456789abcdef0123456789abcdef","issued":"2026-12-01T00:00:00Z","expires":"2026-12-01T01:00:00Z"})
+    }
+
+    #[test]
+    fn an_update_core_round_trips_and_binds_only_with_its_target() {
+        let decision = Decision::parse(update_core().to_string().as_bytes()).unwrap();
+        let bytes = decision.to_bytes();
+        assert_eq!(Decision::parse(&bytes).unwrap(), decision);
+        let text = String::from_utf8(bytes).unwrap();
+        let order: Vec<usize> = [
+            "\"question\"",
+            "\"tag\"",
+            "\"target\"",
+            "\"binary\"",
+            "\"nonce\"",
+        ]
+        .iter()
+        .map(|key| text.find(key).unwrap())
+        .collect();
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
+        let expected = Expected {
+            repository: Some("acme/app"),
+            run: RUN,
+            action: Action::UpdateCore,
+            question: None,
+            plan: None,
+            checks: None,
+            commit: None,
+            round: None,
+            items: None,
+            generation: None,
+            answers: None,
+            options: None,
+            at: "2026-12-01T00:30:00Z",
+        };
+        assert_eq!(decision.binds(&expected).unwrap_err().0, Refused::Target);
+        assert!(
+            decision
+                .binds_update(&expected, "x86_64-unknown-linux-musl")
+                .is_ok()
+        );
+        assert_eq!(
+            decision
+                .binds_update(&expected, "aarch64-apple-darwin")
+                .unwrap_err()
+                .0,
+            Refused::Target
+        );
+        let stop = Decision::parse(
+            json!({"schema":DECISION_SCHEMA,"repository":"acme/app","run":RUN,"action":"stop","question":"stop",
+                "nonce":"0123456789abcdef0123456789abcdef","issued":"2026-12-01T00:00:00Z","expires":"2026-12-01T01:00:00Z"})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            stop.binds_update(&expected, "x86_64-unknown-linux-musl")
+                .unwrap_err()
+                .0,
+            Refused::Action
+        );
     }
 
     #[test]

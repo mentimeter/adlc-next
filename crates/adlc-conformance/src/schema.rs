@@ -1807,7 +1807,14 @@ pub const SPECS: &[Spec] = &[
                     req("run", Ty::NonEmptyStr),
                     req(
                         "action",
-                        Ty::OneOf(&["approve", "stop", "archive", "reopen", "answer"]),
+                        Ty::OneOf(&[
+                            "approve",
+                            "stop",
+                            "archive",
+                            "reopen",
+                            "answer",
+                            "update-core",
+                        ]),
                     ),
                     opt("question", Ty::Str),
                     opt("plan", Ty::Str),
@@ -1818,6 +1825,8 @@ pub const SPECS: &[Spec] = &[
                     opt("generation", Ty::Str),
                     opt("answers", Ty::Count),
                     opt("options", Ty::StrList),
+                    // The Rust target of the machine that would install an update-core.
+                    opt("target", Ty::NonEmptyStr),
                     req("at", Ty::NonEmptyStr),
                 ],
                 "expected",
@@ -1842,6 +1851,8 @@ pub const SPECS: &[Spec] = &[
                             "remote-item",
                             "remote-generation",
                             "remote-answer",
+                            "remote-target",
+                            "remote-binary",
                             "remote-expired",
                             "remote-not-yet",
                             "remote-used",

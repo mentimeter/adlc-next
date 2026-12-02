@@ -1,5 +1,6 @@
-//! Remote decisions: the owner approves, stops or archives a run from another clone
-//! (contract §7.1, "Act on a run from another machine", and §7.2, "Remote decisions").
+//! Remote decisions: the owner approves, stops or archives a run, answers a handover, or
+//! installs a release core on the run's machine, from another clone (contract §7.1, "Act on a
+//! run from another machine", and §7.2, "Remote decisions").
 //!
 //! Origin is `ssh://git@github.com/acme/app.git`, so the run binds to `acme/app`. A
 //! synthetic `ssh` program serves it from a local bare repository. The owner's command
@@ -233,6 +234,11 @@ impl World {
     /// Runs `adlc-next <args>` in the owner's clone, in a pseudo-terminal, and types
     /// `word`. Returns the JSON reply.
     fn owner(&self, clone: &Path, args: &[&str], word: &str) -> Value {
+        self.owner_with(clone, args, word, &[])
+    }
+
+    /// [`World::owner`] with more environment variables.
+    fn owner_with(&self, clone: &Path, args: &[&str], word: &str, env: &[(&str, String)]) -> Value {
         let mut line = shell_quote(support::BIN);
         for arg in args {
             line.push(' ');
@@ -243,6 +249,7 @@ impl World {
             .args(["-q", "-e", "-c", &line, "/dev/null"])
             .current_dir(clone)
             .env("GIT_SSH_COMMAND", &self.ssh)
+            .envs(env.iter().map(|(key, value)| (*key, value.as_str())))
             .env_remove("ADLC_NEXT_EVAL")
             .env_remove("ADLC_NEXT_GRANT")
             .stdin(std::process::Stdio::piped())
@@ -1007,5 +1014,395 @@ fn the_owner_answer_needs_a_terminal_and_one_question_and_answer() {
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}");
+    }
+}
+
+/// A release core installed from another machine (contract §7.2, "Remote decisions", action
+/// `update-core`). A stub `gh` serves a synthetic release, and the agent's core runs from a
+/// copy of the built binary, so the copy is what the install replaces.
+#[cfg(unix)]
+mod update_core {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    const VERSION: &str = "9.9.9";
+
+    const GH: &str = r#"#!/bin/sh
+F="$UPDATE_FIXTURES"
+case "$1" in
+api)
+  case "$2" in
+    */releases/tags/*)
+      t="${2##*/}"
+      if [ -f "$F/tag-$t.json" ]; then cat "$F/tag-$t.json"; else echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi ;;
+    *) echo "unexpected api $2" >&2; exit 1 ;;
+  esac ;;
+release)
+  dir=""; prev=""
+  for a in "$@"; do [ "$prev" = "--dir" ] && dir="$a"; prev="$a"; done
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "--pattern" ]; then cp "$F/assets/$a" "$dir/" || exit 1; fi
+    prev="$a"
+  done ;;
+*) echo "unexpected gh $*" >&2; exit 1 ;;
+esac
+"#;
+
+    const NEW_BINARY: &str = "#!/bin/sh\ncase \"$1\" in\n  --version) echo \"adlc-next 9.9.9\" ;;\n  doctor) echo OK ;;\nesac\n";
+
+    fn platform() -> &'static str {
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            "aarch64-apple-darwin"
+        } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+            "x86_64-apple-darwin"
+        } else if cfg!(target_arch = "aarch64") {
+            "aarch64-unknown-linux-musl"
+        } else {
+            "x86_64-unknown-linux-musl"
+        }
+    }
+
+    fn sha256(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// A synthetic release `v9.9.9` for this computer, the stub `gh`, and a copy of the core.
+    struct Bed {
+        root: PathBuf,
+        installed: PathBuf,
+        /// `sha256:` and the digest of the executable in the release archive.
+        binary: String,
+    }
+
+    impl Bed {
+        fn new(world: &World, label: &str) -> Self {
+            let root = world.dir.path.join(format!("bed-{label}"));
+            for folder in ["install", "stubs", "tmp", "fixtures/assets", "pack"] {
+                std::fs::create_dir_all(root.join(folder)).unwrap();
+            }
+            let installed = root.join("install/adlc-next");
+            // The install renames a new file over this path and never writes it in place.
+            adlc_conformance::fixture::link_or_copy(Path::new(support::BIN), &installed).unwrap();
+            support::write_executable_in_checkout(&root.join("stubs/gh"), GH, 0o755);
+            support::write_executable_in_checkout(&root.join("pack/adlc-next"), NEW_BINARY, 0o755);
+            let name = format!("adlc-next-{VERSION}-{}.tar.gz", platform());
+            let archive = root.join("fixtures/assets").join(&name);
+            let status = std::process::Command::new("tar")
+                .arg("-czf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(root.join("pack"))
+                .arg("adlc-next")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let sum = sha256(&std::fs::read(&archive).unwrap());
+            std::fs::write(
+                root.join("fixtures/assets/SHA256SUMS"),
+                format!("{sum}  {name}\n"),
+            )
+            .unwrap();
+            std::fs::write(
+                root.join(format!("fixtures/tag-v{VERSION}.json")),
+                format!(
+                    r#"{{"tag_name":"v{VERSION}","draft":false,"prerelease":false,"published_at":"2026-11-22T04:07:50Z","assets":[{{"name":"{name}"}},{{"name":"SHA256SUMS"}}]}}"#
+                ),
+            )
+            .unwrap();
+            Self {
+                binary: format!("sha256:{}", sha256(NEW_BINARY.as_bytes())),
+                root,
+                installed,
+            }
+        }
+
+        /// The variables that put the stub `gh` first on PATH and name the release.
+        fn env(&self) -> Vec<(&'static str, String)> {
+            vec![
+                (
+                    "PATH",
+                    format!(
+                        "{}:{}",
+                        self.root.join("stubs").display(),
+                        std::env::var("PATH").unwrap_or_default()
+                    ),
+                ),
+                (
+                    "UPDATE_FIXTURES",
+                    self.root.join("fixtures").display().to_string(),
+                ),
+                ("TMPDIR", self.root.join("tmp").display().to_string()),
+            ]
+        }
+
+        /// The agent's core, served from the copy, with origin's synthetic ssh.
+        fn agent(&self, world: &World, model: Model) -> Model {
+            let mut env = vec![
+                ("GIT_SSH_COMMAND", world.ssh.clone()),
+                ("GIT_CONFIG_GLOBAL", "/dev/null".into()),
+                ("GIT_CONFIG_NOSYSTEM", "1".into()),
+                ("GIT_CONFIG_COUNT", "0".into()),
+            ];
+            env.extend(self.env());
+            model.with_binary(self.installed.clone(), env)
+        }
+    }
+
+    fn fresh_update(run: &str, target: &str, binary: &str, nonce: &str, lifetime: u64) -> Value {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        json!({"schema":"adlc.remote/1","repository":"acme/app","run":run,"action":"update-core",
+            "question":"update-core","tag":format!("v{VERSION}"),"target":target,"binary":binary,
+            "nonce":nonce,"issued":adlc_evidence::timestamp_at(now - 60),
+            "expires":adlc_evidence::timestamp_at(now - 60 + lifetime)})
+    }
+
+    #[test]
+    fn the_owner_installs_a_release_on_the_agents_machine_once() {
+        let Some(world) = World::new("remote-update") else {
+            return;
+        };
+        let bed = Bed::new(&world, "install");
+        let (model, run) = world.run_at_handover("remote-update");
+        let mut model = bed.agent(&world, model);
+        let original = std::fs::read(&bed.installed).unwrap();
+
+        // The status reply gives the owner's command with this run and this machine's target.
+        let status = model.one(Call::send("status"));
+        let command = status["updateElsewhere"]["command"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no updateElsewhere: {status}"));
+        assert_eq!(
+            command,
+            format!(
+                "adlc-next update --remote --run {run} --target {} <tag>",
+                platform()
+            )
+        );
+
+        // The owner's machine reads the release and hashes its executable, then signs.
+        let clone = world.owner_clone("remote-update");
+        let tag = format!("v{VERSION}");
+        let key = world.owner_key.to_str().unwrap();
+        let args = [
+            "update",
+            "--remote",
+            "--run",
+            &run,
+            "--target",
+            platform(),
+            &tag,
+            "--key",
+            key,
+        ];
+        // Any word other than the action's signs nothing.
+        let declined = world.owner_with(&clone, &args, "update", &bed.env());
+        assert_eq!(declined["refusal"]["code"], "remote-decision", "{declined}");
+        let signed = world.owner_with(&clone, &args, "update-core", &bed.env());
+        assert_eq!(signed["ok"], true, "{signed}");
+        assert_eq!(signed["action"], "update-core", "{signed}");
+        assert!(signed.get("notice").is_none(), "{signed}");
+        let pushed = signed["ref"].as_str().unwrap().to_owned();
+        let commit = run_git(&world.bare, &[], &["rev-parse", &pushed]);
+        let bytes = run_git(
+            &world.bare,
+            &[],
+            &["show", &format!("{commit}:decision.json")],
+        );
+        let decision: Value = serde_json::from_str(&bytes).unwrap();
+        assert_eq!(decision["binary"], bed.binary, "{decision}");
+        assert_eq!(decision["target"], platform(), "{decision}");
+        let lifetime = adlc_signals::remote::seconds(decision["expires"].as_str().unwrap())
+            .unwrap()
+            - adlc_signals::remote::seconds(decision["issued"].as_str().unwrap()).unwrap();
+        assert_eq!(lifetime, 3600, "{decision}");
+        assert_eq!(std::fs::read(&bed.installed).unwrap(), original);
+
+        // The agent's core installs exactly that executable at its next status call.
+        let reply = model.one(Call::send("status"));
+        assert_eq!(outcomes(&reply), ["applied"], "{reply}");
+        let entry = &reply["remoteDecisions"][0];
+        assert_eq!(entry["action"], "update-core", "{reply}");
+        assert_eq!(entry["install"]["installed"], true, "{reply}");
+        assert_eq!(entry["install"]["version"], "adlc-next 9.9.9", "{reply}");
+        assert_eq!(entry["install"]["doctor"], "passed", "{reply}");
+        assert_eq!(
+            std::fs::read(&bed.installed).unwrap(),
+            NEW_BINARY.as_bytes()
+        );
+
+        // The same decision under another ref name counts once.
+        let signature = run_git(
+            &world.bare,
+            &[],
+            &["show", &format!("{commit}:decision.json.sig")],
+        );
+        let id = adlc_signals::remote::id(format!("{bytes}\n").as_bytes());
+        world.push_files(
+            &run,
+            &format!("20990101T000000Z-{id}"),
+            format!("{bytes}\n").as_bytes(),
+            format!("{signature}\n").as_bytes(),
+        );
+        let replay = model.one(Call::send("status"));
+        assert_eq!(outcomes(&replay), ["remote-used"], "{replay}");
+    }
+
+    #[test]
+    fn an_update_decision_for_another_executable_target_or_key_installs_nothing() {
+        let Some(world) = World::new("remote-update-refused") else {
+            return;
+        };
+        let bed = Bed::new(&world, "refused");
+        let (model, run) = world.run_at_handover("remote-update-refused");
+        let mut model = bed.agent(&world, model);
+        let original = std::fs::read(&bed.installed).unwrap();
+        let other = format!("sha256:{}", "0".repeat(64));
+        let wrong_target = if platform() == "x86_64-unknown-linux-musl" {
+            "aarch64-apple-darwin"
+        } else {
+            "x86_64-unknown-linux-musl"
+        };
+        // A listed key that names another executable, another target or a longer life; an
+        // unlisted key that names the release's own executable.
+        let cases = [
+            (
+                fresh_update(
+                    &run,
+                    platform(),
+                    &other,
+                    "11111111111111111111111111111111",
+                    3600,
+                ),
+                &world.owner_key,
+                "20260101T000001Z",
+                "remote-binary",
+            ),
+            (
+                fresh_update(
+                    &run,
+                    wrong_target,
+                    &bed.binary,
+                    "22222222222222222222222222222222",
+                    3600,
+                ),
+                &world.owner_key,
+                "20260101T000002Z",
+                "remote-target",
+            ),
+            (
+                fresh_update(
+                    &run,
+                    platform(),
+                    &bed.binary,
+                    "33333333333333333333333333333333",
+                    3601,
+                ),
+                &world.owner_key,
+                "20260101T000003Z",
+                "remote-invalid",
+            ),
+            (
+                fresh_update(
+                    &run,
+                    platform(),
+                    &bed.binary,
+                    "44444444444444444444444444444444",
+                    3600,
+                ),
+                &world.agent_key,
+                "20260101T000004Z",
+                "remote-key",
+            ),
+            (
+                fresh_update(
+                    OTHER_RUN,
+                    platform(),
+                    &bed.binary,
+                    "55555555555555555555555555555555",
+                    3600,
+                ),
+                &world.owner_key,
+                "20260101T000005Z",
+                "remote-run",
+            ),
+        ];
+        for (decision, key, time, _) in &cases {
+            world.push_signed(&run, key, decision, time);
+        }
+        let reply = model.one(Call::send("status"));
+        // Newest first by name.
+        let mut expected: Vec<&str> = cases.iter().map(|case| case.3).collect();
+        expected.reverse();
+        assert_eq!(outcomes(&reply), expected, "{reply}");
+        assert_eq!(std::fs::read(&bed.installed).unwrap(), original);
+    }
+
+    #[test]
+    fn the_owner_update_command_needs_a_terminal_a_target_and_a_release_tag() {
+        let output = std::process::Command::new(support::BIN)
+            .args([
+                "update",
+                "--remote",
+                "--run",
+                OTHER_RUN,
+                "--target",
+                platform(),
+                "v1.2.3",
+            ])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            reply["refusal"]["code"], "person-remote-required",
+            "{reply}"
+        );
+        for args in [
+            vec!["update", "--remote", "--run", OTHER_RUN, "v1.2.3"],
+            vec!["update", "--remote", "--target", platform(), "v1.2.3"],
+            vec![
+                "update",
+                "--remote",
+                "--run",
+                OTHER_RUN,
+                "--target",
+                platform(),
+            ],
+            vec![
+                "update",
+                "--remote",
+                "--run",
+                OTHER_RUN,
+                "--target",
+                platform(),
+                "v1",
+                "v2",
+            ],
+            vec![
+                "--session",
+                "s",
+                "update",
+                "--remote",
+                "--run",
+                OTHER_RUN,
+                "--target",
+                platform(),
+                "v1.2.3",
+            ],
+        ] {
+            let output = std::process::Command::new(support::BIN)
+                .args(&args)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2), "{args:?}");
+        }
     }
 }

@@ -68,6 +68,33 @@ them. The hooks still need the binary and `hook.mjs` in the container, so keep t
 Do not run `adlc-next hook session-start` from the agent's shell to repair a running session. The session-start
 record must hold what Claude Code started with, not what the agent's shell holds.
 
+### Update the core in a running cloud session
+
+A cloud session has no terminal or browser for the owner, so `adlc-next update` and the `update-core` page do not
+work there. The agent cannot update the core itself.
+
+**A release** installs from another machine. This needs a run in the session, origin, and an SSH key of yours in
+`humanGates.grantKeys`. It also needs a release binary that did not come from npm, so install the release archive in
+the setup script.
+
+1. Ask the agent for the `updateElsewhere` command from `adlc-next status`.
+2. In your own clone of the repository, run it with the release tag, for example
+   `adlc-next update --remote --run <id> --target x86_64-unknown-linux-musl v1.2.3`. Your machine downloads the
+   release, checks it and shows the SHA-256 of its executable. Type `update-core` to sign.
+3. Ask the agent to call `adlc-next status`. When the run waits for you, is stopped or is finished, the core installs
+   exactly that executable. The decision holds for one hour. See
+   [the contract](../../docs/contract.md#remote-decisions).
+
+**A branch build** needs a new session. The owner's machine cannot check a build of a commit on another machine. Build
+the branch in the setup script, then start a new session in that environment:
+
+```sh
+cargo install --locked --git https://github.com/mentimeter/adlc-next --branch <branch> adlc-core
+adlc-next enable --only claude-code
+```
+
+The running session keeps its old core.
+
 ## What the hooks do
 
 | Claude Code event | What happens |

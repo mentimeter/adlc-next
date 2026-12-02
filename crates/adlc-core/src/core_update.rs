@@ -441,6 +441,107 @@ pub(crate) fn confirmed(pending: &Value) -> Result<Value, Refusal> {
     installed(&executable, &line, commit, &folder.0)
 }
 
+/// Install the release executable that a checked remote update-core decision names (contract §7.2,
+/// "Remote decisions"). The caller checked the signature, the run, the repository, this machine's target
+/// and the time window. `binary` is `sha256:` and the executable's hex digest, as the owner's machine read
+/// it from the release.
+///
+/// The download travels through this machine's `gh` and `tar`, which an agent may have replaced. That
+/// does not matter: the install copies only bytes whose SHA-256 is `binary`, from one read
+/// ([`update::swap_checked`]). A file that changes after any check is refused, never installed.
+pub(crate) fn remote_install(tag: &str, binary: &str) -> Result<Value, (&'static str, String)> {
+    use adlc_signals::remote::Refused;
+    let failed = |failure: Failure| {
+        (
+            "update-failed",
+            format!(
+                "{} {} The installed core did not change.",
+                failure.message, failure.next
+            ),
+        )
+    };
+    let expected = binary
+        .strip_prefix("sha256:")
+        .filter(|hex| hex.len() == 64)
+        .ok_or((
+            Refused::Invalid.as_str(),
+            "The decision names no executable SHA-256. Sign a new decision.".to_string(),
+        ))?;
+    if !cfg!(unix) {
+        return Err(failed(Failure::new(
+            "Installing a new adlc-next works on macOS and Linux only.",
+            "Build from source on this computer: see docs/getting-started.md.",
+        )));
+    }
+    let executable = update::running_exe().map_err(|error| {
+        failed(Failure::new(
+            format!("Cannot find the running adlc-next: {error}."),
+            "Run the installed adlc-next, then ask the owner to sign again.",
+        ))
+    })?;
+    if update::installed_by_npm(&executable) {
+        return Err((
+            "update-npm",
+            format!(
+                "This adlc-next came from npm: {}. {}",
+                executable.display(),
+                update::npm_next(&update::Target::Release(tag.into()))
+            ),
+        ));
+    }
+    let _lock = UpdateLock::take(&executable).map_err(failed)?;
+    if update::sha256_file(&executable).map_err(failed)? == expected {
+        return Ok(json!({
+            "installed": false,
+            "executable": executable.to_string_lossy(),
+            "text": format!("{} already holds this executable. Nothing changed.", executable.display()),
+        }));
+    }
+    let release: Release = update::release_by_tag(tag).map_err(failed)?;
+    if release.tag != tag {
+        return Err(failed(Failure::new(
+            format!("GitHub returned release {} for {tag}.", release.tag),
+            "Retry later.",
+        )));
+    }
+    let folder = TempFolder::new().map_err(failed)?;
+    let fetched = update::fetch_release(&release, &folder.0, &mut |_| {}).map_err(failed)?;
+    if fetched.binary_sha256 != expected {
+        return Err((
+            Refused::Binary.as_str(),
+            format!(
+                "The executable of {tag} on this machine has SHA-256 {}, not {expected} as the decision names. The installed core did not change. Ask the owner to check the release and the target, then sign again.",
+                fetched.binary_sha256
+            ),
+        ));
+    }
+    let line = update::check_version(&fetched.binary, Some(&release.version)).map_err(failed)?;
+    // One read of the file: its hash must be the signed one, and those bytes are what is installed.
+    update::swap_checked(&fetched.binary, &executable, expected).map_err(failed)?;
+    let (passed, output) = update::doctor_quiet(&executable, &folder.0, DOCTOR_LIMIT);
+    let text = if passed {
+        format!(
+            "Installed {line} at {}. Doctor passed. {}",
+            executable.display(),
+            update::RESTART_NOTICE
+        )
+    } else {
+        format!(
+            "Installed {line} at {}, but doctor reported a problem: {output} Ask the owner to run adlc-next doctor and fix what it reports. {}",
+            executable.display(),
+            update::RESTART_NOTICE
+        )
+    };
+    Ok(json!({
+        "installed": true,
+        "executable": executable.to_string_lossy(),
+        "version": line,
+        "sha256": binary,
+        "doctor": if passed { "passed" } else { "failed" },
+        "text": text,
+    }))
+}
+
 /// After the swap: the new binary is in place, so every reply from here says so.
 fn installed(
     executable: &Path,
