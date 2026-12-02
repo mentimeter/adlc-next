@@ -17,13 +17,19 @@ const ASK_AGAIN: &str = "The run keeps waiting. Call next, then ask again with t
 impl Engine {
     /// Records the prompt that the guard let through, when it is the current approval
     /// prompt. Only the `PreToolUse` hook calls this, after the guard allowed the call.
-    pub fn native_prompt_allowed(&self, session: &str, call: &str, questions: &Value) {
+    /// Returns the core's plan text for the harness to show the person, when it recorded
+    /// the prompt.
+    pub fn native_prompt_allowed(
+        &self,
+        session: &str,
+        call: &str,
+        questions: &Value,
+    ) -> Option<String> {
         if self.eval.is_some() {
-            return;
+            return None;
         }
-        if let Ok(repo) = crate::git::discover(self.cwd()) {
-            crate::prompt_approval::record_allowed(&repo, session, call, questions);
-        }
+        let repo = crate::git::discover(self.cwd()).ok()?;
+        crate::prompt_approval::record_allowed(&repo, session, call, questions)
     }
 
     /// Records the person's answers from one completed native question prompt of

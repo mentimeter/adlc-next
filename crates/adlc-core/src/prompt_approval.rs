@@ -118,20 +118,42 @@ pub fn open(repo: &Repo, st: &RunState) -> Option<(Covered, String)> {
 /// question's text, so the person reads the same plan, then the plan's short digest and
 /// the code.
 pub fn entry(repo: &Repo, st: &RunState, covered: &Covered, code: &str) -> Option<Value> {
-    let body = crate::approve::required_question_body(covered, repo, st).ok()?;
-    let digest = covered.hash();
+    // The plan text must still render, so the prompt holds only for the current notices.
+    crate::approve::required_question_body(covered, repo, st).ok()?;
     Some(json!({
-        "question": format!("{body}\n\nPlan {digest} · code {code}. Approve this plan?"),
+        "question": QUESTION,
         "header": HEADER,
-        // The first option is the one that signs nothing: a prompt that picks the first
-        // option by itself, such as on a timeout, never approves.
+        // The client shows the question as a headline, so it stays short. The short digest
+        // and the code go in the description; the code file holds the full digest.
         "options": [
+            {"label": APPROVE, "description": format!("Signs plan {} (code {code}) as you, from this prompt.", short_digest(&covered.hash()))},
             {"label": CHANGE, "description": "Signs nothing. Tell the agent what to change."},
             {"label": STOP, "description": "Stops the run as you, from this prompt. Its work stays."},
-            {"label": APPROVE, "description": "Signs the plan approval as you, from this prompt."},
         ],
         "multiSelect": false,
     }))
+}
+
+/// The approval prompt's question.
+pub const QUESTION: &str = "Approve this plan?";
+
+/// `sha256:<first 8 hex>…<last 4 hex>` of a plan digest.
+pub fn short_digest(digest: &str) -> String {
+    let hex = digest.strip_prefix("sha256:").unwrap_or(digest);
+    if hex.len() <= 12 {
+        return digest.to_string();
+    }
+    format!("sha256:{}…{}", &hex[..8], &hex[hex.len() - 4..])
+}
+
+/// The core's own text of the plan that the approval prompt approves, for the harness to
+/// show the person beside the prompt. The agent does not write it.
+pub fn plan_message(repo: &Repo, st: &RunState, covered: &Covered, code: &str) -> Option<String> {
+    let body = crate::approve::required_question_body(covered, repo, st).ok()?;
+    Some(format!(
+        "adlc-next: the plan that this prompt approves, as the core wrote it.\n\n{body}\n\nPlan {} · code {code}.",
+        covered.hash()
+    ))
 }
 
 /// The SHA-256 of a prompt's questions, as JSON.
@@ -209,40 +231,33 @@ pub fn instruction(field: &Value) -> String {
 
 /// Records the prompt that the guard let through, when it is the current approval prompt.
 /// Called only from the `PreToolUse` hook, after the guard allowed the call.
-pub fn record_allowed(repo: &Repo, session: &str, call: &str, questions: &Value) {
-    let Some(st) = state::find_open_run_of(&repo.common_dir, session) else {
-        return;
-    };
+/// Returns the core's plan text for the person when it recorded the prompt.
+pub fn record_allowed(repo: &Repo, session: &str, call: &str, questions: &Value) -> Option<String> {
+    let st = state::find_open_run_of(&repo.common_dir, session)?;
     if call.is_empty()
         || !ask::reported(&st)
         || !state::is_self_or_ancestor(&repo.common_dir, &st.session, session)
         || !allowed_by_base(repo, &st)
     {
-        return;
+        return None;
     }
-    let Some((covered, id)) = open(repo, &st) else {
-        return;
-    };
+    let (covered, id) = open(repo, &st)?;
     let dir = state::run_dir(&repo.common_dir, &st.run);
-    let Ok(_lock) = state::lock(&dir) else {
-        return;
-    };
+    let _lock = state::lock(&dir).ok()?;
     let now = crate::engine::now_millis();
     let base = run_base(repo, &st);
-    let Some(mut code) = read(&dir).filter(|code| code.holds(&id, &covered.hash(), &base, now))
-    else {
-        return;
-    };
+    let mut code = read(&dir).filter(|code| code.holds(&id, &covered.hash(), &base, now))?;
     if entry(repo, &st, &covered, &code.code).map(|entry| json!([entry])) != Some(questions.clone())
     {
-        return;
+        return None;
     }
     code.allowed = Some(Allowed {
         call: call.to_string(),
         session: session.to_string(),
         prompt: prompt_digest(questions),
     });
-    let _ = write(&dir, &code);
+    write(&dir, &code).ok()?;
+    plan_message(repo, &st, &covered, &code.code)
 }
 
 /// Whether a completed prompt is shaped as an approval prompt: exactly one entry, with

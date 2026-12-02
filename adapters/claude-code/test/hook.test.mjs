@@ -77,6 +77,24 @@ test("garbage or a non-deny decision on exit 0 is an outage and denies with an o
   }
 });
 
+test("a message for the person alone passes through, and nothing else rides with it", () => {
+  const message = { systemMessage: "adlc-next: the plan that this prompt approves." };
+  const out = hook({ stdout: `${JSON.stringify(message)}\n` });
+  assert.equal(out.status, 0);
+  assert.deepEqual(JSON.parse(out.stdout), message);
+  // A message that also carries a decision, or that is not text, is not a core reply.
+  const allow = { hookEventName: "PreToolUse", permissionDecision: "allow" };
+  for (const reply of [
+    { systemMessage: "x", hookSpecificOutput: allow },
+    { systemMessage: "x", decision: "approve" },
+    { systemMessage: 1 },
+  ]) {
+    const odd = hook({ stdout: JSON.stringify(reply) });
+    assert.equal(decision(odd.stdout), "deny", JSON.stringify(reply));
+    assert.match(odd.stdout, /adlc-next is unavailable/);
+  }
+});
+
 test("during an outage known reads pass, and other tools pass with no run entry", () => {
   assert.deepEqual(hook({ status: 1, tool: "Read" }).stdout, "");
   assert.deepEqual(hook({ stdout: "garbage", tool: "Grep" }).stdout, "");

@@ -817,8 +817,8 @@ fn pre_tool_use(
         (Some(true), Some("allow")) => {
             // The core records a question call that the guard let through, so the
             // PostToolUse hook can tell that Claude Code showed that exact prompt.
-            if input["tool_name"].as_str() == Some(POST_TOOL_MATCHER) {
-                prompt_answers(
+            if input["tool_name"].as_str() == Some(POST_TOOL_MATCHER)
+                && let Some(text) = prompt_answers(
                     &session,
                     &json!({
                         "phase": "allowed",
@@ -826,7 +826,12 @@ fn pre_tool_use(
                         "id": input["tool_use_id"],
                         "questions": input["tool_input"]["questions"],
                     }),
-                );
+                )
+            {
+                // Claude Code shows a hook's system message to the person. The core writes
+                // it, so the person reads the core's plan beside the approval prompt. It
+                // carries no permission decision, so Claude Code's own check still applies.
+                return HookOutput::print(json!({"systemMessage": text}));
             }
             HookOutput::silent()
         }
@@ -1654,6 +1659,55 @@ mod tests {
             &mut || None,
         );
         assert_eq!(output.code, 1);
+    }
+
+    #[test]
+    fn an_allowed_question_call_shows_the_core_message_and_a_denied_one_records_nothing() {
+        let input = json!({"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"AskUserQuestion",
+            "tool_use_id":"call-1","tool_input":{"questions":[]}});
+        let mut seen = Vec::new();
+        let output = hook_with_learnings(
+            "pre-tool-use",
+            &input.to_string(),
+            &mut |_| json!({"ok":true,"decision":"allow"}),
+            &mut |_, completed| {
+                seen.push(completed.clone());
+                Some("adlc-next: the plan.".into())
+            },
+            None,
+            &mut || None,
+        );
+        assert_eq!(
+            seen,
+            [json!({"phase":"allowed","tool":"AskUserQuestion","id":"call-1","questions":[]})]
+        );
+        assert_eq!(
+            stdout(&output),
+            json!({"systemMessage":"adlc-next: the plan."})
+        );
+        // Nothing to show: the allow stays silent.
+        let output = hook_with_learnings(
+            "pre-tool-use",
+            &input.to_string(),
+            &mut |_| json!({"ok":true,"decision":"allow"}),
+            &mut |_, _| None,
+            None,
+            &mut || None,
+        );
+        assert_eq!(output, HookOutput::silent());
+        // A denied call never reaches the record.
+        let output = hook_with_learnings(
+            "pre-tool-use",
+            &input.to_string(),
+            &mut |_| json!({"ok":true,"decision":"deny","reason":"No.","next":"Stop."}),
+            &mut |_, _| panic!("a denied call records nothing"),
+            None,
+            &mut || None,
+        );
+        assert_eq!(
+            stdout(&output)["hookSpecificOutput"]["permissionDecision"],
+            "deny"
+        );
     }
 
     #[test]
