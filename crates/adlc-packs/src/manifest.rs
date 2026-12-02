@@ -17,6 +17,14 @@ pub struct StaticCheck {
     pub lint: Option<String>,
     pub format: bool,
     pub test_first: Option<TestFirstCheck>,
+    pub(crate) nearest: Option<Nearest>,
+}
+/// A form of a check that runs for the nearest package of the changed files.
+#[derive(Debug, Clone)]
+pub(crate) struct Nearest {
+    pub package: PackageKey,
+    /// The command, with `{manifest}` as one word for the package manifest path.
+    pub command: String,
 }
 #[derive(Debug, Clone)]
 pub struct TestFirstCheck {
@@ -82,6 +90,8 @@ pub struct Pack {
     pub setup: Option<Setup>,
     pub grammars: Vec<Grammar>,
     pub rules: Option<String>,
+    /// Exact repository paths that a check may create. The core removes them after the check.
+    pub check_outputs: Vec<String>,
 }
 impl Pack {
     pub fn owns(&self, path: &str) -> bool {
@@ -190,24 +200,16 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         for (index, form) in forms.iter().enumerate() {
             let ends_with = word_list(&format!("related/{index}/endsWith"), &form["endsWith"])?;
             let args = word_list(&format!("related/{index}/args"), &form["args"])?;
-            let package = form.get("package").map(|package| PackageKey {
-                manifest: package["manifest"].as_str().unwrap().into(),
-                table: package["table"].as_str().unwrap().into(),
-                key: package["key"].as_str().unwrap().into(),
-            });
-            if package.as_ref().is_some_and(|package| {
-                package.manifest.contains(['/', '\\', '\0', '\r', '\n'])
-                    || matches!(package.manifest.as_str(), "." | "..")
-                    || [&package.table, &package.key].iter().any(|part| {
-                        !part
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            let package = form
+                .get("package")
+                .map(|package| {
+                    package_key(package).ok_or_else(|| {
+                        error(format!(
+                            "/mutation/related/{index}/package must name a file without slashes and a plain table and key."
+                        ))
                     })
-            }) {
-                return Err(error(format!(
-                    "/mutation/related/{index}/package must name a file without slashes and a plain table and key."
-                )));
-            }
+                })
+                .transpose()?;
             let placeholder = if package.is_some() {
                 "{package}"
             } else {
@@ -303,6 +305,35 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 )));
             }
         }
+        let nearest = check
+            .get("nearest")
+            .map(|nearest| -> Result<Nearest, PackError> {
+                let package = package_key(&nearest["package"]).ok_or_else(|| {
+                    error(format!(
+                        "/staticChecks/{id}/nearest/package must name a file without slashes and a plain table and key."
+                    ))
+                })?;
+                let command = nearest["command"].as_str().unwrap().to_owned();
+                let words = crate::command::words(&command);
+                if command.contains(['\0', '\r', '\n'])
+                    || words.iter().filter(|word| *word == "{manifest}").count() != 1
+                    || words
+                        .iter()
+                        .any(|word| word != "{manifest}" && word.contains("{manifest}"))
+                    || command.matches("{manifest}").count() != 1
+                {
+                    return Err(error(format!(
+                        "/staticChecks/{id}/nearest/command must contain {{manifest}} exactly once as its own word."
+                    )));
+                }
+                Ok(Nearest { package, command })
+            })
+            .transpose()?;
+        if nearest.is_some() && (lint.is_some() || format) {
+            return Err(error(format!(
+                "/staticChecks/{id}/nearest: only a command check that is not a format check can set nearest."
+            )));
+        }
         checks.push(StaticCheck {
             id: id.into(),
             command: command
@@ -315,6 +346,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 allow: opt.get("allow").map(strings).unwrap_or_default(),
                 refuse: opt.get("refuse").map(strings).unwrap_or_default(),
             }),
+            nearest,
         });
     }
     if !safe_id(source) {
@@ -330,6 +362,12 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 wasm: entry["wasm"].as_str().unwrap().into(),
             });
         }
+    }
+    let check_outputs = value.get("checkOutputs").map(strings).unwrap_or_default();
+    if let Some(bad) = check_outputs.iter().find(|path| !plain_output(path)) {
+        return Err(error(format!(
+            "/checkOutputs entry `{bad}` must be an exact relative path with no glob, `.` or `..` part."
+        )));
     }
     let setup = value.get("setup").map(|setup| Setup {
         tools: strings(&setup["tools"]),
@@ -410,7 +448,40 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         setup,
         grammars,
         rules: value["rules"].as_str().map(String::from),
+        check_outputs,
     })
+}
+
+fn package_key(package: &Value) -> Option<PackageKey> {
+    let package = PackageKey {
+        manifest: package["manifest"].as_str()?.into(),
+        table: package["table"].as_str()?.into(),
+        key: package["key"].as_str()?.into(),
+    };
+    let plain = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    (!package.manifest.is_empty()
+        && !package.manifest.contains(['/', '\\', '\0', '\r', '\n'])
+        && !matches!(package.manifest.as_str(), "." | "..")
+        && plain(&package.table)
+        && plain(&package.key))
+    .then_some(package)
+}
+
+/// A declared check output is a plain relative path: no glob, no `.` or `..` part.
+pub(crate) fn plain_output(path: &str) -> bool {
+    !path.is_empty()
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && !matches!(part, "." | "..")
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
 }
 
 fn safe_id(id: &str) -> bool {

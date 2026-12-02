@@ -538,3 +538,57 @@ fn scripted_typescript_plan_red_build_static_mutation_and_explanations() {
     after["ms"] = before["ms"].clone();
     assert_eq!(after, before, "notes reuse measured outcomes");
 }
+
+#[test]
+fn typescript_survivor_tests_added_to_the_run_owned_test_pass_mutation() {
+    let Some((mut model, run)) = at_test_first(false, false) else {
+        return;
+    };
+    model.replay(vec![Call::write("test/new.test.ts", RED_TEST)]);
+    assert_eq!(model.one(Call::send("done"))["step"], "build");
+    let source = std::fs::read_to_string(model.repo.join("src/shipping.ts")).unwrap();
+    model.replay(vec![Call::write(
+        "src/shipping.ts",
+        source.replace("weightKg > 30", "weightKg >= 30"),
+    )]);
+    assert_eq!(model.one(Call::send("done"))["step"], "static-checks");
+    assert_eq!(model.one(Call::send("done"))["step"], "mutation");
+    assert_refusal(&model.one(Call::send("done")), "not-ready");
+    // The survivor tests go into the test that test-first created, after its frozen lines.
+    let grown = format!(
+        "{RED_TEST}test('freight boundary', () => {{\n  assert.equal(shippingFee(29, false), 800);\n  assert.equal(shippingFee(31, false), 9900);\n}});\n"
+    );
+    model.replay(vec![Call::write("test/new.test.ts", grown.clone())]);
+    let state = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let done = model.one(Call::send("done"));
+    assert_eq!(done["ok"], true, "{done}");
+    assert!(done["step"].is_null(), "{done}");
+    // The added tests killed every survivor; no explanation was needed.
+    let result: Value =
+        serde_json::from_slice(&std::fs::read(state.join("mutation/result.json")).unwrap())
+            .unwrap();
+    assert!(
+        result["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["outcome"] != "survived"),
+        "{result}"
+    );
+    // The core re-froze the grown test.
+    let frozen: Value =
+        serde_json::from_slice(&std::fs::read(state.join("frozen.json")).unwrap()).unwrap();
+    let entry = frozen["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["path"] == "test/new.test.ts")
+        .unwrap();
+    assert_eq!(
+        entry["sha256"],
+        adlc_evidence::sha256(grown.as_bytes())
+            .strip_prefix("sha256:")
+            .unwrap(),
+        "{frozen}"
+    );
+}

@@ -1300,8 +1300,8 @@ fn cannot_hash_a_changed_file_names_a_permission_fix_not_state_repair() {
 }
 
 #[test]
-fn build_names_a_generated_lock_file_and_accepts_it_on_retry() {
-    if !support::isolate_cargo("build_names_a_generated_lock_file_and_accepts_it_on_retry") {
+fn build_removes_a_lock_file_that_the_test_command_creates() {
+    if !support::isolate_cargo("build_removes_a_lock_file_that_the_test_command_creates") {
         return;
     }
     let s = Scenario::new("generated-lock", false, "cargo test --offline");
@@ -1310,20 +1310,107 @@ fn build_names_a_generated_lock_file_and_accepts_it_on_retry() {
     changes::record_base(&s.top, &s.state).unwrap();
     s.spec("cargo test --offline", &support::file_check("Cargo.lock"));
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
-    let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
-        panic!("a generated lock file must be reported");
-    };
-    assert!(
-        message.contains("changed the code while it ran") && message.contains("Cargo.lock"),
-        "{message}"
-    );
-    assert_eq!(
-        next,
-        "If a check creates a file such as a lock file, keep it and call done again. Otherwise stop the check from editing files, then call done again."
-    );
-    assert!(s.top.join("Cargo.lock").exists());
-    assert!(!s.state.join("built.json").exists());
+    assert!(!s.top.join("Cargo.lock").exists());
+    // The done-when check sees the lock file while it runs; the core removes it after.
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert!(!s.top.join("Cargo.lock").exists());
+    assert!(s.state.join("built.json").exists());
+}
+
+/// A format check at test-first that runs `body`, after the base drops `Cargo.lock`.
+#[cfg(unix)]
+fn output_scenario(label: &str, body: &str) -> Scenario {
+    let s = Scenario::new(label, true, "test -f missing");
+    support::git(&s.top, &["rm", "--quiet", "Cargo.lock"]);
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    s.script(body);
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{"command":"test -f missing"},"staticChecks":{"rust/format":"./check"}})
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn missing() {}\n").unwrap();
+    s
+}
+
+#[cfg(unix)]
+#[test]
+fn test_first_removes_a_declared_output_that_a_check_creates() {
+    let s = output_scenario("declared-output", "printf 'lock\\n' > Cargo.lock");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert!(!s.top.join("Cargo.lock").exists());
+    let record = std::fs::read_to_string(s.state.join(steps::CHECK_OUTPUTS_FILE)).unwrap();
+    let lines: Vec<Value> = record
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    // The format check removes first. Clippy, which runs next, can create its own lock file.
+    assert!(
+        !lines.is_empty() && lines.iter().all(|line| line["path"] == "Cargo.lock"),
+        "{record}"
+    );
+    // SHA-256 of "lock\n".
+    assert_eq!(
+        lines[0]["sha256"], "d8c9f2728aa278ebcd33ccedf3ad309a866870ad5fb93a03526b4b7655c9e911",
+        "{record}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_first_refuses_a_link_or_folder_at_a_declared_output_path() {
+    for body in [
+        "ln -s check Cargo.lock",
+        "mkdir -p Cargo.lock && touch Cargo.lock/x",
+    ] {
+        let s = output_scenario("declared-output-kind", body);
+        let message = refusal(
+            steps::test_first(&s.ctx()),
+            "A format check changed the code",
+        );
+        assert!(message.contains("Cargo.lock"), "{body}: {message}");
+        assert!(
+            std::fs::symlink_metadata(s.top.join("Cargo.lock")).is_ok(),
+            "{body}"
+        );
+        assert!(!s.state.join(steps::CHECK_OUTPUTS_FILE).exists(), "{body}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_first_refuses_an_undeclared_file_that_a_check_creates() {
+    for path in ["generated.lock", "nested/Cargo.lock"] {
+        let s = output_scenario(
+            "undeclared-output",
+            &format!("mkdir -p nested && printf 'lock\\n' > {path}"),
+        );
+        let message = refusal(
+            steps::test_first(&s.ctx()),
+            "A format check changed the code",
+        );
+        assert!(message.contains(path), "{message}");
+        assert!(s.top.join(path).exists());
+        assert!(!s.state.join("frozen.json").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_first_refuses_a_check_that_changes_an_existing_declared_output() {
+    let s = output_scenario("existing-output", "printf 'changed\\n' > Cargo.lock");
+    std::fs::write(s.top.join("Cargo.lock"), "untracked before the check\n").unwrap();
+    let message = refusal(
+        steps::test_first(&s.ctx()),
+        "A format check changed the code",
+    );
+    assert!(message.contains("Cargo.lock"), "{message}");
+    assert_eq!(
+        std::fs::read_to_string(s.top.join("Cargo.lock")).unwrap(),
+        "changed\n"
+    );
 }
 
 #[cfg(unix)]

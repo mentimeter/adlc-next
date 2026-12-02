@@ -33,6 +33,7 @@ pub mod ids;
 mod ignore_baseline;
 pub mod init;
 pub mod launch_env;
+mod links;
 pub mod lookup;
 mod machine_lock;
 mod models;

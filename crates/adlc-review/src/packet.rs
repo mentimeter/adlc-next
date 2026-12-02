@@ -339,14 +339,15 @@ impl Packet {
         self.flaky_tests = entries.into_iter().skip(skip).collect();
     }
 
-    /// List the added test files that the last passing mutation added, in path order.
-    /// Mutation accepts only new test files, so these files are new by rule. The list
-    /// is optional context: a chain that cannot be read leaves it empty.
+    /// List the test files that the last passing mutation added or extended, in path
+    /// order. Mutation accepts new test files and added lines in test files that the run
+    /// created. Only paths in `testNeighbors`, the tests that are new since the base,
+    /// stay. The list is optional context: a chain that cannot be read leaves it empty.
     pub(crate) fn add_mutation_tests(&mut self, top: &Path, run: &str) {
         let Some((from, to)) = mutation_trees(top, run) else {
             return;
         };
-        let Ok(added) = snapshot::added_paths(top, &from, &to) else {
+        let Ok(added) = snapshot::added_or_edited_paths(top, &from, &to) else {
             return;
         };
         self.mutation_tests = added
