@@ -1804,12 +1804,30 @@ mod tests {
         // Without text, only the reply travels; the core uses it as the text.
         let rest = args(&["Q1", "--reply", words]);
         assert_eq!(answer_args(&rest).unwrap(), ("Q1", None, Some(words)));
-        // The plain form is unchanged.
+        // The plain form is unchanged, and the CLI never builds a reply from the text.
         let rest = args(&["Q1", "keep", "rows"]);
         assert_eq!(
             answer_args(&rest).unwrap(),
             ("Q1", Some("keep rows".to_string()), None)
         );
+    }
+
+    #[test]
+    fn answer_help_says_reply_takes_the_owner_exact_words_only() {
+        let answer = crate::verbs::VERBS
+            .iter()
+            .find(|verb| verb.name == "answer")
+            .unwrap();
+        assert!(
+            answer
+                .help
+                .contains("--reply takes the owner's exact words only"),
+            "{}",
+            answer.help
+        );
+        let skill = include_str!("../../../adapters/claude-code/commands/adlc-next.md");
+        assert!(skill.contains("owner's exact words only"), "{skill}");
+        assert!(skill.contains("Never put your own summary or paraphrase in `--reply`"));
     }
 
     #[test]

@@ -5183,7 +5183,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `next` | Return the open step again. Safe to call at any time. |
 | `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. |
-| `answer <question id> [--reply <words>] [<text>]` | Submit an owner's answer. An optional `reply` keeps the owner's own words: the `reply` field over the adapter, or one `--reply` argument right after the question id on the command line. The core keeps that argument byte for byte. If `text` is absent, the core uses `reply` as `text`. |
+| `answer <question id> [--reply <words>] [<text>]` | Submit an owner's answer. An optional `reply` keeps the owner's own words: the `reply` field over the adapter, or one `--reply` argument right after the question id on the command line. `--reply` takes the owner's exact words only, never an agent's paraphrase. The core keeps that argument byte for byte. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
 | `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, change to frozen tests, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
 

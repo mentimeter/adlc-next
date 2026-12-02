@@ -12,8 +12,9 @@ the tool, run its verbs in the shell instead.
   - If the reply says to call start with a request, ask the owner what to change. Then use their words as the request.
 - Otherwise use action `start` with the request below, word for word. In the shell, pass it to `adlc-next start` as
   one single-quoted argument.
-- In the shell, pass the owner's own words to `adlc-next answer <qid> --reply '<words>'` as one single-quoted
-  argument. Write each `'` in their words as `'\''`. Keep their line breaks inside the quotes.
+- In the shell, pass the owner's exact words only to `adlc-next answer <qid> --reply '<words>'`, as one
+  single-quoted argument. Never put your own summary or paraphrase in `--reply`. Write each `'` in their words as
+  `'\''`. Keep their line breaks inside the quotes.
 
 Then follow each packet. Where a packet or reply says to call adlc_next with action X, use action X, or run
 `adlc-next X`.
