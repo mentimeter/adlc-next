@@ -51,8 +51,14 @@ impl Section {
 }
 
 /// The `###` parts of the Appendix, in their required order. Only Checks is required.
-const PARTS: [&str; 4] = ["Changes", "Implementation choices", "Test plan", "Checks"];
-const CHECKS: usize = 3;
+const PARTS: [&str; 5] = [
+    "Links",
+    "Changes",
+    "Implementation choices",
+    "Test plan",
+    "Checks",
+];
+const CHECKS: usize = 4;
 const ORDER: &str = "Use Intent, Done when, optional Behavior choices, Out of scope, Known gaps for existing work, optional Changed tests, optional Outside states, a --- line, then Appendix, in that order.";
 
 #[derive(Debug)]
@@ -226,7 +232,7 @@ pub(crate) fn parse_partial(text: &str) -> (Spec, Vec<Problem>) {
                             spec.checks_start = i + 2;
                         }
                     }
-                    _ => errors.push(problem(Some(i + 1), format!("Heading `### {name}` in the Appendix is unknown, repeated or out of order."), "Use optional ### Changes, ### Implementation choices and ### Test plan, then ### Checks last.".into())),
+                    _ => errors.push(problem(Some(i + 1), format!("Heading `### {name}` in the Appendix is unknown, repeated or out of order."), "Use optional ### Links, ### Changes, ### Implementation choices and ### Test plan, then ### Checks last.".into())),
                 }
                 let body = spec.sections.get_mut(&Section::Appendix).unwrap();
                 body.push_str(raw);

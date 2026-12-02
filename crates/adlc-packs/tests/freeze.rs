@@ -89,3 +89,27 @@ fn a_file_with_a_test_module_that_cannot_be_parsed_freezes_whole() {
         ["src/lib.rs"]
     );
 }
+
+#[test]
+fn test_growth_vectors_pass() {
+    const FILE: &str = "gate/test-growth.jsonl";
+    let cases = adlc_conformance::vectors::parse(
+        FILE,
+        include_str!("../../../conformance/vectors/gate/test-growth.jsonl"),
+    )
+    .expect("read test growth vectors");
+    assert!(!cases.is_empty());
+    let mut failures = Vec::new();
+    for case in cases {
+        adlc_conformance::schema::check_vector(FILE, &case.value)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+        let actual = adlc_packs::freeze::adds_lines_only(
+            case.str("old").as_bytes(),
+            case.str("new").as_bytes(),
+        );
+        if serde_json::Value::Bool(actual) != *case.get("expect") {
+            failures.push(format!("{}: got {actual}", case.at()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

@@ -653,6 +653,178 @@ fn mutation_new_clean_test_passes_and_freezes() {
     );
 }
 
+fn frozen_sha(scenario: &Scenario, path: &str) -> String {
+    let frozen: Value =
+        serde_json::from_slice(&fs::read(scenario.state.join("frozen.json")).unwrap()).unwrap();
+    frozen["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["path"] == path)
+        .unwrap_or_else(|| panic!("{path} is not frozen: {frozen}"))["sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn sha(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    adlc_evidence::lower_hex(&sha2::Sha256::digest(bytes))
+}
+
+#[test]
+fn mutation_test_added_to_a_run_owned_file_passes_and_refreezes() {
+    let scenario = Scenario::new(false);
+    let path = scenario.scratch.path.join("tests/new.rs");
+    let frozen = fs::read(&path).unwrap();
+    assert_eq!(frozen_sha(&scenario, "tests/new.rs"), sha(&frozen));
+    for added in ["// added after\n", "// added before\n"] {
+        let mut grown = fs::read(&path).unwrap();
+        if added.contains("before") {
+            grown.splice(0..0, added.bytes());
+        } else {
+            grown.extend_from_slice(added.as_bytes());
+        }
+        fs::write(&path, &grown).unwrap();
+        assert_eq!(
+            rust_lint_check(&scenario, crate::steps::STEP_BUDGET),
+            Verdict::Pass
+        );
+        // The core re-freezes the grown file and keeps a copy for the next comparison.
+        assert_eq!(frozen_sha(&scenario, "tests/new.rs"), sha(&grown));
+        assert_eq!(freeze::copy(&scenario.state, &sha(&grown)), Some(grown));
+    }
+    assert!(freeze::copy(&scenario.state, &sha(&frozen)).is_none());
+}
+
+#[test]
+fn mutation_and_later_checks_accept_a_run_owned_file_grown_after_the_test_first_commit() {
+    let scenario = Scenario::new(false);
+    let top = &scenario.scratch.path;
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(top)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let commit = |message: &str| {
+        git(&["add", "--all"]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            message,
+        ]);
+        git(&["rev-parse", "HEAD"])
+    };
+    let first = commit("Synthetic test-first");
+    let base = changes::base(&scenario.state).unwrap();
+    let ctx = || {
+        let mut ctx = scenario.ctx();
+        ctx.frozen_at = Some(first.clone());
+        ctx.frozen_base = Some(base.clone());
+        ctx
+    };
+    let path = top.join("tests/new.rs");
+    let mut grown = fs::read(&path).unwrap();
+    grown.extend_from_slice(b"// added test\n");
+    fs::write(&path, &grown).unwrap();
+    commit("Synthetic mutation test");
+    let pack = manifest::builtin()
+        .unwrap()
+        .iter()
+        .find(|p| p.id == "rust")
+        .unwrap();
+    let verdict = check_with_packs(&ctx(), std::slice::from_ref(pack), |pack, name| {
+        Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec())
+    });
+    assert_eq!(verdict, Verdict::Pass);
+    assert_eq!(frozen_sha(&scenario, "tests/new.rs"), sha(&grown));
+    // A later step that checks the freeze against the test-first commit accepts it.
+    crate::steps::verify_frozen(&ctx()).unwrap();
+    // A further change to the grown file is still a frozen change.
+    fs::write(&path, b"// replaced\n").unwrap();
+    assert!(crate::steps::verify_frozen(&ctx()).is_err());
+}
+
+#[test]
+fn mutation_changed_line_in_a_run_owned_file_is_refused_without_freezing() {
+    let scenario = Scenario::new(false);
+    let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
+    let path = scenario.scratch.path.join("tests/new.rs");
+    let text = fs::read_to_string(&path).unwrap();
+    for changed in [
+        format!("{}// added test\n", text.replace("marker", "label")),
+        "// replaced test\n".to_string(),
+    ] {
+        fs::write(&path, changed).unwrap();
+        let (verdict, trace) =
+            crate::trace::recording(|| rust_lint_check(&scenario, crate::steps::STEP_BUDGET));
+        let Verdict::NotReady { message, next } = verdict else {
+            panic!("a changed frozen line must refuse: {verdict:?}")
+        };
+        assert!(message.contains("`tests/new.rs`"), "{message}");
+        assert!(message.contains("other than added lines"), "{message}");
+        assert!(next.contains("Restore the frozen lines"), "{next}");
+        assert!(
+            trace.causes.contains(&"frozen-changed"),
+            "{:?}",
+            trace.causes
+        );
+        assert_eq!(
+            fs::read(scenario.state.join("frozen.json")).unwrap(),
+            frozen
+        );
+    }
+}
+
+#[test]
+fn mutation_test_added_to_a_base_test_file_is_refused() {
+    let scenario = Scenario::new(false);
+    let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
+    let path = scenario.scratch.path.join("tests/passing.rs");
+    let mut grown = fs::read(&path).unwrap();
+    grown.extend_from_slice(b"// added test\n");
+    fs::write(&path, grown).unwrap();
+    let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
+    let Verdict::NotReady { message, .. } = verdict else {
+        panic!("a base test must stay unchanged: {verdict:?}")
+    };
+    assert!(message.contains("Restore the implementation"), "{message}");
+    assert_eq!(
+        fs::read(scenario.state.join("frozen.json")).unwrap(),
+        frozen
+    );
+}
+
+#[test]
+fn mutation_lints_the_tests_added_to_a_run_owned_file() {
+    let scenario = Scenario::new(false);
+    let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
+    let path = scenario.scratch.path.join("tests/new.rs");
+    let mut grown = fs::read(&path).unwrap();
+    grown.extend_from_slice(run_data_reference().as_bytes());
+    fs::write(&path, grown).unwrap();
+    let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
+    let Verdict::NotReady { message, .. } = verdict else {
+        panic!("lint must refuse: {verdict:?}")
+    };
+    assert!(message.contains("run-data-reference"), "{message}");
+    assert_eq!(
+        fs::read(scenario.state.join("frozen.json")).unwrap(),
+        frozen
+    );
+}
+
 #[test]
 fn mutation_lint_cut_records_clean_files_and_resumes() {
     let scenario = Scenario::new(false);

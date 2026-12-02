@@ -727,10 +727,17 @@ pub fn survivors(top: &Path, run: &str, state: &Path) -> Option<(String, PathBuf
     sources.sort_unstable();
     sources.dedup();
     // Suggestions come first, so a cut of a long survivor list keeps them.
-    let lines = suggested_test_files(top, &sources)
+    let lines = suggested_test_files(top, &sources, &run_owned_tests(top, state))
         .into_iter()
-        .map(|(source, neighbor, name)| {
-            format!("New test file for {source}: {name}, named after {neighbor}.")
+        .map(|suggestion| match suggestion {
+            Suggestion::Add { source, test } => {
+                format!("Add tests for {source} to {test}, which this run created.")
+            }
+            Suggestion::New {
+                source,
+                neighbor,
+                name,
+            } => format!("New test file for {source}: {name}, named after {neighbor}."),
         })
         .chain(survivors.iter().map(|m| {
             format!(
@@ -745,11 +752,45 @@ pub fn survivors(top: &Path, run: &str, state: &Path) -> Option<(String, PathBuf
     Some((lines.collect::<Vec<_>>().join("\n"), file))
 }
 
-/// Suggest one new test file name per source, after the tracked test file that names
-/// that source. Returns `(source, neighbor, suggestion)`; a source without a neighbor
-/// gets no entry. Mutation accepts only new test files, so the name follows the
-/// neighbor's convention and must still match a pack's `testFiles` globs.
-pub fn suggested_test_files(top: &Path, sources: &[&str]) -> Vec<(String, String, String)> {
+/// The tests that this run created and froze: the files that mutation may add tests to.
+fn run_owned_tests(top: &Path, state: &Path) -> Vec<String> {
+    if freeze::boundary(state) != "test-first" {
+        return vec![];
+    }
+    let (Ok(base), Ok(paths), Ok(packs)) = (
+        changes::base(state),
+        freeze::frozen_paths(state),
+        manifest::builtin(),
+    ) else {
+        return vec![];
+    };
+    paths
+        .into_iter()
+        .filter(|path| !path.starts_with(".adlc/") && is_test(packs, path))
+        .filter(|path| changes::existed_at_base(top, &base, path).is_ok_and(|existed| !existed))
+        .filter(|path| top.join(path).is_file())
+        .collect()
+}
+
+/// Where the tests for one survivor's source go.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Suggestion {
+    /// Add the tests to a test file that this run created.
+    Add { source: String, test: String },
+    /// Write the tests in a new file named after the neighboring test.
+    New {
+        source: String,
+        neighbor: String,
+        name: String,
+    },
+}
+
+/// Suggest one place per source for the tests that kill its survivors. A run-owned test
+/// file that names the source wins: mutation may add tests to it. Otherwise suggest a
+/// new file named after the tracked test file that names the source. A source without
+/// such a test gets no entry. The new name follows the neighbor's convention and must
+/// still match a pack's `testFiles` globs.
+pub fn suggested_test_files(top: &Path, sources: &[&str], owned: &[String]) -> Vec<Suggestion> {
     let Ok(packs) = manifest::builtin() else {
         return vec![];
     };
@@ -769,11 +810,22 @@ pub fn suggested_test_files(top: &Path, sources: &[&str]) -> Vec<(String, String
     sources
         .iter()
         .filter_map(|source| {
+            let owned = owned.iter().filter(|path| tracked.contains(path));
+            if let Some(test) = neighbor_test(source, owned.map(String::as_str), is_test) {
+                return Some(Suggestion::Add {
+                    source: (*source).to_owned(),
+                    test: test.to_owned(),
+                });
+            }
             let neighbor = neighbor_test(source, tracked.iter().map(String::as_str), is_test)?;
             let name = new_test_name(neighbor, |path| {
                 is_test(path) && !tracked.iter().any(|t| t == path)
             })?;
-            Some(((*source).to_owned(), neighbor.to_owned(), name))
+            Some(Suggestion::New {
+                source: (*source).to_owned(),
+                neighbor: neighbor.to_owned(),
+                name,
+            })
         })
         .collect()
 }
@@ -1368,7 +1420,71 @@ impl lint_worker::Parent for LintProgress<'_> {
     }
 }
 
+/// The frozen tests that this run created and that only grew since their freeze, with
+/// their new digests. A test that existed at the run base never qualifies. A run-owned
+/// test that changed in another way refuses the step.
+fn grown_tests(
+    ctx: &Ctx,
+    packs: &[Pack],
+    frozen: &Record,
+) -> Result<Vec<(String, String)>, PackError> {
+    let changed = freeze::drift(ctx.top, frozen.frozen());
+    if changed.is_empty() || freeze::boundary(ctx.run_dir) != "test-first" {
+        return Ok(vec![]);
+    }
+    let base = changes::base(ctx.run_dir)?;
+    let mut grown = Vec::new();
+    for path in changed {
+        let Some(file) = frozen.frozen().files.iter().find(|file| file.path == path) else {
+            continue;
+        };
+        if path.starts_with(".adlc/")
+            || file.sha256 == "deleted"
+            || !is_test(packs, &path)
+            || changes::existed_at_base(ctx.top, &base, &path)?
+            || freeze::no_symlink(ctx.top, &path).is_err()
+            || !fs::symlink_metadata(ctx.top.join(&path)).is_ok_and(|meta| meta.is_file())
+        {
+            continue;
+        }
+        let Some(old) = frozen_bytes(ctx, &path, &file.sha256) else {
+            continue;
+        };
+        let new = fs::read(ctx.top.join(&path))
+            .map_err(|e| error(format!("Cannot read test `{path}`: {e}.")))?;
+        if !freeze::adds_lines_only(&old, &new) {
+            return Err(PackError::new(
+                format!("Test `{path}`, which this run created at test-first, changed in a way other than added lines."),
+                format!("Restore the frozen lines of `{path}` (see git diff). Mutation may only add tests to it, after or between its frozen lines. Then call done again."),
+            )
+            .with_cause("frozen-changed"));
+        }
+        grown.push((path, adlc_evidence::lower_hex(&Sha256::digest(&new))));
+    }
+    Ok(grown)
+}
+
+/// The bytes that the run froze for a test: the run's copy, or the blob at the
+/// `test-first` commit when no copy exists. Both must match the frozen digest.
+fn frozen_bytes(ctx: &Ctx, path: &str, sha256: &str) -> Option<Vec<u8>> {
+    if let Some(bytes) = freeze::copy(ctx.run_dir, sha256) {
+        return Some(bytes);
+    }
+    let commit = ctx.frozen_at.as_deref()?;
+    let out = changes::git(ctx.top, &["cat-file", "blob", &format!("{commit}:{path}")]).ok()?;
+    (out.status.success() && adlc_evidence::lower_hex(&Sha256::digest(&out.stdout)) == sha256)
+        .then_some(out.stdout)
+}
+
 fn check_inner(
+    ctx: &Ctx,
+    packs: &[Pack],
+    read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
+) -> Result<Value, PackError> {
+    crate::steps::removing_check_outputs(ctx, || mutation_check(ctx, packs, read))
+}
+
+fn mutation_check(
     ctx: &Ctx,
     packs: &[Pack],
     read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
@@ -1384,7 +1500,11 @@ fn check_inner(
             "Cannot clear previous mutation totals: {e}."
         )));
     }
-    let frozen = Record::load(ctx.run_dir)?;
+    let mut frozen = Record::load(ctx.run_dir)?;
+    let grown = grown_tests(ctx, packs, &frozen)?;
+    for (path, sha256) in &grown {
+        frozen.accept_growth(path, sha256.clone());
+    }
     frozen.verify(ctx.top, ctx.run_dir)?;
     freeze::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
     let ticket_path = ctx
@@ -1418,17 +1538,25 @@ fn check_inner(
             .flatten()
             .any(|v| v["path"] == *file && !v["sha256"].is_null())
             || changes::existed_at_base(ctx.top, &base, file)?;
-        if file != &notes && (existed || !is_test(packs, file) || !ctx.top.join(file).is_file()) {
+        let grew = grown.iter().any(|(path, _)| path == file);
+        if file != &notes
+            && !grew
+            && (existed || !is_test(packs, file) || !ctx.top.join(file).is_file())
+        {
             return Err(PackError::new(
-                "Restore the implementation; in this step only new test files and mutation.json may change.",
-                "Restore the changed implementation and frozen files, then add tests in new test files or explain each survivor in mutation.json.",
+                "Restore the implementation; in this step only new test files, tests added to a test file that this run created, and mutation.json may change.",
+                "Restore the changed implementation and frozen files, then add tests in new test files or as added lines in a test file that this run created, or explain each survivor in mutation.json.",
             ).with_cause("code-changed"));
         }
     }
     let frozen_paths = freeze::frozen_paths(ctx.run_dir)?;
     let new_tests = differences
         .iter()
-        .filter(|file| *file != &notes && is_test(packs, file) && !frozen_paths.contains(file))
+        .filter(|file| {
+            *file != &notes
+                && is_test(packs, file)
+                && (!frozen_paths.contains(file) || grown.iter().any(|(path, _)| path == *file))
+        })
         .cloned()
         .collect::<Vec<_>>();
     lint_new_tests(ctx, packs, &new_tests, &before, &base)?;
@@ -1446,7 +1574,8 @@ fn check_inner(
         new_tests.clone()
     };
     if !static_paths.is_empty() {
-        let checked = crate::steps::mutation_static_checks(ctx, &base, &mut changed, &static_paths);
+        let checked =
+            crate::steps::mutation_static_checks(ctx, &frozen, &base, &mut changed, &static_paths);
         frozen.verify(ctx.top, ctx.run_dir)?;
         if changes::snapshot(ctx.top, ctx.run_dir)? != before {
             return Err(error("The static checks changed files. Restore them and stop the checks from editing files.").with_cause("code-changed"));
@@ -1772,7 +1901,7 @@ fn check_inner(
         return Err(PackError::new(
             format!("Surviving mutants need tests or explanations:\n{message}"),
             format!(
-                "Dispatch the builder to add tests in new test files that kill the survivors, or write a reason for each in mutation.json. Use {NOTES_EXAMPLE} with {{mutant, reason}} entries. Reasons must be non-blank and at most 2000 characters. Then call done again."
+                "Dispatch the builder to add tests that kill the survivors, or write a reason for each in mutation.json. Add the tests to a test file that this run created, as the input suggests, or in new test files. Use {NOTES_EXAMPLE} with {{mutant, reason}} entries. Reasons must be non-blank and at most 2000 characters. Then call done again."
             ),
         ).with_cause("mutants-survived"));
     }

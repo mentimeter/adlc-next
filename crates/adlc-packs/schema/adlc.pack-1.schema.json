@@ -92,6 +92,24 @@
           },
           "kind": { "enum": ["format"] },
           "lint": { "type": "string", "minLength": 1 },
+          "nearest": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["package", "command"],
+            "properties": {
+              "package": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["manifest", "table", "key"],
+                "properties": {
+                  "manifest": { "type": "string", "minLength": 1 },
+                  "table": { "type": "string", "minLength": 1 },
+                  "key": { "type": "string", "minLength": 1 }
+                }
+              },
+              "command": { "type": "string", "minLength": 1 }
+            }
+          },
           "testFirst": {
             "type": "object",
             "additionalProperties": false,
@@ -104,6 +122,7 @@
         "not": { "required": ["lint", "scripts"] }
       }
     },
+    "checkOutputs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "syntaxCheck": { "type": "string", "minLength": 1 },
     "setup": {
       "type": "object",

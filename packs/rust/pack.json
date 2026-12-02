@@ -38,6 +38,10 @@
     {
       "id": "clippy",
       "command": "cargo clippy --offline --all-targets -- -D warnings",
+      "nearest": {
+        "package": { "manifest": "Cargo.toml", "table": "package", "key": "name" },
+        "command": "cargo clippy --offline --all-targets --manifest-path {manifest} -- -D warnings"
+      },
       "testFirst": {
         "allow": [
           "error[E0061]",
@@ -56,6 +60,7 @@
     },
     { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
   ],
+  "checkOutputs": ["Cargo.lock"],
   "syntaxCheck": "cargo check --offline --all-targets --quiet",
   "grammars": [{ "files": ["**/*.rs"], "wasm": "rust.wasm" }],
   "rules": "rules.json"
