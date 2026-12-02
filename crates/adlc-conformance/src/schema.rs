@@ -2135,6 +2135,8 @@ fn check_serve(v: &Value) -> Result<(), String> {
                     },
                 ),
                 opt("textNonEmpty", Ty::Bool),
+                opt("textIncludes", Ty::StrList),
+                opt("absent", Ty::StrList),
                 opt("refusal", Ty::Bool),
                 opt("nextIncludes", Ty::StrList),
                 opt("idNull", Ty::Bool),

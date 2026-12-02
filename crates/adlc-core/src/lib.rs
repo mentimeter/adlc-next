@@ -68,6 +68,7 @@ mod uninstall_binary;
 pub mod update;
 pub mod verbs;
 pub mod waive;
+pub mod worktree;
 
 mod human_gates;
 mod settle;

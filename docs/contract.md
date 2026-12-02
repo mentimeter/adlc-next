@@ -2743,6 +2743,17 @@ effective human gate table after the static-check lines. Without the section, do
 - Then lines for `paths`, `floorPaths` and the number of `grantKeys`, when set.
 - An invalid section prints `human-gates: missing: <what> Fix: <fix>`. The line does not fail doctor.
 
+**Worktrees.** In a repository, doctor prints one `worktrees:` line after the human gate lines. It reports the managed
+worktrees of §7.1 ("New work in a worktree").
+
+| Line | When |
+|---|---|
+| `worktrees: none made by adlc-next` | No managed worktree exists. |
+| `worktrees: <n> made by adlc-next, <size> on disk; idle: <paths>. Removing them stays your action: git worktree remove <path>` | One or more exist. `<paths>` is `none` when no worktree is idle. |
+
+- The size counts the regular files under each worktree folder, without following links, in binary units.
+- Doctor never removes a worktree. The line does not fail doctor.
+
 **Static checks.** For the same detected packs, doctor prints `static-check <pack>/<id>: <command>`. The source of the
 command follows:
 
@@ -2956,7 +2967,7 @@ One command, `/adlc-next`, drives the core from the chat. Not built yet: after t
 
 | What the owner types | Effect |
 |---|---|
-| `/adlc-next <request>` | Starts a run. See the existing-work rule below. |
+| `/adlc-next <request>` | Starts a run. New work can move to its own worktree first. See "New work in a worktree" below and the existing-work rule below. |
 | `/adlc-next` | Resumes the run of this branch. See the existing-work rule below. |
 | `/adlc-next settings` | Replies with one line that names the `adlc-next-user-config` skill. Starts no flow. |
 | `/adlc-next bug-report` | Tells the agent to load and follow the `adlc-next-report-issue` skill. Starts no run. |
@@ -2968,6 +2979,72 @@ Existing work is a qualifying branch with commits that no run has checked. On su
   the agent to call `start` with no request, then follow each packet.
 
 There is no separate `/adlc-next-settings` command.
+
+#### New work in a worktree
+
+A **managed worktree** is a linked git worktree that adlc-next made. Its own git folder holds the file
+`adlc-next-worktree`. `/adlc-next <request>` can hand new work to a managed worktree instead of starting a run where
+the session is. The core decides in the adapter's `command` operation (§8).
+
+The setting `worktree.mode` chooses the behaviour. The organisation policy lock comes first, then the personal setting,
+then `worktree.mode` in `.adlc/config.json`. The default is `reuse`.
+
+| `worktree.mode` | Effect |
+|---|---|
+| `reuse` | Hand off to an idle managed worktree. When none is idle, create one. |
+| `new` | Hand off to a new managed worktree every time. |
+| `ask` | Start here. The core does not ask the question yet. |
+| `off` | Start here. |
+
+The request starts here, as without the setting, when any of these is true:
+
+- The arguments are empty or `bug-report`, or name settings.
+- The folder is not in a git checkout, or the checkout has a `.git` file. A linked worktree and a submodule have one.
+- HEAD is detached, or on a branch other than origin's default branch. The default branch comes from
+  `refs/remotes/origin/HEAD`, else from `refs/remotes/origin/main` or `refs/remotes/origin/master`.
+- There is no local ref of origin's default branch.
+- The branch has an open run.
+- The core runs in eval mode, or it cannot read the settings.
+
+A dirty working tree does not stop a hand-off. The core never changes the session's checkout.
+
+**Hand-off.** The core takes a lock in `adlc-next/worktrees.lock` in the shared git folder. Then:
+
+1. It fetches origin's default branch into its local ref, with the person's git config, no prompt and a limit of 20 s.
+   When the fetch fails, the hand-off still happens from the local ref. The text says why and names `git fetch origin`.
+2. With `reuse`, it takes the first idle managed worktree, ordered by path. It checks out that commit there, with a
+   detached HEAD.
+3. Otherwise, it runs `git worktree add --detach` at the first free `<checkout>.worktrees/<n>` folder beside the main
+   checkout. `<checkout>` is the name of the main checkout's folder and `<n>` counts from 1.
+4. It writes the hand-off time and the commit to the worktree's `adlc-next-worktree` file.
+
+Worktree writes run the person's git, so the repository's own checkout hooks run. When a step fails, the request
+starts here and the text names the failure.
+
+**Idle.** A managed worktree is idle when all of these are true:
+
+- Its folder exists, git has no lock on it, and its `adlc-next-worktree` file can be read.
+- `git status` shows no change and no untracked file. Ignored files, such as a build folder, stay.
+- No run is open on its branch.
+- Every commit of its HEAD is on a ref of origin.
+- It is not waiting for a run. A worktree waits when it was handed off less than 12 hours ago and HEAD is still
+  detached at the hand-off commit.
+
+The core never takes a worktree that is not idle, and never removes a worktree or a file.
+
+**The reply.** A hand-off `command` reply has no `request`, so the adapter clears the session's saved text. It holds:
+
+- `text`: the agent's instruction. It names the folder and the commit, and tells the agent not to call `start` here. It
+  gives the owner the command below, word for word.
+- `worktree`: an object with `path`, `reused`, `base` (the commit) and `command`.
+- `command` opens OpenCode in the folder with the request, for example
+  `cd '<path>' && opencode --prompt '/adlc-next <request>'`. Each value is single-quoted. On Windows it is a
+  PowerShell `Set-Location -LiteralPath` command.
+
+When the request holds a control character other than a newline or a tab, `command` opens OpenCode without the
+request. The text then tells the owner to send `/adlc-next` with the request there. When the folder path is not UTF-8
+or holds a control character, `command` is null and the text names the folder. For OpenChamber, the text tells the
+owner to open the folder and send the same request.
 
 #### Settings
 
@@ -6297,8 +6374,9 @@ start" below. The adapter has these duties:
 - With empty or whitespace-only arguments, the text depends on the branch. When the branch has no run and qualifies
   as existing work (§7.1), the text tells the agent to call `start` with no request. Otherwise it tells the agent to
   call `next` to resume.
-- A `command` reply includes `request` only when its arguments start a run. It leaves `request` out for empty or
-  whitespace-only arguments, for `bug-report`, and for settings.
+- A `command` reply includes `request` only when its arguments start a run here. It leaves `request` out for empty or
+  whitespace-only arguments, for `bug-report`, for settings, and for a hand-off to a managed worktree (§7.1, "New work
+  in a worktree").
 - `request` keeps the arguments word for word. The core does not trim them.
 - The adapter saves `request` per session, with a new request id for each `command` reply. It puts that text in the
   next `start` request, even when the agent omits the field.
