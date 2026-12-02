@@ -4,10 +4,27 @@ use adlc_packs::rule_packs;
 use adlc_packs::visual_check::{self, Rung};
 use serde_json::{Value, json};
 
-fn config(vector: &Value) -> String {
+fn git(top: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=Synthetic",
+            "-c",
+            "user.email=synthetic@example.test",
+        ])
+        .args(args)
+        .current_dir(top)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// The config with `vector[key]` as packs.visual-check.
+fn config(vector: &Value, key: &str) -> String {
     let mut packs = rule_packs::recommended().unwrap();
     packs.push("visual-check".into());
-    let mut config = json!({"packs": {"use": packs, "visual-check": vector["settings"]}});
+    let mut config = json!({"packs": {"use": packs, "visual-check": vector[key]}});
     if vector["storybook"] == true {
         config["packs"]["use"]
             .as_array_mut()
@@ -29,33 +46,41 @@ fn ladder_vectors_pass() {
             continue;
         }
         count += 1;
-        let top = std::env::temp_dir().join(format!(
-            "adlc-visual-ladder-{}-{}",
-            std::process::id(),
-            vector["id"].as_str().unwrap()
-        ));
-        let _ = std::fs::remove_dir_all(&top);
+        let scratch = adlc_conformance::fixture::Scratch::temp("visual-ladder");
+        let top: &std::path::Path = &scratch;
+        git(top, &["init", "--quiet"]);
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(top.join(".adlc/config.json"), config(&vector, "settings")).unwrap();
         for file in vector["files"].as_array().unwrap() {
             let path = top.join(file.as_str().unwrap());
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "export {};\n").unwrap();
         }
-        let choice = rule_packs::choice(Some(&config(&vector))).unwrap();
+        git(top, &["add", "-A"]);
+        git(top, &["commit", "--quiet", "-m", "Synthetic base"]);
+        let base = git(top, &["rev-parse", "HEAD"]);
+        // Settings that only the branch holds never apply.
+        if vector.get("working").is_some() {
+            std::fs::write(top.join(".adlc/config.json"), config(&vector, "working")).unwrap();
+            git(
+                top,
+                &["commit", "--quiet", "-am", "Synthetic branch config"],
+            );
+        }
+        let (settings, storybook) = visual_check::at_base(top, &base).unwrap().unwrap();
         let changed: Vec<String> = serde_json::from_value(vector["changed"].clone()).unwrap();
-        let rung = visual_check::rung(
-            &top,
-            choice.visual_check.as_ref().unwrap(),
-            choice.storybook.as_ref(),
-            &changed,
-        );
-        let _ = std::fs::remove_dir_all(&top);
+        let rung = visual_check::rung(top, &settings, storybook.as_ref(), &changed);
         let expect = &vector["expect"];
         let ok = match &rung {
-            Rung::Stories { targets, .. } => {
-                expect["rung"] == "stories" && expect["targets"] == json!(targets)
+            Rung::Stories { targets, command } => {
+                expect["rung"] == "stories"
+                    && expect["targets"] == json!(targets)
+                    && expect.get("command").is_none_or(|c| c == command)
             }
             Rung::Preview { preview } => {
-                expect["rung"] == "preview" && expect["targets"] == json!(preview.pages)
+                expect["rung"] == "preview"
+                    && expect["targets"] == json!(preview.pages)
+                    && expect.get("command").is_none_or(|c| *c == preview.command)
             }
             Rung::None { reason } => {
                 expect["rung"] == "none"

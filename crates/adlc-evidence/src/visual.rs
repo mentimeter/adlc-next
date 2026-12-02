@@ -16,6 +16,8 @@ pub const VISUAL_EVIDENCE: &str = "visual-check";
 pub const MAX_SHOT_BYTES: usize = 8 * 1024 * 1024;
 /// The most pixels of one decoded image. It bounds the memory of one decode.
 pub const MAX_SHOT_PIXELS: u64 = 16 * 1024 * 1024;
+/// The most bytes of distinct PNG files that one run stores.
+pub const MAX_RUN_SHOT_BYTES: usize = 64 * 1024 * 1024;
 
 /// A decoded image: 8-bit RGBA rows, top to bottom, with no padding.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -391,26 +393,49 @@ impl VisualEvidence {
     }
 }
 
-/// Store each distinct PNG of `captures` on the run's evidence ref, content-addressed, and
-/// give one entry per distinct file. Identical retakes are stored once. Every file must
-/// decode first, so the ref never holds a broken image.
-pub fn store_shots(
-    repo: &Path,
-    ticket: &str,
-    captures: &[Capture],
-) -> Result<Vec<EvidenceRef>, Error> {
-    let files = || captures.iter().flat_map(|c| c.base.iter().chain(&c.head));
-    for bytes in files() {
+/// What [`store_shots`] stored.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredShots {
+    /// One entry per distinct stored file.
+    pub entries: Vec<EvidenceRef>,
+    /// The notice when the distinct files hold more than [`MAX_RUN_SHOT_BYTES`]. Then the
+    /// core stores no image; the record still holds every outcome and digest.
+    pub notice: Option<String>,
+}
+
+/// Store each distinct PNG of `captures` on the run's evidence ref, content-addressed.
+/// Identical retakes are stored once. Every file must decode first, so the ref never holds
+/// a broken image. Above [`MAX_RUN_SHOT_BYTES`] in total, nothing is stored.
+pub fn store_shots(repo: &Path, ticket: &str, captures: &[Capture]) -> Result<StoredShots, Error> {
+    let mut distinct: Vec<&Vec<u8>> = Vec::new();
+    for bytes in captures.iter().flat_map(|c| c.base.iter().chain(&c.head)) {
         decode_png(bytes)?;
-    }
-    let mut stored: Vec<EvidenceRef> = Vec::new();
-    for bytes in files() {
-        let entry = crate::put_evidence(repo, ticket, EvidenceKind::Screenshot, bytes)?;
-        if !stored.iter().any(|e| e.digest == entry.digest) {
-            stored.push(entry);
+        if !distinct.contains(&bytes) {
+            distinct.push(bytes);
         }
     }
-    Ok(stored)
+    let total: usize = distinct.iter().map(|bytes| bytes.len()).sum();
+    if total > MAX_RUN_SHOT_BYTES {
+        return Ok(StoredShots {
+            entries: vec![],
+            notice: Some(format!(
+                "The screenshots hold {total} bytes, more than the limit of {MAX_RUN_SHOT_BYTES} per run, so the core stored no image. The visual-check record still holds each outcome and digest."
+            )),
+        });
+    }
+    let mut entries = Vec::new();
+    for bytes in distinct {
+        entries.push(crate::put_evidence(
+            repo,
+            ticket,
+            EvidenceKind::Screenshot,
+            bytes,
+        )?);
+    }
+    Ok(StoredShots {
+        entries,
+        notice: None,
+    })
 }
 
 /// Store the evidence record as text evidence, after a shape check. Its entry is named

@@ -11418,7 +11418,8 @@ chooses the capture rung, compares the PNG files and stores them.
   turns the pack on with no capture.
 - A command is one line. It runs without a shell and splits its words as checks do (§4).
 - Unknown keys, values out of range and a wrong shape refuse `config`.
-- The core reads the settings from the config of the run base, with the rest of `packs`.
+- The core reads the settings from the config of the run base, with the rest of `packs`. A capture command that only
+  the branch or the working tree sets never runs.
 
 The **capture ladder** chooses one rung after `static-checks` passes:
 
@@ -11459,6 +11460,8 @@ The evidence:
 
 - Each PNG file is a `screenshot` entry on the run's evidence ref (§9.1), at `sha256/<hex>`. Identical retakes share one
   file. The core decodes every file before it stores any.
+- A run stores at most 64 MiB of distinct PNG files. Above that, the core stores no image and gives a notice. The
+  record still holds each outcome and digest.
 - The `visual-check` record has `schema` (`adlc.visual-check/1`), `rung`, `tree`, `retakes`, `tolerance` and `shots`.
   Each shot has `name`, `outcome`, `changedPixels` and the `sha256:` digest of each retake of each side.
   `changedPixels` counts the first retakes, and is `null` when a side lacks the shot or the sizes differ.

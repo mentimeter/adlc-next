@@ -1627,6 +1627,8 @@ pub const SPECS: &[Spec] = &[
             opt("storybook", Ty::Bool),
             opt("files", Ty::StrList),
             opt("changed", Ty::StrList),
+            // ladder: packs.visual-check that only the branch holds. It never applies.
+            opt("working", Ty::Obj),
             req("expect", Ty::Obj),
         ],
         check: check_visual_check_vector,
@@ -2723,8 +2725,8 @@ fn check_visual_image(image: &Value) -> Result<(), String> {
 
 fn check_visual_check_vector(v: &Value) -> Result<(), String> {
     let has = |name: &str| v.get(name).is_some();
-    let compare = ["base", "head", "tolerance", "masks"];
-    let ladder = ["settings", "storybook", "files", "changed"];
+    let compare: &[&str] = &["base", "head", "tolerance", "masks"];
+    let ladder: &[&str] = &["settings", "storybook", "files", "changed", "working"];
     let (own, other) = if v["kind"] == "compare" {
         (compare, ladder)
     } else {
@@ -2779,7 +2781,7 @@ fn check_visual_check_vector(v: &Value) -> Result<(), String> {
             "expect",
         )
     } else {
-        if let Some(field) = own.iter().find(|field| !has(field)) {
+        if let Some(field) = own.iter().find(|field| **field != "working" && !has(field)) {
             return Err(format!("a ladder vector needs {field}"));
         }
         check_fields(
@@ -2788,6 +2790,8 @@ fn check_visual_check_vector(v: &Value) -> Result<(), String> {
                 req("rung", Ty::OneOf(&["stories", "preview", "none"])),
                 opt("targets", Ty::StrList),
                 opt("reason", Ty::NonEmptyStr),
+                // The capture command of the rung, when the vector pins it.
+                opt("command", Ty::NonEmptyStr),
             ],
             "expect",
         )?;
