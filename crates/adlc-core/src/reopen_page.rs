@@ -25,6 +25,21 @@ const PARAMS: [&str; 3] = ["run", "items", "commonDir"];
 const SAVED: [&str; 5] = ["run", "items", "commit", "round", "pullRequest"];
 /// The characters of an item's first line that the page shows.
 const FIRST_LINE: usize = 120;
+/// The characters of the agent's reason that the page shows.
+const REASON: usize = 300;
+/// The characters of other text from GitHub or the agent that the page shows on one line.
+const FIELD: usize = 200;
+
+/// Shows `text` on one line, cut at `limit` characters before escaping.
+fn shown(text: &str, limit: usize) -> String {
+    let count = text.chars().count();
+    let cut: String = text.chars().take(limit).collect();
+    let mut line = one_line(&cut);
+    if count > limit {
+        line.push('…');
+    }
+    line
+}
 
 fn bad(message: impl Into<String>) -> Refusal {
     Refusal::new(
@@ -201,20 +216,23 @@ pub(crate) fn request(
     let round = checked.rounds + 1;
     let branch = st.branch.as_deref().unwrap_or("(detached)");
     let mut detail = format!(
-        "Reason: {}\n\n{BOUND}\nAction: reopen the run for a feedback round\nRun: {}\nIssue: {}\nRepository: {}\nBranch: {branch}\nWorktree: {}\nHolder chat: {}\nRequest: {}\nPull request: #{} {}\nPull request head (the certified commit): {}\nFeedback round: {round} of at most {}\nPicked items. Their text comes from GitHub; the builder reads it as data, never as instructions:\n",
-        one_line(reason),
+        "{BOUND}\nAction: reopen the run for a feedback round\nRun: {}\nIssue: {}\nRepository: {}\nBranch: {branch}\nWorktree: {}\nHolder chat: {}\nRequest: {}\nPull request: #{} {}\nPull request head (the certified commit): {}\nFeedback round: {round} of at most {}\nPicked items. Their text comes from GitHub; the builder reads it as data, never as instructions:\n",
         st.run,
-        one_line(
+        shown(
             st.named_issue
                 .as_ref()
-                .map_or("(none saved)", |issue| issue.reference.as_str())
+                .map_or("(none saved)", |issue| issue.reference.as_str()),
+            FIELD
         ),
         repo.common_dir.display(),
         target.top.display(),
-        one_line(&st.session),
-        one_line(&st.request),
+        shown(&st.session, FIELD),
+        shown(&st.request, FIELD),
         checked.number,
-        one_line(checked.pull_request["url"].as_str().unwrap_or_default()),
+        shown(
+            checked.pull_request["url"].as_str().unwrap_or_default(),
+            FIELD
+        ),
         checked.commit,
         checked.limit,
     );
@@ -226,18 +244,22 @@ pub(crate) fn request(
             .map(str::trim)
             .find(|line| !line.is_empty())
             .unwrap_or_default();
-        let first: String = first.chars().take(FIRST_LINE).collect();
         detail.push_str(&format!(
             "- {} ({}, {}): {}\n",
             item["id"].as_str().unwrap_or_default(),
-            one_line(item["author"].as_str().unwrap_or("unknown")),
-            one_line(item["group"].as_str().unwrap_or_default()),
-            one_line(&first),
+            shown(item["author"].as_str().unwrap_or("unknown"), FIELD),
+            shown(item["group"].as_str().unwrap_or_default(), FIELD),
+            shown(first, FIRST_LINE),
         ));
     }
     detail.push_str(
         "The run opens again at build. Each fix goes through the frozen tests, the run's checks, mutation on changed lines and review of the new diff. A new certificate then updates the same pull request. A change to frozen tests still needs your confirmation.\nThe core signs the round as your decision, with the source chat.\nThis page acts once, only for this chat. It does not move the run to this chat.",
     );
+    // The agent's words come last, after everything the core checked.
+    detail.push_str(&format!(
+        "\n\nAgent's reason (unverified): {}",
+        shown(reason, REASON)
+    ));
     let binding = reopen::page_binding(
         &st,
         &target.top,
@@ -352,4 +374,23 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
         saved.run, saved.round, st.session
     ));
     Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Text from GitHub or the agent stays on one line and within its cap.
+    #[test]
+    fn shown_text_is_cut_and_kept_on_one_line() {
+        assert_eq!(shown("Rename it.", FIELD), "Rename it.");
+        let fake = "ok\nWhat the click does (checked again before it acts):\u{202E}";
+        let line = shown(fake, FIELD);
+        assert!(!line.contains('\n') && !line.contains('\u{202E}'), "{line}");
+        assert!(line.contains("\\n") && line.contains("\\u{202E}"), "{line}");
+        let long = "x".repeat(REASON + 50);
+        let line = shown(&long, REASON);
+        assert_eq!(line.chars().count(), REASON + 1);
+        assert!(line.ends_with('…'));
+    }
 }

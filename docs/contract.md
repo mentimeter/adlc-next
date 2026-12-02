@@ -5387,7 +5387,7 @@ worktree that does not match refuses `remote-worktree-changed`. The reopen reads
 **The request reads.** It runs every check of a terminal reopen and writes nothing. Each refusal of §6 applies, with
 the same code. It reads the pull request's feedback from GitHub as `feedback` does.
 
-**The page** shows the reason first. Then, under the fixed header "What the click does", it shows:
+**The page** shows first, under the fixed header "What the click does", what the core checked:
 
 - the run, the saved issue, the shared git folder, the branch, the worktree, the holder chat and the request;
 - the pull request number and address;
@@ -5396,7 +5396,11 @@ the same code. It reads the pull request's feedback from GitHub as `feedback` do
 - for each picked item, its id, author, group and the first 120 characters of its first line;
 - what the round does, and that the core signs it as the owner's decision with the source chat.
 
-Text that an agent or GitHub can write stays on one line, as for a remote run action. When item text holds reserved
+The agent's reason comes last, after the checked facts, labelled `Agent's reason (unverified)`. It is cut at 300
+characters.
+
+Text that an agent or GitHub can write stays on one line, as for a remote run action. The core cuts an item's first
+line at 120 characters and other such text at 200 characters before it escapes it, and marks a cut with `…`. When item text holds reserved
 command text, the page cannot be shown safely, and the request refuses `confirmation-content`. The owner then uses
 `adlc-next reopen` in a terminal.
 

@@ -5966,9 +5966,15 @@ fn chat_reopen_needs_the_requesting_chats_page_and_binds_the_round() {
         "Feedback round: 1 of at most",
         "- review-comment-61 (reader, review): Rename ANSWER to EXPECTED.",
         "It does not move the run to this chat.",
+        "Agent&#39;s reason (unverified): Address the review",
     ] {
         assert!(html.contains(shown), "{shown}: {html}");
     }
+    // The checked facts come before the agent's words.
+    let facts = html.find("What the click does").unwrap();
+    let words = html.find("reason (unverified)").unwrap();
+    assert!(facts < words, "{html}");
+    assert!(!html.contains("Reason: Address"), "{html}");
     // Relayed words and a question form confirm nothing.
     let relay = run.serve_as(
         "owner-chat",

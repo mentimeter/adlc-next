@@ -27,6 +27,7 @@ fn the_contract_states_the_page_confirmed_feedback_round() {
         "A difference at any step refuses `confirmation-stale` and writes nothing.",
         "The statement carries `Adlc-Actor: person` and `Adlc-Approval-Source: chat`.",
         "the request refuses `confirmation-content`.",
+        "The agent's reason comes last, after the checked facts, labelled `Agent's reason (unverified)`.",
         "A round from a chat page carries `Adlc-Approval-Source: chat`, and its round record has no `remote`.",
     ] {
         assert!(contract.contains(rule), "the contract must state: {rule}");
