@@ -664,6 +664,21 @@ pub const SPECS: &[Spec] = &[
         check: stack,
     },
     Spec {
+        file: "gate/test-growth.jsonl",
+        id_prefix: "growth.",
+        fields: &[
+            req("old", Ty::Str),
+            req("new", Ty::Str),
+            req("expect", Ty::Bool),
+        ],
+        check: |v| {
+            if v["old"] == v["new"] && v["expect"] == true {
+                return Err("an unchanged file is never growth".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "evidence/patch-id.jsonl",
         id_prefix: "patch-id.",
         fields: &[
@@ -1535,6 +1550,7 @@ const SIGNAL_IDS: &[&str] = &[
     "wide-change",
     "lint-ignore",
     "gate-policy-change",
+    "removal",
 ];
 
 /// A rule pack choice: either the active packs or a refusal.

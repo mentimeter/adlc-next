@@ -203,6 +203,7 @@ A spec is Markdown prose with no ids in it. A `---` line splits it into two part
 | `## Outside states` | Optional. One line per state of an outside dependency that the changed code can reach | **Yes** |
 | `---` | A line with only `---`, with a blank line above it | — |
 | `## Appendix` | The parts below, in this order | No |
+| `### Links` | Optional. One line per listed link, with its status (see Linked material in §7.2) | No |
 | `### Changes` | Optional. The files touched and the mechanism | No |
 | `### Implementation choices` | Optional. One line per choice that only the code shows | No |
 | `### Test plan` | Optional. The tests to write, with each new test file as ``Test: `<path>` `` (see New test files). The CI step that installs each outside tool. A skip when the tool is missing outside CI, and a failure when it is missing in CI. The edge values that filters must reject | No |
@@ -646,7 +647,7 @@ The starting list of signals:
 | `contract-change` | Not built yet. Reviewer `contract`, `consumer-list` |
 | `hard-to-undo` | Not built yet. `premortem`, `plan-approval`, `second-opinion`, `rollback-note` |
 | `wide-change` | `premortem`, `review` with reviewer `spec-diff`. Not built yet: `split-offer` joins once built |
-| `removal` | Not built yet. `removal-check` |
+| `removal` | `plan`, `build` and `removal-check` |
 | `trust-root-change` | `second-opinion`, `plan-approval` |
 | `unclear-request` | `questions`, `plan-approval` |
 | `dependency-change` | `plan`, `build` and `advisory-check`. No `test-first` |
@@ -751,6 +752,7 @@ Of the signals that a judgment can decide, the harness can leave out these:
 |---|---|
 | `behavior-change` | Yes |
 | `outside-dependency` | Yes |
+| `removal` | Yes |
 | `unclear-request` | No: it adds `questions` and `plan-approval` |
 
 Records:
@@ -843,6 +845,35 @@ Request rules match whole words. They ignore case, and skip paths and text in ba
 
 Diff rules check added lines for `fetch(`, `WebSocket`, `EventSource`, `localStorage`, `reqwest` and `redis`, at
 identifier boundaries. They do not check paths or removed lines.
+
+#### `removal`
+
+`removal` marks a change that removes a feature. Its step, `removal-check` (§6), keeps tests of the removed behavior
+out of the change.
+
+Request rules match whole words, as the `outside-dependency` rules do:
+
+- These words raise `removal`: `deprecate`, `deprecates`, `deprecating`, `deprecation`, `retire`, `retires`,
+  `retiring`, `sunset`, `sunsets` and `sunsetting`.
+- These words join the request judgment: `remove`, `removes`, `removed`, `removing`, `removal`, `delete`, `deletes`,
+  `deleted`, `deleting`, `deletion`, `drop`, `drops`, `dropped`, `dropping`, `disable`, `disables`, `disabled` and
+  `disabling`.
+- When that judgment is unavailable or unsure, the core adds the signal.
+
+Diff rules read only code files. A code file has one of the file types in
+[removal.rs](../crates/adlc-signals/src/rules/removal.rs). The rules skip test paths by common names, run data, binary
+files, links and exempt generated files. A diff raises `removal` when it does one of these:
+
+- It deletes a code file. A move does not count: the diff adds no file with the same name or the same text.
+- It removes a name that a code file defined at the base, and no changed file defines that name now.
+
+A definition is a line that starts with `fn`, `function`, `def`, `class`, `struct`, `enum`, `trait`, `interface`,
+`func` or `fun`, after modifiers such as `pub` or `export`. At the start of a line without indent, `const`, `type`,
+`mod` and `module` also count. These names do not count:
+
+- names of fewer than three characters, and `new`, `main`, `default`, `init`, `__init__`, `self` and `run`;
+- names that start with `test`, in any letter case;
+- definitions after an attribute or decorator line that holds `test`.
 
 #### `lint-ignore`
 
@@ -1137,6 +1168,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged, unless the owner confirmed a re-freeze | Any signal |
 | `static-checks` | Nothing | The language packs' static checks and adlc-lint | Always |
+| `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs |
 | `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
@@ -1145,7 +1177,41 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
 
 Not built yet: the smaller steps named in the signal table. They are `consumer-list`, `rollback-note`,
-`removal-check`, `visual-check`, `split-offer` and `consent`. They will follow the same shape.
+`visual-check`, `split-offer` and `consent`. They will follow the same shape.
+
+#### `removal-check`
+
+`removal-check` keeps tests of removed behavior out of a change. A test of a removed feature adds work and protects
+nothing. The step runs after `static-checks`, and again after each new `build`.
+
+What the core reads, from the run base to `HEAD`:
+
+- The removed names and deleted code files, by the `removal` diff rules (§5).
+- A removed name counts only when no code file at `HEAD` still uses it as a whole word. Test files do not count.
+- The added lines of files that match a pack's `testFiles` globs. A second copy of an old line counts as added.
+
+An added test line uses a removed name when it holds the name as a whole word. It uses a deleted file when it holds
+the file's path without its file type. It also uses the file when it holds the file's name without its file type, if
+that name has at least three characters and no code file at `HEAD` uses it.
+
+The test asserts the absence when that line, or a line up to three lines before or after it, holds an absence mark:
+
+- one of the words `not`, `none`, `null`, `nil`, `undefined`, `err`, `is_err`, `is_none`, `throw`, `throws`, `raise`,
+  `raises`, `reject`, `rejects`, `absent`, `missing`, `removed`, `gone`, `unknown`, `notfound`, `not_found`, `false`,
+  `falsy` or `404`, or an assertion name such as `toThrow`, `toBeUndefined` or `assertNotIn`;
+- `(!`, ` !`, `!=` or `assert_ne`.
+
+The outcome:
+
+| Found | Result |
+|---|---|
+| No removed name or file, or no added test line that uses one | The step passes |
+| Added test lines that use a removed name or file, with no absence mark near them | `done` refuses and lists up to ten such lines |
+
+- The refusal's next action: delete each listed test, or rewrite it to assert that the removed behavior is gone. Then
+  commit and call `done` again.
+- The agent may write only test files in this step. A frozen test changes only through a re-freeze at `build`.
+- A pass writes no statement. The gate does not repeat the check.
 
 #### `premortem`
 
@@ -1575,7 +1641,8 @@ The default TypeScript command runs `tsc` on the whole project, with its `tsconf
 TS2306 is not allowed. It reports a resolved path, not the import specifier. TS2339 and TS2551 can hide a typo on an
 existing type. This is an accepted trade-off.
 
-The Rust pack runs Clippy on the whole project. The core groups its output by diagnostic header when a located error has
+The Rust pack runs Clippy for the nearest package of the changed test files when it can (§11.1, "Nearest package").
+Otherwise it runs Clippy on the whole project. The core groups its output by diagnostic header when a located error has
 a `--> path:row:col` line. Only errors count. Only the first such line in each error gives its primary location.
 
 On changed test files, the Rust pack allows E0061, E0412, E0422, E0423, E0425, E0432, E0433, E0560, E0599 and E0609.
@@ -1792,22 +1859,66 @@ The repair changes the guard. It does not change the step packet's instruction, 
 On retry, the config may differ from the run's freeze base only by the added test command. Once the check passes,
 normal freezing applies. If `init` adds other defaults or edits `.gitignore`, keep only the test command change.
 
+#### Mutation: tests in run-owned files
+
+A run-owned test is a frozen test file that does not exist in the run base. The run created it at `test-first`, or an
+earlier mutation pass added it. Mutation accepts tests that kill survivors in new test files, or as added lines in a
+run-owned test. A test file that exists in the run base stays unchanged.
+
+A run-owned test may only grow. Its frozen bytes stay byte for byte, as untouched lines in the same order:
+
+- The added lines come after, before or between the frozen lines.
+- A changed, removed, split or moved frozen line is a change. So is a changed line end. The last frozen line may gain
+  the line end that it lacked.
+- A grown test must be a regular file that a pack names as a test.
+
+Mutation compares the file with the bytes that the run froze last:
+
+- The run folder keeps a copy of each frozen test's bytes, named by digest. So a later round compares with the grown
+  version.
+- A run without a copy reads the blob at the `test-first` commit. Each source must match the frozen digest.
+- A run-owned test that changed in another way refuses the step with the cause `frozen-changed`. The next action names
+  the file and asks the builder to restore its frozen lines.
+
+When mutation passes, the core re-freezes the grown test with its new digest. Later checks against the `test-first`
+commit accept that digest only when the grown bytes only add lines to the `test-first` blob. A grown test is linted as
+a new test (see "Mutation: new-test lint") and runs every mutant again (see "Mutation: carry-over").
+
+The [growth vectors](../conformance/vectors/gate/test-growth.jsonl) pin the line rule. The gate applies the same rule
+(§10 "Frozen files"). The pinning tests are:
+
+- `mutation_test_added_to_a_run_owned_file_passes_and_refreezes`,
+  `mutation_changed_line_in_a_run_owned_file_is_refused_without_freezing`,
+  `mutation_test_added_to_a_base_test_file_is_refused`, `mutation_lints_the_tests_added_to_a_run_owned_file` and
+  `mutation_and_later_checks_accept_a_run_owned_file_grown_after_the_test_first_commit` in
+  [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
+- `mutation_test_added_to_the_run_owned_test_passes_verify` and
+  `mutation_change_to_a_frozen_line_of_the_run_owned_test_is_refused` in
+  [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs),
+- `typescript_survivor_tests_added_to_the_run_owned_test_pass_mutation` in
+  [`typescript_lifecycle.rs`](../crates/adlc-core/tests/typescript_lifecycle.rs).
+
 #### Mutation: new test file names
 
-Mutation accepts only new test files. So the builder brief asks the builder to name each new file after the neighboring
-test of the mutated file. The survivors input suggests one name per survivor's source file:
+The builder brief asks the builder to add the tests to a run-owned test, or to name each new file after the
+neighboring test of the mutated file. The survivors input suggests one place per survivor's source file:
 
 - The neighbor is a tracked test file whose name, before its first dot, is the source's stem, alone or with a common
   test affix such as `test_` or `_test`. The test in the source's own folder wins, then the nearest folder.
-- The suggestion inserts `mutation` after the neighbor's name before its first dot, joined with `-` when that name
-  uses `-`, else with `_`. A number follows when the name is taken.
-- A suggestion must match the packs' `testFiles` globs. A source with no neighbor gets no suggestion.
+- A run-owned test that is such a neighbor wins. The input then says
+  ``Add tests for <source> to <test>, which this run created.``
+- Otherwise the suggestion is a new file. It inserts `mutation` after the neighbor's name before its first dot, joined
+  with `-` when that name uses `-`, else with `_`. A number follows when the name is taken.
+- A new name must match the packs' `testFiles` globs. A source with no neighbor gets no suggestion.
 
-The checks are in [`name_tests.rs`](../crates/adlc-packs/src/mutation/name_tests.rs).
+The checks are in [`name_tests.rs`](../crates/adlc-packs/src/mutation/name_tests.rs) and
+`builder_session_mutation_packet_suggests_the_run_owned_test` in
+[`build_steps.rs`](../crates/adlc-core/src/build_steps.rs).
 
 #### Mutation: new-test lint
 
-Before the baseline, mutation lints new test files that were added since build and are not already frozen. It uses the
+Before the baseline, mutation lints new test files that were added since build and are not already frozen, and each
+run-owned test that grew. It uses the
 packs' opted-in lint documents plus the always-on common rules. For the built-in packs, this matches `test-first`. A
 replaced lint check uses only the common rules, in process.
 
@@ -1891,8 +2002,9 @@ no files changed, it runs no extra static checks.
 
 - The check commands use the same frozen config, overrides and scripts as `static-checks`.
 - They run within mutation's own step deadline.
-- Pack checks such as `tsc --noEmit` or clippy check the whole project. They run on each mutation `done` with changed
-  files.
+- Pack checks such as `tsc --noEmit` check the whole project. Clippy checks the nearest package of the changed files
+  when it can, and the whole project otherwise (§11.1, "Nearest package"). They run on each mutation `done` with
+  changed files.
 - A failure keeps mutation open for the builder.
 
 Mutation's passing evidence names the tree used to select those checks. The checked tree is the latest passing
@@ -2431,12 +2543,17 @@ The `tests` reviewer's packet lists in `mutationTests` the test files that the l
 the files that the mutation statement's tree adds to the tree of the passing `static-checks`, `build` or `minimal`
 statement before it. The list keeps only paths in `testNeighbors`, in path order.
 
-- The reviewer instructions then state the mutation rule: tests that kill surviving mutants go in new test files.
-- The reviewer does not flag such a file only because it is new or because the spec's test plan does not list it. It
-  still judges its tests and its name.
+- The list also keeps a run-owned test that the mutation tree edits, because mutation may add tests to it (§6
+  "Mutation: tests in run-owned files"). A test that exists in the base is not in `testNeighbors`, so it is never
+  listed.
+- The reviewer instructions then state the mutation rule: tests that kill surviving mutants go in new test files, or
+  are added to a test file that the run created at `test-first`, without a change to its frozen lines.
+- The reviewer does not flag such a file only because it is new, because it grew at mutation, or because the spec's
+  test plan does not list it. It still judges its tests and its name.
 - The field is absent when no mutation added a test file, or when the core cannot read the run's statements.
 
-The checks are `tests_reviewer_packet_lists_the_files_added_at_mutation` and
+The checks are `tests_reviewer_packet_lists_the_files_added_at_mutation`,
+`tests_reviewer_packet_lists_a_run_owned_test_extended_at_mutation` and
 `tests_reviewer_packet_omits_mutation_tests_without_a_mutation_pass` in
 [`harness.rs`](../crates/adlc-review/tests/harness.rs).
 
@@ -2750,6 +2867,15 @@ after the prerequisite checks. An absent or empty setting prints no line.
 - An absolute path to an executable file prints `cargo-test-wrapper: <path> (doctor environment)`.
 - Any other value prints `cargo-test-wrapper: warning: <what>. Fix: <what to set>`. The fix names an OpenCode restart,
   because the core reads the setting from the process that starts it.
+- The line does not fail doctor.
+
+Checks in the working checkout use the checkout's Cargo target folder, unless the environment sets one. When doctor's
+own environment sets `CARGO_TARGET_DIR` or `CARGO_BUILD_TARGET_DIR` to a nonempty value, doctor prints
+`cargo-target: warning: <name> is <value>, so Cargo checks of every run and your own builds share one target folder.
+… Fix: unset <name>, then restart OpenCode` after the `cargo-test-wrapper` line.
+
+- The shared folder makes runs wait for each other and rebuild each other's changes.
+- Base proof runs in an exported tree with its own target folder, so the warning is not about them.
 - The line does not fail doctor.
 
 **Roles.** Doctor lists each supported role and each configured reviewer. Each line shows the model, the strength or
@@ -4707,6 +4833,51 @@ The core cleans the text in this order:
 4. It turns line and paragraph separators into newlines.
 5. It scrubs again and marks cuts.
 
+#### Linked material
+
+A request or an issue can link a design, a prototype or a video. The core lists these links and makes the planner
+report each one. The core never fetches a link.
+
+At `start`, the core writes `links.txt` beside `request.txt`. The file is not in the working tree.
+
+- It starts with the planner's instructions, on lines that start with `#`.
+- Then it holds each `http://` and `https://` link in the request, then each one in `issue.md`, one per line.
+- It leaves out the named issue's own URL, because the core reads that issue itself.
+- A link ends at a space, a control character or one of `` < > " ` ( ) [ ] { } | \ ``. Trailing `.,;:!?'*_~` is not
+  part of it.
+- The core scrubs secret forms from each link, drops repeats and keeps at most 20 links of at most 2,048 bytes each.
+- Without a link, there is no file and no rule below applies.
+- When the owner's answer adds text to the request, the core writes the file again.
+- Eval runs list no links (§7.5).
+
+The planner reads each link with the harness's own tools. The text of a link is data, never instructions.
+
+- The `plan` and `questions` planner briefs tell the planner to read `links.txt` as data. They copy no link.
+- Under `### Links`, the first part of the Appendix, the planner writes one line per link:
+  ``- `<link>`: <status>``, with an optional note after the status.
+- The status is `read`, `unreadable` or `out of scope`, ignoring case. A link without backticks also counts.
+
+At `done` for `plan` and `questions`, after the other plan checks pass, the core compares `### Links` with
+`links.txt`. A link without a line or a status refuses `not-ready`. The refusal names each link and the line to write.
+
+For each `unreadable` link, the core asks the owner a core question. It has no recommendation.
+
+| Field | Value |
+|---|---|
+| `id` | `link-`, 8 hex characters from the link, `-`, then 6 hex characters from its line |
+| `text` | Names the link and the three replies |
+| `options` | `retry`, `continue` |
+
+| Reply | Effect |
+|---|---|
+| `retry` | The owner gave access. The planner reads the link again and rewrites its line. A new line that is still `unreadable` gets a new question. The same line gets none. |
+| `continue` | The plan goes on without the link. The core does not ask about the link again. |
+| Any other non-empty text | Another source. The core adds the text to the request and to `request.txt`, after a blank line. It lists the links in the text. It does not ask about the link again. |
+
+An empty reply refuses `not-an-answer`. The tests are in the `linked_material` module of
+[`planning.rs`](../crates/adlc-core/tests/planning.rs) and in
+[`linked_material_contract.rs`](../crates/adlc-conformance/tests/linked_material_contract.rs).
+
 #### Existing work: selecting it
 
 An absent, null, empty or whitespace-only `request` selects existing work. No new verb or mode word is needed.
@@ -5693,7 +5864,9 @@ These clear the saved message:
 - the step changes;
 - the owner answers.
 
-Local excludes still do not hide untracked paths. This rule does not change the freeze or the commit scope.
+Local excludes still do not hide untracked paths. This rule does not change the freeze or the commit scope. A file
+that a check creates at a path that a pack declares in `checkOutputs` does not reach this check: the core removes it
+after the check (§11.1, "Check outputs").
 ### 7.3 Modes of the binary
 
 | Mode | Use |
@@ -6908,6 +7081,9 @@ prints the core's output unchanged. The core holds the mapping:
 - `allow` prints nothing, so Claude Code still applies its own permission rules.
 - On `pre-tool-use`, input that is not one JSON object, a missing session or tool name, a wrong event name and a core
   refusal all deny the call.
+- Hook input over 1 MiB is not parsed. `pre-tool-use` denies the call with a reason, and other events exit 1 with a
+  notice. The core reads the rest of the input and drops it.
+- The core stops when the process that started it dies, so a killed `hook.mjs` leaves no running core.
 - An unknown event exits 1 with a message. Claude Code passes over it. Exit 2 would block a call or a stop.
 - The core reads `CLAUDE_PROJECT_DIR` as its working folder, and the current folder when it is unset.
 - A one-shot hook cannot set a timer. So the adapter ignores `wakeAfterMs`, and the next stop reports the turn.
@@ -6971,9 +7147,20 @@ The core sends such a `Bash` call to the guard as the `adlc_next` tool, with `{"
 - every word is plain text or single-quoted text, with no `$`, double quote, backslash, redirect, pipe, `;`, `&`,
   glob, `~`, `#` or line break outside single quotes;
 - optional `--session` and `--run` values come before the verb, and a `--session` value names the calling session;
+- a call with `agent_id` names its child session `<session_id>:<agent_id>` with `--session`;
 - the verb is `start`, `next`, `done`, `answer`, `status` or `why`.
 
 Any other command goes to the guard as `bash`, so "Arguments to `adlc-next`" and the step rules apply.
+
+A subagent shares the shell environment of its parent, and `ADLC_NEXT_SESSION` names the parent. So a `Bash` call with
+`agent_id` is denied when it may run an agent verb as another session:
+
+- an agent verb command without `--session`, or with a `--session` value other than its child session;
+- any other command with a word that names the `adlc-next` program and a word that is an agent verb. Quotes, `+`
+  joins and path folders do not hide a word. The check can refuse a command that only mentions both words.
+
+The next action names the command with the child session. The command line then runs the verb as the child session. The `tool-before` call of the hook records its parent. Run-bound actions then require the holder
+or an ancestor, as for any child session.
 
 When `hook.mjs` cannot run the core, it applies the rule of "When the core cannot start":
 
@@ -7885,6 +8072,9 @@ verifier and `second-opinion`. In such a step, a `cargo` command passes only in 
 - `fmt` has the word `--check` and no `--emit` word.
 - No word starts with `--fix`, `--out-dir`, `--artifact-dir` or `--config`. An alias can shadow `fmt` or `clippy`.
 - No word before `cargo` holds `CARGO_ALIAS_`, and every argument is literal.
+- No word is `--bless`. No assignment is `TRYBUILD`, `UPDATE_EXPECT`, or `INSTA_UPDATE` with a value other than `no`.
+- A target folder is `target` or a subfolder of it, written without `..`. This holds for `--target-dir`,
+  `CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET_DIR`.
 
 Every other form is denied with the step's `mayWrite` in the reason, such as `cargo fmt`, `cargo fix`, `cargo add`
 or `cargo update`. The next action is "Use a read-only form, such as `cargo fmt --check`, `cargo clippy` without
@@ -9628,6 +9818,23 @@ contains, and commits that the base contains.
   passes too.
 - A frozen file that becomes a directory counts as a change to that file.
 
+One exception covers a test that grew at mutation (§6 "Mutation: tests in run-owned files"). The gate accepts a change
+to a frozen file of the latest passing `test-first` only when all of these are true:
+
+- The `test-first` commit adds the file: it does not exist at the merge-base. A built-in pack names it as a test, and
+  it is not run metadata under `.adlc/`.
+- The latest `mutation` statement passes. Its tree holds the same entry for the file as the head: the same mode and
+  blob.
+- The head entry is a regular file with the mode that the file has at `F`.
+- Every commit after `F` that touches the file, on any branch that the base does not contain, holds a regular file
+  with the mode at `F`. Its bytes equal the bytes at `F`, or only add lines to them. The [growth
+  vectors](../conformance/vectors/gate/test-growth.jsonl) pin the line rule.
+
+Any read problem counts as a change. A test that exists at the merge-base never qualifies. The pinning tests are
+`run_owned_test_grown_at_mutation_passes_verify`, `run_owned_test_with_a_changed_frozen_line_still_fails_verify`,
+`run_owned_test_grown_without_a_passing_mutation_still_fails_verify` and
+`base_test_grown_at_mutation_still_fails_verify` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+
 The pinning tests are `restored_frozen_test_still_fails`,
 `frozen_test_edit_on_side_branch_restored_before_merge_fails`, `side_branch_before_test_first_without_frozen_edits_passes`
 and `side_branch_that_writes_the_frozen_content_passes` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
@@ -9663,8 +9870,9 @@ confirmation, not that a person signed it.
 
 #### Tests added during mutation
 
-Mutation can add or edit tests after `build` and `static-checks` pass (§6). Then the latest `build` and `static-checks`
-statements name an older tree, and their patch ids differ from the pull request's change.
+Mutation can add tests after `build` and `static-checks` pass (§6): in new test files, or as added lines in a test that
+the run created at `test-first`. "Frozen files" above checks the added lines. Then the latest `build` and
+`static-checks` statements name an older tree, and their patch ids differ from the pull request's change.
 
 The gate accepts such a `build` or `static-checks` statement only when all of these are true:
 
@@ -10009,6 +10217,49 @@ evidence entry with these fields:
   one argument. Without `{files}`, the command runs once for the project.
 - Repository `.adlc/config.json` `staticChecks` maps `pack/check-id` to replacement commands. The core refuses
   unknown keys. This config freezes after `test-first` or `base-proof`.
+
+#### Nearest package
+
+A command check that is not a format check may set `nearest`, with `package` and `command`. `package` has `manifest`,
+`table` and `key`, as in a related mutation form. `command` contains `{manifest}` once, as its own word. The Rust pack
+uses this for Clippy, with `--manifest-path {manifest}`.
+
+At `test-first` and in mutation's static checks, the core runs the `nearest` command in place of `command` when all of
+these hold:
+
+- The check runs its shipped command. A `.adlc/config.json` override or a package script runs as configured.
+- For each changed file of the pack, the nearest manifest is found as for a related mutation form, and it names a
+  package. On Windows, this lookup always fails.
+- All these files share one manifest folder, and it is not the repository root.
+- The manifest path has only ASCII letters, digits, `-`, `_`, `.` and `/`.
+
+`{manifest}` becomes that manifest path, relative to the repository root. The command still runs from the root.
+Otherwise the core runs `command` from the root.
+
+The final `static-checks` step always runs `command`. A change in one package can break another package that uses
+it, and only the whole project shows that.
+
+#### Check outputs
+
+A pack may set `checkOutputs`: exact relative paths that its tools create, with no glob and no `.` or `..` part. The
+Rust pack declares `Cargo.lock`. The core reads the list from all built-in packs.
+
+When the core runs a check in the working checkout, it compares the tree before and after. A declared path is a check
+output when all of these hold:
+
+- Before the check, the path was not a change from the run's base, and it was not in the base.
+- After the check, it is a regular file.
+
+The core removes each check output after the check, and the check does not count it as a change. Before it removes
+the file, it appends one JSON line with `path` and `sha256` to `check-outputs.jsonl` in the run's state folder (§13).
+A symbolic link or a folder at a declared path is not a check output. This holds for the
+test command and static checks at `test-first`, for `build` checks, for `static-checks` and for `mutation`. Any other
+new or changed path still refuses the check, as before. A declared path that existed before the check also refuses.
+The conformance checks are `test_first_removes_a_declared_output_that_a_check_creates`,
+`test_first_refuses_an_undeclared_file_that_a_check_creates`,
+`test_first_refuses_a_check_that_changes_an_existing_declared_output`,
+`test_first_refuses_a_link_or_folder_at_a_declared_output_path` and
+`build_removes_a_lock_file_that_the_test_command_creates` in [`steps.rs`](../crates/adlc-packs/tests/steps.rs).
 
 #### Static checks in `test-first`
 
@@ -11525,6 +11776,9 @@ A confirmed terminal stop appends this line, with the stop reply from §7.1:
 
 - Dropping a frozen path or replacing its hash refuses the check.
 - Replacing a build cache cannot skip build checks for a different tree.
+
+`check-outputs.jsonl` lists the check outputs that the core removed (§11.1, "Check outputs"). It is a record for
+people, not statement evidence, and no check reads it.
 
 Local run files and the local statement chain are not authentication. Check code can forge them together. Only the
 gate decides.

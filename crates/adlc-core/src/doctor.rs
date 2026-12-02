@@ -554,6 +554,18 @@ fn cargo_test_wrapper_line(value: Option<OsString>) -> Option<String> {
     Some(format!("cargo-test-wrapper: {text} (doctor environment)"))
 }
 
+/// The doctor line for a Cargo target folder that the environment fixes. Checks in every
+/// checkout then share one folder. `None` when neither variable is set.
+fn cargo_target_line(env: impl Fn(&str) -> Option<OsString>) -> Option<String> {
+    let (name, value) = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"]
+        .into_iter()
+        .find_map(|name| Some((name, env(name).filter(|value| !value.is_empty())?)))?;
+    Some(format!(
+        "cargo-target: warning: {name} is {}, so Cargo checks of every run and your own builds share one target folder. They wait for each other and rebuild each other's changes. Fix: unset {name}, then restart OpenCode",
+        value.to_string_lossy()
+    ))
+}
+
 fn executable(path: &Path) -> bool {
     let Ok(metadata) = path.metadata() else {
         return false;
@@ -1161,6 +1173,9 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
     )) {
         writeln!(out, "{line}")?;
     }
+    if let Some(line) = cargo_target_line(|name| std::env::var_os(name)) {
+        writeln!(out, "{line}")?;
+    }
     // Completion never fails doctor and never edits a shell startup file.
     let env = |name: &str| std::env::var(name).ok();
     let completion = crate::completion::install(&crate::completion::Home {
@@ -1215,6 +1230,10 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
                 "human-gates: missing: {} Fix: {}",
                 error.message, error.next
             )?,
+        }
+        for line in crate::run_attention::lines(&repo.top, &repo.common_dir, repo.branch.as_deref())
+        {
+            writeln!(out, "{line}")?;
         }
         writeln!(
             out,
@@ -1560,6 +1579,31 @@ mod tests {
             let line = cargo_test_wrapper_line(Some(plain.into_os_string())).unwrap();
             assert!(line.contains("is not an executable file"), "{line}");
         }
+    }
+
+    #[test]
+    fn cargo_target_line_warns_only_for_a_shared_target_folder() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| OsString::from(value))
+            }
+        };
+        assert_eq!(cargo_target_line(env(&[])), None);
+        assert_eq!(cargo_target_line(env(&[("CARGO_TARGET_DIR", "")])), None);
+        let line = cargo_target_line(env(&[("CARGO_TARGET_DIR", "/shared/target")])).unwrap();
+        assert!(
+            line.starts_with("cargo-target: warning: CARGO_TARGET_DIR is /shared/target,"),
+            "{line}"
+        );
+        assert!(
+            line.ends_with("Fix: unset CARGO_TARGET_DIR, then restart OpenCode"),
+            "{line}"
+        );
+        let line = cargo_target_line(env(&[("CARGO_BUILD_TARGET_DIR", "/t")])).unwrap();
+        assert!(line.contains("CARGO_BUILD_TARGET_DIR is /t,"), "{line}");
     }
 
     #[test]

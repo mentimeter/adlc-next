@@ -1501,6 +1501,9 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
         &["correctness", "security"],
     ),
     ("steps.gate-policy-change-adds-approval", &[]),
+    ("steps.removal-adds-removal-check", &[]),
+    ("steps.removal-with-behavior", &["correctness", "tests"]),
+    ("steps.removal-check-not-built", &[]),
 ];
 
 #[test]

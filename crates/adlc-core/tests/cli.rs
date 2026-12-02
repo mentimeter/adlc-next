@@ -1283,3 +1283,75 @@ esac
         }
     }
 }
+
+#[test]
+fn hook_denies_input_over_the_cap_without_judging_it() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let repo = scratch_repo("cli-hook-cap");
+    let big = format!(
+        r#"{{"session_id":"s","tool_name":"Bash","tool_input":{{"command":"{}"}}}}"#,
+        "a".repeat(4 * 1024 * 1024)
+    );
+    let mut child = support::command()
+        .args(["hook", "pre-tool-use"])
+        .current_dir(&repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // The core drains the input, so the whole write succeeds.
+    stdin.write_all(big.as_bytes()).unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(
+        reply["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap()
+            .contains("1 MiB cap")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_stops_when_its_parent_dies() {
+    let repo = scratch_repo("cli-hook-orphan");
+    let fifo = repo.join("hook-in");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    if !made.is_ok_and(|status| status.success()) {
+        return;
+    }
+    // The shell starts the core with a stdin that never ends, prints its pid and exits.
+    let script = r#"sleep 20 > "$1" 2>/dev/null & "$2" hook stop < "$1" > /dev/null 2>&1 & echo $!; sleep 1"#;
+    let shell = support::command();
+    let out = std::process::Command::new("sh")
+        .args(["-c", script, "sh"])
+        .arg(&fifo)
+        .arg(BIN)
+        .current_dir(&repo)
+        .envs(shell.get_envs().filter_map(|(k, v)| v.map(|v| (k, v))))
+        .output()
+        .unwrap();
+    let pid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert!(!pid.is_empty(), "no pid from the shell");
+    let alive = || {
+        std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    let mut gone = false;
+    for _ in 0..50 {
+        if !alive() {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(gone, "the core kept running after its parent died");
+}

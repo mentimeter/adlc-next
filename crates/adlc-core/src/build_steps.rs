@@ -94,7 +94,7 @@ pub(crate) const EXISTING_REQUEST_BUILD_BRIEF: &str = concat!(
 );
 macro_rules! mutation_brief {
     ($label:literal, $task:literal) => {
-        concat!("Strengthen tests for run {run}. Keep implementation and frozen tests, .adlc/config.json and ticket.json unchanged. ", $task, "; name each one after the neighboring test of the mutated file, as the input suggests. Or give a reason for each in .adlc/changes/{run}/mutation.json. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done to rerun mutation. ", done_checks_note!(), " ", $label, ":\n{request}")
+        concat!("Strengthen tests for run {run}. Keep implementation and the frozen lines of tests, .adlc/config.json and ticket.json unchanged. ", $task, "; name each new test file after the neighboring test of the mutated file, as the input suggests. Or give a reason for each in .adlc/changes/{run}/mutation.json. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done to rerun mutation. ", done_checks_note!(), " ", $label, ":\n{request}")
     };
 }
 macro_rules! continue_mutation_brief {
@@ -108,19 +108,19 @@ macro_rules! continue_mutation_brief {
 // The survivors exist only once mutation ran; until then the brief carries the request.
 const MUTATION_BRIEF: &str = mutation_brief!(
     "Request",
-    "Mutation has not run yet. Call done to run it; if mutants survive, add tests in new test files to kill them"
+    "Mutation has not run yet. Call done to run it; if mutants survive, add tests that kill them to a test file that this run created at test-first, after or between its lines, or in new test files"
 );
 const SURVIVORS_MUTATION_BRIEF: &str = mutation_brief!(
     "Survivors",
-    "Add tests in new test files to kill the surviving mutants listed below"
+    "Add tests that kill the surviving mutants listed below to a test file that this run created at test-first, after or between its lines, or in new test files"
 );
 const CONTINUE_MUTATION_BRIEF: &str = continue_mutation_brief!(
     "Request",
-    "Mutation has not run yet. Call done to run it; if mutants survive, add tests in new test files to kill them"
+    "Mutation has not run yet. Call done to run it; if mutants survive, add tests that kill them to a test file that this run created at test-first, after or between its lines, or in new test files"
 );
 const CONTINUE_SURVIVORS_MUTATION_BRIEF: &str = continue_mutation_brief!(
     "Survivors",
-    "Add tests in new test files to kill the surviving mutants listed below"
+    "Add tests that kill the surviving mutants listed below to a test file that this run created at test-first, after or between its lines, or in new test files"
 );
 
 pub(crate) fn joined(dir: &std::path::Path, table: &StepTable) -> bool {
@@ -175,7 +175,7 @@ pub fn table() -> StepTable {
         Step { id: "test-first", instruction: concat!("Dispatch the builder to write a failing test for the approved plan. ", format_tests!(), "Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs the test.scopes commands that cover the change, or test.command, and freezes the test files. A skip needs tests.skipReason in the ticket. ", done_checks_note!()), may_write: steps::may_write_test_first(), why: "The test must fail for the missing behaviour before the implementation changes.", check: test_first, dispatch: Some(test_builder) },
         Step { id: "build", instruction: concat!("Dispatch the builder to change the implementation, not the frozen tests or test-command config. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs the test.scopes commands that cover the change, or test.command, and every Appendix check itself. ", done_checks_note!(), " When the builder returns, call next and follow that packet."), may_write: &["**"], why: "The core verifies the approved outcomes instead of trusting an agent's report.", check: build, dispatch: Some(builder) },
         Step { id: "static-checks", instruction: concat!("Call done to run the applicable language packs' static checks. If a check fails, dispatch the builder to fix it without changing frozen tests. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. ", done_checks_note!()), may_write: &["**"], why: "Every changed language gets its pack's static checks.", check: static_checks, dispatch: None },
-        Step { id: "mutation", instruction: concat!("Call done to run mutants on the lines this change adds or edits. If any survive, dispatch the builder to add tests that kill them in new test files, or to write a reason for each in `.adlc/changes/{run}/mutation.json`. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. ", done_checks_note!()), may_write: steps::may_write_mutation(), why: "Changed lines need tests that catch changed behaviour, or an explanation for each survivor.", check: mutation, dispatch: Some(mutation_builder) },
+        Step { id: "mutation", instruction: concat!("Call done to run mutants on the lines this change adds or edits. If any survive, dispatch the builder to add tests that kill them to a test file that this run created at test-first, or in new test files, or to write a reason for each in `.adlc/changes/{run}/mutation.json`. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. ", done_checks_note!()), may_write: steps::may_write_mutation(), why: "Changed lines need tests that catch changed behaviour, or an explanation for each survivor.", check: mutation, dispatch: Some(mutation_builder) },
     ]).expect("build steps have unique ids and short instructions")
 }
 fn test_builder(_: &CheckCtx) -> Option<Dispatch> {
@@ -1250,6 +1250,63 @@ mod tests {
             assert!(text.contains(required), "missing {required}: {text}");
         }
         assert!(crate::steps::word_count(&text) <= 300, "{text}");
+    }
+
+    #[test]
+    fn builder_session_mutation_packet_suggests_the_run_owned_test() {
+        let top = crate::testutil::temp_repo("builder-survivors-owned");
+        std::fs::create_dir(top.join("mutation")).unwrap();
+        let mutants = json!([{
+            "id":"synthetic-0","outcome":"survived","file":"src/lib.rs",
+            "line":1,"original":"true","replacement":"false"
+        }]);
+        std::fs::write(
+            top.join("mutation/result.json"),
+            json!({"mutants":mutants}).to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir(top.join("tests")).unwrap();
+        std::fs::write(top.join("tests/lib.rs"), "// synthetic test-first test\n").unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&top)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        git(&["add", "--", "tests/lib.rs"]);
+        // The run base is the empty tree, so the run created tests/lib.rs and froze it.
+        let empty = git(&["hash-object", "-t", "tree", "/dev/null"]);
+        std::fs::write(top.join("base"), empty.trim()).unwrap();
+        std::fs::write(
+            top.join("frozen.json"),
+            json!({"files":[{"path":"tests/lib.rs","sha256":"0".repeat(64)}]}).to_string(),
+        )
+        .unwrap();
+        let ctx = CheckCtx {
+            top: &top,
+            run: "T-00000000000000000000000000",
+            state_dir: &top,
+            answers: &[],
+            on_done: false,
+            eval: None,
+        };
+        let text = builder_packet(
+            &ctx,
+            "mutation",
+            true,
+            Some("test-first"),
+            false,
+            false,
+            "Synthetic request",
+        );
+        assert!(
+            text.contains("Add tests for src/lib.rs to tests/lib.rs, which this run created."),
+            "{text}"
+        );
+        assert!(!text.contains("New test file for src/lib.rs"), "{text}");
     }
 
     #[test]
