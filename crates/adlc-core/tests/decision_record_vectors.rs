@@ -22,6 +22,7 @@ fn decision_record_vectors_pass() {
             "stopped": stopped,
             "stoppedAt": case.value.get("stoppedAt"),
             "stoppedStep": case.value.get("stoppedStep"),
+            "decisionRecord": case.value.get("decisionRecord"),
             "refusedReplies": refused_replies(case.value.get("refusedReplies"), case.at()),
             "flail": {},
             "waiting_for": "agent",
@@ -38,6 +39,20 @@ fn decision_record_vectors_pass() {
         let bytes: Value = serde_json::from_slice(&decision_record::bytes(&st)).unwrap();
         if bytes != record {
             failures.push(format!("{}: bytes differ from the record", case.at()));
+        }
+        let digest = adlc_evidence::sha256(&decision_record::bytes(&st));
+        if let Some(expected) = case.value.get("sha256")
+            && expected != digest.as_str()
+        {
+            failures.push(format!("{}: got digest {digest}", case.at()));
+        }
+        // The core's own write record never enters the record.
+        if case.value.get("decisionRecord").is_some() {
+            let mut fresh = st.clone();
+            fresh.decision_record = None;
+            if decision_record::bytes(&fresh) != decision_record::bytes(&st) {
+                failures.push(format!("{}: decisionRecord changed the bytes", case.at()));
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

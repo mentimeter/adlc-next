@@ -2,6 +2,7 @@
 mod support;
 
 use adlc_core::{
+    decision_record,
     engine::Engine,
     git,
     state::{self, Question, RunStatus, WaitingFor},
@@ -94,6 +95,15 @@ fn confirmation_receives_structured_fields_without_parsing_text() {
 #[test]
 fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
     let (path, _, run) = setup("stop-state");
+    // The run folder is on the branch, so the stop commits the record.
+    std::fs::create_dir_all(path.join(format!(".adlc/changes/{run}"))).unwrap();
+    std::fs::write(
+        path.join(format!(".adlc/changes/{run}/spec.md")),
+        "# Spec\n",
+    )
+    .unwrap();
+    git(&path, &["add", "-A"]);
+    git(&path, &["commit", "-q", "-m", "Plan"]);
     let repo = git::discover(&path).unwrap();
     let dir = state::run_dir(&repo.common_dir, &run);
     let mut before = state::load(&repo.common_dir, &run).unwrap();
@@ -128,15 +138,105 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
     assert!(stopped_at >= stopping, "{stopped_at} < {stopping}");
     expected.stopped_at = Some(stopped_at);
     expected.stopped_step = Some("stub-one".into());
+    // After the stop, the core commits the decision record on the run branch.
+    let written = saved
+        .decision_record
+        .clone()
+        .expect("the stop writes the record");
+    let head = git_out(&path, &["rev-parse", "HEAD"]);
+    assert_eq!(written.commit, head.trim());
+    let record = decision_record::bytes(&saved);
+    assert_eq!(written.sha256, adlc_evidence::sha256(&record));
+    let committed = git_out(
+        &path,
+        &["show", &format!("HEAD:{}", decision_record::path(&run))],
+    );
+    assert_eq!(committed.as_bytes(), record);
+    let parsed: Value = serde_json::from_slice(&record).unwrap();
+    let last = parsed["decisions"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(last["kind"], "stop");
+    assert_eq!(last["step"], "stub-one");
+    assert_eq!(
+        git_out(&path, &["status", "--porcelain"]),
+        "",
+        "the tree stays clean"
+    );
+    expected.decision_record = Some(written.clone());
     assert_eq!(saved, expected);
     let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
-    let entry: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    let lines: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let written_event = &lines[lines.len() - 1];
+    assert_eq!(written_event["event"], "decision-record");
+    assert_eq!(written_event["moment"], "stop");
+    assert_eq!(written_event["outcome"], "written");
+    assert_eq!(written_event["commit"], json!(written.commit));
+    let entry = &lines[lines.len() - 2];
     assert!(entry["ts"].is_number());
     assert_eq!(
         entry["request"],
         json!({"op":"stop","session":"cli","run":run,"source":"terminal"})
     );
     assert_eq!(entry["reply"], reply);
+}
+
+#[test]
+fn a_failed_record_write_keeps_the_stop_and_logs_the_reason() {
+    // The branch has no commit, so the core cannot commit the record.
+    let (path, _, run) = setup("stop-record-unborn");
+    let repo = git::discover(&path).unwrap();
+    let dir = state::run_dir(&repo.common_dir, &run);
+    let reply = stop::stop(&repo, None, &mut Choice(true)).unwrap();
+    assert_eq!(reply["status"], "stopped", "{reply}");
+    let saved = state::load(&repo.common_dir, &run).unwrap();
+    assert_eq!(saved.status, RunStatus::Stopped);
+    assert_eq!(saved.decision_record, None);
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    let event: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(event["event"], "decision-record");
+    assert_eq!(event["outcome"], "failed");
+    assert!(
+        event["reason"].as_str().unwrap().contains("has no commit"),
+        "{event}"
+    );
+}
+
+#[test]
+fn a_stop_adds_no_run_folder_to_a_branch_without_one() {
+    let (path, _, run) = setup("stop-record-no-folder");
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "Base"]);
+    let head = git_out(&path, &["rev-parse", "HEAD"]);
+    let repo = git::discover(&path).unwrap();
+    let dir = state::run_dir(&repo.common_dir, &run);
+    stop::stop(&repo, None, &mut Choice(true)).unwrap();
+    assert_eq!(
+        git_out(&path, &["rev-parse", "HEAD"]),
+        head,
+        "no record commit"
+    );
+    let saved = state::load(&repo.common_dir, &run).unwrap();
+    assert_eq!(saved.decision_record, None);
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    let event: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(event["event"], "decision-record");
+    assert_eq!(event["outcome"], "skipped");
+}
+
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?} failed");
+    String::from_utf8(output.stdout).unwrap()
 }
 
 #[test]

@@ -245,6 +245,7 @@ pub(crate) fn stop_confirmed(
         }
         return Err(error);
     }
+    crate::decision_record::after_stop(repo, &mut st);
     Ok(reply)
 }
 

@@ -844,6 +844,7 @@ impl Engine {
                 .collect(),
         );
         persist(&dir, &st, &request, &reply, None)?;
+        crate::decision_record::after_stop(&repo, &mut st);
         Ok(reply)
     }
 
