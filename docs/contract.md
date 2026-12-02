@@ -7599,7 +7599,8 @@ start" below. The adapter has these duties:
 - With empty or whitespace-only arguments, the text depends on the branch. When the branch has no run and qualifies
   as existing work (§7.1), the text tells the agent to call `start` with no request. Otherwise it tells the agent to
   call `next` to resume.
-- A `command` reply includes `request` only when its arguments start a run here. It leaves `request` out for empty or
+- A `command` reply includes `request` only when its arguments start a run here, or when it asks the owner where the
+  request runs (§7.1, "The question"). It leaves `request` out for empty or
   whitespace-only arguments, for `bug-report`, for settings, and for a hand-off to a managed worktree (§7.1, "New work
   in a worktree").
 - `request` keeps the arguments word for word. The core does not trim them.
