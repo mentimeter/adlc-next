@@ -787,6 +787,8 @@ Records:
   subagent did. It is absent when no judge answered or no judgment was needed.
 - `signals.json` records `judge: "unavailable"` when `start` needed a judgment and had no provider route and no
   harness judge. The ticket records the same `judge` field once (§3).
+- `signals.json` records `outsideFacts` when no judge existed and the code facts in scope left out
+  `outside-dependency` (§5, "`outside-dependency`").
 - `log.jsonl` gets a `judge` event with `source: "harness"` for each harness judgment, at `start` and at `done`.
 - A signal that a harness verdict added has a reason that starts `harness judge:`.
 
@@ -832,8 +834,8 @@ The request text holds a Done-when list when both of these are true:
 
 Limits of this rule:
 
-- It applies only to `unclear-request`. `outside-dependency` follows the code facts in scope (§5,
-  "`outside-dependency`"). Every other undecided signal is added conservatively.
+- It applies only to `unclear-request`. Every other undecided signal is added conservatively, as before.
+- Without a judge, the code facts in scope decide `outside-dependency` by their own rule (§5, "`outside-dependency`").
 - A provider route or a harness judge still decides `unclear-request`. A harness `none` still cannot leave it out.
 - The planner can still raise `unclear-request` with open questions or its own hint.
 
@@ -921,7 +923,7 @@ Without a judge, the code facts in scope decide that judgment. "No judge" means 
 The scope is the files that `start` can read for the change:
 
 - Each path that the request names and that exists in the worktree. A path holds a `.` or a `/`. It is relative,
-  has no `..` part and is not under `.adlc/changes/`.
+  has no `..` part and is not under `.adlc/changes/`. It must resolve inside the worktree.
 - For a named folder, each file in it that git tracks or that git does not ignore.
 - For existing work, each changed file that is not binary, with its new text.
 
@@ -931,12 +933,13 @@ client such as `reqwest` or `redis` counts too.
 | Code facts | Result |
 |---|---|
 | A file names an outside dependency | The signal is raised from `request`, with the reason `no judge: <path> names an outside dependency.` It is a rule, so the planner cannot retract it. |
-| The scope has files, and none names an outside dependency | The signal is left out. The diff rule still adds it when the change adds such a line. |
+| The scope has files, and none names an outside dependency | The signal is left out. `signals.json` records why in `outsideFacts`, such as `no judge: scope read (2 files), no outside dependency found.` The diff rule still adds the signal when the change adds such a line. |
 | The scope has no file | The signal is added. The reason names the cause (§5, the reasons table). |
 | The scope cannot be read | The signal is added. The reason names the cause. |
 
-The scope cannot be read when a file read or the git file list fails, when a path in scope is a symbolic link or not
-a regular file, or when the scope holds more than 2,000 files or 16 MiB. The vectors in
+The scope cannot be read when a file read or the git file list fails, when a path in scope is a symbolic link, is not
+a regular file or resolves outside the worktree, when the request names more than 50 paths that exist, or when the
+scope holds more than 2,000 files or 16 MiB. The vectors in
 `conformance/vectors/signals/rules.jsonl` with `scopeFiles` or `scopeUnreadable` pin these results.
 
 Diff rules check added lines for `fetch(`, `WebSocket`, `EventSource`, `localStorage`, `reqwest` and `redis`, at

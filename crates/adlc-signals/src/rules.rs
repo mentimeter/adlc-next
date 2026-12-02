@@ -448,7 +448,10 @@ pub fn request_paths(text: &str) -> Vec<String> {
 /// A scope that the core could not read, or that holds no file, has no facts. Then `outside-dependency` stays
 /// undecided, so the missing judgment adds it, and a raised signal records the cause. The raised signal comes first,
 /// so its reason is the one that the run keeps. Every other undecided signal stays and is added conservatively.
-pub fn without_judge(text: &str, outcome: &mut RuleOutcome, scope: &ScopeFacts) {
+///
+/// Returns the reason why `outside-dependency` is left out, when the code facts leave it out. The run records it,
+/// so a person can see why the signal is absent.
+pub fn without_judge(text: &str, outcome: &mut RuleOutcome, scope: &ScopeFacts) -> Option<String> {
     if done_when_list(text) {
         outcome
             .undecided
@@ -459,7 +462,7 @@ pub fn without_judge(text: &str, outcome: &mut RuleOutcome, scope: &ScopeFacts) 
         .iter()
         .any(|u| u.id == SignalId::OutsideDependency)
     {
-        return;
+        return None;
     }
     let clean =
         |text: &str| -> String { text.chars().filter(|c| !c.is_control()).take(200).collect() };
@@ -480,13 +483,22 @@ pub fn without_judge(text: &str, outcome: &mut RuleOutcome, scope: &ScopeFacts) 
                 Some((path, _)) => {
                     format!("no judge: {} names an outside dependency.", clean(path))
                 }
-                None => return,
+                None => {
+                    let count = match files.len() {
+                        1 => "1 file".to_string(),
+                        n => format!("{n} files"),
+                    };
+                    return Some(format!(
+                        "no judge: scope read ({count}), no outside dependency found."
+                    ));
+                }
             }
         }
     };
     outcome
         .raised
         .push(signal(SignalId::OutsideDependency, Source::Request, reason));
+    None
 }
 pub fn plan_rules(questions: &[String], signals: &[Signal]) -> Vec<Signal> {
     if !questions.is_empty() || signals.iter().any(|s| s.id == SignalId::UnclearRequest) {

@@ -39,6 +39,9 @@ pub struct RunSignals {
     /// The judgment signals that the planner retracted, with its reasons (§5).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retracted: Vec<adlc_signals::retract::Retraction>,
+    /// Why `outside-dependency` is absent when no judge existed and the code facts in scope left it out (§5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_facts: Option<String>,
     /// The run whose ticket the branch carried at `start` (§3, "The stack parent").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stack_parent: Option<String>,
@@ -1725,6 +1728,7 @@ pub(crate) fn start(
     };
     // A provider route wins. Without one, the harness answers when the adapter can dispatch it.
     let harness = harness.filter(|_| route.is_none());
+    let mut outside_facts = None;
     if route.is_none() && harness.is_none() {
         let scope = if request
             .undecided
@@ -1739,7 +1743,7 @@ pub(crate) fn start(
         } else {
             adlc_signals::ScopeFacts::Read(vec![])
         };
-        adlc_signals::without_judge(&st.request, &mut request, &scope);
+        outside_facts = adlc_signals::without_judge(&st.request, &mut request, &scope);
     }
     let start_judge = (judge_request || judge_diff)
         .then(|| match (&route, harness) {
@@ -1794,6 +1798,7 @@ pub(crate) fn start(
             .then(|| UNAVAILABLE_JUDGE.to_string()),
         start_judge,
         retracted: vec![],
+        outside_facts,
         stack_parent,
     };
     crate::engine::check_start_git_deadline(adlc_evidence::git_deadline().is_some())?;
@@ -1831,7 +1836,9 @@ pub(crate) fn start(
     Ok(notice)
 }
 
-/// The most files and bytes that the no-judge scope read takes. A larger scope fails closed.
+/// The most paths that the no-judge scope read takes from the request text, and the most files and bytes that it
+/// reads. A larger scope fails closed.
+const SCOPE_PATHS: usize = 50;
 const SCOPE_FILES: usize = 2000;
 const SCOPE_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -1856,12 +1863,24 @@ fn scope_facts(top: &Path, request: &str, existing: Option<&Diff>) -> adlc_signa
         }
         Ok(())
     };
+    // Request text is untrusted. Each path must resolve inside the worktree, also through a linked parent folder.
+    let root = std::fs::canonicalize(top).map_err(|e| format!("the worktree: {e}"));
+    let inside = |path: &str| -> Result<(), String> {
+        let root = root.as_ref().map_err(Clone::clone)?;
+        let real = std::fs::canonicalize(top.join(path)).map_err(|e| format!("{path}: {e}"))?;
+        if real.starts_with(root) {
+            Ok(())
+        } else {
+            Err(format!("{path} resolves outside the worktree"))
+        }
+    };
     let read = |path: &str| -> Result<String, String> {
         let full = top.join(path);
         let meta = std::fs::symlink_metadata(&full).map_err(|e| format!("{path}: {e}"))?;
         if meta.file_type().is_symlink() {
             return Err(format!("{path} is a symbolic link"));
         }
+        inside(path)?;
         if !meta.is_file() {
             return Err(format!("{path} is not a regular file"));
         }
@@ -1884,6 +1903,7 @@ fn scope_facts(top: &Path, request: &str, existing: Option<&Diff>) -> adlc_signa
                 take(file.path.clone(), text.clone())?;
             }
         }
+        let mut named = 0;
         for path in adlc_signals::request_paths(request) {
             let meta = match std::fs::symlink_metadata(top.join(&path)) {
                 Ok(meta) => meta,
@@ -1892,10 +1912,17 @@ fn scope_facts(top: &Path, request: &str, existing: Option<&Diff>) -> adlc_signa
                 Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => continue,
                 Err(e) => return Err(format!("{path}: {e}")),
             };
+            named += 1;
+            if named > SCOPE_PATHS {
+                return Err(format!(
+                    "the request names more than {SCOPE_PATHS} paths that exist"
+                ));
+            }
             if !meta.is_dir() {
                 take(path.clone(), read(&path)?)?;
                 continue;
             }
+            inside(&path)?;
             let mut command = adlc_evidence::git_read_command(top).map_err(|e| e.message)?;
             command.args([
                 "ls-files",

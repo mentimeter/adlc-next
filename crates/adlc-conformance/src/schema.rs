@@ -2628,6 +2628,7 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
             req("signals", Ty::List),
             req("judgeAsked", Ty::StrList),
             opt("reasonHas", Ty::Obj),
+            opt("outsideFacts", Ty::NonEmptyStr),
             opt("judgeModel", Ty::NonEmptyStr),
             opt("judgeSource", Ty::OneOf(&["jev", "fallback", "pinned"])),
             opt("judgeCalls", Ty::Count),

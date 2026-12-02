@@ -12,7 +12,7 @@ fn outside(request: &str, scope: &ScopeFacts) -> Option<adlc_signals::Signal> {
             .any(|u| u.id == SignalId::OutsideDependency),
         "the request must hold a weak word"
     );
-    without_judge(request, &mut outcome, scope);
+    let left_out = without_judge(request, &mut outcome, scope);
     let facts = matches!(scope, ScopeFacts::Read(files) if !files.is_empty());
     assert_eq!(
         outcome
@@ -29,10 +29,16 @@ fn outside(request: &str, scope: &ScopeFacts) -> Option<adlc_signals::Signal> {
             .any(|u| u.id == SignalId::BehaviorChange),
         "behavior-change stays the conservative default"
     );
-    outcome
+    let signal = outcome
         .raised
         .into_iter()
-        .find(|s| s.id == SignalId::OutsideDependency)
+        .find(|s| s.id == SignalId::OutsideDependency);
+    assert_eq!(
+        left_out.is_some(),
+        signal.is_none(),
+        "a reason is recorded exactly when the signal is left out"
+    );
+    signal
 }
 
 fn read(files: &[(&str, &str)]) -> ScopeFacts {
@@ -42,6 +48,17 @@ fn read(files: &[(&str, &str)]) -> ScopeFacts {
             .map(|(path, text)| (path.to_string(), text.to_string()))
             .collect(),
     )
+}
+
+#[test]
+fn a_left_out_signal_records_why() {
+    let request = "Sort the list in src/ and web/";
+    let mut outcome = request_rules(request, &RepoRules::default());
+    let scope = read(&[("src/a.rs", "fn a() {}\n"), ("web/b.js", "let b = 1;\n")]);
+    assert_eq!(
+        without_judge(request, &mut outcome, &scope).as_deref(),
+        Some("no judge: scope read (2 files), no outside dependency found.")
+    );
 }
 
 #[test]

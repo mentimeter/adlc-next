@@ -135,6 +135,7 @@ pub fn rules_reply(v: &Value) -> Value {
             return json!({"id":v["id"],"signals":[],"judgeAsked":[],"error":"config-invalid"});
         }
     };
+    let mut outside_facts = None;
     if v["judgeRoute"] == "none" {
         let scope = match v["scopeUnreadable"].as_str() {
             Some(cause) => ScopeFacts::Unreadable(cause.into()),
@@ -147,7 +148,7 @@ pub fn rules_reply(v: &Value) -> Value {
                     .collect(),
             ),
         };
-        without_judge(request, &mut outcome, &scope);
+        outside_facts = without_judge(request, &mut outcome, &scope);
     }
     let mut signals = SignalSet::default();
     signals.merge(outcome.raised);
@@ -163,7 +164,11 @@ pub fn rules_reply(v: &Value) -> Value {
             Err(ProviderError::NoKey),
         ));
         signals.merge_chain(strings(&v["chainSignals"]));
-        return json!({"id":v["id"],"signals":signals,"judgeAsked":outcome.undecided.iter().map(|u|u.id.as_str()).collect::<Vec<_>>(),"judgeModel":null,"judgeSource":null,"judgeCalls":0});
+        let mut reply = json!({"id":v["id"],"signals":signals,"judgeAsked":outcome.undecided.iter().map(|u|u.id.as_str()).collect::<Vec<_>>(),"judgeModel":null,"judgeSource":null,"judgeCalls":0});
+        if let Some(facts) = outside_facts {
+            reply["outsideFacts"] = json!(facts);
+        }
+        return reply;
     }
     if v["judgeRoute"] == "harness" {
         signals.merge(judge::checked(

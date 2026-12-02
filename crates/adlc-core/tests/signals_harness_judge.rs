@@ -548,6 +548,10 @@ fn without_any_judge_local_code_in_scope_leaves_out_outside_dependency() {
         "Sort the list in src/list.rs",
     );
     assert_eq!(reason(&signals, "outside-dependency"), None, "{signals}");
+    assert_eq!(
+        signals["outsideFacts"], "no judge: scope read (1 file), no outside dependency found.",
+        "{signals}"
+    );
 }
 
 #[test]
@@ -570,6 +574,7 @@ fn without_any_judge_a_client_in_a_named_folder_raises_outside_dependency() {
         outside,
         "no judge: web/list.js names an outside dependency."
     );
+    assert!(signals.get("outsideFacts").is_none(), "{signals}");
 }
 
 #[test]
@@ -618,4 +623,39 @@ fn without_any_judge_a_symbolic_link_in_scope_fails_closed_with_the_cause() {
         outside.contains("cannot read the scope (src/list.rs is a symbolic link)"),
         "{outside}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn without_any_judge_a_path_through_a_linked_folder_outside_the_worktree_fails_closed() {
+    if signing_fixture::isolated(
+        "without_any_judge_a_path_through_a_linked_folder_outside_the_worktree_fails_closed",
+    ) {
+        return;
+    }
+    let outside = support::scratch_repo("no-judge-scope-outside-target");
+    std::fs::write(outside.join("list.rs"), "fn rows() {}\n").unwrap();
+    let repo = support::scratch_repo("no-judge-scope-outside");
+    std::os::unix::fs::symlink(&outside, repo.join("lib")).unwrap();
+    let add = std::process::Command::new("git")
+        .args(["add", "-A"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(add.status.success());
+    let stub = Stub::start(vec![]);
+    let mut serve = serve(&repo, &stub);
+    let started = start(
+        &mut serve,
+        "Sort the list in lib/list.rs",
+        json!({"capabilities": {"judgeDispatch": false}}),
+    );
+    assert_eq!(started["ok"], true, "{started}");
+    let signals = signals(&repo, started["run"].as_str().unwrap());
+    let reason = reason(&signals, "outside-dependency").expect("added");
+    assert!(
+        reason.contains("cannot read the scope (lib/list.rs resolves outside the worktree)"),
+        "{reason}"
+    );
+    assert!(signals.get("outsideFacts").is_none(), "{signals}");
 }
