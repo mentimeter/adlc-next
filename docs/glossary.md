@@ -5,6 +5,7 @@ Each term has one meaning in these docs.
 | Term | Meaning |
 |---|---|
 | **ADLC** | The Agentic Development Lifecycle: a software process designed around the ways AI agents fail. See [agenticlifecycle.ai](https://www.agenticlifecycle.ai/). |
+| **Agent skill** | A `SKILL.md` file with a short procedure that an agent loads when its description fits the task. Claude Code and OpenCode both read `.claude/skills/<name>/SKILL.md`. `adlc-next learn propose` proposes one for mutants that keep surviving in a folder. See [the contract](contract.md#propose-learnings-adlc-next-learn-propose). |
 | **Adapter** | A small plugin that connects one harness to the core. It forwards events and holds no logic. |
 | **Main agent** | The AI session that the owner talks to. It relays questions and dispatches subagents. It writes code only on the `minimal` path. |
 | **Builder** | An AI subagent that writes tests and code. |
@@ -13,7 +14,7 @@ Each term has one meaning in these docs.
 | **Core** | The `adlc-next` binary. It owns the workflow, the rules and every check. |
 | **Family** | The vendor group of a model. It is the text before the first `/` of the model id, such as `acme` in `acme/medium`. A model under a [virtual family](configuration.md#model-families) prefix is its own family. |
 | **Feedback round** | A person's reopen of a finished run to address picked pull request feedback, from a terminal, a remote decision or the core's confirmation page in chat. The fix goes through build, the run's checks and review of the new diff, and a new certificate updates the same pull request. See [the contract](contract.md#pull-request-a-feedback-round). |
-| **Finding fingerprint** | A short id for one kind of finding, built from structured fields only: the evidence kind, the reviewer or mutation rule, the folder, and the built-in advice rule next to the finding, if any. It holds no finding text. `adlc-next learn report` counts them across merged runs, and `adlc-next learn propose` turns recurring ones into lint rules, review rules and agent notes. See [the contract](contract.md#finding-fingerprints). |
+| **Finding fingerprint** | A short id for one kind of finding, built from structured fields only: the evidence kind, the reviewer or mutation rule, the folder, and the built-in advice rule next to the finding, if any. It holds no finding text. `adlc-next learn report` counts them across merged runs, and `adlc-next learn propose` turns recurring ones into lint rules, review rules, agent notes and agent skills. See [the contract](contract.md#finding-fingerprints). |
 | **Fixer** | An AI subagent that fixes the review findings that the verifier confirmed. |
 | **Frozen tests** | The tests that `test-first` or `base-proof` accepted. After that, no step may change them, except in a re-freeze. |
 | **Re-freeze** | An owner-confirmed fix to a wrong frozen test at `build`. The core proves the new tests still fail without the change, then freezes them again. See [the contract](contract.md#re-freezing-at-build). |

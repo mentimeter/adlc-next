@@ -105,6 +105,32 @@ impl Repo {
     /// Certifies a merged run with these confirmed review fingerprints `(category, bucket)`.
     /// A run without fingerprints has no findings entry.
     fn run(&mut self, issue: &str, fps: &[(&str, &str)]) {
+        let fingerprints: Vec<_> = fps
+            .iter()
+            .map(|(category, bucket)| {
+                json!({"id": learn::fingerprint_id(learn::Kind::Review, category, bucket, None),
+                    "kind":"review","category":category,"bucket":bucket,"check":null,
+                    "outcome":"confirmed","severity":"medium","count":1})
+            })
+            .collect();
+        self.run_record(issue, fingerprints);
+    }
+
+    /// Certifies a merged run whose mutants of these `(rule, bucket)` survived.
+    fn run_survived(&mut self, issue: &str, fps: &[(&str, &str)]) {
+        let fingerprints: Vec<_> = fps
+            .iter()
+            .map(|(rule, bucket)| {
+                json!({"id": learn::fingerprint_id(learn::Kind::MutationSurvivor, rule, bucket, None),
+                    "kind":"mutation-survivor","category":rule,"bucket":bucket,"check":null,
+                    "outcome":"survived","count":1})
+            })
+            .collect();
+        self.run_record(issue, fingerprints);
+    }
+
+    /// Certifies a merged run with these fingerprint records, which 2 people approved.
+    fn run_record(&mut self, issue: &str, fingerprints: Vec<Value>) {
         let n = self.next;
         self.next += 1;
         let dir = &self.dir;
@@ -123,15 +149,7 @@ impl Repo {
         let head = git(dir, &["rev-parse", "HEAD"]);
         self.host.approvals.insert(head, 2);
         let mut evidence = vec![];
-        if !fps.is_empty() {
-            let fingerprints: Vec<_> = fps
-                .iter()
-                .map(|(category, bucket)| {
-                    json!({"id": learn::fingerprint_id(learn::Kind::Review, category, bucket, None),
-                        "kind":"review","category":category,"bucket":bucket,"check":null,
-                        "outcome":"confirmed","severity":"medium","count":1})
-                })
-                .collect();
+        if !fingerprints.is_empty() {
             let record = json!({"schema": learn::SCHEMA, "fingerprints": fingerprints});
             let bytes = serde_json::to_vec(&record).unwrap();
             let mut entry =
@@ -605,6 +623,93 @@ fn the_cli_checks_retire_flags() {
     }
 }
 
+fn learned_skill(label: &str) -> (Repo, String) {
+    let mut repo = Repo::new(label);
+    for issue in ["acme/app#1", "acme/app#1", "acme/app#2"] {
+        repo.run_survived(issue, &[("negate-condition", "src/api")]);
+    }
+    let reply = repo.learn();
+    assert_eq!(reply["learnings"][0]["form"], "skill", "{reply}");
+    let target = reply["learnings"][0]["target"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(repo.dir.join(&target).is_file(), "{target}");
+    (repo, target)
+}
+
+#[test]
+fn a_quiet_skill_is_retired_by_deleting_its_file() {
+    let (mut repo, target) = learned_skill("learn-retire-skill-quiet");
+    let id = repo.ledger()[0].id.clone();
+    // Too few quiet runs keep the skill.
+    repo.clean_runs(9);
+    let reply = repo.retire(false).unwrap();
+    assert_eq!(reply["retirements"], json!([]), "{reply}");
+    assert_eq!(reply["kept"], 1);
+    repo.clean_runs(1);
+    let before = repo.state();
+    let reply = repo.retire(false).unwrap();
+    assert_eq!(repo.state(), before);
+    assert_eq!(reply["retirements"][0]["id"], id.as_str(), "{reply}");
+    assert_eq!(reply["retirements"][0]["form"], "skill");
+    assert_eq!(reply["retirements"][0]["reason"], "decayed");
+    assert_eq!(
+        paths(&reply),
+        [
+            (propose::LEDGER_PATH.to_string(), "add".to_string()),
+            (target.clone(), "delete".to_string()),
+        ]
+    );
+    retire::retire(
+        &repo.dir,
+        retire::Options {
+            open_pr: true,
+            statement: None,
+            now: now(),
+        },
+        &repo.host,
+    )
+    .unwrap();
+    let draft = repo.host.opened.borrow_mut().pop().unwrap();
+    assert_eq!(draft.deleted, std::slice::from_ref(&target));
+    repo.merge(&draft);
+    assert!(!repo.dir.join(&target).exists());
+    assert!(repo.ledger().is_empty());
+}
+
+#[test]
+fn an_edited_skill_stays_and_a_deleted_folder_rots() {
+    let (repo, target) = learned_skill("learn-retire-skill-edited");
+    let at = repo.dir.join(&target);
+    let text = std::fs::read_to_string(&at).unwrap();
+    std::fs::write(&at, format!("{text}4. Also run the slow tests.\n")).unwrap();
+    repo.commit("A person extends the skill");
+    let reply = repo.retire(false).unwrap();
+    assert_eq!(
+        reply["retirements"][0]["reason"], "target-edited",
+        "{reply}"
+    );
+    // An edited skill belongs to a person: only the ledger changes.
+    assert_eq!(
+        paths(&reply),
+        [(propose::LEDGER_PATH.to_string(), "add".to_string())]
+    );
+
+    let (repo, target) = learned_skill("learn-retire-skill-rot");
+    git(&repo.dir, &["rm", "--quiet", "-r", "src/api"]);
+    repo.commit("Delete the api folder");
+    let reply = repo.retire(false).unwrap();
+    assert_eq!(reply["retirements"][0]["reason"], "rot", "{reply}");
+    assert_eq!(
+        paths(&reply),
+        [
+            (propose::LEDGER_PATH.to_string(), "add".to_string()),
+            (target, "delete".to_string()),
+        ]
+    );
+}
+
 #[test]
 fn retire_vectors_pass() {
     let cases = vectors::load("learn/retire.jsonl").unwrap();
@@ -667,6 +772,7 @@ fn retire_vectors_pass() {
             let text = v["target"].as_str().map(|text| {
                 let mut text = text
                     .replace("{lint}", &lint_section(&learning))
+                    .replace("{skill}", &skill_file(&learning))
                     .replace("{id}", &learning.id)
                     .replace("{start}", adlc_core::learn::sanitize::SECTION_START)
                     .replace("{end}", adlc_core::learn::sanitize::SECTION_END);
@@ -687,23 +793,23 @@ fn retire_vectors_pass() {
     }
 }
 
-/// A learning of a vector: a review rule or a note with its derived fields.
+/// A learning of a vector: a review rule, a note or a skill with its derived fields.
 fn vector_learning(form: &str, category: &Value, scope: &Value) -> Learning {
     let category = category.as_str().unwrap();
     let scope = scope.as_str().unwrap();
-    let fingerprint = learn::fingerprint_id(learn::Kind::Review, category, scope, None);
-    let id = propose::learning_id(&fingerprint);
     // A lint rule starts as the review rule of its category and scope; `lint_learning` adds
     // its check.
-    let form = if form == "agents-note" {
-        propose::Form::AgentsNote
-    } else {
-        propose::Form::ReviewRule
+    let form = match form {
+        "agents-note" => propose::Form::AgentsNote,
+        "skill" => propose::Form::Skill,
+        _ => propose::Form::ReviewRule,
     };
+    let fingerprint = learn::fingerprint_id(form.kind(), category, scope, None);
+    let id = propose::learning_id(&fingerprint);
     serde_json::from_value(json!({
         "schema": propose::LEDGER_SCHEMA, "id": id, "fingerprint": fingerprint,
         "form": form, "category": category, "scope": scope,
-        "target": propose::target(form, scope),
+        "target": propose::target_of(form, scope, &id),
         "probes": (form == propose::Form::ReviewRule).then(|| propose::probe_dir(&id)),
         "evidence": [{"ticket": "T-1", "certificate": "a".repeat(40)}],
         "baseline": {"recurringRuns": 3, "windowRuns": 9},
@@ -745,6 +851,24 @@ fn lint_section(learning: &Learning) -> String {
     };
     let (prose, block) = propose::lint_text(&candidate).unwrap();
     format!("{prose}\n```{}\n{block}```\n", adlc_packs::team_lint::BLOCK)
+}
+
+/// The file that `learn propose` writes for a skill, with the counts of 3 runs.
+fn skill_file(learning: &Learning) -> String {
+    if learning.form != propose::Form::Skill {
+        return String::new();
+    }
+    propose::skill_text(&propose::Candidate {
+        form: learning.form,
+        fingerprint: learning.fingerprint.clone(),
+        check: None,
+        category: learning.category.clone(),
+        scope: learning.scope.clone(),
+        runs: [0, 1, 2].into(),
+        tickets: 2,
+        severity: None,
+        buckets: [learning.scope.clone()].into(),
+    })
 }
 
 /// One ledger line of a vector: `{learn: {form, category, scope}}` or
