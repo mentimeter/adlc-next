@@ -12,12 +12,17 @@ fn decision_record_vectors_pass() {
     let mut failures = Vec::new();
     for case in &cases {
         schema::check_vector(file, &case.value).unwrap_or_else(|e| panic!("{}: {e}", case.at()));
+        let stopped = case.value.get("stopped").cloned();
         let st: RunState = serde_json::from_value(json!({
             "run": "T-1",
             "request": "Synthetic request",
             "session": "s-1",
             "open": 0,
-            "status": "open",
+            "status": if stopped.is_some() { "stopped" } else { "open" },
+            "stopped": stopped,
+            "stoppedAt": case.value.get("stoppedAt"),
+            "stoppedStep": case.value.get("stoppedStep"),
+            "refusedReplies": case.value.get("refusedReplies").cloned().unwrap_or(json!([])),
             "flail": {},
             "waiting_for": "agent",
             "questions": [],

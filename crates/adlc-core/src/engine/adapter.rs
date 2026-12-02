@@ -827,6 +827,7 @@ impl Engine {
         let step = state::step_id(&dir, st.open);
         let sessions = st.session_members(&mut |id| state::parent_of(&repo.common_dir, id));
         st.status = RunStatus::Stopped;
+        st.mark_stopped(step.clone());
         st.stopped = Some(
             json!({"by":"owner","moment":step,"policy":"undo","question":null,"reason":"The owner undid the starting message.","session":session,"message":boundary,"eventAt":event_at}),
         );

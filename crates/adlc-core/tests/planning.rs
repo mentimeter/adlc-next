@@ -1332,6 +1332,40 @@ fn an_unclear_reply_keeps_the_question_open() {
 }
 
 #[test]
+fn refused_replies_stay_in_run_state_and_fold_into_the_answer() {
+    let (mut model, run) = start("planning-refused-replies");
+    option_questions(&mut model, &run, two_formats());
+    assert_refusal(&answer(&mut model, "D1", "D1 1, D1 2"), "unclear-answer");
+    let refused = model.one(Call::send_with(
+        "answer",
+        json!({"question":"D1","text":"3","reply":"the third one"}),
+    ));
+    assert_refusal(&refused, "not-an-answer");
+    let state = run_state(&model, &run);
+    assert_eq!(state["answers"], json!([]));
+    let kept = state["refusedReplies"].as_array().unwrap();
+    assert_eq!(kept.len(), 2, "{state}");
+    assert_eq!(kept[0]["question"], "D1");
+    assert_eq!(kept[0]["reply"], "D1 1, D1 2");
+    assert_eq!(kept[0]["code"], "unclear-answer");
+    assert_eq!(kept[1]["reply"], "the third one");
+    assert_eq!(kept[1]["code"], "not-an-answer");
+
+    assert_eq!(answer(&mut model, "D1", "2")["ok"], true);
+    let state: adlc_core::state::RunState =
+        serde_json::from_value(run_state(&model, &run)).unwrap();
+    let record = adlc_core::decision_record::build(&state);
+    let entry = &record["decisions"][0];
+    assert_eq!(entry["answer"], "TSV", "{record}");
+    assert_eq!(entry["source"], "owner");
+    let refused = entry["refused"].as_array().unwrap();
+    assert_eq!(refused.len(), 2, "{record}");
+    assert_eq!(refused[0]["code"], "unclear-answer");
+    assert_eq!(refused[1]["reply"], "the third one");
+    assert!(refused[1]["at"].as_u64().unwrap() <= entry["answeredAt"].as_u64().unwrap());
+}
+
+#[test]
 fn a_loose_answer_is_recorded_with_the_owner_words() {
     let (mut model, run) = start("planning-loose-answer");
     option_questions(&mut model, &run, two_formats());

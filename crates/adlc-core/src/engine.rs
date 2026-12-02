@@ -2074,6 +2074,9 @@ impl Engine {
                 waiting_for: WaitingFor::Agent,
                 questions: Vec::new(),
                 answers: Vec::new(),
+                refused_replies: Vec::new(),
+                stopped_at: None,
+                stopped_step: None,
                 team_review_skip: None,
                 refreeze: None,
                 asked: BTreeMap::new(),
@@ -3559,8 +3562,17 @@ impl Engine {
                 "Call next to see the open questions.",
             ));
         };
-        let chosen = Self::check_answer_options(&st.questions[index], text)?;
-        crate::advisory_step::check_answer(id, &chosen.text, owner_words)?;
+        let checked = Self::check_answer_options(&st.questions[index], text).and_then(|chosen| {
+            crate::advisory_step::check_answer(id, &chosen.text, owner_words)?;
+            Ok(chosen)
+        });
+        let chosen = match checked {
+            Ok(chosen) => chosen,
+            Err(refusal) => {
+                st.refuse_reply(id, owner_words.unwrap_or(text), refusal.code, now_millis());
+                return Err(refusal);
+            }
+        };
         let reply = crate::answer_choice::owner_reply(&chosen, owner_words);
         self.record_answer(st, repo, index, &chosen.text, reply, AnswerBy::Owner)
     }
@@ -3684,6 +3696,10 @@ impl Engine {
             st.status = RunStatus::Stopped;
         }
         if st.status == RunStatus::Stopped {
+            st.mark_stopped(state::step_id(
+                &state::run_dir(&repo.common_dir, &st.run),
+                st.open,
+            ));
             st.stopped = Some(
                 json!({"by":"owner","moment":id,"policy":"stop","question":id,"reason":format!("The owner chose to stop at {id}.")}),
             );
