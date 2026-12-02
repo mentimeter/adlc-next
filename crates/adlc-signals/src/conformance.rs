@@ -259,7 +259,7 @@ pub fn grants_reply(v: &Value) -> Value {
     let settles = match table.settles(
         v["gate"].as_str().unwrap_or_default(),
         &changed,
-        grant.as_ref().map(|grant| grant.scope.as_slice()),
+        grant.as_ref(),
     ) {
         Some(gates::Settles::Rules) => "rules",
         Some(gates::Settles::Grant) => "grant",
