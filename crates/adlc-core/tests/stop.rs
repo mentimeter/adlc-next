@@ -276,34 +276,67 @@ fn last_log_event(dir: &Path) -> Value {
     serde_json::from_str(log.lines().last().unwrap()).unwrap()
 }
 
-#[test]
-fn a_stop_in_a_feedback_round_after_new_statements_commits_the_record() {
-    let (path, _, run) = setup("stop-record-round");
-    certify(&path, &run);
-    // A feedback round adds statements after the certificate. The stop reads only the step of
-    // the latest one, so an unsigned statement commit stands in for the round.
-    let chain = adlc_evidence::read_chain(&path, &run).unwrap();
+/// Adds a `feedback-round` statement after the certificate, as `reopen` does. The stop reads
+/// only the steps and subjects of the chain, so an unsigned statement commit stands in for it.
+fn open_feedback_round(path: &Path, run: &str) {
+    let chain = adlc_evidence::read_chain(path, run).unwrap();
     let (certificate, bytes) = chain.last().unwrap();
     let mut statement: Value = serde_json::from_slice(bytes).unwrap();
     statement["predicate"]["step"] = json!(adlc_evidence::FEEDBACK_ROUND_STEP);
     let file = path.join("statement.json");
     std::fs::write(&file, serde_json::to_vec(&statement).unwrap()).unwrap();
-    let blob = git_out(&path, &["hash-object", "-w", "statement.json"]);
+    let blob = git_out(path, &["hash-object", "-w", "statement.json"]);
     std::fs::remove_file(&file).unwrap();
     let tree = git_input(
-        &path,
+        path,
         &["mktree"],
         &format!("100644 blob {}\tstatement.json\n", blob.trim()),
     );
     let round = git_out(
-        &path,
+        path,
         &["commit-tree", tree.trim(), "-p", certificate, "-m", "round"],
     );
     git(
-        &path,
+        path,
         &["update-ref", &format!("refs/adlc/cert/{run}"), round.trim()],
     );
-    let before = git_out(&path, &["rev-parse", "HEAD"]);
+}
+
+#[test]
+fn a_stop_right_after_reopen_keeps_the_branch_at_the_certified_commit() {
+    let (path, _, run) = setup("stop-record-reopened");
+    certify(&path, &run);
+    open_feedback_round(&path, &run);
+    let certified = git_out(&path, &["rev-parse", "HEAD"]);
+    let repo = git::discover(&path).unwrap();
+    let dir = state::run_dir(&repo.common_dir, &run);
+    stop::stop(&repo, None, &mut Choice(true)).unwrap();
+    assert_eq!(
+        git_out(&path, &["rev-parse", "HEAD"]),
+        certified,
+        "the round has no new commit, so the tip is still certified"
+    );
+    let saved = state::load(&repo.common_dir, &run).unwrap();
+    assert_eq!(saved.status, RunStatus::Stopped);
+    assert_eq!(saved.decision_record, None);
+    let event = last_log_event(&dir);
+    assert_eq!(event["outcome"], "skipped");
+    assert!(
+        event["reason"].as_str().unwrap().contains("certified"),
+        "{event}"
+    );
+}
+
+#[test]
+fn a_stop_in_a_feedback_round_with_new_commits_commits_the_record() {
+    let (path, _, run) = setup("stop-record-round");
+    certify(&path, &run);
+    open_feedback_round(&path, &run);
+    // The round's fix is a new commit that no certificate names yet.
+    std::fs::write(path.join("fix.txt"), "fix\n").unwrap();
+    git(&path, &["add", "-A"]);
+    git(&path, &["commit", "-q", "-m", "Round fix"]);
+    let fix = git_out(&path, &["rev-parse", "HEAD"]);
     let repo = git::discover(&path).unwrap();
     let dir = state::run_dir(&repo.common_dir, &run);
     stop::stop(&repo, None, &mut Choice(true)).unwrap();
@@ -313,7 +346,11 @@ fn a_stop_in_a_feedback_round_after_new_statements_commits_the_record() {
         written.commit,
         git_out(&path, &["rev-parse", "HEAD"]).trim()
     );
-    assert_ne!(written.commit, before.trim());
+    assert_eq!(
+        git_out(&path, &["rev-parse", "HEAD^"]),
+        fix,
+        "the record commit follows the uncertified fix"
+    );
     assert_eq!(last_log_event(&dir)["outcome"], "written");
 }
 

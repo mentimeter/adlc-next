@@ -48,8 +48,14 @@ fn decision_record_vectors_pass() {
             failures.push(format!("{}: got digest {digest}", case.at()));
         }
         if let Some(expected) = case.value.get("stopCommits") {
-            let latest = case.value["latestStep"].as_str();
-            if decision_record::stop_may_commit(latest) != expected.as_bool().unwrap() {
+            let tip = case.value["branchTip"].as_str().unwrap();
+            let certified: Vec<&str> = case.value["certifiedCommits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|commit| commit.as_str().unwrap())
+                .collect();
+            if decision_record::stop_may_commit(tip, &certified) != expected.as_bool().unwrap() {
                 failures.push(format!("{}: stop commit rule differs", case.at()));
             }
         }
