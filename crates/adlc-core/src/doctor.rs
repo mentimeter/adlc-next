@@ -1103,10 +1103,18 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
         _ => &running,
     };
     let integration_disabled = disabled(&config)?;
+    let opencode_present = opencode_on_path(std::env::var_os("PATH"));
     let current = if integration_disabled {
         writeln!(
             out,
             "plugin: disabled. Run adlc-next enable to restore the OpenCode integration."
+        )?;
+        false
+    } else if !opencode_present && !plugin_path(&config).exists() {
+        writeln!(
+            out,
+            "plugin: skipped (opencode is not on PATH, so doctor wrote nothing under {}). Fix: install OpenCode, then run adlc-next doctor again",
+            config.display()
         )?;
         false
     } else {
@@ -1140,7 +1148,7 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
             )?;
         }
     }
-    if !opencode_on_path(std::env::var_os("PATH")) {
+    if !opencode_present {
         writeln!(
             out,
             "opencode: note: opencode is not on PATH. The plugin works only after OpenCode is installed. Fix: install OpenCode, or ignore this line when you use the core through its CLI only."

@@ -32,6 +32,9 @@ impl Bed {
             .join(format!("adlc-next{}", std::env::consts::EXE_SUFFIX));
         // No test writes into a binary copy in place, so a hard link is enough.
         link_or_copy(Path::new(support::BIN), &binary).unwrap();
+        // A stand-in `opencode` on the bed's PATH, so doctor installs the integration.
+        #[cfg(unix)]
+        support::write_executable(&root.join("bin/opencode"), "#!/bin/sh\nexit 0\n", 0o700);
         Self {
             config: root.join("config/opencode"),
             root: root.path.clone(),

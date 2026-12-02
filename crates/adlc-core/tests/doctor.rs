@@ -21,8 +21,28 @@ fn doctor(root: &Path, xdg: bool, path: &Path) -> Output {
     }
     c.output().unwrap()
 }
+/// The folder of the binary under test. It also holds a stand-in `opencode`, so doctor sees OpenCode.
 fn binary_dir() -> &'static Path {
+    #[cfg(unix)]
+    {
+        static STUB: std::sync::Once = std::sync::Once::new();
+        STUB.call_once(|| {
+            let stub = Path::new(BIN).parent().unwrap().join("opencode");
+            if !stub.is_file() {
+                // Write beside the binary, then rename, so a parallel test never sees a partial file.
+                let tmp = stub.with_extension(format!("tmp{}", std::process::id()));
+                support::write_executable_in_checkout(&tmp, "#!/bin/sh\nexit 0\n", 0o755);
+                std::fs::rename(&tmp, &stub).unwrap();
+            }
+        });
+    }
     Path::new(BIN).parent().unwrap()
+}
+
+/// Puts a stand-in `opencode` in `dir`, so a PATH that holds only `dir` finds OpenCode.
+#[cfg(unix)]
+fn stub_opencode(dir: &Path) {
+    support::write_executable(&dir.join("opencode"), "#!/bin/sh\nexit 0\n", 0o700);
 }
 
 fn model_doctor(root: &Path, stub: &adlc_models::stub::Stub, key: bool) -> Output {
@@ -901,6 +921,7 @@ fn doctor_pins_the_symlink_that_selects_the_running_binary() {
     std::fs::create_dir(&bin).unwrap();
     let link = bin.join("adlc-next");
     std::os::unix::fs::symlink(BIN, &link).unwrap();
+    stub_opencode(&bin);
 
     let output = doctor(&root, true, &bin);
     let text = String::from_utf8_lossy(&output.stdout);
@@ -918,6 +939,7 @@ fn doctor_pins_the_canonical_binary_when_path_selects_it_via_a_relative_entry() 
     let root = scratch_repo("doctor-relative-binary-path");
     std::fs::create_dir(root.join("bin")).unwrap();
     std::os::unix::fs::symlink(BIN, root.join("bin/adlc-next")).unwrap();
+    stub_opencode(&root.join("bin"));
     let output = support::command()
         .arg("doctor")
         .current_dir(&root)
@@ -945,6 +967,7 @@ fn doctor_pins_the_canonical_binary_before_reporting_a_different_binary_on_path(
     let root = scratch_repo("doctor-different-binary");
     let other = root.join(Path::new(BIN).file_name().unwrap());
     support::write_executable(&other, "#!/bin/sh\nexit 0\n", 0o700);
+    stub_opencode(&root);
     let output = doctor(&root, true, &root);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(!output.status.success(), "{text}");
@@ -967,6 +990,7 @@ fn doctor_pins_the_canonical_binary_before_reporting_a_different_binary_on_path(
 #[test]
 fn doctor_pins_the_canonical_binary_before_reporting_it_missing_on_path() {
     let root = scratch_repo("doctor-binary-pin-no-path");
+    stub_opencode(&root);
     let output = doctor(&root, true, &root);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(!output.status.success(), "{text}");
@@ -1418,20 +1442,32 @@ fn doctor_names_missing_gh_a_gh_without_login_and_a_stalled_gh() {
 
 #[cfg(unix)]
 #[test]
-fn doctor_notes_when_opencode_is_not_on_path() {
+fn doctor_skips_the_opencode_install_when_opencode_is_not_on_path() {
     const NOTE: &str = "opencode: note: opencode is not on PATH. The plugin works only after OpenCode is installed. Fix: install OpenCode, or ignore this line when you use the core through its CLI only.";
     let root = scratch_repo("doctor-no-opencode");
-    let output = doctor(&root, true, binary_dir());
+    // A PATH folder that holds the binary under test and no `opencode`.
+    let bare = root.join("bare");
+    std::fs::create_dir(&bare).unwrap();
+    std::os::unix::fs::symlink(BIN, bare.join("adlc-next")).unwrap();
+    let plugin = root.join("config/opencode/plugins/adlc-next/index.ts");
+    let skills = root.join("config/opencode/skills");
+
+    let output = doctor(&root, true, &bare);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{text}");
     assert!(text.lines().any(|line| line == NOTE), "{text}");
+    let skipped = line_with(&text, "plugin:");
     assert!(
-        root.join("config/opencode/plugins/adlc-next/index.ts")
-            .is_file(),
-        "doctor still installs the plugin"
+        skipped.starts_with("plugin: skipped (opencode is not on PATH"),
+        "{text}"
     );
+    assert!(skipped.contains("Fix: install OpenCode"), "{text}");
+    assert!(!plugin.exists(), "doctor must not install the plugin");
+    assert!(!skills.exists(), "doctor must not install the skills");
+    assert!(!root.join("config/opencode").exists(), "{text}");
     assert!(!text.lines().any(|line| line.starts_with("eval")), "{text}");
 
+    // With opencode on PATH, doctor installs the plugin and prints no note.
     let opencode = support::tool_dir("doctor-opencode");
     support::write_executable(
         &opencode.path.join("opencode"),
@@ -1443,6 +1479,16 @@ fn doctor_notes_when_opencode_is_not_on_path() {
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{text}");
     assert!(!text.contains("opencode: note:"), "{text}");
+    assert!(plugin.is_file(), "{text}");
+
+    // An installed plugin keeps its refresh when opencode later leaves PATH.
+    std::fs::write(&plugin, "stale").unwrap();
+    let output = doctor(&root, true, &bare);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(text.lines().any(|line| line == NOTE), "{text}");
+    assert!(!text.contains("plugin: skipped"), "{text}");
+    assert_ne!(std::fs::read_to_string(&plugin).unwrap(), "stale");
 }
 
 #[cfg(unix)]
@@ -1597,7 +1643,14 @@ fn doctor_checks_the_claude_code_hooks_only_when_settings_name_adlc_next() {
         String::from_utf8_lossy(&output.stdout).to_string()
     };
     let text = run();
-    assert!(!text.contains("claude-code-hooks"), "{text}");
+    assert!(
+        line_with(&text, "claude-code-hooks:").starts_with("claude-code-hooks: not installed."),
+        "{text}"
+    );
+    assert!(
+        line_with(&text, "claude-code-hooks:").contains("a person runs adlc-next enable"),
+        "{text}"
+    );
     let settings = root.path.join(".claude/settings.json");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     let only_guard = r#"{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"adlc-next hook pre-tool-use"}]}]}}"#;
