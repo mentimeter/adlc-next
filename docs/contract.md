@@ -6517,6 +6517,18 @@ Before the check, the core maps Claude Code tools to the tool names of "How `too
 - `file_path` and `notebook_path` become `filePath`. Other argument names stay.
 - A tool not in the table keeps its name and arguments. The guard then reads it by argument names.
 
+Claude Code runs each call from the folder in the hook's `cwd`. A `cd` in a `Bash` call stays in effect for later
+calls, so `cwd` can be a folder below the root or outside the repository. The core uses `cwd` as follows:
+
+- For `Bash`, `cwd` becomes the `workdir` of the `bash` call. The guard's workdir rules then apply, the rules for a
+  workdir outside the repository included.
+- For a tool in the table, a relative `filePath` or `path` starts at `cwd`. An absolute path stays as it is.
+- Without `cwd`, the call keeps its arguments, and relative paths start at the repository root.
+- A `cwd` that is not a string with a root, such as a number, `null`, `""` or `tests`, denies the call.
+- A `Bash` input with a `workdir` that differs from `cwd` denies the call.
+
+The [claude-code-cwd vectors](../conformance/vectors/adapter/claude-code-cwd.jsonl) pin these rules.
+
 The `session-start` hook appends these lines to the file that `CLAUDE_ENV_FILE` names. Claude Code applies them to
 later shell commands of the session.
 

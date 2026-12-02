@@ -45,7 +45,7 @@ pub fn run(area: &str, input: impl BufRead, mut output: impl Write) -> io::Resul
     }
     let reply = match area {
         "glob" => glob_reply,
-        "tool-before" => tool_before_reply,
+        "tool-before" => tool_before_or_hook_reply,
         "signing" => signing_reply,
         "local-signature" => local_signature_reply,
         "signals" => adlc_signals::conformance::reply,
@@ -71,6 +71,30 @@ pub fn run(area: &str, input: impl BufRead, mut output: impl Write) -> io::Resul
         output.flush()?;
     }
     Ok(())
+}
+
+/// `tool-before` with a Claude Code `PreToolUse` input under `hook` in place of `request`.
+/// The core maps the input as the `pre-tool-use` hook does, then decides the call.
+fn tool_before_or_hook_reply(input: &Value) -> Value {
+    let Some(hook) = input.get("hook") else {
+        return tool_before_reply(input);
+    };
+    if input.get("request").is_some() {
+        return json!({"id":input["id"], "error":"Send `request` or `hook`, not both."});
+    }
+    match crate::claude_code::guard_call(hook) {
+        Ok((tool, args)) => {
+            let mut input = input.clone();
+            if let Some(object) = input.as_object_mut() {
+                object.remove("hook");
+                object.insert("request".into(), json!({"tool": tool, "args": args}));
+            }
+            tool_before_reply(&input)
+        }
+        Err((reason, next)) => {
+            json!({"id":input["id"], "decision":"deny", "reason":reason, "next":next})
+        }
+    }
 }
 
 fn scrub_reply(input: &Value) -> Value {
