@@ -1019,6 +1019,10 @@ fn doctor_reports_an_origin_that_refuses_refs_adlc_pushes() {
         &["remote", "add", "origin", remote.to_str().unwrap()],
     );
     git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
+    git(
+        &remote,
+        &["config", "--add", "receive.hideRefs", "refs/heads/adlc/"],
+    );
     let stub = adlc_models::stub::Stub::start(vec![]);
     let output = model_doctor(&root, &stub, false);
     assert!(output.status.success(), "{output:?}");
@@ -1032,7 +1036,11 @@ fn doctor_reports_an_origin_that_refuses_refs_adlc_pushes() {
         })
         .unwrap_or_else(|| panic!("{text}"));
     assert!(
-        row.contains("Fix: Make origin accept pushes to refs/adlc/*"),
+        row.contains("Fix: Make origin accept pushes to refs/adlc/* or to the branch mirror refs/heads/adlc/*"),
+        "{row}"
+    );
+    assert!(
+        row.contains("Origin also refused the branch mirror probe refs/heads/adlc/probe/"),
         "{row}"
     );
     assert!(
@@ -1047,7 +1055,7 @@ fn doctor_reports_an_origin_that_refuses_refs_adlc_pushes() {
         "the first line says that a run cannot publish here: {text}"
     );
     assert!(
-        first.contains("So adlc-next start refuses here with publication-refused. Fix: Make origin accept pushes to refs/adlc/*"),
+        first.contains("So adlc-next start refuses here with publication-refused. Fix: Make origin accept pushes to refs/adlc/* or to the branch mirror refs/heads/adlc/*"),
         "{first}"
     );
     assert_eq!(
@@ -1058,7 +1066,47 @@ fn doctor_reports_an_origin_that_refuses_refs_adlc_pushes() {
         "{text}"
     );
 
-    git(&remote, &["config", "--unset", "receive.hideRefs"]);
+    // Only refs/adlc/* refused: the branch mirror holds the run.
+    git(&remote, &["config", "--unset-all", "receive.hideRefs"]);
+    git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
+    let output = model_doctor(&root, &stub, false);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.lines().any(|line| line.starts_with(
+            "publication: ok (branch mirror refs/heads/adlc/*; origin refused refs/adlc/*). Keep adlc/** out of push-triggered workflows"
+        )),
+        "{text}"
+    );
+    assert!(
+        !text.lines().any(|line| line.starts_with("remote:")),
+        "{text}"
+    );
+    assert_eq!(
+        git(&remote, &["for-each-ref", "refs/heads/adlc/"]),
+        "",
+        "the mirror probe leaves no branch on origin"
+    );
+
+    // The owner turned the branch mirror off: the remote cannot hold a run.
+    std::fs::create_dir_all(root.join(".adlc")).unwrap();
+    std::fs::write(
+        root.join(".adlc/config.json"),
+        r#"{"publication":{"branchMirror":false}}"#,
+    )
+    .unwrap();
+    let output = model_doctor(&root, &stub, false);
+    let text = String::from_utf8_lossy(&output.stdout);
+    let first = text.lines().next().unwrap_or_default();
+    assert!(
+        first.starts_with("remote: missing: this remote cannot hold a run.")
+            && first.ends_with(
+                "Or allow the branch mirror refs/heads/adlc/*: remove publication.branchMirror from .adlc/config.json or set it to true."
+            ),
+        "{text}"
+    );
+    std::fs::remove_file(root.join(".adlc/config.json")).unwrap();
+
+    git(&remote, &["config", "--unset-all", "receive.hideRefs"]);
     let output = model_doctor(&root, &stub, false);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("\npublication: ok\n"), "{text}");

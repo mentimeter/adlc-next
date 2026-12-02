@@ -1062,6 +1062,14 @@ fn origin_that_refuses_refs_adlc_is_the_first_line_and_the_next_action() {
     r.git(&["init", "--quiet", "--bare", remote]);
     r.git(&["remote", "add", "origin", remote]);
     r.git(&["-C", remote, "config", "receive.hideRefs", "refs/adlc/"]);
+    r.git(&[
+        "-C",
+        remote,
+        "config",
+        "--add",
+        "receive.hideRefs",
+        "refs/heads/adlc/",
+    ]);
 
     let text = r.success();
     let first = text.lines().next().unwrap_or_default();
@@ -1072,7 +1080,7 @@ fn origin_that_refuses_refs_adlc_is_the_first_line_and_the_next_action() {
         "{text}"
     );
     assert!(
-        first.contains("So adlc-next start refuses here with publication-refused. Fix: Make origin accept pushes to refs/adlc/*"),
+        first.contains("So adlc-next start refuses here with publication-refused. Fix: Make origin accept pushes to refs/adlc/* or to the branch mirror refs/heads/adlc/*"),
         "{first}"
     );
     assert!(
@@ -1082,9 +1090,21 @@ fn origin_that_refuses_refs_adlc_is_the_first_line_and_the_next_action() {
         "{text}"
     );
 
-    r.git(&["-C", remote, "config", "--unset", "receive.hideRefs"]);
+    r.git(&["-C", remote, "config", "--unset-all", "receive.hideRefs"]);
+    r.git(&["-C", remote, "config", "receive.hideRefs", "refs/adlc/"]);
     let text = r.success();
     assert!(!text.contains("remote:"), "{text}");
+    assert!(
+        text.lines().any(|line| line.starts_with(
+            "publication: branch mirror. Origin refused refs/adlc/*, so this run publishes its evidence to the branch mirror refs/heads/adlc/* on origin."
+        )),
+        "{text}"
+    );
+
+    r.git(&["-C", remote, "config", "--unset-all", "receive.hideRefs"]);
+    let text = r.success();
+    assert!(!text.contains("remote:"), "{text}");
+    assert!(!text.contains("branch mirror"), "{text}");
     assert!(
         text.lines()
             .any(|line| line.starts_with("next: review .adlc/config.json")),
@@ -1092,7 +1112,13 @@ fn origin_that_refuses_refs_adlc_is_the_first_line_and_the_next_action() {
     );
     let left = r
         .command("git")
-        .args(["-C", remote, "for-each-ref", "refs/adlc/"])
+        .args([
+            "-C",
+            remote,
+            "for-each-ref",
+            "refs/adlc/",
+            "refs/heads/adlc/",
+        ])
         .output()
         .unwrap();
     assert!(left.stdout.is_empty(), "the probe leaves no ref on origin");

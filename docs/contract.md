@@ -2792,7 +2792,8 @@ When git does not ignore run documents, `init` leaves the root ignore file alone
 - The `next:` line first names the fix: make origin accept pushes to `refs/adlc/*`.
 - `init` still writes its settings and exits zero.
 
-Any other probe result adds no line.
+When origin refuses `refs/adlc/*` and accepts the branch mirror (§9.1), `init` adds a `publication: branch mirror.`
+line with the `start` notice. Any other probe result adds no line.
 
 #### Check the setup: `adlc-next doctor`
 
@@ -2857,18 +2858,21 @@ the probe ref.
 | `publication: ok` | Origin accepted the probe ref and the probe deleted it. |
 | `publication: ok (no origin; runs stay local)` | Origin is not configured. |
 | `publication: ok (no commit to probe yet)` | `HEAD` has no commit. |
+| `publication: ok (branch mirror refs/heads/adlc/*; origin refused refs/adlc/*). …` | Origin refused `refs/adlc/*` and accepted the branch mirror (§9.1). The line asks to keep `adlc/**` out of push-triggered workflows and to protect the mirror with a ruleset (§9.5). It names a mirror probe ref that origin kept. |
 | `publication: missing: Origin refused a probe push to <ref>. … Fix: …` | Origin refused the probe push. |
 | `publication: missing: cannot read origin: … Fix: …` | Git cannot read origin, or the probe push did not finish in 30 s. |
 | `publication: warning: Origin kept the probe ref <ref>: …` | Origin accepted the probe ref but did not delete it. The line names the delete command. |
 
 The line does not fail doctor.
 
-**A remote that cannot hold a run.** Doctor runs the probe before its other checks. When origin refuses the probe
-push, the first line of doctor is:
+**A remote that cannot hold a run.** Doctor runs the probe before its other checks, with the branch mirror as `start`
+would try it. When origin refuses the probe push, and the branch mirror is not allowed or origin refuses it too, the
+first line of doctor is:
 
 `remote: missing: this remote cannot hold a run. <the probe's reason> So adlc-next start refuses here with publication-refused. Fix: <the probe's next action>`
 
 - The `publication: missing` line keeps its place. Doctor runs the probe once for both lines.
+- When the config turned the branch mirror off, the line ends with how to allow it.
 - Any other probe result adds no remote line.
 - The line does not fail doctor.
 
@@ -8743,6 +8747,26 @@ The core keeps one set of refs per ticket.
 
 `<shard>` is the first two hex characters of the SHA-256 of the ticket id. A normal clone downloads none of these refs.
 
+#### The branch mirror
+
+Some remotes refuse every ref outside `refs/heads/*`. A run on such a remote publishes to the branch mirror instead.
+
+- The branch mirror of `refs/adlc/<rest>` on origin is `refs/heads/adlc/<rest>`. Examples are
+  `refs/heads/adlc/cert/<ticket id>` and `refs/heads/adlc/evidence/<shard>/<ticket id>`.
+- Local refs always stay under `refs/adlc/`. Only the name on origin changes.
+- A run's publication namespace is `refs/adlc/*` or the branch mirror. `start` chooses it once (§9.3). The run never
+  changes it.
+- The mirror holds the same commits as the canonical refs. The trust rules of §9.3 and §10 do not change.
+- A normal clone downloads the mirror, because it is under `refs/heads/*`.
+- A workflow that runs on every push also runs on the mirror. Teams add `branches-ignore: ['adlc/**']` to such
+  workflows. A workflow with a `branches` filter that leaves out `adlc/**` needs no change.
+- A local or remote branch named `adlc` blocks the mirror. The probe then refuses.
+
+A remote that accepts only one branch, such as a session branch, can hold neither namespace. A route that carries the
+evidence on the working branch is possible but not built. Its branch tip would be a commit with the change's tree and
+the certificate as a second parent. A rebase merge would copy the statement commits to the base branch. On such a
+remote, run the agent where origin accepts `refs/adlc/*` or `refs/heads/adlc/*`.
+
 ### 9.2 A statement
 
 The shape follows the in-toto statement format, so standard tools can read it:
@@ -9349,9 +9373,14 @@ Rules:
   retries still publish.
 - A checked step's retry still attempts publication.
 - Unchanged refs need no push.
+- Publication pushes each local `refs/adlc/…` ref to its name in the run's publication namespace (§9.1).
 - A failed push names the refs that origin refused and their ref family, after git's own output. When git names no
   single ref, every ref in the push counts as refused. When a refused ref is under `refs/adlc/`, the refusal says that
-  origin must accept pushes to `refs/adlc/*`.
+  origin must accept pushes to `refs/adlc/*`. When a refused ref is under `refs/heads/adlc/`, it names
+  `refs/heads/adlc/*`.
+- The core only fast-forwards a branch mirror. It never forces one. When origin's mirror is not an ancestor of the
+  local ref, publication pushes nothing. The refusal names the mirror and both commits. Its next action is to check
+  who moved the mirror, and to delete it on origin only when its commits are obsolete.
 
 #### The publication probe
 
@@ -9366,8 +9395,23 @@ publication probe finds this before planning starts.
 
 `start` runs the probe at its publication point when origin is configured, also when the run has no refs yet:
 
-- When origin refuses the probe push, `start` refuses with `publication-refused` for the owner. The refusal names
-  `refs/adlc/*` and the fix.
+- When origin refuses the probe push, and the branch mirror is allowed, the probe pushes a parentless commit with the
+  empty tree to `refs/heads/adlc/probe/<nonce>`, with the same pins. Then it deletes that ref. A branch push can start
+  push-triggered workflows, and they read the pushed tree, so the mirror probe never pushes `HEAD`.
+- The branch mirror is allowed unless `.adlc/config.json` in the working tree sets `publication.branchMirror` to
+  `false` (§12).
+- When origin accepts the mirror probe, the run's publication namespace is the branch mirror (§9.1). The `start` reply's
+  `notice` says so, and names `publication.branchMirror` to turn it off.
+- When origin refuses both probes, or refuses the first probe and the branch mirror is not allowed, `start` refuses with
+  `publication-refused` for the owner. The refusal names `refs/adlc/*` and the fix. When the probe tried the mirror,
+  the refusal also names `refs/heads/adlc/*`. When the config turned the mirror off, the next action also names
+  `publication.branchMirror`.
+- When origin keeps the mirror probe ref, for example because a ruleset blocks its deletion, the run still uses the
+  mirror. The notice names the kept ref.
+- When the mirror probe does not finish in time, the run stays on `refs/adlc/*`.
+- A run that already published under `refs/adlc/*` never moves to the mirror. `start` refuses instead.
+- A run branch named `adlc` or under `adlc/` refuses with `publication-refused` when the run would use the mirror. The
+  next action is to rename the branch.
 - When git cannot read origin, or the probe does not finish in time, `start` goes on. The first push that needs origin
   reports the error.
 - When a push URL uses SSH, `start` does not run the probe. So `start` never runs the SSH command.
@@ -9637,6 +9681,19 @@ URL credentials:
 A signature shows that a statement was not altered. It cannot show that a statement is missing. So the gate copies
 every statement it has verified to a place only CI can write. The gate fails when a statement it saw before is gone.
 
+Anyone who can push to origin can move or delete `refs/adlc/*`. A host's branch rules cannot protect that namespace. The
+branch mirror (§9.1) can be protected, within limits:
+
+- A chain only grows, so the core only fast-forwards the mirror.
+- A ruleset on `adlc/cert/**`, `adlc/evidence/**` and `adlc/reviewed/**` that blocks deletion and force push stops
+  anyone from rewinding or removing a mirror after it is published. This includes an agent that can push to origin.
+- The ruleset leaves out `adlc/probe/**`, so the probe can delete its ref. It must let the run's pusher create and
+  fast-forward the protected branches.
+- The ruleset protects only runs that published to the mirror. The gate does not know which name a run used. An
+  agent that can push can still delete a canonical `refs/adlc/cert/<ticket id>` and create a mirror with another
+  signed chain. The other chain must still pass every check of §10.
+- Adding a canonical ref next to a protected mirror only makes the gate refuse with `publication-split`.
+
 Not built yet: this protection. The gate status comment reports it as not checked.
 
 `verify --chain` covers one case without it. A chain whose tip is not a closing statement is `incomplete` (§7.3).
@@ -9649,7 +9706,15 @@ steps:
 1. Computes the signals from the diff.
 2. Finds the ticket in the pull request's files, or finds none. A stacked pull request has its own rule (see "Stacked
    pull requests" below).
-3. Fetches the certificate ref and verifies every signature against the allowed signers.
+3. Fetches the certificate ref and verifies every signature against the allowed signers. It reads only two
+   fixed names from origin's own repository, built from the ticket id:
+   - It lists `refs/adlc/cert/<ticket id>` and its branch mirror `refs/heads/adlc/cert/<ticket id>` (§9.1) in one
+     read.
+   - When only one exists, it reads that one. When both name the same commit, it reads it.
+   - When both exist and name different commits, it fails closed with `publication-split`. It reads neither chain.
+     The `publication.*` vectors pin this choice.
+   - When the ref moves between the listing and the fetch, it fails closed.
+   - The evidence ref `refs/adlc/evidence/<shard>/<ticket id>` follows the same rules.
 4. Checks the chain:
    - It has a passing statement for every step the signals require, or a valid waiver of a `not-run` step (see
      "Waived steps" below).
@@ -11091,6 +11156,18 @@ refuse with `.adlc/config.json`, the key and the action to fix it.
 
 Tokens only add to the built-in markers (§6). The core uses both the config of the run base and the config of the
 working tree. Other keys under `pullRequest` refuse `config` with the key and its fix.
+
+#### Repository `publication.branchMirror`
+
+`.adlc/config.json` may hold `{"publication":{"branchMirror":false}}`. It turns the branch mirror off (§9.1). Then a
+remote that refuses `refs/adlc/*` refuses `start`.
+
+- Absent, or `true`, allows the mirror.
+- Any other value, or another key under `publication`, refuses `start` with `config`. The error names the key and its
+  fix.
+- `start`, `init` and doctor read the working tree's config.
+- The key steers only the core. It is not a security control: the gate does not read it and accepts either name
+  (§10). Not built yet: a gate setting, read from the trusted base, that pins one name.
 
 #### Repository `signals`
 

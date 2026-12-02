@@ -2028,6 +2028,7 @@ impl Engine {
                 signals_sha256: None,
                 previous_signals_sha256: None,
                 published_refs: vec![],
+                publication: adlc_evidence::Namespace::Adlc,
             };
             if let Some(mode) = &self.eval {
                 mode.write_record(&dir, &st.run)?;
@@ -3067,6 +3068,7 @@ impl Engine {
                                 branch: st.branch.as_deref(),
                                 signals: &signals,
                                 signer: &signing.signer,
+                                namespace: st.publication,
                             },
                             &evidence,
                             &packs,

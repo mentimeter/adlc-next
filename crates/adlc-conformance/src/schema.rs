@@ -664,6 +664,19 @@ pub const SPECS: &[Spec] = &[
         check: stack,
     },
     Spec {
+        file: "gate/publication.jsonl",
+        id_prefix: "publication.",
+        fields: &[
+            opt("canonical", Ty::NonEmptyStr),
+            opt("mirror", Ty::NonEmptyStr),
+            req(
+                "expect",
+                Ty::OneOf(&["canonical", "mirror", "missing", "publication-split"]),
+            ),
+        ],
+        check: publication,
+    },
+    Spec {
         file: "gate/test-growth.jsonl",
         id_prefix: "growth.",
         fields: &[
@@ -1519,6 +1532,19 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+/// The ref the gate reads: the canonical ref, its branch mirror, or neither (§10).
+/// An absent field means that origin has no such ref.
+fn publication(v: &Value) -> Result<(), String> {
+    for name in ["canonical", "mirror"] {
+        if let Some(oid) = v.get(name).and_then(Value::as_str)
+            && !(oid.len() == 40 && oid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        {
+            return Err(format!("{name} must be a 40-character lowercase object id"));
+        }
+    }
+    Ok(())
+}
+
 /// Changed tickets of a stacked pull request and the run the gate chooses (§10).
 fn stack(v: &Value) -> Result<(), String> {
     let tickets = v["tickets"].as_array().unwrap();

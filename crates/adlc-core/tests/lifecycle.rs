@@ -829,6 +829,7 @@ fn finished_session_title_reports_pull_request_and_local_certification() {
         branch: state["branch"].as_str(),
         signals: &[],
         signer: &adlc_evidence::Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
     });
     assert_eq!(certificate.event, "certificate", "{certificate:?}");
     assert_eq!(

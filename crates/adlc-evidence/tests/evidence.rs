@@ -312,6 +312,7 @@ fn close_is_idempotent_and_signal_selects_certificate() {
         branch: None,
         signals: &signals,
         signer: &Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
     };
     let first = close_run(&req);
     assert_eq!(first.event, "certificate");
@@ -340,6 +341,7 @@ fn close_keeps_signals_from_earlier_statements() {
         branch: None,
         signals: &[],
         signer: &Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
     });
     assert_eq!(report.event, "certificate", "{report:?}");
     let entries = read_chain(&repo.0, TICKET).unwrap();
@@ -360,6 +362,7 @@ fn close_union_keeps_request_order_and_dedupes() {
         branch: None,
         signals: &["b".into(), "c".into()],
         signer: &Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
     });
     assert_eq!(report.event, "certificate", "{report:?}");
     let entries = read_chain(&repo.0, TICKET).unwrap();
@@ -391,6 +394,7 @@ fn close_pushes_without_running_pre_push_hook() {
         branch: None,
         signals: &[],
         signer: &Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
     });
     assert!(report.pushed, "{report:?}");
     assert_eq!(

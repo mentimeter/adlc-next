@@ -11,27 +11,122 @@ use std::{
 pub trait GitRead {
     fn repo(&self) -> &Path;
     fn certificate(&self, view: &Path, id: &str) -> Result<(), Error> {
-        let reference = format!("refs/adlc/cert/{id}");
-        let sha = resolve(self.repo(), &reference).map_err(|_| {
-            error("Missing certificate ref; publish refs/adlc/cert for this ticket and check the remote and job token.", "Publish the ticket's certificate ref and check the remote and job token, then retry verify.")
-        })?;
-        run(view, &["update-ref", &reference, &sha], &[])?;
-        Ok(())
+        copy_local(self.repo(), view, &cert_ref(id), || {
+            error(
+                "Missing certificate ref; publish refs/adlc/cert for this ticket and check the remote and job token.",
+                "Publish the ticket's certificate ref and check the remote and job token, then retry verify.",
+            )
+        })
     }
     fn evidence(&self, view: &Path, id: &str) -> Result<(), Error> {
-        let reference = evidence_ref(id);
-        let sha = resolve(self.repo(), &reference).map_err(|_| {
+        copy_local(self.repo(), view, &evidence_ref(id), || {
             error(
                 "Missing base-proof evidence ref; publish the run's evidence and retry.",
                 "Publish the run's evidence ref, then retry verify.",
             )
-        })?;
-        run(view, &["update-ref", &reference, &sha], &[])?;
-        Ok(())
+        })
     }
+}
+fn cert_ref(id: &str) -> String {
+    format!("refs/adlc/cert/{id}")
 }
 fn evidence_ref(id: &str) -> String {
     format!("refs/adlc/evidence/{}/{id}", adlc_evidence::shard(id))
+}
+
+/// The ref that the gate reads a run's chain or evidence from (contract §10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// `refs/adlc/<kind>/…`.
+    Canonical,
+    /// The branch mirror `refs/heads/adlc/<kind>/…`.
+    Mirror,
+}
+
+/// Why the gate reads no ref.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceRefusal {
+    /// Neither ref exists.
+    Missing,
+    /// Both refs exist and point at different commits.
+    Split,
+}
+
+impl SourceRefusal {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::Split => "publication-split",
+        }
+    }
+}
+
+/// Chooses between the canonical ref and its branch mirror, from the object
+/// ids that origin reports for them. Both present and different fails closed,
+/// so a second chain can never be chosen in place of the first.
+pub fn choose_source(
+    canonical: Option<&str>,
+    mirror: Option<&str>,
+) -> Result<Source, SourceRefusal> {
+    match (canonical, mirror) {
+        (None, None) => Err(SourceRefusal::Missing),
+        (Some(_), None) => Ok(Source::Canonical),
+        (None, Some(_)) => Ok(Source::Mirror),
+        (Some(canonical), Some(mirror)) if canonical == mirror => Ok(Source::Canonical),
+        (Some(_), Some(_)) => Err(SourceRefusal::Split),
+    }
+}
+
+fn split_error(reference: &str, canonical: &str, mirror: &str) -> Error {
+    let name = adlc_evidence::mirror_name(reference);
+    error(
+        format!(
+            "publication-split: origin holds {reference} at {canonical} and its branch mirror {name} at {mirror}. The gate reads one chain only, so it reads neither."
+        ),
+        format!(
+            "Find which name the run published: its run state records `publication` (`branches` means the mirror) and `published_refs`. Delete the other name on origin, for example `git push origin :{name}`. Then retry verify."
+        ),
+    )
+}
+
+/// The commit of `reference` in `repo`, or `None` when the ref does not exist.
+fn local_tip(repo: &Path, reference: &str) -> Result<Option<String>, Error> {
+    let listed = text(
+        repo,
+        &["for-each-ref", "--format=%(refname)", "--", reference],
+    )?;
+    if !listed.lines().any(|line| line == reference) {
+        return Ok(None);
+    }
+    resolve(repo, reference).map(Some)
+}
+
+/// Copies `reference`, or its branch mirror, from `repo` into the view under
+/// the canonical name.
+fn copy_local(
+    repo: &Path,
+    view: &Path,
+    reference: &str,
+    missing: impl Fn() -> Error,
+) -> Result<(), Error> {
+    let mirror = adlc_evidence::mirror_name(reference);
+    let canonical_tip = local_tip(repo, reference)?;
+    let mirror_tip = local_tip(repo, &mirror)?;
+    let sha = match choose_source(canonical_tip.as_deref(), mirror_tip.as_deref()) {
+        Ok(Source::Canonical) => canonical_tip,
+        Ok(Source::Mirror) => mirror_tip,
+        Err(SourceRefusal::Missing) => return Err(missing()),
+        Err(SourceRefusal::Split) => {
+            return Err(split_error(
+                reference,
+                canonical_tip.as_deref().unwrap_or_default(),
+                mirror_tip.as_deref().unwrap_or_default(),
+            ));
+        }
+    }
+    .ok_or_else(&missing)?;
+    run(view, &["update-ref", reference, &sha], &[])?;
+    Ok(())
 }
 pub struct SafeGit(pub PathBuf);
 impl GitRead for SafeGit {
@@ -434,21 +529,10 @@ impl FetchingGit {
         let reference = if evidence {
             evidence_ref(id)
         } else {
-            format!("refs/adlc/cert/{id}")
+            cert_ref(id)
         };
-        let mut cmd = fetch_command(view, &url, &reference, self.token.as_deref())?;
-        let out = cmd
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            // Drop git's stderr on purpose so remote text stays out of the report.
-            .stderr(Stdio::null())
-            .status()
-            .map_err(|_| Error {
-                message: "Cannot run git for the certificate fetch.".into(),
-                next: "Check that git is on PATH and runnable, then retry verify.".into(),
-            })?;
-        if !out.success() {
-            return Err(if self.token.is_some() {
+        let fetch_failed = || {
+            if self.token.is_some() {
                 Error {
                     message: format!("Cannot fetch {reference} with GITHUB_TOKEN."),
                     next: format!(
@@ -462,17 +546,109 @@ impl FetchingGit {
                         "Set GITHUB_TOKEN with contents: read and check that {reference} is on the remote, then retry verify."
                     ),
                 }
-            });
+            }
+        };
+        // Read both names in one listing, so a missing ref is not a fetch error.
+        let mirror = adlc_evidence::mirror_name(&reference);
+        let listing = remote_command(
+            view,
+            self.token.as_deref(),
+            &["ls-remote", "--refs", "--", &url, &reference, &mirror],
+        )?
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|_| Error {
+            message: "Cannot run git for the certificate fetch.".into(),
+            next: "Check that git is on PATH and runnable, then retry verify.".into(),
+        })?;
+        if !listing.status.success() {
+            return Err(fetch_failed());
+        }
+        let listing = String::from_utf8_lossy(&listing.stdout);
+        let tip = |name: &str| {
+            listing.lines().find_map(|line| {
+                let (oid, found) = line.split_once('\t')?;
+                (found == name).then(|| oid.to_owned())
+            })
+        };
+        let (canonical_tip, mirror_tip) = (tip(&reference), tip(&mirror));
+        let (source, expected) =
+            match choose_source(canonical_tip.as_deref(), mirror_tip.as_deref()) {
+                Ok(Source::Canonical) => (reference.clone(), canonical_tip),
+                Ok(Source::Mirror) => (mirror.clone(), mirror_tip),
+                Err(SourceRefusal::Missing) => return Err(fetch_failed()),
+                Err(SourceRefusal::Split) => {
+                    return Err(split_error(
+                        &reference,
+                        canonical_tip.as_deref().unwrap_or_default(),
+                        mirror_tip.as_deref().unwrap_or_default(),
+                    ));
+                }
+            };
+        let mut cmd = fetch_from(view, &url, &source, &reference, self.token.as_deref())?;
+        let out = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            // Drop git's stderr on purpose so remote text stays out of the report.
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|_| Error {
+                message: "Cannot run git for the certificate fetch.".into(),
+                next: "Check that git is on PATH and runnable, then retry verify.".into(),
+            })?;
+        if !out.success() {
+            return Err(fetch_failed());
+        }
+        // The ref moved between the listing and the fetch: read nothing. The
+        // listing names the unpeeled object, so compare that.
+        let fetched = text(
+            view,
+            &["rev-parse", "--verify", "--end-of-options", &reference],
+        )?;
+        if expected.as_deref() != Some(fetched.as_str()) {
+            return Err(error(
+                format!("{source} moved on origin while verify read it."),
+                "Retry verify after the run's publication finishes.",
+            ));
         }
         Ok(())
     }
 }
+/// Fetches `reference` on origin into the same name in the view.
+#[cfg(test)]
 fn fetch_command(
     view: &Path,
     url: &str,
     reference: &str,
     token: Option<&str>,
 ) -> Result<Command, Error> {
+    fetch_from(view, url, reference, reference, token)
+}
+/// Fetches `source` on origin into `reference` in the view.
+fn fetch_from(
+    view: &Path,
+    url: &str,
+    source: &str,
+    reference: &str,
+    token: Option<&str>,
+) -> Result<Command, Error> {
+    remote_command(
+        view,
+        token,
+        &[
+            "fetch",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--",
+            url,
+            &format!("+{source}:{reference}"),
+        ],
+    )
+}
+/// A git command for origin over HTTPS only, with no credential helper.
+fn remote_command(view: &Path, token: Option<&str>, tail: &[&str]) -> Result<Command, Error> {
     let mut cmd = command(view)?;
     cmd.env("GIT_ALLOW_PROTOCOL", "https");
     cmd.args([
@@ -484,14 +660,8 @@ fn fetch_command(
         "credential.helper=",
         "-c",
         "http.followRedirects=false",
-        "fetch",
-        "--no-tags",
-        "--no-recurse-submodules",
-        "--no-write-fetch-head",
-        "--",
-        url,
-        &format!("+{reference}:{reference}"),
     ]);
+    cmd.args(tail);
     if let Some(token) = token {
         if token.bytes().any(|b| b.is_ascii_control()) {
             return Err(error(
@@ -730,6 +900,55 @@ mod tests {
             "{stderr}"
         );
         assert!(stderr.contains("Failed to connect"), "{stderr}");
+    }
+
+    #[test]
+    fn local_read_takes_the_branch_mirror_and_refuses_a_split() {
+        let repo = repo::Repo::new();
+        let first = repo.commit("a.txt", "a\n");
+        let second = repo.commit("b.txt", "b\n");
+        let canonical = "refs/adlc/cert/synthetic";
+        let mirror = "refs/heads/adlc/cert/synthetic";
+        let local = SafeGit(repo.0.clone());
+
+        let view = View::new(&repo.0, "HEAD", "HEAD").unwrap();
+        let missing = local.certificate(&view.path, "synthetic").unwrap_err();
+        assert!(
+            missing.message.starts_with("Missing certificate ref"),
+            "{}",
+            missing.message
+        );
+
+        repo::git(&repo.0, &["update-ref", mirror, &first]);
+        local.certificate(&view.path, "synthetic").unwrap();
+        assert_eq!(resolve(&view.path, canonical).unwrap(), first);
+
+        repo::git(&repo.0, &["update-ref", canonical, &first]);
+        let view = View::new(&repo.0, "HEAD", "HEAD").unwrap();
+        local.certificate(&view.path, "synthetic").unwrap();
+        assert_eq!(resolve(&view.path, canonical).unwrap(), first);
+
+        repo::git(&repo.0, &["update-ref", mirror, &second]);
+        let view = View::new(&repo.0, "HEAD", "HEAD").unwrap();
+        let split = local.certificate(&view.path, "synthetic").unwrap_err();
+        assert!(
+            split.message.starts_with(&format!(
+                "publication-split: origin holds {canonical} at {first} and its branch mirror {mirror} at {second}."
+            )),
+            "{}",
+            split.message
+        );
+        assert!(
+            split.next.contains(&format!("git push origin :{mirror}")),
+            "{}",
+            split.next
+        );
+        assert!(
+            text(&view.path, &["for-each-ref", "refs/adlc/"])
+                .unwrap()
+                .is_empty(),
+            "a split copies nothing into the view"
+        );
     }
 
     #[test]

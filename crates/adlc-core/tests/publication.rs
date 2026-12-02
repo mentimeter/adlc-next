@@ -506,6 +506,11 @@ fn start_refuses_before_planning_when_origin_refuses_refs_adlc() {
     let repo = signal_start_repo();
     let remote = repo.bare();
     git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
+    // Origin also refuses the branch mirror, so no namespace can hold the run.
+    git(
+        &remote,
+        &["config", "--add", "receive.hideRefs", "refs/heads/adlc/"],
+    );
     let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
     let reply = call(&engine, "start");
     assert_eq!(reply["refusal"]["code"], "publication-refused", "{reply}");
@@ -523,11 +528,16 @@ fn start_refuses_before_planning_when_origin_refuses_refs_adlc() {
             .contains("accept pushes to refs/adlc/*"),
         "{reply}"
     );
+    assert!(
+        message.contains("Origin also refused the branch mirror probe refs/heads/adlc/probe/"),
+        "{reply}"
+    );
     assert!(reply.get("step").is_none(), "{reply}");
     assert_eq!(git(&repo.0, &["for-each-ref", "refs/adlc/"]), "");
     assert_eq!(git(&remote, &["for-each-ref", "refs/adlc/"]), "");
+    assert_eq!(git(&remote, &["for-each-ref", "refs/heads/adlc/"]), "");
 
-    git(&remote, &["config", "--unset", "receive.hideRefs"]);
+    git(&remote, &["config", "--unset-all", "receive.hideRefs"]);
     let reply = call(&engine, "start");
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(
@@ -624,6 +634,132 @@ fn start_accepts_a_branch_ahead_of_a_current_origin_default_branch() {
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(
         !reply["notice"].to_string().contains("may be stale"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn start_publishes_to_the_branch_mirror_when_origin_refuses_only_refs_adlc() {
+    let repo = signal_start_repo();
+    let remote = repo.bare();
+    git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
+    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let reply = call(&engine, "start");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let notice = reply["notice"].as_str().unwrap_or_default();
+    assert!(
+        notice.contains("Origin refused refs/adlc/*, so this run publishes its evidence to the branch mirror refs/heads/adlc/* on origin."),
+        "{reply}"
+    );
+    assert!(
+        notice.contains("set publication.branchMirror to false"),
+        "{reply}"
+    );
+    let run = reply["run"].as_str().unwrap().to_owned();
+    let local = adlc_evidence::local_refs(&repo.0, &run).unwrap();
+    assert!(!local.is_empty(), "start writes evidence refs");
+    for (name, oid) in &local {
+        assert_eq!(
+            &git(&remote, &["rev-parse", &adlc_evidence::mirror_name(name)]),
+            oid,
+            "the run publishes {name} to its branch mirror"
+        );
+    }
+    assert_eq!(git(&remote, &["for-each-ref", "refs/adlc/"]), "");
+    assert!(
+        !git(&remote, &["for-each-ref", "refs/heads/adlc/"]).contains("refs/heads/adlc/probe/"),
+        "the probe leaves no branch on origin"
+    );
+    assert_eq!(git(&repo.0, &["for-each-ref", "refs/heads/adlc/"]), "");
+    // The run keeps its namespace: a later publication goes to the mirror too.
+    let state: Value =
+        serde_json::from_str(&std::fs::read_to_string(state_file(&repo, &run)).unwrap()).unwrap();
+    assert_eq!(state["publication"], "branches", "{state}");
+}
+
+fn state_file(repo: &Repo, run: &str) -> std::path::PathBuf {
+    fn find(dir: &std::path::Path, run: &str) -> Option<std::path::PathBuf> {
+        for entry in std::fs::read_dir(dir).ok()?.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|name| name == run)
+                    && path.join("state.json").is_file()
+                {
+                    return Some(path.join("state.json"));
+                }
+                if let Some(found) = find(&path, run) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+    find(&repo.0.join(".git"), run).expect("the run has a state file")
+}
+
+#[test]
+fn start_refuses_when_the_owner_turned_the_branch_mirror_off() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    repo.commit(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"publication":{"branchMirror":false}}"#,
+    );
+    let remote = repo.bare();
+    git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
+    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let reply = call(&engine, "start");
+    assert_eq!(reply["refusal"]["code"], "publication-refused", "{reply}");
+    assert!(
+        reply["refusal"]["next"].as_str().unwrap().contains(
+            "Or allow the branch mirror refs/heads/adlc/*: remove publication.branchMirror from .adlc/config.json or set it to true."
+        ),
+        "{reply}"
+    );
+    assert_eq!(git(&remote, &["for-each-ref", "refs/heads/adlc/"]), "");
+}
+
+#[test]
+fn start_refuses_a_publication_setting_it_does_not_know() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    repo.commit(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"publication":{"branchMirror":"no"}}"#,
+    );
+    repo.bare();
+    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let reply = call(&engine, "start");
+    assert_eq!(reply["refusal"]["code"], "config", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("publication.branchMirror must be true or false."),
+        "{reply}"
+    );
+}
+
+#[test]
+fn start_refuses_a_run_branch_inside_the_branch_mirror() {
+    let repo = signal_start_repo();
+    git(&repo.0, &["checkout", "-q", "-b", "adlc/work"]);
+    let remote = repo.bare();
+    git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
+    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let reply = call(&engine, "start");
+    assert_eq!(reply["refusal"]["code"], "publication-refused", "{reply}");
+    assert!(
+        reply["refusal"]["message"].as_str().unwrap().starts_with(
+            "The run branch `adlc/work` is inside the branch mirror refs/heads/adlc/*"
+        ),
+        "{reply}"
+    );
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .starts_with("Rename the branch outside adlc/"),
         "{reply}"
     );
 }

@@ -155,6 +155,8 @@ pub struct CloseRun<'a> {
     pub branch: Option<&'a str>,
     pub signals: &'a [String],
     pub signer: &'a Signer,
+    /// Where origin holds the run's refs (contract §9.1).
+    pub namespace: crate::Namespace,
 }
 
 #[derive(Debug, Serialize)]
