@@ -16,14 +16,70 @@ pub const SUBJECT: &str = "learn-input";
 const TEMPLATE: &str = include_str!("ci-workflow.yml");
 const VERSION_MARK: &str = "@VERSION@";
 
+/// The line that marks a learn workflow as unsigned by the owner's choice. The safety check
+/// accepts a workflow without a signing job only with this line, at the start of a line.
+pub const UNSIGNED_MARK: &str =
+    "# adlc-next: unsigned by choice. No learn pull request from this workflow verifies.";
+
+/// Whether the learn workflow signs its statements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signing {
+    /// A `sign` job signs each statement with an artifact attestation. The default.
+    Signed,
+    /// No job signs. For a repository without artifact attestations, such as a private
+    /// repository without GitHub Enterprise Cloud.
+    Unsigned,
+}
+
+/// The header lines of the template that describe the signing job.
+const SIGNED_HEADER: &str =
+    "# Signing: a second job signs each statement with a GitHub artifact attestation, with the
+# workflow's own identity and no stored key. A reviewer checks a learn pull request with
+# `gh attestation verify` and `adlc-next learn verify`. Artifact attestations need a public
+# repository, or GitHub Enterprise Cloud for a private one.
+";
+/// The header lines of an unsigned workflow. The mark follows them.
+const UNSIGNED_HEADER: &str = "# Signing: none. The owner chose `adlc-next init --learn-ci --unsigned`. To sign the statements,
+# remove this file and run `adlc-next init --learn-ci`.
+";
+/// The comment that starts the signing job, to the end of the template.
+const SIGN_JOB: &str = "\n  # Signs the learn statements.";
+
 /// The workflow text that installs `version` of adlc-next.
 pub fn workflow(version: &str) -> String {
     TEMPLATE.replace(VERSION_MARK, version)
 }
 
+/// The workflow text without the signing job, with the unsigned mark.
+pub fn unsigned_workflow(version: &str) -> String {
+    let text = workflow(version);
+    let (learn, _) = text
+        .split_once(SIGN_JOB)
+        .expect("the template ends with the signing job");
+    let learn = learn.replacen(
+        SIGNED_HEADER,
+        &format!("{UNSIGNED_HEADER}{UNSIGNED_MARK}\n"),
+        1,
+    );
+    format!("{}\n", learn.trim_end())
+}
+
 /// The workflow that this binary writes.
 pub fn current_workflow() -> String {
     workflow(crate::version())
+}
+
+/// The workflow that this binary writes for a signing choice.
+pub fn current_workflow_for(signing: Signing) -> String {
+    match signing {
+        Signing::Signed => current_workflow(),
+        Signing::Unsigned => unsigned_workflow(crate::version()),
+    }
+}
+
+/// Whether a workflow text holds the unsigned mark.
+pub fn unsigned_by_choice(text: &str) -> bool {
+    text.lines().any(|line| line.trim_end() == UNSIGNED_MARK)
 }
 
 /// What the learn statement binds. Each field comes from the default branch commit or from
@@ -106,7 +162,8 @@ pub enum Problem {
     /// A signing job that runs a script or an action other than the artifact download and
     /// the attestation.
     Signing,
-    /// No job signs the learn statements.
+    /// No job signs the learn statements, and the workflow lacks the unsigned mark. Or it has
+    /// both the mark and a signing job.
     Unsigned,
 }
 
@@ -143,7 +200,9 @@ impl Problem {
             Self::Signing => {
                 "the signing job runs a script or an action other than download-artifact and attest-build-provenance"
             }
-            Self::Unsigned => "no job signs the learn statements with an artifact attestation",
+            Self::Unsigned => {
+                "no job signs the learn statements with an artifact attestation, and the file lacks the unsigned mark, or it has both"
+            }
         }
     }
 }
@@ -416,7 +475,9 @@ pub fn check(text: &str) -> Result<(), Problem> {
             .iter()
             .any(|action| action.starts_with(ATTEST_ACTION))
     });
-    if !signs {
+    // Without a signing job, only the owner's explicit choice passes. A file with both is
+    // ambiguous, so a reviewer could not tell whether to expect a signature.
+    if signs == unsigned_by_choice(text) {
         return Err(Problem::Unsigned);
     }
     Ok(())
@@ -435,6 +496,13 @@ pub fn doctor_line(top: &Path) -> String {
         );
     }
     match std::fs::read_to_string(top.join(WORKFLOW_PATH)).map(|text| check(&text)) {
+        Ok(Ok(()))
+            if unsigned_by_choice(
+                &std::fs::read_to_string(top.join(WORKFLOW_PATH)).unwrap_or_default(),
+            ) =>
+        {
+            format!("learn-ci: present ({WORKFLOW_PATH}, unsigned by choice)")
+        }
         Ok(Ok(())) => format!("learn-ci: present ({WORKFLOW_PATH})"),
         Ok(Err(problem)) => format!(
             "learn-ci: warning: {WORKFLOW_PATH} is present, but {} ({}). Fix: remove it and run adlc-next init --learn-ci",
@@ -461,6 +529,31 @@ mod tests {
     #[test]
     fn the_shipped_workflow_passes_its_own_check() {
         assert_eq!(check(&current_workflow()), Ok(()));
+        assert!(!unsigned_by_choice(&current_workflow()));
+    }
+
+    #[test]
+    fn the_unsigned_workflow_has_the_mark_and_no_signing_job() {
+        let text = unsigned_workflow("1.2.3-test");
+        assert_eq!(check(&text), Ok(()));
+        assert!(unsigned_by_choice(&text));
+        assert!(text.starts_with("# Written by"));
+        assert!(text.contains(UNSIGNED_HEADER) && !text.contains(SIGNED_HEADER));
+        assert!(workflow("1.2.3-test").contains(SIGNED_HEADER));
+        for absent in [
+            "id-token",
+            "attestations",
+            "attest-build-provenance",
+            "\n  sign:",
+        ] {
+            assert!(!text.contains(absent), "{absent}");
+        }
+        assert!(text.ends_with("retention-days: 90\n"));
+        // The mark alone does not excuse a missing job, and the two together are refused.
+        let unmarked = text.replace(&format!("{UNSIGNED_MARK}\n"), "");
+        assert_eq!(check(&unmarked), Err(Problem::Unsigned));
+        let both = format!("{UNSIGNED_MARK}\n{}", current_workflow());
+        assert_eq!(check(&both), Err(Problem::Unsigned));
     }
 
     #[test]

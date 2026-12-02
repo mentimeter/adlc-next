@@ -900,7 +900,16 @@ fn learn_verify_binds_the_statement_to_the_pull_request() {
         "learn-verify"
     );
 
-    // A propose statement binds its own pull request and no other.
+    // A propose statement binds its own pull request and no other. Here the owner chose an
+    // unsigned learn job, so a pull request whose binding holds is still not verified.
+    let workflow = repo.dir.join(adlc_core::learn::ci::WORKFLOW_PATH);
+    std::fs::create_dir_all(workflow.parent().unwrap()).unwrap();
+    std::fs::write(
+        &workflow,
+        adlc_core::learn::ci::unsigned_workflow("0.0.0-test"),
+    )
+    .unwrap();
+    repo.commit("Add the unsigned learn job");
     repo.run("acme/app#3", &[("security", "src/api")]);
     repo.run("acme/app#3", &[("security", "src/api")]);
     repo.run("acme/app#4", &[("security", "src/api")]);
@@ -921,8 +930,13 @@ fn learn_verify_binds_the_statement_to_the_pull_request() {
     .unwrap();
     let draft = repo.host.opened.borrow_mut().pop().unwrap();
     let head = pull_head(&repo, &draft);
-    let verified = verify::verify(&repo.dir, &propose_statement, &head).unwrap();
-    assert_eq!(verified["branch"], draft.branch.as_str());
+    let unsigned = verify::verify(&repo.dir, &propose_statement, &head).unwrap_err();
+    assert_eq!(unsigned.code, "learn-unsigned");
+    assert!(
+        unsigned.message.contains("unsigned by choice"),
+        "{}",
+        unsigned.message
+    );
     assert_eq!(refused(&repo, &retire_statement, &head), "learn-verify");
 }
 

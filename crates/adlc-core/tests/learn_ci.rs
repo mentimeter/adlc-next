@@ -234,6 +234,31 @@ fn init_refuses_a_symlinked_workflow_folder_and_other_arguments() {
 }
 
 #[test]
+fn init_learn_ci_unsigned_writes_the_marked_workflow_without_the_signing_job() {
+    let repo = Repo::new();
+    let (code, _) = repo.text(&["init", "--unsigned"]);
+    assert_eq!(code, 2);
+    let (code, _) = repo.text(&["init", "--learn-ci", "--unsigned", "--unsigned"]);
+    assert_eq!(code, 2);
+    assert!(!repo.workflow().exists());
+    let (code, text) = repo.text(&["init", "--learn-ci", "--unsigned"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("not signed"), "{text}");
+    let written = fs::read_to_string(repo.workflow()).unwrap();
+    assert_eq!(written, ci::current_workflow_for(ci::Signing::Unsigned));
+    assert!(written.contains(ci::UNSIGNED_MARK));
+    assert!(!written.contains("id-token"));
+    assert_eq!(ci::check(&written), Ok(()));
+    assert_eq!(
+        repo.doctor_line(),
+        format!(
+            "learn-ci: present ({}, unsigned by choice)",
+            ci::WORKFLOW_PATH
+        )
+    );
+}
+
+#[test]
 fn doctor_says_whether_the_learn_job_is_present_and_safe() {
     let repo = Repo::new();
     assert!(repo.doctor_line().starts_with("learn-ci: absent"));

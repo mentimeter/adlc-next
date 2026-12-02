@@ -404,10 +404,12 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "init",
         aliases: &[],
-        flags: &[flag("--learn-ci")],
+        flags: &[flag("--learn-ci"), flag("--unsigned")],
         args: &[],
-        help: "  init [--learn-ci]       add missing repository test, signing and model settings;
-                          --learn-ci also adds the weekly learn job to CI",
+        help: "  init [--learn-ci [--unsigned]]
+                          add missing repository test, signing and model settings;
+                          --learn-ci also adds the weekly learn job to CI, which signs its learn
+                          statements unless --unsigned",
     },
     Verb {
         name: "settings",

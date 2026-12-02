@@ -206,6 +206,19 @@ pub fn verify(cwd: &Path, statement: &Path, head: &str) -> Result<Value, Refusal
             "The files of the pull request do not match the files of the statement.",
         ));
     }
+    // The owner can opt out of signing. Then the binding holds, but nothing proves where the
+    // statement came from, so the pull request is not verified.
+    let workflow = base_file(top, bound.base, ci::WORKFLOW_PATH).unwrap_or(None);
+    if workflow.as_deref().is_some_and(ci::unsigned_by_choice) {
+        return Err(Refusal::new(
+            "learn-unsigned",
+            format!(
+                "The statement binds the pull request, but the learn job in {} is unsigned by choice. Nothing proves that the job wrote the statement, so the pull request is not verified.",
+                ci::WORKFLOW_PATH
+            ),
+            "Review the learn pull request by hand. To sign later statements, remove the workflow and run adlc-next init --learn-ci.",
+        ));
+    }
     Ok(json!({
         "ok": true,
         "statementDigest": adlc_evidence::sha256(stored.as_bytes()),

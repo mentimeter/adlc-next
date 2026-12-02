@@ -852,10 +852,19 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             return Ok(serve_stdio(eval, grant));
         }
         "init" => {
-            let learn_ci = match rest.as_slice() {
-                [] => false,
-                [flag] if flag == "--learn-ci" => true,
-                _ => return Err(usage("Use adlc-next init, or adlc-next init --learn-ci.")),
+            use crate::learn::ci::Signing;
+            let flags: Vec<&str> = rest.iter().map(String::as_str).collect();
+            let learn_ci = match flags.as_slice() {
+                [] => None,
+                ["--learn-ci"] => Some(Signing::Signed),
+                ["--learn-ci", "--unsigned"] | ["--unsigned", "--learn-ci"] => {
+                    Some(Signing::Unsigned)
+                }
+                _ => {
+                    return Err(usage(
+                        "Use adlc-next init, adlc-next init --learn-ci, or adlc-next init --learn-ci --unsigned.",
+                    ));
+                }
             };
             return Ok(crate::init::run(&mut io::stdout().lock(), learn_ci));
         }

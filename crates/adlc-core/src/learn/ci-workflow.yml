@@ -5,13 +5,15 @@
 # `adlc-next learn propose --retire --open-pr`. Only one learn pull request is open at a time, so
 # retiring waits while a proposal is open. A person reviews and merges each pull request; nothing
 # applies on its own. The job uploads a statement for each proposal that binds what it read: the
-# default branch commit, the ledger and the window of runs. A second job signs each statement with
-# a GitHub artifact attestation, so a reviewer can check that a learn pull request came from this
-# workflow: `adlc-next learn verify` prints the steps.
+# default branch commit, the ledger and the window of runs.
 #
 # The jobs run outside any run, so an agent cannot write its own rules. They use this repository's
-# GITHUB_TOKEN and the workflow's own identity only; no secret is stored. In Settings, Actions,
-# General, allow GitHub Actions to create pull requests. Artifact attestations need a public
+# GITHUB_TOKEN only; no secret is stored. In Settings, Actions, General, allow GitHub Actions to
+# create pull requests.
+#
+# Signing: a second job signs each statement with a GitHub artifact attestation, with the
+# workflow's own identity and no stored key. A reviewer checks a learn pull request with
+# `gh attestation verify` and `adlc-next learn verify`. Artifact attestations need a public
 # repository, or GitHub Enterprise Cloud for a private one.
 name: adlc-next learn
 
