@@ -11828,6 +11828,9 @@ The core reads the choice from the config of the run base (§12, "Reading the co
 tree never changes the packs of its own run. `start` and `done` also check the `packs` key of the working tree, as
 for other repository keys.
 
+The organisation policy can lock packs on, and a nested config can add external packs for its folder (§12, "Rule pack
+locks and nested configs").
+
 Each active pack is named in the closing statement, with the digest of its data (§9.2, "Rule pack evidence").
 
 Team prose stays in `REVIEW.md`. The rules are in "Team rules" below.
@@ -12904,7 +12907,7 @@ not read them.
 
 Examples for each level:
 
-- Organisation: gate mode, signing, signal paths. Not built yet: release channel, models per role, allowed models,
+- Organisation: gate mode, signing, signal paths, locked rule packs. Not built yet: release channel, models per role, allowed models,
   consent guard, spend limit, locked signals.
 - Repository: test commands, signal paths, review rounds, gate mode,
   `signing: { mode: "git" | "unsigned", emailDomain }`.
@@ -13156,6 +13159,72 @@ protected base branch, never from the change under review. So a change cannot po
 
 A repository that drops the setting has no organisation lock. Code-owner review of `.adlc/config.json` guards
 against that. Personal settings cannot name a policy.
+
+#### Rule pack locks and nested configs
+
+The organisation can lock rule packs on (§11.2). A folder of the repository can add rule packs for its own files. No
+config can turn off a pack that the organisation locks.
+
+The policy file may hold `packs`:
+
+```json
+{"packs": {"lock": ["accessibility", "storybook"]}}
+```
+
+| Key | Content |
+|---|---|
+| `lock` | Required. A list of built-in rule pack ids, each once. Each pack must be active in every run. |
+
+- `packs` in the policy file holds only `lock`. An unknown key, an unknown pack id, a repeat and a wrong shape refuse
+  `config`. The refusal names the policy file and the key.
+- An external pack id is not a built-in pack id, so a lock on it refuses.
+- A run reads the policy file from the run base, with the rest of `packs` (§12, "Reading the config of the run base").
+  The core finds the file as the gate does ("Finding the policy").
+- A policy path that is not a plain path inside the repository refuses `config`. So do a symlinked policy file and a
+  file under a symlinked folder.
+- A policy file that the run base lacks gives no locks, as a config without `policy` does. The gate refuses a missing
+  policy file ("Finding the policy").
+
+A **locked pack** is a pack that the policy names in `packs.lock`.
+
+- A root `.adlc/config.json` that leaves a locked pack out of the active packs refuses `config`. A config without
+  `packs` uses the recommended set, so a lock on an opt-in pack needs `packs.use` to name it.
+- The refusal names the pack and the policy file. Its next action is to add the pack to `packs.use`, or to ask the
+  policy owner to change `packs.lock`.
+- No key of a repository or nested config lifts a lock.
+- The core checks locks before the limits of this version (§11.2, "Choosing rule packs").
+
+A **nested config** is a `.adlc/config.json` in a folder other than the repository root, such as
+`web/.adlc/config.json`. It adds external packs for the files under its folder:
+
+```json
+{"packs": {"external": [{"id": "web-names", "path": "tools/names", "paths": ["src/**"]}]}}
+```
+
+- A nested config holds only `packs`, and `packs` holds only `external`. The entries are as in §11.2, "External rule
+  packs".
+- `path` and `paths` are relative to the folder of the nested config. The core puts the folder and `/` in front of
+  each. So the example pack folder is `web/tools/names`, and the pack applies to `web/src/**`. The default `paths` is
+  the whole folder.
+- A nested `packs.use` or `packs.off` refuses `config`. Only the root config and the policy file choose packs and turn
+  them off.
+- Any other key, an invalid entry and invalid JSON refuse `config`. The refusal names the nested file.
+- An external pack id appears once across the root config and every nested config.
+- The core reads every nested config from the run base, never from the branch or the working tree.
+- A symlinked `.adlc` folder or a symlinked `.adlc/config.json` below the root refuses `config`.
+- A run base holds at most 32 nested configs. More refuse `config`.
+
+A nested pack is an external pack in every other way. The core reads and checks it as a whole, names it in the closing
+statement and gives its prose to roles. A required nested pack that is refused refuses the run.
+
+Not built yet:
+
+- The pull request gate does not check locks. It relies on the run.
+- `start` and `done` do not check locks or nested configs in the working tree.
+
+The cases are in [`pack-policy.jsonl`](../conformance/vectors/packs/pack-policy.jsonl). The checks are in
+[`rule_packs.rs`](../crates/adlc-packs/src/rule_packs.rs) and the reader of the run base is in
+[`external.rs`](../crates/adlc-review/src/external.rs).
 
 #### Defaults
 

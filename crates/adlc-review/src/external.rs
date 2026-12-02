@@ -7,7 +7,9 @@
 //! content are in [`adlc_packs::external`].
 
 use crate::{Result, rules::BLOCKED_READS, scrub::scrub, snapshot};
+use adlc_packs::PackError;
 use adlc_packs::external::{self, External, Loaded, MAX_BYTES, MAX_FILES};
+use adlc_packs::rule_packs::Choice;
 use adlc_paths::glob;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -167,19 +169,165 @@ pub fn load(top: &Path, base: &str, packs: &mut [External]) -> Result<()> {
     Ok(())
 }
 
-/// The external packs of the config at `base`, read and checked from `base`.
+/// The external packs of the config at `base`, read and checked from `base`. They include
+/// the packs of nested configs. A config that [`base_choice`] refuses is an error.
 pub fn base_packs(top: &Path, base: &str) -> Result<Vec<External>> {
+    base_choice(top, base)?
+        .map(|choice| choice.external)
+        .map_err(|e| format!("{} {}", e.message, e.next))
+}
+
+fn blob_text(top: &Path, id: &str, file: &str) -> Result<std::result::Result<String, PackError>> {
+    snapshot::object(id)?;
+    let bytes = snapshot::output(snapshot::command(top)?.args(["cat-file", "blob", id]))?;
+    Ok(String::from_utf8(bytes).map_err(|_| {
+        PackError::config(
+            format!("{file} in the run base is not UTF-8."),
+            format!("Save {file} as UTF-8 JSON on the base branch, then start a new run."),
+        )
+    }))
+}
+
+/// The `packs` choice of the run base, with its external packs read and checked from
+/// `base` (§12, "Rule pack locks and nested configs").
+///
+/// It reads the root `.adlc/config.json`, the organisation policy file that it names, and
+/// every nested `<folder>/.adlc/config.json`. The outer error is a git failure. The inner
+/// error refuses the config.
+pub fn base_choice(top: &Path, base: &str) -> Result<std::result::Result<Choice, PackError>> {
     snapshot::object(base)?;
-    let listed =
-        snapshot::output(snapshot::command(top)?.args(["ls-tree", "-z", base, "--", CONFIG]))?;
-    if listed.is_empty() {
-        return Ok(vec![]);
+    let listed = snapshot::output(snapshot::command(top)?.args([
+        "-c",
+        "core.quotePath=false",
+        "ls-tree",
+        "-r",
+        "-z",
+        base,
+    ]))?;
+    let entries = records(&listed);
+    let find = |name: &str| entries.iter().find(|record| record.3 == name);
+    let root = match find(CONFIG) {
+        None => None,
+        Some(_) => Some(snapshot::text(top, &["show", &format!("{base}:{CONFIG}")])?),
+    };
+    let refuse = |message: String, next: String| Ok(Err(PackError::config(message, next)));
+    // The policy file that the root config names. A root config that is not valid JSON is
+    // refused below, with the rest of its checks.
+    let named = root
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|value| value.get("policy").cloned());
+    let policy = match named {
+        None => None,
+        Some(value) => {
+            let Some(file) = value
+                .as_str()
+                .filter(|path| external::path_valid(path))
+                .map(str::to_owned)
+            else {
+                return refuse(
+                    ".adlc/config.json: policy must name a file inside the repository.".into(),
+                    "Set policy to a repository-relative path, such as `policy/org.json`, then start a new run.".into(),
+                );
+            };
+            let parts: Vec<&str> = file.split('/').collect();
+            if let Some(link) = (1..parts.len())
+                .map(|end| parts[..end].join("/"))
+                .find(|prefix| find(prefix).is_some_and(|record| record.0 == "120000"))
+            {
+                return refuse(
+                    format!(
+                        "`{link}` on the path of the organisation policy {file} is a symlink in the run base."
+                    ),
+                    format!(
+                        "Replace `{link}` with a folder on the base branch, then start a new run."
+                    ),
+                );
+            }
+            // A policy file that the run base lacks gives no pack locks, like a config without
+            // policy. The gate refuses a missing policy, and code-owner review guards
+            // .adlc/config.json (§12, "Finding the policy").
+            let Some((mode, id, _, _)) = find(&file) else {
+                return finish(top, base, root.as_deref(), None, &entries);
+            };
+            if !matches!(mode.as_str(), "100644" | "100755") {
+                return refuse(
+                    format!(
+                        "The organisation policy {file} is not a regular file in the run base."
+                    ),
+                    format!(
+                        "Replace {file} with a regular, non-symlink file on the base branch, then start a new run."
+                    ),
+                );
+            }
+            let text = match blob_text(top, id, &file)? {
+                Ok(text) => text,
+                Err(error) => return Ok(Err(error)),
+            };
+            match adlc_packs::rule_packs::policy(&file, &text) {
+                Ok(policy) => Some(policy),
+                Err(error) => return Ok(Err(error)),
+            }
+        }
+    };
+    finish(top, base, root.as_deref(), policy.as_ref(), &entries)
+}
+
+/// Read the nested configs of `entries`, build the choice and load its external packs.
+fn finish(
+    top: &Path,
+    base: &str,
+    root: Option<&str>,
+    policy: Option<&adlc_packs::rule_packs::Policy>,
+    entries: &[(String, String, u64, String)],
+) -> Result<std::result::Result<Choice, PackError>> {
+    let refuse = |message: String, next: String| Ok(Err(PackError::config(message, next)));
+    let mut nested = Vec::new();
+    for (mode, id, _, name) in entries {
+        if let Some(dir) = name.strip_suffix("/.adlc") {
+            if mode == "120000" {
+                return refuse(
+                    format!(
+                        "`{name}` is a symlink in the run base, and nested configs never follow symlinks."
+                    ),
+                    format!(
+                        "Replace `{name}` with a folder, or remove it, then start a new run. Packs for {dir}/ go in {dir}/.adlc/config.json."
+                    ),
+                );
+            }
+            continue;
+        }
+        let Some(dir) = name.strip_suffix("/.adlc/config.json") else {
+            continue;
+        };
+        if !matches!(mode.as_str(), "100644" | "100755") {
+            return refuse(
+                format!("`{name}` is not a regular file in the run base."),
+                format!(
+                    "Replace `{name}` with a regular, non-symlink file, or remove it, then start a new run."
+                ),
+            );
+        }
+        if nested.len() == adlc_packs::rule_packs::MAX_NESTED {
+            return refuse(
+                format!(
+                    "The run base holds more than {} nested .adlc/config.json files.",
+                    adlc_packs::rule_packs::MAX_NESTED
+                ),
+                "Merge the nested configs into fewer folders, then start a new run.".into(),
+            );
+        }
+        match blob_text(top, id, name)? {
+            Ok(text) => nested.push((dir.to_owned(), text)),
+            Err(error) => return Ok(Err(error)),
+        }
     }
-    let text = snapshot::text(top, &["show", &format!("{base}:{CONFIG}")])?;
-    let mut choice = adlc_packs::rule_packs::parse(Some(&text))
-        .map_err(|e| format!("{} {}", e.message, e.next))?;
+    let mut choice = match adlc_packs::rule_packs::choice_with(root, policy, &nested) {
+        Ok(choice) => choice,
+        Err(error) => return Ok(Err(error)),
+    };
     load(top, base, &mut choice.external)?;
-    Ok(choice.external)
+    Ok(Ok(choice))
 }
 
 /// The reviewer prose of active external packs that apply to one of `changed`, by the

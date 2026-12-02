@@ -405,6 +405,236 @@ pub fn choice(config: Option<&str>) -> Result<Choice, PackError> {
     Ok(choice)
 }
 
+/// The pack locks of an organisation policy file (§12, "Rule pack locks and nested configs").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Policy {
+    /// The policy file, from the repository root, as `.adlc/config.json` names it.
+    pub file: String,
+    /// The built-in packs that the organisation locks on, sorted by id.
+    pub locks: BTreeSet<String>,
+}
+
+/// The most nested `.adlc/config.json` files that the core reads in one run base.
+pub const MAX_NESTED: usize = 32;
+
+fn policy_error(file: &str, message: impl Into<String>) -> PackError {
+    PackError::new(
+        format!("{file}: {}", message.into()),
+        format!(
+            "Set packs in the organisation policy {file} to {{\"lock\": [built-in pack ids]}}, or remove it, then repeat the request."
+        ),
+    )
+}
+
+/// Read the `packs` section of an organisation policy file.
+///
+/// The section holds only `lock`: a list of built-in pack ids, each once. Every other shape
+/// refuses, so an unknown or invalid lock never reads as no lock.
+pub fn policy(file: &str, text: &str) -> Result<Policy, PackError> {
+    let value: Value = serde_json::from_str(text)
+        .map_err(|e| policy_error(file, format!("Invalid JSON: {e}.")))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| policy_error(file, "Expected an object."))?;
+    let mut locks = BTreeSet::new();
+    let Some(packs) = object.get("packs") else {
+        return Ok(Policy {
+            file: file.into(),
+            locks,
+        });
+    };
+    let packs = packs
+        .as_object()
+        .ok_or_else(|| policy_error(file, "packs must be an object."))?;
+    if let Some(key) = packs.keys().find(|key| key.as_str() != "lock") {
+        return Err(policy_error(
+            file,
+            format!("Unknown key `packs.{key}`. The policy can only lock packs on."),
+        ));
+    }
+    let Some(list) = packs.get("lock") else {
+        return Err(policy_error(file, "packs needs a `lock` list."));
+    };
+    let list = list
+        .as_array()
+        .ok_or_else(|| policy_error(file, "packs.lock must be a list of pack ids."))?;
+    let builtin = builtin()?;
+    for id in list {
+        let id = id
+            .as_str()
+            .ok_or_else(|| policy_error(file, "packs.lock must be a list of pack ids."))?;
+        if !builtin.iter().any(|pack| pack.id == id) {
+            let known = builtin
+                .iter()
+                .map(|pack| pack.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(PackError::new(
+                format!("{file}: Unknown pack `{id}` in packs.lock."),
+                format!(
+                    "Lock only built-in packs ({known}) in the organisation policy {file}, then repeat the request."
+                ),
+            ));
+        }
+        if !locks.insert(id.to_owned()) {
+            return Err(policy_error(
+                file,
+                format!("Pack `{id}` is in packs.lock more than once."),
+            ));
+        }
+    }
+    Ok(Policy {
+        file: file.into(),
+        locks,
+    })
+}
+
+/// The file of a nested config in `dir`.
+fn nested_file(dir: &str) -> String {
+    format!("{dir}/.adlc/config.json")
+}
+
+/// Read a nested `<dir>/.adlc/config.json`. It may only add external packs for the files
+/// under `dir`. Their folder and globs are relative to `dir`, and come back from the
+/// repository root.
+pub fn nested(dir: &str, text: &str) -> Result<Vec<crate::external::ExternalRef>, PackError> {
+    let file = nested_file(dir);
+    let shape = format!(
+        "Set {file} to {{\"packs\": {{\"external\": [...]}}}} to add packs under {dir}/, or remove it, then repeat the request."
+    );
+    let error = |message: String| PackError::new(format!("{file}: {message}"), shape.clone());
+    if !crate::external::path_valid(dir) {
+        return Err(error(
+            "The folder is not a plain path inside the repository.".into(),
+        ));
+    }
+    let value: Value =
+        serde_json::from_str(text).map_err(|e| error(format!("Invalid JSON: {e}.")))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| error("Expected an object.".into()))?;
+    if let Some(key) = object.keys().find(|key| key.as_str() != "packs") {
+        return Err(error(format!(
+            "Unknown key `{key}`. A nested config holds only packs."
+        )));
+    }
+    let Some(packs) = object.get("packs") else {
+        return Ok(vec![]);
+    };
+    let packs = packs
+        .as_object()
+        .ok_or_else(|| error("packs must be an object.".into()))?;
+    for key in packs.keys() {
+        match key.as_str() {
+            "external" => {}
+            "use" | "off" => {
+                return Err(PackError::new(
+                    format!(
+                        "{file}: packs.{key} would choose or turn off packs under {dir}/. A nested config can only add packs."
+                    ),
+                    format!(
+                        "Remove packs.{key} from {file}. Turn a pack or a rule off only in the root .adlc/config.json or the organisation policy, then repeat the request."
+                    ),
+                ));
+            }
+            _ => {
+                return Err(error(format!(
+                    "Unknown key `packs.{key}`. A nested config can only add packs.external."
+                )));
+            }
+        }
+    }
+    let Some(entries) = packs.get("external") else {
+        return Ok(vec![]);
+    };
+    let ids: Vec<&str> = builtin()?.iter().map(|pack| pack.id.as_str()).collect();
+    let refs = crate::external::parse_refs(entries, &ids).map_err(|e| {
+        PackError::new(
+            e.message.replacen(".adlc/config.json", &file, 1),
+            e.next.replacen(".adlc/config.json", &file, 1),
+        )
+    })?;
+    Ok(refs
+        .into_iter()
+        .map(|mut pack| {
+            pack.path = format!("{dir}/{}", pack.path);
+            for pattern in &mut pack.paths {
+                *pattern = format!("{dir}/{pattern}");
+            }
+            pack
+        })
+        .collect())
+}
+
+/// Read the `packs` choice of a run base: the root config, the organisation policy that it
+/// names and the nested configs, as `(folder, text)` pairs (§12, "Rule pack locks and
+/// nested configs").
+///
+/// - Every pack that the policy locks must be active, or the choice refuses and names the
+///   policy file. The repository and nested configs have no key that lifts a lock.
+/// - A nested config only adds external packs, for the files under its folder.
+pub fn choice_with(
+    config: Option<&str>,
+    policy: Option<&Policy>,
+    nested_configs: &[(String, String)],
+) -> Result<Choice, PackError> {
+    let shape = parse(config)?;
+    if let Some(policy) = policy {
+        for id in &policy.locks {
+            if !shape.packs.iter().any(|pack| &pack.id == id) {
+                return Err(PackError::new(
+                    format!(
+                        "Pack `{id}` is locked on by the organisation policy {}, and .adlc/config.json leaves it out.",
+                        policy.file
+                    ),
+                    format!(
+                        "Add `{id}` to packs.use in .adlc/config.json, or ask the policy owner to remove it from packs.lock in {}, then repeat the request.",
+                        policy.file
+                    ),
+                ));
+            }
+        }
+    }
+    let mut choice = choice(config)?;
+    if nested_configs.len() > MAX_NESTED {
+        return Err(PackError::new(
+            format!(
+                "The run base holds {} nested .adlc/config.json files, more than the limit of {MAX_NESTED}.",
+                nested_configs.len()
+            ),
+            "Merge the nested configs into fewer folders, then repeat the request.",
+        ));
+    }
+    let mut sources: Vec<(String, String)> = choice
+        .external
+        .iter()
+        .map(|pack| (pack.config.id.clone(), ".adlc/config.json".to_owned()))
+        .collect();
+    for (dir, text) in nested_configs {
+        for config in nested(dir, text)? {
+            let file = nested_file(dir);
+            if let Some((_, first)) = sources.iter().find(|(id, _)| *id == config.id) {
+                return Err(PackError::new(
+                    format!(
+                        "External pack id `{}` is in packs.external of both {first} and {file}.",
+                        config.id
+                    ),
+                    "Give each external pack its own id, then repeat the request.",
+                ));
+            }
+            sources.push((config.id.clone(), file));
+            choice.external.push(crate::external::External {
+                config,
+                state: crate::external::Loaded::Unread,
+            });
+        }
+    }
+    choice
+        .external
+        .sort_by(|a, b| a.config.id.cmp(&b.config.id));
+    Ok(choice)
+}
+
 impl Choice {
     /// The certificate evidence: one `(name, JSON)` pair for each built-in pack and each
     /// external pack, by id. A refused external pack has an entry that names the reason.

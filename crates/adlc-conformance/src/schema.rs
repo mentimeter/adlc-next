@@ -1843,6 +1843,55 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "packs/pack-policy.jsonl",
+        id_prefix: "pack-policy.",
+        fields: &[
+            // The root .adlc/config.json of the run base. Without it, the base has none.
+            opt("config", Ty::Obj),
+            // Other files of the run base, by path: the policy file, nested configs, packs.
+            req("base", Ty::Obj),
+            opt("baseSymlinks", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for key in ["base", "baseSymlinks"] {
+                for text in v[key].as_object().into_iter().flatten().map(|(_, t)| t) {
+                    check_type(text, Ty::Str)?;
+                }
+            }
+            let expect = &v["expect"];
+            check_fields(
+                expect,
+                &[
+                    opt("packs", Ty::StrList),
+                    opt("external", Ty::List),
+                    opt("refused", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            if expect.get("refused").is_some() == expect.get("packs").is_some()
+                || (expect.get("refused").is_some() && expect.get("external").is_some())
+            {
+                return Err(
+                    "expect needs either refused, or packs and an optional external".into(),
+                );
+            }
+            for pack in expect["external"].as_array().into_iter().flatten() {
+                check_fields(
+                    pack,
+                    &[
+                        req("id", Ty::NonEmptyStr),
+                        req("path", Ty::NonEmptyStr),
+                        req("paths", Ty::StrList),
+                        req("state", Ty::OneOf(&["active", "refused"])),
+                    ],
+                    "expect.external[]",
+                )?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "packs/rule-packs.jsonl",
         id_prefix: "rule-packs.",
         fields: &[
