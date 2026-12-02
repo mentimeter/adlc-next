@@ -8,20 +8,7 @@ fn watch(path: &Path) {
     println!("cargo:rerun-if-changed={}", path.display());
 }
 
-/// The commit a release build sets in `ADLC_BUILD_COMMIT`. Other builds have
-/// none: a git lookup here would go stale when a source file changes, so the
-/// core hashes the running binary instead.
-fn build_commit() -> Option<String> {
-    println!("cargo:rerun-if-env-changed=ADLC_BUILD_COMMIT");
-    let commit = env::var("ADLC_BUILD_COMMIT").ok()?;
-    let commit = commit.trim();
-    (!commit.is_empty()).then(|| commit.to_string())
-}
-
 fn main() {
-    if let Some(commit) = build_commit() {
-        println!("cargo:rustc-env=ADLC_BUILD_COMMIT={commit}");
-    }
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../packs");
     watch(&root);
     let mut manifests: Vec<_> = fs::read_dir(&root)
