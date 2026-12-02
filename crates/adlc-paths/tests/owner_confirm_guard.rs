@@ -170,3 +170,13 @@ fn variable_arguments_do_not_hide_the_adlc_verb() {
         assert!(reserved_signing(command), "{command}");
     }
 }
+
+#[test]
+fn the_run_list_is_allowed_with_literal_words_only() {
+    for command in ["adlc-next runs", "adlc-next runs | head -c 4000"] {
+        assert!(!reserved_signing(command), "{command}");
+    }
+    for command in [r#"adlc-next runs "$V""#, "adlc-next $X runs"] {
+        assert!(reserved_signing(command), "{command}");
+    }
+}

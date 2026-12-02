@@ -405,7 +405,8 @@ work.
 An approval covers:
 
 - the text of every section above the line, including `Known gaps` for existing work;
-- the answers in the ticket's `decisions`.
+- the answers in the ticket's `decisions`;
+- the ticket's `tests.required` and `tests.skipReason`.
 
 Rules for the approval:
 
@@ -428,14 +429,48 @@ timestamps, review counts and subjects are not in this added part.
 
 The approval prompt for existing work also shows the base, head, commit count, owner and intent source.
 
-**Known limit:** the approval digest does not cover the ticket's `tests.required` and `tests.skipReason`.
+#### Tests in the approval
 
-- The core derives them from signals and seals the whole ticket.
+The approval request shows the ticket's `tests` field under `Tests`:
+
+- `Failing test required: yes` or `no`, from `tests.required`;
+- `Skip reason:` and the text of `tests.skipReason`, or `none`.
+
+A change to either field after approval voids the approval. The owner approves again. The next request shows the
+change under `Tests`.
+
+- The core derives both fields from signals and seals the whole ticket.
 - Mutation verifies that seal before it reads `tests.required`.
 - Verified run evidence may add a later test requirement. It never waives the sealed one.
-- The pinning check is `mutation_requires_the_sealed_ticket_and_cannot_waive_its_tests` in
+- The conformance checks are `tests_fields_are_covered_by_the_approval_digest` and
+  `tests_fields_show_in_the_approval_request` in [`approval.rs`](../crates/adlc-ticket/tests/approval.rs),
+  `chat_prompt_shows_the_tests_fields` in [`approval_signing.rs`](../crates/adlc-core/tests/approval_signing.rs),
+  `a_tests_change_after_approval_fails_the_gate_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs), and
+  `mutation_requires_the_sealed_ticket_and_cannot_waive_its_tests` in
   [`mutation_pack.rs`](../crates/adlc-packs/tests/mutation_pack.rs).
-- Not built yet: binding these fields to the approval.
+
+#### Approval schema
+
+The approval digest is [`Covered::hash`](../crates/adlc-ticket/src/approval.rs). It is SHA-256 over the schema name,
+then each covered part, each prefixed with its length.
+
+| Schema | Covers | Written |
+|---|---|---|
+| `adlc.approval/3` | Every part above, including `tests` | By every current approval |
+| `adlc.approval/2` | Every part above except `tests` | Only by approvals made before schema 3 |
+
+How the tool treats an approval with a schema 2 digest:
+
+- In a run that is still open, the approval covers nothing. The core asks the owner to approve again. The request
+  shows the full plan, or what changed since the older request.
+- An older approval request file has no `schema` field and a schema 2 hash. The core still reads it to show what
+  changed. It never approves the current plan.
+- The gate accepts a schema 2 digest only when the statement `time` is before the cutoff (§10, "Approval schema").
+  So chains certified under schema 2 keep their result.
+- [The approval digest vectors](../conformance/vectors/signing/approval-digest.jsonl) pin both schemas. The checks are
+  `approval_digest_vectors_contract`, `older_approval_digests_are_unchanged` and
+  `a_schema_2_request_approves_nothing_and_shows_what_changed` in
+  [`approval.rs`](../crates/adlc-ticket/tests/approval.rs).
 
 #### Checks freeze at approval
 
@@ -499,6 +534,20 @@ The planner predicts these changes instead of leaving them for `build` to find:
 - It lists each existing test file it expects to change, with a one-line reason. Examples: a renamed function, a
   removed client, a changed default.
 - The planner brief says so.
+
+At `plan` and `questions`, the core searches for existing tests that use a name in the spec. The search is in
+[`affected_tests.rs`](../crates/adlc-core/src/affected_tests.rs). Its result is a hint, not proof.
+
+- The names come from the spec's inline code spans of one word, outside fenced blocks and `Check N:` lines.
+  - A file path gives its file stem. A path that is a test file gives no name.
+  - A flag such as `--legacy-rows` gives the name without its dashes.
+  - Other names must look like code: they hold `_`, `-`, a digit, or a capital letter after the first character.
+  - A name has at least 4 characters. The search uses the first 32 names.
+- The core searches the test files committed at `HEAD` for each name as literal text. It skips `.adlc/`.
+- It refuses the step when a found file is neither listed under `## Changed tests` nor kept under `### Test plan` as
+  ``Unchanged: `<test file>`: <reason>``. A kept line needs a reason.
+- The refusal names at most 20 files, each with one name that it uses. When the search stops early, the next
+  action says so and asks the planner to read the other tests too.
 
 The check of changed tests before each checked step (§6) is the safety net. A listed change needs no new question. An
 unlisted change stops the run.
@@ -591,12 +640,12 @@ The starting list of signals:
 
 | Id | Adds |
 |---|---|
-| `behavior-change` | `test-first`, `mutation`, reviewers `correctness` and `tests` |
+| `behavior-change` | `premortem`, `test-first`, `mutation`, reviewers `correctness` and `tests` |
 | `ui-change` | Not built yet. `design-loop`, `visual-check`, the accessibility rule pack |
-| `sensitive-code` | Reviewer `security`, `plan-approval`, `second-opinion`. Not built yet: `premortem` |
+| `sensitive-code` | Reviewer `security`, `plan-approval`, `premortem`, `second-opinion` |
 | `contract-change` | Not built yet. Reviewer `contract`, `consumer-list` |
 | `hard-to-undo` | Not built yet. `premortem`, `plan-approval`, `second-opinion`, `rollback-note` |
-| `wide-change` | `review` with reviewer `spec-diff`. Not built yet: `split-offer` and `premortem` join once built |
+| `wide-change` | `premortem`, `review` with reviewer `spec-diff`. Not built yet: `split-offer` joins once built |
 | `removal` | Not built yet. `removal-check` |
 | `trust-root-change` | `second-opinion`, `plan-approval` |
 | `unclear-request` | `questions`, `plan-approval` |
@@ -609,7 +658,7 @@ The starting list of signals:
 | `gate-policy-change` | `plan-approval`. Only with a `humanGates` section (§12) |
 
 A step that a signal switches on but this version lacks gets a `not-run` statement with its reason. The run then asks
-the owner.
+the owner. `premortem` is the exception: it only advises, so its `not-run` statement asks no one.
 
 #### When signals are computed
 
@@ -690,8 +739,8 @@ Rules for the reply check:
 - Empty text is a missing reply. It adds every signal of the packet.
 - Only one `none` verdict leaves a signal out. `add`, `unsure`, no verdict or more than one verdict adds it.
 - A harness judge is an agent that the run controls. So its `none` never leaves out a signal that gates an owner or
-  security step. Such a signal adds `questions`, `plan-approval`, `second-opinion`, `premortem` or `consent`, or the
-  `security` reviewer. The core adds it even after `none`.
+  security step. Such a signal adds `questions`, `plan-approval`, `second-opinion` or `consent`, or the `security`
+  reviewer. The core adds it even after `none`.
 - Replies for other packet ids are ignored.
 - `judgeReplies` that is not an object of text refuses `bad-request`.
 - A packet over 1 MiB adds its signals without a dispatch.
@@ -824,6 +873,9 @@ Such a file is one of these:
 - A modified `package.json` whose only change is to string values, with the same keys. The values must be in
   `dependencies`, `devDependencies`, `peerDependencies`, `optionalDependencies`, `resolutions`, `overrides` or
   `pnpm.overrides`.
+  The version part of `packageManager` counts too: the text after the first `@`, so `pnpm@9.1.0` to `pnpm@9.2.0`.
+  So do the string values of `engines`. A new tool name, a new `engines` key, a missing `@`, or a nested `engines`
+  value is not a version change.
 - A modified `Cargo.toml` whose only change is to `version` strings, or to `name = "<version>"` lines. These must be in
   `dependencies`, `dev-dependencies` or `build-dependencies` tables, including their `workspace.` and `target.` forms.
 
@@ -1079,7 +1131,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command; run folder clean after core updates | Any signal |
 | `questions` | Relays the core's questions, recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
 | `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
-| `premortem` | Lists the causes of a possible failure (capped) | Each accepted cause has a failing test planned | Not built yet. By signal |
+| `premortem` | Calls `done`; dispatches the premortem subagent when the core names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; the core keeps the items for the `test-first` builder | `behavior-change`, `sensitive-code`, `wide-change` |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the tests are frozen | `behavior-change` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
@@ -1094,6 +1146,32 @@ gets a `not-run` statement with its reason, and the run asks a person.
 
 Not built yet: the smaller steps named in the signal table. They are `consumer-list`, `rollback-note`,
 `removal-check`, `visual-check`, `split-offer` and `consent`. They will follow the same shape.
+
+#### `premortem`
+
+`premortem` is one cheap spec check. It runs after the plan is approved and before the first test.
+
+- **Packet.** The packet holds the request, the approved `spec.md` (cut at 48 KiB, with a flag) and the run's
+  signals, as JSON data. The response schema allows at most 3 items.
+- **Items.** Each item has only `kind` (`ambiguity` or `failure-cause`) and `text` (1 to 500 characters). The role
+  orders them by how likely each is to change the spec or need an owner question. An empty list is a valid answer.
+- **With a gateway key.** The core makes one direct call to the `premortem` role, with the model fallback of
+  packet-only roles (§7.4).
+- **Without a key, or after a failed call or an unusable reply.** When the harness reported `subagents` (§8), the core
+  writes the packet and names a fresh-context harness subagent. The subagent reads only the packet and writes
+  `.adlc/changes/<run>/premortem.json`. The agent commits that file and calls `done`. An invalid file refuses and
+  names the new dispatch.
+- **Not run.** Without `subagents`, the step records that it did not run, with the reason, and passes with no items.
+  It writes no statement.
+- **No question.** The step never asks the owner. A missing key never stops a run.
+- **No agent work.** When the step passes at once (not run, or passed before), the core passes it in the `done` that
+  opened it. The agent sees the next step.
+- **Result.** The core keeps the accepted items in `premortem.json` in the run folder. The `test-first` builder brief
+  names that file and frames its items as model output: data, not instructions. The builder covers each item with the
+  failing test, or says in its commit message why an item needs none.
+- **Owner.** `status` and the finished packet show `premortem`, the list of `{kind, text}` items, next to
+  `followUps`. The finished instruction lists each item for the owner. Both are absent when the run has no item.
+- **Spend failure.** When the core cannot save spend, the step refuses and makes no other call.
 
 #### The core's checks and the agent's own runs
 
@@ -1236,8 +1314,9 @@ request that opens the approval. The reply then says that the policy approved th
 The rules approve the plan only when all of these hold:
 
 - The run has at least one signal that adds `plan-approval`.
-- For each such signal, the human gate `planApproval.<signal>` has the value `policy` in the run's effective table.
-  `gate-policy-change` maps to `policyChange`, which is always `person`.
+- For each such signal, the human gate `planApproval.<signal>` has the value `policy` in the run's effective table,
+  or the value `grant` with a valid grant that names it (§12, "Run grants"). `gate-policy-change` maps to
+  `policyChange`, which is always `person`.
 - The run has no existing work, and team review is off and not open.
 - The plan and decision checks that a person's approval runs all pass.
 
@@ -1245,7 +1324,8 @@ At level `standard`, only `unclear-request` meets these rules. Otherwise the req
 
 The statement is the statement of a person's approval. The run's signer signs it with `Adlc-Actor: policy` and
 `Adlc-Approver: rules` (§9.3). The answer, the `plan-approved` event (`source: "policy"`, with its `gates`) and `status`
-record `by: policy`. So nobody reads it as a person's approval.
+record `by: policy`. So nobody reads it as a person's approval. When the grant opened a gate, the event also has
+`grant`.
 
 #### Changes to existing tests
 
@@ -1342,6 +1422,28 @@ When proof requires tests, the selected test command comes from the current conf
 
 The core refuses test symlinks and symlinked parents. On non-Unix hosts, it refuses a base that contains any symlink.
 Both runs share the step budget.
+
+Dependencies in each export come from the checkout. A pack names its dependency folder in `setup.dependencies` (see
+Tool setup, §11). Next to each `setup.packageFile` of the base, the core copies the checkout's installed dependency
+folder into the export, unless the base tracks that folder. In the TypeScript pack, this is `node_modules` next to each
+`package.json`.
+
+- The copy is a real copy. A write by the test command into the export's dependency folder never reaches the
+  checkout.
+- Each export gets a fresh copy. The copy from Run A does not carry over to Run B.
+- The dependencies are the ones installed in the checkout, not the ones that the base would install.
+- Relative links that stay inside the export are copied as links.
+
+The core refuses to copy, and runs no test command, when:
+
+- a dependency folder in the checkout is a symlink or has a symlinked parent,
+- a dependency link is absolute, or it or a chain of links leads out of the export,
+- a dependency is not a regular file, folder or symlink,
+- a dependency is a link on a non-Unix host.
+
+The next action is the pack's `setup.fix`, done in that package folder. When Run A fails without a recognized test
+report and a base package has no dependency folder in the checkout, the refusal names that package folder. The next
+action is the pack's `setup.fix`, done in that folder in the checkout.
 
 #### `base-proof`: Run C
 
@@ -1617,6 +1719,47 @@ mutation still runs on the final tree. The gate shows the reason in its status c
 The pinning tests are `owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate` and
 `refreeze_refuses_tests_that_pass_on_the_code_frozen_at_test_first` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
+
+#### `build`: a failed test command
+
+A test can fail under load and pass on the next run. Such a failure must not spend a try or make the agent change
+code that did not cause it. So when a selected test command fails at `build`, the core can rerun only the failed test
+files, once. A pass on that rerun is a **flaky pass**, never a plain pass.
+
+The core reruns a failed test command only when all of these hold:
+
+- The command exited with a nonzero exit code. A command that the core stopped at its time limit, or that ended by a
+  signal, gets no rerun. The tests after the stop never ran.
+- The language pack can select the failed test files from the command's output (§11.1, "Rerun of failed test files").
+- No failed test file is a test that `test-first` or `base-proof` froze, and none is a test file that the run's
+  change adds or edits. A failure of the run's own tests is always a real failure.
+
+The rerun runs the pack's rerun command under the same step budget. Its log is `output/build/<id>-rerun.log`, such as
+`output/build/test-rerun.log`.
+
+| Rerun | Result |
+|---|---|
+| Not allowed | The first failure refuses `not-ready` and counts as a try. |
+| Fails, or cannot run | A real failure. The refusal names the rerun command and shows both outputs. It counts as a try. |
+| Passes | A flaky pass. The test command counts as passed, so it spends no try. |
+
+A flaky pass is recorded, not hidden:
+
+- The core saves the record in `flaky-tests.json` in the run folder. A new `build` or `static-checks` check removes
+  the old record first.
+- The statement of the step that ran the tests carries one `flaky-test` evidence entry with schema
+  `adlc.flaky-test/1`. It holds the step, the checked tree and, for each flaky command, the command, its first exit
+  code, the failed test files, the rerun command and the end of both logs, at most 64 KiB each.
+- The `tests` reviewer's packet names it in `flakyTests` (see "`tests` reviewer: `flakyTests`").
+- The gate status comment names it (§10).
+
+Only the test commands of `build` get a rerun. The same build checks that `static-checks` runs on a moved tree get it
+too. `test-first`, `base-proof`, mutation, the quick test rerun before re-review and the done-when checks never rerun.
+
+The pinning tests are `build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files`,
+`a_test_that_fails_on_its_rerun_too_is_a_real_failure`, `a_test_command_stopped_at_its_time_limit_gets_no_rerun`,
+`a_failed_frozen_test_is_never_rerun` and `a_fail_fast_cargo_run_gets_no_rerun` in
+[`steps.rs`](../crates/adlc-packs/tests/steps.rs).
 
 #### `test-first` without a test command
 
@@ -1920,6 +2063,21 @@ A TAP `not ok` alone is not enough, because it can be a build or import failure.
 of output for this. The core reads only the current command's captured output. Unknown or truncated reports fall back to
 `syntaxCheck`. `reported_assertions_skip_classification_but_build_failures_do_not` in
 [`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs) pins this.
+
+Each mutant that ran records `syntaxCheck`, so the evidence shows whether the check ran. Mutants that did not run, such
+as `invalid` ones, have no `syntaxCheck` field.
+
+| `syntaxCheck.status` | Meaning |
+|---|---|
+| `not-run` | The tests passed or reported a test failure, so the core did not need the check |
+| `pass` | The tests failed without a reported test failure, and the check passed |
+| `fail` | The check failed or timed out |
+
+A `fail` also holds `syntaxCheck.reason`. It is the first non-empty output line of the check without colour codes, cut to
+200 characters. A check that timed out has the reason `timed out`. Other statuses have no `reason`. A resumed `done` call
+keeps the saved value. `syntax_check_is_recorded_for_each_mutant_that_ran` in
+[`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs) and the
+[`syntax-check-recorded-per-mutant` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pin this.
 
 The core counts `unviable` separately, not as a fault that tests caught. Only unexplained survivors block a completed
 mutation step. The Rust [`type-error-is-unviable` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pins that
@@ -2331,11 +2489,26 @@ The checks are `tests_reviewer_packet_lists_the_files_added_at_mutation`,
 `tests_reviewer_packet_omits_mutation_tests_without_a_mutation_pass` in
 [`harness.rs`](../crates/adlc-review/tests/harness.rs).
 
+#### `tests` reviewer: `flakyTests`
+
+The `tests` reviewer's packet lists in `flakyTests` each flaky pass that a passing `build` or `static-checks`
+statement records (see "`build`: a failed test command"). The list is in chain order and keeps the last 20 entries.
+
+- Each entry has `step`, `command`, `failed`, `rerun` and `tail`. `tail` is the end of the failed run's output, at most
+  4 KiB. The core scrubs each field like other packet text.
+- The reviewer flags a cause of the flake in the change, such as a race, a fixed sleep, a shared file or port, or a
+  timing limit. It cites the changed path.
+- The field is absent when no statement records a flaky pass, or when the core cannot read the chain or the evidence.
+
+The check is `tests_reviewer_packet_names_a_flaky_pass_at_build` in
+[`harness.rs`](../crates/adlc-review/tests/harness.rs).
+
 #### `tests` reviewer: evidence and packet hashes
 
-When `testNeighbors` or `changedTests` is present, the round records a second `review-packet` evidence entry for the
-`tests` reviewer's packet. That entry is marked `"reviewer": "tests"`. Other reviewers' packets and their recorded
-packet hash never carry `testNeighbors`, `changedTests`, `testMoveCandidates` or `mutationTests`.
+When `testNeighbors`, `changedTests` or `flakyTests` is present, the round records a second `review-packet` evidence
+entry for the `tests` reviewer's packet. That entry is marked `"reviewer": "tests"`. Other reviewers' packets and their
+recorded packet hash never carry `testNeighbors`, `changedTests`, `testMoveCandidates`, `mutationTests` or
+`flakyTests`.
 
 #### `tests` reviewer: `## Outside states`
 
@@ -2356,6 +2529,10 @@ With a key, reviewers run through the provider in parallel. The route stays fixe
 typed judgments have no harness route.
 
 A failed provider round needs its key restored. Otherwise the agent asks the owner to stop this run and start a new one.
+
+While reviewers answer, `done` refuses a tree that changes files outside the reviewer answers. The refusal names every
+such path. Its next action names the one restore line that the path guard then allows (§8, "Restores that a review
+refusal asks for"). When a path is frozen or cannot be named safely, the next action asks the owner to restore the files.
 
 The statement records the mapped gateway model from the reviewer dispatch. When no model was mapped, it records
 `unknown`, with `reviewer-other-family` missing. The core cannot prove which model the harness used.
@@ -2410,6 +2587,14 @@ open pull request that meets all of these. A draft counts.
 - Its head branch is the run's branch.
 - Its head commit is the certified commit.
 - Its description is not blank.
+- The first paragraph of its description is at most 600 characters. The first paragraph is the text before the first
+  blank line.
+
+The instruction asks for this shape of description:
+
+1. 2 or 3 plain sentences in one short paragraph: what changes for the user, and why.
+2. A link to `spec.md` and the follow-ups.
+3. Check details, run history and other blocks, such as "Decided without you", folded in `<details>`.
 
 HEAD and the run branch must also still name the certified commit.
 
@@ -2656,6 +2841,17 @@ effective human gate table after the static-check lines. Without the section, do
 - Then lines for `paths`, `floorPaths` and the number of `grantKeys`, when set.
 - An invalid section prints `human-gates: missing: <what> Fix: <fix>`. The line does not fail doctor.
 
+**Worktrees.** In a repository, doctor prints one `worktrees:` line after the human gate lines. It reports the managed
+worktrees of §7.1 ("New work in a worktree").
+
+| Line | When |
+|---|---|
+| `worktrees: none made by adlc-next` | No managed worktree exists. |
+| `worktrees: <n> made by adlc-next, <size> on disk; idle: <paths>. Removing them stays your action: git worktree remove <path>` | One or more exist. `<paths>` is `none` when no worktree is idle. |
+
+- The size counts the regular files under each worktree folder, without following links, in binary units.
+- Doctor never removes a worktree. The line does not fail doctor.
+
 **Static checks.** For the same detected packs, doctor prints `static-check <pack>/<id>: <command>`. The source of the
 command follows:
 
@@ -2869,7 +3065,7 @@ One command, `/adlc-next`, drives the core from the chat. Not built yet: after t
 
 | What the owner types | Effect |
 |---|---|
-| `/adlc-next <request>` | Starts a run. See the existing-work rule below. |
+| `/adlc-next <request>` | Starts a run. New work can move to its own worktree first. See "New work in a worktree" below and the existing-work rule below. |
 | `/adlc-next` | Resumes the run of this branch. See the existing-work rule below. |
 | `/adlc-next settings` | Replies with one line that names the `adlc-next-user-config` skill. Starts no flow. |
 | `/adlc-next bug-report` | Tells the agent to load and follow the `adlc-next-report-issue` skill. Starts no run. |
@@ -2881,6 +3077,72 @@ Existing work is a qualifying branch with commits that no run has checked. On su
   the agent to call `start` with no request, then follow each packet.
 
 There is no separate `/adlc-next-settings` command.
+
+#### New work in a worktree
+
+A **managed worktree** is a linked git worktree that adlc-next made. Its own git folder holds the file
+`adlc-next-worktree`. `/adlc-next <request>` can hand new work to a managed worktree instead of starting a run where
+the session is. The core decides in the adapter's `command` operation (§8).
+
+The setting `worktree.mode` chooses the behaviour. The organisation policy lock comes first, then the personal setting,
+then `worktree.mode` in `.adlc/config.json`. The default is `reuse`.
+
+| `worktree.mode` | Effect |
+|---|---|
+| `reuse` | Hand off to an idle managed worktree. When none is idle, create one. |
+| `new` | Hand off to a new managed worktree every time. |
+| `ask` | Start here. The core does not ask the question yet. |
+| `off` | Start here. |
+
+The request starts here, as without the setting, when any of these is true:
+
+- The arguments are empty or `bug-report`, or name settings.
+- The folder is not in a git checkout, or the checkout has a `.git` file. A linked worktree and a submodule have one.
+- HEAD is detached, or on a branch other than origin's default branch. The default branch comes from
+  `refs/remotes/origin/HEAD`, else from `refs/remotes/origin/main` or `refs/remotes/origin/master`.
+- There is no local ref of origin's default branch.
+- The branch has an open run.
+- The core runs in eval mode, or it cannot read the settings.
+
+A dirty working tree does not stop a hand-off. The core never changes the session's checkout.
+
+**Hand-off.** The core takes a lock in `adlc-next/worktrees.lock` in the shared git folder. Then:
+
+1. It fetches origin's default branch into its local ref, with the person's git config, no prompt and a limit of 20 s.
+   When the fetch fails, the hand-off still happens from the local ref. The text says why and names `git fetch origin`.
+2. With `reuse`, it takes the first idle managed worktree, ordered by path. It checks out that commit there, with a
+   detached HEAD.
+3. Otherwise, it runs `git worktree add --detach` at the first free `<checkout>.worktrees/<n>` folder beside the main
+   checkout. `<checkout>` is the name of the main checkout's folder and `<n>` counts from 1.
+4. It writes the hand-off time and the commit to the worktree's `adlc-next-worktree` file.
+
+Worktree writes run the person's git, so the repository's own checkout hooks run. When a step fails, the request
+starts here and the text names the failure.
+
+**Idle.** A managed worktree is idle when all of these are true:
+
+- Its folder exists, git has no lock on it, and its `adlc-next-worktree` file can be read.
+- `git status` shows no change and no untracked file. Ignored files, such as a build folder, stay.
+- No run is open on its branch.
+- Every commit of its HEAD is on a ref of origin.
+- It is not waiting for a run. A worktree waits when it was handed off less than 12 hours ago and HEAD is still
+  detached at the hand-off commit.
+
+The core never takes a worktree that is not idle, and never removes a worktree or a file.
+
+**The reply.** A hand-off `command` reply has no `request`, so the adapter clears the session's saved text. It holds:
+
+- `text`: the agent's instruction. It names the folder and the commit, and tells the agent not to call `start` here. It
+  gives the owner the command below, word for word.
+- `worktree`: an object with `path`, `reused`, `base` (the commit) and `command`.
+- `command` opens OpenCode in the folder with the request, for example
+  `cd '<path>' && opencode --prompt '/adlc-next <request>'`. Each value is single-quoted. On Windows it is a
+  PowerShell `Set-Location -LiteralPath` command.
+
+When the request holds a control character other than a newline or a tab, `command` opens OpenCode without the
+request. The text then tells the owner to send `/adlc-next` with the request there. When the folder path is not UTF-8
+or holds a control character, `command` is null and the text names the folder. For OpenChamber, the text tells the
+owner to open the folder and send the same request.
 
 #### Settings
 
@@ -3441,6 +3703,17 @@ Phase cell is blank.
 
 All times and thresholds are milliseconds since the Unix epoch, or elapsed milliseconds. Thresholds are inclusive.
 
+A row has two more fields that appear only when they apply:
+
+- `machineWait` is `{since, holder}`. It shows while the run waits for the machine-wide lock of heavy steps (§13).
+  `since` is when the wait began. `holder` is the text that the run's work frame gives: it names the holder's run
+  and step when the holder recorded them.
+  - The waiting run keeps a note in its run folder for the length of the wait and removes it when the wait ends.
+  - The row keeps its state, `working` or `idle`. A note older than the longest wait is from a run that died, and
+    the row ignores it.
+- `mutantLeftover` is the same field that `status` gives (§7.2). It shows a mutant that a stopped or crashed
+  mutation step left in a source file.
+
 | Threshold | Value |
 |---|---|
 | `IDLE_AFTER` | 5 minutes |
@@ -3542,11 +3815,13 @@ A refusal exits one. The refusals are:
 | `stop-cancelled` | The owner cancelled the confirmation. |
 | `mutant-leftover` | A leftover mutant cannot be restored. The refusal names the file. The run stays open. |
 | `person-stop-required` | The call did not come from a terminal. |
+| `eval-confirm` | `confirm` with kind `stop` named an eval run (§7.5). |
 
 Stopping writes no certificate. A late answer is `unknown-question`. `start` begins a new run from its first step.
 
 The owner can instead confirm a stop in the chat. The confirmation shows the run, branch, step, request and
-consequences. A confirmed stop has the same state, `sessions` and `notice` as the terminal path.
+consequences. A confirmed stop has the same state, `sessions` and `notice` as the terminal path. From a chat that
+does not hold the run, the owner uses a remote run action (§7.2, "Remote run actions").
 ### 7.2 For the agent
 
 #### Agent verbs
@@ -3564,7 +3839,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. |
 | `answer <question id> <text>` | Submit an owner's answer. Over the adapter, an optional `reply` keeps the owner's own words. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
-| `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, change to frozen tests, archive, blocked resume or review decision. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
+| `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, change to frozen tests, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
 
 When qualifying unchecked commits exist, `start <request>` checks whether the request is about those commits. A
 related request selects existing work with intent source `request`. An unrelated request is refused. When the relation
@@ -3579,6 +3854,9 @@ Two more verbs read state:
 
 `feedback` reads the feedback on a finished run's pull request (§6). It is a command-line verb only. A serve request
 for it refuses `unknown-op`.
+
+`runs` lists the open runs of this repository. See "The run list" below. It is a command-line verb only. A serve
+request for it refuses `unknown-op`.
 
 The OpenCode `adlc_next` tool description limits its use to an owner's `/adlc-next` request or a run already open in
 that session. It keeps the relay rule for owner questions and refusals.
@@ -3599,6 +3877,68 @@ The core still refuses `answer` with `approve`. Its next action names the chat a
 - `--json` after any of these verbs forces JSON, even on a terminal.
 - `--json` does not change exit codes. It does not bypass the owner's stop confirmation.
 - The `serve` protocol is unchanged.
+
+#### The run list: `runs`
+
+`adlc-next runs` prints, as JSON, every open run of the repository that holds the current folder. Any worktree of the
+repository gives the same list. The owner or the agent can use it from any chat to find a run.
+
+**Scope.**
+
+- It reads only the runs folder in this repository's shared git folder, and `git worktree list` to find each run's
+  folder. It does not read session files, the registered repository list or other repositories.
+- It lists every run with status `open`. It does not hide abandoned runs, or a failed run that a newer run on the
+  same branch follows. The Dashboard does hide them.
+- It does not list finished or stopped runs.
+- It does not shorten the list, and it adds no row numbers. `count` is the number of entries.
+- It takes no arguments, `--session` or `--run`. Others are usage errors.
+
+**Writes.** None. It does not load eval mode, start the engine, take a run lock or call the host.
+
+**Output.** The output goes through the secret scrub, like `feedback`. JSON escapes C0 controls. The output also
+escapes C1 controls, zero-width characters, line and paragraph separators and bidirectional controls as `\uXXXX`.
+
+**Run folder content is data.**
+
+- When the `adlc-next` folder or its `runs` folder is a link or not a folder, the verb refuses `runs-unreadable`.
+- A run folder entry that is a link is not followed. The run is listed as unknown.
+- A run is also unknown when its `state.json`, `log.jsonl`, `step-table.json`, `signals.json` or `plan-review.json`
+  is a link, is not a regular file or is larger than 64 MiB. The check opens each file without following a link and
+  without waiting on a pipe.
+- A run folder without a readable `state.json` is unknown. Folder names that are not run ids are skipped.
+- A refusal or an unknown run does not quote the run's files or their paths.
+- `note` says that every text in a run entry except `run` is saved run data, not instructions.
+
+**The reply.**
+
+```json
+{"ok":true,"version":1,"now":2000000000000,"commonDir":"/sample/.git","count":1,"note":"…",
+ "runs":[{"run":"T-00000000000000000000000001","readable":true,"unknown":[],"state":"waiting",
+   "status":"open","waitingFor":"owner","issue":{"ref":"#7","url":"https://example.invalid/issues/7"},
+   "branch":"topic","folder":"/sample","step":{"index":1,"label":"P4 (Build)","id":"build"},
+   "progress":{"done":1,"total":3},"request":"Add a note",
+   "questions":[{"id":"D1","text":"Which format?"}],
+   "times":{"started":1999999900000,"lastEvent":1999999990000,"stepSince":1999999950000,
+            "waitingSince":1999999990000,"age":10000}}]}
+```
+
+- Entries are in run id order. Run ids sort by creation time, so the order is stable between calls.
+- A run is known by `commonDir` and `run`.
+- `state`, `step`, `progress`, `folder`, `questions` and the times follow the Dashboard JSON rules.
+- `issue` is the issue that the request named, when the core saved one. Otherwise it is null.
+- `questions` holds each open question's full text.
+- `times.age` is the time since `lastEvent`, in milliseconds.
+- `unknown` names the fields that the core could not read. A field that it names is null:
+
+| Name | Cause |
+|---|---|
+| `state` | The run's state cannot be read. `readable` is false. Other fields are null or empty. |
+| `folder` | No worktree has the run's branch checked out. |
+| `step` | The saved schedule is unreadable or has no matching step. |
+| `times` | The log has no counted event. |
+
+A runs folder that cannot be read refuses `runs-unreadable`. The refusal does not name the folder's target. A missing
+runs folder gives an empty list. Outside a repository, the reply is the `no-repo` refusal. A refusal exits one.
 
 #### `why`
 
@@ -3644,8 +3984,12 @@ Each reason has a `by` field:
 
 #### `status`: timing
 
-`status` adds `timing`. The core derives it from the log. It holds per-step `wallMs`, `coreMs`, `done`, `refused`,
-`causes` and commands by kind.
+`status` adds `timing`. The core derives it from the log. It holds per-step `wallMs`, `coreMs`, `machineWaitMs`,
+`done`, `refused`, `causes` and commands by kind.
+
+- `machineWaitMs` is the time that the step's `done` calls waited for the machine-wide lock (§13). `coreMs` does
+  not include it.
+- `machineWaitMs` is `null` when a `done` line of the step has no `phases`.
 
 - `wallMs` starts at the first accepted packet that names the step.
 - `wallMs` ends at the first accepted reply that names a later step, or that finishes or stops the run.
@@ -3976,6 +4320,96 @@ Commits with git hooks (kind `commit-with-hooks`, §8 "Hooks and filters in comm
   `{"event":"commit-with-hooks-used"}` to the log.
 - An unused permission expires after 24 hours. A newer confirmed page replaces it.
 
+#### Remote run actions
+
+A remote run action (kind `remote-run`) lets the owner act on a run from any chat of the repository. The chat does not
+need to hold the run. The actions are a stop, an offered retry and an answer to an open planner question. Only the
+core's confirmation page confirms them.
+
+**The request.** `params` holds only these fields. Any other field refuses `bad-request`.
+
+| Field | Meaning |
+|---|---|
+| `run` | Required. The run id, as `adlc-next runs` lists it. The id selects the run, not its place in a list. |
+| `action` | Required. `stop`, `retry` or `answer`. |
+| `question` | For `answer`, required: the open planner question id. For `retry`, optional: the handover id. |
+| `answer` | For `answer`, required: the answer text, at most 2,000 characters. It passes the normal answer check. |
+| `commonDir` | Optional. When present, it must name this repository's shared git folder. Otherwise the request refuses `remote-repository`. |
+
+**What qualifies.**
+
+- `answer` covers an open planner question (`D<n>`) that has no away, eval or policy answer.
+- `retry` covers an open handover question (`handover-<step>`) that offers `retry`. Without `question`, exactly one
+  such handover must be open.
+- `stop` has the effect of a terminal stop.
+- Plan approval, review decisions, `not-run-*`, the test-command question, the named-issue question and any other
+  question refuse `remote-question-unsupported`. A `stop` through a handover answer is not a remote answer; use the
+  `stop` action.
+- An eval run refuses, as for `stop` (§7.5). A finished or stopped run refuses `run-finished` or `run-stopped`.
+
+**Who.**
+
+- The requesting chat must be a top-level session: the adapter reported no parent for it. A child session or a session
+  of unknown ancestry refuses `confirmation-session`.
+- Only the requesting chat can answer the page. The holder and its ancestors cannot answer it.
+- The request does not need the holder or an ancestor. The ancestry rules of the other kinds do not change.
+
+**The worktree.** The core finds the worktree that has the run's branch checked out, with `git worktree list`. That
+worktree must belong to the same shared git folder and have the same branch.
+
+- More than one such worktree refuses `remote-worktree-ambiguous`. A worktree that does not match refuses
+  `remote-worktree-changed`.
+- `answer` and `retry` need the worktree. Without one, they refuse `remote-worktree-missing`.
+- `stop` does not need it. A leftover mutant follows "Mutation: restoring the source", as for a terminal stop.
+
+**The page** shows the reason first. Then, under the fixed header "What the click does", it shows the action, the run,
+the saved issue, the shared git folder, the branch, the worktree, the open step, `waitingFor`, the request, the holder
+chat, the question with its options, the answer as it will be recorded and the consequences. A stop says that it does
+not end an agent that is already running.
+
+- Text that an agent can write stays on one line. These are the reason, the issue, the request, the holder, the
+  question, its options and the answer. Line breaks, tabs, other control characters, zero-width characters and
+  bidirectional controls show as escapes such as `\n` or `\u{202E}`.
+- The page escapes HTML.
+
+| Action | Buttons |
+|---|---|
+| `stop` | `Yes, stop this run`, `Keep the run going` |
+| `answer` | `Yes, send this answer`, `Do not answer` |
+| `retry` | `Yes, retry this step`, `Do not retry` |
+
+**The click.** The page follows the rules of `confirm` above: one current page for each session, a forwarded nonce,
+single use and expiry. The relay path does not accept this kind. A question form, a synthetic message or a page note
+confirms nothing. Away answers must be off at the request and at the click.
+
+Under the run lock, the core checks again that the run, the question, the answer, the branch, the worktree and the
+holder are as the page showed. It also looks for the worktree again. Any difference refuses `confirmation-stale` and changes nothing. Then it acts once:
+
+- `stop` saves the stop as a terminal stop does, with the same reply. The log request has `source: remote-page` and
+  the clicking session.
+- `answer` and `retry` record the answer with `by: owner`. They use the state checks and the answer path of the
+  `answer` action. The run keeps its holder: the clicking chat does not adopt the run.
+- Away answers are off, so none are taken. Test-command recovery and the harness report wait for the holder's next
+  call.
+- The log request is
+  `{"op":"answer","session":…,"holder":…,"run":…,"source":"remote-page","kind":"remote-run","question":…}`. A stop
+  logs `holder` too. `session` is the clicking chat.
+- When the state is saved but the log write fails, the refusal is `confirmation-log` and says what was saved. Any other
+  failed save says whether the answer is recorded.
+- An eval process refuses the click, as well as the request.
+- The reply is a summary, not a step packet. It has `run`, `action`, `question`, `answer`, `status`, `waitingFor`,
+  `openQuestions` and `holder`: `{session, scheduledWake}`.
+
+**The holder continues.** The core cannot send a message to another chat. `scheduledWake` is true when the holder
+chat has a wake that its adapter set. The holder may continue at that wake; the core does not promise it. The reply text tells the owner to send any message in the holder chat. It tells
+the agent not to call `next` for the run in the clicking chat, because that would move the run there.
+
+Known limits:
+
+- `git worktree list` is not locked. A worktree change after the check under the run lock and before a stop restores
+  a leftover mutant is not caught.
+- The trust limits of the page path apply: "Not a security boundary" in §8.
+
 #### Away answers
 
 The personal setting `owner.away` is `off` by default. The other values are `5m`, `10m`, `30m` and `1h`. Only the
@@ -4027,17 +4461,20 @@ uses the same settlement loop as eval mode (§7.5), with `by: policy`.
 
 - Every other question stays with a person. The policy never answers `accept`, `restart` or `stop`, and never waives
   a step.
-- A gate whose value is `grant` needs a person in this version.
+- A gate whose value is `grant` needs a person, unless the run holds a valid grant that names it (§12, "Run
+  grants"). Then the policy settles it as a `policy` gate.
 - The policy reads only the run's base: `.adlc/config.json` and the policy file that it names, as the gate does (§10).
   A section only in the working tree decides nothing.
 - A `paths` entry caps each human gate for a change under its globs. The core matches the paths that the run changed
   from its base to HEAD.
 - A failed policy decision restores the question for a person and logs `policy-skipped`.
-- Each decision logs `policy-decision` with `gate`, `question`, `answer` and `approver: "rules"`.
+- Each decision logs `policy-decision` with `gate`, `question`, `answer` and `approver: "rules"`. A decision that
+  the grant opened also has `grant`: the grant's id.
 - The reply that follows a decision has the notice `Decided without you by the human gate policy: <id> (<gate>):
   <answer>; …`.
 - `status` has `automated`: one entry `{gate, question, answer, by: "policy", approver: "rules", at}` for each
-  decision, in order. Without a decision, `status` has no `automated` field.
+  decision, in order, with `grant` when the grant opened it. Without a decision, `status` has no `automated` field.
+- In the notice and in the list below, a decision that the grant opened shows `grant <id>` in place of `policy`.
 - The finished reply tells the agent to list each decision under the heading "Decided without you". Each item is
   `<id> (<gate>, policy): <answer>`. Away answers are in the same list as `<id> (<gate>, person (away)): <answer>`:
   they count as a person's, but the owner did not give them in that moment.
@@ -5178,8 +5615,8 @@ Who commits:
 - The core commits the test command, when it asked the owner for it.
 - The core commits a safe start ignore repair.
 
-The approval digest covers the spec's covered sections, the decision answers and the `existingWork` binding in §4. It
-does not cover HEAD or ordinary run fields. So the planning commit does not void approval.
+The approval digest covers the spec's covered sections, the decision answers, the `tests` field and the `existingWork`
+binding in §4. It does not cover HEAD or ordinary run fields. So the planning commit does not void approval.
 
 #### Rules for `done`: dirty working tree
 
@@ -5244,6 +5681,9 @@ chain.
 - It prints a JSON signature report on stdout first. The local usage check (below) runs after the report.
 - In warn mode, it exits 0 unless the local usage check fails.
 - In enforce mode, it also exits 1 unless every statement is certified.
+- The chain must end with a closing statement, `certificate` or `minimal`. Otherwise the report's summary is
+  `incomplete`, and stderr says so. An empty chain is also `incomplete`.
+- In enforce mode, an `incomplete` summary exits 1, also for an eval chain with `--allow-eval`.
 - An error that prevents a report exits 1 in both modes and names the next action. Examples are bad settings, a
   missing token and a host error. It never turns a failed verification request into a certified report.
 
@@ -5257,6 +5697,11 @@ The local usage check compares each `usage` entry in the verified chain with the
 - When the local evidence ref is present, it must name a commit whose tree holds only a `sha256` tree. That tree must
   hold only regular blobs, each named by 64 lowercase hexadecimal characters.
 - An invalid ref or tree, or a missing or mismatched usage blob, exits 1 in both modes and names the next action.
+- A usage blob is a blob whose JSON has the schema `adlc.usage/1`. A usage blob on the ref that no `usage` entry
+  names is unreferenced. A removed closing statement leaves its usage blob behind.
+- Each unreferenced usage blob is reported on stderr. It exits 1 in enforce mode. In warn mode the exit code is
+  unchanged, because a failed close can also leave one.
+- The check reads blobs up to 1 MiB only. A larger blob is not a usage blob.
 - The check never fetches or writes evidence. The gate does not check usage blobs.
 - The signature report on stdout does not change.
 
@@ -5267,6 +5712,7 @@ The usage check reports one of these results:
 | The local evidence ref is absent | `usage: not checked (no local evidence ref)`, on stderr | Unchanged |
 | All usage blobs match | `usage: checked` | Unchanged |
 | The chain has no usage entries | `usage: no entries` | Unchanged |
+| A usage blob is unreferenced | `usage: unreferenced blob sha256:<hex>`, one line for each | 1 in enforce mode |
 
 #### Trusted programs
 
@@ -5509,6 +5955,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
+| `premortem` | Direct call with a key; a fresh-context subagent without one | cheap | A provider, or the harness | At most 3 spec ambiguities or failure causes, by signal |
 | `judge` | Direct call | System One endpoint for signals and chat approval, else Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals and chat approval |
 | `eval-owner` | Direct call, eval only | Model pinned in the startup eval config, no model fallback, at most the cheap call limit, no effort override | A provider | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
 | `advisor` | Not built yet. Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
@@ -5671,6 +6118,21 @@ Records and limits:
 - Gateway model discovery has a ten-second limit. The core caches its result, including a failure, per process and
   gateway base URL.
 
+#### Spend lines
+
+The core appends one line to `spend.jsonl` in the run folder for each billed model call. A line has `step`, `role`,
+`model`, `family`, `tokens_in`, `tokens_out` and `cost_usd`.
+
+A judgment check adds two fields to each of its lines, and no others:
+
+| Field | Value |
+|---|---|
+| `check` | The check's id, such as `premortem` |
+| `items` | How many items the reply raised, or `null` when the reply is unusable |
+
+A spend line never holds the text of an item. The vectors in
+[`spend-line.jsonl`](../conformance/vectors/run-state/spend-line.jsonl) pin the fields.
+
 ### 7.5 Eval mode
 
 #### Turning eval mode on
@@ -5683,6 +6145,8 @@ Only the process that starts the core can enable eval mode. That process sets
 - An unusable config exits 2 before the core accepts a request. The core never falls back to a real run.
 - No verb, serve op, request field or setting enables eval mode.
 - The core ignores the `eval` field of a `start` request.
+- Under Claude Code, the value must also be in Claude Code's launch environment (§8, "The launch environment under
+  Claude Code").
 
 #### The config
 
@@ -5731,7 +6195,8 @@ The config and the key must:
 - sit in dedicated eval folders outside the repository and its git folders, and not in their ancestors.
 
 The guard's eval-folder check is lexical. It refuses tool paths and command text that name either folder literally,
-also after a literal folder change (§8).
+also after a literal folder change or quote removal (§8). It also refuses a recursive read whose root folder holds
+either folder.
 File contents are data, not path operands. This includes a `write` tool's content. The check is not a filesystem
 access boundary.
 
@@ -5944,6 +6409,10 @@ A stop is terminal. The run has `status: stopped`, no open questions, and
 The owner stops an eval run with `adlc-next stop --run ID` in a terminal. `ADLC_NEXT_EVAL` must be set to that run's
 original config. This stop records `by: owner`.
 
+A stop without a terminal in an eval process refuses `person-stop-required`. `confirm` with kind `stop` refuses
+`eval-confirm`, in the eval process and in a real process that sees an open eval run. Both refusals name this terminal
+command as the next action. No other route stops an eval run.
+
 #### Marks, logs and counts
 
 Status, packets and dashboard rows carry `eval: true`. Recorded answers have `by: eval`.
@@ -6012,8 +6481,9 @@ start" below. The adapter has these duties:
 - With empty or whitespace-only arguments, the text depends on the branch. When the branch has no run and qualifies
   as existing work (§7.1), the text tells the agent to call `start` with no request. Otherwise it tells the agent to
   call `next` to resume.
-- A `command` reply includes `request` only when its arguments start a run. It leaves `request` out for empty or
-  whitespace-only arguments, for `bug-report`, and for settings.
+- A `command` reply includes `request` only when its arguments start a run here. It leaves `request` out for empty or
+  whitespace-only arguments, for `bug-report`, for settings, and for a hand-off to a managed worktree (§7.1, "New work
+  in a worktree").
 - `request` keeps the arguments word for word. The core does not trim them.
 - The adapter saves `request` per session, with a new request id for each `command` reply. It puts that text in the
   next `start` request, even when the agent omits the field.
@@ -6383,12 +6853,19 @@ prints the core's output unchanged. The core holds the mapping:
 
 | Hook event | Claude Code event | Request to the core | Hook output |
 |---|---|---|---|
-| `session-start` | `SessionStart` | None | Context for the agent, and lines in `CLAUDE_ENV_FILE` |
+| `session-start` | `SessionStart` | None | Context for the agent, lines in `CLAUDE_ENV_FILE`, and the session-start record |
 | `pre-tool-use` | `PreToolUse` | `tool-before` | Nothing for `allow`; a `deny` decision with the reason and the next action |
 | `stop` | `Stop` | `turn-ended` | Nothing, or a `block` decision whose reason is the nudge |
 
 - The session is `session_id`. A call with `agent_id` belongs to the child session `<session_id>:<agent_id>`, with
   `session_id` as its parent. A stop with `agent_id` sends nothing.
+- The adapter has no `PostToolUse` hook. The core records no completed tool call.
+- `SubagentStop` has no hook. The `stop` hook refuses any input whose `hook_event_name` is not `Stop`. It exits 1 with
+  a message that names both events, and it sends nothing to the core.
+- The guard covers the holder's session and its child sessions. `/clear` and a second terminal start a session id
+  that has no recorded parent and no run. For that session `tool-before` finds no governing run, so the core allows
+  the call. This holds for writes that the holder's step forbids. Claude Code's own permission rules still apply.
+  The session is held to the run only after it calls `start` or `next`.
 - `allow` prints nothing, so Claude Code still applies its own permission rules.
 - On `pre-tool-use`, input that is not one JSON object, a missing session or tool name, a wrong event name and a core
   refusal all deny the call.
@@ -6408,7 +6885,20 @@ Before the check, the core maps Claude Code tools to the tool names of "How `too
 | `AskUserQuestion` | `question` |
 
 - `file_path` and `notebook_path` become `filePath`. Other argument names stay.
-- A tool not in the table keeps its name and arguments. The guard then reads it by argument names.
+- A tool not in the table keeps its name and arguments. The guard reads it as an unmapped tool (see "How
+  `tool-before` reads a call").
+
+Claude Code runs each call from the folder in the hook's `cwd`. A `cd` in a `Bash` call stays in effect for later
+calls, so `cwd` can be a folder below the root or outside the repository. The core uses `cwd` as follows:
+
+- For `Bash`, `cwd` becomes the `workdir` of the `bash` call. The guard's workdir rules then apply, the rules for a
+  workdir outside the repository included.
+- For a tool in the table, a relative `filePath` or `path` starts at `cwd`. An absolute path stays as it is.
+- Without `cwd`, the call keeps its arguments, and relative paths start at the repository root.
+- A `cwd` that is not a string with a root, such as a number, `null`, `""` or `tests`, denies the call.
+- A `Bash` input with a `workdir` that differs from `cwd` denies the call.
+
+The [claude-code-cwd vectors](../conformance/vectors/adapter/claude-code-cwd.jsonl) pin these rules.
 
 The `session-start` hook appends these lines to the file that `CLAUDE_ENV_FILE` names. Claude Code applies them to
 later shell commands of the session.
@@ -6449,11 +6939,30 @@ When `hook.mjs` cannot run the core, it applies the rule of "When the core canno
 - For other events, the file prints the install message and exits 1.
 - It shows no repair notice when other tools pass. A one-shot hook cannot count notices per session.
 
-`adlc-next doctor` reads the Claude Code settings files: `settings.json` in `CLAUDE_CONFIG_DIR` or `~/.claude`, and
-`.claude/settings.json` and `.claude/settings.local.json` in the repository. When none of them names `adlc-next`, it
-prints nothing for Claude Code. Otherwise it prints one line, and the line does not fail doctor:
+`adlc-next doctor` reads the Claude Code settings files at every level:
+
+- `settings.json` in `CLAUDE_CONFIG_DIR` or `~/.claude`;
+- `.claude/settings.json` and `.claude/settings.local.json` in the repository;
+- the managed settings file of the machine: `/etc/claude-code/managed-settings.json` on Linux,
+  `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS and
+  `C:\Program Files\ClaudeCode\managed-settings.json` on Windows.
+
+When none of them names `adlc-next`, doctor prints nothing for Claude Code. Otherwise it prints one line, and the line
+does not fail doctor. A hook runs an event only when all of these are true:
+
+- No file sets `disableAllHooks` to `true`.
+- Its group has no matcher, an empty matcher or `*`.
+- Its type is `command`.
+- Its command is exactly `adlc-next hook <event>` or `node <path>/hook.mjs <event>`. Plain words, quotes, `~`,
+  `$NAME` and `${NAME}` are allowed. Any other shell form, such as a list, a pipe, a comment or a substitution, is not.
+- The `hook.mjs` path is absolute and the file exists. A binary path with a folder also exists.
+
+The line is one of:
 
 - `claude-code-hooks: ok (<files>)` when the files together run all three events.
+- `claude-code-hooks: not active: disableAllHooks is true in <file>…` when a file turns the hooks off.
+- `claude-code-hooks: not active: <Claude Code event>: <reason>; … in <files>. Fix: …` when a hook names
+  `adlc-next` for an event but cannot run it.
 - `claude-code-hooks: missing: <Claude Code events> in <files>. Fix: …` otherwise.
 
 #### Chat approval
@@ -6477,6 +6986,23 @@ carries the question's arguments and answers. The adapter replaces the tool resu
 - The core parses shell commands and patches.
 - OpenCode's `write`, `edit` and `multiedit` name their file under `filePath` or `path`. The core denies the call
   when a present key is not a string. It also denies the call when the two keys name different text.
+
+An unmapped tool is a tool that [tools.rs](../crates/adlc-paths/src/tools.rs) does not map, such as an MCP tool. The
+guard reads its path-like values as write targets and judges them by the normal rules. It fails closed:
+
+- A path key is an argument name such as `path`, `paths`, `file`, `files`, `filePath`, `filename`, `notebook_path`,
+  `to`, `dest`, `destination`, `target`, `output`, `directory`, `source` or `from`. The guard compares names in lower
+  case and without `_` and `-`. So `file_path`, `filepath` and `FILE-PATH` are the same key.
+- The guard reads path keys at any depth, in nested objects and arrays. Every nonempty string under a path key is a
+  write target.
+- Under any other key, a string is path-like when it is one line, is not a URL, and:
+  - is an absolute path, a drive path such as `C:\`, or a home path that starts with `~`;
+  - is `.` or `..`, or starts with `./` or `../`;
+  - names a file or folder that exists in the repository, or a path whose parent folder below the root exists.
+- `content`, `contents`, `old_string` and `new_string` hold file text, not paths. The guard does not read them.
+- An unmapped tool writes nothing only when its arguments hold no path-like value.
+- Arguments nested more than 8 levels deep, or with more than 1,024 strings, deny the call.
+- Tools on the read list of the map stay reads. The eval-folder check applies to every tool.
 
 #### The signing check
 
@@ -6630,6 +7156,29 @@ The guard refuses command text that names `ADLC_NEXT_EVAL` literally. This holds
 The eval-folder check is lexical. The guard refuses tool paths and command text that name either dedicated eval
 folder (§7.5) literally. This holds for reads as well as writes.
 
+The check also compares the shell parser's quote-removed words. Quotes or escapes around a path segment, such as
+`/outside/'eval'/key`, do not hide a folder. Shell code inside a word, such as `sh -c '…'`, is read the same way.
+
+A recursive read names an eval folder when its root folder holds it. The root holds the folder when it is the folder
+or an ancestor of it, `/` included.
+
+| Reader | Recursive when | Root folders |
+| --- | --- | --- |
+| `rg`, `ag`, `ack`, `pt`, `ugrep`, `fd`, `find`, `bfs`, `tree`, `du`, `ncdu`, `dust`, `tar`, `zip`, `7z`, `rsync`, `mv` | always | each operand and the working folder |
+| `grep`, `egrep`, `fgrep`, `zgrep` | `-r`, `-R`, `--recursive`, `--dereference-recursive` or `-d recurse` | each operand and the working folder |
+| `ls`, `lsd`, `eza`, `exa` | `-R`, `--recursive`, or a tree option | each operand and the working folder |
+| `cp`, `scp` | `-r`, `-R`, `-a`, `--recursive` or `--archive` | each operand and the working folder |
+| `diff`, `rm`, `chmod`, `chown`, `chgrp`, `getfacl`, `setfacl` | their recursive option | each operand and the working folder |
+| grep and list tools | always | `path`, or the working folder |
+| glob tool | always | `path` joined with the pattern's folder before its first glob character |
+
+- A reader counts at any word of a command, so wrappers such as `sudo` or `xargs` do not hide it.
+- Every word that is not an option counts as an operand. A pattern word can make a false refusal; it fails closed.
+- A glob operand counts from its folder before the first glob character. `/out*` counts as `/`.
+- A root with a `$` expansion, a leading `~` or a backquote fails closed.
+- A relative root read from a folder that the check cannot name fails closed.
+- Plain reads that are not recursive keep the rules above. `cat /outside/notes` and `ls /outside` stay allowed.
+
 The check joins each operand with every folder that the call may run from. It folds `.` and `..` before it compares.
 
 - The folders are the tool's `workdir` or `cwd`, and each literal `cd`, `pushd` or `chdir` target.
@@ -6641,13 +7190,61 @@ The check joins each operand with every folder that the call may run from. It fo
 
 The check does not evaluate:
 
-- folder names split with quotes;
-- shell globs or `~`;
+- shell globs or `~` in a read that is not recursive;
 - a `cd` to a folder that the check cannot name, followed by a relative read with no `..` part and no eval folder name;
 - inline-language indirection or script files.
 
 Other guard rules may deny such commands on their own. The `tool-before.eval-*` and `tool-before.limit-eval-*`
 [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these limits.
+
+#### Launch grants
+
+The guard refuses command text that names `ADLC_NEXT_GRANT` (§12, "Run grants"), as it does for `ADLC_NEXT_EVAL`. The
+same forms and limits apply. The denial says "A launch grant is set only by the process that starts the core." The
+`tool-before.grant-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin it.
+
+#### The launch environment under Claude Code
+
+Under Claude Code, the agent's own shell starts the core. That shell gets Claude Code's environment and the lines of
+`CLAUDE_ENV_FILE`. The agent can write that file, so its environment is not the launch environment.
+
+The session-start hook runs in Claude Code's own process environment. It writes a **session-start record** for its
+session to `<git common dir>/adlc-next/claude-code/`. The record holds:
+
+- the SHA-256 of the `ADLC_NEXT_GRANT` value, or null when the variable is unset or empty;
+- the SHA-256 of the `ADLC_NEXT_EVAL` value, or null;
+- the path that `CLAUDE_ENV_FILE` names.
+
+A later session-start of the same session replaces the record. With `ADLC_NEXT_HARNESS=claude-code`, the command line
+checks the record before it reads a grant or an eval config:
+
+- It reads the record of the call's session, from `--session` or `ADLC_NEXT_SESSION`.
+- Each of `ADLC_NEXT_GRANT` and `ADLC_NEXT_EVAL` that is set must have the digest that the record holds.
+- A missing, unreadable or invalid record holds no grant and no eval mode. No Git repository holds no record.
+- A failed check prints a `launch-environment` refusal for the owner and exits 2. No verb runs.
+
+To use a grant or eval mode under Claude Code, the person sets the variable before starting Claude Code.
+
+With or without an open run, the guard also denies these calls:
+
+- A write to the session-start record folder, by any tool. The denial says "Agents must not write the core's
+  session-start records."
+- A file write that names `ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION` or `ADLC_NEXT_HARNESS` in its
+  arguments, when its target is one of the files below.
+- A shell command, or a tool outside the known mappings, that names one of those variables and one of the files below.
+  This check is lexical. It reads the text also without quotes, backslashes, `+` and spaces, so simple joins count.
+
+The files are:
+
+- the file that `CLAUDE_ENV_FILE` names, in the core's environment or in the session-start record;
+- shell startup files, such as `.bashrc`, `.profile`, `.zshrc`, `.zshenv`, `config.fish`, `.envrc`, the files in
+  `profile.d` and `conf.d`, and the startup files in `/etc`;
+- Claude Code settings, `settings.json` and `settings.local.json` in a `.claude` folder. Their `env` key sets the launch
+  environment.
+
+The denial says "The launch environment is set only by the person who starts the harness." Other writes to these
+files stay allowed. The `claude-code.launch-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) pin these
+rules.
 
 #### Stopping a run and the dashboard
 
@@ -6661,6 +7258,9 @@ The live dashboard can stop a run. So agent tool calls cannot launch it interact
 
 - Literal `--once` and `--json` snapshots stay available in shell commands.
 - Inline code in another language that names the dashboard is denied, even with those flags.
+
+The run list only reads, so agent tool calls can run `adlc-next runs` with literal words. The rules in "Arguments to
+`adlc-next`" still deny a variable or a substitution in its arguments.
 
 A branch build replaces the core with code that may not be reviewed. So agent tool calls cannot run
 `adlc-next update <branch>`.
@@ -6961,6 +7561,14 @@ The signing check accepts these limits. The limit vectors live in
   - Unknown tools can carry command text or arguments under other names, such as `payload`, `body`, `message`,
     `chars` or `flags`. The check does not read those values as commands.
   - Vector `tool-before.limit-sign-unmapped-key` pins command text under `payload`.
+- **L12 — the run signer and grants:**
+  - The agent's operating-system user can reach the run's signer. That key signs `policy` decisions (§9.3). So a
+    process of that user can sign a `policy` statement or a `gate-record` that the run did not make.
+  - The gate recomputes every policy decision against the trusted base (§10). That recomputation is the real
+    boundary, not the signature.
+  - A launch grant needs a grant key (§12, "Run grants"). A grant key that the agent's user cannot read, or a key
+    that needs a touch for each signature, closes the gap for `grant` gates. A grant key on the same account as the
+    agent does not.
 - **L11 — harness server reach:**
   - The agent's shell can hold the harness server's address and password. OpenCode puts `OPENCODE_SERVER_PASSWORD`
     in its environment.
@@ -7338,6 +7946,40 @@ A hard link to a frozen file is a known gap. `{files}` can still match the link.
 - A command that does not split is not listed.
 - A listed command is only as safe as the config, scripts and other files it reads.
 - The verifier runs it through the harness shell, not through the core's isolated run.
+
+#### Restores that a review refusal asks for
+
+In `review` and `second-opinion`, a pending answer refusal (§6, "Review: routes for reviewers") lets the agent run one
+exact command line. The core builds it from these parts:
+
+| Part | Meaning |
+|---|---|
+| `source` | The reviewed tree, as a full lowercase object id. |
+| `paths` | The changed paths outside the reviewer answers, in the refusal's order. |
+| `add` | The listed paths that only the working tree holds. `git restore` cannot name them until they are staged. |
+| `commit` | The listed paths in `HEAD` or in `source`. `git commit` can name only these. |
+
+The line joins these commands with ` && `, in this order. A command with an empty path list is left out.
+
+1. `git add -- <add>`
+2. `git restore --source=<source> --staged --worktree -- <paths>`
+3. `git commit -m "Restore files outside the reviewer answers" -- <commit>`
+
+The guard allows the call only when:
+
+- the refusal is still pending: the review waits for reviewer answers, in the same round, on the same reviewed tree;
+- the call is a shell call whose command equals the line exactly, from the repository root;
+- every path is a plain relative path: letters, digits, `.`, `_`, `-` and `/`, with no `.` or `..` segment, no leading
+  `-` and nothing under `.git`;
+- the line names at most 64 paths, without duplicates;
+- no listed path is frozen, and no frozen path is below a listed path.
+
+Then:
+
+- A frozen listed path denies the call, and the next action asks the owner.
+- Any other call gets the normal decision.
+- The restore does not widen `mayWrite`: file tools and other commands still may not write the listed paths.
+- The "Existing tests" check still runs after the restore line is allowed.
 
 #### `pushd` and `popd`
 
@@ -7806,8 +8448,8 @@ certificate.
 The patch id leaves out run data and nothing else. Run data is a file `.adlc/changes/<run>/<file>`. `<run>` is
 this run's ticket id, and it must be safe: ASCII letters, digits and hyphens only. `<file>` is one of:
 
-- `ticket.json`, `spec.md`, `questions.json`, `decision-record.json`, `mutation.json`, `review-verdicts.json` or
-  `second-opinion-verdicts.json`.
+- `ticket.json`, `spec.md`, `questions.json`, `decision-record.json`, `mutation.json`, `review-verdicts.json`,
+  `second-opinion-verdicts.json` or `premortem.json`.
 - `review-r<round>-<id>.json`, where:
   - `<round>` is 1 through 255. This is the range of the `u8` round counter, which an owner's granted rounds can
     reach. Round numbers use canonical decimal, with no sign and no leading zero.
@@ -7908,6 +8550,19 @@ repository override or a package script.
 - The run-folder diagnostic record is not evidence input.
 - Replacements do not change the result and do not produce a gate warning.
 
+#### Rule pack evidence
+
+A closing statement (`certificate` or `minimal`) has one evidence entry named `pack:<id>` for each active rule pack
+(§11.2), sorted by id.
+
+- Its digest pins raw JSON with these fields: `schema` (`adlc.rule-pack/1`), `pack` (the id), `digest` (`sha256:`
+  and the SHA-256 of the pack's data bytes) and `source`.
+- `source` is `recommended` when the run base's config has no `packs` key. It is `config` otherwise.
+- The core builds the entries from the config of the run base, never from the working tree.
+- The core stores the entries only when it writes a new closing statement. A close that fails leaves no rule pack
+  evidence.
+- The gate does not act on these entries. They let a reader compare the checks of two passes.
+
 #### Base proof evidence
 
 A `base-proof` statement has `base-proof` evidence (`adlc.base-proof/1`) with these fields:
@@ -7976,12 +8631,19 @@ A real run's closing statement carries one `gate-record` evidence entry when the
 section (§12), or when the human gate policy decided for the run. Its JSON has these fields:
 
 - `schema: "adlc.gate-record/1"`.
-- `counts`: `{person, policy}`. `person` counts the answers by the owner and away answers. `policy` counts the
-  answers by the policy.
-- `decisions`: one `{gate, question, answer, approver}` for each policy decision, in order. A plan approval gives
-  one entry for each of its plan-approval gates.
+- `counts`: `{person, policy, grant}`. `person` counts the answers by the owner and away answers. `policy` counts the
+  answers by the policy without the grant. `grant` counts the answers by the policy that the grant opened. It is
+  omitted when zero.
+- `decisions`: one `{gate, question, answer, approver, grant}` for each policy decision, in order. A plan approval
+  gives one entry for each of its plan-approval gates. `grant` is the id of the grant that opened the decision. It is
+  omitted when the grant did not.
+
+A run that holds a grant (§12, "Run grants") also gets one `run-grant` evidence entry on its closing statement. Its
+JSON is `{schema: "adlc.run-grant/1", id, grant, signature}`: the grant's id, and the grant file and its signature as
+text.
 
 A run without the section and without a policy decision has no `gate-record`, so its statements keep their bytes.
+A record without a grant decision keeps the bytes that it had before grants existed.
 The [`Record`](../crates/adlc-signals/src/gates.rs) type pins the shape, and the `statements.gate-record` vector pins
 the reference.
 
@@ -8234,7 +8896,8 @@ approval source. The run's signer signs it.
 - `rules` is the only approver in this version. A missing, unknown or repeated `Adlc-Approver` names no approver.
 - The core writes `policy` only for a decision of the human gate policy. It never writes `person` for one.
 - A policy approval is evidence only (`approval-by-policy`), unless the verifier allows it. The gate allows it only
-  when the base policy lets the rules settle every plan-approval gate of the change (§10, "Human gate decisions").
+  when the base policy lets the rules settle every plan-approval gate of the change, or the run's valid grant opens
+  it (§10, "Human gate decisions").
   `verify --chain` and the core's own summary apply the same rule to the run's base config and its policy file.
 
 An express approval (§6) carries `Adlc-Actor: express` and no approval source. The run's signer signs it.
@@ -8571,6 +9234,8 @@ every statement it has verified to a place only CI can write. The gate fails whe
 
 Not built yet: this protection. The gate status comment reports it as not checked.
 
+`verify --chain` covers one case without it. A chain whose tip is not a closing statement is `incomplete` (§7.3).
+
 ## 10. The pull request gate
 
 `adlc-next verify` runs in CI from the trusted base branch. It never runs code from the pull request. It does these
@@ -8586,11 +9251,15 @@ steps:
    - Its subject matches the pull request's change. One exception is in "Tests added during mutation" below.
    - Frozen tests were not edited after `test-first` or `base-proof` (see "Frozen files" below).
    - Each passing `test-first` after the first one carries valid `refreeze` evidence (see below).
+   - Each `flaky-test` evidence entry matches its passing `build` or `static-checks` statement (see "Flaky passes"
+     below).
    - The latest plan approval binds the Appendix checks in the head `spec.md` (see "Approved checks" below).
    - The latest plan approval records each `trust-root-change`, `sensitive-code` and `gate-policy-change` signal of
      the chain (see "Signals after approval" below).
    - No statement seen before is missing. Not built yet: this check (§9.5). The gate reports it as `not-checked`.
 5. Reports.
+
+A dependency-only pull request by a listed bot account skips steps 2 to 4 (see "Bot accounts" below).
 
 | Repository mode | A required step is missing |
 |---|---|
@@ -8608,6 +9277,16 @@ steps:
 - Not built yet: an inline thread for each rule finding still present on a line the pull request adds. The gate will
   resolve the thread when the finding is gone.
 - Not built yet: inline comments where a person must decide.
+
+#### Flaky passes
+
+A flaky pass at `build` (§6) does not fail the gate. The status comment names each one in its own line: the step, the
+failed test files, the test command and the rerun command. The line says that it spent no try.
+
+The gate reads the `flaky-test` evidence of each passing `build` and `static-checks` statement. Each entry must be
+present in the evidence ref, match its digest, have a valid shape, and name the statement's step and tree. Otherwise
+the gate reports a finding. The checks are `gate_comment_names_a_flaky_pass_at_build` and
+`flaky_evidence_must_match_its_statement` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
 
 #### Eval chains
 
@@ -8668,17 +9347,57 @@ The express lane approved a plan that changes adlc-next configuration or policy 
 The gate computes `gate-policy-change` from the `humanGates` section and `policy` of the trusted base config. It does
 not read the floor from the organisation policy's own `humanGates`, as a run does not either.
 
+#### Bot accounts
+
+`gate.botAccounts` is a list of host logins, empty by default. Each entry is letters, digits and hyphens, with an
+optional `[bot]` suffix. The gate reads it like `gate.allowEval`, from the trusted base config or its trusted-base
+policy. The policy's list replaces the config's list. A pull request's config cannot set it.
+
+A pull request passes without a run when all of these hold:
+
+- Every changed file changes only dependency versions: a lockfile, or version strings in a dependency manifest. A
+  renamed file or a run data file does not qualify.
+- The signals that the gate computes from the diff are exactly `dependency-change`. Any other signal, such as
+  `trust-root-change`, `gate-policy-change` or an uncertain `behavior-change`, keeps the normal rules.
+- The host API names a listed login as the pull request's author. Letter case does not matter. The gate never reads
+  the author from commit names or emails.
+- The host API reports the head that the gate checks. Its commit list equals the commits of `merge-base(base,
+  head)..head`.
+- For each commit, the host API links the author to the same login, and the committer to that login or to the
+  host's own account (`web-flow` on GitHub). The host verified the commit signature. So a commit that a person adds
+  keeps the normal rules.
+
+The verdict is `Pass`. The status comment says:
+
+```text
+Dependency update by the bot account `<login>` (gate.botAccounts): the diff raises only `dependency-change`, so the gate required no run.
+```
+
+When the list is set and the diff changes only dependency versions, but another check fails, the gate applies the
+normal rules. The status comment then says why:
+
+```text
+The bot account rule (gate.botAccounts) did not apply: <reason>. The normal rules apply.
+```
+
+The gate reads the host facts through [`Comments::pull_request`](../crates/adlc-gate/src/comment.rs). A host that
+cannot report them keeps the normal rules. The rule is in [`bots.rs`](../crates/adlc-gate/src/bots.rs). The
+[bot account tests](../crates/adlc-gate/tests/bot_accounts.rs) cover a listed bot, an unlisted author, a bot diff with
+another signal, a trust-root path, a commit by a person and a list in the pull request's config.
+
 #### Human gate decisions
 
 The gate checks each decision of the human gate policy (§12) against the effective table of the trusted base: its
 `.adlc/config.json` and the policy file that it names. The paths of the pull request's diff apply the `paths` caps.
 
 - A plan approval with `Adlc-Actor: policy` counts as an owner approval only when every plan-approval gate of the
-  gate's signals has the value `policy`. `gate-policy-change` maps to `policyChange`, which is always `person`.
+  gate's signals has the value `policy`, or the value `grant` and the run's valid grant names it ("Run grants at
+  the gate" below). `gate-policy-change` maps to `policyChange`, which is always `person`.
 - The approval must name the approver `rules` (`Adlc-Approver`).
 - The closing statement must carry a `gate-record` when the policy approved the plan, or when a ticket decision is
   `by: policy`. The record must list the approval and each such decision.
-- Each decision in the record must have the approver `rules` and a gate whose value is `policy`.
+- Each decision in the record must have the approver `rules` and a gate whose value is `policy`. A decision of a
+  `grant` gate must name the run's valid grant, and the grant must name the gate.
 
 A violation fails the check in `warn` and in `enforce`. The finding names the human gate and ends with "a person must
 decide in a new run", or "a person must approve the plan in a new run" for an approval. When a `paths` entry caps the
@@ -8695,6 +9414,26 @@ policy decision:
 Human gates: 1 decided by a person, 2 by the policy.
 Decided by the human gate policy (`rules`): `planApproval.unclear-request` for `approval-0123456789ab`: `approve`
 ```
+
+With a grant decision, the counts end with `, <n> under grant <id>`, and the decision's line names the grant:
+``Decided by the human gate policy (`rules`, grant `<id>`): …``.
+
+#### Run grants at the gate
+
+The gate checks the `run-grant` of the closing statement (§9.2) against the trusted base. The grant holds only when
+all of these hold:
+
+- Its id is the id of its grant file, and the grant file is valid (§12, "Run grants").
+- Its signature verifies with a key in the trusted base's `humanGates.grantKeys`, for the namespace
+  `adlc-next-grant`.
+- Its `repository` is the pull request's repository (`--repo` or `GITHUB_REPOSITORY`).
+- Its `request`, when present, is the digest of the ticket's request text.
+- It expires after the time of the closing statement.
+
+A `run-grant` that does not hold is a violation. It fails the check in `warn` and in `enforce`. The finding names the
+grant and the reason, and ends with "A person must decide in a new run." A decision that names a grant that does
+not hold, or a grant that does not name its gate, is also a violation. The base's `max`, the organisation's `max` and
+the `paths` caps apply before the grant, so a grant never opens a gate that the base keeps at `person`.
 
 The [gate tests](../crates/adlc-gate/tests/gate.rs) cover these rules.
 
@@ -8738,6 +9477,23 @@ Plan approval freezes the Appendix checks (§4). The gate reads the latest passi
 - Known gap: an approval made by an older tool before the cutoff has no entry and counts as older.
 - A `time` that is not `YYYY-MM-DDTHH:MM:SSZ` is never before the cutoff.
 - The same rules apply to the plan approval that a config-only exception reads (§6).
+
+#### Approval schema
+
+The gate compares the `approved-plan` digest with the plan at head: the spec at head and the ticket at head (§4).
+
+| `approved-plan` | Result |
+|---|---|
+| Equals the schema 3 digest | The approval covers the plan |
+| Equals the schema 2 digest, statement `time` before `2026-12-08T00:00:00Z` | The approval covers the plan |
+| Any other digest or time | A finding: the approval does not cover the plan |
+
+- The cutoff is `APPROVAL_V3_SINCE` in [`checks.rs`](../crates/adlc-gate/src/checks.rs). Approvals from that time on
+  must cover the ticket's `tests` field.
+- A `time` that is not `YYYY-MM-DDTHH:MM:SSZ` is never before the cutoff.
+- The same rules apply to the plan approval that a config-only exception reads (§6).
+- The conformance checks are `a_schema_2_plan_digest_passes_only_before_the_cutoff_contract` and
+  `a_tests_change_after_approval_fails_the_gate_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
 
 The finding for changed checks is:
 
@@ -8992,7 +9748,7 @@ The manifest:
   "files": ["**/*.ts", "**/*.tsx"],
   "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.js", "**/*.spec.js", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs", "**/__tests__/**"],
   "testFocusSkipMarkers": [".only", ".skip", ".fixme", ".skipIf", ".runIf", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
-  "test": { "command": null, "results": "junit" },
+  "test": { "command": null, "results": null },
   "staticChecks": [
     { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit", "scripts": ["typecheck:affected"] },
     { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
@@ -9008,15 +9764,65 @@ The manifest:
 
 #### Test files and results
 
-- `test.command` is `null` in the shipped pack. The repository sets it. The core reads results as JUnit XML or TAP.
+- `test.command` is `null` in the shipped pack. The repository sets it.
+- `test.results` names the per-test result format: `junit`, `tap` or `null`. The core reads JUnit XML. It cannot
+  read TAP yet, so a frozen test whose pack names `tap` refuses `build`.
 - `testFiles` also names JavaScript tests, so they count for `test-first`. The pack's `files` stay TypeScript. A
   JavaScript-only project therefore runs no TypeScript checks at `static-checks`.
 - `testFocusSkipMarkers` is an optional list of nonempty literal strings. It is empty by default. The core checks
   text appended to existing test files for these markers.
 - When a marker starts or ends with a letter, number, `_` or `$`, the text character next to that edge cannot be
   one of these. So `.skip` does not match `.skipped`, and `xit` does not match `exit`.
-- The marker match is textual. The core does not catch other spellings, such as `#[cfg_attr(test, ignore)]` or
-  `it['only']`.
+- The match ignores whitespace before and after `.`. So `it . only(` and `it. only(` match `.only`.
+- A quoted string in brackets counts as `.` and the name. So `it['only'](` matches `.only`.
+- A marker `.name` also matches `name` as a key inside `{…}`, with or without quotes. So the destructured alias in
+  `const {only} = it` matches `.only`.
+- The guard and `done` use this same match. Other spellings stay out of scope, such as `#[cfg_attr(test, ignore)]`.
+
+#### Per-test results at `build`
+
+A **frozen test** is a test file that `test-first` or `base-proof` froze. Exit codes alone cannot show that a frozen
+test ran, because a filter or a skip can leave it out. So, at `build`, the core reads per-test results.
+
+- A frozen test needs results when a pack whose `testFiles` match it names a `test.results` format. A deleted frozen
+  test needs none.
+- When a frozen test needs results, the core creates a fresh folder in the system temporary folder, outside the
+  working tree. It removes the folder after `build`.
+- The core sets `ADLC_NEXT_TEST_RESULTS` for each test command to `<id>.results` in that folder. The command writes its
+  results to that file. The core refuses when the file exists before the command runs.
+- After the test commands pass, the core reads every results file that exists. It does not follow a symlink, and it
+  refuses a results path that is a symlink or not a regular file. A missing file adds no test cases.
+- `build` refuses when a needed frozen test has no test case in the results, or when one of its cases was skipped or
+  did not pass. A filtered-out test is reported as skipped or not at all, so it refuses too. Empty results refuse
+  the same way.
+- `build` also refuses a results file that it cannot read, and frozen tests whose packs name different formats.
+- When a frozen test needs results, `build` does not reuse the quick test rerun, because that rerun wrote no results.
+
+The core reads these parts of JUnit XML:
+
+| Part | Meaning |
+| --- | --- |
+| `testcase` | One test case |
+| `skipped` child of a `testcase` | The case was skipped |
+| `failure` or `error` child of a `testcase` | The case did not pass |
+| `file`, `filepath` or `classname` of a `testcase` | The paths of the case, nearest first |
+| `file`, `filepath` or `name` of each enclosing `testsuite` | More paths of the case, inner suite first |
+
+A path names a frozen test only when it is exactly that test's path from the repository top, after `\` becomes `/`
+and a leading `./` is removed. An absolute path inside the repository counts from the top. A case whose paths name no
+frozen test counts for none. The [test results vectors](../conformance/vectors/packs/test-results.jsonl)
+pin each format. The reader is in [`test_results.rs`](../crates/adlc-packs/src/test_results.rs).
+
+The shipped Rust and TypeScript packs name no format, so they set `test.results` to `null`:
+
+- Stable `cargo test` writes no per-test results file. Its JSON output needs an unstable flag and does not name the
+  source file of a test.
+- A TypeScript test command can write JUnit XML, but each repository chooses its runner and reporter. A shipped format
+  would refuse every repository whose command does not write that file.
+
+With no format, `build` proves the frozen tests only from the test command's exit code. A filter or a skip in the
+command can then leave a frozen test out without a refusal. The `test-first` focus and skip markers still catch
+markers that a change adds to an existing test file.
 
 #### Scoped test commands
 
@@ -9070,6 +9876,29 @@ The scope evidence of the statement stays the same.
 - The core removes `ADLC_NEXT_CARGO_TEST_WRAPPER` from the child environment. Set the variable in the process that starts the core.
 - The wrapper is an explicit trust choice. It runs with the same access as the core and can run other programs.
 
+#### Rerun of failed test files
+
+At `build`, the core reruns only the failed test files of a failed test command once, when the pack can select them
+(§6, "`build`: a failed test command"). The Rust pack selects them only when all of these hold:
+
+- The command is `cargo test` with `--no-fail-fast`, and with only package, feature, profile, job and network options.
+  It has no target, test name filter or `--` argument. Without `--no-fail-fast`, Cargo stops at the first failed
+  target, so later targets never ran.
+- The output ends with Cargo's `error: <n> target failed:` or `error: <n> targets failed:` list. Only blank lines follow
+  it. The list has exactly `<n>` entries.
+- Each entry is `--test <name>`, with an optional `-p <package>` before it. The name has only ASCII letters, digits,
+  `_` and `-`. A failed library, binary or doc test target is not a test file, so the command gets no rerun.
+
+The rerun command is the configured command with one `--test <name>` for each failed target, in name order. The core
+matches the run's own tests by target name: `<crate>/tests/<name>.rs` and `<crate>/tests/<name>/main.rs` are target
+`<name>`. A failed target with the name of such a frozen or changed test file gets no rerun.
+
+Other packs select no failed test files, so their failed test commands get no rerun.
+
+The checks are `cargo_failed_targets_reads_the_complete_no_fail_fast_list` and
+`cargo_failed_targets_refuses_what_it_cannot_select` in
+[`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs).
+
 #### Quick test rerun before re-review
 
 Before re-review, the core tests the diff of the fix. The diff includes changed tests and deleted paths. It
@@ -9096,6 +9925,7 @@ Build after review reuses the last quick test rerun only when all of these are t
 - The command did not change the tree while it ran.
 - The final `HEAD` tree is the tree the rerun ran on.
 - `.adlc/config.json` and `ADLC_NEXT_CARGO_TEST_WRAPPER` are the same as for the rerun.
+- No frozen test needs per-test results. See "Per-test results at `build`".
 
 Otherwise build runs `test.command` as usual. Each new quick rerun replaces the last one, so a later scoped or failed
 rerun leaves nothing to reuse. Build still runs every done-when check.
@@ -9198,7 +10028,7 @@ cover replacements for `test.command` or mutation commands.
 
 #### Tool setup
 
-A pack may supply `setup: {tools, missing, fix, packageFile}`:
+A pack may supply `setup: {tools, missing, fix, packageFile}`, and also `setup.dependencies`:
 
 | Field | Meaning |
 |---|---|
@@ -9206,6 +10036,7 @@ A pack may supply `setup: {tools, missing, fix, packageFile}`:
 | `missing` | Literal error strings. |
 | `fix` | How the reader installs the tools. |
 | `packageFile` | Optional. The file name that marks a package folder, such as `package.json`. |
+| `dependencies` | Optional; needs `packageFile`. The folder name next to `packageFile` that holds the installed dependencies, such as `node_modules`. `base-proof` copies it into each base export (§6). |
 
 At `static-checks` and during mutation `syntaxCheck`, the core checks shipped commands before they run. When a word
 of a shipped command is a missing tool, the core refuses as `setup`. The core does not preflight repository
@@ -9318,8 +10149,46 @@ Packs come in three tiers: built in, add-on, and local to a repository.
 
 ### 11.2 Rule pack
 
-A rule pack is a named set of checks and prose that a directory can turn on, such as accessibility. Rule packs have
-the same three tiers as language packs.
+A rule pack is a named set of checks and prose that a repository can turn on, such as accessibility. Rule packs have
+the same three tiers as language packs. This version has only built-in rule packs.
+
+The built-in rule packs:
+
+| Id | Data |
+|---|---|
+| `accessibility` | The accessibility review prose below. |
+| `rust-lint` | The lint rules of the Rust language pack. |
+| `typescript-lint` | The lint rules of the TypeScript language pack. |
+
+The **recommended set** holds every built-in rule pack.
+
+#### Choosing rule packs
+
+`.adlc/config.json` may hold `packs`:
+
+```json
+{"packs": {"use": ["accessibility", "rust-lint", "typescript-lint"],
+  "off": [{"rule": "typescript-lint/sql-all-columns", "reason": "Our generated SQL layer pins every selected column"}]}}
+```
+
+| Key | Content |
+|---|---|
+| `use` | Required. A list of built-in rule pack ids, each once, in any order. |
+| `off` | Optional. A list of rules to turn off. Each entry has exactly `rule` and `reason`. |
+
+- An `off` rule is `<pack>/<rule-id>`. The pack must be in `use`, and the rule must be a rule of that pack.
+- An `off` rule appears once. Its `reason` passes the reason rule of ignore comments (§11.3).
+- Unknown keys, unknown packs, repeats and a wrong shape refuse `config`. The refusal names the key and the fix.
+- A config without `packs`, or no config, uses the recommended set.
+- Not built yet: turning off a built-in pack, and turning off one rule. The core refuses a `use` list without every
+  built-in pack, and a nonempty `off` list. The refusal names the pack or the rule to restore. So a run never drops a
+  check that it had before packs could be chosen.
+
+The core reads the choice from the config of the run base (§12, "Reading the config of the run base"). The working
+tree never changes the packs of its own run. `start` and `done` also check the `packs` key of the working tree, as
+for other repository keys.
+
+Each active pack is named in the closing statement, with the digest of its data (§9.2, "Rule pack evidence").
 
 Team prose stays in `REVIEW.md`. It goes to the planner, the builder and the reviewers for the directories that a
 change touches.
@@ -9362,6 +10231,10 @@ Two always-on common rules report a changed file by its name alone, at line 1:
   advises a check of the file.
 - The secret value rules still scan the text of both files and report what they match as errors.
 - The exact globs are in the [common rules](../crates/adlc-lint/rules/common.json).
+
+The fix text of `secret-assigned-value` names two routes for a synthetic test value: an `adlc-lint-ignore` comment with
+a reason, or a question to the owner. A static-check refusal that holds a `secret-` finding tells the agent never to
+rewrite a value only to avoid a scan.
 
 #### Rule format
 
@@ -9617,7 +10490,7 @@ warning (§7.1), not a refusal. Runs of the current repository still appear.
 
 #### `init`
 
-`init` owns only the top-level keys `test`, `signing` and `models`.
+`init` owns only the top-level keys `test`, `signing`, `models` and `packs`.
 
 - It keeps a present key and never changes it.
 - It never writes gate, policy, static checks, review or signals.
@@ -9641,6 +10514,7 @@ Before it writes, `init` validates the kept and merged owned settings. It refuse
 - Git signing uses the lowercased domain of `user.email`, only when the domain policy accepts it. Otherwise `init`
   skips the signing settings and gives a fix.
 - Default models are pinned and checked against the configuration of this repository.
+- `packs` gets `use` with the recommended set of rule packs (§11.2). `init` reports it as `rule packs`.
 
 #### Repository `test` settings
 
@@ -9750,7 +10624,7 @@ Values, from the most to the least supervised:
 | Value | Meaning |
 |---|---|
 | `person` | A person settles the human gate. |
-| `grant` | The run settles it when a person granted the run. Without a grant, a person settles it. Not built yet: grants. |
+| `grant` | The run settles it when it holds a valid grant that names it ("Run grants" below). Without one, a person settles it. |
 | `policy` | The rules settle it. Answers and approvals are `by: policy`, never `person`. |
 
 The human gates, in the order of the table, with the value of each level preset:
@@ -9798,8 +10672,7 @@ The effective table merges both files:
 - A repository value wins over an organisation value. A level preset applies when neither file sets the human gate.
 - The lower `max` of the two files caps the level and every value, by the table above.
 - Each row shows the human gate, its value, its decider and its source: `default`, `repository`, `organisation` or `fixed`.
-- The decider is `rules` for a `policy` value. It is `person` for `person` and for `grant`, because no run holds a
-  grant in this version.
+- The decider is `rules` for a `policy` value, `grant` for a `grant` value and `person` for a `person` value.
 - `paths` and `floorPaths` are the lists of both files.
 
 Runs and the gate read the section from `.adlc/config.json`, at the run's base and in the working tree, as for
@@ -9807,6 +10680,59 @@ Runs and the gate read the section from `.adlc/config.json`, at the run's base a
 effective table of the run's base only: `.adlc/config.json` and the policy file that it names. Its `max` caps those
 decisions. Not built yet: the organisation policy's own `floorPaths` in runs and in the gate. `doctor` and
 `settings` show the table (§7.1).
+
+#### Run grants
+
+A **run grant** is a person's signed permission for runs to settle `grant` gates without them. A grant file holds it.
+A **grant key** signs it. The grant key is an SSH key that is kept outside the repository and outside the agent's
+reach (§8, L12).
+
+The grant file is strict JSON:
+
+```json
+{"schema":"adlc.grant/1","repository":"acme/app","scope":["planApproval.sensitive-code"],
+  "expires":"2026-12-02T18:00:00Z","request":"sha256:…"}
+```
+
+| Key | Value |
+|---|---|
+| `schema` | `adlc.grant/1` |
+| `repository` | The `<owner>/<repo>` that the grant is for. It is compared without case. |
+| `scope` | A nonempty list of distinct human gate names. `policyChange` is not allowed. |
+| `expires` | A UTC time `YYYY-MM-DDTHH:MM:SSZ`. The grant holds before it. |
+| `request` | Optional. `sha256:` and the SHA-256 of the request text. Without it, the grant covers every run until it expires. |
+
+- Unknown keys and invalid values make the grant file unusable. The file and its signature are each at most 16 KiB.
+- The signature is `<grant file>.sig`, made with `ssh-keygen -Y sign -n adlc-next-grant -f <grant key> <grant file>`.
+- The grant's id is `grant-` and the first 12 hex digits of the SHA-256 of the grant file.
+
+A **launch grant** is a grant that the process that starts the core names:
+
+- That process sets `ADLC_NEXT_GRANT=<absolute path of the grant file>`. The CLI reads the variable, the file and its
+  signature once, before it chooses a verb. `serve` inherits them. Unset or empty means no grant.
+- An unusable grant file or a missing signature exits 2 before the core accepts a request.
+- `start` of a real run checks the grant against the run's base. The check fails when any of these fail:
+  - the request digest, when the grant has one;
+  - the expiry, at the current time;
+  - the signature, by a key in the base's `humanGates.grantKeys` (the lists of both files);
+  - the repository: origin must name one GitHub repository, and it must be the grant's.
+- A failed check refuses `start` with `grant`. The refusal names the reason. An eval run ignores the grant.
+- A valid grant binds to the run: the run folder keeps a copy as `grant.json`, and the log gets a `grant` event.
+- From then on, `status` has `grant`: `{id, scope, expires}`. So the owner sees that the run holds a grant before it
+  closes. A run without a grant has no `grant` field.
+- A grant set after the process started does not reach the run. The agent cannot set it (§8, "Launch grants").
+- Under Claude Code, the grant must also be in Claude Code's launch environment (§8, "The launch environment under
+  Claude Code").
+
+In a run that holds a grant, the policy settles a human gate when its value is `grant` and the grant's scope names
+it, as it settles a `policy` gate (§7.2, "Policy answers"). The core checks the grant again before each decision, at
+the current time. A grant that no longer holds opens nothing. The run base's `max`, the organisation `max` and the
+`paths` caps apply first, so a grant never opens a gate whose value is `person`. The policy settles only questions,
+handovers and plan approvals. A grant does not waive a step or decide another floor gate in this version.
+
+The `grants.*` [vectors](../conformance/vectors/signals/grants.jsonl) pin which gate a grant opens, and when a grant
+binds: the expiry, the repository, the request and the listed keys. Not built yet:
+the terminal grant (`adlc-next grant`) and standing personal grants.
 
 #### Reading the config of the run base
 
@@ -10110,7 +11036,8 @@ A file that parses with an invalid `signing` section is refused.
 
 #### Models
 
-The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`, `second-opinion` and `judge`.
+The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`, `second-opinion`, `premortem` and
+`judge`.
 
 - A role points to a strength (`cheap`, `mid`, `frontier`) or to a model.
 - A role object has `strength` or `model`, an optional `effort` and an optional `fallback`.
@@ -10146,6 +11073,9 @@ config (§7.5). No repository strength or effort override applies to it.
 - A new session resumes a run with `/adlc-next` and no other text.
 - Heavy steps take a machine-wide lock. Heavy steps are the core checks of `test-first`, `base-proof`, `build` and
   `mutation`: builds, test suites and mutation. The lock is a file in the system temporary folder.
+  - The lock is per user. The file names carry the user id, so users of one host do not share a lock. The core opens
+    the lock file and the holder note without following a link, creates them with mode 0600, and refuses a file that
+    another user owns.
   - A `done` tries the lock once before the step's check starts. A free lock is held for the whole check.
   - With a busy lock, the check runs with command starts closed. A check that starts no command answers without a
     wait.
@@ -10154,11 +11084,44 @@ config (§7.5). No repository strength or effort override applies to it.
   - A `build` that re-freezes its tests waits for the lock before the re-freeze.
   - A waiting run says what it waits for in its work frame (§7.3). The text names the holder's run and step when the
     holder recorded them.
+  - The wait does not count as `check` time. The log and `status` report it apart (§7.2 timing, "Timing in the log"),
+    and the dashboard shows it while it lasts (§7.1).
   - A wait stops after 30 minutes. The `done` then refuses `machine-busy`. The refusal does not count as a try.
     Its next action is to let the other run's step finish and call `done` again.
   - The lock is best effort. When the core cannot open or take the lock file, it prints a warning and runs the
-    check without the lock.
+    check without the lock. `doctor` prints a `machine-lock: warning` line when it cannot open the lock files.
   - The lock is released when the check ends, before a judge reads the diff.
+
+#### Check command groups
+
+A check command can outlive a core that is killed. The core records each command's process group, so a later
+request can end it.
+
+- Each command that a check starts runs in its own process group. On Linux, the command also gets `SIGKILL` when
+  the core thread that started it ends.
+- On Unix, a watchdog joins each group. The watchdog is a `/bin/sh` that reads a pipe from the core.
+  - When the command ends under the core's control, the core writes one line and the watchdog exits. It ends no
+    process.
+  - When the pipe reaches end of file first, the core has ended. The watchdog sends `SIGKILL` to the whole group,
+    itself included.
+  - If the watchdog cannot start, the core ends the command's group and the command fails to start.
+  - While the watchdog lives, no other process can take the group id.
+- A process that calls `setsid` or `setpgid` leaves the group. No watchdog, record or later request ends it.
+- During a `done`, the core writes one record for each started group to `check-groups/<pid>.json` in the run's
+  state folder. The record holds `pgid`, `token`, `started` (Unix milliseconds), `core` (the core's process id) and
+  `coreStart` (the core's start time, or null where the core cannot read it).
+- Each command of the group has the token in `ADLC_NEXT_CHECK_GROUP`. The core removes the record when the command
+  ends.
+- A `done` of an open run, and the save of a stopped run, end each recorded group that is still alive. Then the core
+  removes the record. The `done` does this before its check.
+- The core ends a group only when it can show that the group is the recorded one. Otherwise it removes the record
+  and ends no process.
+  - On Linux and other Unix systems, a living member of the group must have the recorded token.
+  - On Windows, the recorded process must still run and must have started within 5 seconds of `started`. The core
+    then ends its process tree.
+  - A record whose core still runs stays. That core ends its own groups.
+- These tests pin the rules: [`process_groups.rs`](../crates/adlc-packs/tests/process_groups.rs) and
+  `done_and_stop_end_a_check_group_that_a_killed_core_left` in [`engine.rs`](../crates/adlc-core/src/engine.rs).
 
 #### Step table
 
@@ -10451,7 +11414,10 @@ the person confirms.
 A `done` line has these fields:
 
 - `phases`: phase names with milliseconds. A phase that did not run is absent. The phases are `lock`,
-  `clean-before`, `check`, `clean-after`, `statement`, `signals`, `publish`, `certificate` and `packet`.
+  `machine-wait`, `clean-before`, `check`, `clean-after`, `statement`, `signals`, `publish`, `certificate` and
+  `packet`.
+  - `lock` is the per-run state lock. `machine-wait` is the wait for the machine-wide lock of heavy steps (§13).
+  - A phase that contains a machine wait does not count it. `check` holds the check, not the wait.
 - `commands`: one `{step, id, kind, ms, exit}` for each command that its check started or refused.
   - `commands` holds at most 1000 entries. Above that, the line has `commandsDropped`.
   - `kind` is `test`, `check`, `static`, `format`, `baseline`, `mutant`, `syntax` or `other`.

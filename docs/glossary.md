@@ -16,11 +16,13 @@ Each term has one meaning in these docs.
 | **Re-freeze** | An owner-confirmed fix to a wrong frozen test at `build`. The core proves the new tests still fail without the change, then freezes them again. See [the contract](contract.md#re-freezing-at-build). |
 | **Gate** | The pull request gate. It runs in CI and verifies the certificate of a pull request. |
 | **Human gate** | A run decision that a person may need to make, such as a plan approval. The `humanGates` setting says which ones need a person. See [the contract](contract.md#repository-humangates). It is not the pull request gate. |
+| **Run grant** | A person's signed permission for runs to settle the human gates that it names without them. A grant key outside the repository signs it. See [the contract](contract.md#run-grants). |
 | **Harness** | The agent app that runs AI sessions, for example OpenCode. |
 | **Judge** | An AI role that decides signals that rules cannot decide. |
 | **Default judge model** | The built-in model that an unpinned judge uses when the gateway lists it. Its id is `typesafe-ai/jev`. See [the contract](contract.md#the-judge). |
 | **Judge endpoint** | The System One endpoint at `ADLC_JUDGE_URL`. An unpinned judge uses it first when that URL and `ADLC_JUDGE_API_KEY` are set. See [the contract](contract.md#the-judge). |
 | **Language pack** | Data that teaches the core one language: grammars, test and lint commands, mutation rules. |
+| **Managed worktree** | A linked git worktree that adlc-next made for new work. adlc-next reuses an idle one. See [the contract](contract.md#new-work-in-a-worktree). |
 | **Mutation testing** | A check that makes small deliberate bugs in changed code. A good test fails for each one. |
 | **Next action** | The instruction that the core returns with a refusal. It says what to do next. |
 | **Owner** | The person who asks for a change. The owner answers questions, approves plans and merges. |

@@ -38,6 +38,21 @@ pub struct Earlier {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
 }
+/// One flaky pass of the run's tests (contract §6): failed, then passed on the single
+/// rerun of only the failed test files.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct FlakyTest {
+    step: String,
+    command: String,
+    failed: Vec<String>,
+    rerun: String,
+    /// The end of the first run's output, at most [`FLAKY_TAIL_BYTES`].
+    tail: String,
+}
+/// The most bytes of the first run's output that a `flakyTests` entry keeps.
+const FLAKY_TAIL_BYTES: usize = 4 * 1024;
+/// The most `flakyTests` entries a packet carries, the latest ones.
+const FLAKY_ENTRIES: usize = 20;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ChangedTest {
     path: String,
@@ -76,6 +91,8 @@ pub struct Packet {
         skip_serializing_if = "Vec::is_empty"
     )]
     mutation_tests: Vec<String>,
+    #[serde(default, rename = "flakyTests", skip_serializing_if = "Vec::is_empty")]
+    flaky_tests: Vec<FlakyTest>,
     pub spec: String,
     pub ticket: String,
     pub guides: BTreeMap<String, String>,
@@ -248,6 +265,14 @@ fn mutation_trees(top: &Path, run: &str) -> Option<(String, String)> {
     }
     trees
 }
+/// The end of `text`, at most [`FLAKY_TAIL_BYTES`] long.
+fn flaky_tail(text: &str) -> String {
+    let mut start = text.len().saturating_sub(FLAKY_TAIL_BYTES);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_string()
+}
 impl Packet {
     pub(crate) fn has_lint_ignores(&self) -> bool {
         !self.lint.ignores.is_empty() || self.lint.ignores_more > 0
@@ -263,7 +288,55 @@ impl Packet {
             changed_tests: self.has_changed_tests(),
             move_candidates: self.has_test_move_candidates(),
             mutation_tests: !self.mutation_tests.is_empty(),
+            flaky_tests: self.has_flaky_tests(),
         }
+    }
+
+    pub(crate) fn has_flaky_tests(&self) -> bool {
+        !self.flaky_tests.is_empty()
+    }
+
+    /// List the flaky passes that the run's passing `build` and `static-checks`
+    /// statements record, in chain order. The list is optional context: a chain or
+    /// evidence entry that cannot be read leaves it out.
+    pub(crate) fn add_flaky_tests(&mut self, top: &Path, run: &str) {
+        let Ok(chain) = adlc_evidence::read_chain(top, run) else {
+            return;
+        };
+        let mut entries = Vec::new();
+        for (_, bytes) in chain {
+            let Ok(statement) = serde_json::from_slice::<adlc_evidence::Statement>(&bytes) else {
+                return;
+            };
+            if statement.predicate.result != adlc_evidence::StepResult::Pass {
+                continue;
+            }
+            for entry in &statement.predicate.evidence {
+                if entry.name != adlc_evidence::FLAKY_EVIDENCE {
+                    continue;
+                }
+                let Some(record) = adlc_evidence::read_evidence(top, run, entry)
+                    .ok()
+                    .flatten()
+                    .and_then(|bytes| {
+                        serde_json::from_slice::<adlc_evidence::FlakyEvidence>(&bytes).ok()
+                    })
+                    .filter(|record| record.shape_problem().is_none())
+                else {
+                    continue;
+                };
+                entries.extend(record.reruns.into_iter().map(|rerun| FlakyTest {
+                    step: record.step.clone(),
+                    command: scrub(&rerun.command),
+                    failed: rerun.failed.iter().map(|target| scrub(target)).collect(),
+                    rerun: scrub(&rerun.rerun),
+                    tail: flaky_tail(&scrub(&rerun.first_log)),
+                }));
+            }
+        }
+        entries.dedup();
+        let skip = entries.len().saturating_sub(FLAKY_ENTRIES);
+        self.flaky_tests = entries.into_iter().skip(skip).collect();
     }
 
     /// List the test files that the last passing mutation added or extended, in path
@@ -579,6 +652,7 @@ impl Packet {
             changed_tests: vec![],
             test_move_candidates: BTreeMap::new(),
             mutation_tests: vec![],
+            flaky_tests: vec![],
             spec: document("spec.md")?,
             ticket: document("ticket.json")?,
             guides,
@@ -601,6 +675,7 @@ impl Packet {
             fields.remove("changedTests");
             fields.remove("testMoveCandidates");
             fields.remove("mutationTests");
+            fields.remove("flakyTests");
         }
         let rendered = format!("{DATA_HEADER}\n{data}");
         if rendered.len() > MAX_PACKET_BYTES {

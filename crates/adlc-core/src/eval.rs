@@ -28,6 +28,27 @@ fn invalid(message: impl Into<String>) -> Refusal {
     )
 }
 
+/// The program name in a "Cannot find a trusted <tool> executable." message.
+fn missing_tool(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix("Cannot find a trusted ")?;
+    rest.split_once(" executable")
+        .map(|(tool, _)| tool)
+        .filter(|tool| !tool.is_empty() && !tool.contains(char::is_whitespace))
+}
+
+/// Code of the refusal for a program that the process needs and cannot find.
+pub const MISSING_TOOL: &str = "missing-tool";
+
+fn missing_tool_refusal(tool: &str) -> Refusal {
+    Refusal::new(
+        MISSING_TOOL,
+        format!("Cannot find a trusted {tool} executable."),
+        format!(
+            "Run `adlc-next doctor` to see where {tool} is missing or not trusted, then restart the process."
+        ),
+    )
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Config {
@@ -131,6 +152,49 @@ struct EvalKey {
     public_key: String,
     allowed_signers: PathBuf,
 }
+/// The pid in an allowed-signers file name `adlc-eval-signers-<pid>-<nanos>-<count>`.
+/// None when the name does not match that pattern exactly.
+fn signers_file_pid(name: &str) -> Option<i32> {
+    let mut parts = name.strip_prefix("adlc-eval-signers-")?.split('-');
+    let (pid, nanos, count) = (parts.next()?, parts.next()?, parts.next()?);
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if parts.next().is_some() || !digits(pid) || !digits(nanos) || !digits(count) {
+        return None;
+    }
+    pid.parse::<i32>().ok().filter(|pid| *pid > 0)
+}
+
+/// Whether `pid` names a live process. A failed check counts as alive, so a file stays.
+#[cfg(unix)]
+fn pid_alive(pid: i32) -> bool {
+    std::process::Command::new("sh")
+        .args(["-c", "kill -0 \"$1\" 2>/dev/null", "sh", &pid.to_string()])
+        .status()
+        .map_or(true, |status| status.success())
+}
+
+/// Remove allowed-signers files that a killed process left in `dir`. A file goes only
+/// when its name matches the exact pattern, it is a regular file (never a symlink), the
+/// owner is `uid` (the current user) and its pid is no longer alive.
+#[cfg(unix)]
+fn remove_stale_signers(dir: &Path, uid: u32) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(signers_file_pid) else {
+            continue;
+        };
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if meta.file_type().is_file() && meta.uid() == uid && !pid_alive(pid) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 impl Drop for EvalKey {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.allowed_signers);
@@ -226,8 +290,12 @@ impl EvalMode {
         }
         let key = if let Some(key) = config.signing.as_mut().and_then(|s| s.key.as_mut()) {
             *key = checked_file(&repo, key, EvalFile::Key)?;
-            let public_key = adlc_evidence::eval_public_key(&repo.top, key)
-                .map_err(|e| invalid(format!("{} {}", e.message, e.next)))?;
+            let public_key = adlc_evidence::eval_public_key(&repo.top, key).map_err(|e| {
+                match missing_tool(&e.message) {
+                    Some(tool) => missing_tool_refusal(tool),
+                    None => invalid(format!("{} {}", e.message, e.next)),
+                }
+            })?;
             let digest = adlc_evidence::sha256(
                 &std::fs::read(&*key).map_err(|_| invalid("Cannot read the eval key."))?,
             );
@@ -254,6 +322,14 @@ impl EvalMode {
                 .map_err(|_| invalid("Cannot create temporary eval allowed-signers file."))?;
             writeln!(file, "eval@adlc-next.invalid {public_key}")
                 .map_err(|_| invalid("Cannot write temporary eval allowed-signers file."))?;
+            // A killed process cannot run Drop, so clear what earlier kills left behind.
+            // The new file shows which user id is the current user's.
+            #[cfg(unix)]
+            if let Ok(meta) = file.metadata() {
+                use std::os::unix::fs::MetadataExt;
+                // scratch: allow: production code; the sweep removes only stale signer files here.
+                remove_stale_signers(&std::env::temp_dir(), meta.uid());
+            }
             Some(Arc::new(EvalKey {
                 digest,
                 public_key,

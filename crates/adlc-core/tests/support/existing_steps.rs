@@ -142,6 +142,10 @@ impl Run {
                 ]}).to_string()}}]
             }),
         ));
+        // A behavior change runs one premortem call after approval.
+        if behavior {
+            responses.push(Response::json(200, support::premortem_completion()));
+        }
         responses.extend((0..8).map(|_| {
             Response::json(
                 200,
@@ -196,7 +200,11 @@ impl Run {
         assert_eq!(run.call(&["done"])["step"], "plan-approval");
         if approve {
             support::signing::approve_signal_plan(&run.repo.0, &run.id);
-            let reply = run.call(&["done"]);
+            let mut reply = run.call(&["done"]);
+            if behavior {
+                assert_eq!(reply["step"], "premortem", "{reply}");
+                reply = run.call(&["done"]);
+            }
             assert_eq!(reply["step"], "base-proof", "{reply}");
         }
         run

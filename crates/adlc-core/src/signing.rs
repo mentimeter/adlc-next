@@ -75,6 +75,7 @@ pub fn chain_report_entries(
         let mut allow_policy = false;
         let mut signals: Vec<adlc_signals::SignalId> = Vec::new();
         let mut approvals = Vec::new();
+        let mut approved_at = None;
         for (commit, bytes) in entries {
             let Ok(statement) = serde_json::from_slice::<Statement>(bytes) else {
                 continue;
@@ -91,6 +92,7 @@ pub fn chain_report_entries(
             }
             if !statement.predicate.eval && statement.predicate.step == "plan-approval" {
                 approvals.push(adlc_evidence::actor(&repo.top, commit).map_err(failure)?);
+                approved_at = Some(statement.predicate.time.clone());
             }
         }
         if approvals
@@ -109,9 +111,14 @@ pub fn chain_report_entries(
                         {
                             let changed: Vec<String> =
                                 diff.files.into_iter().map(|f| f.path).collect();
-                            allow_policy = table.allows_approval(
+                            // A grant that held at the approval opens its `grant` gates.
+                            let grant = approved_at
+                                .as_deref()
+                                .and_then(|at| crate::grant::held_at(repo, &st, at));
+                            allow_policy = table.allows_approval_with(
                                 &adlc_signals::gates::approval_gates(&signals),
                                 &changed,
+                                grant.as_ref().map(|held| held.grant.scope.as_slice()),
                             );
                         }
                     }
@@ -120,7 +127,7 @@ pub fn chain_report_entries(
                 Err(e) => return Err(e),
             }
         }
-        adlc_evidence::check_chain_entries_with_approvals(
+        let mut report = adlc_evidence::check_chain_entries_with_approvals(
             &repo.top,
             run,
             verify,
@@ -128,6 +135,15 @@ pub fn chain_report_entries(
             allow_express,
             allow_policy,
         )
-        .map_err(failure)
+        .map_err(failure)?;
+        // A chain without a closing tip may have lost statements (§7.3).
+        let statements: Vec<_> = entries.iter().map(|(_, bytes)| bytes).collect();
+        if !adlc_evidence::closed_tip(&statements) {
+            report.signatures.summary = INCOMPLETE.into();
+        }
+        Ok(report)
     })
 }
+
+/// The chain report summary when the last statement is not `certificate` or `minimal`.
+pub const INCOMPLETE: &str = "incomplete";

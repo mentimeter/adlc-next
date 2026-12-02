@@ -350,8 +350,9 @@ fn outside_states_changes_only_the_digest_of_specs_that_have_it() {
     let text = fixture("good");
     let digest =
         |text: &str| adlc_ticket::approval::covered(&spec::parse(text).unwrap(), &[]).hash();
+    // A spec without the section keeps its schema 2 digest.
     assert_eq!(
-        digest(&text),
+        adlc_ticket::approval::covered(&spec::parse(&text).unwrap(), &[]).hash_v2(),
         "sha256:74500476a1efea33edc3d2d67378d2354b9fc382fe7723d0988220fc800b99da"
     );
     let with = text.replace(
@@ -864,4 +865,15 @@ fn test_plan_paths_are_refused_outside_the_test_globs() {
     assert_eq!(problems[0].line, Some(17));
     assert!(problems[0].message.contains("`src/lib.rs`"), "{problems:?}");
     assert!(problems[0].next.contains("`**/tests.rs`"), "{problems:?}");
+}
+
+#[test]
+fn changed_and_unchanged_test_paths_are_read() {
+    let text = "# Flag\n\n## Intent\nRemove a flag.\n\n## Done when\nIt is gone.\n\n## Out of scope\n\n## Changed tests\n- `tests/rows.rs`: The flag is gone.\n  - It keeps the other cases.\n\n---\n\n## Appendix\n### Changes\nUnchanged: `src/ignored.rs`: not in the test plan.\n### Test plan\n- Unchanged: `tests/other.rs`: It does not set the flag.\n- Unchanged: `tests/bare.rs`\n- Unchanged: `tests/colon.rs`:\n- Unchanged: `<test file>`: <reason>\n- Unchanged: `tests/a.rs`: Kept. Unchanged: `tests/b.rs`: Kept too.\n### Checks\nCheck 1: `git --version`\n";
+    let spec = spec::parse(text).unwrap();
+    assert_eq!(spec.changed_test_paths(), ["tests/rows.rs"]);
+    assert_eq!(
+        spec.unchanged_test_paths(),
+        ["tests/other.rs", "tests/a.rs", "tests/b.rs"]
+    );
 }

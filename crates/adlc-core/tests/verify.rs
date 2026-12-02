@@ -601,6 +601,136 @@ mod usage_local_check {
             }
         }
     }
+
+    /// A `build` statement without usage, then the closing `minimal` with usage.
+    fn closed_with_usage() -> (Repo, String) {
+        let digest = sha256(BYTES);
+        let repo = Repo::new();
+        let closing = read_chain(&fixture(Some(&digest)).0, TICKET).unwrap();
+        let closing: Statement = serde_json::from_slice(&closing[0].1).unwrap();
+        let mut build = closing.clone();
+        build.predicate.step = "build".into();
+        build.predicate.evidence.clear();
+        let head = subject(&repo.0, "HEAD", None).unwrap();
+        for mut st in [build, closing] {
+            st.subject[0].digest = head.clone();
+            append(&repo.0, TICKET, st, &Signer::Unsigned).unwrap();
+        }
+        put_evidence(&repo.0, TICKET, EvidenceKind::TestOutput, BYTES).unwrap();
+        (repo, digest)
+    }
+
+    /// Moves the certificate ref back by one statement, as the issue's probe did.
+    fn move_tip_back(repo: &Repo) {
+        let cert = format!("refs/adlc/cert/{TICKET}");
+        let parent = git(&repo.0, &["rev-parse", &format!("{cert}^")]);
+        git(&repo.0, &["update-ref", &cert, &parent]);
+    }
+
+    #[test]
+    fn truncated_chain_is_incomplete_and_fails_enforce() {
+        let (repo, _) = closed_with_usage();
+        let out = command(&repo, "warn");
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let closed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(closed["summary"], "unsigned", "{closed}");
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("incomplete"));
+        move_tip_back(&repo);
+        for (mode, code) in [("warn", 0), ("enforce", 1)] {
+            let out = command(&repo, mode);
+            assert_eq!(out.status.code(), Some(code), "{mode}: {out:?}");
+            assert_eq!(out.stdout, report(&repo));
+            let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(value["summary"], "incomplete", "{value}");
+            assert_eq!(value["commits"][0]["outcome"], "unsigned", "{value}");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains("chain: incomplete"), "{err}");
+            assert!(err.contains("`certificate` or `minimal`"), "{err}");
+        }
+    }
+
+    #[test]
+    fn truncated_chain_reports_its_unreferenced_usage_blob() {
+        let (repo, digest) = closed_with_usage();
+        let out = command(&repo, "warn");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("usage: checked"),
+            "{out:?}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).contains("unreferenced"),
+            "{out:?}"
+        );
+        move_tip_back(&repo);
+        for (mode, code) in [("warn", 0), ("enforce", 1)] {
+            let out = command(&repo, mode);
+            assert_eq!(out.status.code(), Some(code), "{mode}: {out:?}");
+            assert_eq!(out.stdout, report(&repo));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains("usage: no entries"), "{err}");
+            assert!(
+                err.contains(&format!("usage: unreferenced blob {digest}")),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn unreferenced_usage_blob_fails_enforce_on_a_closed_chain() {
+        let repo = fixture(Some(&sha256(BYTES)));
+        put_evidence(&repo.0, TICKET, EvidenceKind::TestOutput, BYTES).unwrap();
+        let other = br#"{"schema":"adlc.usage/1","usage":"left by a failed close"}"#;
+        put_evidence(&repo.0, TICKET, EvidenceKind::TestOutput, other).unwrap();
+        let entries = read_chain(&repo.0, TICKET).unwrap();
+        assert_eq!(
+            unreferenced_usage(&repo.0, TICKET, &entries).unwrap(),
+            [sha256(other)]
+        );
+        let out = command(&repo, "warn");
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("usage: checked"), "{err}");
+        assert!(
+            err.contains(&format!("usage: unreferenced blob {}", sha256(other))),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn other_unreferenced_evidence_is_not_a_usage_blob() {
+        let repo = fixture(Some(&sha256(BYTES)));
+        put_evidence(&repo.0, TICKET, EvidenceKind::TestOutput, BYTES).unwrap();
+        for bytes in [
+            b"plain test output".as_slice(),
+            br#"{"schema":"adlc.other/1"}"#,
+            br#"["adlc.usage/1"]"#,
+        ] {
+            put_evidence(&repo.0, TICKET, EvidenceKind::Transcript, bytes).unwrap();
+        }
+        let entries = read_chain(&repo.0, TICKET).unwrap();
+        assert!(
+            unreferenced_usage(&repo.0, TICKET, &entries)
+                .unwrap()
+                .is_empty()
+        );
+        let out = command(&repo, "warn");
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).contains("unreferenced"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn empty_chain_is_incomplete() {
+        let repo = Repo::new();
+        for (mode, code) in [("warn", 0), ("enforce", 1)] {
+            let out = command(&repo, mode);
+            assert_eq!(out.status.code(), Some(code), "{mode}: {out:?}");
+            let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(value["summary"], "incomplete", "{value}");
+        }
+    }
 }
 
 #[test]
@@ -757,6 +887,30 @@ fn verify_allow_eval_reports_eval() {
         assert_eq!(report["summary"], "eval");
         assert_eq!(report["commits"][0]["outcome"], "eval");
         assert!(!String::from_utf8_lossy(&out.stdout).contains("certified"));
+    }
+}
+#[test]
+fn verify_allow_eval_fails_a_truncated_eval_chain() {
+    let (repo, ticket, config, _eval) = eval_chain(true);
+    let run = |mode: &str| {
+        support::command()
+            .current_dir(&repo.0)
+            .env("ADLC_NEXT_EVAL", &config)
+            .args(["verify", "--allow-eval", "--chain", ticket, "--mode", mode])
+            .output()
+            .unwrap()
+    };
+    assert_eq!(run("enforce").status.code(), Some(0));
+    let cert = format!("refs/adlc/cert/{ticket}");
+    let parent = evidence_support::git(&repo.0, &["rev-parse", &format!("{cert}^")]);
+    evidence_support::git(&repo.0, &["update-ref", &cert, &parent]);
+    for (mode, code) in [("warn", 0), ("enforce", 1)] {
+        let out = run(mode);
+        assert_eq!(out.status.code(), Some(code), "{mode}: {out:?}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["summary"], "incomplete", "{report}");
+        assert_eq!(report["commits"][0]["outcome"], "eval", "{report}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("chain: incomplete"));
     }
 }
 #[test]
@@ -1459,7 +1613,7 @@ fn unsigned_verify_warn_succeeds_enforce_fails_without_token() {
         predicate: Predicate {
             eval: false,
             ticket: ticket.into(),
-            step: "build".into(),
+            step: "minimal".into(),
             result: StepResult::Pass,
             signals: vec![],
             reviewers: vec![],

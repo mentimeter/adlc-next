@@ -257,6 +257,10 @@
     "baseRef": "HEAD",
     "notRun": [
       {
+        "reason": "premortem is not built in this version of adlc-next",
+        "step": "premortem"
+      },
+      {
         "reason": "test-first is not built in this version of adlc-next",
         "step": "test-first"
       },
@@ -297,6 +301,24 @@
       "evidence": [],
       "missingCapabilities": [],
       "previous": null,
+      "reason": "premortem is not built in this version of adlc-next",
+      "result": "not-run",
+      "reviewers": [],
+      "signals": [
+        "behavior-change"
+      ],
+      "step": "premortem",
+      "ticket": "<run>",
+      "time": "<time>",
+      "tool": {
+        "policy": null,
+        "version": "0.1.0-alpha.6"
+      }
+    },
+    {
+      "evidence": [],
+      "missingCapabilities": [],
+      "previous": "<hex>",
       "reason": "test-first is not built in this version of adlc-next",
       "result": "not-run",
       "reviewers": [],
@@ -367,6 +389,18 @@
     },
     {
       "evidence": [
+        {
+          "digest": "<hex>",
+          "name": "pack:accessibility"
+        },
+        {
+          "digest": "<hex>",
+          "name": "pack:rust-lint"
+        },
+        {
+          "digest": "<hex>",
+          "name": "pack:typescript-lint"
+        },
         {
           "digest": "<hex>",
           "name": "usage"

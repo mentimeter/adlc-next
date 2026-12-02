@@ -98,6 +98,15 @@ fn vectors_match_check_statements() {
             "{}: {result:?}",
             vector["id"]
         );
+        if let Some(tip) = vector.get("chainTip") {
+            let closed = adlc_evidence::closed_tip(&entries);
+            assert_eq!(
+                if closed { "closed" } else { "incomplete" },
+                tip,
+                "{}",
+                vector["id"]
+            );
+        }
     }
 }
 

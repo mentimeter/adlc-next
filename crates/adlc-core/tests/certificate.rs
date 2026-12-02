@@ -816,3 +816,53 @@ fn unavailable_destination_fails_closed_even_with_local_default_branch() {
     assert!(!next.contains("refs/heads/main"), "{reply}");
     assert!(git(&moved, &["for-each-ref", "refs/adlc/"]).is_empty());
 }
+
+#[test]
+fn closing_statement_names_the_recommended_rule_packs_without_pack_config() {
+    let repo = Repo::new();
+    let (_, run) = finish(&repo);
+    let st: Value = serde_json::from_str(&git(
+        &repo.0,
+        &["show", &format!("refs/adlc/cert/{run}:statement.json")],
+    ))
+    .unwrap();
+    let packs: Vec<&Value> = st["predicate"]["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["name"].as_str().unwrap().starts_with("pack:"))
+        .collect();
+    let builtin = adlc_packs::rule_packs::builtin().unwrap();
+    assert_eq!(
+        packs
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>(),
+        builtin
+            .iter()
+            .map(|pack| format!("pack:{}", pack.id))
+            .collect::<Vec<_>>()
+    );
+    let evidence = format!("refs/adlc/evidence/{}/{run}", adlc_evidence::shard(&run));
+    for (entry, pack) in packs.iter().zip(builtin) {
+        let hex = entry["digest"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("sha256:")
+            .unwrap();
+        let stored: Value = serde_json::from_str(&git(
+            &repo.0,
+            &["show", &format!("{evidence}:sha256/{hex}")],
+        ))
+        .unwrap();
+        assert_eq!(
+            stored,
+            json!({
+                "schema": "adlc.rule-pack/1",
+                "pack": pack.id,
+                "digest": pack.digest,
+                "source": "recommended",
+            })
+        );
+    }
+}

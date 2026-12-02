@@ -506,6 +506,17 @@ impl StoreLookup<'_> {
             frozen: frozen.into_iter().collect(),
             harness_owned,
         };
+        // A pending answer refusal lets the agent run the one restore it names.
+        let restore = if crate::second_opinion_step::review_like(step.id) {
+            adlc_review::step::pending_restore_kind(
+                &state_dir,
+                adlc_review::step::Kind::for_step(step.id),
+            )
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
         // An eval run's approval verifies only with the eval mode. Without it, list nothing.
         let existing_tests = if run.eval == self.eval.is_some() && self.table.signal_driven() {
             crate::signals::guarded_existing_tests(self.repo, run, self.table, step.id, self.eval)
@@ -515,6 +526,7 @@ impl StoreLookup<'_> {
         Some(GuardedStep {
             context,
             test_config_repair,
+            restore,
             existing_tests,
         })
     }
@@ -557,6 +569,16 @@ mod tests {
             let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"write", "args":{"filePath": top.join(path), "content":"x"}}));
             assert_eq!(reply["decision"], "allow", "{path}: {reply}");
         }
+    }
+
+    #[test]
+    fn a_whole_tree_checkout_reports_the_frozen_reason_before_the_judge_folder() {
+        let (_scratch, engine, _repo, [_, second]) = shared_root_runs("judge-reason-order");
+        let reply = engine.handle(&json!({"session":"h2", "op":"tool-before", "tool":"bash", "args":{"command":"git checkout HEAD~3 -- ."}}));
+        assert_eq!(reply["decision"], "deny", "{second}: {reply}");
+        let reason = reply["reason"].as_str().unwrap();
+        assert!(!reason.contains("packet folder"), "{reason}");
+        assert!(reason.contains("frozen"), "{reason}");
     }
 
     fn shared_root_runs(label: &str) -> (Scratch, Engine, crate::git::Repo, [String; 2]) {

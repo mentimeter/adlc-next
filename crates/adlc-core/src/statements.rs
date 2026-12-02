@@ -29,7 +29,7 @@ fn failure(error: adlc_evidence::Error) -> Refusal {
     Refusal::new("evidence", error.message, error.next)
 }
 
-fn structured_evidence(
+pub(crate) fn structured_evidence(
     top: &Path,
     run: &str,
     name: &str,
@@ -68,6 +68,22 @@ pub(crate) fn existing_work_evidence(
         "existing-work",
         &bytes,
     )?])
+}
+
+/// One `pack:<id>` record for each rule pack of the run, for the closing statement (§9.2).
+/// The close stores them only when it writes a new statement.
+pub(crate) fn rule_pack_records(
+    repo: &Repo,
+    st: &RunState,
+) -> Result<Vec<(String, Vec<u8>)>, Refusal> {
+    Ok(crate::signals::run_rule_packs(repo, st)?
+        .evidence()
+        .into_iter()
+        .map(|(name, value)| {
+            let bytes = serde_json::to_vec(&value).expect("rule pack evidence is JSON");
+            (name, bytes)
+        })
+        .collect())
 }
 
 pub(crate) fn eval_record_evidence(
@@ -824,6 +840,42 @@ fn record_test_scope(
     Ok(())
 }
 
+/// Record a flaky pass of this step's tests with both logs, so it is never a plain
+/// pass (contract §6). The pack saved it for the tree that the statement certifies.
+fn record_flaky(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    tree: &str,
+    evidence: &mut Vec<adlc_evidence::EvidenceRef>,
+    notices: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    let Some(bytes) =
+        adlc_packs::steps::statement_flaky(&state::run_dir(&repo.common_dir, &st.run), step, tree)
+            .map_err(|e| Refusal::new("evidence", e.message, e.next))?
+    else {
+        return Ok(());
+    };
+    evidence.push(structured_evidence(
+        &repo.top,
+        &st.run,
+        adlc_evidence::FLAKY_EVIDENCE,
+        &bytes,
+    )?);
+    let record: adlc_evidence::FlakyEvidence =
+        serde_json::from_slice(&bytes).expect("checked flaky-pass record");
+    let failed: Vec<String> = record
+        .reruns
+        .iter()
+        .flat_map(|rerun| rerun.failed.iter().map(|target| format!("`{target}`")))
+        .collect();
+    notices.push(format!(
+        "Step `{step}` passed only when the core reran the failed test files {} once. The run records a flaky pass; the `tests` reviewer and the gate comment name it. Fix the flaky test in a separate change.",
+        failed.join(", ")
+    ));
+    Ok(())
+}
+
 /// Name the review rerun that a passing build reused instead of running the full
 /// test command again. The marker counts only for the tree it ran on.
 fn record_reused_rerun(
@@ -1121,6 +1173,16 @@ pub(crate) fn record(
     }
     if step == "build" && full_after_review {
         record_reused_rerun(repo, st, &digest.git_tree, &mut evidence, &mut notices)?;
+    }
+    if matches!(step, "build" | "static-checks") {
+        record_flaky(
+            repo,
+            st,
+            step,
+            &digest.git_tree,
+            &mut evidence,
+            &mut notices,
+        )?;
     }
     if let Some(bytes) = base_proof {
         evidence.push(structured_evidence(

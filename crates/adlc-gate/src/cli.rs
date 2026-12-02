@@ -26,6 +26,9 @@ impl HostVerifier for Client {
     fn verify(&self, sha: &str) -> Result<HostVerification, Error> {
         self.github()?.verify(sha)
     }
+    fn repository(&self) -> Option<String> {
+        self.repo.clone()
+    }
 }
 impl Comments for Client {
     fn author(&self) -> Result<Option<String>, Error> {
@@ -39,6 +42,9 @@ impl Comments for Client {
     }
     fn edit(&self, id: u64, body: &str) -> Result<(), Error> {
         GitHubComments(self.github()?).edit(id, body)
+    }
+    fn pull_request(&self, pr: u64) -> Result<crate::bots::PullRequest, Error> {
+        GitHubComments(self.github()?).pull_request(pr)
     }
 }
 pub fn run(args: &[String]) -> Result<i32, String> {

@@ -156,7 +156,13 @@ fn at_test_first_with_models(
         &mut Yes,
     )
     .unwrap();
-    assert_eq!(model.one(Call::send("done"))["step"], "test-first");
+    let mut opened = model.one(Call::send("done"));
+    if models.is_some() {
+        // A keyed run makes its premortem call as a step of its own.
+        assert_eq!(opened["step"], "premortem", "{opened}");
+        opened = model.one(Call::send("done"));
+    }
+    assert_eq!(opened["step"], "test-first", "{opened}");
     Some((model, run))
 }
 
@@ -394,13 +400,17 @@ fn test_first_refuses_a_lint_error_in_a_new_test() {
 
 #[test]
 fn mutation_added_type_error_is_refused_by_final_static_checks() {
-    let models = adlc_models::stub::Stub::start(vec![adlc_models::stub::Response::json(
-        200,
-        json!({"model":"synthetic/judge","choices":[{"message":{"content":json!({"verdicts":[
-            {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
-            {"signal":"unclear-request","verdict":"add","reason":"Synthetic planning fixture"}
-        ]}).to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
-    )]);
+    let models = adlc_models::stub::Stub::start(vec![
+        adlc_models::stub::Response::json(
+            200,
+            json!({"model":"synthetic/judge","choices":[{"message":{"content":json!({"verdicts":[
+                {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
+                {"signal":"unclear-request","verdict":"add","reason":"Synthetic planning fixture"}
+            ]}).to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
+        ),
+        // The behavior change runs one premortem call after approval.
+        adlc_models::stub::Response::json(200, support::premortem_completion()),
+    ]);
     let Some((mut model, run)) = at_test_first_with_models(false, false, false, Some(&models))
     else {
         return;

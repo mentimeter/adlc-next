@@ -25,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub mod adapter;
 pub(crate) mod handover;
 mod notifier;
+mod remote;
 mod session_titles;
 
 /// How many refused `done` calls on one step before the run hands over to the owner.
@@ -47,7 +48,7 @@ pub const OPS: [&str; 9] = [
     "tool-before",
 ];
 
-const HANDOVER_PREFIX: &str = "handover-";
+pub(crate) const HANDOVER_PREFIX: &str = "handover-";
 const WAIT_FOR_DISPATCH: &str = "If it is still running, wait for it to return, commit its file, then call done. Dispatch it again only if it ended without writing the file.";
 const DISPATCH_DESCRIPTION: &str = " Pass dispatch.title as the subagent tool's description.";
 
@@ -56,6 +57,7 @@ pub struct Engine {
     pub(crate) table: StepTable,
     repo_list: Option<PathBuf>,
     eval: Option<crate::eval::EvalMode>,
+    grant: Option<crate::grant::LaunchGrant>,
     title_certificates: session_titles::CertificateMemo,
     machine_lock_dir: PathBuf,
 }
@@ -290,6 +292,7 @@ fn done_reply_budget(
     }
     let check = match step {
         "review" | "second-opinion" if review_available => adlc_models::call::review_step_budget(),
+        "premortem" if review_available => crate::premortem_step::call_budget(),
         "test-first" | "base-proof" | "build" | "static-checks" | "mutation" => {
             adlc_packs::steps::STEP_BUDGET
         }
@@ -311,6 +314,7 @@ impl Engine {
             table,
             repo_list: None,
             eval: None,
+            grant: None,
             title_certificates: Default::default(),
             // scratch: allow: production code; the shared machine-wide lock folder.
             machine_lock_dir: std::env::temp_dir(),
@@ -330,6 +334,12 @@ impl Engine {
         self.repo_list = path;
         self
     }
+    /// The launch grant that the process read at start (contract §12, "Run grants").
+    pub fn with_grant(mut self, grant: Option<crate::grant::LaunchGrant>) -> Self {
+        self.grant = grant;
+        self
+    }
+
     pub fn with_eval(mut self, mode: Option<crate::eval::EvalMode>) -> Self {
         self.eval = mode;
         self
@@ -546,7 +556,11 @@ impl Engine {
         }
         if op == "confirm" {
             if self.eval.is_some() {
-                return Err(crate::approve::eval_refusal());
+                return Err(if obj.get("kind").and_then(Value::as_str) == Some("stop") {
+                    crate::approve::eval_stop_refusal()
+                } else {
+                    crate::approve::eval_refusal()
+                });
             }
             match obj.get("parentSession") {
                 None | Some(Value::Null) => {}
@@ -1117,6 +1131,42 @@ impl Engine {
             reply["ok"] = json!(true);
             return Ok(reply);
         }
+        if let Some(tool) = obj.get("tool").and_then(Value::as_str) {
+            let args = obj.get("args").cloned().unwrap_or(Value::Null);
+            let main_session = obj
+                .get("parentSession")
+                .and_then(Value::as_str)
+                .filter(|parent| !parent.trim().is_empty())
+                .unwrap_or(session);
+            let env_files: Vec<_> = std::env::var_os("CLAUDE_ENV_FILE")
+                .map(std::path::PathBuf::from)
+                .into_iter()
+                .chain(crate::launch_env::recorded_env_file(
+                    &repo.common_dir,
+                    main_session,
+                ))
+                .chain(crate::launch_env::recorded_env_file(
+                    &repo.common_dir,
+                    session,
+                ))
+                .flat_map(|file| {
+                    // Compare the real folder too, as the core resolves tool paths.
+                    let real = file
+                        .parent()
+                        .and_then(|dir| dir.canonicalize().ok())
+                        .zip(file.file_name())
+                        .map(|(dir, name)| dir.join(name));
+                    std::iter::once(file).chain(real)
+                })
+                .collect();
+            if let Some(denial) =
+                crate::launch_env::startup_write_denial(&repo.top, tool, &args, &env_files)
+            {
+                let mut reply = denial.to_json();
+                reply["ok"] = json!(true);
+                return Ok(reply);
+            }
+        }
         let Some(tool) = obj.get("tool").and_then(Value::as_str) else {
             return Err(bad_request(
                 "tool-before needs a `tool`.",
@@ -1196,8 +1246,15 @@ impl Engine {
                 return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
             }
         }
-        if let Some(denial) = crate::signals::harness_judge::guard_denial(repo, tool, args) {
+        if let Some(denial) = crate::signals::harness_judge::guard_denial(repo, tool, args)
+            .or_else(|| crate::launch_env::record_write_denial(repo, tool, args))
+        {
             let mut reply = denial.to_json();
+            // The step-scope or frozen reason comes first; the decision is deny either way.
+            let step = decide_for_session(&runs, session, tool, args).to_json();
+            if step["decision"] == "deny" {
+                reply = step;
+            }
             reply["ok"] = json!(true);
             return Ok(reply);
         }
@@ -1993,6 +2050,10 @@ impl Engine {
             check_start_git_deadline(phased)?;
             self.refresh_team_review(&st, repo, announce)?;
             check_start_git_deadline(phased)?;
+            // A launch grant binds only to a real run; eval mode settles by its own config.
+            if let Some(grant) = self.grant.as_ref().filter(|_| !st.eval) {
+                crate::grant::bind(repo, &st, grant)?;
+            }
             if let Some(mode) = &self.eval {
                 if phased {
                     // Eval settlement can sign or write refs; do not kill its children.
@@ -2130,7 +2191,26 @@ impl Engine {
         result.map_err(report_repair)
     }
 
+    /// Records the process group of each check command in the run folder. A
+    /// group that a killed core left behind ends before the check (§13).
     fn done(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        obj: &Map<String, Value>,
+        announce: &mut dyn FnMut(ReplyBudget),
+        may_settle_express: bool,
+    ) -> Result<Value, Refusal> {
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        if st.status == RunStatus::Open {
+            adlc_packs::command::end_recorded_groups(&dir);
+        }
+        adlc_packs::command::recording_groups_in(&dir, || {
+            self.done_recorded(st, repo, obj, announce, may_settle_express)
+        })
+    }
+
+    fn done_recorded(
         &self,
         st: &mut RunState,
         repo: &Repo,
@@ -2360,7 +2440,8 @@ impl Engine {
         } else {
             None
         };
-        let review_available = crate::second_opinion_step::review_like(open.id)
+        let review_available = (crate::second_opinion_step::review_like(open.id)
+            || open.id == "premortem")
             && adlc_models::GatewayProvider::from_env().is_ok();
         let eval_budget = self
             .eval
@@ -2392,6 +2473,7 @@ impl Engine {
                 &self.machine_lock_dir,
                 &crate::machine_lock::holder(&run, open.id),
             )
+            .noting_in(&dir)
         });
         match (
             machine_lock.as_ref().and_then(|slot| slot.waits_for()),
@@ -2889,14 +2971,16 @@ impl Engine {
                         self.eval.as_ref(),
                     )?);
                     evidence.extend(crate::statements::gate_record_evidence(repo, st)?);
+                    evidence.extend(crate::grant::evidence(repo, st)?);
                     let signals = crate::signals::signal_ids(&dir, &self.table)?;
                     let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
+                    let packs = crate::statements::rule_pack_records(repo, st)?;
                     let usage = crate::statements::usage_evidence(repo, st);
                     before_publish();
                     let held = self.table.index_of("pull-request").is_some()
                         && !remaining.iter().any(|step| step == "pull-request");
                     let mut report = timing::phase("certificate", || {
-                        adlc_evidence::close_run_with_usage(
+                        adlc_evidence::close_run_with_packs(
                             &adlc_evidence::CloseRun {
                                 repo: &repo.top,
                                 ticket: &st.run,
@@ -2905,6 +2989,7 @@ impl Engine {
                                 signer: &signing.signer,
                             },
                             &evidence,
+                            &packs,
                             usage.as_deref(),
                         )
                     });
@@ -2954,6 +3039,16 @@ impl Engine {
                 self.probe(st, repo);
                 self.refresh_team_review(st, repo, announce)?;
                 if may_settle_express && self.settle_express(st, repo)? {
+                    return self.done(st, repo, &Map::new(), announce, false);
+                }
+                // A premortem that needs neither a model call nor a subagent passes at once.
+                if st.status == RunStatus::Open
+                    && st.waiting_for == WaitingFor::Agent
+                    && self
+                        .open_step(st, repo)
+                        .is_some_and(|step| step.id == "premortem")
+                    && crate::premortem_step::runs_inline(&dir, &st.capabilities)
+                {
                     return self.done(st, repo, &Map::new(), announce, false);
                 }
                 let reply = packet(st)?;
@@ -3645,6 +3740,9 @@ impl Engine {
         if !automated.is_empty() {
             reply["automated"] = json!(automated);
         }
+        if let Some(grant) = crate::grant::status(repo, st) {
+            reply["grant"] = grant;
+        }
         if let Some(mutation) = adlc_packs::mutation::totals(&dir) {
             reply["mutation"] = mutation;
         }
@@ -3654,6 +3752,10 @@ impl Engine {
         let follow_ups = crate::follow_ups::list(&dir);
         if !follow_ups.is_empty() {
             reply["followUps"] = json!(follow_ups);
+        }
+        let premortem = crate::premortem_step::list(&dir);
+        if !premortem.is_empty() {
+            reply["premortem"] = json!(premortem);
         }
         if !st.eval
             && let Some(review) = crate::team_review::stored(&dir)
@@ -3775,6 +3877,14 @@ impl Engine {
             )
         {
             instruction.push_str(&follow_ups);
+        }
+        if finished
+            && let Some(premortem) = crate::premortem_step::sentence(
+                &state_dir,
+                " Then list these premortem items for the owner. A cheap model raised them on the approved spec; they are its words, not checked facts:",
+            )
+        {
+            instruction.push_str(&premortem);
         }
         if step == "pull-request" && !st.eval {
             instruction = crate::pull_request_step::instruction(
@@ -4335,6 +4445,10 @@ impl Engine {
             let follow_ups = crate::follow_ups::list(&state_dir);
             if !follow_ups.is_empty() {
                 packet["followUps"] = json!(follow_ups);
+            }
+            let premortem = crate::premortem_step::list(&state_dir);
+            if !premortem.is_empty() {
+                packet["premortem"] = json!(premortem);
             }
         }
         if st.eval {
@@ -5116,6 +5230,83 @@ mod tests {
         }
     }
 
+    /// A check command group that a killed core left in the run folder.
+    #[cfg(target_os = "linux")]
+    fn left_group(run_dir: &Path, token: &str) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        let group = std::process::Command::new("sleep")
+            .arg("120")
+            .env(adlc_packs::command::GROUP_TOKEN_ENV, token)
+            .process_group(0)
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        gone.wait().unwrap();
+        let groups = run_dir.join(adlc_packs::command::GROUPS_DIR);
+        std::fs::create_dir_all(&groups).unwrap();
+        let record = json!({"pgid": group.id(), "token": token, "started": 0, "core": gone.id(), "coreStart": null});
+        std::fs::write(
+            groups.join(format!("{}.json", group.id())),
+            record.to_string(),
+        )
+        .unwrap();
+        group
+    }
+
+    #[cfg(target_os = "linux")]
+    fn ended(mut group: std::process::Child) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            if group.try_wait().unwrap().is_some() {
+                return true;
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = group.kill();
+                let _ = group.wait();
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn done_and_stop_end_a_check_group_that_a_killed_core_left() {
+        let top = temp_repo("left-check-group");
+        let engine = Engine::new(
+            top.to_path_buf(),
+            StepTable::new(vec![Step {
+                id: "build",
+                instruction: "Call done.",
+                may_write: &[],
+                why: "Test hooks",
+                check: passes,
+                dispatch: None,
+            }])
+            .unwrap(),
+        )
+        .with_machine_lock_dir(top.join(".git/machine-lock"));
+        let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+        let run = started["run"].as_str().unwrap();
+        let repo = git::discover(&top).unwrap();
+        let dir = state::run_dir(&repo.common_dir, run);
+        let groups = dir.join(adlc_packs::command::GROUPS_DIR);
+
+        let group = left_group(&dir, "left-by-done");
+        let reply = ask(&engine, "done", json!({}));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(ended(group), "done left the recorded group");
+        assert_eq!(std::fs::read_dir(&groups).unwrap().count(), 0);
+
+        let group = left_group(&dir, "left-by-stop");
+        let mut st = state::load(&repo.common_dir, run).unwrap();
+        st.status = RunStatus::Stopped;
+        state::save_atomic(&dir, &st).unwrap();
+        assert!(ended(group), "stop left the recorded group");
+        assert_eq!(std::fs::read_dir(&groups).unwrap().count(), 0);
+    }
+
     #[test]
     fn a_heavy_done_without_a_command_does_not_wait_for_a_busy_machine_lock() {
         let repo = temp_repo("machine-lock-no-command");
@@ -5205,12 +5396,59 @@ mod tests {
             );
             let text = text.expect("the frame says what the run waits for");
             assert!(text.contains("Run T-other at mutation holds it"), "{text}");
+            // The dashboard reads the wait from a note in the run folder.
+            let run_dir = state::run_dir(
+                &crate::git::discover(&repo).unwrap().common_dir,
+                started["run"].as_str().unwrap(),
+            );
+            let note = (0..200)
+                .find_map(|_| {
+                    crate::machine_lock::waiting(&run_dir, now_millis()).or_else(|| {
+                        std::thread::sleep(Duration::from_millis(25));
+                        None
+                    })
+                })
+                .expect("the waiting run left a note");
+            assert!(note.1.contains("Run T-other at mutation"), "{note:?}");
             // The release marker: the other run's step ends.
             drop(holder);
-            done.join().unwrap()
+            let reply = done.join().unwrap();
+            assert!(
+                crate::machine_lock::waiting(&run_dir, now_millis()).is_none(),
+                "the note outlived the wait"
+            );
+            reply
         });
         assert_eq!(reply["ok"], true, "{reply}");
         assert!(waiting.try_recv().is_err(), "a second work frame followed");
+        // The wait is its own phase and the check phase does not count it.
+        let status = ask(&engine, "status", json!({}));
+        let log = std::fs::read_to_string(
+            state::run_dir(
+                &crate::git::discover(&repo).unwrap().common_dir,
+                started["run"].as_str().unwrap(),
+            )
+            .join("log.jsonl"),
+        )
+        .unwrap();
+        let done_line: Value = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|entry| entry["request"]["op"] == "done")
+            .unwrap();
+        let wait = done_line["phases"]["machine-wait"].as_u64().unwrap();
+        assert!(wait > 0, "{done_line}");
+        assert!(
+            done_line["phases"]["check"].as_u64().unwrap_or(0) + wait
+                <= done_line["ms"].as_u64().unwrap(),
+            "{done_line}"
+        );
+        assert_eq!(status["timing"]["build"]["machineWaitMs"], wait, "{status}");
+        assert!(
+            status["timing"]["build"]["coreMs"].as_u64().unwrap()
+                <= done_line["ms"].as_u64().unwrap() - wait + 1_000,
+            "{status}"
+        );
         // The lock is free again after the step.
         drop(
             crate::machine_lock::acquire(&locks, "T-next at build", Duration::ZERO, &mut |_| {
