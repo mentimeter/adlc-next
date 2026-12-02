@@ -5534,6 +5534,12 @@ fn remote_reopen_binds_to_the_certificate_and_items_and_acts_once() {
         &reopen_decision(id, &"f".repeat(40), 1, &["review-comment-61"], '2'),
         "20260101T000002Z",
     );
+    // A decision that fails its signature or its bindings never makes the core read GitHub.
+    let reply = run.call_with_envs(&["status"], &envs);
+    let mut seen = remote_outcomes(&reply);
+    seen.sort();
+    assert_eq!(seen, ["remote-commit", "remote-key"], "{reply}");
+    assert!(server.requests.lock().unwrap().is_empty());
     owner.push_signed(
         &run.remote,
         id,
@@ -5542,15 +5548,10 @@ fn remote_reopen_binds_to_the_certificate_and_items_and_acts_once() {
         "20260101T000003Z",
     );
     let reply = run.call_with_envs(&["status"], &envs);
-    // Only the decision that binds reads the pull request's feedback.
-    let reads = server.requests.lock().unwrap().len();
-    assert!(reads > 0, "the item check reads the feedback");
-    let mut seen = remote_outcomes(&reply);
-    seen.sort();
-    assert_eq!(
-        seen,
-        ["remote-commit", "remote-item", "remote-key"],
-        "{reply}"
+    assert_eq!(remote_outcomes(&reply), ["remote-item"], "{reply}");
+    assert!(
+        !server.requests.lock().unwrap().is_empty(),
+        "the item check reads the feedback"
     );
     assert_eq!(rounds(&run), 0, "a refused decision writes nothing");
 

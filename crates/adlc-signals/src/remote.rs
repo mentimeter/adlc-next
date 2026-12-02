@@ -546,6 +546,15 @@ impl Decision {
                 ),
             ));
         }
+        // A reopen binds only to a known certificate and round: a caller that leaves
+        // either unknown gets a refusal, never a skipped binding.
+        if self.action == Action::Reopen && (expected.commit.is_none() || expected.round.is_none())
+        {
+            return Err((
+                Refused::Commit,
+                "The run's certificate is unknown, so no reopen holds. Finish the run, then sign a new reopen.".into(),
+            ));
+        }
         // A reopen names its certificate before its question, which the commit derives.
         if let Some(commit) = expected.commit
             && self.commit.as_deref() != Some(commit)

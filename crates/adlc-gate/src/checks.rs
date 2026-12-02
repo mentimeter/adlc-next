@@ -993,8 +993,17 @@ fn remote_reopens(
                 report_name(sha)
             )
         };
-        let remote_source = adlc_evidence::approval_source(top, sha).ok().flatten()
-            == Some(adlc_evidence::ApprovalSource::Remote);
+        // A person's round names its source once; any doubt about it is a violation.
+        let remote_source = match adlc_evidence::approval_source(top, sha) {
+            Ok(Some(source)) => source == adlc_evidence::ApprovalSource::Remote,
+            Ok(None) if adlc_evidence::actor(top, sha).is_ok_and(|actor| actor != "person") => {
+                continue;
+            }
+            _ => {
+                violations.push(fail("its Adlc-Approval-Source cannot be read."));
+                continue;
+            }
+        };
         let record: Option<Value> = evidence_blob(
             reader,
             top,
