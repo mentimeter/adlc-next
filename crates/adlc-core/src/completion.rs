@@ -190,11 +190,12 @@ fn wanted(before: &[String], current: &str) -> Want {
     }
     match verb.args.get(positional.len()) {
         Some(values) => Want::Values(*values, positional.last().map(|word| word.to_string())),
-        // Owner flags wait for a typed `-`, as above.
+        // Owner flags wait for a typed `-`, as above. A flag that must come
+        // before the free text is not offered once the text has started.
         None => Want::Words(
             verb.flags
                 .iter()
-                .filter(|flag| !flag.owner)
+                .filter(|flag| !flag.owner && !flag.before_text)
                 .map(|flag| flag.name.to_string())
                 .collect(),
         ),
@@ -491,6 +492,11 @@ mod tests {
         assert_eq!(complete(&["done", ""]), ["--step"]);
         assert_eq!(complete(&["answer", ""]), ["D1", "D2"]);
         assert_eq!(complete(&["answer", "D1", ""]), ["retry", "stop"]);
+        assert_eq!(complete(&["answer", "D1", "--rep"]), ["--reply"]);
+        assert_eq!(
+            complete(&["answer", "D1", "--reply", "Keep it", ""]),
+            ["retry", "stop"]
+        );
         assert_eq!(
             complete(&["answer", "D1", "retry", ""]),
             Vec::<String>::new()

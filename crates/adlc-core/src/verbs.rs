@@ -38,6 +38,9 @@ pub struct Flag {
     /// A flag of a form that only the owner runs, in their own clone. Completion offers
     /// it only after the person types `-`.
     pub owner: bool,
+    /// A flag that must come before the free text, right after the first argument.
+    /// Completion does not offer it once the text has started.
+    pub before_text: bool,
 }
 
 /// One verb of the command line.
@@ -67,6 +70,7 @@ const fn flag(name: &'static str) -> Flag {
         name,
         value: None,
         owner: false,
+        before_text: false,
     }
 }
 
@@ -75,6 +79,7 @@ const fn valued(name: &'static str, value: Values) -> Flag {
         name,
         value: Some(value),
         owner: false,
+        before_text: false,
     }
 }
 
@@ -82,6 +87,14 @@ const fn valued(name: &'static str, value: Values) -> Flag {
 const fn owner(flag: Flag) -> Flag {
     Flag {
         owner: true,
+        ..flag
+    }
+}
+
+/// A flag that must come before the free text: see [`Flag::before_text`].
+const fn before_text(flag: Flag) -> Flag {
+    Flag {
+        before_text: true,
         ..flag
     }
 }
@@ -130,7 +143,7 @@ pub const VERBS: &[Verb] = &[
         aliases: &[],
         // The remote form is the owner's, in their own clone.
         flags: &[
-            valued("--reply", Values::Free),
+            before_text(valued("--reply", Values::Free)),
             owner(flag("--remote")),
             owner(valued("--run", Values::Free)),
             owner(valued("--generation", Values::Free)),
