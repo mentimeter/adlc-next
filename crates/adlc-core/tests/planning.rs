@@ -3909,3 +3909,291 @@ fn questions_allow_the_message_tool_of_the_harness_in_use() {
     let unknown = ask(Some("other"), "read", json!({"filePath":"README.md"}));
     assert_eq!(unknown["ok"], false, "{unknown}");
 }
+
+/// A model whose base commit sets `humanGates`, started with `nativeQuestion`, at plan
+/// approval. Returns the model, the run and the approval packet.
+fn prompt_approval_model(label: &str, gates: Value) -> (Model, String, Value) {
+    let mut model = Model::builtin(label).with_personal_settings();
+    let config = json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"humanGates":gates});
+    std::fs::write(model.repo.join(".adlc/config.json"), config.to_string()).unwrap();
+    for args in [
+        vec!["add", "--", ".adlc/config.json"],
+        vec!["commit", "-q", "--no-gpg-sign", "-m", "Policy"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&model.repo)
+            .env("HOME", &model.repo)
+            .env("GIT_CONFIG_GLOBAL", model.repo.join("no-global"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":{"nativeQuestion":true}}),
+    ));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let reply = approval(&mut model, &run);
+    (model, run, reply)
+}
+
+fn pre_tool_use(call: &str, questions: &Value) -> Value {
+    json!({"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"AskUserQuestion",
+        "tool_use_id":call,"tool_input":{"questions":questions}})
+}
+
+fn post_tool_use(call: &str, questions: &Value, answer: &str) -> Value {
+    let text = questions[0]["question"].as_str().unwrap();
+    json!({"session_id":"s-1","hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
+        "tool_use_id":call,"tool_input":{"questions":questions},
+        "tool_response":{"questions":questions,"answers":{text: answer}}})
+}
+
+fn plan_approved(model: &Model, run: &str) -> Vec<Value> {
+    model
+        .log(run)
+        .into_iter()
+        .filter(|entry| entry["event"] == "plan-approved")
+        .collect()
+}
+
+#[test]
+fn a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fresh_code() {
+    let (model, run, reply) =
+        prompt_approval_model("prompt-approval", json!({"promptApproval":"allowed"}));
+    let ask = &reply["nativeQuestion"];
+    assert_eq!(ask["approval"], true, "{reply}");
+    assert_eq!(ask["answeredBy"], "hook");
+    let questions = ask["args"]["questions"].clone();
+    assert_eq!(questions[0]["header"], "Approve plan");
+    let text = questions[0]["question"].as_str().unwrap().to_string();
+    assert!(text.contains("Approve this plan?"), "{text}");
+    let instruction = reply["instruction"].as_str().unwrap();
+    assert!(
+        instruction.contains("allows plan approval through the prompt"),
+        "{instruction}"
+    );
+    assert!(
+        instruction.contains("the gate records it as evidence-only"),
+        "{instruction}"
+    );
+    // The adlc_next tool has no approve action under Claude Code.
+    assert!(
+        instruction.contains("The adlc_next tool has no approve action"),
+        "{instruction}"
+    );
+    assert!(
+        !instruction.contains("call adlc_next with action approve"),
+        "{instruction}"
+    );
+
+    // Without the PreToolUse record, nothing signs.
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Approve plan"),
+    ));
+    assert!(context.contains("did not record this prompt"), "{context}");
+    // The guard lets the exact prompt through and the core records it.
+    assert_eq!(
+        model.hook("pre-tool-use", &pre_tool_use("call-1", &questions)),
+        ""
+    );
+    // Another call id, a changed prompt, or another answer signs nothing.
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-2", &questions, "Approve plan"),
+    ));
+    assert!(
+        context.contains("not the one that the adlc-next PreToolUse hook let through"),
+        "{context}"
+    );
+    let mut changed = questions.clone();
+    changed[0]["question"] = json!(text.replace("Approve this plan?", "Approve this plan now?"));
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &changed, "Approve plan"),
+    ));
+    assert!(
+        context.contains("not the core's approval prompt"),
+        "{context}"
+    );
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Change the plan"),
+    ));
+    assert!(
+        context.contains("signed nothing: the owner asked to change the plan"),
+        "{context}"
+    );
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "approve"),
+    ));
+    assert!(
+        context.contains("only the options `Approve plan` and `Stop the run` act"),
+        "{context}"
+    );
+    assert!(plan_approved(&model, &run).is_empty());
+
+    // The recorded prompt with `Approve plan` signs as the person, from the prompt.
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Approve plan"),
+    ));
+    assert!(
+        context.contains("signed the owner's plan approval"),
+        "{context}"
+    );
+    let approved = plan_approved(&model, &run);
+    assert_eq!(approved.len(), 1, "{approved:?}");
+    assert_eq!(approved[0]["source"], "prompt");
+    let commit = approved[0]["commit"].as_str().unwrap();
+    assert_eq!(
+        adlc_evidence::approval_source(&model.repo, commit).unwrap(),
+        Some(adlc_evidence::ApprovalSource::Prompt)
+    );
+    assert_eq!(adlc_evidence::actor(&model.repo, commit).unwrap(), "person");
+    // The same prompt never signs again.
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Approve plan"),
+    ));
+    assert!(context.contains("signed nothing"), "{context}");
+    assert_eq!(plan_approved(&model, &run).len(), 1);
+}
+
+#[test]
+fn without_the_opt_in_the_prompt_only_notifies_and_never_signs() {
+    for (label, gates) in [
+        (
+            "prompt-approval-unset",
+            json!({"remoteApproval":"optional"}),
+        ),
+        ("prompt-approval-off", json!({"promptApproval":"off"})),
+        // The gate would refuse a prompt approval where remote approvals are required.
+        (
+            "prompt-approval-remote-required",
+            json!({"promptApproval":"allowed","remoteApproval":"required"}),
+        ),
+    ] {
+        let (model, run, reply) = prompt_approval_model(label, gates);
+        let ask = &reply["nativeQuestion"];
+        assert_eq!(ask["answeredBy"], "agent", "{reply}");
+        assert!(ask.get("approval").is_none(), "{reply}");
+        // A forged approval prompt signs nothing.
+        let forged = json!([{"question":"Plan · code 000000000000. Approve this plan?","header":"Approve plan",
+            "options":[{"label":"Approve plan","description":"x"},{"label":"Change the plan","description":"y"}],"multiSelect":false}]);
+        assert_eq!(
+            model.hook("pre-tool-use", &pre_tool_use("call-1", &forged)),
+            ""
+        );
+        let context = hook_context(&model.hook(
+            "post-tool-use",
+            &post_tool_use("call-1", &forged, "Approve plan"),
+        ));
+        assert!(
+            context.contains("does not allow plan approval through the prompt"),
+            "{context}"
+        );
+        assert!(plan_approved(&model, &run).is_empty());
+    }
+}
+
+#[test]
+fn a_stale_code_or_a_code_for_another_plan_or_base_signs_nothing() {
+    let (model, run, reply) =
+        prompt_approval_model("prompt-approval-stale", json!({"promptApproval":"allowed"}));
+    let questions = reply["nativeQuestion"]["args"]["questions"].clone();
+    assert_eq!(
+        model.hook("pre-tool-use", &pre_tool_use("call-1", &questions)),
+        ""
+    );
+    let file = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/prompt-approval.json"));
+    let original: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    for (key, value, reason) in [
+        ("issued", json!(0), "older than 30 minutes"),
+        ("digest", json!("sha256:0000"), "for another plan"),
+        (
+            "question",
+            json!("approval-000000000000"),
+            "for another plan",
+        ),
+        // As after a move onto a newer base (`rebase`).
+        (
+            "base",
+            json!("0000000000000000000000000000000000000000"),
+            "for another run base",
+        ),
+        ("used", json!(true), "already used"),
+    ] {
+        let mut changed = original.clone();
+        changed[key] = value;
+        std::fs::write(&file, changed.to_string()).unwrap();
+        let context = hook_context(&model.hook(
+            "post-tool-use",
+            &post_tool_use("call-1", &questions, "Approve plan"),
+        ));
+        assert!(context.contains(reason), "{key}: {context}");
+    }
+    assert!(plan_approved(&model, &run).is_empty());
+    // A refusal shows in the next packet, with a new code once the old one is used.
+    let mut model = model;
+    let reply = model.one(Call::send("next"));
+    let ask = &reply["nativeQuestion"];
+    assert!(
+        ask["refused"].as_str().unwrap().contains("already used"),
+        "{reply}"
+    );
+    assert_ne!(ask["args"]["questions"], questions, "{reply}");
+}
+
+#[test]
+fn the_owner_stops_the_run_from_the_prompt_only_for_the_recorded_prompt() {
+    let (mut model, run, reply) =
+        prompt_approval_model("prompt-approval-stop", json!({"promptApproval":"allowed"}));
+    let questions = reply["nativeQuestion"]["args"]["questions"].clone();
+    let labels: Vec<&str> = questions[0]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| option["label"].as_str().unwrap())
+        .collect();
+    // The first option acts on nothing.
+    assert_eq!(labels, ["Change the plan", "Stop the run", "Approve plan"]);
+    // Without the PreToolUse record, the run keeps going.
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Stop the run"),
+    ));
+    assert!(context.contains("did not record this prompt"), "{context}");
+    assert_eq!(run_state(&model, &run)["status"], "open");
+    assert_eq!(
+        model.hook("pre-tool-use", &pre_tool_use("call-1", &questions)),
+        ""
+    );
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Stop the run"),
+    ));
+    assert!(
+        context.contains("stopped the run for the owner"),
+        "{context}"
+    );
+    let state = run_state(&model, &run);
+    assert_eq!(state["status"], "stopped", "{state}");
+    assert_eq!(state["stopped"]["by"], "owner", "{state}");
+    assert!(
+        model
+            .log(&run)
+            .iter()
+            .any(|entry| entry["request"]["op"] == "stop" && entry["request"]["source"] == "prompt"),
+        "stop logged with source prompt"
+    );
+    assert!(plan_approved(&model, &run).is_empty());
+    let reply = model.one(Call::send("next"));
+    assert!(reply.get("nativeQuestion").is_none(), "{reply}");
+}

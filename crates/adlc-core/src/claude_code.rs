@@ -576,7 +576,7 @@ pub fn hook_with_learnings(
         };
     };
     match event {
-        "pre-tool-use" => pre_tool_use(&input, session, parent, handle),
+        "pre-tool-use" => pre_tool_use(&input, session, parent, handle, prompt_answers),
         "stop" => stop(&input, session, handle),
         "post-tool-use" => post_tool_use(&input, &session, prompt_answers),
         _ => session_start(&input, &session, env_file, learnings()),
@@ -698,6 +698,7 @@ fn pre_tool_use(
     session: String,
     parent: Option<String>,
     handle: &mut dyn FnMut(&Value) -> Value,
+    prompt_answers: &mut dyn FnMut(&str, &Value) -> Option<String>,
 ) -> HookOutput {
     let (tool, args) = match guard_call(input) {
         Ok(call) => call,
@@ -713,7 +714,22 @@ fn pre_tool_use(
     }));
     match (reply["ok"].as_bool(), reply["decision"].as_str()) {
         // Allow defers to Claude Code's own permission check; it never skips it.
-        (Some(true), Some("allow")) => HookOutput::silent(),
+        (Some(true), Some("allow")) => {
+            // The core records a question call that the guard let through, so the
+            // PostToolUse hook can tell that Claude Code showed that exact prompt.
+            if input["tool_name"].as_str() == Some(POST_TOOL_MATCHER) {
+                prompt_answers(
+                    &session,
+                    &json!({
+                        "phase": "allowed",
+                        "tool": POST_TOOL_MATCHER,
+                        "id": input["tool_use_id"],
+                        "questions": input["tool_input"]["questions"],
+                    }),
+                );
+            }
+            HookOutput::silent()
+        }
         (Some(true), Some("deny")) => HookOutput::deny(
             reply["reason"].as_str().unwrap_or_default(),
             reply["next"].as_str().unwrap_or_default(),
@@ -746,6 +762,7 @@ fn post_tool_use(
     // response, which Claude Code's permission prompt fills, never from the input.
     let completed = json!({
         "tool": POST_TOOL_MATCHER,
+        "id": input["tool_use_id"],
         "questions": input["tool_input"]["questions"],
         "shown": input["tool_response"]["questions"],
         "answers": input["tool_response"]["answers"],
@@ -1499,7 +1516,7 @@ mod tests {
             seen,
             [(
                 "s-1".to_string(),
-                json!({"tool":"AskUserQuestion","questions":[],"shown":[],"answers":{}})
+                json!({"tool":"AskUserQuestion","id":null,"questions":[],"shown":[],"answers":{}})
             )]
         );
         assert_eq!(
