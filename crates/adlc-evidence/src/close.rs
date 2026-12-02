@@ -6,6 +6,9 @@ use crate::{
 
 /// The name prefix of rule pack evidence in a closing statement (§9.2).
 pub const RULE_PACK_PREFIX: &str = "pack:";
+/// The name prefix of the closing statement's evidence for one rule that the run's pack
+/// choice turns off (contract §9.2, "Rule pack evidence").
+pub const RULE_OFF_PREFIX: &str = "rule-off:";
 
 /// The name of the finding fingerprints entry in a closing statement (§9.2).
 pub const FINDINGS: &str = "findings";
@@ -222,9 +225,11 @@ fn close(
         },
     };
     for (name, bytes) in packs {
-        if !name.starts_with(RULE_PACK_PREFIX) {
+        if !name.starts_with(RULE_PACK_PREFIX) && !name.starts_with(RULE_OFF_PREFIX) {
             return Err(Error::new(
-                format!("Rule pack evidence `{name}` does not start with `{RULE_PACK_PREFIX}`."),
+                format!(
+                    "Rule pack evidence `{name}` does not start with `{RULE_PACK_PREFIX}` or `{RULE_OFF_PREFIX}`."
+                ),
                 "Reinstall the core, then retry done.",
             ));
         }

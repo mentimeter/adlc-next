@@ -148,7 +148,14 @@ pub fn harness_packet(
 }
 
 fn packet_instructions(spec: &reviewers::ReviewerSpec, packet: &Packet) -> String {
-    reviewers::instructions_for(spec, packet.tests_data(), packet.has_lint_ignores())
+    let mut text =
+        reviewers::instructions_for(spec, packet.tests_data(), packet.has_lint_ignores());
+    if let Some(pack) = &spec.rule_pack
+        && packet.inactive_packs.contains(pack)
+    {
+        text = reviewers::without_pack_prose(spec, &text);
+    }
+    text
 }
 impl Provider for PromptProvider<'_> {
     fn deadline(&self) -> Option<std::time::Instant> {

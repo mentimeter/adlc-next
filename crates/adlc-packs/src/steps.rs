@@ -451,6 +451,7 @@ pub(crate) fn test_file_checks(
     let overrides = config::static_checks(ctx.top, packs)?;
     let base = changes::base(ctx.run_dir)?;
     let resolver = Resolver::new(ctx.top, &base, &overrides);
+    let choice = crate::rule_packs::at_base(ctx.top, &base)?;
     let files_by_pack = packs
         .iter()
         .map(|pack| {
@@ -505,7 +506,7 @@ pub(crate) fn test_file_checks(
                         limits(ctx, "test-first", &id)?;
                         let mut changed =
                             changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
-                        let docs = test_lint_docs(pack, file, resolved.source)?;
+                        let docs = test_lint_docs(pack, file, resolved.source, &choice)?;
                         crate::lint::run_files(ctx.top, &mut changed, docs, files, None)
                     })?;
                     test_file_check_budget(ctx.deadline, &key, None)?;
@@ -523,9 +524,12 @@ pub(crate) fn test_lint_docs(
     pack: &manifest::Pack,
     file: &str,
     source: Source<'_>,
+    choice: &crate::rule_packs::Choice,
 ) -> Result<Vec<adlc_lint::Doc>, PackError> {
     if source == Source::Pack {
-        Ok(vec![crate::lint::document(pack, file)?])
+        Ok(crate::lint::document(pack, file, choice)?
+            .into_iter()
+            .collect())
     } else {
         Ok(Vec::new())
     }
@@ -1974,6 +1978,7 @@ fn static_check_plan(
     let packs = manifest::builtin()?;
     let overrides = config::static_checks(top, packs)?;
     let resolver = Resolver::new(top, base, &overrides);
+    let choice = crate::rule_packs::at_base(top, base)?;
     for pack in packs {
         let owned: Vec<_> = owned_files(top, pack, files).cloned().collect();
         if !owned.is_empty() {
@@ -1984,8 +1989,11 @@ fn static_check_plan(
                 if !shipped {
                     replaced.push(serde_json::json!({"check":key,"command":resolved.command}));
                 } else if let Some(file) = &check.lint {
-                    lint.push(crate::lint::document(pack, file)?);
-                    lint_checks.push(key);
+                    // A lint pack that the run base's choice leaves out does not run.
+                    if let Some(doc) = crate::lint::document(pack, file, &choice)? {
+                        lint.push(doc);
+                        lint_checks.push(key);
+                    }
                     continue;
                 }
                 let scoped = (shipped && nearest)

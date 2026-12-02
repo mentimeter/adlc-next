@@ -140,3 +140,73 @@ fn contract_lists_every_built_in_rule_pack() {
         .collect();
     assert_eq!(listed, builtin);
 }
+
+#[test]
+fn lint_text_runs_only_active_packs_without_their_rules_turned_off() {
+    let text =
+        r#"{"rules":[{"id":"keep-me","severity":"error"},{"id":"drop-me","severity":"error"}]}"#;
+    let config = json!({"packs": {"use": ["accessibility", "rust-lint", "typescript-lint"],
+        "off": [{"rule": "typescript-lint/sql-all-columns",
+            "reason": "Our generated SQL layer already pins every selected column"}]}})
+    .to_string();
+    let choice = rule_packs::choice(Some(&config)).unwrap();
+    // A pack without rules turned off keeps its exact bytes.
+    assert_eq!(
+        choice.lint_text("rust-lint", text).unwrap().as_deref(),
+        Some(text)
+    );
+    let kept: Value = serde_json::from_str(
+        &choice
+            .lint_text(
+                "typescript-lint",
+                r#"{"rules":[{"id":"sql-all-columns"},{"id":"raw-html-prop"}]}"#,
+            )
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(kept, json!({"rules": [{"id": "raw-html-prop"}]}));
+    // A pack that packs.use leaves out runs no rule.
+    let left_out = rule_packs::choice(Some(
+        &json!({"packs": {"use": ["accessibility", "rust-lint"]}}).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(left_out.lint_text("typescript-lint", text).unwrap(), None);
+    assert!(left_out.lint_text("rust-lint", text).unwrap().is_some());
+}
+
+#[test]
+fn rule_off_evidence_names_the_rule_and_its_reason() {
+    let reason = "Our generated SQL layer already pins every selected column";
+    let config = json!({"packs": {"use": ["accessibility", "rust-lint", "typescript-lint"],
+        "off": [{"rule": "typescript-lint/sql-all-columns", "reason": reason}]}})
+    .to_string();
+    let evidence = rule_packs::choice(Some(&config)).unwrap().evidence();
+    let (name, value) = evidence.last().unwrap();
+    assert_eq!(name, "rule-off:typescript-lint/sql-all-columns");
+    assert_eq!(
+        *value,
+        json!({"schema": "adlc.rule-off/1", "rule": "typescript-lint/sql-all-columns", "reason": reason})
+    );
+}
+
+#[test]
+fn every_floor_rule_has_a_refusal_vector() {
+    let cases = adlc_conformance::vectors::load("packs/rule-packs.jsonl").unwrap();
+    let floor = rule_packs::floor_rules().unwrap();
+    assert!(floor.contains("lint-off-blanket"));
+    assert!(floor.contains("ignore-needs-reason"));
+    assert!(floor.contains("secret-token-format"));
+    for id in floor {
+        assert!(
+            cases
+                .iter()
+                .any(|case| case.value["id"] == format!("rule-packs.floor-{id}")),
+            "add a rule-packs.floor-{id} vector"
+        );
+    }
+    // No pack rule shares an id with a floor rule, so a floor refusal never hides a pack rule.
+    for pack in rule_packs::builtin().unwrap() {
+        assert!(pack.rules.is_disjoint(floor), "{}", pack.id);
+    }
+}

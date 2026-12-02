@@ -6,12 +6,16 @@
 use crate::{PackError, manifest, storybook, visual_check};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, sync::OnceLock};
+use std::{borrow::Cow, collections::BTreeSet, path::Path, sync::OnceLock};
 
 /// The schema of the certificate evidence for one active pack.
 pub const PACK_EVIDENCE_SCHEMA: &str = "adlc.rule-pack/1";
 /// The name prefix of that certificate evidence.
 pub const PACK_EVIDENCE_PREFIX: &str = adlc_evidence::RULE_PACK_PREFIX;
+/// The schema of the certificate evidence for one rule that `packs.off` turns off.
+pub const RULE_OFF_SCHEMA: &str = "adlc.rule-off/1";
+/// The name prefix of that certificate evidence. The rule follows it.
+pub const RULE_OFF_PREFIX: &str = adlc_evidence::RULE_OFF_PREFIX;
 
 const ACCESSIBILITY: &[u8] = include_bytes!("../../adlc-review/rule-packs/accessibility.md");
 
@@ -139,6 +143,31 @@ pub fn builtin() -> Result<&'static [RulePack], PackError> {
             Ok(packs)
         })
         .as_deref()
+        .map_err(Clone::clone)
+}
+
+/// The ids of the floor rules: the engine rules and the common rules of adlc-lint. They run
+/// in every repository, so `packs.off` can never name one. They cover secrets, blanket disable
+/// comments and ignores without a reason.
+pub fn floor_rules() -> Result<&'static BTreeSet<String>, PackError> {
+    static FLOOR: OnceLock<Result<BTreeSet<String>, PackError>> = OnceLock::new();
+    FLOOR
+        .get_or_init(|| {
+            let mut ids: BTreeSet<String> = adlc_lint::ENGINE_IDS
+                .iter()
+                .map(|id| (*id).to_owned())
+                .collect();
+            let data: Value = serde_json::from_str(adlc_lint::COMMON_RULES)
+                .map_err(|e| asset_error(format!("The common lint rules are invalid: {e}.")))?;
+            for rule in data["rules"].as_array().into_iter().flatten() {
+                let id = rule["id"]
+                    .as_str()
+                    .ok_or_else(|| asset_error("A common lint rule has no id.".into()))?;
+                ids.insert(id.to_owned());
+            }
+            Ok(ids)
+        })
+        .as_ref()
         .map_err(Clone::clone)
 }
 
@@ -302,6 +331,17 @@ pub fn parse(config: Option<&str>) -> Result<Choice, PackError> {
             ));
         }
         let rule = fields["rule"].as_str().unwrap_or_default();
+        let named = rule.rsplit_once('/').map_or(rule, |(_, id)| id);
+        if floor_rules()?.contains(named) {
+            return Err(config_error(
+                format!(
+                    "packs.off names `{named}`, a floor rule. Floor rules protect the core's own guarantees and are never turned off."
+                ),
+                format!(
+                    "Remove `{rule}` from packs.off. To keep one finding of `{named}`, use an adlc-lint ignore with a reason, then repeat the request."
+                ),
+            ));
+        }
         let Some((pack_id, rule_id)) = rule.split_once('/') else {
             return Err(config_error(
                 format!("packs.off rule `{rule}` must be `<pack>/<rule-id>`."),
@@ -373,33 +413,26 @@ pub fn parse(config: Option<&str>) -> Result<Choice, PackError> {
 
 /// Read the `packs` choice of config bytes for a run.
 ///
-/// Not built yet: turning a built-in pack off, and turning off one rule. Until the checks
-/// honour them, this version refuses both, so a run never claims fewer checks than it ran.
+/// A pack left out of `packs.use` does not run, and a rule in `packs.off` does not run. The
+/// rules of the opt-in `storybook` and `visual-check` packs are checks, not lint data. This
+/// version cannot turn one of them off, so it refuses that, and a run never claims fewer checks
+/// than it ran.
 pub fn choice(config: Option<&str>) -> Result<Choice, PackError> {
     let choice = parse(config)?;
-    if let Some(missing) = builtin()?
-        .iter()
-        .filter(|pack| !pack.opt_in)
-        .find(|pack| !choice.packs.iter().any(|active| active.id == pack.id))
-    {
+    if let Some(entry) = choice.off.iter().find(|entry| {
+        let pack = entry.rule.split_once('/').map_or("", |(pack, _)| pack);
+        pack == storybook::ID || pack == visual_check::ID
+    }) {
+        let pack = entry.rule.split_once('/').map_or("", |(pack, _)| pack);
         return Err(config_error(
             format!(
-                "packs.use leaves out `{}`. This version cannot turn a built-in pack off yet.",
-                missing.id
-            ),
-            format!(
-                "Add `{}` to packs.use, or remove packs to use the recommended set, then repeat the request.",
-                missing.id
-            ),
-        ));
-    }
-    if let Some(entry) = choice.off.first() {
-        return Err(config_error(
-            format!(
-                "packs.off turns off `{}`. This version cannot turn off one rule yet.",
+                "packs.off turns off `{}`. This version cannot turn off one rule of the opt-in `{pack}` pack yet.",
                 entry.rule
             ),
-            "Remove the packs.off entries, then repeat the request.",
+            format!(
+                "Remove `{}` from packs.off. To skip the whole pack, remove `{pack}` from packs.use. Then repeat the request.",
+                entry.rule
+            ),
         ));
     }
     Ok(choice)
@@ -570,8 +603,9 @@ pub fn nested(dir: &str, text: &str) -> Result<Vec<crate::external::ExternalRef>
 /// names and the nested configs, as `(folder, text)` pairs (§12, "Rule pack locks and
 /// nested configs").
 ///
-/// - Every pack that the policy locks must be active, or the choice refuses and names the
-///   policy file. The repository and nested configs have no key that lifts a lock.
+/// - Every pack that the policy locks must be active, with no rule in `packs.off`, or the
+///   choice refuses and names the policy file. The repository and nested configs have no key
+///   that lifts a lock.
 /// - A nested config only adds external packs, for the files under its folder.
 pub fn choice_with(
     config: Option<&str>,
@@ -590,6 +624,22 @@ pub fn choice_with(
                     format!(
                         "Add `{id}` to packs.use in .adlc/config.json, or ask the policy owner to remove it from packs.lock in {}, then repeat the request.",
                         policy.file
+                    ),
+                ));
+            }
+            if let Some(entry) = shape
+                .off
+                .iter()
+                .find(|entry| entry.rule.split_once('/').map(|(pack, _)| pack) == Some(id))
+            {
+                return Err(PackError::new(
+                    format!(
+                        "Pack `{id}` is locked on by the organisation policy {}, and packs.off in .adlc/config.json turns off its rule `{}`.",
+                        policy.file, entry.rule
+                    ),
+                    format!(
+                        "Remove `{}` from packs.off in .adlc/config.json, or ask the policy owner to remove `{id}` from packs.lock in {}, then repeat the request.",
+                        entry.rule, policy.file
                     ),
                 ));
             }
@@ -635,9 +685,87 @@ pub fn choice_with(
     Ok(choice)
 }
 
+/// The `packs` choice of the run base's root config at `base`, with the pack locks of the
+/// organisation policy that it names. The working tree never changes it.
+///
+/// The start of a run checks the whole choice, nested configs and policy paths included. This
+/// reader gives the static checks the built-in packs and the rules turned off.
+pub fn at_base(top: &Path, base: &str) -> Result<Choice, PackError> {
+    let read = |path: &str| {
+        crate::team_rules::base_text(top, base, path).map_err(|message| {
+            PackError::new(
+                message,
+                "Check that the run base commit is in the repository, then call done again.",
+            )
+        })
+    };
+    let text = read(".adlc/config.json")?;
+    let named = text
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|value| {
+            value
+                .get("policy")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .filter(|path| crate::external::path_valid(path));
+    let policy = match named {
+        None => None,
+        Some(file) => match read(&file)? {
+            None => None,
+            Some(policy_text) => Some(policy(&file, &policy_text)?),
+        },
+    };
+    choice_with(text.as_deref(), policy.as_ref(), &[])
+}
+
 impl Choice {
+    /// Whether the built-in pack `id` is active in this choice.
+    pub fn is_active(&self, id: &str) -> bool {
+        self.packs.iter().any(|pack| pack.id == id)
+    }
+
+    /// The rules of the built-in pack `id` that `packs.off` turns off, without the pack prefix.
+    pub fn off_rules(&self, id: &str) -> BTreeSet<&str> {
+        self.off
+            .iter()
+            .filter_map(|entry| entry.rule.split_once('/'))
+            .filter(|(pack, _)| *pack == id)
+            .map(|(_, rule)| rule)
+            .collect()
+    }
+
+    /// The lint data `text` of the built-in rule pack `id` as this choice runs it.
+    ///
+    /// - `None` when the pack is not active, so none of its rules run.
+    /// - The text without the rules that `packs.off` turns off.
+    /// - The same bytes when no rule of the pack is off.
+    pub fn lint_text<'a>(
+        &self,
+        id: &str,
+        text: &'a str,
+    ) -> Result<Option<Cow<'a, str>>, PackError> {
+        if !self.is_active(id) {
+            return Ok(None);
+        }
+        let off = self.off_rules(id);
+        if off.is_empty() {
+            return Ok(Some(Cow::Borrowed(text)));
+        }
+        let mut data: Value = serde_json::from_str(text)
+            .map_err(|e| asset_error(format!("Pack `{id}` has invalid lint data: {e}.")))?;
+        let rules = data
+            .get_mut("rules")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| asset_error(format!("Pack `{id}` has no lint rule list.")))?;
+        rules.retain(|rule| !rule["id"].as_str().is_some_and(|rule| off.contains(rule)));
+        Ok(Some(Cow::Owned(data.to_string())))
+    }
+
     /// The certificate evidence: one `(name, JSON)` pair for each built-in pack and each
-    /// external pack, by id. A refused external pack has an entry that names the reason.
+    /// external pack, by id, and one for each rule that `packs.off` turns off. A refused
+    /// external pack has an entry that names the reason.
     pub fn evidence(&self) -> Vec<(String, Value)> {
         let mut records: Vec<(String, Value)> = self
             .packs
@@ -659,6 +787,16 @@ impl Choice {
                 .iter()
                 .map(crate::external::External::evidence),
         );
+        records.extend(self.off.iter().map(|entry| {
+            (
+                format!("{RULE_OFF_PREFIX}{}", entry.rule),
+                json!({
+                    "schema": RULE_OFF_SCHEMA,
+                    "rule": entry.rule,
+                    "reason": entry.reason,
+                }),
+            )
+        }));
         records.sort_by(|a, b| a.0.cmp(&b.0));
         records
     }

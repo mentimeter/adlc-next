@@ -340,3 +340,72 @@ fn files_the_lint_could_not_finish_are_named_in_the_packet() {
     .unwrap();
     assert_eq!(rebuilt.render().unwrap(), packet.render().unwrap());
 }
+
+/// Commit `.adlc/config.json` with `packs` and make that commit the run base.
+fn base_packs(repo: &mut Repo, packs: Value) {
+    repo.write(
+        ".adlc/config.json",
+        &serde_json::json!({ "packs": packs }).to_string(),
+    );
+    super::support::git(&repo.top, &["add", "."]);
+    super::support::git(
+        &repo.top,
+        &["-c", "commit.gpgsign=false", "commit", "-qm", "Pack choice"],
+    );
+    repo.base = super::support::git(&repo.top, &["rev-parse", "HEAD"]);
+}
+
+#[test]
+fn a_rule_turned_off_at_the_base_is_listed_first_for_reviewers_of_its_pack() {
+    let mut repo = Repo::default();
+    let reason = "This fixture evaluates trusted generated expressions only";
+    base_packs(
+        &mut repo,
+        serde_json::json!({"use": ["accessibility", "rust-lint", "typescript-lint"],
+            "off": [{"rule": "typescript-lint/code-from-string", "reason": reason}]}),
+    );
+    repo.write("src/sample.ts", "// adlc-lint-ignore raw-html-prop -- This fixture exercises trusted generated expressions\neval(source);\n");
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let lint = serde_json::to_value(&packet.lint).unwrap();
+    let ignores = lint["ignores"].as_array().unwrap();
+    assert_eq!(
+        ignores[0],
+        serde_json::json!({"kind": "pack-off", "rule": "typescript-lint/code-from-string", "reason": reason})
+    );
+    assert!(ignores[1..].iter().all(|entry| entry["kind"] != "pack-off"));
+    // A change without a file of that pack does not list the rule.
+    let mut rust = Repo::default();
+    base_packs(
+        &mut rust,
+        serde_json::json!({"use": ["accessibility", "rust-lint", "typescript-lint"],
+            "off": [{"rule": "typescript-lint/code-from-string", "reason": reason}]}),
+    );
+    rust.write("src/lib.rs", "pub fn run() {}\n");
+    let packet = Packet::build(&rust.top, &rust.base, &rust.base, RUN, 1).unwrap();
+    assert!(
+        !serde_json::to_string(&packet.lint)
+            .unwrap()
+            .contains("pack-off")
+    );
+}
+
+#[test]
+fn a_lint_pack_left_out_at_the_base_adds_no_review_lint() {
+    let mut repo = Repo::default();
+    base_packs(
+        &mut repo,
+        serde_json::json!({"use": ["accessibility", "rust-lint"]}),
+    );
+    // An ignore that only a typescript-lint rule would use is unused when the pack is off.
+    repo.write("src/sample.ts", "// adlc-lint-ignore code-from-string -- This fixture exercises trusted generated expressions\neval(source);\n");
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let lint = serde_json::to_value(&packet.lint).unwrap();
+    assert!(
+        lint["advice"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["rule"] == "ignore-unused"),
+        "{lint}"
+    );
+}

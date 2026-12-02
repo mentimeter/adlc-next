@@ -10044,6 +10044,9 @@ A closing statement (`certificate` or `minimal`) has one evidence entry named `p
 - For `visual-check`, the data bytes are built the same way from the run base's `packs.visual-check` settings. A
   missing `stories` or `preview` is `null`, and `masks` is a list. So the digest also pins the capture commands, the
   retakes and the tolerance.
+- Each rule that `packs.off` turns off (§11.2) has one entry named `rule-off:<pack>/<rule-id>`, after the `pack:`
+  entries. Its digest pins raw JSON with the fields `schema` (`adlc.rule-off/1`), `rule` (`<pack>/<rule-id>`) and
+  `reason`.
 - An external pack (§11.2) has `source` `external` and the fields `schema`, `pack` and `path`. A valid pack adds
   `version` and `digest`. A refused pack adds `refused`, the reason, and has no digest.
 - The digest of an external pack is the SHA-256 over each file of the pack folder, sorted by path, as
@@ -12138,11 +12141,24 @@ not opt-in.
 
 - An `off` rule is `<pack>/<rule-id>`. The pack must be in `use`, and the rule must be a rule of that pack.
 - An `off` rule appears once. Its `reason` passes the reason rule of ignore comments (§11.3).
+- A **floor rule** is an engine rule or a common rule of adlc-lint (§11.3), such as the secret, blanket-disable and
+  ignore-reason rules. An `off` entry that names a floor rule, under any pack name, refuses `config`. The refusal
+  names the rule.
 - Unknown keys, unknown packs, repeats and a wrong shape refuse `config`. The refusal names the key and the fix.
 - A config without `packs`, or no config, uses the recommended set.
-- Not built yet: turning off a built-in pack, and turning off one rule. The core refuses a `use` list without every
-  pack of the recommended set, and a nonempty `off` list. The refusal names the pack or the rule to restore. So a run
-  never drops a check that it had before packs could be chosen.
+- Not built yet: turning off one rule of `storybook` or `visual-check`. Such an `off` entry refuses `config`. The
+  refusal names the rule, and its next action is to remove the entry or to leave the pack out of `use`.
+
+The run honours the choice:
+
+- A built-in pack that `use` leaves out does not run. The lint rules of a `<language>-lint` pack that is left out do
+  not run at `test-first`, `static-checks`, `mutation` or in the review packet. Reviewers do not get the prose of a
+  prose pack that is left out.
+- A rule in `off` does not run where the rules of its pack run. The other rules of the pack still run.
+- An `off` rule still counts as a known rule id, so an ignore that names it is not unknown (§11.3).
+- Each `off` rule is in the closing statement, with its reason (§9.2, "Rule pack evidence").
+- Each `off` rule of a pack that owns a reviewed file is in the review packet (§11.3, "Lint in the review packet").
+- An organisation policy lock wins over `use` and `off` (§12, "Rule pack locks and nested configs").
 
 The core reads the choice from the config of the run base (§12, "Reading the config of the run base"). The working
 tree never changes the packs of its own run. `start` and `done` also check the `packs` key of the working tree, as
@@ -12155,8 +12171,8 @@ Each active pack is named in the closing statement, with the digest of its data 
 
 Team prose stays in `REVIEW.md`. The rules are in "Team rules" below.
 
-The built-in accessibility pack is prose only. The core appends it only to accessibility system instructions. Its
-reference is WCAG 2.2 AA. It covers:
+The built-in accessibility pack is prose only. While the pack is active, the core appends it to accessibility system
+instructions, and to no other instructions. Its reference is WCAG 2.2 AA. It covers:
 
 - names;
 - keyboard and focus;
@@ -12804,7 +12820,8 @@ even when every selecting rule covered the source. Other rules still run.
 
 The review packet has an optional `lint` field. The core recomputes it from the reviewed tree and the packet's
 changed lines, never from the run folder. It uses the built-in lint data of every owning pack, even when the
-repository replaced that check.
+repository replaced that check. It leaves out the packs and the rules that the run base's pack choice turns off
+(§11.2, "Choosing rule packs").
 
 | Field | Content |
 |---|---|
@@ -12814,19 +12831,23 @@ repository replaced that check.
 | `adviceMore` | The count of omitted advice. |
 | `incomplete` | The sorted paths of files that the lint could not finish, each once. |
 
-An `ignores` entry is one of three kinds:
+An `ignores` entry is one of four kinds:
 
 - An own ignore: `kind: "adlc-lint"`, rules, reason, line, target and scope.
 - A path ignore: `kind: "config"`, the covered path, its `paths` globs, rules and reason. The core reads it from
   `.adlc/config.json` in the reviewed tree.
 - A listed disable finding: `kind: "other-tool"`, rule and line.
+- A rule turned off: `kind: "pack-off"`, `rule` (`<pack>/<rule-id>`) and `reason`. It has no path. The core reads
+  it from `packs.off` of the run base, never from the reviewed tree. It is in the packet only when its pack owns a
+  reviewed file.
 
 - Rule names, globs and reasons use the existing secret scrub.
 - After the scrub, a reason keeps at most five hundred characters. A cut reason ends with ` [reason cut]`.
 - A file is incomplete when it has a `lint-incomplete` error or the lint stopped at it. Static checks still refuse
   these files. The packet only names them for the reviewers.
-- Every listed ignore that names `run-data-reference` comes first, with its reason. The two-hundred-entry cap never
-  cuts these ignores. Their place in the list raises no signal. An added ignore raises `lint-ignore` (§5).
+- Every `pack-off` entry comes first, sorted by rule. Every listed ignore that names `run-data-reference` comes
+  next, with its reason. The two-hundred-entry cap never cuts these entries. Their place in the list raises no
+  signal. An added ignore raises `lint-ignore` (§5).
 - Other ignores fill any room left under that cap.
 - `advice` keeps at most two hundred entries.
 - `ignoresMore` and `adviceMore` appear only when nonzero. `incomplete` appears only when it is not empty.
@@ -13521,6 +13542,8 @@ A **locked pack** is a pack that the policy names in `packs.lock`.
   `packs` uses the recommended set, so a lock on an opt-in pack needs `packs.use` to name it.
 - The refusal names the pack and the policy file. Its next action is to add the pack to `packs.use`, or to ask the
   policy owner to change `packs.lock`.
+- A root `.adlc/config.json` whose `packs.off` names a rule of a locked pack refuses `config`. The refusal names the
+  rule and the policy file. A lock keeps every rule of the pack on.
 - No key of a repository or nested config lifts a lock.
 - The core checks locks before the limits of this version (§11.2, "Choosing rule packs").
 

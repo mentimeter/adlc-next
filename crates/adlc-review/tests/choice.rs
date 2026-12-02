@@ -195,6 +195,28 @@ fn six_reviewers_give_six_statement_entries_and_only_accessibility_gets_the_pack
     }
 }
 #[test]
+fn accessibility_reviewers_get_no_pack_prose_when_the_base_leaves_the_pack_out() {
+    let mut repo = Repo::default();
+    base_config(
+        &mut repo,
+        json!({"packs": {"use": ["rust-lint", "typescript-lint"]}}),
+    );
+    repo.write("src/view.tsx", "<button>Save</button>\n");
+    let provider = StandIn::default();
+    advance(&repo, &provider, &["accessibility"]);
+    let requests = provider.requests.lock().unwrap();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.system.contains("reviewer.accessibility"))
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.system.contains("WCAG 2.2 AA"))
+    );
+}
+#[test]
 fn every_reviewer_obeys_the_family_rule() {
     let one_family = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"cheap":"acme/small","mid":"acme/mid","frontier":"acme/large"}}}"#)).unwrap();
     for (config, expected_same_family) in
