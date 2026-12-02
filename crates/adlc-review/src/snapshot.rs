@@ -146,6 +146,11 @@ pub(crate) fn added_paths(top: &Path, base: &str, tree: &str) -> Result<Vec<Stri
     diff_paths(top, base, tree, &["--diff-filter=A"])
 }
 
+/// The paths that `tree` adds or edits, compared with `base`.
+pub(crate) fn added_or_edited_paths(top: &Path, base: &str, tree: &str) -> Result<Vec<String>> {
+    diff_paths(top, base, tree, &["--diff-filter=AM"])
+}
+
 pub(crate) fn present_paths(top: &Path, tree: &str, paths: &[String]) -> Result<Vec<String>> {
     object(tree)?;
     if paths.is_empty() {

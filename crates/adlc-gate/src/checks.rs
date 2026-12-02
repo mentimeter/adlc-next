@@ -369,6 +369,14 @@ pub(crate) fn check(
         .map(|statement| (statement.predicate.step.as_str(), statement))
         .collect();
     let change_context = adlc_evidence::Change { base, run: id };
+    // The tree in which the latest passing mutation re-froze the tests it grew.
+    let mutation_tree = latest
+        .get("mutation")
+        .filter(|statement| statement.predicate.result == StepResult::Pass)
+        .and_then(|statement| match statement.subject.as_slice() {
+            [change] if change.name == "change" => Some(change.digest.git_tree.clone()),
+            _ => None,
+        });
     // Patch ids need `git patch-id --verbatim`. Run it once through the gate's
     // own git runner first, so that an old git names the upgrade as the next step.
     git::verbatim_patch_id(top, head, change_context)?;
@@ -510,6 +518,7 @@ pub(crate) fn check(
                         "test-first",
                         signals.contains(SignalId::BehaviorChange),
                         false,
+                        Some((mutation_tree.as_deref(), &is_test)),
                         &mut findings,
                         secret,
                     )?;
@@ -662,6 +671,7 @@ pub(crate) fn check(
             "base-proof",
             signals.contains(SignalId::BehaviorChange),
             config_only,
+            None,
             &mut findings,
             secret,
         )?;
@@ -1445,6 +1455,10 @@ fn config_only_exemption(
     Ok(only_metadata(proof)? && only_metadata(head)?)
 }
 
+/// What the gate needs to accept a run-owned test that grew at mutation: the latest
+/// passing mutation tree, if any, and the pack test-name rule.
+type Growth<'a> = (Option<&'a str>, &'a dyn Fn(&str) -> bool);
+
 #[allow(clippy::too_many_arguments)]
 fn frozen(
     top: &Path,
@@ -1454,6 +1468,7 @@ fn frozen(
     step: &str,
     tests_required: bool,
     config_only: bool,
+    growth: Option<Growth<'_>>,
     findings: &mut Vec<String>,
     secret: &Secret,
 ) -> Result<bool, Error> {
@@ -1488,12 +1503,84 @@ fn frozen(
         paths.push(format!(".adlc/changes/{}/ticket.json", change.run));
     }
     for path in git::changed_frozen_paths(top, change.base, first, head, &paths)? {
+        // A test that the run created at test-first may only grow at mutation (§10).
+        if let Some((Some(tree), is_test)) = growth
+            && !path.starts_with(".adlc/")
+            && is_test(&path)
+            && diff
+                .files
+                .iter()
+                .any(|f| f.path == path && f.status == Status::Added)
+            && grown_at_mutation(top, change.base, first, head, &path, tree)
+        {
+            continue;
+        }
         findings.push(format!(
             "Changed frozen file {}; restart the run with the updated failing tests.",
             crate::report::name(&secret.scrub(&path))
         ));
     }
     Ok(skipped)
+}
+
+/// Whether a test that the run created at `first` only grew after it. The latest passing
+/// mutation tree must hold the head's file, and every later commit that touches the
+/// file must keep the frozen lines unchanged. Any read problem counts as a change.
+fn grown_at_mutation(
+    top: &Path,
+    base: &str,
+    first: &str,
+    head: &str,
+    path: &str,
+    mutation_tree: &str,
+) -> bool {
+    let check = || -> Result<bool, Error> {
+        let entry = |at: &str| {
+            git::run(
+                top,
+                &["--literal-pathspecs", "ls-tree", "-z", at, "--", path],
+                &[],
+            )
+        };
+        let (at_first, at_head) = (entry(first)?, entry(head)?);
+        let mode = |entry: &[u8]| entry.get(..12).map(<[u8]>::to_vec);
+        if !at_head.starts_with(b"100644 blob ") && !at_head.starts_with(b"100755 blob ")
+            || mode(&at_head) != mode(&at_first)
+            || at_head != entry(mutation_tree)?
+        {
+            return Ok(false);
+        }
+        let Some(frozen) = git::file(top, first, path)? else {
+            return Ok(false);
+        };
+        let commits = git::text(
+            top,
+            &[
+                "--literal-pathspecs",
+                "rev-list",
+                "--full-history",
+                head,
+                &format!("^{first}"),
+                &format!("^{base}"),
+                "--",
+                path,
+            ],
+        )?;
+        for commit in commits.lines() {
+            // A mode change that a later commit restores still counts.
+            if mode(&entry(commit)?) != mode(&at_first) {
+                return Ok(false);
+            }
+            let Some(bytes) = git::file(top, commit, path)? else {
+                return Ok(false);
+            };
+            if bytes != frozen && !adlc_packs::freeze::adds_lines_only(&frozen, &bytes) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    check().unwrap_or(false)
 }
 
 #[cfg(test)]
