@@ -1502,7 +1502,7 @@ impl Engine {
         let roots: Vec<&std::path::Path> = std::iter::once(repo.top.as_path())
             .chain(main_tree)
             .collect();
-        if let Some(denial) = crate::core_update::tool_denial(tool, args, &roots) {
+        if let Some(denial) = crate::core_update::tool_denial(tool, args, &roots, harness) {
             let mut reply = denial.to_json();
             reply["ok"] = json!(true);
             return Ok(reply);
@@ -1709,7 +1709,30 @@ impl Engine {
         })
     }
 
+    /// `start`, where a config key that this core does not know says that the core is older than
+    /// the repository (contract §7.1, "A core older than the repository").
     fn start(
+        &self,
+        repo: &Repo,
+        obj: &Map<String, Value>,
+        session: &str,
+        announce: &mut dyn FnMut(ReplyBudget),
+        phased: bool,
+        approved_work: Option<&Value>,
+    ) -> Result<Value, Refusal> {
+        self.start_checked(repo, obj, session, announce, phased, approved_work)
+            .map_err(|refusal| {
+                // Claude Code's adapter reports `nativeQuestion`; its tool has no `confirm` action.
+                let claude_code = obj
+                    .get("capabilities")
+                    .and_then(|capabilities| capabilities.get(crate::native_question::CAPABILITY))
+                    == Some(&Value::Bool(true))
+                    || crate::claude_code::inside_claude_code(&|name| std::env::var(name).ok());
+                crate::stale_core::explain(refusal, &repo.top, claude_code)
+            })
+    }
+
+    fn start_checked(
         &self,
         repo: &Repo,
         obj: &Map<String, Value>,
@@ -2314,9 +2337,22 @@ impl Engine {
             }
             let route_notice =
                 crate::remote_decision::no_route_notice(repo, &st, self.cloud_session);
-            for notice in [base_notice, issue_notice, grant_notice, route_notice]
-                .into_iter()
-                .flatten()
+            // A base key that this core does not know: the core is older than the repository.
+            let core_notice = crate::stale_core::start_notice(
+                repo,
+                &st,
+                no_approve_action(&st)
+                    || crate::claude_code::inside_claude_code(&|name| std::env::var(name).ok()),
+            );
+            for notice in [
+                base_notice,
+                issue_notice,
+                grant_notice,
+                route_notice,
+                core_notice,
+            ]
+            .into_iter()
+            .flatten()
             {
                 let combined = reply["notice"]
                     .as_str()

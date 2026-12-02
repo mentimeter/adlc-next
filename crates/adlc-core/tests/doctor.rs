@@ -2081,3 +2081,63 @@ fn doctor_remote_key_reads_the_git_signing_key_under_home() {
     let text = run();
     assert!(!text.contains("remote-key:"), "{text}");
 }
+
+/// A config key that this core does not know, in a checkout that proves the core older, says that the
+/// core is older than the repository and names the update routes, not "remove the key".
+#[test]
+fn doctor_says_the_core_is_older_than_the_repository_for_a_newer_key() {
+    let root = scratch_repo("doctor-core-older");
+    std::fs::create_dir_all(root.join(".adlc")).unwrap();
+    std::fs::create_dir_all(root.join("crates/adlc-core")).unwrap();
+    std::fs::write(
+        root.join("crates/adlc-core/Cargo.toml"),
+        "[package]\nname = \"adlc-core\"\nversion.workspace = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"999.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".adlc/config.json"),
+        r#"{"humanGates":{"futureKey":"allowed"}}"#,
+    )
+    .unwrap();
+    let stub = adlc_models::stub::Stub::start(vec![]);
+    let output = model_doctor(&root, &stub, false);
+    let text = String::from_utf8_lossy(&output.stdout);
+    let gates = text
+        .lines()
+        .find(|line| line.starts_with("human-gates: missing: "))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(
+        gates.contains("This core is older than the repository: adlc-next ")
+            && gates.contains("is below version 999.0.0 of this checkout")
+            && gates.contains("unknown key humanGates.futureKey")
+            && gates.contains("Fix: Do not remove the key. Update the core.")
+            && gates.contains("adlc-next update --remote")
+            && !gates.contains("Remove it"),
+        "{gates}"
+    );
+    let core = text
+        .lines()
+        .find(|line| line.starts_with("core: older than the repository: adlc-next "))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(core.contains("Fix: Update the core."), "{core}");
+    assert!(
+        text.find("\ncore: older").unwrap() < text.find("\nsigning: note:").unwrap(),
+        "{text}"
+    );
+
+    // In a checkout that does not prove an order, the key may be newer or a typo.
+    std::fs::remove_file(root.join("Cargo.toml")).unwrap();
+    let output = model_doctor(&root, &stub, false);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("human-gates: missing: This core is older than the repository: the config uses unknown key humanGates.futureKey")
+            && text.contains("Remove the key only when it is a typo.")
+            && !text.contains("\ncore: older"),
+        "{text}"
+    );
+}

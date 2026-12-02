@@ -75,3 +75,33 @@ fn the_contract_reserves_every_agent_update_form() {
         "release updates are no longer an agent form"
     );
 }
+
+#[test]
+fn the_contract_states_a_core_older_than_the_repository() {
+    let contract = contract();
+    for rule in [
+        "#### A core older than the repository",
+        "| The core's build commit is a strict ancestor of `HEAD` | Older |",
+        "A build commit that the checkout does not hold, as in a shallow clone, decides nothing.",
+        "| Older | \"This core is older than the repository: <core>, <why>. The config uses unknown key <key>, which a newer core knows.\" | \"Do not remove the key.\" and the update routes |",
+        "| Unknown | \"This core is older than the repository: the config uses unknown key <key>, which <core> does not know.\" | The update routes, then \"Remove the key only when it is a typo.\" |",
+        "| Not older | Unchanged | Unchanged: the key is a typo |",
+        "`core: older than the repository: <core>, <why>. Fix: <routes>`",
+        "`start` adds the message and the next action to its reply's `notice`. The run still starts.",
+        "The harness only picks the route text. Nothing here installs a core or widens what the agent may run.",
+    ] {
+        assert!(contract.contains(rule), "the contract must state: {rule}");
+    }
+}
+
+#[test]
+fn the_contract_names_only_claude_code_update_routes_that_exist() {
+    let contract = contract();
+    for rule in [
+        "Under Claude Code, the `adlc_next` tool has no `confirm` action, so the next action names no page.",
+        "Otherwise, the owner starts a new session in an environment that builds from main.",
+        "Claude Code's question prompt does not offer a core update.",
+    ] {
+        assert!(contract.contains(rule), "the contract must state: {rule}");
+    }
+}
