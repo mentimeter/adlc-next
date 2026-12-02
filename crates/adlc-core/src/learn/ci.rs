@@ -44,6 +44,12 @@ pub struct Inputs<'a> {
     pub proposal: Option<(&'a str, &'a BTreeMap<String, Option<String>>)>,
 }
 
+/// The digest of the new contents of each file of a proposal: the SHA-256 of their JSON object,
+/// with `null` for a deleted file.
+pub fn files_digest(files: &BTreeMap<String, Option<String>>) -> String {
+    adlc_evidence::sha256(json!(files).to_string().as_bytes())
+}
+
 /// The learn statement: an in-toto statement whose subject is the input digest.
 pub fn statement(inputs: &Inputs) -> Value {
     let mut certificates = inputs.certificates.clone();
@@ -52,7 +58,7 @@ pub fn statement(inputs: &Inputs) -> Value {
     let digest = |value: &Value| adlc_evidence::sha256(value.to_string().as_bytes());
     let proposal = inputs
         .proposal
-        .map(|(branch, files)| json!({"branch": branch, "files": digest(&json!(files))}));
+        .map(|(branch, files)| json!({"branch": branch, "files": files_digest(files)}));
     json!({
         "_type": adlc_evidence::STATEMENT_TYPE,
         "subject": [{
@@ -97,6 +103,11 @@ pub enum Problem {
     Credentials,
     /// No `concurrency` with `cancel-in-progress: false`, or a job without `timeout-minutes`.
     Bounds,
+    /// A signing job that runs a script or an action other than the artifact download and
+    /// the attestation.
+    Signing,
+    /// No job signs the learn statements.
+    Unsigned,
 }
 
 impl Problem {
@@ -109,6 +120,8 @@ impl Problem {
             Self::Token => "token",
             Self::Credentials => "credentials",
             Self::Bounds => "bounds",
+            Self::Signing => "signing",
+            Self::Unsigned => "unsigned",
         }
     }
 
@@ -116,7 +129,7 @@ impl Problem {
         match self {
             Self::Trigger => "it has a trigger other than schedule and workflow_dispatch",
             Self::Permissions => {
-                "its permissions are wider than permissions: {} with contents, pull-requests and issues for the job"
+                "its permissions are wider than permissions: {} with contents, pull-requests and issues for the learn job, and id-token and attestations for the signing job"
             }
             Self::Unpinned => "an action is not pinned to a full commit SHA",
             Self::RunInterpolation => "a run script holds a ${{ }} expression",
@@ -127,6 +140,10 @@ impl Problem {
             Self::Bounds => {
                 "it lacks concurrency with cancel-in-progress: false, or a job lacks timeout-minutes"
             }
+            Self::Signing => {
+                "the signing job runs a script or an action other than download-artifact and attest-build-provenance"
+            }
+            Self::Unsigned => "no job signs the learn statements with an artifact attestation",
         }
     }
 }
@@ -134,7 +151,75 @@ impl Problem {
 /// The triggers a learn workflow may have.
 const TRIGGERS: &[&str] = &["schedule", "workflow_dispatch"];
 /// The job permissions a learn workflow may ask for.
-const SCOPES: &[&str] = &["contents", "pull-requests", "issues"];
+const SCOPES: &[&str] = &[
+    "contents",
+    "pull-requests",
+    "issues",
+    "id-token",
+    "attestations",
+];
+/// The permissions of the signing job, and the only job that may ask for them.
+const SIGNING_SCOPES: &[(&str, &str)] = &[("attestations", "write"), ("id-token", "write")];
+/// The actions the signing job may use. It runs no script.
+const SIGNING_ACTIONS: &[&str] = &["actions/download-artifact@", ATTEST_ACTION];
+/// The action that signs the learn statements.
+const ATTEST_ACTION: &str = "actions/attest-build-provenance@";
+
+/// What the safety check reads from one job.
+#[derive(Default)]
+struct Job {
+    timed: bool,
+    /// The permission scopes and their values, sorted.
+    scopes: Vec<(String, String)>,
+    /// Whether a `run:` key appears anywhere in the job.
+    runs: bool,
+    /// The `uses:` values of the job.
+    uses: Vec<String>,
+}
+
+impl Job {
+    fn signing(&self) -> bool {
+        self.scopes
+            .iter()
+            .any(|(scope, _)| scope == "id-token" || scope == "attestations")
+    }
+}
+
+/// The jobs of the `jobs:` block at `at`.
+fn jobs_of(lines: &[&str], at: usize) -> Vec<Job> {
+    let inner = block(lines, at);
+    let job_level = inner.first().map_or(0, |(level, _)| *level);
+    let mut jobs: Vec<Job> = Vec::new();
+    let mut in_permissions = false;
+    for (level, entry) in &inner {
+        if *level == job_level {
+            jobs.push(Job::default());
+            in_permissions = false;
+            continue;
+        }
+        let Some(job) = jobs.last_mut() else { continue };
+        if *level == job_level + 2 {
+            in_permissions = key(entry) == Some("permissions");
+            if key(entry) == Some("timeout-minutes") {
+                job.timed = !value(entry).is_empty();
+            }
+        } else if in_permissions && let Some(scope) = key(entry) {
+            job.scopes
+                .push((scope.to_string(), value(entry).to_string()));
+        }
+        match key(entry) {
+            Some("run") => job.runs = true,
+            Some("uses") => job
+                .uses
+                .push(value(entry).trim_matches(['\'', '"']).to_string()),
+            _ => {}
+        }
+    }
+    for job in &mut jobs {
+        job.scopes.sort();
+    }
+    jobs
+}
 
 fn indent(line: &str) -> usize {
     line.len() - line.trim_start_matches(' ').len()
@@ -277,20 +362,7 @@ pub fn check(text: &str) -> Result<(), Problem> {
                 key(entry) == Some("cancel-in-progress") && value(entry) == "false"
             });
         } else if level == 0 && name == "jobs" {
-            let inner = block(&lines, at);
-            let job_level = inner.first().map_or(0, |(level, _)| *level);
-            let mut timed = Vec::new();
-            for (level, entry) in &inner {
-                if *level == job_level {
-                    timed.push(false);
-                } else if *level == job_level + 2
-                    && key(entry) == Some("timeout-minutes")
-                    && let Some(last) = timed.last_mut()
-                {
-                    *last = !value(entry).is_empty();
-                }
-            }
-            jobs = Some(timed);
+            jobs = Some(jobs_of(&lines, at));
         } else if name == "run" {
             let inline = value(body);
             if inline.contains("${{")
@@ -311,9 +383,41 @@ pub fn check(text: &str) -> Result<(), Problem> {
     if top_permissions.as_deref() != Some("{}") {
         return Err(Problem::Permissions);
     }
-    let all_timed = jobs.is_some_and(|timed| !timed.is_empty() && timed.iter().all(|t| *t));
+    let jobs = jobs.unwrap_or_default();
+    // Only a job with exactly the signing scopes may hold the OIDC token. So the job that runs
+    // adlc-next and writes the pull request never can.
+    let signing_scopes =
+        |job: &Job| {
+            job.scopes.len() == SIGNING_SCOPES.len()
+                && job.scopes.iter().zip(SIGNING_SCOPES).all(
+                    |((scope, level), (want, want_level))| scope == want && level == want_level,
+                )
+        };
+    if jobs.iter().any(|job| job.signing() && !signing_scopes(job)) {
+        return Err(Problem::Permissions);
+    }
+    let all_timed = !jobs.is_empty() && jobs.iter().all(|job| job.timed);
     if !bounded || !all_timed {
         return Err(Problem::Bounds);
+    }
+    let signing: Vec<&Job> = jobs.iter().filter(|job| job.signing()).collect();
+    for job in &signing {
+        let allowed = job.uses.iter().all(|action| {
+            SIGNING_ACTIONS
+                .iter()
+                .any(|prefix| action.starts_with(prefix))
+        });
+        if job.runs || !allowed {
+            return Err(Problem::Signing);
+        }
+    }
+    let signs = signing.iter().any(|job| {
+        job.uses
+            .iter()
+            .any(|action| action.starts_with(ATTEST_ACTION))
+    });
+    if !signs {
+        return Err(Problem::Unsigned);
     }
     Ok(())
 }

@@ -204,19 +204,28 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         if explicit_session || run_id.is_some() {
             return Err(usage(LEARN_FORM));
         }
-        // `learn export` takes no flag. Every other form goes through `learn_args`.
+        // `learn export` takes no flag and `learn verify` takes its own. Every other form goes
+        // through `learn_args`.
         let export = rest.first().is_some_and(|sub| sub == "export");
         if export && rest.len() > 1 {
             return Err(usage(LEARN_FORM));
         }
-        let (propose, retire, open_pr, statement, window) = if export {
+        let verify = if rest.first().is_some_and(|sub| sub == "verify") {
+            Some(learn_verify_args(&rest[1..])?)
+        } else {
+            None
+        };
+        let (propose, retire, open_pr, statement, window) = if export || verify.is_some() {
             (false, false, false, None, learn_window())
         } else {
             learn_args(&rest)?
         };
-        // No eval setup, no engine, no run lock and no model. The report, the export and a dry
-        // run of propose write nothing; --open-pr writes only through the host API.
-        let reply = if export {
+        // No eval setup, no engine, no run lock and no model. The report, the export, verify
+        // and a dry run of propose write nothing; --open-pr writes only through the host API.
+        let reply = if let Some((statement, head)) = verify {
+            crate::learn::verify::verify(&cwd, &statement, &head)
+                .unwrap_or_else(|refusal| refusal.to_json())
+        } else if export {
             crate::learn::export::export(&cwd).unwrap_or_else(|refusal| refusal.to_json())
         } else if retire {
             crate::learn::propose::GitHubHost::from_env(&cwd)
@@ -1181,7 +1190,30 @@ impl crate::approve::Confirm for TerminalConfirm {
 }
 
 const STATS_FORM: &str = "Use adlc-next stats [--json], without --session or --run.";
-const LEARN_FORM: &str = "Use adlc-next learn report [--days N] [--runs N], adlc-next learn propose [--days N] [--runs N] [--open-pr] [--statement FILE], adlc-next learn propose --retire [--open-pr] [--statement FILE], or adlc-next learn export, without --session or --run.";
+const LEARN_FORM: &str = "Use adlc-next learn report [--days N] [--runs N], adlc-next learn propose [--days N] [--runs N] [--open-pr] [--statement FILE], adlc-next learn propose --retire [--open-pr] [--statement FILE], adlc-next learn export, or adlc-next learn verify --statement FILE --head REV, without --session or --run.";
+
+/// The statement file and the pull request head of `learn verify`. Both flags once each.
+fn learn_verify_args(args: &[String]) -> Result<(std::path::PathBuf, String), Usage> {
+    let mut statement = None;
+    let mut head = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let value = args
+            .next()
+            .filter(|value| !value.is_empty() && !value.starts_with('-'));
+        match (arg.as_str(), value) {
+            ("--statement", Some(path)) if statement.is_none() => {
+                statement = Some(std::path::PathBuf::from(path));
+            }
+            ("--head", Some(rev)) if head.is_none() => head = Some(rev.clone()),
+            _ => return Err(usage(LEARN_FORM)),
+        }
+    }
+    match (statement, head) {
+        (Some(statement), Some(head)) => Ok((statement, head)),
+        _ => Err(usage(LEARN_FORM)),
+    }
+}
 
 /// The default window of `learn`, ending now.
 fn learn_window() -> crate::learn::Window {

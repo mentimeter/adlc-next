@@ -53,6 +53,40 @@ fn the_shipped_workflow_holds_the_rules_of_the_contract() {
     assert!(text.contains("learn-retire-statement.json"));
 }
 
+#[test]
+fn only_the_signing_job_holds_the_oidc_token() {
+    let text = ci::current_workflow();
+    let (learn, sign) = text.split_once("\n  sign:\n").unwrap();
+    // The job that runs adlc-next and writes the pull request has no signing scope.
+    assert!(!learn.contains("id-token"));
+    assert!(!learn.contains("attestations:"));
+    assert!(learn.contains("statements: ${{ steps.statements.outputs.found }}"));
+    // The signing job runs after a successful learn job, with only the two signing scopes,
+    // no checkout and no script, and signs both statement files.
+    for needed in [
+        "needs: learn",
+        "if: needs.learn.outputs.statements == 'true'",
+        "      id-token: write\n",
+        "      attestations: write\n",
+        "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
+        "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
+        "subject-path: learn/*-statement.json",
+    ] {
+        assert!(sign.contains(needed), "{needed}");
+    }
+    assert!(!sign.contains("run:"));
+    assert!(!sign.contains("checkout"));
+    assert!(!sign.contains("secrets."));
+    // Both statement names match the signed pattern.
+    for name in ["learn-statement.json", "learn-retire-statement.json"] {
+        assert!(name.ends_with("-statement.json"));
+        assert!(
+            learn.contains(&format!("${{{{ runner.temp }}}}/{name}")),
+            "{name}"
+        );
+    }
+}
+
 struct Repo(adlc_conformance::fixture::Scratch);
 
 impl Repo {
@@ -216,4 +250,14 @@ fn doctor_says_whether_the_learn_job_is_present_and_safe() {
     let line = repo.doctor_line();
     assert!(line.starts_with("learn-ci: warning:"), "{line}");
     assert!(line.contains("(trigger)"), "{line}");
+    // A workflow without the signing job, as an older init wrote it, gets a warning.
+    let (unsigned, _) = ci::current_workflow()
+        .split_once("\n  # Signs the learn statements.")
+        .map(|(head, tail)| (head.to_string(), tail.to_string()))
+        .unwrap();
+    fs::write(repo.workflow(), unsigned).unwrap();
+    let line = repo.doctor_line();
+    assert!(line.starts_with("learn-ci: warning:"), "{line}");
+    assert!(line.contains("(unsigned)"), "{line}");
+    assert!(line.contains("adlc-next init --learn-ci"), "{line}");
 }

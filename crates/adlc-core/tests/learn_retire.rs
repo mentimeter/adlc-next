@@ -769,3 +769,203 @@ fn ledger_line(line: &Value) -> String {
     })
     .to_string()
 }
+
+/// Builds the head commit of a learn pull request from its draft, as the host would: one
+/// commit on the draft's base. The default branch does not move.
+fn pull_head(repo: &Repo, draft: &Draft) -> String {
+    let dir = &repo.dir;
+    let base = git(dir, &["rev-parse", "HEAD"]);
+    assert_eq!(base, draft.base);
+    for (path, text) in &draft.files {
+        let at = dir.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for path in &draft.deleted {
+        std::fs::remove_file(dir.join(path)).unwrap();
+    }
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "--quiet", "-m", &draft.message]);
+    let head = git(dir, &["rev-parse", "HEAD"]);
+    git(dir, &["reset", "--quiet", "--hard", &base]);
+    head
+}
+
+/// Adds one commit on `head` that changes `path`, as a person who pushes to the learn branch.
+fn push_on(repo: &Repo, head: &str, path: &str, text: &str) -> String {
+    let dir = &repo.dir;
+    let base = git(dir, &["rev-parse", "HEAD"]);
+    git(dir, &["checkout", "--quiet", "--detach", head]);
+    std::fs::write(dir.join(path), text).unwrap();
+    git(dir, &["commit", "--quiet", "-am", "Edit the learn branch"]);
+    let pushed = git(dir, &["rev-parse", "HEAD"]);
+    git(dir, &["checkout", "--quiet", "--detach", &base]);
+    pushed
+}
+
+#[test]
+fn learn_verify_binds_the_statement_to_the_pull_request() {
+    use adlc_core::learn::verify;
+    let mut repo = learned_rule("learn-verify");
+    repo.clean_runs(10);
+    let outside = support::scratch_repo("learn-verify-out");
+
+    // A retire pull request deletes files, so its statement holds null contents.
+    let retire_statement = outside.path.join("retire-statement.json");
+    let reply = repo
+        .retire_with(true, Some(retire_statement.clone()))
+        .unwrap();
+    let draft = repo.host.opened.borrow_mut().pop().unwrap();
+    assert!(!draft.deleted.is_empty());
+    let head = pull_head(&repo, &draft);
+    let before = repo.state();
+    let verified = verify::verify(&repo.dir, &retire_statement, &head).unwrap();
+    assert_eq!(verified["ok"], true);
+    assert_eq!(verified["statementDigest"], reply["statementDigest"]);
+    assert_eq!(verified["branch"], draft.branch.as_str());
+    assert_eq!(verified["base"], draft.base.as_str());
+    assert_eq!(verified["head"], head.as_str());
+    assert_eq!(verified["inputDigest"], reply["inputDigest"]);
+    assert_eq!(verified["signature"]["checked"], false);
+    assert!(
+        verified["signature"]["check"]
+            .as_str()
+            .unwrap()
+            .starts_with("gh attestation verify ")
+    );
+    assert_eq!(repo.state(), before, "verify changes nothing");
+
+    fn refused(repo: &Repo, statement: &Path, head: &str) -> &'static str {
+        adlc_core::learn::verify::verify(&repo.dir, statement, head)
+            .unwrap_err()
+            .code
+    }
+    // A later push to the learn branch breaks the binding.
+    let pushed = push_on(&repo, &head, propose::LEDGER_PATH, "{}\n");
+    assert_eq!(refused(&repo, &retire_statement, &pushed), "learn-verify");
+    // So does one commit on the same base with other contents.
+    let other = Draft {
+        files: vec![(propose::LEDGER_PATH.into(), "{}\n".into())],
+        ..draft.clone()
+    };
+    let other_head = pull_head(&repo, &other);
+    assert_eq!(
+        refused(&repo, &retire_statement, &other_head),
+        "learn-verify"
+    );
+    // And a commit that is not on the statement's base.
+    let base_parent = git(&repo.dir, &["rev-parse", "HEAD~1"]);
+    assert_eq!(
+        refused(&repo, &retire_statement, &base_parent),
+        "learn-verify"
+    );
+
+    // A statement that is not in its stored form, or that someone edited, is refused.
+    let stored = std::fs::read_to_string(&retire_statement).unwrap();
+    let value: Value = serde_json::from_str(&stored).unwrap();
+    let pretty = outside.path.join("pretty.json");
+    std::fs::write(
+        &pretty,
+        serde_json::to_string_pretty(&value).unwrap() + "\n",
+    )
+    .unwrap();
+    assert_eq!(refused(&repo, &pretty, &head), "learn-verify");
+    for (pointer, forged) in [
+        (
+            "/predicate/inputDigest",
+            json!(format!("sha256:{}", "0".repeat(64))),
+        ),
+        ("/predicate/base", json!(base_parent)),
+        ("/predicate/ledger", Value::Null),
+        ("/predicate/proposal", Value::Null),
+        ("/predicate/proposal/branch", json!("main")),
+        ("/predicateType", json!("https://example.test/other/v1")),
+    ] {
+        let mut edited = value.clone();
+        *edited.pointer_mut(pointer).unwrap() = forged;
+        let path = outside.path.join("edited.json");
+        std::fs::write(&path, format!("{edited}\n")).unwrap();
+        assert_eq!(refused(&repo, &path, &head), "learn-verify", "{pointer}");
+    }
+    assert_eq!(
+        refused(&repo, &outside.path.join("absent.json"), &head),
+        "learn-verify"
+    );
+    assert_eq!(
+        refused(&repo, &retire_statement, "--output=x"),
+        "learn-verify"
+    );
+    assert_eq!(
+        refused(&repo, &retire_statement, "no-such-commit"),
+        "learn-verify"
+    );
+
+    // A propose statement binds its own pull request and no other.
+    repo.run("acme/app#3", &[("security", "src/api")]);
+    repo.run("acme/app#3", &[("security", "src/api")]);
+    repo.run("acme/app#4", &[("security", "src/api")]);
+    let propose_statement = outside.path.join("propose-statement.json");
+    propose::propose(
+        &repo.dir,
+        Options {
+            window: Window {
+                days: learn::DEFAULT_DAYS,
+                runs: learn::DEFAULT_RUNS,
+                now: now(),
+            },
+            open_pr: true,
+            statement: Some(propose_statement.clone()),
+        },
+        &repo.host,
+    )
+    .unwrap();
+    let draft = repo.host.opened.borrow_mut().pop().unwrap();
+    let head = pull_head(&repo, &draft);
+    let verified = verify::verify(&repo.dir, &propose_statement, &head).unwrap();
+    assert_eq!(verified["branch"], draft.branch.as_str());
+    assert_eq!(refused(&repo, &retire_statement, &head), "learn-verify");
+}
+
+#[test]
+fn the_cli_checks_learn_verify_flags() {
+    let scratch = support::scratch_repo("learn-verify-cli");
+    let dir = &scratch.path;
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+            .arg("learn")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap()
+    };
+    for args in [
+        &["verify"][..],
+        &["verify", "--statement", "s.json"],
+        &["verify", "--head", "HEAD"],
+        &["verify", "--statement", "s.json", "--head"],
+        &[
+            "verify",
+            "--statement",
+            "a",
+            "--statement",
+            "b",
+            "--head",
+            "HEAD",
+        ],
+        &[
+            "verify",
+            "--statement",
+            "s.json",
+            "--head",
+            "HEAD",
+            "--open-pr",
+        ],
+        &["propose", "--head", "HEAD"],
+    ] {
+        assert_eq!(run(args).status.code(), Some(2), "{args:?}");
+    }
+    let out = run(&["verify", "--statement", "absent.json", "--head", "HEAD"]);
+    assert_eq!(out.status.code(), Some(1));
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["refusal"]["code"], "learn-verify", "{reply}");
+}

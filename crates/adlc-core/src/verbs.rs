@@ -298,15 +298,18 @@ pub const VERBS: &[Verb] = &[
             flag("--open-pr"),
             flag("--retire"),
             valued("--statement", Values::Free),
+            valued("--head", Values::Free),
         ],
-        args: &[Values::Fixed(&["report", "propose", "export"])],
+        args: &[Values::Fixed(&["report", "propose", "export", "verify"])],
         help: "  learn report [--days N] [--runs N]
                           count recurring finding fingerprints in merged, certified runs (read-only)
   learn propose [--days N] [--runs N] [--open-pr] [--statement FILE]
                           propose lint rules, review rules and agent notes from approved runs; a dry run unless --open-pr
   learn propose --retire [--open-pr] [--statement FILE]
                           propose to retire learnings that no longer earn their keep; a dry run unless --open-pr
-  learn export            print the merged learnings of the default branch as portable JSON (read-only)",
+  learn export            print the merged learnings of the default branch as portable JSON (read-only)
+  learn verify --statement FILE --head REV
+                          check that a learn statement binds the learn pull request at REV (read-only)",
     },
     Verb {
         name: "stats",

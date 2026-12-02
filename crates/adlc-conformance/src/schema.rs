@@ -1740,6 +1740,8 @@ pub const SPECS: &[Spec] = &[
                     "token",
                     "credentials",
                     "bounds",
+                    "signing",
+                    "unsigned",
                 ]),
             ),
         ],

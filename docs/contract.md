@@ -3846,7 +3846,9 @@ The learn statement records what one proposal read. It follows the in-toto state
 - `--statement FILE` writes the stored bytes to a new file. The file must not exist, and its folder must be outside
   the working tree. So the checkout still does not change.
 - The file is written before the pull request opens. A failed open still leaves the record of what was read.
-- The statement is not signed. The CI job keeps it with the workflow run.
+- The CI job keeps each statement with the workflow run and signs it with a GitHub artifact attestation (see "The
+  learn job in CI" below). `adlc-next learn verify` checks that a statement binds a learn pull request (see "Verify a
+  learn pull request" below).
 
 ##### The learn job in CI
 
@@ -3864,6 +3866,17 @@ The job runs once a week and when a person starts it. It runs in the repository'
    (`learn-pr-open`) ends that step without an error. Any other refusal fails the job.
 4. It checks each statement file against the `statementDigest` of its reply. It uploads the report, each reply and
    each statement as an artifact of the workflow run.
+5. When the learn job succeeds and wrote a statement, a second job, `sign`, signs each statement file. It uses
+   `actions/attest-build-provenance`, a keyless Sigstore signature with the workflow's OIDC identity. The attestation
+   names the repository, the workflow file, the commit and the run. No key or secret is stored.
+
+The `sign` job is the only job that holds the OIDC token. GitHub grants permissions to a job, not to a step, so the
+token is kept in a job of its own. That job checks out no code, runs no script and runs no adlc-next code. It only
+downloads the artifact and signs the statement files.
+
+- A failed learn job leaves its statements unsigned. So a learn pull request from a failed job does not verify.
+- Artifact attestations need a public repository, or GitHub Enterprise Cloud for a private or internal repository.
+  Without them the `sign` job fails, and the learn pull requests of that run do not verify.
 
 Only one learn pull request is open at a time. So in a week where `learn propose` opens a pull request, the retire
 step finds it open and waits for a later week.
@@ -3873,14 +3886,17 @@ The safety check reads the workflow text. `init` writes a file that passes it, a
 | Code | Rule |
 |---|---|
 | `trigger` | The only triggers are `schedule` and `workflow_dispatch`. The text never names `pull_request_target` |
-| `permissions` | Top-level `permissions: {}`. A job asks only for `contents`, `pull-requests` and `issues`, each `read` or `write` |
+| `permissions` | Top-level `permissions: {}`. A job asks only for `contents`, `pull-requests` and `issues`, each `read` or `write`. Only a signing job asks for `id-token` or `attestations`, and it asks for exactly `id-token: write` and `attestations: write` |
 | `unpinned` | Each `uses:` names `owner/repo@` and a full commit SHA |
 | `run-interpolation` | No `${{` expression in a `run:` script. Values reach a script through `env:` |
 | `token` | No secret other than `GITHUB_TOKEN` |
 | `credentials` | Each `actions/checkout` sets `persist-credentials: false`. An auth header goes to one git command with `git -c`, never into the git config, and no credential helper is stored |
 | `bounds` | Top-level `concurrency` with `cancel-in-progress: false`, and `timeout-minutes` on each job |
+| `signing` | A signing job has no `run:` step. Its only actions are `actions/download-artifact` and `actions/attest-build-provenance` |
+| `unsigned` | A signing job uses `actions/attest-build-provenance` |
 
-- The job asks for `contents: write`, `pull-requests: write` and `issues: write`, which `--open-pr` needs.
+- The learn job asks for `contents: write`, `pull-requests: write` and `issues: write`, which `--open-pr` needs.
+- The `sign` job asks for `id-token: write` and `attestations: write`, which the attestation needs.
 - The repository setting that allows GitHub Actions to create pull requests must be on.
 - The [CI vectors](../conformance/vectors/learn/ci.jsonl) pin the safety check.
 
@@ -4044,6 +4060,40 @@ Each learning has exactly these fields:
   that breaks the schema refuses `learn-export`. Each exits 1. Any argument after `export` exits 2.
 - The [export vectors](../conformance/vectors/learn/export.jsonl) pin which learnings are exported, the counts and the
   schema check.
+
+#### Verify a learn pull request: `adlc-next learn verify`
+
+`adlc-next learn verify --statement FILE --head REV` checks that a learn statement binds a learn pull request. `FILE`
+is a statement from the artifact of the learn job's run. `REV` is the head commit of the pull request. The check is
+read-only. It reads the statement file and the git objects of this repository, and asks no host and no model.
+
+A reviewer checks a learn pull request in three steps:
+
+1. Download the artifact `adlc-next-learn` of the run that opened the pull request.
+2. Check the signature: `gh attestation verify FILE --repo OWNER/REPO --signer-workflow
+   OWNER/REPO/.github/workflows/adlc-learn.yml`. This proves that the learn workflow of this repository wrote the file.
+3. Fetch the head, such as with `git fetch origin pull/<number>/head`, and run
+   `adlc-next learn verify --statement FILE --head FETCH_HEAD`. Then compare `branch` in the reply with the branch of
+   the pull request.
+
+`learn verify` does not check the signature. Step 2 does. Each check below must hold, or the command refuses
+`learn-verify` and exits 1:
+
+| Check | Rule |
+|---|---|
+| Stored form | The file is the stored bytes of a statement: compact JSON with sorted keys and one newline, at most 1 MiB |
+| Shape | `_type`, `predicateType` and one subject `learn-input` whose digest is `predicate.inputDigest` |
+| Proposal | `predicate.proposal` is not `null`, and its branch starts with `adlc-learn/` |
+| Base | `REV` is a commit with exactly one parent, and that parent is `predicate.base` |
+| Ledger | The SHA-256 of the ledger text of the base, or `null` without a ledger, equals `predicate.ledger` |
+| Files | Each path that changes from the base to `REV` maps to its contents at `REV`, or `null` when deleted. The SHA-256 of that JSON object equals `predicate.proposal.files` |
+
+The reply has these fields:
+
+- `ok`, `statementDigest`, `base`, `head`, `branch`, `inputDigest`, `files` (the count of changed paths) and `tool`.
+- `signature`: `{checked: false, check}`. `check` is the `gh attestation verify` command of step 2.
+
+A missing flag, a repeated flag or any other argument exits 2.
 
 #### Check yield: `adlc-next stats`
 
