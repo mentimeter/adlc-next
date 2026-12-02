@@ -337,7 +337,7 @@ fn check_sentence(category: &str) -> String {
     }
 }
 
-fn plural(count: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
@@ -566,6 +566,8 @@ pub struct Draft {
     pub message: String,
     /// Each file's path and full new contents.
     pub files: Vec<(String, String)>,
+    /// The files that the pull request deletes. Only a retire pull request deletes files.
+    pub deleted: Vec<String>,
 }
 
 /// The options of `learn propose`.
@@ -587,7 +589,7 @@ fn statement_refusal(message: impl Into<String>) -> Refusal {
 
 /// Writes the stored statement to a new file outside the working tree. The local checkout
 /// never changes.
-fn write_statement(top: &Path, path: &Path, stored: &str) -> Result<(), Refusal> {
+pub(crate) fn write_statement(top: &Path, path: &Path, stored: &str) -> Result<(), Refusal> {
     use std::io::Write as _;
     let absolute = std::env::current_dir()
         .map_err(|e| statement_refusal(format!("Cannot read the working folder: {e}.")))?
@@ -653,7 +655,7 @@ pub(crate) fn base_file(
 }
 
 /// Whether `bucket` is a real folder of the base commit, not a file or a symlink.
-fn base_folder(top: &Path, base: &str, bucket: &str) -> bool {
+pub(crate) fn base_folder(top: &Path, base: &str, bucket: &str) -> bool {
     if bucket == "." {
         return true;
     }
@@ -666,7 +668,7 @@ fn base_folder(top: &Path, base: &str, bucket: &str) -> bool {
     })
 }
 
-fn ledger_refusal(line: usize, why: &str) -> Refusal {
+pub(crate) fn ledger_refusal(line: usize, why: &str) -> Refusal {
     Refusal::new(
         "learn-ledger",
         format!(
@@ -676,21 +678,9 @@ fn ledger_refusal(line: usize, why: &str) -> Refusal {
     )
 }
 
-/// Reads and checks the base ledger.
+/// Reads and checks the base ledger: the learnings that no `retired` line retires.
 fn read_ledger(text: &str) -> Result<Vec<Learning>, Refusal> {
-    let mut out = Vec::new();
-    for (at, line) in text.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let learning: Learning =
-            serde_json::from_str(line).map_err(|_| ledger_refusal(at + 1, "not the schema"))?;
-        if let Some(why) = learning.problem() {
-            return Err(ledger_refusal(at + 1, why));
-        }
-        out.push(learning);
-    }
-    Ok(out)
+    Ok(super::retire::parse_ledger(text)?.active())
 }
 
 /// The ledger text of a commit, or `None` when the commit has no ledger.
@@ -714,7 +704,7 @@ fn skip(candidate: &Candidate, reason: &str) -> Value {
 }
 
 /// The base branch name of the default branch reference.
-fn base_branch(top: &Path, base_ref: &str) -> Option<String> {
+pub(crate) fn base_branch(top: &Path, base_ref: &str) -> Option<String> {
     let full = if base_ref == "refs/remotes/origin/HEAD" {
         crate::git::git(top, &["symbolic-ref", "--quiet", base_ref])
             .ok()?
@@ -792,8 +782,18 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
 
     let base_ledger = base_file(top, &base, LEDGER_PATH).map_err(|why| ledger_refusal(0, why))?;
     let ledger_text = base_ledger.clone().unwrap_or_default();
-    let ledger = read_ledger(&ledger_text)?;
-    let learned: BTreeSet<_> = ledger.iter().map(|l| l.fingerprint.as_str()).collect();
+    let ledger = super::retire::parse_ledger(&ledger_text)?;
+    let learned: BTreeSet<_> = ledger
+        .learnings
+        .iter()
+        .map(|l| l.fingerprint.as_str())
+        .collect();
+    // A retired learning is never proposed again by the job. A person may propose it by hand.
+    let retired: BTreeSet<_> = ledger
+        .retired
+        .iter()
+        .map(|r| r.fingerprint.as_str())
+        .collect();
 
     // The new contents of each touched file, from the base.
     let mut files: BTreeMap<String, (Option<String>, String)> = BTreeMap::new();
@@ -801,6 +801,10 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
     let mut notes = Vec::new();
     let mut skipped = Vec::new();
     for candidate in candidates(&approved) {
+        if retired.contains(candidate.fingerprint.as_str()) {
+            skipped.push(skip(&candidate, "retired"));
+            continue;
+        }
         if learned.contains(candidate.fingerprint.as_str()) {
             skipped.push(skip(&candidate, "already-learned"));
             continue;
@@ -1032,6 +1036,10 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
         .iter()
         .map(|(path, (_, new))| (path.clone(), new.clone()))
         .collect();
+    let hashed: BTreeMap<String, Option<String>> = new_files
+        .iter()
+        .map(|(path, text)| (path.clone(), Some(text.clone())))
+        .collect();
     let statement = super::ci::statement(&super::ci::Inputs {
         base: &base,
         days: window.days,
@@ -1044,7 +1052,7 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
             .collect(),
         counted: counted.len(),
         input_digest: &input_digest,
-        proposal: (!learnings.is_empty()).then_some((branch.as_str(), &new_files)),
+        proposal: (!learnings.is_empty()).then_some((branch.as_str(), &hashed)),
     });
     let stored = super::ci::stored(&statement);
     reply["statement"] = statement;
@@ -1077,6 +1085,7 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
         body,
         message: format!("{title}\n\nInput digest: {input_digest}\n"),
         files: new_files.into_iter().collect(),
+        deleted: vec![],
     };
     let (number, url) = host.open_pull(&draft)?;
     reply["opened"] = json!({"number": number, "url": url});
@@ -1314,6 +1323,10 @@ impl Host for GitHubHost {
                 Some(&json!({"content": content, "encoding": "utf-8"})),
             )?;
             tree.push(json!({"path": path, "mode": "100644", "type": "blob", "sha": sha(&blob)?}));
+        }
+        for path in &draft.deleted {
+            // A null object id removes the path from the new tree.
+            tree.push(json!({"path": path, "mode": "100644", "type": "blob", "sha": null}));
         }
         let tree = self.call(
             "POST",

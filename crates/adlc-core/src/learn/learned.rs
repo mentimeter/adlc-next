@@ -87,11 +87,16 @@ pub fn gate_setting(config: Option<&[u8]>) -> Result<Gate, Refusal> {
     let learn = learn
         .as_object()
         .ok_or_else(|| bad_config("learn in .adlc/config.json is not an object."))?;
-    if let Some(key) = learn.keys().find(|key| key.as_str() != "gate") {
+    if let Some(key) = learn
+        .keys()
+        .find(|key| !["gate", "retire"].contains(&key.as_str()))
+    {
         return Err(bad_config(format!(
             "learn.{key} in .adlc/config.json is not a known key."
         )));
     }
+    // A bad retire setting refuses here too, so every reader of the learn section agrees.
+    super::retire::settings(Some(bytes))?;
     match learn.get("gate").map(Value::as_str) {
         None | Some(Some("off")) => Ok(Gate::Off),
         Some(Some("high")) => Ok(Gate::High),
@@ -271,7 +276,7 @@ impl<'a> From<&'a Learning> for Tracked<'a> {
     }
 }
 
-fn recurs_for(tracked: &Tracked, fp: &Fingerprint) -> bool {
+pub(crate) fn recurs_for(tracked: &Tracked, fp: &Fingerprint) -> bool {
     match tracked.form {
         Form::ReviewRule | Form::LintRule => fp.outcome.recurs() && fp.id == tracked.fingerprint,
         Form::AgentsNote => {

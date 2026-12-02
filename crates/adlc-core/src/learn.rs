@@ -19,6 +19,7 @@ use std::path::Path;
 pub mod ci;
 pub mod learned;
 pub mod propose;
+pub mod retire;
 pub mod sanitize;
 
 /// The schema of the `findings` evidence entry.

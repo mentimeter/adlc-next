@@ -204,10 +204,21 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         if explicit_session || run_id.is_some() {
             return Err(usage(LEARN_FORM));
         }
-        let (propose, open_pr, statement, window) = learn_args(&rest)?;
+        let (propose, retire, open_pr, statement, window) = learn_args(&rest)?;
         // No eval setup, no engine, no run lock and no model. The report and a dry run of
         // propose write nothing; --open-pr writes only through the host API.
-        let reply = if propose {
+        let reply = if retire {
+            crate::learn::propose::GitHubHost::from_env(&cwd)
+                .and_then(|host| {
+                    let options = crate::learn::retire::Options {
+                        open_pr,
+                        statement,
+                        now: window.now,
+                    };
+                    crate::learn::retire::retire(&cwd, options, &host)
+                })
+                .unwrap_or_else(|refusal| refusal.to_json())
+        } else if propose {
             crate::learn::propose::GitHubHost::from_env(&cwd)
                 .and_then(|host| {
                     let options = crate::learn::propose::Options {
@@ -1061,14 +1072,25 @@ impl crate::approve::Confirm for TerminalConfirm {
 }
 
 const STATS_FORM: &str = "Use adlc-next stats [--json], without --session or --run.";
-const LEARN_FORM: &str = "Use adlc-next learn report [--days N] [--runs N], or adlc-next learn propose [--days N] [--runs N] [--open-pr] [--statement FILE], without --session or --run.";
+const LEARN_FORM: &str = "Use adlc-next learn report [--days N] [--runs N], adlc-next learn propose [--days N] [--runs N] [--open-pr] [--statement FILE], or adlc-next learn propose --retire [--open-pr] [--statement FILE], without --session or --run.";
 
-/// The subcommand, `--open-pr`, `--statement` and the window of `learn`. Each flag at most
-/// once, each number a whole number above 0. Only `propose` takes `--open-pr` and `--statement`.
+/// The subcommand, `--retire`, `--open-pr`, `--statement` and the window of `learn`. Each flag
+/// at most once, each number a whole number above 0. Only `propose` takes `--retire`,
+/// `--open-pr` and `--statement`. `--retire` reads its window from the base config, so it takes
+/// no `--days` or `--runs`.
 #[allow(clippy::type_complexity)]
 fn learn_args(
     args: &[String],
-) -> Result<(bool, bool, Option<std::path::PathBuf>, crate::learn::Window), Usage> {
+) -> Result<
+    (
+        bool,
+        bool,
+        bool,
+        Option<std::path::PathBuf>,
+        crate::learn::Window,
+    ),
+    Usage,
+> {
     let mut window = crate::learn::Window {
         days: crate::learn::DEFAULT_DAYS,
         runs: crate::learn::DEFAULT_RUNS,
@@ -1085,19 +1107,22 @@ fn learn_args(
         _ => return Err(usage(LEARN_FORM)),
     };
     let mut open_pr = false;
+    let mut retire = false;
     let mut statement = None;
     let mut flags = Vec::new();
     let mut args = rest.iter();
     while let Some(arg) = args.next() {
         if propose && arg == "--open-pr" && !open_pr {
             open_pr = true;
+        } else if propose && arg == "--retire" && !retire {
+            retire = true;
         } else if propose && arg == "--statement" && statement.is_none() {
             let path = args
                 .next()
                 .filter(|path| !path.is_empty() && !path.starts_with('-'))
                 .ok_or_else(|| usage(&format!("--statement needs a file. {LEARN_FORM}")))?;
             statement = Some(std::path::PathBuf::from(path));
-        } else if arg == "--open-pr" || arg == "--statement" {
+        } else if arg == "--open-pr" || arg == "--statement" || arg == "--retire" {
             return Err(usage(LEARN_FORM));
         } else {
             flags.push(arg.clone());
@@ -1128,10 +1153,10 @@ fn learn_args(
         }
         rest = tail;
     }
-    if !rest.is_empty() {
+    if !rest.is_empty() || (retire && !flags.is_empty()) {
         return Err(usage(LEARN_FORM));
     }
-    Ok((propose, open_pr, statement, window))
+    Ok((propose, retire, open_pr, statement, window))
 }
 
 fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> Result<i32, Usage> {
