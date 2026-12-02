@@ -3525,7 +3525,7 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
                 &[
                     req(
                         "hook",
-                        Ty::OneOf(&["session-start", "pre-tool-use", "stop"]),
+                        Ty::OneOf(&["session-start", "pre-tool-use", "post-tool-use", "stop"]),
                     ),
                     req("input", Ty::Obj),
                     opt("env", Ty::Obj),
