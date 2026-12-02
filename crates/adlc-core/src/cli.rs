@@ -221,6 +221,38 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         println!("{}", adlc_evidence::scrub(&reply.to_string(), &known));
         return Ok(if reply["ok"] == true { 0 } else { 1 });
     }
+    if verb == "stats" {
+        let json = match rest.as_slice() {
+            [] => false,
+            [flag] if flag == "--json" => true,
+            _ => return Err(usage(STATS_FORM)),
+        };
+        if explicit_session || run_id.is_some() {
+            return Err(usage(STATS_FORM));
+        }
+        // No eval setup, no engine, no run lock and no model. Stats only reads.
+        let reply = crate::stats::stats(&cwd).unwrap_or_else(|refusal| refusal.to_json());
+        let known = adlc_evidence::known_from_env();
+        let known: Vec<_> = known.iter().map(String::as_str).collect();
+        let ok = reply["ok"] == true;
+        if json {
+            println!("{}", adlc_evidence::scrub(&reply.to_string(), &known));
+        } else if ok {
+            print!(
+                "{}",
+                adlc_evidence::scrub(&crate::stats::render(&reply), &known)
+            );
+        } else {
+            let refusal = &reply["refusal"];
+            let text = format!(
+                "adlc-next: {} {}",
+                refusal["message"].as_str().unwrap_or_default(),
+                refusal["next"].as_str().unwrap_or_default()
+            );
+            eprintln!("{}", adlc_evidence::scrub(&text, &known));
+        }
+        return Ok(if ok { 0 } else { 1 });
+    }
     if verb == "update" {
         if explicit_session || run_id.is_some() {
             return Err(usage(
@@ -1010,6 +1042,7 @@ impl crate::approve::Confirm for TerminalConfirm {
     }
 }
 
+const STATS_FORM: &str = "Use adlc-next stats [--json], without --session or --run.";
 const LEARN_FORM: &str = "Use adlc-next learn report [--days N] [--runs N], or adlc-next learn propose [--days N] [--runs N] [--open-pr], without --session or --run.";
 
 /// The subcommand, `--open-pr` and the window of `learn`. Each flag at most once, each

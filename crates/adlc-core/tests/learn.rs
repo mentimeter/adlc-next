@@ -1,4 +1,4 @@
-//! Finding fingerprints (contract §9.2) and the read-only `learn report` (§7.1).
+//! Finding fingerprints (contract §9.2), the read-only `learn report` and `stats` (§7.1).
 mod support;
 
 use adlc_conformance::vectors;
@@ -365,4 +365,219 @@ fn collect_reads_verdicts_and_survivors_without_text() {
     let bytes = serde_json::to_string(&record).unwrap();
     assert!(!bytes.contains("Ignore"), "{bytes}");
     assert!(!bytes.contains("R1-"), "{bytes}");
+}
+
+#[test]
+fn stats_vectors_pass() {
+    let cases = vectors::load("run-state/stats.jsonl").unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let v = &case.value;
+        let spends: Vec<_> = v["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .map(|(index, lines)| adlc_core::stats::RunSpend {
+                run: format!("runs/r{}", index + 1),
+                file: format!("r{}/spend.jsonl", index + 1).into(),
+                text: lines
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|line| format!("{}\n", line.as_str().unwrap()))
+                    .collect(),
+            })
+            .collect();
+        let result = adlc_core::stats::tally(&spends);
+        if let Some(bad) = v["expect"].get("bad") {
+            let refusal = result.expect_err(&case.at());
+            assert_eq!(refusal.code, "stats-bad-spend", "{}", case.at());
+            let want = format!("Line {} of r{}/spend.jsonl ", bad["line"], bad["run"]);
+            assert!(
+                refusal.message.starts_with(&want),
+                "{}: {}",
+                case.at(),
+                refusal.message
+            );
+        } else {
+            let rows: Vec<Value> = result
+                .unwrap_or_else(|r| panic!("{}: {}", case.at(), r.message))
+                .iter()
+                .map(|row| {
+                    json!({"check": row.check, "runs": row.runs, "calls": row.calls,
+                        "costUsd": row.cost_usd, "costComplete": row.cost_complete,
+                        "items": row.items, "unusable": row.unusable})
+                })
+                .collect();
+            assert_eq!(json!(rows), v["expect"]["rows"], "{}", case.at());
+        }
+    }
+}
+
+fn stats(dir: &Path, args: &[&str]) -> (i32, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+        .arg("stats")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+fn spend_line(check: Option<(&str, Option<u64>)>, cost: f64) -> String {
+    let mut line = json!({"step":"premortem","role":"premortem","model":"m","family":"f",
+        "tokens_in":10,"tokens_out":5,"cost_usd":cost});
+    if let Some((id, items)) = check {
+        line["check"] = json!(id);
+        line["items"] = json!(items);
+    }
+    format!("{line}\n")
+}
+
+/// Every file under `dir`, with its bytes.
+fn tree(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(tree(&path));
+        } else {
+            out.push((path.clone(), std::fs::read(&path).unwrap()));
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn stats_with_no_lines_says_no_check_has_run() {
+    let dir = support::scratch_repo("stats-empty");
+    let dir = &dir.path;
+    let (code, out, err) = stats(dir, &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("no check has run\n"), "{out}");
+    assert!(
+        out.contains("recurring findings: not available (learn-no-base)"),
+        "{out}"
+    );
+    // A run folder with only plain calls still has no check.
+    let run = dir.join(".git/adlc-next/runs/T-1");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(run.join("spend.jsonl"), spend_line(None, 0.5)).unwrap();
+    let (code, out, _) = stats(dir, &[]);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("no check has run\n"), "{out}");
+    let (code, out, _) = stats(dir, &["--json"]);
+    assert_eq!(code, 0);
+    let reply: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["runsRead"], 1);
+    assert_eq!(reply["checks"], json!([]));
+    assert_eq!(reply["findings"], json!({"unavailable": "learn-no-base"}));
+}
+
+#[test]
+fn stats_sums_runs_and_archive_and_only_reads() {
+    let dir = support::scratch_repo("stats-rows");
+    let dir = &dir.path;
+    std::fs::write(dir.join("README.md"), "Synthetic\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "--quiet", "-m", "Base"]);
+    git(dir, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+    let base = dir.join(".git/adlc-next");
+    for (folder, text) in [
+        (
+            "runs/T-1",
+            spend_line(Some(("premortem", Some(2))), 0.25) + &spend_line(None, 1.0),
+        ),
+        ("runs/T-2", String::new()),
+        (
+            "archive/T-3",
+            spend_line(Some(("premortem", Some(1))), 0.5)
+                + &spend_line(Some(("premortem", None)), 0.25),
+        ),
+    ] {
+        std::fs::create_dir_all(base.join(folder)).unwrap();
+        std::fs::write(base.join(folder).join("spend.jsonl"), text).unwrap();
+    }
+    // A run folder without a spend file and a loose lock file add nothing.
+    std::fs::create_dir_all(base.join("runs/T-4")).unwrap();
+    std::fs::write(base.join("runs/T-4.lock"), "").unwrap();
+    let before = tree(&dir.join(".git"));
+
+    let (code, out, err) = stats(dir, &[]);
+    assert_eq!(code, 0, "{err}");
+    let mut lines = out.lines();
+    assert_eq!(
+        lines.next().unwrap().split_whitespace().collect::<Vec<_>>(),
+        ["check", "runs", "calls", "cost_usd", "items", "acted_on"]
+    );
+    assert_eq!(
+        lines.next().unwrap().split_whitespace().collect::<Vec<_>>(),
+        ["premortem", "2", "3", "1.0000", "3", "-"]
+    );
+    assert!(
+        out.contains("recurring findings: 0 clusters, 0 below the threshold, 0 noisy, in 0 merged certified runs"),
+        "{out}"
+    );
+
+    let (code, out, _) = stats(dir, &["--json"]);
+    assert_eq!(code, 0);
+    let reply: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(reply["runsRead"], 3);
+    assert_eq!(
+        reply["checks"],
+        json!([{"check":"premortem","runs":2,"calls":3,"costUsd":1.0,"costComplete":true,
+            "items":3,"unusable":1,"actedOn":null}])
+    );
+    assert_eq!(reply["findings"]["runs"]["scanned"], 0);
+    // Read-only: no file under the git folder changed.
+    assert_eq!(tree(&dir.join(".git")), before);
+}
+
+#[test]
+fn stats_refuses_a_bad_line_a_link_and_bad_flags() {
+    let dir = support::scratch_repo("stats-bad");
+    let dir = &dir.path;
+    for args in [
+        &["--other"][..],
+        &["--json", "--json"],
+        &["x"],
+        &["--run", "T-1"],
+    ] {
+        let (code, _, _) = stats(dir, args);
+        assert_eq!(code, 2, "{args:?}");
+    }
+    let run = dir.join(".git/adlc-next/runs/T-1");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(
+        run.join("spend.jsonl"),
+        spend_line(Some(("premortem", Some(1))), 0.1) + "{\"step\":",
+    )
+    .unwrap();
+    let (code, out, err) = stats(dir, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.is_empty(), "{out}");
+    assert!(err.contains("Line 2 of "), "{err}");
+    assert!(err.contains("T-1/spend.jsonl"), "{err}");
+    let (code, out, _) = stats(dir, &["--json"]);
+    assert_eq!(code, 1);
+    let reply: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(reply["refusal"]["code"], "stats-bad-spend");
+
+    std::fs::remove_dir_all(&run).unwrap();
+    #[cfg(unix)]
+    {
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &run).unwrap();
+        let (code, _, err) = stats(dir, &[]);
+        assert_eq!(code, 1);
+        assert!(err.contains("a link, not a real folder"), "{err}");
+    }
 }

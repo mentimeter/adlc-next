@@ -357,6 +357,67 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "run-state/stats.jsonl",
+        id_prefix: "stats.",
+        fields: &[
+            // The spend files of the runs, in order: each is a list of lines, as text.
+            req("runs", Ty::List),
+            // `rows` for a tally, or `bad` for a refusal.
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for run in v["runs"].as_array().into_iter().flatten() {
+                let lines = run.as_array().ok_or("each run is a list of lines")?;
+                if !lines.iter().all(Value::is_string) {
+                    return Err("each spend line is a string".into());
+                }
+            }
+            check_fields(
+                &v["expect"],
+                &[
+                    // One row per check id, sorted by id.
+                    opt("rows", Ty::List),
+                    // The run, from 1, and its line, from 1, that refuses.
+                    opt("bad", Ty::Obj),
+                ],
+                "expect",
+            )?;
+            match (v["expect"].get("rows"), v["expect"].get("bad")) {
+                (Some(rows), None) => {
+                    for row in rows.as_array().into_iter().flatten() {
+                        // A cost is a number, which no field type holds: check it apart.
+                        let mut rest = row.clone();
+                        let cost = rest.as_object_mut().and_then(|o| o.remove("costUsd"));
+                        if !cost.and_then(|n| n.as_f64()).is_some_and(|n| n >= 0.0) {
+                            return Err(
+                                "expect.rows[].costUsd must be a number, zero or more".into()
+                            );
+                        }
+                        check_fields(
+                            &rest,
+                            &[
+                                req("check", Ty::NonEmptyStr),
+                                req("runs", Ty::Count),
+                                req("calls", Ty::Count),
+                                req("costComplete", Ty::Bool),
+                                req("items", Ty::Count),
+                                req("unusable", Ty::Count),
+                            ],
+                            "expect.rows[]",
+                        )?;
+                    }
+                    Ok(())
+                }
+                (None, Some(bad)) => check_fields(
+                    bad,
+                    &[req("run", Ty::Count), req("line", Ty::Count)],
+                    "expect.bad",
+                ),
+                _ => Err("expect holds rows or bad, not both".into()),
+            }
+        },
+    },
+    Spec {
         file: "run-state/decision-record.jsonl",
         id_prefix: "decision-record.",
         fields: &[
