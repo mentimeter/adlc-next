@@ -5368,12 +5368,15 @@ share.
 |---|---|---|
 | A waiver | `continue` to `not-run-<step>`, for a waivable step whose latest statement is `not-run` and has no waiver | A `not-run-waiver` statement with `Adlc-Actor: policy` and `Adlc-Approver: model` (§9.3). The log gets `not-run-waived` with `by: "policy"`, `approver` and `grant` |
 | A review decision | `accept` at `handover-review` or `handover-second-opinion`, only at a rounds limit that the `handover` gate no longer settles: its round is used, or it is not `policy` | The step passes as after the owner's `accept` (§6, "Review: rounds") |
-| A re-freeze | The stage of a `refreeze-tests` request that passed the core's own checks (§6, "Re-freezing at build") | The confirmed stage, with no page. The answer is `unlock` to `refreeze-unlock` or `accept` to `refreeze-accept` |
+| A re-freeze | The stage of a `refreeze-tests` request that passed the core's own checks (§6, "Re-freezing at build"), only for test files that exist at the run's base | The confirmed stage, with no page. The answer is `unlock` to `refreeze-unlock` or `accept` to `refreeze-accept`. After an accept, the `refreeze` evidence keeps the grant and the cut diff (§9.2) |
 
 - A waiver uses `waiverNotBuilt` only when this version does not build the step and the `not-run` reason is the core's
   own text for it ([`waiver_gate`](../crates/adlc-signals/src/gates.rs)). Every other waiver uses `waiver`.
 - A stop-only review handover, such as a dismissed high finding, stays with a person.
 - A re-freeze request that the model approver does not approve gets the owner's page, as without a policy.
+- The policy never re-freezes a test file that the change itself added: each file must exist at the run's base. Such a
+  request gets the owner's page.
+- An owner's accept clears the policy record of an earlier policy accept.
 
 #### The model approver
 
@@ -9849,6 +9852,7 @@ A `test-first` statement that the core records at `build`, after the owner's con
 | `head` | This statement's subject commit |
 | `files` | The frozen tests that changed, sorted and unique, at least one |
 | `digest` | The change digest of those files between `previous` and `head` |
+| `policy` | Only when the human gate policy accepted the change (§7.2, "Decisions after the plan"): exactly `grant`, the id of the run grant, and `diff`, the nonempty diff of `files` from `previous` to `head` that the model approver read, cut at 6000 characters |
 
 The [re-freeze vectors](../conformance/vectors/evidence/refreeze.jsonl) pin the shape. No other statement carries this
 entry.
@@ -10860,8 +10864,8 @@ Step `review` did not run; a person waived it. Reason: `…`
 ```
 
 For a policy waiver, the line names ``the human gate policy (model, grant `<id>`)`` in place of `a person`. A re-freeze
-whose two stages the policy confirmed names ``the human gate policy's confirmation`` in place of ``the owner's
-confirmation``.
+whose `refreeze` evidence has a `policy` record names ``the human gate policy's confirmation (model, grant `<id>`)``
+in place of ``the owner's confirmation``.
 
 A later statement of the same step replaces the waived one. So a waiver never hides a later `fail`. The
 [gate tests](../crates/adlc-gate/tests/gate.rs) cover each case.
@@ -11012,6 +11016,9 @@ ref and checks them against the statement digest. It then checks, against the st
   any freeze. A frozen test missing at `head` is a finding.
 - `digest` is their change digest.
 - The config and the ticket are the same at both commits.
+- A `policy` record needs each file at the merge base of the change, and its `diff` must equal the gate's own cut diff
+  of `files` from `previous` to `head`. The gate-record must also hold a `refreeze-accept` decision under the same
+  grant that passes "Human gate decisions" above. A missing decision is a violation.
 
 Any failed check is one finding. It names the problem and asks to restart the run, or to freeze the tests again with
 the owner's confirmation at build.

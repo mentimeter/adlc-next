@@ -51,8 +51,8 @@ pub(crate) struct Checked {
     pub existing_work: Option<crate::report::ExistingWork>,
     pub express_approved: bool,
     pub config_only_no_test: bool,
-    /// The owner's reasons for each valid re-freeze of the tests at build.
-    pub refrozen: Vec<String>,
+    /// Each valid re-freeze of the tests at build, with its reason.
+    pub refrozen: Vec<crate::refreeze::Refrozen>,
     /// One comment line per flaky pass at build, in chain order.
     pub flaky: Vec<String>,
     /// The plan approval predates `approved-checks`, so the gate did not
@@ -698,8 +698,37 @@ pub(crate) fn check(
         &mut findings,
     )?
     .into_iter()
-    .map(|reason| secret.scrub(&reason))
-    .collect();
+    .map(|refrozen| crate::refreeze::Refrozen {
+        reason: secret.scrub(&refrozen.reason),
+        grant: refrozen.grant,
+    })
+    .collect::<Vec<_>>();
+    // A re-freeze that the policy accepted needs its own valid `refreeze-accept` decision
+    // in the gate-record, under the same grant.
+    for refrozen in &refrozen {
+        let Some(named) = &refrozen.grant else {
+            continue;
+        };
+        let decided = gate_record.as_ref().is_some_and(|record| {
+            record.decisions.iter().any(|decision| {
+                decision.question == adlc_signals::gates::REFREEZE_ACCEPT
+                    && decision.grant.as_deref() == Some(named.as_str())
+                    && decision_by_grant(
+                        policy,
+                        &changed,
+                        &ids,
+                        grant.as_ref().map(|(id, grant)| (id.as_str(), grant)),
+                        decision,
+                    )
+            })
+        });
+        if !decided {
+            violations.push(format!(
+                "The human gate policy froze the tests again under grant {}, but the gate-record has no refreeze-accept decision that the trusted base and the run's valid grant allow; a person must decide in a new run.",
+                report_name(named)
+            ));
+        }
+    }
     let flaky = crate::flaky::check(reader, top, id, &statements, secret, &mut findings);
     crate::review_eval::check(reader, top, id, base, head, &statements, &mut findings);
     let summary = if existing {

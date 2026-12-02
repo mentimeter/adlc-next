@@ -3,8 +3,15 @@ use crate::{checks, git};
 use adlc_evidence::{Error, RefreezeEvidence, Statement, StepResult};
 use std::path::Path;
 
+/// A valid re-freeze: its reason, and the grant when the human gate policy accepted it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Refrozen {
+    pub reason: String,
+    pub grant: Option<String>,
+}
+
 /// Check each passing `test-first` after the first one against its predecessor.
-/// Returns the owner's reasons of the valid re-freezes, in chain order.
+/// Returns the valid re-freezes, in chain order.
 pub(crate) fn check(
     reader: &dyn git::GitRead,
     top: &Path,
@@ -12,7 +19,7 @@ pub(crate) fn check(
     head: &str,
     statements: &[Statement],
     findings: &mut Vec<String>,
-) -> Result<Vec<String>, Error> {
+) -> Result<Vec<Refrozen>, Error> {
     let freezes: Vec<&Statement> = statements
         .iter()
         .filter(|s| s.predicate.step == "test-first" && s.predicate.result == StepResult::Pass)
@@ -41,7 +48,7 @@ fn commit(statement: &Statement) -> Option<&adlc_evidence::Digest> {
     }
 }
 
-/// `Ok(Ok(reason))` for valid evidence; `Ok(Err(why))` names the problem.
+/// `Ok(Ok(refrozen))` for valid evidence; `Ok(Err(why))` names the problem.
 fn evidence(
     reader: &dyn git::GitRead,
     top: &Path,
@@ -49,7 +56,7 @@ fn evidence(
     head: &str,
     earlier: &Statement,
     later: &Statement,
-) -> Result<Result<String, &'static str>, Error> {
+) -> Result<Result<Refrozen, &'static str>, Error> {
     let Some(bytes) = checks::evidence_blob(reader, top, change.run, later, "refreeze") else {
         return Ok(Err("is missing or does not match the statement"));
     };
@@ -114,5 +121,21 @@ fn evidence(
             return Ok(Err("covers a change to the frozen config or ticket"));
         }
     }
-    Ok(Ok(data.reason))
+    // A policy re-freeze keeps the diff that the model approver read, and never covers
+    // a test file that the change itself added (contract §10).
+    if let Some(policy) = &data.policy {
+        let at_base = adlc_evidence::regular_blobs(top, &merge, &files)?;
+        if files.iter().any(|file| !at_base.contains_key(file)) {
+            return Ok(Err(
+                "lets the human gate policy freeze again a test file that the change added",
+            ));
+        }
+        if adlc_evidence::refreeze_cut_diff(top, &before, &after, &files) != policy.diff {
+            return Ok(Err("has a policy diff that does not match the change"));
+        }
+    }
+    Ok(Ok(Refrozen {
+        reason: data.reason,
+        grant: data.policy.map(|policy| policy.grant),
+    }))
 }

@@ -5576,3 +5576,189 @@ fn review_and_refreeze_decisions_need_a_grant_then_the_model_approver() {
         }
     }
 }
+
+/// A re-freeze of `tests/behavior.rs` whose base holds that test when `at_base`, under a
+/// base that names `refreeze` at `grant` and lists `public`. Returns the fixture and the
+/// earlier `test-first` commit.
+fn policy_refrozen_fixture(public: &str, at_base: bool) -> (Fixture, String) {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc/changes").join(ID)).unwrap();
+    std::fs::create_dir_all(repo.0.join("tests")).unwrap();
+    if at_base {
+        repo.commit(
+            "tests/behavior.rs",
+            "#[test] fn behavior() { assert!(true); }\n",
+        );
+    }
+    let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"autonomous","gates":{"refreeze":"grant"},"grantKeys":[public]}});
+    let base = repo.commit(".adlc/config.json", &config.to_string());
+    let ticket = json!({"schema":"adlc.ticket/1","id":ID,"title":"Synthetic change","request":{"text":"Change behavior","source":{"kind":"test","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"}],"steps":STEPS,"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}}});
+    repo.commit(
+        &format!(".adlc/changes/{ID}/ticket.json"),
+        &ticket.to_string(),
+    );
+    let old_first = repo.commit(
+        "tests/behavior.rs",
+        "#[test] fn behavior() { assert!(false); }\n",
+    );
+    repo.commit("src.rs", "fn answer() -> u8 { 42 }\n");
+    let first = repo.commit(
+        "tests/behavior.rs",
+        "#[test] fn revised_behavior() { assert!(false); }\n",
+    );
+    let head = repo.commit("src.rs", "fn answer() -> u8 { 43 }\n");
+    (
+        Fixture {
+            repo,
+            base,
+            head,
+            first,
+            comments: FakeComments::default(),
+        },
+        old_first,
+    )
+}
+
+/// The chain of a policy re-freeze: `refreeze` evidence with a `policy` record that
+/// `edit` may change, and a certificate with `record` and the run grant.
+fn policy_refrozen_report(
+    f: &Fixture,
+    old_first: &str,
+    run_grant: &serde_json::Value,
+    record: serde_json::Value,
+    edit: impl FnOnce(&mut serde_json::Value),
+    mode: Mode,
+) -> Report {
+    let files = vec!["tests/behavior.rs".to_string()];
+    let diff = refreeze_cut_diff(&f.repo.0, old_first, &f.first, &files);
+    let id = run_grant["id"].as_str().unwrap().to_string();
+    let refreeze = refreeze_evidence(f, old_first, |value| {
+        value["policy"] = json!({"grant":id,"diff":diff});
+        edit(value);
+    });
+    let entry = |name: &str, value: &serde_json::Value| {
+        let mut entry = put_evidence(
+            &f.repo.0,
+            ID,
+            EvidenceKind::TestOutput,
+            value.to_string().as_bytes(),
+        )
+        .unwrap();
+        entry.name = name.into();
+        entry
+    };
+    let closing = vec![entry("gate-record", &record), entry("run-grant", run_grant)];
+    let mut steps = STEPS.to_vec();
+    steps.insert(1, "test-first");
+    f.chain_steps(&steps, true, |index, st| {
+        if index == 0 {
+            st.subject[0].digest = subject(&f.repo.0, old_first, Some(&f.base)).unwrap();
+        }
+        if index == 1 {
+            st.predicate.evidence.push(refreeze.clone());
+        }
+        if st.predicate.step == "certificate" {
+            st.predicate.evidence.extend(closing.clone());
+        }
+    });
+    f.run(mode, &RepoHost, &Secret::new(String::new()))
+}
+
+fn refreeze_accept(id: &str) -> serde_json::Value {
+    floor_record(json!([
+        {"gate":"refreeze","question":"refreeze-accept","answer":"accept","approver":"model","grant":id,"reason":"Fixed the fixture."}
+    ]))
+}
+
+#[test]
+fn a_policy_refreeze_keeps_its_diff_and_names_the_policy() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let grant = run_grant(&key, &grant_file(&["refreeze"]));
+    let id = grant["id"].as_str().unwrap().to_string();
+    let (f, old_first) = policy_refrozen_fixture(&public, true);
+    let report = policy_refrozen_report(
+        &f,
+        &old_first,
+        &grant,
+        refreeze_accept(&id),
+        |_| {},
+        Mode::Enforce,
+    );
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    assert!(
+        report.text.contains(&format!(
+            "Frozen tests changed at build with the human gate policy's confirmation (model, grant `{id}`). Reason: `{REFREEZE_REASON}`"
+        )),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn a_policy_refreeze_needs_its_decision_its_diff_and_a_test_from_the_base() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let grant = run_grant(&key, &grant_file(&["refreeze"]));
+    let id = grant["id"].as_str().unwrap().to_string();
+    // Without its decision in the gate-record: a violation, so warn fails too.
+    for mode in [Mode::Warn, Mode::Enforce] {
+        let (f, old_first) = policy_refrozen_fixture(&public, true);
+        let report = policy_refrozen_report(
+            &f,
+            &old_first,
+            &grant,
+            floor_record(json!([])),
+            |_| {},
+            mode,
+        );
+        assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
+        assert!(
+            report
+                .text
+                .contains("but the gate-record has no refreeze-accept decision"),
+            "{mode:?}: {}",
+            report.text
+        );
+    }
+    // A diff other than the change's, or a test file that the change added.
+    for (at_base, edit, expected) in [
+        (
+            true,
+            json!({"diff":"diff --git a/tests/other.rs b/tests/other.rs\n"}),
+            "has a policy diff that does not match the change",
+        ),
+        (
+            false,
+            json!({}),
+            "lets the human gate policy freeze again a test file that the change added",
+        ),
+    ] {
+        let (f, old_first) = policy_refrozen_fixture(&public, at_base);
+        let report = policy_refrozen_report(
+            &f,
+            &old_first,
+            &grant,
+            refreeze_accept(&id),
+            |value| {
+                for (key, field) in edit.as_object().unwrap() {
+                    value["policy"][key] = field.clone();
+                }
+            },
+            Mode::Enforce,
+        );
+        assert_eq!(report.verdict, Verdict::Fail, "{expected}: {}", report.text);
+        assert!(
+            report.text.contains(expected),
+            "{expected}: {}",
+            report.text
+        );
+        assert!(
+            !report.text.contains("the human gate policy's confirmation"),
+            "{}",
+            report.text
+        );
+    }
+}

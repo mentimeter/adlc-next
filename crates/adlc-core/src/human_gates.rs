@@ -892,6 +892,7 @@ pub(crate) fn refreeze(
     };
     if policy.settles_decision(repo, st, REFREEZE, question, answer) != Some(Settles::Grant)
         || crate::approver::escalated(repo, st, question)
+        || !refreezes_base_tests(repo, st, params)
     {
         return Ok(None);
     }
@@ -941,6 +942,23 @@ pub(crate) fn refreeze(
         &mut st,
         &json!({"params": params, "planDigest": digest}),
     )?;
+    let grant = policy.grant_for(&gates);
+    if answer == "accept" {
+        // The evidence keeps the grant and the diff that the model approver read, so the
+        // gate sees exactly what the policy froze again.
+        let Some((grant, refreeze)) = grant.zip(st.refreeze.as_mut()) else {
+            return Ok(None);
+        };
+        refreeze.policy = Some(adlc_evidence::RefreezePolicy {
+            grant: grant.to_string(),
+            diff: adlc_evidence::refreeze_cut_diff(
+                &repo.top,
+                &refreeze.previous,
+                "HEAD",
+                &refreeze.files,
+            ),
+        });
+    }
     let at = crate::engine::now_millis();
     st.answers.push(state::Answer {
         question: question.into(),
@@ -949,7 +967,6 @@ pub(crate) fn refreeze(
         by: AnswerBy::Policy,
         at,
     });
-    let grant = policy.grant_for(&gates);
     let mut event = json!({"ts":at,"event":"policy-decision","gate":REFREEZE,"question":question,"answer":answer,"by":"policy","approver":crate::approver::MODEL,"reason":reason});
     if let Some(grant) = grant {
         event["grant"] = json!(grant);
@@ -973,6 +990,31 @@ pub(crate) fn refreeze(
         None,
     )?;
     Ok(Some(reply))
+}
+
+/// Whether every test file of a re-freeze request exists at the run's base: the policy
+/// never re-freezes a test file that the change itself added. The unlock names its files;
+/// the accept takes the unlocked ones. Any doubt is `false`, and the owner decides.
+fn refreezes_base_tests(repo: &Repo, st: &RunState, params: &Value) -> bool {
+    let files: Vec<String> = match params.get("files") {
+        Some(files) => files
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|file| file.as_str().map(str::to_owned))
+            .collect(),
+        None => st
+            .refreeze
+            .as_ref()
+            .map(|refreeze| refreeze.files.clone())
+            .unwrap_or_default(),
+    };
+    let Some(base) = crate::signals::trusted_run_base(repo, st).ok().flatten() else {
+        return false;
+    };
+    !files.is_empty()
+        && adlc_evidence::regular_blobs(&repo.top, &base, &files)
+            .is_ok_and(|blobs| files.iter().all(|file| blobs.contains_key(file)))
 }
 
 /// Stops the run because `q` needs a person and the base policy says `onPersonNeeded:
@@ -1071,6 +1113,33 @@ mod tests {
             by,
             at,
         }
+    }
+
+    #[test]
+    fn the_policy_refreezes_only_test_files_from_the_run_base() {
+        let (top, repo, st) = run("refreeze-base-tests", json!({}));
+        // A file at the run base qualifies; a file that the change added does not.
+        assert!(refreezes_base_tests(
+            &repo,
+            &st,
+            &json!({"files":[".adlc/config.json"]})
+        ));
+        std::fs::create_dir_all(top.join("tests")).unwrap();
+        std::fs::write(top.join("tests/added.rs"), "// synthetic\n").unwrap();
+        git(&top, &["add", "--", "tests/added.rs"]);
+        git(&top, &["commit", "-q", "-m", "Added test"]);
+        for files in [
+            json!(["tests/added.rs"]),
+            json!([".adlc/config.json", "tests/added.rs"]),
+            json!([]),
+        ] {
+            assert!(
+                !refreezes_base_tests(&repo, &st, &json!({ "files": files })),
+                "{files}"
+            );
+        }
+        // An accept without an unlock names no files: the owner decides.
+        assert!(!refreezes_base_tests(&repo, &st, &json!({})));
     }
 
     #[test]

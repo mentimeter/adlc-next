@@ -77,7 +77,8 @@ pub use program::{
     git_write_command, local_url, owner_only_group, publication_programs,
 };
 pub use refreeze::{
-    REFREEZE_REASON_LIMIT, REFREEZE_SCHEMA, RefreezeEvidence, refreeze_digest, regular_blobs,
+    REFREEZE_DIFF_CUT, REFREEZE_DIFF_LIMIT, REFREEZE_REASON_LIMIT, REFREEZE_SCHEMA,
+    RefreezeEvidence, RefreezePolicy, refreeze_cut_diff, refreeze_digest, regular_blobs,
 };
 pub use remote::{
     DECISION_FILE, ListedDecision, SIGNATURE_FILE, fetch_origin_branch, fetch_remote_decisions,

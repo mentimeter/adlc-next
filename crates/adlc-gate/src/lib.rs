@@ -254,32 +254,20 @@ fn verify_scoped(
     if checks_not_frozen {
         text.push_str("Plan approved before approvals recorded the Appendix checks; the gate did not compare them with the approved checks.\n");
     }
-    for reason in &refrozen {
-        // A re-freeze that the policy confirmed has both stages in the gate-record: the
-        // unlock with the reason that the evidence records, and an accept.
-        let by_policy = gate_record.as_ref().is_some_and(|record| {
-            let stage = |question: &str| {
-                record
-                    .decisions
-                    .iter()
-                    .any(|decision| decision.question == question)
-            };
-            record.decisions.iter().any(|decision| {
-                decision.question == adlc_signals::gates::REFREEZE_UNLOCK
-                    && decision
-                        .reason
-                        .as_deref()
-                        .is_some_and(|text| input.secret.scrub(text) == *reason)
-            }) && stage(adlc_signals::gates::REFREEZE_ACCEPT)
-        });
-        text.push_str(&format!(
-            "Frozen tests changed at build with {}. Reason: {}\n",
-            if by_policy {
-                "the human gate policy's confirmation"
-            } else {
-                "the owner's confirmation"
+    for refrozen in &refrozen {
+        // The re-freeze evidence names the grant when the policy accepted the change.
+        let by = refrozen.grant.as_deref().map_or_else(
+            || "the owner's confirmation".to_string(),
+            |id| {
+                format!(
+                    "the human gate policy's confirmation (model, grant {})",
+                    report::name(id)
+                )
             },
-            report::quoted(reason, 200)
+        );
+        text.push_str(&format!(
+            "Frozen tests changed at build with {by}. Reason: {}\n",
+            report::quoted(&refrozen.reason, 200)
         ));
     }
     for line in &flaky {

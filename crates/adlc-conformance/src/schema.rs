@@ -1136,6 +1136,7 @@ pub const SPECS: &[Spec] = &[
         file: "evidence/refreeze.jsonl",
         id_prefix: "refreeze.",
         fields: &[
+            opt("note", Ty::NonEmptyStr),
             req("evidence", Ty::Obj),
             req("expect", Ty::OneOf(&["valid", "invalid"])),
         ],

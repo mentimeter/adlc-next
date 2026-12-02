@@ -23,6 +23,56 @@ pub struct RefreezeEvidence {
     pub files: Vec<String>,
     /// [`refreeze_digest`] of those files between `previous` and `head`.
     pub digest: String,
+    /// Present only when the human gate policy accepted the change under a person's
+    /// grant, after the model approver. Omitted otherwise, so an owner's re-freeze keeps
+    /// its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<RefreezePolicy>,
+}
+
+/// What the human gate policy accepted in a re-freeze (contract §9.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RefreezePolicy {
+    /// The id of the run grant that opened `refreeze`.
+    pub grant: String,
+    /// [`refreeze_cut_diff`] of the frozen tests: the diff that the model approver read.
+    pub diff: String,
+}
+
+/// The longest diff text that a re-freeze page or record shows, in characters.
+pub const REFREEZE_DIFF_LIMIT: usize = 6000;
+/// The line that ends a diff cut at [`REFREEZE_DIFF_LIMIT`].
+pub const REFREEZE_DIFF_CUT: &str = "\n(The diff is cut here.)";
+
+/// The diff of `files` from `before` to `after`, read with the trusted git, cut at
+/// [`REFREEZE_DIFF_LIMIT`] characters with [`REFREEZE_DIFF_CUT`]. Empty when git fails.
+pub fn refreeze_cut_diff(top: &Path, before: &str, after: &str, files: &[String]) -> String {
+    let Ok(mut command) = crate::git_read_command(top) else {
+        return String::new();
+    };
+    command
+        .args([
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--end-of-options",
+            before,
+            after,
+            "--",
+        ])
+        .args(files);
+    let diff = crate::git_output(&mut command, &[])
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default();
+    let shown: String = diff.chars().take(REFREEZE_DIFF_LIMIT).collect();
+    if shown.len() < diff.len() {
+        format!("{shown}{REFREEZE_DIFF_CUT}")
+    } else {
+        shown
+    }
 }
 
 impl RefreezeEvidence {
@@ -37,6 +87,12 @@ impl RefreezeEvidence {
             Some("it names no files, or the files are not sorted and unique")
         } else if self.previous == self.head {
             Some("it freezes the same commit again")
+        } else if self
+            .policy
+            .as_ref()
+            .is_some_and(|policy| !policy.grant.starts_with("grant-") || policy.diff.is_empty())
+        {
+            Some("it has a policy record without a grant or a diff")
         } else {
             None
         }
@@ -133,6 +189,7 @@ mod tests {
             head: "b".into(),
             files: vec!["tests/a.rs".into(), "tests/b.rs".into()],
             digest: "sha256:0".into(),
+            policy: None,
         };
         assert_eq!(good.shape_problem(), None);
         for bad in [
