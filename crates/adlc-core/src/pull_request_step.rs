@@ -41,7 +41,7 @@ fn brief(dir: &Path, fallback: String, draft: bool) -> String {
         format!(", then run `gh pr ready {}`", pull.number)
     };
     format!(
-        "Team review opened pull request #{} ({}). Explain the change and its checks: run `gh pr edit {} --body \"<description>\"` with the description inline{ready}. Never write a CI-skip marker; describe it in words instead. If the owner wrote text with a marker, ask before editing it. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request.",
+        "Team review opened pull request #{} ({}). Run `gh pr edit {} --body \"<description>\"` with the description inline{ready}. Start the description with 2 or 3 plain sentences in one short paragraph: what changes for the user, and why. Next, link `spec.md` and list the follow-ups. Put check details, run history and any other block (such as \"Decided without you\") below, folded in `<details>`. Never write a CI-skip marker; describe it in words instead. If the owner wrote text with a marker, ask before editing it. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request.",
         pull.number, pull.url, pull.number,
     )
 }
@@ -480,7 +480,7 @@ fn read_git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
 pub fn step() -> Step {
     Step {
         id: "pull-request",
-        instruction: "Explain the change and its checks in an inline description. Run `gh pr create --head <branch> --title \"…\" --body \"<description>\"`, using the run's branch. For an empty description, run `gh pr edit N --body \"<description>\"`. Pass the description inline; this step may write no file and cannot use heredocs. Never write a CI-skip marker; describe it in words instead. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request. Keep any existing title or description unless it has a marker; ask the owner before changing either for any other reason. If the owner wrote text with a marker, ask before editing it.",
+        instruction: "Write an inline description. Start the description with 2 or 3 plain sentences in one short paragraph: what changes for the user, and why. Next, link `spec.md` and list the follow-ups. Put check details, run history and any other block (such as \"Decided without you\") below, folded in `<details>`. Run `gh pr create --head <branch> --title \"…\" --body \"<description>\"`, using the run's branch. For an empty description, run `gh pr edit N --body \"<description>\"`. Pass the description inline; this step may write no file and cannot use heredocs. Never write a CI-skip marker; describe it in words instead. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request. Keep any existing title or description unless it has a marker; ask the owner before changing either for any other reason. If the owner wrote text with a marker, ask before editing it.",
         may_write: &[],
         why: "The reviewed change needs an open pull request with a description, waiting for its owner.",
         check,
@@ -555,6 +555,20 @@ fn has_skip_marker(text: &str, configured: &[String]) -> bool {
             let line = line.trim().to_ascii_lowercase();
             line.strip_prefix("skip-checks:").map(str::trim_start) == Some("true")
         })
+}
+
+/// The longest first paragraph of a description, in characters.
+const FIRST_PARAGRAPH_MAX: usize = 600;
+
+/// The text before the first blank line, without leading blank lines.
+fn first_paragraph(body: &str) -> String {
+    let body = body.replace("\r\n", "\n");
+    body.trim_start()
+        .split("\n\n")
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 fn valid_commit(sha: &str) -> bool {
@@ -685,6 +699,18 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 "The pull request description is empty.",
                 format!(
                     "Run `gh pr edit {} --body \"<description>\"` with the description inline, then call done.",
+                    pr.number
+                ),
+            ));
+        }
+        let first = first_paragraph(&pr.body);
+        if first.chars().count() > FIRST_PARAGRAPH_MAX {
+            return Ok(not_ready(
+                format!(
+                    "The first paragraph of the pull request description is longer than {FIRST_PARAGRAPH_MAX} characters."
+                ),
+                format!(
+                    "Start the description with 2 or 3 plain sentences: what changes for the user, and why. Move the rest below, then run `gh pr edit {} --body \"<description>\"` with the description inline, then call done.",
                     pr.number
                 ),
             ));
@@ -1164,5 +1190,47 @@ mod tests {
             instruction(&dir, "Open it.".into(), false),
             "Open it. In the description, add a follow-ups section that lists each of these low review findings, which the run did not fix: 1. `tests/a.rs:4` (review, tests): Name the case."
         );
+    }
+
+    #[test]
+    fn instruction_puts_the_reader_first() {
+        for text in [
+            step().instruction.to_string(),
+            instruction(
+                &crate::testutil::temp_dir("pull-request-shape"),
+                step().instruction.to_string(),
+                false,
+            ),
+        ] {
+            assert!(text.contains("2 or 3 plain sentences"), "{text}");
+            assert!(
+                text.contains("what changes for the user, and why"),
+                "{text}"
+            );
+            assert!(text.contains("link `spec.md`"), "{text}");
+            assert!(text.contains("<details>"), "{text}");
+        }
+    }
+
+    #[test]
+    fn first_paragraph_stops_at_the_first_blank_line() {
+        assert_eq!(
+            first_paragraph("\n\nOne. Two.\nThree.\n\nMore"),
+            "One. Two.\nThree."
+        );
+        assert_eq!(first_paragraph("One.\r\n\r\nTwo."), "One.");
+    }
+
+    #[test]
+    fn refuses_a_long_first_paragraph_and_accepts_a_short_one() {
+        let long = format!("{}\n\nShort.", "word ".repeat(200));
+        let outcome = with_pull("{}", "{}", "Update", &long);
+        let Outcome::NotReady { message, next } = &outcome else {
+            panic!("{outcome:?}");
+        };
+        assert!(message.contains("first paragraph"), "{message}");
+        assert!(next.contains("gh pr edit"), "{next}");
+        let ok = format!("Short summary.\n\n{}", "word ".repeat(200));
+        assert_eq!(with_pull("{}", "{}", "Update", &ok), Outcome::Pass);
     }
 }
