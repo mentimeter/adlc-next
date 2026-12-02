@@ -231,6 +231,17 @@ pub fn run(top: &Path, command: &str, limits: &Limits) -> Result<Ran, PackError>
     run_command(top, command, None, limits)
 }
 
+/// Run a command with caller-owned environment variables, which override the command's own
+/// leading assignments.
+pub fn run_with_env(
+    top: &Path,
+    command: &str,
+    limits: &Limits,
+    env: &[(&str, &std::ffi::OsStr)],
+) -> Result<Ran, PackError> {
+    run_with_env_inner(top, command, None, limits, env, &[], false).map(|(ran, _)| ran)
+}
+
 /// Run a configured test command, using the optional Cargo wrapper.
 pub fn run_test(top: &Path, command: &str, limits: &Limits) -> Result<Ran, PackError> {
     run_test_with_env(top, command, limits, &[], &[]).map(|(ran, _)| ran)

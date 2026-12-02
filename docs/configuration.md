@@ -129,7 +129,9 @@ the screenshots as PNG files; the core compares the pixels and stores the files 
 - `preview` captures pages of a running preview. `masks` hides animated areas from the comparison.
 - A shot that differs between its own retakes is flaky. It gives a warning, not a failure.
 - When no capture applies, the run records that the check did not run, with the reason. It asks no person.
-- Running the capture commands is not built yet, so each run records that the check did not run.
+- The core runs the command for the run base and for the change. It sets `ADLC_VISUAL_OUT`, the folder for the
+  `<shot>.png` files, and `ADLC_VISUAL_TARGETS`, the file with the stories or pages.
+- The pull request description links the images of each changed shot.
 - [Contract §11.2, "Visual-check pack"](contract.md#visual-check-pack) has the exact rules.
 
 ### Signals

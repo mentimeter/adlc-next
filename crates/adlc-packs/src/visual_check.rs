@@ -406,22 +406,6 @@ pub fn rung(
     }
 }
 
-/// The reason of the `not-run` statement for a rung. This version does not run the capture
-/// commands yet, so every rung records `not-run` and no rung claims a check it did not do.
-pub fn not_run_reason(rung: &Rung) -> String {
-    match rung {
-        Rung::None { reason } => reason.clone(),
-        Rung::Stories { targets, .. } => format!(
-            "Capture of the stories rung is not built yet; the rung would capture {} story file(s).",
-            targets.len()
-        ),
-        Rung::Preview { preview } => format!(
-            "Capture of the preview rung is not built yet; the rung would capture {} page(s).",
-            preview.pages.len()
-        ),
-    }
-}
-
 /// The pack settings of the run base's config at `base`, with the `storybook` settings, or
 /// `None` when the base does not turn the pack on. The working tree never changes them.
 pub fn at_base(

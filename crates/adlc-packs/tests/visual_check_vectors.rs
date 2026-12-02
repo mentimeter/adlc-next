@@ -83,9 +83,7 @@ fn ladder_vectors_pass() {
                     && expect.get("command").is_none_or(|c| *c == preview.command)
             }
             Rung::None { reason } => {
-                expect["rung"] == "none"
-                    && reason.contains(expect["reason"].as_str().unwrap())
-                    && visual_check::not_run_reason(&rung) == *reason
+                expect["rung"] == "none" && reason.contains(expect["reason"].as_str().unwrap())
             }
         };
         if !ok {
@@ -94,28 +92,6 @@ fn ladder_vectors_pass() {
     }
     assert!(count >= 5, "add ladder vectors");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
-fn capture_rungs_record_not_run_until_capture_is_built() {
-    let preview = visual_check::Preview {
-        command: "npm run capture-pages".into(),
-        url: None,
-        pages: vec!["/".into(), "/settings".into()],
-    };
-    let reason = visual_check::not_run_reason(&Rung::Preview { preview });
-    assert!(
-        reason.contains("not built yet") && reason.contains("2 page(s)"),
-        "{reason}"
-    );
-    let reason = visual_check::not_run_reason(&Rung::Stories {
-        command: "npm run capture-stories".into(),
-        targets: vec!["src/components/Button.stories.tsx".into()],
-    });
-    assert!(
-        reason.contains("not built yet") && reason.contains("1 story file(s)"),
-        "{reason}"
-    );
 }
 
 #[test]
