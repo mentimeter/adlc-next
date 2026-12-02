@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod adapter;
+mod ask;
 pub(crate) mod handover;
 mod notifier;
 mod remote;
@@ -50,6 +51,8 @@ pub const OPS: [&str; 10] = [
 ];
 
 pub(crate) const HANDOVER_PREFIX: &str = "handover-";
+/// The planner-question instruction's first sentence when no form or page applies.
+const QUESTION_SURFACE: &str = "Use any available ask tool or form, or ask in chat.";
 const WAIT_FOR_DISPATCH: &str = "If it is still running, wait for it to return, commit its file, then call done. Dispatch it again only if it ended without writing the file.";
 const DISPATCH_DESCRIPTION: &str = " Pass dispatch.title as the subagent tool's description.";
 
@@ -4389,7 +4392,7 @@ impl Engine {
             .flatten();
         if step == "questions" && !st.questions.is_empty() {
             const REPLY: &str = "The owner may answer in their own words: an option's text or number, several questions at once such as `D1 2, D2 1`, an option with additions, or agreement such as `let's do it`, which means the recommended answer. This holds for typed form answers too. Work out what they mean; do not ask again about an answer you can read. For each question it answers, call answer with text set to the option they mean, byte for byte, or to their meaning in short words when they add to an option or no option fits, and reply set to the owner's own words. Ask again only when you cannot tell what they mean. Then follow the next packet.";
-            const SURFACE: &str = "Use any available ask tool or form, or ask in chat.";
+            const SURFACE: &str = QUESTION_SURFACE;
             const CHAT: &str = "Show the questions, recommended answer and reason, with each question's options numbered from 1 in the packet's order. After asking in chat, end your turn. When away answers are on, prefer chat or a page that lets the turn end.";
             const PAGE: &str = "To use the packet's page, call the tool whose name ends in openchamber_render with questionPage exactly. Each page value belongs to the question id that names its field; submit it with answer, and pass the page note in reply as the owner's own words. The page answers no approval and no confirmation.";
             const FORM: &str = "To use the packet's form, call questionPrompt with its args exactly. Each form answer belongs to the question id in its header.";
@@ -4925,6 +4928,37 @@ impl Engine {
             ));
             packet["answerElsewhere"] = elsewhere;
         }
+        // Claude Code's own prompt for owner questions (contract §7.2, "Packet field:
+        // `nativeQuestion`"). The hook submits its answers.
+        if let Some(ask) =
+            crate::native_question::packet(st, step.as_str().unwrap_or_default(), &state_dir)
+        {
+            let instruction = packet["instruction"].as_str().unwrap_or_default().replacen(
+                QUESTION_SURFACE,
+                "",
+                1,
+            );
+            packet["instruction"] = json!(format!(
+                "{} {}",
+                crate::native_question::instruction(&ask),
+                instruction.trim()
+            ));
+            packet["nativeQuestion"] = ask;
+        } else if step == "plan-approval"
+            && packet.get("approvalPage").is_none()
+            && packet.get("approvalPrompt").is_none()
+            && !packet["planReview"]["state"]
+                .as_str()
+                .is_some_and(|state| matches!(state, "waiting" | "failed"))
+            && let Some(notice) = crate::native_question::approval_notice(st)
+        {
+            let instruction = packet["instruction"].as_str().unwrap_or_default();
+            packet["instruction"] = json!(format!(
+                "{instruction} {}",
+                crate::native_question::APPROVAL_NOTICE_INSTRUCTION
+            ));
+            packet["nativeQuestion"] = notice;
+        }
         if let Some(page) = question_page {
             packet["questionPage"] = page;
         }
@@ -4997,7 +5031,7 @@ fn question_surface(st: &RunState, capability: &str) -> bool {
 
 /// The option labels of one planner question and their descriptions, in packet
 /// order. A free-text question offers its recommendation as the one option.
-fn question_options(q: &Question) -> Vec<Value> {
+pub(crate) fn question_options(q: &Question) -> Vec<Value> {
     let mut options: Vec<&str> = q.options.iter().map(String::as_str).collect();
     if options.is_empty()
         && let Some(recommended) = q.recommended.as_deref()

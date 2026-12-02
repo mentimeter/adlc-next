@@ -207,6 +207,37 @@ impl Model {
     }
 
     /// Replays a turn that sends one request, and returns its reply.
+    /// Runs one Claude Code hook of the core in this repository, as `hook.mjs` would,
+    /// with `input` on stdin. Returns what the hook prints.
+    #[allow(dead_code)]
+    pub fn hook(&self, event: &str, input: &Value) -> String {
+        use std::io::Write;
+        let settings = self.repo.join(".git/personal/settings.json");
+        let mut command =
+            adlc_conformance::core::isolated_command(self.bin.as_deref().unwrap_or(Path::new(BIN)));
+        command
+            .args(["hook", event])
+            .current_dir(&self.repo)
+            .env("CLAUDE_PROJECT_DIR", &self.repo)
+            .env("ADLC_NEXT_STEP_TABLE", self.table)
+            .envs(self.env.iter().map(|(key, value)| (*key, value.as_str())))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if self.personal_settings {
+            command.env("ADLC_NEXT_SETTINGS", &settings);
+        }
+        let mut child = command.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
     pub fn one(&mut self, call: Call) -> Value {
         let mut replies = self.replay(vec![call]);
         assert_eq!(replies.len(), 1, "expected one reply");

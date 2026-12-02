@@ -34,7 +34,7 @@ session and ask the agent to run `adlc-next doctor`. Four lines are about Claude
 
 | Line | What it says |
 |---|---|
-| `claude-code-hooks:` | Whether all three hooks are in place and can run. `not active` means that a setting turns the hooks off, a matcher is too narrow, a command has another shape, or `hook.mjs` is not at the path that the settings name. |
+| `claude-code-hooks:` | Whether all four hooks are in place and can run. `not active` means that a setting turns the hooks off, a matcher is too narrow, a command has another shape, or `hook.mjs` is not at the path that the settings name. |
 | `harness:` | The harness whose shell runs doctor. In Claude Code it is `claude-code`. |
 | `claude-code-session:` | Whether the session-start hook ran in this session. `missing` means that the session started before the hooks were in place. |
 | `claude-code-mcp:` | Whether Claude Code loads the `adlc-next` MCP server, which gives the agent the `adlc_next` tool. `not loaded` means a cloud session; see [cloud sessions](#cloud-sessions). |
@@ -134,14 +134,26 @@ The running session keeps its old core.
 |---|---|
 | `SessionStart` | The core tells the agent how to run the verbs, and saves the session id for later shell commands. It also shows a short summary of the learnings merged on the default branch. See [merged learnings at session start](../../docs/contract.md#merged-learnings-at-session-start). |
 | `PreToolUse` | The core allows or denies every tool call, subagents' calls included. An allowed call still goes through Claude Code's own permission rules. |
+| `PostToolUse` | Only for `AskUserQuestion`. The core reads the person's answers from the completed prompt and records them. See [owner questions](#owner-questions). |
 | `Stop` | The core can send a nudge. The agent then goes on with the nudge as its next instruction. |
 
-Two Claude Code events have no hook:
-
-- `PostToolUse` has no hook. The core records no completed tool call. It checks each call before it runs, at
-  `PreToolUse`.
-- `SubagentStop` has no hook. If you point it at `adlc-next hook stop`, the hook exits 1 with a notice that the event
+`SubagentStop` has no hook. If you point it at `adlc-next hook stop`, the hook exits 1 with a notice that the event
   name does not match. Claude Code shows the notice and goes on. A subagent's end sends nothing to the core.
+
+## Owner questions
+
+When adlc-next needs you, the agent asks with Claude Code's own `AskUserQuestion` prompt, so Claude Code notifies you.
+
+- Planner questions and handovers: pick an option, or type your own answer under `Other`. The `PostToolUse` hook gives
+  your answer to the core. The agent does not type it.
+- The core records an answer only when the prompt shows the core's exact question and options, and the question is
+  still open. Otherwise it records nothing, and the agent asks again.
+- A question that the prompt cannot show, such as a free-text question or one with more than four options, comes in
+  the chat.
+- Plan approval: the prompt only tells you that the plan waits. It approves nothing. Approve with `adlc-next approve`
+  in a terminal, or with the `approve --remote` command that the agent gives you.
+
+See [owner questions under Claude Code](../../docs/contract.md#owner-questions-under-claude-code) for the exact rules.
 
 ## Sessions that do not hold the run
 
@@ -185,7 +197,8 @@ See [the `adlc_next` MCP tool](../../docs/contract.md#the-adlc_next-mcp-tool) fo
 
 - Claude Code cannot pick an exact model per subagent. Planners and builders run on the model that Claude Code picks.
   The run records the session model when Claude Code reports it.
-- A hook cannot replace a tool result. So plan approval happens in the owner's terminal: `adlc-next approve`.
+- A hook cannot replace a tool result or keep a secret from the agent. So plan approval happens in the owner's
+  terminal, `adlc-next approve`, or from another machine, `approve --remote`.
 - A hook cannot set a timer. A planning wait is reported at the next stop.
 - `/adlc-next` without a request cannot start a run for existing commits. Use `adlc-next start` with a request.
 
