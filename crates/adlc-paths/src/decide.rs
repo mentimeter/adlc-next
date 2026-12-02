@@ -420,7 +420,13 @@ pub(crate) fn decide_guarded(
         return deny(format!("Step `{}` allows only listed read-only shell programs at the repository root, without environment assignments.", ctx.step), "Use read, write, edit or apply_patch for the plan files, or a listed read-only command such as cat, from the repository root without assignments.".into());
     }
     let pull_request = (ctx.step == "pull-request").then_some(shell::PullRequest { number });
-    let mut access = crate::tools::classify_for_step(&ctx.harness, tool, args, pull_request);
+    let mut access = crate::tools::classify_for_step(
+        &ctx.harness,
+        tool,
+        args,
+        pull_request,
+        Some(std::path::Path::new(&ctx.root)),
+    );
     // A line that the shell reader cannot read may still be proven read-only:
     // substitutions, plain assignments and loops around listed reads.
     if matches!(access, Access::Unknown { .. })

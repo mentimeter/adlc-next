@@ -1303,6 +1303,17 @@ pub const SPECS: &[Spec] = &[
         check: check_claude_code,
     },
     Spec {
+        file: "adapter/claude-code-cwd.jsonl",
+        id_prefix: "claude-code-cwd.",
+        fields: &[
+            opt("evalFolders", Ty::StrList),
+            req("context", Ty::Obj),
+            req("hook", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: check_claude_code_cwd,
+    },
+    Spec {
         file: "adapter/binary-missing.jsonl",
         id_prefix: "binary-missing.",
         fields: &[
@@ -2005,6 +2016,28 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A `tool-before` vector whose call is a Claude Code `PreToolUse` hook input.
+fn check_claude_code_cwd(v: &Value) -> Result<(), String> {
+    // `cwd` may hold any value: the vectors pin how the core treats each kind.
+    let mut hook = v["hook"].clone();
+    if let Some(object) = hook.as_object_mut() {
+        object.remove("cwd");
+    }
+    check_fields(
+        &hook,
+        &[
+            req("session_id", Ty::NonEmptyStr),
+            req("hook_event_name", Ty::OneOf(&["PreToolUse"])),
+            req("tool_name", Ty::NonEmptyStr),
+            req("tool_input", Ty::Obj),
+        ],
+        "hook",
+    )?;
+    let mut as_request = v.clone();
+    as_request["request"] = serde_json::json!({"tool": "hook", "args": {}});
+    check_tool_before(&as_request)
 }
 
 fn check_serve(v: &Value) -> Result<(), String> {
