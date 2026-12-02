@@ -9023,14 +9023,18 @@ A subagent shares the shell environment of its parent, and `ADLC_NEXT_SESSION` n
 `agent_id` is denied when it may run an agent verb as another session:
 
 - an agent verb command without `--session`, or with a `--session` value other than its child session;
-- any other command with a word that names the `adlc-next` program and a word that is an agent verb, in the same
-  command segment. Quotes, `+` joins and path folders do not hide a word. The check can refuse a command that only
-  mentions both words.
+- any other command with a word that names the `adlc-next` program and a word that is an agent verb. Quotes, `+`
+  joins and path folders do not hide a word. The check can refuse a command that only mentions both words.
 
-A command segment ends at `;`, `&&`, `||`, a background `&` and a line break. A pipeline stays one segment, so
-`echo done | xargs adlc-next` names a verb. A line with `$`, a backtick, a backslash, parentheses or braces is one
-segment, because it can hide a command anywhere. So `cd /src/adlc-next && git status` names no verb, and
-`x=adlc-next; $x done` does.
+The check skips a line in one case: each command segment that holds the program word only looks at it by name.
+
+- A command segment ends at `;`, `&&`, `||`, a background `&` and a line break. A pipeline stays one segment.
+- A segment only looks at the word by name when its program is `cd`, `pushd`, `ls`, `wc`, `stat`, `pwd`, `test`
+  or `[`, with no redirect.
+- A line with `$`, a backtick, a backslash, parentheses or braces can hide a command anywhere. It is never skipped.
+
+So `cd /src/adlc-next && git status` names no verb. `x=adlc-next; $x done`, `echo done | xargs adlc-next` and
+`cp /usr/local/bin/adlc-next /tmp/x && /tmp/x done` do.
 
 The next action names the command with the child session. The command line then runs the verb as the child session. The `tool-before` call of the hook records its parent. Run-bound actions then require the holder
 or an ancestor, as for any child session.
@@ -9793,8 +9797,9 @@ Some programs only read in some forms. The guard treats these forms like the rea
   Python imports modules from the working folder first. So `python3 -m json.tool` is a read only in `questions` and
   `plan-approval`, and only when all of these hold:
   - it is the whole command, with literal words, no assignment and no redirect, run at the repository root;
-  - the root holds no file that ends in `.py`, `.pyc`, `.pyo`, `.pyw`, `.pyd` or `.so`, and no folder with
-    `__init__.py` or `__init__.pyc`. A root that cannot be listed counts as holding one.
+  - the root holds no file that ends in `.py`, `.pyc`, `.pyo`, `.pyw`, `.pyd` or `.so`, and no folder with any
+    `__init__.*` file, such as an extension module `__init__.abi3.so`. A folder that cannot be listed counts as
+    holding one.
 
   In other cases its denial names `python3 -I -m json.tool` and `jq`.
 - A form that is not a read form keeps the rule for unknown commands.
@@ -9811,7 +9816,8 @@ Each part must also be one of these:
   "Read-only substitutions and loops");
 - a scoped commit form, `git add -- <paths>` or `git commit -m "<message>" -- <paths>`.
 
-These parts cannot change what the decision on a later part reads, such as a link, a folder or the working folder.
+These parts cannot change what the decision on a later part reads, such as a link, a folder, the working folder or
+a variable. `printf -v` is not a read in these steps ("Planning steps"), so it cannot be such a part.
 A part of any other kind keeps the rule for the whole line. So do these lines:
 
 - a line with `$`, a backtick, a backslash, parentheses, braces, a comment, a here-document or a background job
@@ -9836,7 +9842,9 @@ The `tool-before.*-command-list-*` vectors pin these rules.
 In `questions` and `plan-approval`, shell calls may run only programs from the core's read-only list. The scoped
 commit forms are the exception.
 
-- Programs from the read-only list and the read forms ("Read forms") may run. So may a line that "Read-only
+- Programs from the read-only list and the read forms ("Read forms") may run. `printf` runs only when its first
+  argument is literal and is `--` or does not start with `-`. So `printf -v NAME`, which assigns a variable such as
+  `HOME`, is denied. So may a line that "Read-only
   substitutions and loops" proves, when it has no assignment and no `for` loop.
 - Known read-only Git commands may run. For `git worktree`, only `list` is read-only. `git branch --show-current`
   and `git branch --list` are read-only too. Git can run configured helpers even for inspection, so this is not a
@@ -9908,6 +9916,9 @@ exact list for each harness, `MESSAGE_TOOLS` in [tools.rs](../crates/adlc-paths/
   `claude-code`, the `to` argument of `SendMessage` names an agent, not a path. The guard does not read a string
   directly under such a key as a path. Every other argument keeps the rule for unmapped tools. The tool stays
   denied in `questions` and `plan-approval`.
+- Every string of such a tool's arguments passes the signing scan, as for a message tool.
+- `SendMessage` reaches subagents and teammates. This contract does not show that each reached session is guarded in
+  this worktree as a child session. So the tool stays off the list of message tools.
 - The harness in use is the `harness` field of `tool-before` ("The Claude Code adapter"). Without it, the core reads
   the call as an OpenCode call.
 - The `tool-before.*-message-tool-*` vectors and the `claude-code.message-tool-launch-checks` vector pin these rules.

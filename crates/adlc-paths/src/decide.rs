@@ -379,7 +379,10 @@ fn decide_line(
     }
     // A page or a message can carry signing text to a person or another session, so
     // every string of its arguments passes the signing scan.
-    if crate::tools::is_render_tool(tool) || crate::tools::is_message_tool(&ctx.harness, tool) {
+    if crate::tools::is_render_tool(tool)
+        || crate::tools::is_message_tool(&ctx.harness, tool)
+        || crate::tools::has_message_ids(&ctx.harness, tool)
+    {
         fn scan(value: &Value, depth: usize, count: &mut usize) -> Result<bool, ()> {
             *count += 1;
             if depth > 8 || *count > 1024 {

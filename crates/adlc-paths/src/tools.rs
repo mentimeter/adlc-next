@@ -138,6 +138,14 @@ pub fn harness_read_tools(harness: &str) -> impl Iterator<Item = &'static str> +
 /// reading of an unmapped tool.
 pub const MESSAGE_ID_KEYS: &[(&str, &str, &str)] = &[("claude-code", "SendMessage", "to")];
 
+/// Whether `harness` lists message ids for `tool`. Such a tool can carry text to an agent,
+/// so every string of its arguments passes the signing scan.
+pub fn has_message_ids(harness: &str, tool: &str) -> bool {
+    MESSAGE_ID_KEYS
+        .iter()
+        .any(|(name, id_tool, _)| *name == harness && *id_tool == tool)
+}
+
 /// The arguments of `tool` without its message ids, when `harness` lists any for it.
 fn without_message_ids(harness: &str, tool: &str, args: &Value) -> Option<Value> {
     let mut object = args.as_object()?.clone();

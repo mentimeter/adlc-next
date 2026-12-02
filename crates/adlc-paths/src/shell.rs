@@ -3707,7 +3707,7 @@ pub(crate) fn read_only_programs(command: &str) -> bool {
         let Ok(name) = program_name(first) else {
             return false;
         };
-        READ_ONLY.contains(&name)
+        (READ_ONLY.contains(&name) && !(name == "printf" && printf_may_assign(&words[1..])))
             || (READ_ONLY_FORMS.contains(&name)
                 && literal_texts(&words[1..]).is_some_and(|texts| reads_only(name, &texts)))
             || (name == "git" && planning_git_read(words))
@@ -8273,6 +8273,17 @@ pub(crate) fn reads_only(program: &str, args: &[&str]) -> bool {
     }
 }
 
+/// Whether `printf` may assign a shell variable: `printf -v NAME` sets a variable, such as
+/// `HOME` or `CDPATH`, without `=` or `$`. A first argument that is not literal, or that
+/// starts with `-` and is not `--`, may be such an option.
+fn printf_may_assign(args: &[Word]) -> bool {
+    args.first().is_some_and(|first| {
+        first
+            .literal()
+            .map_or(true, |text| text.starts_with('-') && text != "--")
+    })
+}
+
 /// `jq` that only prints: a filter, input files and options from a fixed list. `-i`,
 /// `--in-place` (an edit in place in some jq versions) and every other option stay unknown.
 /// A file may not start with `-`.
@@ -8383,7 +8394,7 @@ pub(crate) fn bare_json_tool(command: &str) -> bool {
 
 /// Whether Python, started in `folder`, could import a module from it in place of a
 /// standard module: a `.py`, `.pyc`, `.pyo`, `.pyw`, `.pyd` or `.so` file, or a folder
-/// with `__init__.py` or `__init__.pyc`. A folder that cannot be listed counts.
+/// with any `__init__.*` file. A folder that cannot be listed counts.
 pub(crate) fn python_modules_in(folder: &std::path::Path) -> bool {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return true;
@@ -8399,13 +8410,26 @@ pub(crate) fn python_modules_in(folder: &std::path::Path) -> bool {
         {
             return true;
         }
+        // Any `__init__.*` makes a regular package, an extension module such as
+        // `__init__.abi3.so` too. A folder that cannot be listed counts.
         let path = entry.path();
-        if path.is_dir()
-            && ["__init__.py", "__init__.pyc"]
-                .iter()
-                .any(|init| std::fs::symlink_metadata(path.join(init)).is_ok())
-        {
-            return true;
+        if path.is_dir() {
+            let Ok(inner) = std::fs::read_dir(&path) else {
+                return true;
+            };
+            for file in inner {
+                let Ok(file) = file else {
+                    return true;
+                };
+                if file
+                    .file_name()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .starts_with("__init__.")
+                {
+                    return true;
+                }
+            }
         }
     }
     false
@@ -9125,6 +9149,10 @@ mod gh_tests {
         std::fs::write(base.join("pkg/__init__.py"), "").unwrap();
         assert!(python_modules_in(&base));
         std::fs::remove_dir_all(base.join("pkg")).unwrap();
+        std::fs::create_dir_all(base.join("ext")).unwrap();
+        std::fs::write(base.join("ext/__init__.abi3.so"), "").unwrap();
+        assert!(python_modules_in(&base), "an extension module package");
+        std::fs::remove_dir_all(base.join("ext")).unwrap();
         for name in ["argparse.py", "json.pyc", "fast.cpython-312.so", "Tool.PY"] {
             std::fs::write(base.join(name), "").unwrap();
             assert!(python_modules_in(&base), "{name}");

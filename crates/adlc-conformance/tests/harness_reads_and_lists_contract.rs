@@ -45,6 +45,7 @@ fn contract_states_the_harness_read_tools_and_message_ids() {
         "the `to` argument of `SendMessage` names an agent, not a path.",
         "Every other argument keeps the rule for unmapped tools.",
         "The tool stays denied in `questions` and `plan-approval`.",
+        "Every string of such a tool's arguments passes the signing scan, as for a message tool.",
     ] {
         assert!(messages.contains(text), "§8 Message tools must say {text}");
     }
@@ -75,14 +76,16 @@ fn contract_states_command_lists_and_the_new_read_forms() {
         "`jq -i`, `jq --in-place` and every other `jq` option are not read forms.",
         "`json.tool` with a second operand writes that file",
         "So `python3 -m json.tool` is a read only in `questions` and `plan-approval`",
+        "no folder with any `__init__.*` file",
     ] {
         assert!(forms.contains(text), "§8 Read forms must say {text}");
     }
     let adapter = section(&contract, "The Claude Code adapter");
     for text in [
-        "a word that is an agent verb, in the same command segment.",
-        "A pipeline stays one segment",
-        "So `cd /src/adlc-next && git status` names no verb, and `x=adlc-next; $x done` does.",
+        "each command segment that holds the program word only looks at it by name.",
+        "A pipeline stays one segment.",
+        "So `cd /src/adlc-next && git status` names no verb.",
+        "`cp /usr/local/bin/adlc-next /tmp/x && /tmp/x done` do.",
     ] {
         assert!(
             adapter.contains(text),
@@ -113,6 +116,10 @@ fn vectors_pin_each_new_rule() {
         "tool-before.plan-command-list-background-denied",
         "tool-before.plan-command-list-substitution-denied",
         "tool-before.questions-command-list-signing-denied",
+        "tool-before.questions-command-list-printf-assign-denied",
+        "tool-before.questions-printf-assign-denied",
+        "tool-before.read-form-json-tool-bare-extension-package-denied",
+        "tool-before.build-send-message-signing-text-denied",
         "tool-before.read-form-jq-questions-allowed",
         "tool-before.read-form-jq-in-place-denied",
         "tool-before.read-form-jq-unknown-option-denied",
