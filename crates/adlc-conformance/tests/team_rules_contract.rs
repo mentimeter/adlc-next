@@ -58,7 +58,7 @@ fn contract_states_the_team_rules() {
             "fn builder_gets_base_rules_and_never_branch_or_uncommitted_edits()",
         ),
         (
-            "crates/adlc-review/src/rules.rs",
+            "crates/adlc-packs/src/team_rules.rs",
             "fn blocked_reads_hold_every_secret_file_name_glob()",
         ),
         (
@@ -139,5 +139,45 @@ fn contract_states_rule_controls_and_freshness() {
             vectors.contains(&format!("\"id\":\"{id}\"")),
             "rule-controls.jsonl must keep {id}"
         );
+    }
+}
+
+#[test]
+fn contract_states_team_lint_rules() {
+    let root = vectors::repo_root();
+    let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
+    let lint = section(&contract, "#### Team lint rules");
+    for text in [
+        "info string `adlc-lint`",
+        "from the run's base commit only",
+        "Each rule id gets the prefix `team-`.",
+        "A rule never checks a path outside\n  that folder.",
+        "stays prose for the reviewers and gets a notice",
+        "Team rules only add findings.",
+        "`\"review\": {\"lintRules\": false}`",
+    ] {
+        assert!(lint.contains(text), "Team lint rules must say {text}");
+    }
+    assert!(contract.contains("the statement also has `pack:team`"));
+    for (path, test) in [
+        (
+            "crates/adlc-packs/tests/steps.rs",
+            "fn team_lint_vectors_pass()",
+        ),
+        (
+            "crates/adlc-packs/tests/support/team_lint_step.rs",
+            "fn a_base_team_rule_fails_static_checks_on_a_changed_line()",
+        ),
+        (
+            "crates/adlc-packs/tests/support/team_lint_step.rs",
+            "fn branch_only_and_uncommitted_team_rules_never_apply()",
+        ),
+        (
+            "crates/adlc-packs/tests/support/team_lint_step.rs",
+            "fn a_block_that_does_not_load_stays_prose_with_a_notice()",
+        ),
+    ] {
+        let text = fs::read_to_string(root.join(path)).unwrap();
+        assert!(text.contains(test), "{path} must keep {test}");
     }
 }

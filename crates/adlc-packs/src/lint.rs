@@ -426,6 +426,16 @@ pub fn for_review(
     tree: &str,
     files: &[(String, BTreeSet<usize>)],
 ) -> Result<Report, PackError> {
+    for_review_with(top, tree, files, vec![])
+}
+
+/// [`for_review`] with more documents, such as the team lint rules of the run base.
+pub fn for_review_with(
+    top: &Path,
+    tree: &str,
+    files: &[(String, BTreeSet<usize>)],
+    extra: Vec<Doc>,
+) -> Result<Report, PackError> {
     if ![40, 64].contains(&tree.len()) || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(PackError::new(
             "Invalid lint review tree.",
@@ -472,6 +482,7 @@ pub fn for_review(
             }
         }
     }
+    docs.extend(extra);
     let (mut linter, known) = load(docs, &inputs, None)?.expect("no lint deadline");
     // The reviewed tree's config, never the working file.
     let config_entry = read(&[

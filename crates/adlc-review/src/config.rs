@@ -31,9 +31,18 @@ pub fn parse(value: &Value) -> Result<Settings> {
         .as_object()
         .ok_or_else(|| invalid("review", "Use an object"))?;
     for key in review.keys() {
-        if !["rounds", "reviewers"].contains(&key.as_str()) {
+        if !["rounds", "reviewers", "lintRules"].contains(&key.as_str()) {
             return Err(invalid(&format!("review.{key}"), "Remove the unknown key"));
         }
+    }
+    if review
+        .get("lintRules")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err(invalid(
+            "review.lintRules",
+            "Use true or false (team lint rules are on by default)",
+        ));
     }
     if let Some(rounds) = review.get("rounds") {
         settings.rounds = rounds
