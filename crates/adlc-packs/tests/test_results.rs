@@ -3,19 +3,12 @@
 use adlc_packs::{freeze::FrozenFile, manifest, test_results};
 use std::path::{Path, PathBuf};
 
-struct Scratch(PathBuf);
+struct Scratch(adlc_conformance::fixture::Scratch);
 impl Scratch {
     fn new(name: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("adlc-test-results-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        Self(adlc_conformance::fixture::Scratch::temp(&format!(
+            "test-results-{name}"
+        )))
     }
 }
 
@@ -30,7 +23,7 @@ fn test_results_vectors_pass() {
             .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
         let id = case.str("id");
         let scratch = Scratch::new(id);
-        let file = scratch.0.join("test.results");
+        let file = scratch.0.to_path_buf().join("test.results");
         let setup = case.value.get("setup").and_then(|v| v.as_str());
         if cfg!(not(unix)) && setup == Some("symlink") {
             continue;
@@ -47,7 +40,7 @@ fn test_results_vectors_pass() {
                 .map(|line| line.as_str().unwrap())
                 .collect();
             let target = if setup == Some("symlink") {
-                scratch.0.join("target.results")
+                scratch.0.to_path_buf().join("target.results")
             } else {
                 file.clone()
             };
@@ -135,8 +128,8 @@ fn shipped_packs_name_no_result_format() {
 #[test]
 fn results_of_several_commands_count_together() {
     let scratch = Scratch::new("several");
-    let first = scratch.0.join("test.results");
-    let second = scratch.0.join("test-2.results");
+    let first = scratch.0.to_path_buf().join("test.results");
+    let second = scratch.0.to_path_buf().join("test-2.results");
     std::fs::write(
         &first,
         r#"<testsuite name="tests/a.test.ts"><testcase name="adds"/></testsuite>"#,

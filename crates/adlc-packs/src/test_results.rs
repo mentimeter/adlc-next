@@ -161,6 +161,7 @@ impl Folder {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |time| time.as_nanos());
         let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // scratch: allow, production code; Drop removes this folder.
         let dir = std::env::temp_dir().join(format!(
             "adlc-next-test-results-{}-{nanos}-{count}",
             std::process::id()
