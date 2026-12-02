@@ -34,7 +34,7 @@ pub use chain::{
     append, append_express, append_local, append_person, append_person_from, append_policy,
     append_waiver, chain_signals, check_chain, check_chain_entries_with_approvals,
     check_chain_entries_with_express, check_chain_with_express, check_statements, checked_chain,
-    closing, entry_signals, eval_tip, read_chain,
+    closed_tip, closing, entry_signals, eval_tip, read_chain,
 };
 pub use close::{
     RULE_PACK_PREFIX, close_run, close_run_with_evidence, close_run_with_packs,
@@ -43,7 +43,8 @@ pub use close::{
 pub use evidence::{
     PUBLICATION_PROBE_LIMIT, PublicationProbe, UsageCheck, UsageError, check_usage,
     check_usage_entries, local_refs, probe_publication, probe_publication_reading, publish,
-    publish_plan_branch, push, put_evidence, remove_created_refs, set_reviewed, usage_bytes_safe,
+    publish_plan_branch, push, put_evidence, remove_created_refs, set_reviewed, unreferenced_usage,
+    usage_bytes_safe,
 };
 pub use existing_work::{existing_work_bytes, existing_work_digest};
 pub use flagged::crlf_checkout;

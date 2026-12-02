@@ -1,0 +1,121 @@
+//! A confirmed remote answer or retry (contract §7.2, "Remote run actions").
+//!
+//! The owner clicked the core's page in a chat that may not hold the run. The
+//! answer goes through the `answer` op's state checks and its `record_answer`
+//! path, but the run keeps its holder: nothing here adopts the run. Away answers
+//! are off (checked by the caller), so none are taken here. Test-command
+//! recovery and the harness report stay with the holder's next call.
+use super::{Engine, log_refused_before_save, notifier};
+use crate::git::Repo;
+use crate::refusal::Refusal;
+use crate::state::{self, RunState};
+use serde_json::{Map, Value, json};
+
+impl Engine {
+    /// Records `text` for the open `question` of `run`, as the owner.
+    ///
+    /// `recheck` runs under the run lock, after the state is loaded and before
+    /// anything changes. It must refuse when the confirmed snapshot no longer
+    /// holds. `request` is the log entry for this action.
+    pub(crate) fn remote_answer(
+        &self,
+        repo: &Repo,
+        run: &str,
+        question: &str,
+        text: &str,
+        recheck: &mut dyn FnMut(&RunState) -> Result<(), Refusal>,
+        request: &Value,
+    ) -> Result<Value, Refusal> {
+        let dir = state::run_dir(&repo.common_dir, run);
+        let _lock = state::lock(&dir)?;
+        let mut st = state::load(&repo.common_dir, run)?;
+        if self.eval.is_some() || st.eval {
+            return Err(crate::approve::eval_refusal());
+        }
+        // Refusals from here until the save still reach the log, without saving state.
+        let logged = |refusal: Refusal| log_refused_before_save(&dir, request, refusal);
+        recheck(&st).map_err(logged)?;
+        self.table.check_binding(&dir).map_err(logged)?;
+        crate::signals::ids(&dir, &self.table).map_err(logged)?;
+        crate::signals::check_existing_work(&repo.top, &dir, &st).map_err(logged)?;
+        crate::existing_work::local::check_moved(repo, &st).map_err(logged)?;
+        let settings = Self::open_personal_settings(&st);
+        let notify = settings
+            .as_ref()
+            .is_some_and(|value| value.as_ref().is_ok_and(|settings| settings.notify_waiting));
+        let notifications = notifier::Transition::before(&dir, &st, notify);
+        let original = st.clone();
+        let answers_before = original.answers.len();
+        let mut obj = Map::new();
+        obj.insert("question".into(), json!(question));
+        obj.insert("text".into(), json!(text));
+        let result = self.answer(&mut st, repo, &obj);
+        let policy_settled = result.is_ok() && self.settle_policy(repo, &mut st);
+        if st.open != original.open {
+            st.counted_refusal = None;
+        }
+        let result = match result {
+            Err(refusal)
+                if matches!(refusal.code, "config" | "judge-timeout" | "judge-dispatch")
+                    && !policy_settled =>
+            {
+                // As for the `answer` op: keep the state as it was, but log the refusal.
+                let saved = state::load(&repo.common_dir, run)?;
+                st = original;
+                st.signals_sha256 = saved.signals_sha256;
+                st.previous_signals_sha256 = saved.previous_signals_sha256;
+                st.existing_work = saved.existing_work;
+                Err(refusal)
+            }
+            result => result,
+        };
+        // The packet belongs to the holder. The clicking chat gets a summary only,
+        // so it has nothing to follow that would move the run to it.
+        let mut reply = match &result {
+            Ok(_) => json!({"ok":true}),
+            Err(refusal) => refusal.to_json(),
+        };
+        let saved_answer = |st: &RunState| {
+            st.answers.len() > answers_before
+                && st
+                    .answers
+                    .last()
+                    .is_some_and(|answer| answer.question == question)
+        };
+        let recorded = result.is_ok() && saved_answer(&st);
+        if let Err(error) = notifications.persist(repo, &dir, &mut st, request, &mut reply, None) {
+            // Say what happened: the state may be saved although its log entry is not.
+            if recorded
+                && state::load(&repo.common_dir, run).is_ok_and(|saved| saved_answer(&saved))
+            {
+                return Err(Refusal::new(
+                    "confirmation-log",
+                    "The answer is recorded, but its log entry could not be saved reliably.",
+                    "Inspect the run state and log before taking further action.",
+                ));
+            }
+            let saved = state::load(&repo.common_dir, run).is_ok_and(|saved| saved_answer(&saved));
+            return Err(Refusal::new(
+                error.code,
+                format!(
+                    "{} The answer is {}.",
+                    error.message,
+                    if saved { "recorded" } else { "not recorded" }
+                ),
+                error.next,
+            ));
+        }
+        result?;
+        let holder = st.session.clone();
+        Ok(json!({
+            "ok": true,
+            "run": run,
+            "question": question,
+            "answer": text,
+            "status": st.status,
+            "waitingFor": st.waiting_for,
+            "openQuestions": st.questions.iter().map(|q| q.id.clone()).collect::<Vec<_>>(),
+            "holder": {"session": holder, "scheduledWake": st.turn_wakes.contains_key(&holder)},
+        }))
+    }
+}

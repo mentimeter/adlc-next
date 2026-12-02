@@ -187,8 +187,13 @@ and the empty output. Unit tests in `crates/adlc-core/src/signals.rs` cover the 
 | `expect.reasonContains`, `expect.nextContains` | Optional strings. Both runners check them against the reply fields. |
 | `context.eval` | `true` models an open eval run. |
 | `context.testConfigRepair` | `true` uses the writable test-command repair guard. Omitted: the normal step guard. |
+| `context.restore` | A pending review restore: `source`, `paths`, `add` and `commit`. Omitted: no restore is pending. See [contract 8](../docs/contract.md#restores-that-a-review-refusal-asks-for). |
 | `context.existingTests` | Optional `{ "files", "reason", "next" }`. Each file is `{ "path", "markers", "text" }`; `text` is optional and stands for the file on disk. `{paths}` in `reason` and `next` stands for the denied file. |
 | `fixture` | Optional scratch folder: `dirs` and `files` (lists of names) and `symlinks` (`{ "path", "target" }`). |
+
+The [claude-code-cwd vectors](vectors/adapter/claude-code-cwd.jsonl) use the `tool-before` area. Each holds a Claude
+Code `PreToolUse` hook input under `hook` in place of `request`. The core maps it as the `pre-tool-use` hook does, then
+decides the call. A `hook` whose `cwd` the core refuses gets a `deny` decision.
 
 Fixture rules:
 
@@ -241,6 +246,8 @@ text, which the rule still selects. The rule's blind spots are in [contract 9.2]
 ### Statements
 
 - `usageFixture` checks usage against a local evidence ref.
+- `chainTip` is `closed` when the last statement is `certificate` or `minimal`, and `incomplete` otherwise
+  ([contract 7.3](../docs/contract.md#73-modes-of-the-binary)). The `statements` reply always carries it.
 - The vector for a `replaced:` entry checks the stored shape only. It does not run a replacement.
 - [`run_passes_gate`](../crates/adlc-core/tests/run_passes_gate.rs) checks a real replacement in a statement.
 - [`adlc-packs/tests/config.rs`](../crates/adlc-packs/tests/config.rs) checks replacement records with the portable

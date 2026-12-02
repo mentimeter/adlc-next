@@ -1,0 +1,74 @@
+use adlc_conformance::vectors;
+use std::fs;
+
+fn section(contract: &str, start: &str, end: &str) -> String {
+    let from = contract
+        .find(start)
+        .unwrap_or_else(|| panic!("contract has {start}"));
+    let to = from
+        + contract[from..]
+            .find(end)
+            .unwrap_or_else(|| panic!("contract has {end} after {start}"));
+    contract[from..to]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn contract_states_that_only_the_claude_code_launch_environment_grants() {
+    let root = vectors::repo_root();
+    let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
+    let rule = section(
+        &contract,
+        "#### The launch environment under Claude Code",
+        "#### Stopping a run and the dashboard",
+    );
+    for text in [
+        "The session-start hook runs in Claude Code's own process environment.",
+        "`<git common dir>/adlc-next/claude-code/`",
+        "Each of `ADLC_NEXT_GRANT` and `ADLC_NEXT_EVAL` that is set must have the digest that the record holds.",
+        "A missing, unreadable or invalid record holds no grant and no eval mode.",
+        "A failed check prints a `launch-environment` refusal for the owner and exits 2.",
+        "With or without an open run, the guard also denies these calls:",
+        "A write to the session-start record folder, by any tool.",
+        "`ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION` or `ADLC_NEXT_HARNESS`",
+        "the file that `CLAUDE_ENV_FILE` names, in the core's environment or in the session-start record;",
+        "Claude Code settings, `settings.json` and `settings.local.json` in a `.claude` folder.",
+        "The launch environment is set only by the person who starts the harness.",
+    ] {
+        assert!(rule.contains(text), "§8 must say {text}");
+    }
+    let grants = section(
+        &contract,
+        "#### Run grants",
+        "#### Reading the config of the run base",
+    );
+    assert!(
+        grants.contains(
+            "Under Claude Code, the grant must also be in Claude Code's launch environment"
+        )
+    );
+    let eval = section(&contract, "#### Turning eval mode on", "#### The config");
+    assert!(
+        eval.contains(
+            "Under Claude Code, the value must also be in Claude Code's launch environment"
+        )
+    );
+
+    let ids: Vec<String> = vectors::load("adapter/claude-code.jsonl")
+        .unwrap()
+        .iter()
+        .filter_map(|case| case.value["id"].as_str().map(str::to_string))
+        .collect();
+    for id in [
+        "claude-code.launch-grant-not-in-launch-environment",
+        "claude-code.launch-eval-not-in-launch-environment",
+        "claude-code.launch-grant-without-session-start",
+        "claude-code.launch-grant-other-session",
+        "claude-code.launch-grant-from-launch-environment",
+        "claude-code.launch-variables-in-startup-files",
+    ] {
+        assert!(ids.iter().any(|known| known == id), "missing vector {id}");
+    }
+}

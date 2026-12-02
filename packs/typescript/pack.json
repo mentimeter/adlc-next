@@ -54,7 +54,8 @@
     "tools": ["node_modules/typescript/bin/tsc"],
     "missing": ["Cannot find module"],
     "fix": "Install the development dependencies of the package that needs the tools (for example, run npm ci in its folder).",
-    "packageFile": "package.json"
+    "packageFile": "package.json",
+    "dependencies": "node_modules"
   },
   "grammars": [
     { "files": ["**/*.tsx"], "wasm": "tsx.wasm" },
