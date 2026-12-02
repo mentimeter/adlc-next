@@ -342,6 +342,22 @@ pub(crate) fn check(
                 violations.push("A policy plan approval names no known approver (Adlc-Approver); a person must approve the plan in a new run.".into());
             }
         }
+        // The model approver approves a plan only after a person's grant opened one of
+        // its plan-approval gates.
+        let granted = policy.human_gates.as_ref().is_some_and(|table| {
+            approval_gates.iter().any(|gate| {
+                table.settles(gate, &changed, scope) == Some(adlc_signals::gates::Settles::Grant)
+            })
+        });
+        for (statement, (sha, _)) in statements.iter().zip(&entries) {
+            if statement.predicate.step == "plan-approval"
+                && adlc_evidence::actor(top, sha)? == "policy"
+                && adlc_evidence::approver(top, sha)? == Some(adlc_evidence::Approver::Model)
+                && !granted
+            {
+                violations.push("The model approver approved the plan, but no plan-approval gate is one that the run's valid grant opens; a person must approve the plan in a new run.".into());
+            }
+        }
     }
     let gate_record = human_gate_record(
         reader,
@@ -886,24 +902,33 @@ fn human_gate_record(
             ));
             continue;
         }
-        if decision.approver != "rules" {
+        if adlc_evidence::Approver::parse(&decision.approver).is_none() {
             violations.push(format!(
-                "The gate-record decides {} for {} with the approver {}, but the approver must be `rules`; a person must decide in a new run.",
+                "The gate-record decides {} for {} with the approver {}, but the approver must be `rules` or `model`; a person must decide in a new run.",
                 report_name(&decision.gate),
                 report_name(&decision.question),
                 report_name(&decision.approver)
             ));
             continue;
         }
-        let allowed = decision.approver == "rules"
-            && match settles {
-                Some(adlc_signals::gates::Settles::Rules) => true,
-                // A `grant` gate needs the decision to name the run's valid grant.
-                Some(adlc_signals::gates::Settles::Grant) => {
-                    decision.grant.as_deref() == grant.map(|(id, _)| id)
-                }
-                None => false,
-            };
+        // The model approver comes after the rules, and only for a gate that a person's
+        // grant opens. It never settles a gate that the rules settle alone.
+        if decision.approver == "model" && settles == Some(adlc_signals::gates::Settles::Rules) {
+            violations.push(format!(
+                "The gate-record decides {} for {} with the model approver, but the model approver settles only a gate that a person's grant opens; a person must decide in a new run.",
+                report_name(&decision.gate),
+                report_name(&decision.question)
+            ));
+            continue;
+        }
+        let allowed = match settles {
+            Some(adlc_signals::gates::Settles::Rules) => decision.approver == "rules",
+            // A `grant` gate needs the decision to name the run's valid grant.
+            Some(adlc_signals::gates::Settles::Grant) => {
+                decision.grant.as_deref() == grant.map(|(id, _)| id)
+            }
+            None => false,
+        };
         if !allowed && let Some(named) = &decision.grant {
             violations.push(format!(
                 "The human gate policy decided {} for {} under grant {}, but the base policy and the run's valid grant do not let a run settle it; a person must decide in a new run.",

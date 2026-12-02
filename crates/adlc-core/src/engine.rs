@@ -1055,7 +1055,7 @@ impl Engine {
         let policy_settled = self.eval.is_none()
             && !(judge_timeout || hygiene_refusal)
             && result.is_ok()
-            && self.settle_policy(&repo, &mut st);
+            && self.settle_policy(&repo, &mut st, eval_deadline);
         // A refusal that stopped the run during settlement is the reply to a
         // packet request, as if the packet itself had refused.
         let result = match (result, settle_error) {
@@ -2120,7 +2120,7 @@ impl Engine {
                     self.settle_eval(repo, &mut st, mode, None);
                 }
             } else {
-                adlc_evidence::with_git_deadline(None, || self.settle_policy(repo, &mut st));
+                adlc_evidence::with_git_deadline(None, || self.settle_policy(repo, &mut st, None));
             }
             let mut reply = timing::phase("packet", || self.packet_inner(&st, repo, &settings))?;
             if let Some(notice) = crate::human_gates::notice(repo, &st) {

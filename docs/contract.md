@@ -1388,10 +1388,13 @@ The rules approve the plan only when all of these hold:
 
 At level `standard`, only `unclear-request` meets these rules. Otherwise the request opens for a person as usual.
 
+Rules, then model: when the grant opened at least one of the plan's gates, the model approver must also approve the
+plan (§7.2, "Policy answers"). Otherwise the request opens for a person.
+
 The statement is the statement of a person's approval. The run's signer signs it with `Adlc-Actor: policy` and
-`Adlc-Approver: rules` (§9.3). The answer, the `plan-approved` event (`source: "policy"`, with its `gates`) and `status`
-record `by: policy`. So nobody reads it as a person's approval. When the grant opened a gate, the event also has
-`grant`.
+`Adlc-Approver: rules`, or `Adlc-Approver: model` after the model approver approved (§9.3). The answer, the
+`plan-approved` event (`source: "policy"`, with its `gates` and `approver`) and `status` record `by: policy`. So nobody
+reads it as a person's approval. When the grant opened a gate, the event also has `grant`.
 
 #### Changes to existing tests
 
@@ -4563,24 +4566,47 @@ uses the same settlement loop as eval mode (§7.5), with `by: policy`.
 - Every other question stays with a person. The policy never answers `accept`, `restart` or `stop`, and never waives
   a step.
 - A gate whose value is `grant` needs a person, unless the run holds a valid grant that names it (§12, "Run
-  grants"). Then the policy settles it as a `policy` gate.
+  grants"). Then the rules settle it as a `policy` gate, and the model approver must also approve it (see "The model
+  approver" below).
 - The policy reads only the run's base: `.adlc/config.json` and the policy file that it names, as the gate does (§10).
   A section only in the working tree decides nothing.
 - A `paths` entry caps each human gate for a change under its globs. The core matches the paths that the run changed
   from its base to HEAD.
 - A failed policy decision restores the question for a person and logs `policy-skipped`.
-- Each decision logs `policy-decision` with `gate`, `question`, `answer` and `approver: "rules"`. A decision that
-  the grant opened also has `grant`: the grant's id.
+- Each decision logs `policy-decision` with `gate`, `question`, `answer` and `approver`: `rules`, or `model` for a
+  decision that the grant opened. Such a decision also has `grant`: the grant's id.
 - The reply that follows a decision has the notice `Decided without you by the human gate policy: <id> (<gate>):
   <answer>; …`.
-- `status` has `automated`: one entry `{gate, question, answer, by: "policy", approver: "rules", at}` for each
-  decision, in order, with `grant` when the grant opened it. Without a decision, `status` has no `automated` field.
+- `status` has `automated`: one entry `{gate, question, answer, by: "policy", approver, at}` for each decision, in
+  order, with `grant` when the grant opened it. Without a decision, `status` has no `automated` field.
 - In the notice and in the list below, a decision that the grant opened shows `grant <id>` in place of `policy`.
 - The finished reply tells the agent to list each decision under the heading "Decided without you". Each item is
   `<id> (<gate>, policy): <answer>`. Away answers are in the same list as `<id> (<gate>, person (away)): <answer>`:
   they count as a person's, but the owner did not give them in that moment.
 - The `pull-request` step tells the agent to add a "Decided without you" section to the pull request description,
   with the same list.
+
+#### The model approver
+
+The **model approver** is the packet-only `approver` role (§7.4). The rules come first. The model approver decides only
+a decision that the rules would take and that the run's grant opens. [`approver`](../crates/adlc-signals/src/gates.rs)
+names who approves each human gate: `rules`, `model` or `person`.
+
+- It never sees a gate that the rules keep for a person: `policyChange`, a floor gate that the base config does not
+  name, a gate that a `paths` entry caps, or a gate that the grant does not name.
+- Its packet holds the request, the human gates, the question, the decision that the rules chose and the changed
+  paths. For a plan approval, the decision holds the covered plan (§4). The system text treats the packet as data.
+- The reply must be exactly `{"decision": "approve"}` or `{"decision": "escalate"}`. Only `approve` settles the
+  question, with `approver: "model"`.
+- Every other outcome escalates: `escalate`, extra or missing keys, another value, a failed or timed-out call, a bad
+  reply, a spend failure, no provider key, no approver outside the planner's family, an unreadable base config, and a
+  packet over 64 KiB. The question then stays for a person, or the run stops under `onPersonNeeded: stop` (§12).
+- An escalation logs `policy-escalated` with `question`, `gates`, `approver: "model"` and `cause`. The log never copies
+  the model's text. An escalation is final: the core does not ask the model approver about that question again.
+- Only `done` asks the model approver, within the 120-second owner-call deadline of eval mode (§7.5). Other requests
+  leave the question open for the next `done`, and `onPersonNeeded: stop` waits for it.
+- The models config comes from the run's base commit, as the policy does. The call uses `GatewayProvider::from_env`.
+  Usage lands in `spend.jsonl` under step and role `approver`.
 
 A failed take keeps the answers it already saved.
 
@@ -6104,6 +6130,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
 | `premortem` | Direct call with a key; a fresh-context subagent without one | cheap | A provider, or the harness | At most 3 spec ambiguities or failure causes, by signal |
+| `approver` | Direct call | mid, from a model family other than the planner's | A provider | Approving or escalating a human gate decision that a person's grant opens (§7.2, "The model approver") |
 | `judge` | Direct call | System One endpoint for signals and chat approval, else Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals and chat approval |
 | `eval-owner` | Direct call, eval only | Model pinned in the startup eval config, no model fallback, at most the cheap call limit, no effort override | A provider | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
 | `advisor` | Not built yet. Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
@@ -6129,6 +6156,8 @@ The advisor call for an away owner uses the same `owner.away` setting and may an
 - The receiver returns a short result, not a transcript. The core checks the result itself before the run moves on.
 - A role that only reads a packet may run through a provider or through the harness. A role that reads or changes
   the repository runs through the harness.
+- The approver never shares the planner's family. An unpinned approver moves to the next model of its strength from
+  another family. A pinned approver in the planner's family, or no such model, means a person decides.
 - An unpinned reviewer moves to another configured model family when it shares the builder's family. A pinned model
   stays. The run output and doctor then show an advisory note. When only one family is available, the statement says
   so.
@@ -9065,10 +9094,12 @@ for plan approval.
 - A waiver without exactly one `person` actor is evidence only (`waiver-not-by-person`).
 - An express or run waiver does not exist. The express lane never waives a step.
 
-A policy approval (§6) carries `Adlc-Actor: policy`, then `Adlc-Approver: rules`, before `Adlc-Signer`. It has no
-approval source. The run's signer signs it.
+A policy approval (§6) carries `Adlc-Actor: policy`, then `Adlc-Approver: rules` or `Adlc-Approver: model`, before
+`Adlc-Signer`. It has no approval source. The run's signer signs it.
 
-- `rules` is the only approver in this version. A missing, unknown or repeated `Adlc-Approver` names no approver.
+- `rules`: the rules settled every gate. `model`: the model approver approved after the rules, because the run's
+  grant opened a gate (§7.2, "The model approver").
+- A missing, unknown or repeated `Adlc-Approver` names no approver.
 - The core writes `policy` only for a decision of the human gate policy. It never writes `person` for one.
 - A policy approval is evidence only (`approval-by-policy`), unless the verifier allows it. The gate allows it only
   when the base policy lets the rules settle every plan-approval gate of the change, or the run's valid grant opens
@@ -9568,11 +9599,14 @@ The gate checks each decision of the human gate policy (§12) against the effect
 - A plan approval with `Adlc-Actor: policy` counts as an owner approval only when every plan-approval gate of the
   gate's signals has the value `policy`, or the value `grant` and the run's valid grant names it ("Run grants at
   the gate" below). `gate-policy-change` maps to `policyChange`, which is always `person`.
-- The approval must name the approver `rules` (`Adlc-Approver`).
+- The approval must name the approver `rules` or `model` (`Adlc-Approver`). A `model` approval also needs a
+  plan-approval gate that the run's valid grant opens.
 - The closing statement must carry a `gate-record` when the policy approved the plan, or when a ticket decision is
   `by: policy`. The record must list the approval and each such decision.
-- Each decision in the record must have the approver `rules` and a gate whose value is `policy`. A decision of a
-  `grant` gate must name the run's valid grant, and the grant must name the gate.
+- Each decision in the record must have the approver `rules` or `model`, and a gate whose value is `policy`. A
+  decision of a `grant` gate must name the run's valid grant, and the grant must name the gate.
+- The approver `model` counts only for a `grant` gate that the run's valid grant opens. It never counts for a gate
+  that the rules settle alone.
 
 A violation fails the check in `warn` and in `enforce`. The finding names the human gate and ends with "a person must
 decide in a new run", or "a person must approve the plan in a new run" for an approval. When a `paths` entry caps the
@@ -9590,8 +9624,8 @@ Human gates: 1 decided by a person, 2 by the policy.
 Decided by the human gate policy (`rules`): `planApproval.unclear-request` for `approval-0123456789ab`: `approve`
 ```
 
-With a grant decision, the counts end with `, <n> under grant <id>`, and the decision's line names the grant:
-``Decided by the human gate policy (`rules`, grant `<id>`): …``.
+With a grant decision, the counts end with `, <n> under grant <id>`, and the decision's line names its approver and
+the grant: ``Decided by the human gate policy (`model`, grant `<id>`): …``.
 
 #### Run grants at the gate
 
@@ -10821,8 +10855,8 @@ optional.
 
 `humanGates` says which run decisions need a person. A **human gate** is one such decision (see the
 [glossary](glossary.md)). It is not the pull request gate of §10. The core reads and shows the section, and raises
-`gate-policy-change` (§5). The rules settle a human gate whose value is `policy` (§7.2, "Policy answers"). A person
-settles the others.
+`gate-policy-change` (§5). The rules settle a human gate whose value is `policy` (§7.2, "Policy answers"). A
+`grant` gate that a person's grant opens needs the rules and then the model approver. A person settles the others.
 
 `.adlc/config.json` and the organisation policy file may each hold:
 
@@ -10847,7 +10881,7 @@ Values, from the most to the least supervised:
 | Value | Meaning |
 |---|---|
 | `person` | A person settles the human gate. |
-| `grant` | The run settles it when it holds a valid grant that names it ("Run grants" below). Without one, a person settles it. |
+| `grant` | The run settles it when it holds a valid grant that names it ("Run grants" below): the rules, then the model approver. Without such a grant, or when the model approver escalates, a person settles it. |
 | `policy` | The rules settle it. Answers and approvals are `by: policy`, never `person`. |
 
 The human gates, in the order of the table, with the value of each level preset:
@@ -10971,7 +11005,7 @@ the clone.
   gate, and a floor gate never moves.
 
 In a run that holds a grant, the policy settles a human gate when its value is `grant` and the grant's scope names
-it, as it settles a `policy` gate (§7.2, "Policy answers"). The core checks the grant again before each decision, at
+it: the rules first, as for a `policy` gate, then the model approver (§7.2, "The model approver"). The core checks the grant again before each decision, at
 the current time. A grant that no longer holds opens nothing. The run base's `max`, the organisation `max` and the
 `paths` caps apply first, so a grant never opens a gate whose value is `person`. The policy settles only questions,
 handovers and plan approvals. A grant does not waive a step or decide another floor gate in this version.
@@ -11297,8 +11331,8 @@ A file that parses with an invalid `signing` section is refused.
 
 #### Models
 
-The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`, `second-opinion`, `premortem` and
-`judge`.
+The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`, `second-opinion`, `premortem`,
+`approver` and `judge`.
 
 - A role points to a strength (`cheap`, `mid`, `frontier`) or to a model.
 - A role object has `strength` or `model`, an optional `effort` and an optional `fallback`.

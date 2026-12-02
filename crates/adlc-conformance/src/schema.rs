@@ -1162,6 +1162,7 @@ pub const SPECS: &[Spec] = &[
                 &v["expect"],
                 &[
                     opt("settles", Ty::OneOf(&["rules", "grant", "person"])),
+                    opt("approver", Ty::OneOf(&["rules", "model", "person"])),
                     opt("bound", Ty::Bool),
                     opt(
                         "error",
@@ -1184,6 +1185,9 @@ pub const SPECS: &[Spec] = &[
                 .count();
             if answers != 1 {
                 return Err("expect exactly one of error, settles or bound".into());
+            }
+            if v["expect"].get("approver").is_some() && v["expect"].get("settles").is_none() {
+                return Err("an approver vector also needs settles".into());
             }
             if v["expect"].get("settles").is_some() && v.get("gate").is_none() {
                 return Err("a settles vector needs gate".into());

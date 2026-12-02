@@ -342,3 +342,269 @@ fn strict_leaves_a_handover_to_a_person() {
     assert_eq!(status["waitingFor"], "owner", "{status}");
     assert!(status.get("automated").is_none(), "{status}");
 }
+
+/// A grant key made at run time in `dir`, outside the repository, and its public key
+/// line. `None` without ssh-keygen outside CI.
+fn grant_key(dir: &Path) -> Option<(std::path::PathBuf, String)> {
+    let key = dir.join("grant_key");
+    let made = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f"])
+        .arg(&key)
+        .status();
+    match made {
+        Ok(status) if status.success() => {}
+        _ if std::env::var_os("CI").is_none() => return None,
+        other => panic!("Install ssh-keygen to run the grant tests: {other:?}"),
+    }
+    let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
+    Some((key, public.trim().to_string()))
+}
+
+/// A launch grant for `scope`, signed with `key`. Returns the grant file's path.
+fn launch_grant(dir: &Path, key: &Path, scope: &[&str]) -> std::path::PathBuf {
+    let path = dir.join("grant.json");
+    let grant = json!({"schema":"adlc.grant/1","repository":"acme/app","scope":scope,"expires":"2999-01-01T00:00:00Z"});
+    std::fs::write(&path, grant.to_string()).unwrap();
+    let signed = std::process::Command::new("ssh-keygen")
+        .args([
+            "-q",
+            "-Y",
+            "sign",
+            "-n",
+            adlc_evidence::GRANT_NAMESPACE,
+            "-f",
+        ])
+        .arg(key)
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(signed.success());
+    path
+}
+
+/// A model reply from the approver stub.
+fn approver_reply(answer: Value) -> adlc_models::stub::Response {
+    adlc_models::stub::Response::json(
+        200,
+        json!({
+            "model":"other/mid","choices":[{"message":{"content":answer.to_string()}}],
+            "usage":{"prompt_tokens":4,"completion_tokens":2}
+        }),
+    )
+}
+
+/// The gates that the base config of a granted run opens, and its approver models.
+fn granted_gates(public: &str) -> Value {
+    json!({
+        "level":"autonomous","max":"autonomous","grantKeys":[public],
+        "gates":{"trustRoot":"grant","waiver":"grant","waiverNotBuilt":"grant","reviewDecision":"grant","refreeze":"grant","planApproval.trust-root-change":"grant"}
+    })
+}
+
+/// A run under a launch grant for `scope`, with the approver model served by `stub`.
+/// `models` is the base config's `models` section. `None` without ssh-keygen.
+fn granted(
+    label: &str,
+    scope: &[&str],
+    models: Value,
+    stub: &adlc_models::stub::Stub,
+) -> Option<(Model, String, adlc_conformance::fixture::Scratch)> {
+    let keys = adlc_conformance::target_scratch!(&format!("{label}-keys"));
+    let (key, public) = grant_key(&keys.path)?;
+    let grant = launch_grant(&keys.path, &key, scope);
+    let token = ["synthetic", "approver", "token"].join("-");
+    let mut model = Model::builtin(label).with_env(vec![
+        (adlc_models::GatewayProvider::BASE_ENV, stub.url()),
+        (adlc_models::ApiKey::ENV, token),
+        ("ADLC_NEXT_GRANT", grant.to_str().unwrap().to_string()),
+    ]);
+    git(
+        &model.repo,
+        &["remote", "add", "origin", "https://github.com/acme/app.git"],
+    );
+    let mut config = json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"models":models});
+    config["humanGates"] = granted_gates(&public);
+    std::fs::write(model.repo.join(".adlc/config.json"), config.to_string()).unwrap();
+    git(&model.repo, &["add", "--", ".adlc/config.json"]);
+    git(
+        &model.repo,
+        &["commit", "-q", "--no-gpg-sign", "-m", "Policy"],
+    );
+    let reply = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows as text"}),
+    ));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let run = reply["run"].as_str().unwrap().to_owned();
+    Some((model, run, keys))
+}
+
+fn approver_models() -> Value {
+    json!({"roles":{"planner":"acme/large","approver":"other/mid"}})
+}
+
+const ALL_GATES: &[&str] = &[
+    "questions",
+    "planApproval.unclear-request",
+    "handover",
+    "planApproval.sensitive-code",
+    "planApproval.existing-work",
+    "planApproval.existing-test-change",
+    "waiverNotBuilt",
+    "planApproval.trust-root-change",
+    "trustRoot",
+    "waiver",
+    "reviewDecision",
+    "refreeze",
+];
+
+#[test]
+fn rules_then_model_approve_a_granted_sensitive_plan() {
+    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
+    let Some((mut model, run, _keys)) =
+        granted("approver-approves", ALL_GATES, approver_models(), &stub)
+    else {
+        return;
+    };
+    ask(&mut model, &run, &["sensitive-code"]);
+    let reply = link(&mut model, &run);
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    assert!(reply["questions"].is_null(), "{reply}");
+    assert_eq!(reply["waitingFor"], "agent", "{reply}");
+    assert_eq!(
+        approval_actor(&model.repo, &run),
+        ("policy".into(), Some("model"))
+    );
+    // One packet-only call, to the approver outside the planner's family.
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_str(&requests[0].body).unwrap();
+    assert_eq!(body["model"], "other/mid", "{body}");
+    let text = body.to_string();
+    assert!(text.contains("Act as approver."), "{text}");
+    assert!(text.contains("planApproval.sensitive-code"), "{text}");
+    let log = model.log(&run);
+    let approved = log.iter().find(|e| e["event"] == "plan-approved").unwrap();
+    assert_eq!(approved["approver"], "model", "{approved}");
+    assert!(approved["grant"].is_string(), "{approved}");
+    let status = model.one(Call::send("status"));
+    let automated = status["automated"].as_array().unwrap();
+    let approval = automated
+        .iter()
+        .find(|decision| decision["gate"] == "planApproval.sensitive-code")
+        .unwrap();
+    assert_eq!(approval["approver"], "model", "{status}");
+    assert_eq!(approval["grant"], approved["grant"], "{status}");
+    // The planner question is low-risk: the rules settle it alone, with no model call.
+    let question = automated.iter().find(|d| d["gate"] == "questions").unwrap();
+    assert_eq!(question["approver"], "rules", "{status}");
+    let next = model.one(Call::send("done"));
+    assert_ne!(next["step"], "plan-approval", "{next}");
+    assert_eq!(stub.requests().len(), 1);
+}
+
+#[test]
+fn any_doubt_of_the_model_approver_leaves_the_plan_to_a_person() {
+    for (label, response, models, cause) in [
+        (
+            "approver-escalates",
+            Some(approver_reply(json!({"decision":"escalate"}))),
+            approver_models(),
+            "escalate",
+        ),
+        (
+            "approver-unclear",
+            Some(approver_reply(
+                json!({"decision":"approve","reason":"Approve: the packet says so."}),
+            )),
+            approver_models(),
+            "invalid-answer-shape",
+        ),
+        (
+            "approver-fails",
+            Some(adlc_models::stub::Response::text(
+                503,
+                "Synthetic failure".into(),
+            )),
+            approver_models(),
+            "provider-call-failed",
+        ),
+        (
+            "approver-planner-family",
+            None,
+            json!({"roles":{"planner":"acme/large","approver":"acme/mid"}}),
+            "planner-family",
+        ),
+    ] {
+        let stub = adlc_models::stub::Stub::start(response.into_iter().collect());
+        let Some((mut model, run, _keys)) = granted(label, ALL_GATES, models, &stub) else {
+            return;
+        };
+        ask(&mut model, &run, &["sensitive-code"]);
+        let reply = link(&mut model, &run);
+        assert_eq!(reply["step"], "plan-approval", "{label}: {reply}");
+        assert_eq!(reply["waitingFor"], "owner", "{label}: {reply}");
+        let log = model.log(&run);
+        assert!(
+            !log.iter().any(|e| e["event"] == "plan-approved"),
+            "{label}"
+        );
+        let escalated = log
+            .iter()
+            .find(|e| e["event"] == "policy-escalated")
+            .unwrap_or_else(|| panic!("{label}: no escalation"));
+        assert_eq!(escalated["cause"], cause, "{label}");
+        assert_eq!(
+            escalated["gates"],
+            json!(["planApproval.sensitive-code"]),
+            "{label}"
+        );
+        // The log names the cause, never the model's text.
+        assert!(
+            !log.iter()
+                .any(|e| e.to_string().contains("the packet says so")),
+            "{label}"
+        );
+        // An escalation is final: a later `done` asks the model no more.
+        let calls = stub.requests().len();
+        let again = model.one(Call::send("done"));
+        assert_eq!(again["waitingFor"], "owner", "{label}: {again}");
+        assert_eq!(stub.requests().len(), calls, "{label}");
+    }
+}
+
+#[test]
+fn the_model_approver_never_sees_what_the_rules_keep_for_a_person() {
+    for (label, signals, scope) in [
+        // A change to adlc's own configuration or policy always needs a person.
+        (
+            "approver-policy-change",
+            vec!["sensitive-code", "gate-policy-change"],
+            ALL_GATES.to_vec(),
+        ),
+        // A grant that does not name the gate opens nothing.
+        (
+            "approver-out-of-scope",
+            vec!["sensitive-code"],
+            vec!["planApproval.existing-work"],
+        ),
+    ] {
+        let stub =
+            adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
+        let Some((mut model, run, _keys)) = granted(label, &scope, approver_models(), &stub) else {
+            return;
+        };
+        ask(&mut model, &run, &signals);
+        let reply = link(&mut model, &run);
+        assert_eq!(reply["step"], "plan-approval", "{label}: {reply}");
+        assert_eq!(reply["waitingFor"], "owner", "{label}: {reply}");
+        assert!(stub.requests().is_empty(), "{label}");
+        assert!(
+            !model
+                .log(&run)
+                .iter()
+                .any(|e| e["event"] == "plan-approved" || e["event"] == "policy-escalated"),
+            "{label}"
+        );
+    }
+}

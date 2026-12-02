@@ -82,17 +82,27 @@ impl ApprovalSource {
     }
 }
 
-/// Who decided for a `policy` actor (contract §9.3). Only the rules exist in this version.
+/// Who decided for a `policy` actor (contract §9.3): the rules, or the model approver after them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Approver {
+    /// The rules of the human gate policy.
     Rules,
+    /// The model approver, after the rules, for a gate that a person's grant opens.
+    Model,
 }
 
 impl Approver {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Rules => "rules",
+            Self::Model => "model",
         }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Rules, Self::Model]
+            .into_iter()
+            .find(|approver| approver.as_str() == text)
     }
 }
 
@@ -314,7 +324,10 @@ pub fn approver(repo: &Path, commit: &str) -> Result<Option<Approver>, Error> {
         .lines()
         .filter_map(|line| line.strip_prefix("Adlc-Approver: "))
         .collect();
-    Ok((values == ["rules"]).then_some(Approver::Rules))
+    Ok(match values.as_slice() {
+        [value] => Approver::parse(value),
+        _ => None,
+    })
 }
 
 /// The approval source of a person statement. A person statement without the

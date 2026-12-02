@@ -592,7 +592,7 @@ impl Fixture {
         );
     }
     /// Appends `steps`; `approver` is the actor of the plan approval: `person`,
-    /// `express` or `policy`.
+    /// `express`, `policy` (approver `rules`) or `model` (actor `policy`, approver `model`).
     fn chain_steps_by(
         &self,
         steps: &[&str],
@@ -641,6 +641,8 @@ impl Fixture {
                 append_express(&self.repo.0, ID, st, &Signer::Unsigned)
             } else if *step == "plan-approval" && approver == "policy" {
                 append_policy(&self.repo.0, ID, st, &Signer::Unsigned, Approver::Rules)
+            } else if *step == "plan-approval" && approver == "model" {
+                append_policy(&self.repo.0, ID, st, &Signer::Unsigned, Approver::Model)
             } else if *step == "plan-approval" {
                 append_person(&self.repo.0, ID, st, &Signer::Unsigned)
             } else if *step == WAIVER_STEP {
@@ -4086,7 +4088,7 @@ fn a_bad_gate_record_decision_gets_its_own_reason() {
     let cases = [
         (
             json!({"gate":"questions","question":"D1","answer":"CSV","approver":"person"}),
-            "- The gate-record decides `questions` for `D1` with the approver `person`, but the approver must be `rules`; a person must decide in a new run.\n",
+            "- The gate-record decides `questions` for `D1` with the approver `person`, but the approver must be `rules` or `model`; a person must decide in a new run.\n",
         ),
         (
             json!({"gate":"unknownGate","question":"D1","answer":"CSV","approver":"rules"}),
@@ -4369,6 +4371,18 @@ fn grant_report(
     mode: Mode,
     host: &dyn HostVerifier,
 ) -> Report {
+    grant_report_by("policy", public, run_grant, record, mode, host)
+}
+
+/// Like [`grant_report`], with the plan approval by `approver` (see `chain_steps_by`).
+fn grant_report_by(
+    approver: &str,
+    public: &str,
+    run_grant: Option<&serde_json::Value>,
+    record: serde_json::Value,
+    mode: Mode,
+    host: &dyn HostVerifier,
+) -> Report {
     let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"autonomous","gates":{"planApproval.unclear-request":"grant"},"grantKeys":[public]}}).to_string();
     let mut f = Fixture::new(&config);
     let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
@@ -4392,7 +4406,7 @@ fn grant_report(
     let mut steps = vec!["plan-approval"];
     steps.extend_from_slice(STEPS);
     reuse_object_reads(|| {
-        f.chain_steps_by(&steps, true, "policy", |_, st| {
+        f.chain_steps_by(&steps, true, approver, |_, st| {
             st.predicate.signals = vec!["behavior-change".into(), "unclear-request".into()];
             if st.predicate.step == "plan-approval" {
                 st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
@@ -4602,4 +4616,82 @@ fn a_terminal_grant_counts_only_when_an_allowed_person_signed_it() {
         "{}",
         report.text
     );
+}
+
+/// The gate-record of a model approval under `grant`.
+fn model_record(grant: Option<&str>) -> serde_json::Value {
+    let mut record = granted_record(grant);
+    record["decisions"][0]["approver"] = json!("model");
+    record
+}
+
+#[test]
+fn a_model_approval_under_a_valid_grant_is_certified_and_named() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let grant = run_grant(&key, &grant_file(&["planApproval.unclear-request"]));
+    let id = grant["id"].as_str().unwrap().to_string();
+    let report = grant_report_by(
+        "model",
+        &public,
+        Some(&grant),
+        model_record(Some(&id)),
+        Mode::Enforce,
+        &RepoHost,
+    );
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    let line = format!(
+        "Decided by the human gate policy (`model`, grant `{id}`): `planApproval.unclear-request` for `approval-0123456789ab`: `approve`\n"
+    );
+    assert!(report.text.contains(&line), "{line}: {}", report.text);
+}
+
+#[test]
+fn the_model_approver_never_settles_what_a_grant_does_not_open() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let out_of_scope = run_grant(&key, &grant_file(&["planApproval.sensitive-code"]));
+    let id = out_of_scope["id"].as_str().unwrap().to_string();
+    for mode in [Mode::Warn, Mode::Enforce] {
+        // A gate that the rules settle alone: the model approver has no part in it.
+        let report = policy_report(
+            POLICY_SIGNED,
+            "model",
+            Some(gate_record(json!([
+                {"gate":"planApproval.unclear-request","question":"approval-0123456789ab","answer":"approve","approver":"model"}
+            ]))),
+            mode,
+        );
+        assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
+        for line in [
+            "- The gate-record decides `planApproval.unclear-request` for `approval-0123456789ab` with the model approver, but the model approver settles only a gate that a person's grant opens; a person must decide in a new run.\n",
+            "- The model approver approved the plan, but no plan-approval gate is one that the run's valid grant opens; a person must approve the plan in a new run.\n",
+        ] {
+            assert!(
+                report.text.contains(line),
+                "{mode:?}: {line}: {}",
+                report.text
+            );
+        }
+        // A grant that does not name the gate opens nothing, for the model approver too.
+        let report = grant_report_by(
+            "model",
+            &public,
+            Some(&out_of_scope),
+            model_record(Some(&id)),
+            mode,
+            &RepoHost,
+        );
+        assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
+        assert!(
+            report.text.contains("- The model approver approved the plan, but no plan-approval gate is one that the run's valid grant opens; a person must approve the plan in a new run.\n"),
+            "{mode:?}: {}",
+            report.text
+        );
+        // Without a grant, a `grant` gate needs a person whoever approved.
+        let report = grant_report_by("model", &public, None, model_record(None), mode, &RepoHost);
+        assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
+    }
 }

@@ -73,6 +73,7 @@ pub mod verbs;
 pub mod waive;
 pub mod worktree;
 
+mod approver;
 mod human_gates;
 mod settle;
 mod statements;
