@@ -109,7 +109,7 @@ fn enable_merges_with_the_users_hooks_and_disable_restores_them() {
     let output = bed.ok(&["enable"]);
     assert!(output.contains("Restart Claude Code"), "{output}");
     let settings = Bed::read(&bed.user_settings());
-    assert_eq!(adapter_entries(&settings), 3, "{settings:#}");
+    assert_eq!(adapter_entries(&settings), 4, "{settings:#}");
     assert_eq!(settings["model"], "some-model");
     assert_eq!(settings["env"]["EXAMPLE"], "1");
     for (event, group) in [("PreToolUse", 0), ("Stop", 0)] {
@@ -140,7 +140,7 @@ fn enable_merges_with_the_users_hooks_and_disable_restores_them() {
     assert!(!output.contains("Restart Claude Code"), "{output}");
 
     bed.ok(&["enable"]);
-    assert_eq!(adapter_entries(&Bed::read(&bed.user_settings())), 3);
+    assert_eq!(adapter_entries(&Bed::read(&bed.user_settings())), 4);
 }
 
 #[test]
@@ -213,9 +213,9 @@ fn enable_project_adds_the_hooks_to_the_repository_and_disable_removes_them() {
 
     bed.ok(&["enable", "--project"]);
     let settings = Bed::read(&project);
-    assert_eq!(adapter_entries(&settings), 3);
+    assert_eq!(adapter_entries(&settings), 4);
     assert_eq!(settings["permissions"]["allow"][0], "Bash(ls)");
-    assert_eq!(adapter_entries(&Bed::read(&bed.user_settings())), 3);
+    assert_eq!(adapter_entries(&Bed::read(&bed.user_settings())), 4);
 
     bed.ok(&["disable"]);
     assert_eq!(
@@ -271,7 +271,7 @@ fn a_change_keeps_the_settings_permissions_and_a_symlinked_file() {
             .file_type()
             .is_symlink()
     );
-    assert_eq!(adapter_entries(&Bed::read(&real)), 3);
+    assert_eq!(adapter_entries(&Bed::read(&real)), 4);
     assert_eq!(
         fs::metadata(&real).unwrap().permissions().mode() & 0o777,
         0o600
