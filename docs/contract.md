@@ -3040,7 +3040,7 @@ When the agent may change a setting:
 | Setting | Rule for the agent |
 |---|---|
 | `worktree.mode` | Allowed with or without an open run. |
-| `pullRequest.hold`, `owner.away off`, text settings | Allowed only with no open run in the session or an ancestor. |
+| `pullRequest.hold`, `owner.away off`, text settings | Allowed only with no open run in the session or an ancestor, and none in its worktree. |
 | `settings set owner.away` | Denied for any value but `off`, with or without an open run. |
 | `settings set approval.express` | Denied for any value but `false`, with or without an open run. |
 | `settings set planReview.team` | Denied for any value but `true`, with or without an open run. |
@@ -6532,6 +6532,28 @@ comparison, not a judgment of the requests' meaning.
 - All those runs must allow the call. The first denial supplies the reason and the next action.
 - With several runs, a denial names the run that denied it.
 - A loop, or more than 32 parent links, denies the call.
+
+A session outside the tree of a run that is open in its worktree cannot write. Its worktree is the one that the core
+runs in. A run is open in a worktree when its branch is the branch checked out there.
+
+Examples of such a session are a Claude Code session after `/clear` or in a second terminal, and a new OpenCode chat
+in the same folder. The rule covers that session's subagents too.
+
+- The guard judges the call as in a step where no path is writable and no step exception applies. It ignores
+  harness-owned paths and listed commands. Reads pass. So do the `adlc_next` tool, questions and pages that pass the
+  other guard checks.
+- Every write is denied, shell commands with unknown writes included. The reason names the run. The next action is
+  to resume the run in this session with `next`, to ask the owner to stop it with `adlc-next stop`, or to use another
+  worktree.
+- After `next` adopts the session, or after a confirmed resume and `next`, the session is in the run's tree. The open
+  step's normal rules then apply.
+- A run whose branch is checked out only in another worktree does not apply. With no open run in the worktree, the
+  normal rules apply.
+- An open run in the worktree also refuses the settings that an open run must not change (§7.1, "The shell guard for
+  settings").
+
+The [`claude-code.other-session-write-denied`](../conformance/vectors/adapter/claude-code.jsonl) and
+[`serve.unrelated-session-write-denied`](../conformance/vectors/adapter/serve.jsonl) vectors pin this rule.
 
 #### When the core cannot start
 

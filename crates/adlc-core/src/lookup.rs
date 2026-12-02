@@ -30,6 +30,9 @@ pub struct StoreLookup<'a> {
     table: &'a StepTable,
     session: &'a str,
     runs: Result<Vec<state::RunState>, Decision>,
+    /// Open runs of this worktree's branch that do not hold the caller (contract 8,
+    /// "Guarded sessions"). The guard denies the caller's writes while one is open.
+    outside: Vec<state::RunState>,
     /// The eval mode of the process, which decides how approvals verify.
     eval: Option<&'a crate::eval::EvalMode>,
 }
@@ -55,10 +58,11 @@ impl<'a> StoreLookup<'a> {
                 })
                 .clone()
         };
+        let open = state::open_runs(&repo.common_dir);
         let runs = adlc_paths::decide::session_chain(session, &mut parent_of).and_then(|chain| {
             let mut seen = BTreeSet::new();
             let mut runs = Vec::new();
-            for run in state::open_runs(&repo.common_dir) {
+            for run in open.iter().cloned() {
                 let members = run.session_members(&mut parent_of);
                 let dir = state::run_dir(&repo.common_dir, &run.run);
                 if chain.is_disjoint(&members) {
@@ -118,11 +122,20 @@ impl<'a> StoreLookup<'a> {
             runs.sort_by_key(|run| std::cmp::Reverse((run.session == session, run.run.clone())));
             Ok(runs)
         });
+        let outside = match (&runs, &repo.branch) {
+            (Ok(governing), Some(branch)) => open
+                .into_iter()
+                .filter(|run| run.branch.as_deref() == Some(branch.as_str()))
+                .filter(|run| governing.iter().all(|held| held.run != run.run))
+                .collect(),
+            _ => Vec::new(),
+        };
         Self {
             repo,
             table,
             session,
             runs,
+            outside,
             eval: None,
         }
     }
@@ -157,6 +170,11 @@ impl<'a> StoreLookup<'a> {
     /// The same distinct open runs used for path decisions, without resolving steps.
     pub(crate) fn governing_runs(&self) -> &[state::RunState] {
         self.runs.as_deref().unwrap_or_default()
+    }
+
+    /// Open runs of this worktree that do not hold the caller.
+    pub(crate) fn outside_runs(&self) -> &[state::RunState] {
+        &self.outside
     }
 
     /// A fresh single-run lookup for callers inspecting one run's current phase.
@@ -206,6 +224,26 @@ impl RunLookup for StoreLookup<'_> {
                 .guarded_runs_for_session(session);
         }
         self.runs.as_ref().map_err(Clone::clone)?
+            .iter()
+            .map(|run| {
+                self.context(run).map(|ctx| (run.run.clone(), ctx)).ok_or_else(|| Decision::Deny {
+                    reason: format!("Cannot find the open step of run {}.", run.run),
+                    next: "Restore the run state and its original step table, then repeat the request.".into(),
+                })
+            })
+            .collect()
+    }
+
+    fn outside_runs_for_session(
+        &self,
+        session: &str,
+    ) -> Result<Vec<(String, GuardedStep)>, Decision> {
+        if session != self.session {
+            return StoreLookup::new(self.repo, self.table, session, None)
+                .with_eval(self.eval)
+                .outside_runs_for_session(session);
+        }
+        self.outside
             .iter()
             .map(|run| {
                 self.context(run).map(|ctx| (run.run.clone(), ctx)).ok_or_else(|| Decision::Deny {
@@ -957,5 +995,154 @@ mod tests {
         )
         .to_json();
         assert_eq!(reply["decision"], "allow", "{reply}");
+    }
+
+    fn commit_all(top: &std::path::Path) {
+        crate::git::git(top, &["commit", "--quiet", "--allow-empty", "-m", "base"]).unwrap();
+    }
+
+    #[test]
+    fn an_unrelated_session_reads_but_cannot_write_while_a_run_is_open_here() {
+        let top = temp_repo("outside-session-writes");
+        commit_all(&top);
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
+        let call = |session: &str, tool: &str, args: serde_json::Value| {
+            engine.handle(&json!({"session":session, "parentSession":null, "op":"tool-before", "tool":tool, "args":args}))
+        };
+        let before = call(
+            "other",
+            "write",
+            json!({"filePath":"src/lib.rs", "content":"x"}),
+        );
+        assert_eq!(before["decision"], "allow", "{before}");
+        let started =
+            engine.handle(&json!({"session":"holder", "op":"start", "request":"Add a check"}));
+        assert_eq!(started["ok"], true, "{started}");
+        let run = started["run"].as_str().unwrap().to_string();
+        let notes = "tests/new_check.rs";
+        let holder = engine.handle(&json!({"session":"holder", "op":"tool-before", "tool":"write", "args":{"filePath":notes, "content":"x"}}));
+        assert_eq!(holder["decision"], "allow", "{holder}");
+        for (tool, args) in [
+            ("write", json!({"filePath":"src/lib.rs", "content":"x"})),
+            ("write", json!({"filePath":notes, "content":"x"})),
+            (
+                "edit",
+                json!({"filePath":"README.md", "oldString":"a", "newString":"b"}),
+            ),
+            ("bash", json!({"command":"echo x > notes.txt"})),
+            ("bash", json!({"command":"rm README.md"})),
+            ("mcp_files_write", json!({"path":"src/lib.rs"})),
+        ] {
+            let reply = call("other", tool, args.clone());
+            assert_eq!(reply["decision"], "deny", "{tool} {args}: {reply}");
+            let reason = reply["reason"].as_str().unwrap();
+            assert!(reason.contains(&run), "{reason}");
+            assert!(reason.contains("outside its session tree"), "{reason}");
+            let next = reply["next"].as_str().unwrap();
+            for part in ["`next` action", "adlc-next stop", "another worktree"] {
+                assert!(next.contains(part), "{next}");
+            }
+            // A subagent of the unrelated session is outside the run too.
+            let child = engine.handle(&json!({"session":"other-child", "parentSession":"other", "op":"tool-before", "tool":tool, "args":args}));
+            assert_eq!(child["decision"], "deny", "{tool} {args}: {child}");
+        }
+        for (tool, args) in [
+            ("read", json!({"filePath":"README.md"})),
+            ("grep", json!({"pattern":"check"})),
+            ("bash", json!({"command":"git status"})),
+            ("adlc_next", json!({"action":"next"})),
+        ] {
+            let reply = call("other", tool, args.clone());
+            assert_eq!(reply["decision"], "allow", "{tool} {args}: {reply}");
+        }
+        // The guard reads a settings command only when it names the running core.
+        let core = std::env::current_exe().unwrap();
+        let core = core.to_str().unwrap();
+        let setting = call(
+            "other",
+            "bash",
+            json!({"command":format!("'{core}' settings set pullRequest.hold true")}),
+        );
+        assert_eq!(setting["decision"], "deny", "{setting}");
+        assert!(
+            setting["reason"]
+                .as_str()
+                .unwrap()
+                .contains("An open run must not change pullRequest.hold"),
+            "{setting}"
+        );
+        // After next adopts the session, the open step's normal rules apply.
+        let adopted = engine.handle(&json!({"session":"other", "op":"next"}));
+        assert_eq!(adopted["ok"], true, "{adopted}");
+        let allowed = call("other", "write", json!({"filePath":notes, "content":"x"}));
+        assert_eq!(allowed["decision"], "allow", "{allowed}");
+        let denied = call(
+            "other",
+            "write",
+            json!({"filePath":"src/lib.rs", "content":"x"}),
+        );
+        assert_eq!(denied["decision"], "deny", "{denied}");
+        assert!(
+            !denied["reason"]
+                .as_str()
+                .unwrap()
+                .contains("outside its session tree"),
+            "{denied}"
+        );
+    }
+
+    #[test]
+    fn an_unrelated_session_in_another_worktree_is_not_held_by_the_run() {
+        let top = temp_repo("outside-session-worktree");
+        commit_all(&top);
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
+        let started =
+            engine.handle(&json!({"session":"holder", "op":"start", "request":"Add a check"}));
+        assert_eq!(started["ok"], true, "{started}");
+        let linked = top.join("linked");
+        crate::git::git(
+            &top,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "other-work",
+                linked.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+        let other = Engine::new(linked.clone(), steps::build_steps());
+        let reply = other.handle(&json!({"session":"other", "parentSession":null, "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}}));
+        assert_eq!(reply["decision"], "allow", "{reply}");
+        let here = engine.handle(&json!({"session":"other", "parentSession":null, "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}}));
+        assert_eq!(here["decision"], "deny", "{here}");
+    }
+
+    #[test]
+    fn an_unrelated_session_cannot_write_in_a_broad_step() {
+        let top = temp_repo("outside-session-broad");
+        commit_all(&top);
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
+        let started =
+            engine.handle(&json!({"session":"holder", "op":"start", "request":"Add a check"}));
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let table = steps::build_steps();
+        let build = table.index_of("build").unwrap();
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
+        state.open = build;
+        crate::state::save_atomic(&crate::state::run_dir(&repo.common_dir, run), &state).unwrap();
+        let holder = engine.handle(&json!({"session":"holder", "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}}));
+        assert_eq!(holder["decision"], "allow", "{holder}");
+        for (tool, args) in [
+            ("write", json!({"filePath":"src/lib.rs", "content":"x"})),
+            ("bash", json!({"command":"some-tool --fix"})),
+        ] {
+            let reply = engine.handle(&json!({"session":"other", "parentSession":null, "op":"tool-before", "tool":tool, "args":args}));
+            assert_eq!(reply["decision"], "deny", "{tool}: {reply}");
+        }
+        let read = engine.handle(&json!({"session":"other", "parentSession":null, "op":"tool-before", "tool":"read", "args":{"filePath":"src/lib.rs"}}));
+        assert_eq!(read["decision"], "allow", "{read}");
     }
 }

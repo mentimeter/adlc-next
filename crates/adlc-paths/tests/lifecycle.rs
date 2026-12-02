@@ -279,3 +279,69 @@ fn a_chain_deeper_than_32_is_denied_and_one_of_32_is_followed() {
         Decision::Deny { reason, .. } if reason.contains("find the run of this session")
     ));
 }
+
+/// A run open in the caller's worktree whose tree does not hold the caller.
+struct Outside(StepContext);
+
+impl RunLookup for Outside {
+    fn runs_for_session(&self, _session: &str) -> Result<Vec<(String, StepContext)>, Decision> {
+        Ok(Vec::new())
+    }
+
+    fn outside_runs_for_session(
+        &self,
+        _session: &str,
+    ) -> Result<Vec<(String, GuardedStep)>, Decision> {
+        Ok(vec![(
+            "T-outside".into(),
+            GuardedStep {
+                context: self.0.clone(),
+                test_config_repair: TestConfigRepair::Inactive,
+                existing_tests: Default::default(),
+            },
+        )])
+    }
+}
+
+#[test]
+fn a_session_outside_an_open_run_reads_but_cannot_write() {
+    let open = Outside(step("build", &["**"], &[]));
+    for (tool, args) in [
+        ("write", write_to("src/a.rs")),
+        ("write", write_to(".harness/scratch/a")),
+        (
+            "edit",
+            json!({"filePath": "docs/a.md", "oldString": "a", "newString": "b"}),
+        ),
+        ("bash", json!({"command": "echo x > a.txt"})),
+        ("bash", json!({"command": "some-tool --fix"})),
+    ] {
+        match decide_for_session(&open, "stranger", tool, &args) {
+            Decision::Deny { reason, next } => {
+                assert!(reason.starts_with("Run T-outside is open"), "{reason}");
+                assert!(next.contains("another worktree"), "{next}");
+            }
+            Decision::Allow => panic!("{tool} {args} should be denied"),
+        }
+    }
+    for (tool, args) in [
+        ("read", json!({"filePath": "src/a.rs"})),
+        ("grep", json!({"pattern": "fee"})),
+        ("bash", json!({"command": "git log --oneline"})),
+        ("adlc_next", json!({"action": "next"})),
+    ] {
+        assert_eq!(
+            decide_for_session(&open, "stranger", tool, &args),
+            Decision::Allow,
+            "{tool} {args}"
+        );
+    }
+}
+
+#[test]
+fn without_an_outside_run_an_unrelated_session_keeps_its_writes() {
+    assert_eq!(
+        decide_for_session(&run(), "stranger", "write", &write_to("docs/notes.md")),
+        Decision::Allow
+    );
+}
