@@ -913,6 +913,17 @@ fn engine_at(cwd: std::path::PathBuf) -> Result<Engine, Usage> {
     Ok(Engine::new(cwd, table).with_repo_list(crate::dashboard::repos::configured_path()))
 }
 
+/// The engine for a confirmed action in another worktree, with this process's step table.
+pub(crate) fn engine_for(cwd: std::path::PathBuf) -> Result<Engine, crate::refusal::Refusal> {
+    engine_at(cwd).map_err(|Usage(message)| {
+        crate::refusal::Refusal::new(
+            "config",
+            format!("Cannot load the step table: {message}"),
+            "Fix ADLC_NEXT_STEP_TABLE, then request the confirmation again.",
+        )
+    })
+}
+
 fn select_table(name: Option<&std::ffi::OsStr>, fixtures: bool) -> Result<steps::StepTable, Usage> {
     let table = match name {
         None => steps::builtin(),

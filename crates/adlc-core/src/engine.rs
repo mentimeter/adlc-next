@@ -25,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub mod adapter;
 pub(crate) mod handover;
 mod notifier;
+mod remote;
 mod session_titles;
 
 /// How many refused `done` calls on one step before the run hands over to the owner.
@@ -47,7 +48,7 @@ pub const OPS: [&str; 9] = [
     "tool-before",
 ];
 
-const HANDOVER_PREFIX: &str = "handover-";
+pub(crate) const HANDOVER_PREFIX: &str = "handover-";
 const WAIT_FOR_DISPATCH: &str = "If it is still running, wait for it to return, commit its file, then call done. Dispatch it again only if it ended without writing the file.";
 const DISPATCH_DESCRIPTION: &str = " Pass dispatch.title as the subagent tool's description.";
 
