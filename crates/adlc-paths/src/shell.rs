@@ -215,6 +215,8 @@ pub(crate) enum SigningDenial {
     Completion,
     McpServer,
     HookCommand,
+    HookCopy,
+    UnreadProgram,
     VariableVerb,
     ParseError,
     GitEnvironment,
@@ -393,6 +395,62 @@ fn update_markers(text: &str) -> bool {
         update |= word == "update";
     }
     program && update
+}
+
+/// The events of `adlc-next hook` that only Claude Code's hooks name. `stop` is a hook event too, but
+/// it is a common word, so it counts only right after `hook`.
+const HOOK_EVENTS: [&str; 3] = ["session-start", "pre-tool-use", "post-tool-use"];
+
+/// Whether literal arguments name a reserved `adlc-next` verb or a hook event anywhere. Used when
+/// the program name is not literal: the name can expand to several words, so the verb has no fixed
+/// place. `approve` has its own check. `stop` and `dashboard` are common words for other programs,
+/// such as `"$DOCKER" compose stop`, and the core stops a run only from a terminal.
+fn names_reserved_verb(args: &[Word]) -> bool {
+    let has = |wanted: &[&str]| {
+        args.iter()
+            .filter_map(|word| word.literal().ok())
+            .any(|text| wanted.contains(&text))
+    };
+    has(&[
+        "hook",
+        "mcp",
+        "update",
+        "grant",
+        "archive",
+        "reopen",
+        "__complete",
+    ]) || has(&HOOK_EVENTS)
+        || has(&["answer"])
+            && args
+                .iter()
+                .filter_map(|word| word.literal().ok())
+                .any(|text| text == "--remote" || text.starts_with("--remote="))
+}
+
+/// Whether a program other than `adlc-next` is called as the adapter's hook is: a code runner
+/// given a hook event, as `node hook.mjs post-tool-use` is, or a program whose first verb is
+/// `hook` with an event, as a renamed copy of the core is. A copy that names its event in its own
+/// file is not seen (contract §8, "Owner questions under Claude Code").
+fn hook_event_call(name: &str, args: &[Word]) -> bool {
+    if code_runner(name).is_some() {
+        return args
+            .iter()
+            .filter_map(|word| word.literal().ok())
+            .any(|text| HOOK_EVENTS.contains(&text));
+    }
+    let mut verb = args;
+    while verb
+        .first()
+        .is_some_and(|word| matches!(word.literal(), Ok("--session" | "--run")))
+        && verb.len() >= 2
+    {
+        verb = &verb[2..];
+    }
+    matches!(verb, [first, event, ..]
+        if first.literal() == Ok("hook")
+            && event
+                .literal()
+                .is_ok_and(|text| HOOK_EVENTS.contains(&text) || text == "stop"))
 }
 
 /// Arguments that name the core's Rust package, its repository or its npm package. A package manager
@@ -1684,6 +1742,10 @@ struct SigningRead {
     completion: bool,
     mcp: bool,
     hook: bool,
+    /// A script or a renamed program is given a Claude Code hook event, as the adapter's hook is.
+    hook_copy: bool,
+    /// The program name is not literal, and an argument names a reserved `adlc-next` verb.
+    unread_program: bool,
     variable_verb: bool,
     /// The `adlc-next` verb, or a global option value before it, is not literal.
     unknown_verb: bool,
@@ -1704,6 +1766,10 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
     reserved.then(|| {
         if state.too_deep {
             SigningDenial::TooDeep
+        } else if state.unread_program {
+            SigningDenial::UnreadProgram
+        } else if state.hook_copy {
+            SigningDenial::HookCopy
         } else if state.variable_verb && !state.update {
             SigningDenial::VariableVerb
         } else if state.stop {
@@ -1867,12 +1933,6 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
                 state.hidden_code = true;
                 return true;
             }
-            // The contents of a substitution used to build a program remain
-            // opaque. Do not reinterpret its result as literal shell words.
-            if first.text.contains(HIDDEN_WORD) && !piped {
-                state.hidden_code |= facts.markers;
-                return facts.markers;
-            }
             if !matches!(facts.names, Names::All)
                 && let Some(Some(values)) =
                     simple_variable(first).and_then(|name| facts.values.get(name))
@@ -1895,6 +1955,18 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
                 }
                 return false;
             }
+            // The name may expand to adlc-next, to several words, or to a copy of it. So a
+            // reserved verb or a hook event in any argument may reach the core (contract §8).
+            if names_reserved_verb(args) {
+                state.unread_program = true;
+                return true;
+            }
+            // The contents of a substitution used to build a program remain
+            // opaque. Do not reinterpret its result as literal shell words.
+            if first.text.contains(HIDDEN_WORD) && !piped {
+                state.hidden_code |= facts.markers;
+                return facts.markers;
+            }
             let signal = args.iter().any(|word| {
                 word.text.eq_ignore_ascii_case("approve")
                     || simple_variable(word)
@@ -1911,6 +1983,10 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
             state.hidden_code |= hidden;
             return hidden;
         };
+        if name != "adlc-next" && hook_event_call(&name, args) {
+            state.hook_copy = true;
+            return true;
+        }
         if name == "eval" {
             let args = if args.first().is_some_and(|word| word.text == "--") {
                 &args[1..]
