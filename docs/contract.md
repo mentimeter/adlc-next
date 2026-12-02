@@ -3311,8 +3311,8 @@ fingerprint asks the host. Such a run without 2 approvers counts in `runs.notApp
 - The learning id is `learn-` and the 16 hex digits of the fingerprint id. A note's fingerprint uses the bucket `*`.
 - The rule names its scope, its source counts, one fixed check sentence for the category and its probes.
 - The probes are `probe.json`, `trips.diff` and `clean.diff`. Each diff adds one synthetic file in the bucket.
-  `trips.diff` breaks the rule; `clean.diff` does not. The language follows `Cargo.toml` or `package.json` in the
-  bucket, else Python.
+  `trips.diff` breaks the rule; `clean.diff` does not. The file is language-neutral pseudo-code, so the core holds no
+  language-specific code.
 - The learned section starts with `<!-- adlc-learn:start -->` and ends with `<!-- adlc-learn:end -->`. It holds at most
   40 lines, markers included. A full section skips the note with `agents-section-full`.
 

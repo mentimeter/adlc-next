@@ -319,9 +319,9 @@ fn a_dry_run_proposes_a_rule_with_probes_and_writes_nothing() {
             .unwrap()
             .to_string()
     };
-    // The Rust package gets a Rust probe in its own folder.
+    // The probe adds one language-neutral file in the rule's folder.
     assert!(file(&format!("{probes}/trips.diff")).contains("+++ b/src/api/learn_probe_"));
-    assert!(file(&format!("{probes}/trips.diff")).contains(".rs\n"));
+    assert!(file(&format!("{probes}/trips.diff")).contains(".txt\n"));
     let ledger: Learning =
         serde_json::from_str(file(".adlc/learnings/ledger.jsonl").trim()).unwrap();
     assert_eq!(ledger.problem(), None);

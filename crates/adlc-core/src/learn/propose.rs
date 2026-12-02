@@ -344,67 +344,25 @@ pub fn note_text(candidate: &Candidate) -> String {
     )
 }
 
-/// The language of a probe, from the package manifest of the bucket in the base.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Language {
-    Rust,
-    TypeScript,
-    Python,
-}
-
-/// The probe file contents: one that breaks the rule and one clean.
-fn probe_source(category: &str, language: Language) -> (&'static str, &'static str, &'static str) {
-    use Language::*;
-    match (category, language) {
-        ("accessibility", _) => (
-            "html",
-            "<button><img src=\"close.png\"></button>\n",
-            "<button aria-label=\"Close\"><img src=\"close.png\" alt=\"\"></button>\n",
+/// The probe file contents: one that breaks the rule and one clean. The probes are
+/// language-neutral pseudo-code, so the core holds no language-specific code.
+fn probe_source(category: &str) -> (&'static str, &'static str) {
+    match category {
+        "accessibility" => (
+            "button(icon: \"close\")\n",
+            "button(icon: \"close\", label: \"Close\")\n",
         ),
-        ("security", Rust) => (
-            "rs",
-            "pub fn find_user(db: &Db, name: &str) -> Rows {\n    db.query(&format!(\"SELECT * FROM users WHERE name = '{name}'\"))\n}\n",
-            "pub fn find_user(db: &Db, name: &str) -> Rows {\n    db.query_with(\"SELECT * FROM users WHERE name = ?\", &[name])\n}\n",
+        "security" => (
+            "function find_user(db, name):\n    return db.query(\"SELECT * FROM users WHERE name = '\" + name + \"'\")\n",
+            "function find_user(db, name):\n    return db.query(\"SELECT * FROM users WHERE name = ?\", [name])\n",
         ),
-        ("security", TypeScript) => (
-            "ts",
-            "export function findUser(db: Db, name: string): Rows {\n  return db.query(`SELECT * FROM users WHERE name = '${name}'`);\n}\n",
-            "export function findUser(db: Db, name: string): Rows {\n  return db.query(\"SELECT * FROM users WHERE name = ?\", [name]);\n}\n",
+        "tests" => (
+            "test \"parses empty input\":\n    parse(\"\")\n",
+            "test \"parses empty input\":\n    expect parse(\"\") == []\n",
         ),
-        ("security", Python) => (
-            "py",
-            "def find_user(db, name):\n    return db.query(f\"SELECT * FROM users WHERE name = '{name}'\")\n",
-            "def find_user(db, name):\n    return db.query(\"SELECT * FROM users WHERE name = ?\", (name,))\n",
-        ),
-        ("tests", Rust) => (
-            "rs",
-            "#[test]\nfn parses_empty_input() {\n    let _ = parse(\"\");\n}\n",
-            "#[test]\nfn parses_empty_input() {\n    assert_eq!(parse(\"\"), Ok(vec![]));\n}\n",
-        ),
-        ("tests", TypeScript) => (
-            "ts",
-            "test(\"parses empty input\", () => {\n  parse(\"\");\n});\n",
-            "test(\"parses empty input\", () => {\n  expect(parse(\"\")).toEqual([]);\n});\n",
-        ),
-        ("tests", Python) => (
-            "py",
-            "def test_parses_empty_input():\n    parse(\"\")\n",
-            "def test_parses_empty_input():\n    assert parse(\"\") == []\n",
-        ),
-        (_, Rust) => (
-            "rs",
-            "pub fn last(items: &[u32]) -> u32 {\n    items[items.len()]\n}\n",
-            "pub fn last(items: &[u32]) -> u32 {\n    items.last().copied().unwrap_or(0)\n}\n",
-        ),
-        (_, TypeScript) => (
-            "ts",
-            "export function last(items: number[]): number {\n  return items[items.length];\n}\n",
-            "export function last(items: number[]): number {\n  return items.length ? items[items.length - 1] : 0;\n}\n",
-        ),
-        (_, Python) => (
-            "py",
-            "def last(items):\n    return items[len(items)]\n",
-            "def last(items):\n    return items[-1] if items else 0\n",
+        _ => (
+            "function last(items):\n    return items[length(items)]\n",
+            "function last(items):\n    if length(items) == 0:\n        return 0\n    return items[length(items) - 1]\n",
         ),
     }
 }
@@ -425,11 +383,11 @@ fn new_file_diff(path: &str, source: &str) -> String {
 }
 
 /// The probe files of a learned rule: `probe.json`, `trips.diff` and `clean.diff`.
-pub fn probes(candidate: &Candidate, language: Language) -> Vec<(String, String)> {
+pub fn probes(candidate: &Candidate) -> Vec<(String, String)> {
     let id = learning_id(&candidate.fingerprint);
-    let (extension, trips, clean) = probe_source(&candidate.category, language);
+    let (trips, clean) = probe_source(&candidate.category);
     let name = format!(
-        "learn_probe_{}.{extension}",
+        "learn_probe_{}.txt",
         &id["learn-".len().."learn-".len() + 8]
     );
     let path = if candidate.scope == "." {
@@ -601,24 +559,6 @@ fn base_folder(top: &Path, base: &str, bucket: &str) -> bool {
     })
 }
 
-fn base_language(top: &Path, base: &str, bucket: &str) -> Language {
-    let at = |name: &str| {
-        let path = if bucket == "." {
-            name.to_string()
-        } else {
-            format!("{bucket}/{name}")
-        };
-        matches!(base_file(top, base, &path), Ok(Some(_)))
-    };
-    if at("Cargo.toml") {
-        Language::Rust
-    } else if at("package.json") {
-        Language::TypeScript
-    } else {
-        Language::Python
-    }
-}
-
 fn ledger_refusal(line: usize, why: &str) -> Refusal {
     Refusal::new(
         "learn-ledger",
@@ -782,8 +722,7 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
                     }
                     sanitize::check(&text, Profile::Prose, MAX_RULE_BYTES)
                         .map_err(|r| r.code().to_string())?;
-                    let language = base_language(top, &base, &candidate.scope);
-                    for (path, probe) in probes(&candidate, language) {
+                    for (path, probe) in probes(&candidate) {
                         sanitize::check(&probe, Profile::Diff, MAX_PROBE_BYTES)
                             .map_err(|r| r.code().to_string())?;
                         if !matches!(base_file(top, &base, &path), Ok(None))
@@ -1300,7 +1239,7 @@ mod tests {
     }
 
     #[test]
-    fn templates_pass_the_sanitizer_for_every_category_and_language() {
+    fn templates_pass_the_sanitizer_for_every_category() {
         for category in [
             "security",
             "correctness",
@@ -1318,14 +1257,12 @@ mod tests {
                     "{text}"
                 );
                 assert!(text.lines().count() <= MAX_RULE_LINES);
-                for language in [Language::Rust, Language::TypeScript, Language::Python] {
-                    for (path, probe) in probes(&rule, language) {
-                        assert_eq!(
-                            sanitize::check(&probe, Profile::Diff, MAX_PROBE_BYTES),
-                            Ok(()),
-                            "{path}"
-                        );
-                    }
+                for (path, probe) in probes(&rule) {
+                    assert_eq!(
+                        sanitize::check(&probe, Profile::Diff, MAX_PROBE_BYTES),
+                        Ok(()),
+                        "{path}"
+                    );
                 }
             }
             let note = note_text(&candidate(category, ANY_SCOPE, &["a", "b", "c", "d", "e"]));
