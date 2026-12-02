@@ -26,6 +26,7 @@ fn learning(form: Form, category: &str, scope: &str) -> Learning {
         target: propose::target(form, scope),
         id,
         fingerprint,
+        check: None,
         form,
         category: category.into(),
         scope: scope.into(),

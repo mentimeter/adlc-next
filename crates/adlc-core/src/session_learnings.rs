@@ -24,6 +24,7 @@ pub const MAX_TARGET_BYTES: usize = 1024 * 1024;
 /// Whether the text of a target file still holds the learning.
 ///
 /// - A rule holds when `REVIEW.md` has the heading `` ## Learned rule `<id>` ``.
+/// - A lint rule holds when `REVIEW.md` has the heading `` ## Learned lint rule `<id>` ``.
 /// - A note holds when a line of the learned section of `AGENTS.md` starts with `` - `<id>`: ``.
 pub fn holds(learning: &Learning, text: &str) -> bool {
     if text.len() > MAX_TARGET_BYTES {
@@ -32,6 +33,10 @@ pub fn holds(learning: &Learning, text: &str) -> bool {
     match learning.form {
         Form::ReviewRule => {
             let heading = format!("## Learned rule `{}`", learning.id);
+            text.lines().any(|line| line.trim_end() == heading)
+        }
+        Form::LintRule => {
+            let heading = format!("## Learned lint rule `{}`", learning.id);
             text.lines().any(|line| line.trim_end() == heading)
         }
         Form::AgentsNote => {
@@ -57,6 +62,14 @@ fn line_of(learning: &Learning) -> String {
         ),
         Form::ReviewRule => format!(
             "- `{}`: a review rule for `{}` findings in `{}/`, in `{}`.",
+            learning.id, learning.category, learning.scope, learning.target
+        ),
+        Form::LintRule if learning.scope == "." => format!(
+            "- `{}`: a lint rule for `{}` findings in every file, in `{}`.",
+            learning.id, learning.category, learning.target
+        ),
+        Form::LintRule => format!(
+            "- `{}`: a lint rule for `{}` findings in `{}/`, in `{}`.",
             learning.id, learning.category, learning.scope, learning.target
         ),
         Form::AgentsNote => format!(
@@ -190,6 +203,7 @@ mod tests {
             target: crate::learn::propose::target(form, scope),
             id,
             fingerprint,
+            check: None,
             form,
             category: category.into(),
             scope: scope.into(),
@@ -256,6 +270,35 @@ mod tests {
             rule.id, root.id, note.id
         );
         assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn a_lint_rule_holds_by_its_own_heading_and_has_its_own_line() {
+        let mut lint = learning(Form::LintRule, "correctness", "crates/api");
+        lint.check = Some("rust-lint/unwrap".into());
+        let heading = format!(
+            "# Review\n\n## Learned lint rule `{}`\n\n- Scope: x.\n",
+            lint.id
+        );
+        assert!(holds(&lint, &heading));
+        // The heading of a review rule with the same id does not hold a lint rule.
+        assert!(!holds(&lint, &rule_file(&[&lint])));
+        assert_eq!(
+            line_of(&lint),
+            format!(
+                "- `{}`: a lint rule for `correctness` findings in `crates/api/`, in `crates/api/REVIEW.md`.",
+                lint.id
+            )
+        );
+        let mut root = learning(Form::LintRule, "tests", ".");
+        root.check = Some("rust-lint/unwrap".into());
+        assert_eq!(
+            line_of(&root),
+            format!(
+                "- `{}`: a lint rule for `tests` findings in every file, in `REVIEW.md`.",
+                root.id
+            )
+        );
     }
 
     #[test]
