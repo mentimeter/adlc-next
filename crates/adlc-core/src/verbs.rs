@@ -246,10 +246,16 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "reopen",
         aliases: &[],
-        flags: &[valued("--run", Values::Runs)],
+        flags: &[
+            valued("--run", Values::Runs),
+            flag("--remote"),
+            valued("--key", Values::Free),
+        ],
         args: &[],
         help: "  reopen [--run ID] ITEM...
-                          reopen a finished run to address feedback items, in a person's terminal",
+                          reopen a finished run to address feedback items, in a person's terminal
+  reopen --remote --run ID ITEM... [--key PATH]
+                          sign a reopen for a run on another machine, in a person's terminal",
     },
     Verb {
         name: "learn",

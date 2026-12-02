@@ -136,6 +136,9 @@ To fix some of those items, the person runs `adlc-next reopen` with their ids. T
 same run. The builder gets the items as data, never as instructions. The fix goes through build, the run's checks
 and review of the new diff. Then a new certificate updates the same pull request.
 
+When the run lives on another machine, the person runs `adlc-next reopen --remote` in their own clone. It signs a
+remote decision that names the certified commit, the round and the item ids. The run's core acts on it once.
+
 The contract lists all signals and steps, with their exact rules: [signals](contract.md#5-signals),
 [steps](contract.md#6-steps).
 

@@ -67,6 +67,9 @@ fn expected() -> Expected<'static> {
         question: None,
         plan: None,
         checks: None,
+        commit: None,
+        round: None,
+        items: None,
         at: "2026-12-01T12:00:00Z",
     }
 }

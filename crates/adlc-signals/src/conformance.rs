@@ -288,6 +288,7 @@ pub fn remote_decision_reply(v: &Value) -> Value {
         return refused(Refused::Used);
     }
     let e = &v["expected"];
+    let items = e.get("items").map(strings);
     let expected = Expected {
         repository: e["repository"].as_str(),
         run: e["run"].as_str().unwrap_or_default(),
@@ -295,6 +296,9 @@ pub fn remote_decision_reply(v: &Value) -> Value {
         question: e["question"].as_str(),
         plan: e["plan"].as_str(),
         checks: e["checks"].as_str(),
+        commit: e["commit"].as_str(),
+        round: e["round"].as_u64(),
+        items: items.as_deref(),
         at: e["at"].as_str().unwrap_or_default(),
     };
     let checked = match v.get("signature") {

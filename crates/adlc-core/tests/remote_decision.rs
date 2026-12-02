@@ -539,3 +539,46 @@ fn the_owner_command_needs_a_terminal() {
         "{reply}"
     );
 }
+
+#[test]
+fn the_owner_reopen_needs_a_terminal_and_item_ids() {
+    let output = std::process::Command::new(support::BIN)
+        .args([
+            "reopen",
+            "--remote",
+            "--run",
+            OTHER_RUN,
+            "review-comment-61",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        reply["refusal"]["code"], "person-remote-required",
+        "{reply}"
+    );
+    for args in [
+        vec!["reopen", "--remote", "--run", OTHER_RUN],
+        vec!["reopen", "--remote", "review-comment-61"],
+        vec![
+            "reopen", "--remote", "--run", OTHER_RUN, "--force", "check-31",
+        ],
+        vec![
+            "--session",
+            "s",
+            "reopen",
+            "--remote",
+            "--run",
+            OTHER_RUN,
+            "check-31",
+        ],
+    ] {
+        let output = std::process::Command::new(support::BIN)
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+    }
+}

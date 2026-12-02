@@ -291,6 +291,17 @@ pub(crate) fn check(
             &report_name,
             &mut violations,
         );
+        remote_reopens(
+            reader,
+            top,
+            id,
+            &statements,
+            &entries,
+            policy,
+            host,
+            &report_name,
+            &mut violations,
+        );
     }
     let scope = grant.as_ref().map(|(_, grant)| grant);
     let allow_policy = !eval
@@ -934,6 +945,9 @@ fn remote_approvals(
             question: Some(question.as_deref().unwrap_or("(invalid plan digest)")),
             plan: Some(evidence.plan),
             checks: Some(checks),
+            commit: None,
+            round: None,
+            items: None,
             at: &statement.predicate.time,
         };
         if let Err((_, reason)) = remote::check(
@@ -944,6 +958,155 @@ fn remote_approvals(
             &expected,
         ) {
             violations.push(fail(&reason));
+        }
+    }
+}
+
+/// Checks each feedback round that came from a remote decision: its source and the
+/// `remote` record in its round evidence go together, the decision's signature verifies
+/// with a key in the trusted base's `humanGates.grantKeys`, and the decision binds to this
+/// repository, this run, the certificate right before the round, the round's number, the
+/// round's items and the statement's time. Each decision counts once in the chain. Any
+/// doubt is a violation.
+#[allow(clippy::too_many_arguments)]
+fn remote_reopens(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statements: &[Statement],
+    entries: &[(String, Vec<u8>)],
+    policy: &BasePolicy,
+    host: &dyn HostVerifier,
+    report_name: &dyn Fn(&str) -> String,
+    violations: &mut Vec<String>,
+) {
+    use adlc_signals::remote::{self, Action, Decision, Expected, RECORD_SCHEMA, Record};
+    let mut used: Vec<String> = Vec::new();
+    let mut round = 0u64;
+    for (at, (statement, (sha, _))) in statements.iter().zip(entries).enumerate() {
+        if statement.predicate.step != adlc_evidence::FEEDBACK_ROUND_STEP {
+            continue;
+        }
+        round += 1;
+        let fail = |reason: &str| {
+            format!(
+                "The remote reopen in {} does not hold: {reason} The owner must reopen the run again.",
+                report_name(sha)
+            )
+        };
+        // A person's round names its source once; any doubt about it is a violation.
+        let remote_source = match adlc_evidence::approval_source(top, sha) {
+            Ok(Some(source)) => source == adlc_evidence::ApprovalSource::Remote,
+            Ok(None) if adlc_evidence::actor(top, sha).is_ok_and(|actor| actor != "person") => {
+                continue;
+            }
+            _ => {
+                violations.push(fail("its Adlc-Approval-Source cannot be read."));
+                continue;
+            }
+        };
+        let record: Option<Value> = evidence_blob(
+            reader,
+            top,
+            run,
+            statement,
+            adlc_evidence::FEEDBACK_ROUND_EVIDENCE,
+        )
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let Some(record) = record else {
+            if remote_source {
+                violations.push(fail(
+                    "cannot read its feedback-round evidence; publish the run's evidence ref.",
+                ));
+            }
+            continue;
+        };
+        let carried = record.get("remote");
+        if !remote_source && carried.is_none() {
+            continue;
+        }
+        if !remote_source {
+            violations.push(fail(
+                "it carries a remote decision but not Adlc-Approval-Source: remote.",
+            ));
+            continue;
+        }
+        let decision_record = carried
+            .and_then(|value| serde_json::from_value::<Record>(value.clone()).ok())
+            .filter(|record| record.schema == RECORD_SCHEMA);
+        let Some(decision_record) = decision_record else {
+            violations.push(fail("its round evidence holds no remote decision record."));
+            continue;
+        };
+        if remote::id(decision_record.decision.as_bytes()) != decision_record.id {
+            violations.push(fail("its id does not match the decision file."));
+            continue;
+        }
+        if used.contains(&decision_record.id) {
+            violations.push(fail(&format!(
+                "the decision {} reopened an earlier round of this chain.",
+                report_name(&decision_record.id)
+            )));
+            continue;
+        }
+        used.push(decision_record.id.clone());
+        let Some(table) = policy.human_gates.as_ref() else {
+            violations.push(fail(
+                "the trusted base has no humanGates section, so no owner key is listed.",
+            ));
+            continue;
+        };
+        // The chain rules put the certificate right before the round.
+        let certified = at
+            .checked_sub(1)
+            .and_then(|before| statements.get(before))
+            .filter(|before| before.predicate.step == "certificate")
+            .and_then(|before| before.subject.first())
+            .map(|subject| subject.digest.git_commit.clone())
+            .unwrap_or_default();
+        let items: Vec<String> = record["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item["id"].as_str().map(str::to_owned))
+            .collect();
+        let question = remote::reopen_question(&certified);
+        let repository = host.repository();
+        let expected = Expected {
+            repository: repository.as_deref(),
+            run,
+            action: Action::Reopen,
+            question: Some(question.as_deref().unwrap_or("(no certificate)")),
+            plan: None,
+            checks: None,
+            commit: Some(&certified),
+            round: Some(round),
+            items: Some(&items),
+            at: &statement.predicate.time,
+        };
+        if let Err((_, reason)) = remote::check(
+            top,
+            &table.grant_key_values,
+            decision_record.decision.as_bytes(),
+            decision_record.signature.as_bytes(),
+            &expected,
+        ) {
+            violations.push(fail(&reason));
+            continue;
+        }
+        // The round holds exactly the items that the owner signed.
+        let signed = Decision::parse(decision_record.decision.as_bytes())
+            .ok()
+            .and_then(|decision| decision.items)
+            .unwrap_or_default();
+        let mut signed_sorted = signed.clone();
+        signed_sorted.sort();
+        let mut items_sorted = items.clone();
+        items_sorted.sort();
+        if signed_sorted != items_sorted || record["round"].as_u64() != Some(round) {
+            violations.push(fail(
+                "its round record does not hold exactly the round and items that the owner signed.",
+            ));
         }
     }
 }

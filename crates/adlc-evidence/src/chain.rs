@@ -35,7 +35,13 @@ pub fn read_chain(repo: &Path, ticket: &str) -> Result<Vec<(String, Vec<u8>)>, E
     #[cfg(test)]
     CHAIN_READS.set(CHAIN_READS.get() + 1);
     let reference = git::reference("cert", ticket)?;
-    let mut tip = git::resolve(repo, &reference)?;
+    read_chain_at(repo, &reference)
+}
+
+/// Reads the chain whose tip the local ref `reference` names, root first, as
+/// [`read_chain`] does. A missing ref is an empty chain.
+pub(crate) fn read_chain_at(repo: &Path, reference: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    let mut tip = git::resolve(repo, reference)?;
     let mut entries = Vec::new();
     while let Some(commit) = tip {
         let raw = git::commit(repo, &commit).map_err(|e| invalid(&commit, &e.message))?;
@@ -470,14 +476,16 @@ pub fn append_waiver(
     )
 }
 
-/// Appends a person's feedback-round statement after the run's certificate,
-/// from the terminal. It reopens the closed chain for one more round of checked
-/// steps and a new certificate. It stays local until the run publishes its refs.
+/// Appends a person's feedback-round statement after the run's certificate, from
+/// the terminal or from the owner's remote decision (`source`). It reopens the closed
+/// chain for one more round of checked steps and a new certificate. It stays local
+/// until the run publishes its refs.
 pub fn append_feedback_round(
     repo: &Path,
     ticket: &str,
     st: Statement,
     signer: &Signer,
+    source: ApprovalSource,
 ) -> Result<String, Error> {
     if st.predicate.step != crate::FEEDBACK_ROUND_STEP
         || st.predicate.result != crate::StepResult::Pass
@@ -489,15 +497,7 @@ pub fn append_feedback_round(
             "Ask the owner to run adlc-next reopen in a terminal.",
         ));
     }
-    append_actor(
-        repo,
-        ticket,
-        st,
-        signer,
-        "person",
-        Some(ApprovalSource::Terminal),
-        false,
-    )
+    append_actor(repo, ticket, st, signer, "person", Some(source), false)
 }
 
 /// The terminal approval boundary uses `person`; the engine always uses `append`.
