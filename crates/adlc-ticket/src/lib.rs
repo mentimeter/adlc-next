@@ -122,6 +122,12 @@ pub fn set_run_fields(
                 .insert("stack".into(), serde_json::json!({"parent": parent}));
         }
     }
+    // The core records a missing judge once; a planner's draft cannot set or drop it.
+    if let Some(judge) = baseline.get("judge") {
+        ticket["judge"] = judge.clone();
+    } else {
+        ticket.as_object_mut().unwrap().remove("judge");
+    }
     ticket["tests"] = if behavior {
         serde_json::json!({"required":true,"skipReason":null})
     } else {

@@ -69,6 +69,10 @@ published JSON Schema.
   - `from` is `request`, `diff`, `repo-config`, `ci`, `chain` or `branch`.
   - `branch` records the core's `existing-work` signal.
 - `steps` lists the steps that the signals switched on.
+- `judge` is `unavailable` when `start` needed a judgment and no judge existed (§5). The core writes it once. A
+  planner cannot set it or remove it.
+- `retractions` lists the judgment signals that the planner retracted, each with its reason (§5, "Retracting a
+  judgment signal"). The planner writes it.
 - `size` is an internal summary for metrics: `small`, `standard` or `deep`. The core shows people the steps and the
   reasons, not the size.
 - `decisions` holds each owner question with the recorded answer, word for word.
@@ -407,7 +411,11 @@ An approval covers:
 
 - the text of every section above the line, including `Known gaps` for existing work;
 - the answers in the ticket's `decisions`;
-- the ticket's `tests.required` and `tests.skipReason`.
+- the ticket's `tests.required` and `tests.skipReason`;
+- the ticket's `retractions`, each id with its reason (§5, "Retracting a judgment signal").
+
+Only a non-empty `retractions` list adds its part to the digest. Other approval digests stay unchanged. A change to a
+retraction after approval voids the approval.
 
 Rules for the approval:
 
@@ -686,7 +694,8 @@ General rules:
 
 - An unreadable or invalid current signal config adds `sensitive-code` from `repo-config`.
 - An unreadable base or base config can refuse `base-config-unreadable` at `plan` and `questions`.
-- During a run, a signal can be added, never dropped.
+- During a run, a signal can be added, never dropped. The one exception is a planner retraction (see "Retracting a
+  judgment signal" below).
 - A plan approval covers `trust-root-change`, `sensitive-code` and `gate-policy-change` only when its statement
   records them (§9.3).
 - When the run has such a signal that the latest passing plan approval does not record, the core reopens
@@ -764,6 +773,8 @@ Records:
 
 - `signals.json` records `startJudge`: `model` when a provider answered the `start` judgment, `harness` when a
   subagent did. It is absent when no judge answered or no judgment was needed.
+- `signals.json` records `judge: "unavailable"` when `start` needed a judgment and had no provider route and no
+  harness judge. The ticket records the same `judge` field once (§3).
 - `log.jsonl` gets a `judge` event with `source: "harness"` for each harness judgment, at `start` and at `done`.
 - A signal that a harness verdict added has a reason that starts `harness judge:`.
 
@@ -812,6 +823,49 @@ Limits of this rule:
 - The planner can still raise `unclear-request` with open questions or its own hint.
 
 The vectors in `conformance/vectors/signals/rules.jsonl` with `judgeRoute: "none"` pin this rule.
+
+#### Retracting a judgment signal
+
+A judgment that is not available adds its signals conservatively. The planner reads the code, so it can retract two
+of them with a reason:
+
+| Signal | Planner can retract it |
+|---|---|
+| `unclear-request` | Yes |
+| `outside-dependency` | Yes |
+| `behavior-change` | No: it stays the conservative default |
+| Every other signal | No |
+
+The planner writes each retraction in the ticket's `retractions` list, as `{"id": "<signal>", "reason": "<why>"}`.
+The reason has 1 to 300 characters.
+
+Only the `plan` step can retract. The core applies the list at `done` of `plan`, before the plan statement records the
+run's signals. At `done` of a later step, each entry must repeat an applied retraction with the same reason. A new or
+changed entry refuses `retraction`.
+
+At `plan`, the core refuses `retraction`, and changes nothing, when an entry breaks one of these rules:
+
+- The run holds the signal, and the signal came from the request judgment. Its `from` is `request` and its reason
+  starts `judge` or `harness judge:`, or it is the harness reason for a gated signal.
+- No rule, planner hint or open question raises the signal again at this `done`.
+- No statement in the checked chain records the signal.
+- The list names each signal once.
+
+So a rule-raised signal always stays. A signal raised by a path, a request word, the diff, a planner hint, open
+questions or the statement chain cannot be retracted.
+
+Records:
+
+- `signals.json` lists each applied retraction under `retracted`, with the planner's reason and the reason that the
+  judgment recorded.
+- The ticket keeps the planner's `retractions`. The review packet holds the ticket, so each reviewer sees them.
+- The plan approval covers each retraction: the approval digest holds them (§4, "What the approval covers"). The run
+  keeps `plan-approval` when it holds a retraction, and the approval request lists the retractions under
+  `Retracted signals`.
+- The ticket rewrite drops the retracted signal and the steps that only it added, such as `questions`.
+
+A rule that raises the signal later adds it again, as for any signal. The vectors in
+`conformance/vectors/signals/retract.jsonl` pin these rules.
 
 #### `existing-work`
 

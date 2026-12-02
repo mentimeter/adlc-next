@@ -151,6 +151,7 @@ fn hash_is_pinned() {
         decisions: vec![("D1".into(), "CSV".into())],
         existing_work: None,
         tests: None,
+        retractions: Vec::new(),
     };
     assert_eq!(
         value.hash_v2(),
@@ -447,6 +448,7 @@ fn approval_digest_vectors_contract() {
             decisions: vec![("D1".into(), "CSV".into())],
             existing_work: None,
             tests: base.tests,
+            retractions: Vec::new(),
         };
         let digest = match case["schema"].as_str().unwrap() {
             approval::SCHEMA => value.hash(),
@@ -479,6 +481,7 @@ fn approval_evidence_vectors_contract() {
             required: true,
             skip_reason: None,
         }),
+        retractions: Vec::new(),
     };
     assert_ne!(covered.hash(), covered.hash_v2());
     let mut seen = 0;
