@@ -1617,6 +1617,8 @@ fn doctor_shows_the_human_gate_table_only_with_a_section() {
     let output = model_doctor(&root, &stub, false);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(!text.contains("\nhuman-gate"), "{text}");
+    let worktrees = text.find("\nworktrees: none made by adlc-next\n").unwrap();
+    assert!(worktrees < text.find("\nsigning: note:").unwrap(), "{text}");
 
     std::fs::create_dir_all(root.join(".adlc")).unwrap();
     std::fs::create_dir_all(root.join("policy")).unwrap();

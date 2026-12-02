@@ -1,4 +1,4 @@
-//! Personal choices and advisory working-tree defaults. Worktree behaviour lives elsewhere.
+//! Personal choices and advisory working-tree defaults. Worktree behaviour lives in `worktree`.
 use crate::refusal::Refusal;
 pub use adlc_paths::config::PlanReview;
 use serde::{Deserialize, Serialize};
@@ -117,7 +117,7 @@ fn definitions() -> Vec<Definition> {
         Definition {
             key: "worktree.mode",
             title: "Worktree mode",
-            meaning: "Choose where new work should run. The core reads this choice; worktree behaviour is pending issue #325.",
+            meaning: "Choose where new work should run: in a worktree that adlc-next made, or here.",
             default: json!("reuse"),
             options: vec![
                 option(
@@ -972,6 +972,17 @@ fn apply(exe: &str, key: &str, answer: &str) -> Value {
         shell_quote(answer)
     );
     json!({"args":args,"command":command})
+}
+/// The `worktree.mode` that applies in `cwd`: organisation lock, then personal, then repository.
+pub(crate) fn effective_worktree_mode(cwd: &Path) -> Result<WorktreeMode, Refusal> {
+    let context = Context::load(cwd)?;
+    let value = context
+        .values
+        .iter()
+        .find(|resolved| resolved.definition.key == "worktree.mode")
+        .map(|resolved| resolved.current.clone())
+        .unwrap_or_default();
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 pub fn list(cwd: &Path) -> Result<Value, Refusal> {
     let exe = current_core()?;

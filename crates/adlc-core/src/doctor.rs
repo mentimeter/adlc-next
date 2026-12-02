@@ -1200,6 +1200,11 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
                 error.message, error.next
             )?,
         }
+        writeln!(
+            out,
+            "{}",
+            crate::worktree::doctor_line(&repo.common_dir, crate::worktree::now_secs())
+        )?;
     }
     if let Some(value) = crate::eval::process_env() {
         writeln!(
