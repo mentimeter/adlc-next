@@ -1530,7 +1530,7 @@ pub(crate) fn ticket_shape(dir: &Path, st: &RunState) -> Result<String, Refusal>
     } else {
         // Name only the signals that this run can retract (§5, "Retracting a judgment signal").
         format!(
-            "{shape}\nThe judgment added {} without reading code. If the code shows one is wrong, drop it from signals and add \"retractions\":[{{\"id\":\"<signal>\",\"reason\":\"<why>\"}}].",
+            "{shape}\nRetractable if code disproves: {}. Then drop from signals; add \"retractions\":[{{\"id\":\"<signal>\",\"reason\":\"<why>\"}}].",
             retractable.join(", ")
         )
     })
