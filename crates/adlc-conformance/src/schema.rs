@@ -1136,6 +1136,7 @@ pub const SPECS: &[Spec] = &[
         file: "evidence/refreeze.jsonl",
         id_prefix: "refreeze.",
         fields: &[
+            opt("note", Ty::NonEmptyStr),
             req("evidence", Ty::Obj),
             req("expect", Ty::OneOf(&["valid", "invalid"])),
         ],
@@ -1556,6 +1557,7 @@ pub const SPECS: &[Spec] = &[
             req("actor", Ty::Str),
             opt("allowExpress", Ty::Bool),
             opt("allowPolicy", Ty::Bool),
+            opt("allowPolicyWaiver", Ty::Bool),
             req(
                 "expect",
                 Ty::OneOf(&[
@@ -1698,12 +1700,29 @@ pub const SPECS: &[Spec] = &[
             opt("changed", Ty::StrList),
             opt("binding", Ty::Obj),
             opt("signature", Ty::Str),
+            opt("question", Ty::Str),
+            opt("answer", Ty::Str),
+            opt("signals", Ty::StrList),
+            opt("notRun", Ty::Obj),
             req("expect", Ty::Obj),
         ],
         check: |v| {
+            if let Some(not_run) = v.get("notRun") {
+                check_fields(
+                    not_run,
+                    &[req("step", Ty::Str), req("reason", Ty::Str)],
+                    "notRun",
+                )?;
+            }
+            if (v.get("answer").is_some() || v.get("signals").is_some())
+                && v.get("question").is_none()
+            {
+                return Err("answer and signals need question".into());
+            }
             check_fields(
                 &v["expect"],
                 &[
+                    opt("waiverGate", Ty::OneOf(&["waiver", "waiverNotBuilt"])),
                     opt("settles", Ty::OneOf(&["rules", "grant", "person"])),
                     opt("approver", Ty::OneOf(&["rules", "model", "person"])),
                     opt("bound", Ty::Bool),
@@ -1722,12 +1741,15 @@ pub const SPECS: &[Spec] = &[
                 ],
                 "expect",
             )?;
-            let answers = ["error", "settles", "bound"]
+            let answers = ["error", "settles", "bound", "waiverGate"]
                 .iter()
                 .filter(|key| v["expect"].get(**key).is_some())
                 .count();
             if answers != 1 {
-                return Err("expect exactly one of error, settles or bound".into());
+                return Err("expect exactly one of error, settles, bound or waiverGate".into());
+            }
+            if v["expect"].get("waiverGate").is_some() != v.get("notRun").is_some() {
+                return Err("a waiverGate vector needs notRun, and notRun needs waiverGate".into());
             }
             if v["expect"].get("approver").is_some() && v["expect"].get("settles").is_none() {
                 return Err("an approver vector also needs settles".into());

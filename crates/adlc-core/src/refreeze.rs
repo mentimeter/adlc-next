@@ -17,7 +17,6 @@ use std::path::Path;
 /// The `confirm` kind for both stages.
 pub(crate) const KIND: &str = "refreeze-tests";
 const MAX_FILES: usize = 50;
-const DIFF_LIMIT: usize = 6000;
 /// The evidence file `statements::record` attaches to the next `test-first` statement.
 pub(crate) const EVIDENCE_FILE: &str = "refreeze.json";
 
@@ -34,6 +33,9 @@ pub struct Refreeze {
     /// Digest of the change the owner accepted, once they saw its diff.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted: Option<String>,
+    /// The grant and the cut diff, when the human gate policy accepted the change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<adlc_evidence::RefreezePolicy>,
 }
 
 fn refused(code: &'static str, message: impl Into<String>, next: impl Into<String>) -> Refusal {
@@ -197,6 +199,7 @@ pub(crate) fn unlock(
             files,
             previous,
             accepted: None,
+            policy: None,
         },
     ))
 }
@@ -246,29 +249,7 @@ pub(crate) fn accept(
         ));
     }
     let digest = adlc_evidence::refreeze_digest(&change);
-    let mut command = adlc_evidence::git_read_command(&repo.top).map_err(evidence_error)?;
-    command
-        .args([
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--end-of-options",
-            &refreeze.previous,
-            "HEAD",
-            "--",
-        ])
-        .args(&files);
-    let diff = adlc_evidence::git_output(&mut command, &[])
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-        .unwrap_or_default();
-    let shown: String = diff.chars().take(DIFF_LIMIT).collect();
-    let cut = if shown.len() < diff.len() {
-        "\n(The diff is cut here.)"
-    } else {
-        ""
-    };
+    let shown = adlc_evidence::refreeze_cut_diff(&repo.top, &refreeze.previous, "HEAD", &files);
     let command = format!("git diff {} HEAD -- {}", refreeze.previous, files.join(" "));
     let head = format!(
         "Run: {}\nStep: build\nReason: {}\nNote: {note}\nChange digest: {digest}\nChanged frozen tests:\n{}\nSee the whole diff with: {command}\nThe core freezes these tests again only if they still fail on the code frozen at test-first.",
@@ -277,7 +258,7 @@ pub(crate) fn accept(
         file_list(&files),
     );
     Ok((
-        format!("{head}\n\n{shown}{cut}"),
+        format!("{head}\n\n{shown}"),
         format!("{head}\n\nThe diff is not shown here. Read it with the command above."),
         digest,
     ))
@@ -306,7 +287,10 @@ pub(crate) fn confirmed(repo: &Repo, st: &mut RunState, pending: &Value) -> Resu
             return Err(stale());
         }
         let reply = json!({"ok":true,"run":st.run,"refreeze":{"stage":"accept","digest":digest}});
-        st.refreeze.as_mut().ok_or_else(stale)?.accepted = Some(digest);
+        let refreeze = st.refreeze.as_mut().ok_or_else(stale)?;
+        refreeze.accepted = Some(digest);
+        // An owner's accept is the owner's; the policy path records its own after this.
+        refreeze.policy = None;
         Ok(reply)
     }
 }
@@ -375,6 +359,7 @@ pub(crate) fn apply(
         head,
         files: files.clone(),
         digest,
+        policy: refreeze.policy.clone(),
     };
     let write = |path: &Path, bytes: &[u8]| {
         std::fs::write(path, bytes).map_err(|error| {

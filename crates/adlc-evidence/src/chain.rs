@@ -132,6 +132,28 @@ pub fn check_chain_entries_with_approvals(
     allow_express: bool,
     allow_policy: bool,
 ) -> Result<ChainReport, Error> {
+    check_chain_entries_allowed(
+        repo,
+        ticket,
+        verify,
+        entries,
+        crate::Allowed {
+            express: allow_express,
+            policy: allow_policy,
+            policy_waiver: false,
+        },
+    )
+}
+
+/// Checks like [`check_chain_entries_with_approvals`], with every approval that `allowed`
+/// accepts.
+pub fn check_chain_entries_allowed(
+    repo: &Path,
+    ticket: &str,
+    verify: &Verify,
+    entries: &[(String, Vec<u8>)],
+    allowed: crate::Allowed,
+) -> Result<ChainReport, Error> {
     check_entries(repo, ticket, verify, entries)?;
     let mut signatures = Vec::new();
     for (commit, bytes) in entries {
@@ -142,12 +164,9 @@ pub fn check_chain_entries_with_approvals(
         }
         let outcome = if st.predicate.eval {
             crate::Outcome::Eval
-        } else if let Some(refusal) = crate::identity::approval_refusal(
-            &st.predicate.step,
-            &actor,
-            allow_express,
-            allow_policy,
-        ) {
+        } else if let Some(refusal) =
+            crate::identity::approval_refusal(&st.predicate.step, &actor, allowed)
+        {
             refusal
         } else if !sign::has_signature(repo, commit)? {
             crate::Outcome::Unsigned
@@ -156,14 +175,7 @@ pub fn check_chain_entries_with_approvals(
             if answer.sha != *commit {
                 return Err(invalid(commit, "host verification SHA does not match"));
             }
-            crate::judge_with_approvals(
-                &answer,
-                domain,
-                &st.predicate.step,
-                &actor,
-                allow_express,
-                allow_policy,
-            )
+            crate::judge_allowed(&answer, domain, &st.predicate.step, &actor, allowed)
         } else {
             crate::Outcome::EvidenceOnly {
                 reason: "identity-not-checked".into(),
@@ -416,8 +428,9 @@ pub fn append_express(
     append_actor(repo, ticket, st, signer, "express", None, false)
 }
 
-/// Stages a real plan approval that the human gate policy decided (contract §9.3).
-/// It carries `Adlc-Actor: policy` and `Adlc-Approver: <approver>`, never `person`.
+/// Stages a real plan approval or waiver that the human gate policy decided (contract
+/// §9.3). It carries `Adlc-Actor: policy` and `Adlc-Approver: <approver>`, never `person`.
+/// A policy waiver always names the model approver: only a person's grant opens it.
 pub fn append_policy(
     repo: &Path,
     ticket: &str,
@@ -425,13 +438,18 @@ pub fn append_policy(
     signer: &Signer,
     approver: sign::Approver,
 ) -> Result<String, Error> {
-    if st.predicate.step != "plan-approval"
+    let shape = match st.predicate.step.as_str() {
+        "plan-approval" => true,
+        crate::WAIVER_STEP => approver == sign::Approver::Model,
+        _ => false,
+    };
+    if !shape
         || st.predicate.result != crate::StepResult::Pass
         || st.predicate.eval
         || matches!(signer, Signer::Eval { .. })
     {
         return Err(Error::new(
-            "Policy statements are only passing real plan approvals.",
+            "Policy statements are only passing real plan approvals, and waivers that the model approver approved.",
             "Use append_local for other engine statements.",
         ));
     }
@@ -585,8 +603,14 @@ fn append_actor_by(
 ) -> Result<String, Error> {
     st.predicate.eval = matches!(signer, Signer::Eval { .. });
     let actor = if st.predicate.eval { "eval" } else { actor };
-    // Only a person, or an eval policy in an eval run, waives a not-run step.
-    if st.predicate.step == crate::WAIVER_STEP && !matches!(actor, "person" | "eval") {
+    // Only a person, an eval policy in an eval run, or the human gate policy after the
+    // model approver under a person's grant waives a not-run step. The gate checks the
+    // policy's waiver against the base policy and the grant (contract §10).
+    let policy_waiver = actor == "policy" && approver == Some(sign::Approver::Model);
+    if st.predicate.step == crate::WAIVER_STEP
+        && !matches!(actor, "person" | "eval")
+        && !policy_waiver
+    {
         return Err(Error::new(
             "Only a person can waive a not-run step.",
             "Ask the owner to run adlc-next approve --waive <step> in a terminal.",

@@ -261,12 +261,37 @@ pub fn grants_reply(v: &Value) -> Value {
             Err(_) => json!({"id": v["id"], "error": "grant-key"}),
         };
     }
+    // A not-run vector names the gate of a waiver of that step.
+    if let Some(not_run) = v.get("notRun") {
+        return json!({"id": v["id"], "waiverGate": gates::waiver_gate(
+            not_run["step"].as_str().unwrap_or_default(),
+            not_run["reason"].as_str().unwrap_or_default(),
+        )});
+    }
     let changed = strings(&v["changed"]);
-    let decided = table.settles(
-        v["gate"].as_str().unwrap_or_default(),
-        &changed,
-        grant.as_ref(),
-    );
+    let gate = v["gate"].as_str().unwrap_or_default();
+    // A question vector is a decision after the plan: a waiver, a review decision or a
+    // re-freeze, with the run's signals.
+    let decided = match v["question"].as_str() {
+        Some(question) => {
+            let Some(signals) = strings(&v["signals"])
+                .iter()
+                .map(|id| crate::SignalId::parse(id))
+                .collect::<Option<Vec<_>>>()
+            else {
+                return json!({"id": v["id"], "error": "config-invalid"});
+            };
+            table.settles_decision(
+                gate,
+                question,
+                v["answer"].as_str().unwrap_or_default(),
+                &changed,
+                &signals,
+                grant.as_ref(),
+            )
+        }
+        None => table.settles(gate, &changed, grant.as_ref()),
+    };
     let settles = match decided {
         Some(gates::Settles::Rules) => "rules",
         Some(gates::Settles::Grant) => "grant",
