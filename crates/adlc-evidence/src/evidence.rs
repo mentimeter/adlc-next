@@ -568,6 +568,13 @@ pub fn mirror_name(local: &str) -> String {
     )
 }
 
+/// Whether the branch `branch`, a short name such as `adlc/work`, lies inside
+/// the branch mirror `refs/heads/adlc/*`. A run on that branch cannot publish
+/// to the mirror, because its own branch would share the namespace.
+pub fn in_branch_mirror(branch: &str) -> bool {
+    branch == "adlc" || branch.starts_with("adlc/")
+}
+
 /// Reads the run's existing publication refs and their local object ids.
 pub fn local_refs(repo: &Path, ticket: &str) -> Result<Vec<(String, String)>, Error> {
     let mut local = Vec::new();

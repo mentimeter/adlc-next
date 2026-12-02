@@ -3170,6 +3170,18 @@ first line of doctor is:
 - Any other probe result adds no remote line.
 - The line does not fail doctor.
 
+**A run branch inside the branch mirror.** When the probe chose the branch mirror (§9.1), and the current branch is
+`adlc` or lies under `adlc/`, doctor prints this line right after the `publication` line:
+
+`run-branch: warning: the current branch `<branch>` is inside the branch mirror refs/heads/adlc/*, where runs on this remote publish their evidence. So adlc-next start refuses on it with publication-refused. Fix: git branch -m <new name>, with a name outside adlc/`
+
+- Any other probe result, or a branch outside `adlc/`, adds no `run-branch` line.
+- The line does not fail doctor.
+
+**A shallow clone.** In a shallow clone, doctor prints
+`git-history: warning: this clone is shallow, so start can fail to find the run base. Fix: git fetch --unshallow origin`.
+A full clone, or a repository where git cannot say, adds no line. The line does not fail doctor.
+
 When `commit.gpgsign` is set, doctor prints a `git-signing: note:` line after the prerequisite checks.
 
 **Signing-email warning.** When `.adlc/config.json` has `signing.mode` `git` and a `signing.emailDomain`, doctor
@@ -11107,6 +11119,18 @@ be behind origin when the clone did not fetch. The run base would then count mer
 - When the probe does not read origin, for example for an SSH push URL, `start` keeps the local base. The reply's
   `notice` says that the base may be stale and names `git fetch origin`.
 - When the run base does not come from a ref of origin, `start` does not check it.
+
+#### A shallow clone at `start`
+
+A shallow clone can lack the history that joins the run branch to origin's default branch. `start` never fetches that
+history by itself, so it makes no network read for it.
+
+- `start` reads `git rev-parse --is-shallow-repository` before it looks for the run base.
+- In a shallow clone, every `git merge-base` failure refuses with `signals-diff`. The message says that the clone is
+  shallow. The next action is `git fetch --unshallow origin`, then `start` again.
+- A shallow clone with origin and no local ref of origin's default branch refuses in the same way.
+- A shallow clone that holds the merge base starts as a full clone does.
+- Without origin, or in a full clone, a missing local ref of origin's default branch keeps `HEAD` as the run base.
 
 #### The run branch
 

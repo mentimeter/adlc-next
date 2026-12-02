@@ -1105,11 +1105,35 @@ fn doctor_reports_an_origin_that_refuses_refs_adlc_pushes() {
         !text.lines().any(|line| line.starts_with("remote:")),
         "{text}"
     );
+    assert!(
+        !text.lines().any(|line| line.starts_with("run-branch:")),
+        "{text}"
+    );
     assert_eq!(
         git(&remote, &["for-each-ref", "refs/heads/adlc/"]),
         "",
         "the mirror probe leaves no branch on origin"
     );
+
+    // A current branch inside the mirror: doctor warns that start refuses.
+    let previous = git(&root, &["branch", "--show-current"]);
+    git(&root, &["switch", "--quiet", "-c", "adlc/work"]);
+    let output = model_doctor(&root, &stub, false);
+    let text = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with("run-branch: warning: the current branch `adlc/work` is inside the branch mirror refs/heads/adlc/*"))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(
+        lines[at].ends_with("Fix: git branch -m <new name>, with a name outside adlc/"),
+        "{text}"
+    );
+    assert!(
+        lines[at - 1].starts_with("publication: ok (branch mirror"),
+        "the line follows the publication line: {text}"
+    );
+    git(&root, &["switch", "--quiet", &previous]);
 
     // The owner turned the branch mirror off: the remote cannot hold a run.
     std::fs::create_dir_all(root.join(".adlc")).unwrap();

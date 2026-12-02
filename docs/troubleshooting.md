@@ -26,6 +26,8 @@ every line.
 | `doctor:` | Doctor stopped. | Follow the fix it prints. |
 | `remote: missing:` | Origin refuses the run's evidence refs, so `adlc-next start` refuses here. Doctor prints it first. | See [the remote cannot hold a run](#the-remote-cannot-hold-a-run). |
 | `publication:` | Where origin holds a run's evidence. `branch mirror` means `refs/heads/adlc/*`. | On `missing`, see [the remote cannot hold a run](#the-remote-cannot-hold-a-run). |
+| `run-branch: warning:` | The current branch is under `adlc/`, and runs on this remote publish to the branch mirror there. `start` refuses on this branch. | See [a branch under adlc/](#a-branch-under-adlc). |
+| `git-history: warning:` | The clone is shallow, so `start` can fail to find the run base. | See [a shallow clone](#a-shallow-clone). |
 | `plugin:` | The folder of the OpenCode plugin. | Nothing. |
 | `claude-code-hooks:` | Whether the Claude Code hooks are in place and can run. | On `not installed`, `missing` or `not active`, follow the printed fix. Then start a new Claude Code session. |
 | `harness:` | The harness whose shell runs doctor: `claude-code`, `opencode`, `openchamber` or `none detected`. | Nothing. |
@@ -127,6 +129,22 @@ A run publishes signed evidence to origin. Origin must accept pushes to `refs/ad
   push. Leave `adlc/probe/**` out. Then nobody can rewind or remove a run's published mirror. See
   [protection](contract.md#95-protection) for the limits.
 - When `publication.branchMirror` is `false` in `.adlc/config.json`, remove it to allow the mirror.
+
+## A branch under adlc/
+
+Do not use a branch named `adlc` or a branch under `adlc/`. The branch mirror `refs/heads/adlc/*` holds run evidence
+there. When origin needs the mirror, `start` refuses with `publication-refused` on such a branch.
+
+- Rename the branch, for example `git branch -m adlc/fix fix/name`. Then call `start` again.
+- If a tool names the branch for you, such as a cloud agent session, ask it for a name outside `adlc/`.
+
+## A shallow clone
+
+A shallow clone has only part of the history. `start` then can fail to find the run base, the commit where the run
+branch leaves origin's default branch. `start` never fetches the history by itself.
+
+- Run `git fetch --unshallow origin`. Then call `start` again.
+- In CI, check out the full history, for example with `fetch-depth: 0`.
 
 ## Report a problem
 
