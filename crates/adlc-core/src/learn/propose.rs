@@ -565,7 +565,7 @@ fn ledger_refusal(line: usize, why: &str) -> Refusal {
         format!(
             "{LEDGER_PATH} line {line} on the default branch is not a valid ledger line ({why})."
         ),
-        "Repair or remove that line in a reviewed pull request, then run adlc-next learn propose again.",
+        "Repair or remove that line in a reviewed pull request, then run the adlc-next command again.",
     )
 }
 
@@ -584,6 +584,16 @@ fn read_ledger(text: &str) -> Result<Vec<Learning>, Refusal> {
         out.push(learning);
     }
     Ok(out)
+}
+
+/// The ledger text of a commit, or `None` when the commit has no ledger.
+pub(crate) fn base_ledger_text(top: &Path, base: &str) -> Result<Option<String>, Refusal> {
+    base_file(top, base, LEDGER_PATH).map_err(|why| ledger_refusal(0, why))
+}
+
+/// The checked ledger of the default branch commit. No ledger is an empty ledger.
+pub(crate) fn base_ledger(top: &Path, base: &str) -> Result<Vec<Learning>, Refusal> {
+    read_ledger(&base_ledger_text(top, base)?.unwrap_or_default())
 }
 
 fn skip(candidate: &Candidate, reason: &str) -> Value {

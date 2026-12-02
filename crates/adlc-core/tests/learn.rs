@@ -581,3 +581,457 @@ fn stats_refuses_a_bad_line_a_link_and_bad_flags() {
         assert!(err.contains("a link, not a real folder"), "{err}");
     }
 }
+
+/// A valid ledger line for a review rule on `category` in `bucket`.
+fn ledger_line(category: &str, bucket: &str, certificate: &str, base: &str) -> String {
+    use adlc_core::learn::propose::{self, Baseline, Form, Learning, LedgerWindow};
+    let fingerprint = learn::fingerprint_id(learn::Kind::Review, category, bucket, None);
+    let id = propose::learning_id(&fingerprint);
+    let line = Learning {
+        schema: propose::LEDGER_SCHEMA.into(),
+        id: id.clone(),
+        fingerprint,
+        form: Form::ReviewRule,
+        category: category.into(),
+        scope: bucket.into(),
+        target: propose::target(Form::ReviewRule, bucket),
+        probes: Some(propose::probe_dir(&id)),
+        evidence: vec![propose::EvidenceRef {
+            ticket: ticket(1),
+            certificate: certificate.into(),
+        }],
+        baseline: Baseline {
+            recurring_runs: 3,
+            window_runs: 4,
+        },
+        window: LedgerWindow {
+            days: 60,
+            runs: 50,
+            base: base.into(),
+        },
+        input_digest: format!("sha256:{}", "a".repeat(64)),
+    };
+    assert_eq!(line.problem(), None);
+    serde_json::to_string(&line).unwrap()
+}
+
+/// Three merged runs that make one `correctness` cluster in `src/api`, and one run without
+/// findings. Returns the first certificate.
+fn cluster_repo(dir: &Path, severity: &str, category: &str) -> String {
+    std::fs::write(dir.join("README.md"), "Synthetic\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "--quiet", "-m", "Base"]);
+    let cluster = record(&[("review", category, "src/api", Some(severity))]);
+    let one = certify(dir, 1, Some("acme/app#1"), Some(&cluster), false);
+    certify(dir, 2, Some("acme/app#1"), Some(&cluster), false);
+    certify(dir, 3, Some("acme/app#2"), Some(&cluster), false);
+    certify(dir, 4, None, None, false);
+    git(dir, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+    one
+}
+
+fn commit_ledger(dir: &Path, lines: &[String]) {
+    let path = dir.join(".adlc/learnings");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("ledger.jsonl"), lines.join("\n") + "\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "--quiet", "-m", "Merge a learning"]);
+    git(dir, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+}
+
+#[test]
+fn report_names_the_learning_of_each_cluster() {
+    let dir = support::scratch_repo("learn-report-learning");
+    let dir = &dir.path;
+    let one = cluster_repo(dir, "medium", "correctness");
+    let (code, reply) = report(dir, &[]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(reply["unlearned"], 1, "{reply}");
+    assert_eq!(reply["clusters"][0]["learning"], Value::Null);
+
+    let base = git(dir, &["rev-parse", "HEAD"]);
+    commit_ledger(dir, &[ledger_line("correctness", "src/api", &one, &base)]);
+    let (code, reply) = report(dir, &[]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(reply["unlearned"], 0, "{reply}");
+    let fingerprint = learn::fingerprint_id(learn::Kind::Review, "correctness", "src/api", None);
+    assert_eq!(
+        reply["clusters"][0]["learning"],
+        json!(learn::propose::learning_id(&fingerprint))
+    );
+
+    // A ledger line that breaks the schema refuses, as in learn propose.
+    commit_ledger(dir, &["{\"schema\":\"adlc.learning/1\"}".to_string()]);
+    let (code, reply) = report(dir, &[]);
+    assert_eq!(code, 1);
+    assert_eq!(reply["refusal"]["code"], "learn-ledger", "{reply}");
+}
+
+#[test]
+fn stats_shows_the_recurrence_per_10_runs_before_and_after_a_learning() {
+    let dir = support::scratch_repo("stats-recurrence");
+    let dir = &dir.path;
+    let one = cluster_repo(dir, "medium", "correctness");
+    let (code, out, err) = stats(dir, &["--json"]);
+    assert_eq!(code, 0, "{err}");
+    let reply: Value = serde_json::from_str(&out).unwrap();
+    let findings = &reply["findings"];
+    assert_eq!(findings["unlearned"], 1, "{findings}");
+    assert_eq!(
+        findings["recurrence"],
+        json!({"runs": 4, "recurringRuns": 3, "per10": 7.5})
+    );
+    assert_eq!(findings["learnings"], json!([]));
+
+    // After the learning merges, a run without the finding lowers the rate after it.
+    let base = git(dir, &["rev-parse", "HEAD"]);
+    commit_ledger(dir, &[ledger_line("correctness", "src/api", &one, &base)]);
+    certify(dir, 7, Some("acme/app#7"), None, false);
+    git(dir, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+    let (code, out, err) = stats(dir, &["--json"]);
+    assert_eq!(code, 0, "{err}");
+    let reply: Value = serde_json::from_str(&out).unwrap();
+    let findings = &reply["findings"];
+    assert_eq!(findings["unlearned"], 0, "{findings}");
+    assert_eq!(
+        findings["recurrence"],
+        json!({"runs": 5, "recurringRuns": 3, "per10": 6.0})
+    );
+    let fingerprint = learn::fingerprint_id(learn::Kind::Review, "correctness", "src/api", None);
+    assert_eq!(
+        findings["learnings"],
+        json!([{"id": learn::propose::learning_id(&fingerprint), "form": "review-rule",
+            "before": 7.5, "afterRuns": 1, "afterRecurring": 0, "after": 0.0,
+            "targetMet": null}])
+    );
+    let (code, text, _) = stats(dir, &[]);
+    assert_eq!(code, 0);
+    assert!(
+        text.contains("recurrence: 6.00 per 10 runs (3 of 5 runs hit a recurring cluster)"),
+        "{text}"
+    );
+    assert!(text.contains("without a learning: 0 clusters"), "{text}");
+    assert!(
+        text.contains("7.50 per 10 runs before, 0.00 after in 1 runs, target judged after 20 runs"),
+        "{text}"
+    );
+}
+
+/// An engine with one step that passes, so the next `done` writes the certificate.
+fn one_step_engine(dir: &Path) -> adlc_core::engine::Engine {
+    use adlc_core::steps::{Outcome, Step, StepTable};
+    adlc_core::engine::Engine::new(
+        dir.to_path_buf(),
+        StepTable::new(vec![Step {
+            id: "no-write",
+            instruction: "Call done.",
+            may_write: &[],
+            why: "Reach the certificate.",
+            check: |_| Outcome::Pass,
+            dispatch: None,
+        }])
+        .unwrap(),
+    )
+}
+
+fn ask(engine: &adlc_core::engine::Engine, op: &str) -> Value {
+    adlc_models::stub::without_provider_env(|| {
+        engine.handle(&json!({"session": "test", "op": op, "request": "Check the change"}))
+    })
+}
+
+/// Commits the base config, starts a run on a new branch and calls done once.
+fn close_run(dir: &Path, config: Value) -> (adlc_core::engine::Engine, Value) {
+    std::fs::create_dir_all(dir.join(".adlc")).unwrap();
+    std::fs::write(dir.join(".adlc/config.json"), config.to_string()).unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "--quiet", "-m", "Config"]);
+    git(dir, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+    git(dir, &["checkout", "--quiet", "-b", "change"]);
+    let engine = one_step_engine(dir);
+    let start = ask(&engine, "start");
+    assert_eq!(start["ok"], true, "{start}");
+    let reply = ask(&engine, "done");
+    (engine, reply)
+}
+
+#[test]
+fn the_certificate_notice_counts_clusters_without_a_learning() {
+    let dir = support::scratch_repo("learn-notice");
+    let dir = &dir.path;
+    cluster_repo(dir, "high", "correctness");
+    let (engine, reply) = close_run(dir, json!({"signing":{"mode":"unsigned"}}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(ask(&engine, "status")["finished"], true);
+    let notice = reply["notice"].as_str().unwrap_or_default();
+    assert!(
+        notice.contains("1 recurring finding cluster has no learning."),
+        "{reply}"
+    );
+    assert!(notice.contains("adlc-next learn propose"), "{reply}");
+}
+
+#[test]
+fn no_cluster_without_a_learning_means_no_notice() {
+    let dir = support::scratch_repo("learn-no-notice");
+    let dir = &dir.path;
+    let one = cluster_repo(dir, "high", "correctness");
+    let base = git(dir, &["rev-parse", "HEAD"]);
+    commit_ledger(dir, &[ledger_line("correctness", "src/api", &one, &base)]);
+    // The gate is on, but every cluster has a learning.
+    let (_, reply) = close_run(
+        dir,
+        json!({"signing":{"mode":"unsigned"},"learn":{"gate":"high"}}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(
+        !reply["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no learning"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn the_opt_in_gate_refuses_an_unlearned_high_cluster_before_the_certificate() {
+    let dir = support::scratch_repo("learn-gate");
+    let dir = &dir.path;
+    cluster_repo(dir, "high", "correctness");
+    let (engine, reply) = close_run(
+        dir,
+        json!({"signing":{"mode":"unsigned"},"learn":{"gate":"high"}}),
+    );
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "learn-gate", "{reply}");
+    assert_eq!(reply["refusal"]["audience"], "owner", "{reply}");
+    let fingerprint = learn::fingerprint_id(learn::Kind::Review, "correctness", "src/api", None);
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&fingerprint),
+        "{reply}"
+    );
+    assert_ne!(ask(&engine, "status")["finished"], true);
+    // No certificate ref for the change branch's run: only the four fixture runs.
+    let certs = git(
+        dir,
+        &["for-each-ref", "--format=%(refname)", "refs/adlc/cert/"],
+    );
+    assert_eq!(certs.lines().count(), 4, "{certs}");
+}
+
+#[test]
+fn the_gate_holds_only_high_or_security_clusters() {
+    let dir = support::scratch_repo("learn-gate-medium");
+    let dir = &dir.path;
+    cluster_repo(dir, "medium", "correctness");
+    let (_, reply) = close_run(
+        dir,
+        json!({"signing":{"mode":"unsigned"},"learn":{"gate":"high"}}),
+    );
+    // A medium correctness cluster is a notice, not a gate.
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(
+        reply["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no learning"),
+        "{reply}"
+    );
+
+    let dir2 = support::scratch_repo("learn-gate-security");
+    let dir2 = &dir2.path;
+    cluster_repo(dir2, "medium", "security");
+    let (_, reply) = close_run(
+        dir2,
+        json!({"signing":{"mode":"unsigned"},"learn":{"gate":"high"}}),
+    );
+    assert_eq!(reply["refusal"]["code"], "learn-gate", "{reply}");
+}
+
+#[test]
+fn the_gate_fails_closed_when_it_cannot_count() {
+    let dir = support::scratch_repo("learn-gate-closed");
+    let dir = &dir.path;
+    std::fs::write(dir.join("README.md"), "Synthetic\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "--quiet", "-m", "Base"]);
+    // A bad ledger on the default branch: the gate cannot tell which clusters have a learning.
+    commit_ledger(dir, &["not json".to_string()]);
+    let (_, reply) = close_run(
+        dir,
+        json!({"signing":{"mode":"unsigned"},"learn":{"gate":"high"}}),
+    );
+    assert_eq!(reply["refusal"]["code"], "learn-gate", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("learn-ledger"),
+        "{reply}"
+    );
+
+    // With the gate off, the same bad ledger only drops the notice.
+    let dir2 = support::scratch_repo("learn-gate-off-closed");
+    let dir2 = &dir2.path;
+    std::fs::write(dir2.join("README.md"), "Synthetic\n").unwrap();
+    git(dir2, &["add", "-A"]);
+    git(dir2, &["commit", "--quiet", "-m", "Base"]);
+    commit_ledger(dir2, &["not json".to_string()]);
+    let (_, reply) = close_run(dir2, json!({"signing":{"mode":"unsigned"}}));
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
+fn a_bad_gate_setting_refuses_the_certificate() {
+    let dir = support::scratch_repo("learn-gate-bad");
+    let dir = &dir.path;
+    cluster_repo(dir, "low", "correctness");
+    let (_, reply) = close_run(
+        dir,
+        json!({"signing":{"mode":"unsigned"},"learn":{"gate":"on"}}),
+    );
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "config", "{reply}");
+}
+
+/// A run of a `learned` vector, in the compact form of its file.
+fn vector_runs(runs: &Value) -> Vec<(RunInput, bool)> {
+    let mut out = Vec::new();
+    for (at, run) in runs.as_array().unwrap().iter().enumerate() {
+        let fingerprints: Vec<Fingerprint> = run["fingerprints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|fp| {
+                let outcome: learn::Outcome =
+                    serde_json::from_value(fp["outcome"].clone()).unwrap();
+                let kind = if outcome == learn::Outcome::Survived {
+                    learn::Kind::MutationSurvivor
+                } else {
+                    learn::Kind::Review
+                };
+                let (category, bucket) = (
+                    fp["category"].as_str().unwrap(),
+                    fp["bucket"].as_str().unwrap(),
+                );
+                Fingerprint {
+                    id: learn::fingerprint_id(kind, category, bucket, None),
+                    kind,
+                    category: category.into(),
+                    bucket: bucket.into(),
+                    check: None,
+                    outcome,
+                    severity: fp
+                        .get("severity")
+                        .map(|s| serde_json::from_value(s.clone()).unwrap()),
+                    count: 1,
+                }
+            })
+            .collect();
+        for copy in 0..run["times"].as_u64().unwrap_or(1) {
+            out.push((
+                RunInput {
+                    ticket: format!("T-{at}-{copy}"),
+                    issue: run["issue"].as_str().unwrap().into(),
+                    certificate: format!("c-{at}-{copy}"),
+                    fingerprints: fingerprints.clone(),
+                },
+                run["learned"].as_bool().unwrap_or(false),
+            ));
+        }
+    }
+    out
+}
+
+#[test]
+fn learned_vectors_pass() {
+    use adlc_core::learn::learned::{self, Gate, Tracked};
+    use adlc_core::learn::propose::Form;
+    let cases = vectors::load("learn/learned.jsonl").unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let v = &case.value;
+        if let Some(clusters) = v.get("clusters") {
+            let learned_ids: std::collections::BTreeSet<String> = v["ledger"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|line| {
+                    let parts: Vec<&str> = line.as_str().unwrap().split(':').collect();
+                    learn::fingerprint_id(learn::Kind::Review, parts[1], parts[2], None)
+                })
+                .collect();
+            let mut unlearned = vec![];
+            let mut gated = vec![];
+            for cluster in clusters.as_array().unwrap() {
+                let kind: learn::Kind = serde_json::from_value(cluster["kind"].clone()).unwrap();
+                let (category, bucket) = (
+                    cluster["category"].as_str().unwrap(),
+                    cluster["bucket"].as_str().unwrap(),
+                );
+                let mut shown = cluster.clone();
+                shown["id"] = json!(learn::fingerprint_id(kind, category, bucket, None));
+                if learned::learning_of(&shown, &learned_ids).is_none() {
+                    unlearned.push(format!("{category}:{bucket}"));
+                    if learned::gated(&shown) {
+                        gated.push(format!("{category}:{bucket}"));
+                    }
+                }
+            }
+            assert_eq!(json!(unlearned), v["unlearned"], "{}", case.at());
+            assert_eq!(json!(gated), v["gated"], "{}", case.at());
+        } else if let Some(config) = v.get("config") {
+            let gate = match learned::gate_setting(Some(config.as_str().unwrap().as_bytes())) {
+                Ok(Gate::Off) => "off",
+                Ok(Gate::High) => "high",
+                Err(refusal) => {
+                    assert_eq!(refusal.code, "config", "{}", case.at());
+                    "refuse"
+                }
+            };
+            assert_eq!(gate, v["gate"], "{}", case.at());
+        } else if let Some(expect) = v.get("recurrence") {
+            let runs: Vec<RunInput> = vector_runs(&v["runs"])
+                .into_iter()
+                .map(|(run, _)| run)
+                .collect();
+            let clusters = learn::clusters(&runs);
+            let shown = clusters["clusters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(&learned::recurrence(&runs, &shown), expect, "{}", case.at());
+        } else {
+            let runs = vector_runs(&v["runs"]);
+            let learning = &v["learning"];
+            let form: Form = serde_json::from_value(learning["form"].clone()).unwrap();
+            let category = learning["category"].as_str().unwrap();
+            let fingerprint = learn::fingerprint_id(
+                learn::Kind::Review,
+                category,
+                learning["scope"].as_str().unwrap(),
+                None,
+            );
+            let tracked = Tracked {
+                id: "learn-vector",
+                form,
+                fingerprint: &fingerprint,
+                category,
+                recurring_runs: learning["recurringRuns"].as_u64().unwrap() as usize,
+                window_runs: learning["windowRuns"].as_u64().unwrap() as usize,
+            };
+            let pairs: Vec<(&RunInput, bool)> =
+                runs.iter().map(|(run, held)| (run, *held)).collect();
+            let mut got = learned::progress(&tracked, &pairs);
+            let got = got.as_object_mut().unwrap();
+            got.remove("id");
+            got.remove("form");
+            assert_eq!(&json!(got), &v["expect"], "{}", case.at());
+        }
+    }
+}

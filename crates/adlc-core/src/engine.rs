@@ -3122,12 +3122,15 @@ impl Engine {
                     return packet(st);
                 }
                 let mut closed = None;
+                let mut learn_notice = None;
                 if last {
                     // The schedule can change during the check and make this the closing step.
                     st.close = None;
                     if self.table.signal_driven() {
                         crate::statements::require_clean_or_head(repo, open.id, clean.as_ref())?;
                     }
+                    // The opt-in learn gate refuses before the certificate; the notice follows it.
+                    let unlearned = crate::learn::learned::before_certificate(repo, st)?;
                     let mut evidence = crate::statements::existing_work_evidence(repo, st)?;
                     evidence.extend(crate::statements::eval_record_evidence(
                         repo,
@@ -3175,6 +3178,9 @@ impl Engine {
                     {
                         return Err(Refusal::new("evidence", report.message, report.next));
                     }
+                    if report.event == "certificate" {
+                        learn_notice = unlearned;
+                    }
                     if !st.eval
                         && report.event == "certificate"
                         && let (Some(branch), Some(subject)) = (&st.branch, report.subject)
@@ -3217,7 +3223,14 @@ impl Engine {
                 {
                     return self.done(st, repo, &Map::new(), announce, false);
                 }
-                let reply = packet(st)?;
+                let mut reply = packet(st)?;
+                if let Some(text) = learn_notice {
+                    let notice = match reply["notice"].as_str() {
+                        Some(earlier) if !earlier.is_empty() => format!("{earlier} {text}"),
+                        _ => text,
+                    };
+                    reply["notice"] = json!(notice);
+                }
                 if let Some(closed) = closed {
                     st.close = Some(closed);
                 }
