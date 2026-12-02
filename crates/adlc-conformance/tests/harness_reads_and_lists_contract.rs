@@ -62,7 +62,7 @@ fn contract_states_command_lists_and_the_new_read_forms() {
     let lists = section(&contract, "Command lists");
     for text in [
         "it judges each part on its own. The line then passes when every part passes alone.",
-        "a scoped commit form,",
+        "a line with a scoped commit form. A scoped commit runs alone",
         "A part of any other kind keeps the rule for the whole line.",
         "a background job",
         "a line with a signing command or an update of the core anywhere in it.",
@@ -109,8 +109,10 @@ fn vectors_pin_each_new_rule() {
         "tool-before.build-send-message-path-argument-denied",
         "tool-before.build-send-message-other-harness-denied",
         "tool-before.approval-send-message-denied",
-        "tool-before.plan-command-list-scoped-commit-allowed",
-        "tool-before.questions-command-list-reads-and-commit-allowed",
+        "tool-before.questions-command-list-reads-allowed",
+        "tool-before.plan-command-list-scoped-commit-denied",
+        "tool-before.build-command-list-scoped-commit-denied",
+        "tool-before.questions-command-list-reads-and-commit-denied",
         "tool-before.plan-command-list-part-outside-denied",
         "tool-before.plan-command-list-link-denied",
         "tool-before.plan-command-list-background-denied",
