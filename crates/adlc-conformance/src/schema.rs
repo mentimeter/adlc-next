@@ -2640,6 +2640,38 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
                 ],
                 &format!("{what}.expect"),
             )?;
+        } else if step.get("mcp").is_some() {
+            // Calls the `adlc_next` tool of `adlc-next mcp`.
+            if v.get("binary").is_some() {
+                return Err(format!("{what}: a missing binary runs only hook steps"));
+            }
+            check_fields(
+                step,
+                &[
+                    req("mcp", Ty::Obj),
+                    opt("env", Ty::Obj),
+                    req("expect", Ty::Obj),
+                ],
+                &what,
+            )?;
+            if step["expect"].get("exitIncludes").is_some() {
+                // The server refuses to start: no tool result to check.
+                check_fields(
+                    &step["expect"],
+                    &[req("exitIncludes", Ty::StrList)],
+                    &format!("{what}.expect"),
+                )?;
+            } else {
+                check_fields(
+                    &step["expect"],
+                    &[
+                        req("ok", Ty::Bool),
+                        opt("isError", Ty::Bool),
+                        opt("includes", Ty::StrList),
+                    ],
+                    &format!("{what}.expect"),
+                )?;
+            }
         } else if step.get("git").is_some() {
             // Sets up the repository, such as a detached HEAD. Git must succeed.
             if v.get("binary").is_some() {

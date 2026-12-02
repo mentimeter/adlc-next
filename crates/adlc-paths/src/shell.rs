@@ -211,6 +211,7 @@ pub(crate) enum SigningDenial {
     Stop,
     Update,
     Completion,
+    McpServer,
     VariableVerb,
     ParseError,
     GitEnvironment,
@@ -314,6 +315,32 @@ fn dashboard_markers(text: &str) -> bool {
 
 // `adlc-next update` replaces the core. Only the owner updates it: on the core's confirmation page or in
 // their terminal. Text that names the program and `update` is reserved where the arguments cannot be read.
+/// Inline code that names the `adlc-next` program and the word `mcp`.
+fn mcp_markers(text: &str) -> bool {
+    let joined: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '+'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let mut program = false;
+    let mut mcp = false;
+    for word in
+        joined.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/' | '\\'))
+    {
+        program |= matches!(
+            word.trim_end_matches('.'),
+            "adlc-next"
+                | "adlc-next.exe"
+                | "adlc-next.cmd"
+                | "adlc-next.bat"
+                | "adlc-next.com"
+                | "adlc-next.ps1"
+        );
+        mcp |= word == "mcp";
+    }
+    program && mcp
+}
+
 fn update_markers(text: &str) -> bool {
     let joined: String = text
         .chars()
@@ -1622,6 +1649,7 @@ struct SigningRead {
     archive: bool,
     update: bool,
     completion: bool,
+    mcp: bool,
     variable_verb: bool,
     parse_error: bool,
     hidden_code: bool,
@@ -1652,6 +1680,8 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             SigningDenial::Update
         } else if state.completion {
             SigningDenial::Completion
+        } else if state.mcp {
+            SigningDenial::McpServer
         } else if state.parse_error {
             SigningDenial::ParseError
         } else if state.hidden_code {
@@ -2021,6 +2051,12 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
                 // Shell completion calls the hidden verb on Tab; it is not an agent verb.
                 if verb.first().is_some_and(|word| word.text == "__complete") {
                     state.completion = true;
+                    return true;
+                }
+                // Claude Code starts the MCP server. From a tool call, its requests could
+                // name any session, so the verb is not an agent verb (contract §8).
+                if verb.first().is_some_and(|word| word.text == "mcp") {
+                    state.mcp = true;
                     return true;
                 }
                 // Every update form is reserved for the owner; the help form exits above.
@@ -2523,7 +2559,9 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
         state.update |= update;
         let completion = code.contains("__complete");
         state.completion |= completion;
-        stop || update || completion || signing_markers(&word.text)
+        let mcp = mcp_markers(&code);
+        state.mcp |= mcp;
+        stop || update || completion || mcp || signing_markers(&word.text)
     }
     let mut state = SigningRead::default();
     let reserved = reserved(command, 0, &mut state, None, false);

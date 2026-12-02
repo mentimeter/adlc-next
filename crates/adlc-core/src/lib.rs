@@ -11,6 +11,7 @@ pub mod build_info;
 mod build_steps;
 pub mod claude_code;
 mod claude_install;
+pub mod claude_mcp;
 pub mod cli;
 mod commit_hooks;
 pub mod completion;

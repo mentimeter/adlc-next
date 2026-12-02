@@ -249,6 +249,38 @@ fn the_hidden_completion_verb_is_not_an_agent_verb() {
 }
 
 #[test]
+fn the_mcp_server_verb_is_not_an_agent_verb() {
+    let mut failures = Vec::new();
+    for step in ["plan", "build"] {
+        let ctx = StepContext {
+            harness: "claude-code".into(),
+            root: "/repo".into(),
+            step: step.into(),
+            may_write: vec!["**".into()],
+            frozen: vec![],
+            harness_owned: vec![],
+        };
+        for command in [
+            "adlc-next mcp",
+            "adlc-next --session other mcp",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\"}' | adlc-next mcp",
+            "sh -c 'adlc-next mcp < requests.jsonl'",
+            "env adlc-next mcp",
+            "python3 -c 'import subprocess; subprocess.run([\"adlc-next\",\"mcp\"])'",
+        ] {
+            match decide(&ctx, "bash", &json!({"command": command})) {
+                Decision::Deny { reason, next }
+                    if reason
+                        == "`adlc-next mcp` is the MCP server that Claude Code starts, not an agent command."
+                        && next.contains("adlc_next tool") => {}
+                other => failures.push(format!("{step}: {command}: {other:?}")),
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn planning_shell_requires_read_only_programs_in_every_command() {
     for step in ["questions", "plan-approval"] {
         let ctx = StepContext {

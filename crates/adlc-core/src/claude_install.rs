@@ -1,8 +1,9 @@
 //! Installs and removes the Claude Code adapter for `enable`, `disable` and `uninstall`.
 //!
-//! The adapter is `hook.mjs`, the `/adlc-next` command and the hooks of the adapter's
-//! `settings.json`. A Claude Code settings file belongs to the user. So only the adapter's
-//! exact hook entries are added or removed. Every other key and entry stays.
+//! The adapter is `hook.mjs`, the `/adlc-next` command, the hooks of the adapter's
+//! `settings.json` and the MCP server of its `mcp.json`. A Claude Code settings file belongs
+//! to the user. So only the adapter's exact hook entries and server entry are added or
+//! removed. Every other key and entry stays.
 
 use serde_json::{Map, Value};
 use std::io::{self, Write};
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 const ADAPTER_SETTINGS: &str = include_str!("../../../adapters/claude-code/settings.json");
 const HOOK_FILE: &str = include_str!("../../../adapters/claude-code/hook.mjs");
 const COMMAND_FILE: &str = include_str!("../../../adapters/claude-code/commands/adlc-next.md");
+const ADAPTER_MCP: &str = include_str!("../../../adapters/claude-code/mcp.json");
 /// The Claude Code folder as the adapter's hook commands write it.
 const ADAPTER_DIR: &str = "$HOME/.claude";
 /// The files that the adapter owns, relative to the Claude Code folder.
@@ -29,6 +31,9 @@ pub struct Target {
     pub dir: PathBuf,
     /// The folder as a hook command names it.
     pub command_dir: String,
+    /// The user's Claude Code config file, which lists user MCP servers: `.claude.json` in
+    /// `CLAUDE_CONFIG_DIR`, or in the home folder.
+    pub config_file: PathBuf,
 }
 
 /// Finds the Claude Code user folder from the environment.
@@ -37,11 +42,17 @@ pub fn target(get: impl Fn(&str) -> Option<String>) -> Result<Target, String> {
         .or_else(|| get("USERPROFILE"))
         .filter(|home| !home.is_empty());
     let default = home.as_ref().map(|home| Path::new(home).join(".claude"));
-    let dir = get("CLAUDE_CONFIG_DIR")
+    let config_dir = get("CLAUDE_CONFIG_DIR")
         .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
+        .map(PathBuf::from);
+    let dir = config_dir
+        .clone()
         .or_else(|| default.clone())
         .ok_or("Cannot find the Claude Code folder: set HOME or CLAUDE_CONFIG_DIR")?;
+    let config_file = config_dir
+        .or_else(|| home.as_ref().map(PathBuf::from))
+        .ok_or("Cannot find the Claude Code config file: set HOME or CLAUDE_CONFIG_DIR")?
+        .join(".claude.json");
     if !dir.is_absolute() {
         return Err(format!(
             "The Claude Code folder {} is not an absolute path. Set CLAUDE_CONFIG_DIR to an absolute path",
@@ -68,7 +79,59 @@ pub fn target(get: impl Fn(&str) -> Option<String>) -> Result<Target, String> {
         }
         text.to_string()
     };
-    Ok(Target { dir, command_dir })
+    Ok(Target {
+        dir,
+        command_dir,
+        config_file,
+    })
+}
+
+/// The adapter's MCP server entry, and its name.
+pub fn adapter_mcp_server() -> (String, Value) {
+    let config: Value = serde_json::from_str(ADAPTER_MCP).expect("adapter MCP config");
+    let (name, server) = config["mcpServers"]
+        .as_object()
+        .and_then(|servers| servers.iter().next())
+        .expect("adapter MCP server");
+    (name.clone(), server.clone())
+}
+
+/// Adds the adapter's MCP server when no server has its name. A server of that name that
+/// differs is the user's, and stays. Returns whether `config` changed.
+pub fn merge_mcp(config: &mut Value) -> Result<bool, String> {
+    let (name, server) = adapter_mcp_server();
+    let servers = config
+        .as_object_mut()
+        .ok_or("its top level is not a JSON object")?
+        .entry("mcpServers")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or("its `mcpServers` is not a JSON object")?;
+    if servers.contains_key(&name) {
+        return Ok(false);
+    }
+    servers.insert(name, server);
+    Ok(true)
+}
+
+/// Removes the adapter's MCP server when it is exactly the adapter's entry. An `mcpServers`
+/// object that only this removal empties goes too. Returns whether `config` changed.
+pub fn remove_mcp(config: &mut Value) -> bool {
+    let (name, server) = adapter_mcp_server();
+    let Some(object) = config.as_object_mut() else {
+        return false;
+    };
+    let Some(servers) = object.get_mut("mcpServers").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    if servers.get(&name) != Some(&server) {
+        return false;
+    }
+    servers.remove(&name);
+    if servers.is_empty() {
+        object.remove("mcpServers");
+    }
+    true
 }
 
 /// The adapter's hook groups for each Claude Code event, with commands that name `command_dir`.
@@ -449,6 +512,9 @@ pub fn enable(target: &Target, project: Option<&Path>, out: &mut impl Write) -> 
         changed |= change != FileChange::Unchanged;
         report(out, "claude-code-hooks", path, &change)?;
     }
+    let change = update_file(&target.config_file, true, true, merge_mcp)?;
+    changed |= change != FileChange::Unchanged;
+    report(out, "claude-code-mcp", &target.config_file, &change)?;
     Ok(changed)
 }
 
@@ -484,6 +550,19 @@ pub fn remove_all(
                 backup.display()
             )?;
         }
+    }
+    if let FileChange::Changed { backup } =
+        update_file(&target.config_file, false, true, |config| {
+            Ok(remove_mcp(config))
+        })?
+    {
+        changed = true;
+        writeln!(
+            out,
+            "claude-code-mcp: removed ({}); the old file is at {}",
+            target.config_file.display(),
+            backup.display()
+        )?;
     }
     for (name, _) in OWNED_FILES {
         let path = target.dir.join(name);
@@ -601,6 +680,53 @@ mod tests {
             let mut settings = bad.clone();
             assert!(merge(&mut settings, &groups).is_err(), "{bad}");
             assert_eq!(settings, bad);
+        }
+    }
+
+    #[test]
+    fn the_config_file_follows_the_claude_code_folder() {
+        let found = target(env(&[("HOME", "/home/a")])).unwrap();
+        assert_eq!(found.config_file, Path::new("/home/a/.claude.json"));
+        let found = target(env(&[
+            ("HOME", "/home/a"),
+            ("CLAUDE_CONFIG_DIR", "/cfg/claude"),
+        ]))
+        .unwrap();
+        assert_eq!(found.config_file, Path::new("/cfg/claude/.claude.json"));
+    }
+
+    #[test]
+    fn the_mcp_server_merge_keeps_the_users_servers_and_is_undone_exactly() {
+        let (name, server) = adapter_mcp_server();
+        assert_eq!(name, crate::claude_code::MCP_SERVER);
+        assert_eq!(
+            server,
+            json!({"type": "stdio", "command": "adlc-next", "args": ["mcp"], "env": {"ADLC_NEXT_HARNESS": "claude-code"}})
+        );
+        let mut config = json!({"numStartups": 3, "mcpServers": {"mine": {"command": "mine"}}});
+        let before = config.clone();
+        assert!(merge_mcp(&mut config).unwrap());
+        assert_eq!(config["mcpServers"]["mine"], before["mcpServers"]["mine"]);
+        assert_eq!(config["mcpServers"]["adlc-next"], server);
+        assert!(!merge_mcp(&mut config).unwrap());
+        assert!(remove_mcp(&mut config));
+        assert_eq!(config, before);
+        assert!(!remove_mcp(&mut config));
+        // An empty config gains only the server, and loses it again.
+        let mut config = json!({});
+        assert!(merge_mcp(&mut config).unwrap());
+        assert!(remove_mcp(&mut config));
+        assert_eq!(config, json!({}));
+        // A server of the same name that the user changed is theirs.
+        let mut config =
+            json!({"mcpServers": {"adlc-next": {"command": "/opt/adlc-next", "args": ["mcp"]}}});
+        let before = config.clone();
+        assert!(!merge_mcp(&mut config).unwrap());
+        assert!(!remove_mcp(&mut config));
+        assert_eq!(config, before);
+        for bad in [json!([]), json!({"mcpServers": []})] {
+            let mut config = bad.clone();
+            assert!(merge_mcp(&mut config).is_err(), "{bad}");
         }
     }
 
