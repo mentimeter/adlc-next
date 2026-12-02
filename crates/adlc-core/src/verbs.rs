@@ -237,6 +237,14 @@ pub const VERBS: &[Verb] = &[
         help: "  feedback [--run ID]     list CI failures, review comments and bot findings on the run's pull request, with reply drafts",
     },
     Verb {
+        name: "reopen",
+        aliases: &[],
+        flags: &[valued("--run", Values::Runs)],
+        args: &[],
+        help: "  reopen [--run ID] ITEM...
+                          reopen a finished run to address feedback items, in a person's terminal",
+    },
+    Verb {
         name: "learn",
         aliases: &[],
         flags: &[

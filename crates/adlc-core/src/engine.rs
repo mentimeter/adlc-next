@@ -4072,6 +4072,9 @@ impl Engine {
                 instruction,
                 settings.pull_request_draft,
             );
+            if crate::reopen::round_tail(&state_dir, st.open) {
+                instruction = format!("{} {instruction}", crate::reopen::PULL_REQUEST_NOTE);
+            }
             if let Some(items) = crate::human_gates::without_you(repo, st) {
                 instruction.push_str(&format!(
                     " In the pull request description, add a section \"Decided without you\" that lists each decision of the human gate policy and each away answer: {items}."
@@ -4190,6 +4193,13 @@ impl Engine {
             step == "build" && crate::build_steps::reopened_after_review(&state_dir, st.open);
         if review_rebuild {
             instruction = crate::build_steps::REVIEW_REBUILD_INSTRUCTION.into();
+        }
+        // A person's feedback round: the items go in their own field, never in the instruction.
+        let feedback_round = (step == "build")
+            .then(|| crate::reopen::round_at(&state_dir, st.open))
+            .flatten();
+        if feedback_round.is_some() {
+            instruction = crate::reopen::BUILD_INSTRUCTION.into();
         }
         let joined = crate::build_steps::joined(&state_dir, &self.table);
         if step == "test-first" && joined {
@@ -4666,6 +4676,9 @@ impl Engine {
         });
         if let Some(flight) = &in_flight {
             flight.waiting_packet(&mut packet);
+        }
+        if let Some(round) = &feedback_round {
+            packet["feedback"] = crate::reopen::packet_field(round);
         }
         if finished {
             let follow_ups = crate::follow_ups::list(&state_dir);

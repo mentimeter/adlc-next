@@ -235,6 +235,7 @@ pub fn check_statements(
     head: Option<&Digest>,
 ) -> Result<(), Error> {
     let mut previous = None;
+    let mut previous_step: Option<String> = None;
     let mut eval = None;
     // The step and stored-bytes digest of each earlier not-run statement.
     let mut not_run: Vec<(String, String)> = Vec::new();
@@ -337,15 +338,41 @@ pub fn check_statements(
         if matches!(st.predicate.result, crate::StepResult::NotRun { .. }) {
             not_run.push((st.predicate.step.clone(), sha::digest(bytes)));
         }
-        if closing(&st.predicate.step) && i + 1 != statements.len() {
+        if st.predicate.step == crate::FEEDBACK_ROUND_STEP
+            && (previous_step.as_deref() != Some("certificate")
+                || st.predicate.result != crate::StepResult::Pass
+                || !crate::feedback_round_evidence(&st.predicate.evidence))
+        {
             return Err(invalid(
-                "closing-not-last",
-                "a closing statement must be last",
+                "bad-feedback-round",
+                "a feedback-round must pass, directly follow a certificate and carry one feedback-round evidence entry",
             ));
         }
+        // Only a feedback round reopens a certificate; it must follow it directly.
+        if closing(&st.predicate.step)
+            && i + 1 != statements.len()
+            && (st.predicate.step != "certificate"
+                || next_step(&statements[i + 1]).as_deref() != Some(crate::FEEDBACK_ROUND_STEP))
+        {
+            return Err(invalid(
+                "closing-not-last",
+                "a closing statement must be last, unless a feedback-round follows a certificate",
+            ));
+        }
+        previous_step = Some(st.predicate.step.clone());
         previous = Some(sha::digest(bytes));
     }
     Ok(())
+}
+
+/// The step of a stored statement, read without checking the rest of it.
+fn next_step(bytes: &[u8]) -> Option<String> {
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()?
+        .get("predicate")?
+        .get("step")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// Appends with compare-and-swap; it never changes HEAD, the index or files.
@@ -443,6 +470,36 @@ pub fn append_waiver(
     )
 }
 
+/// Appends a person's feedback-round statement after the run's certificate,
+/// from the terminal. It reopens the closed chain for one more round of checked
+/// steps and a new certificate. It stays local until the run publishes its refs.
+pub fn append_feedback_round(
+    repo: &Path,
+    ticket: &str,
+    st: Statement,
+    signer: &Signer,
+) -> Result<String, Error> {
+    if st.predicate.step != crate::FEEDBACK_ROUND_STEP
+        || st.predicate.result != crate::StepResult::Pass
+        || st.predicate.eval
+        || matches!(signer, Signer::Eval { .. })
+    {
+        return Err(Error::new(
+            "Feedback-round statements are only passing real feedback-round statements.",
+            "Ask the owner to run adlc-next reopen in a terminal.",
+        ));
+    }
+    append_actor(
+        repo,
+        ticket,
+        st,
+        signer,
+        "person",
+        Some(ApprovalSource::Terminal),
+        false,
+    )
+}
+
 /// The terminal approval boundary uses `person`; the engine always uses `append`.
 pub fn append_person(
     repo: &Path,
@@ -535,6 +592,13 @@ fn append_actor_by(
             "Ask the owner to run adlc-next approve --waive <step> in a terminal.",
         ));
     }
+    // Only a person reopens a certified run for a feedback round.
+    if st.predicate.step == crate::FEEDBACK_ROUND_STEP && actor != "person" {
+        return Err(Error::new(
+            "Only a person can open a feedback round.",
+            "Ask the owner to run adlc-next reopen in a terminal.",
+        ));
+    }
     let reference = git::reference("cert", ticket)?;
     if st._type != STATEMENT_TYPE
         || st.predicate_type != PREDICATE_TYPE
@@ -550,7 +614,9 @@ fn append_actor_by(
     let parent = entries.last().map(|e| e.0.as_str());
     if let Some((commit, bytes)) = entries.last() {
         let last = statement::decode(commit, bytes)?;
-        if closing(&last.predicate.step) {
+        let reopens =
+            last.predicate.step == "certificate" && st.predicate.step == crate::FEEDBACK_ROUND_STEP;
+        if closing(&last.predicate.step) && !reopens {
             return Err(invalid(
                 commit,
                 "the run is already closed; start a new run for another change",

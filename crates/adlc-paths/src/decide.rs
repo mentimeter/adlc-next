@@ -837,6 +837,7 @@ fn signing_denial(denial: shell::SigningDenial) -> Decision {
         shell::SigningDenial::Eval => eval_denial(EVAL_VARIABLE_NEXT),
         shell::SigningDenial::Grant => grant_denial(),
         shell::SigningDenial::GrantVerb => deny("Granting a run is reserved for the person.".into(), "Ask the owner to run adlc-next grant in their terminal.".into()),
+        shell::SigningDenial::ReopenVerb => deny("Reopening a run for a feedback round is reserved for the person.".into(), "Show the person the items from adlc-next feedback, and ask them to run adlc-next reopen with the ids to address in their terminal.".into()),
         shell::SigningDenial::ArchiveVerb => deny("Archiving a run from the command line is reserved for the person.".into(), "Ask the owner to use the `confirm` action with kind `archive`, or to run adlc-next archive --remote in their terminal.".into()),
         shell::SigningDenial::TooDeep => deny("This command is nested too deeply to read.".into(), "Flatten the command: remove nested shells and wrappers, or run the commands separately.".into()),
         shell::SigningDenial::GitEnvironment => git_environment_denial(),

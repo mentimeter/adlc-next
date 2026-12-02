@@ -85,6 +85,8 @@ pub(crate) fn approval_refusal(
         ("plan-approval", _) => "approval-by-run",
         (crate::WAIVER_STEP, "person") => return None,
         (crate::WAIVER_STEP, _) => "waiver-not-by-person",
+        (crate::FEEDBACK_ROUND_STEP, "person") => return None,
+        (crate::FEEDBACK_ROUND_STEP, _) => "feedback-round-not-by-person",
         _ => return None,
     };
     Some(Outcome::EvidenceOnly {

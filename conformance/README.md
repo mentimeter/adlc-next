@@ -43,6 +43,7 @@ Some vectors run through a library or the core, not through a binary area. This 
 | Dispatch, over Serve | `cargo test -p adlc-core --test dispatch_vectors` |
 | Existing work | `cargo test -p adlc-core --test existing_work_vectors` |
 | Pull request feedback | `cargo test -p adlc-core --test feedback feedback_vectors_pass` |
+| Feedback round item choice | `cargo test -p adlc-core --test feedback reopen_vectors_pass` |
 | Stacked pull requests | `cargo test -p adlc-gate --test stack stack_vectors_pass` |
 | Certificate ref or branch mirror | `cargo test -p adlc-gate --test publication publication_source_vectors_pass` |
 | Check lines | `cargo test -p adlc-core --test run_hygiene_vectors check_line_vectors` |
@@ -236,6 +237,9 @@ The rules are in [contract 6](../docs/contract.md#6-steps). These fields are spe
 - `expect.ids` lists the item ids in reply order. `expect.error` is the host refusal message instead.
 - `expect.items` maps an item id to fields that the item must have. `textChars` is the length of `text` in
   characters.
+- In the [reopen vectors](vectors/feedback/reopen.jsonl), `listing` is a `feedback` reply and `pick` holds the ids
+  that the person names. `expect.ids` lists the picked ids in record order, and `expect.error` is the refusal code
+  instead. `expect.messageExcludes` is text that the refusal message must not hold.
 
 ### Patch id
 
@@ -253,6 +257,7 @@ text, which the rule still selects. The rule's blind spots are in [contract 9.2]
 ### Statements
 
 - `usageFixture` checks usage against a local evidence ref.
+- The `statements.feedback-round*` vectors pin where a `feedback-round` statement may stand in the chain.
 - `chainTip` is `closed` when the last statement is `certificate` or `minimal`, and `incomplete` otherwise
   ([contract 7.3](../docs/contract.md#73-modes-of-the-binary)). The `statements` reply always carries it.
 - The vector for a `replaced:` entry checks the stored shape only. It does not run a replacement.

@@ -207,6 +207,7 @@ pub(crate) enum SigningDenial {
     Grant,
     GrantVerb,
     ArchiveVerb,
+    ReopenVerb,
     Command,
     Stop,
     Update,
@@ -1620,6 +1621,7 @@ struct SigningRead {
     stop: bool,
     grant: bool,
     archive: bool,
+    reopen: bool,
     update: bool,
     completion: bool,
     variable_verb: bool,
@@ -1648,6 +1650,8 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             SigningDenial::GrantVerb
         } else if state.archive {
             SigningDenial::ArchiveVerb
+        } else if state.reopen {
+            SigningDenial::ReopenVerb
         } else if state.update {
             SigningDenial::Update
         } else if state.completion {
@@ -2016,6 +2020,11 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
                 // Only a person signs a remote archive, in a terminal (contract §7.1).
                 if verb.first().is_some_and(|word| word.text == "archive") {
                     state.archive = true;
+                    return true;
+                }
+                // Only a person reopens a finished run for a feedback round (contract §6).
+                if verb.first().is_some_and(|word| word.text == "reopen") {
+                    state.reopen = true;
                     return true;
                 }
                 // Shell completion calls the hidden verb on Tab; it is not an agent verb.

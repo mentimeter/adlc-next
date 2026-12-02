@@ -2058,6 +2058,44 @@ pub(crate) fn reopen_for_schema_2_approval(
     Ok(true)
 }
 
+/// Queues a feedback round after a finished run (contract §6, "`pull-request`: a
+/// feedback round"): `build`, then each later check that the run's schedule held,
+/// in the fixed order, then the `pull-request` tail when the schedule held it.
+/// The new `build` becomes the open step. Returns the queued steps.
+pub(crate) fn schedule_feedback_round(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+) -> Result<Vec<String>, Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let mut run = verified(&repo.top, &dir, st, &table.ids())?;
+    if st.open != run.derived.steps.len() {
+        return Err(failure(
+            "the finished run's open step is not past its schedule",
+        ));
+    }
+    let held = |id: &str| run.derived.steps.iter().any(|step| step == id);
+    let round: Vec<String> = adlc_signals::steps::ORDER
+        .iter()
+        .chain(adlc_signals::steps::TAIL)
+        .filter(|id| {
+            table.index_of(id).is_some()
+                && (**id == "build"
+                    || (held(id)
+                        && (adlc_signals::steps::repeatable(id)
+                            || adlc_signals::steps::TAIL.contains(id))))
+        })
+        .map(|id| (*id).to_owned())
+        .collect();
+    if round.first().map(String::as_str) != Some("build") {
+        return Err(failure("the step table has no build step"));
+    }
+    run.derived.steps.extend(round.iter().cloned());
+    save(&dir, &run, st)?;
+    crate::dispatch_state::clear_at_open(&dir, st.open).map_err(failure)?;
+    Ok(round)
+}
+
 /// Whether the latest passing plan approval of the run holds a schema 2 digest.
 /// It does when the digest is the schema 2 digest of the current plan, or when
 /// the run's saved request with that digest has no `schema` field.
