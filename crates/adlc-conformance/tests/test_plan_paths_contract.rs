@@ -123,6 +123,12 @@ fn test_plan_paths_contract() {
         next.contains("`tests/**/*.rs`,`**/tests/**/*.rs`,`**/tests.rs`"),
         "{refused}"
     );
+    // An existing unit test module belongs under ## Changed tests, not on a Test: line.
+    assert!(next.contains("`#[cfg(test)]` module"), "{refused}");
+    assert!(
+        next.contains("list it under ## Changed tests with a reason"),
+        "{refused}"
+    );
 
     // A child test module matches `**/tests.rs`, so the plan passes.
     std::fs::write(
