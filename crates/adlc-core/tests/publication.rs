@@ -947,6 +947,13 @@ fn start_keeps_a_shallow_clone_of_the_default_branch_that_is_the_run_branch() {
         ],
     );
     git(&clone.0, &["remote", "set-head", "origin", "main"]);
+    for (key, value) in [
+        ("user.name", "Test Author"),
+        ("user.email", "author@example.org"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(&clone.0, &["config", key, value]);
+    }
     assert!(
         !git(&clone.0, &["config", "--get-all", "remote.origin.fetch"]).contains('*'),
         "a depth-1 clone tracks one branch"
