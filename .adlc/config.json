@@ -79,5 +79,18 @@
       "frontier": "anthropic/claude-opus-5.5"
     },
     "virtualFamilies": []
+  },
+  "humanGates": {
+    "level": "standard",
+    "max": "autonomous",
+    "gates": {
+      "planApproval.sensitive-code": "grant",
+      "planApproval.existing-work": "grant",
+      "planApproval.existing-test-change": "grant",
+      "waiverNotBuilt": "grant"
+    },
+    "floorPaths": [".github/workflows/**", ".github/CODEOWNERS", "crates/adlc-gate/**", "crates/adlc-paths/**"],
+    "grantKeys": [],
+    "onPersonNeeded": "wait"
   }
 }
