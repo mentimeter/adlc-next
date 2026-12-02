@@ -6584,6 +6584,9 @@ prints the core's output unchanged. The core holds the mapping:
 - `allow` prints nothing, so Claude Code still applies its own permission rules.
 - On `pre-tool-use`, input that is not one JSON object, a missing session or tool name, a wrong event name and a core
   refusal all deny the call.
+- Hook input over 1 MiB is not parsed. `pre-tool-use` denies the call with a reason, and other events exit 1 with a
+  notice. The core reads the rest of the input and drops it.
+- The core stops when the process that started it dies, so a killed `hook.mjs` leaves no running core.
 - An unknown event exits 1 with a message. Claude Code passes over it. Exit 2 would block a call or a stop.
 - The core reads `CLAUDE_PROJECT_DIR` as its working folder, and the current folder when it is unset.
 - A one-shot hook cannot set a timer. So the adapter ignores `wakeAfterMs`, and the next stop reports the turn.

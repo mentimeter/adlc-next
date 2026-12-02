@@ -935,8 +935,13 @@ fn hook_stdio(
     eval: Result<Option<crate::eval::EvalMode>, crate::refusal::Refusal>,
 ) -> i32 {
     let mut input = String::new();
+    stop_with_parent();
     // An unreadable stdin leaves the input empty, which the hook refuses.
-    let _ = io::Read::read_to_string(&mut io::stdin(), &mut input);
+    // The read stops one byte past the cap; the hook denies the input. The rest is drained
+    // unparsed, so the sender does not fail on a closed pipe.
+    let cap = crate::claude_code::MAX_HOOK_INPUT as u64;
+    let _ = io::Read::read_to_string(&mut io::Read::take(io::stdin(), cap + 1), &mut input);
+    let _ = io::copy(&mut io::stdin(), &mut io::sink());
     // Claude Code runs hooks in the session's current folder; the project folder is stable.
     let cwd = std::env::var_os("CLAUDE_PROJECT_DIR")
         .map(std::path::PathBuf::from)
@@ -979,6 +984,23 @@ fn hook_stdio(
     }
     output.code
 }
+
+/// Exits when the process that started the hook dies, so a killed `hook.mjs` leaves no orphan.
+/// The parent id changes to the reaper when the parent dies.
+#[cfg(unix)]
+fn stop_with_parent() {
+    let parent = std::os::unix::process::parent_id();
+    std::thread::spawn(move || {
+        while std::os::unix::process::parent_id() == parent {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        eprintln!("adlc-next: the hook process ended. Stopping.");
+        std::process::exit(1);
+    });
+}
+
+#[cfg(not(unix))]
+fn stop_with_parent() {}
 
 fn serve_stdio(
     eval: Option<crate::eval::EvalMode>,
