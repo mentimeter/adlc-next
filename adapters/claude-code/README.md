@@ -7,16 +7,23 @@ logic. Each hook runs `adlc-next hook <event>`, and the core decides. The exact 
 ## Install
 
 Install the `adlc-next` binary first, and put it on `PATH`. Claude Code needs Node on `PATH` to run the hook file.
+Then run `adlc-next enable`.
 
-| File | Copy it to |
+| What `enable` installs | Where |
 |---|---|
 | [`hook.mjs`](hook.mjs) | `~/.claude/adlc-next/hook.mjs` |
 | [`commands/adlc-next.md`](commands/adlc-next.md) | `~/.claude/commands/adlc-next.md` |
-| The `hooks` of [`settings.json`](settings.json) | Merge them into `~/.claude/settings.json` |
+| The `hooks` of [`settings.json`](settings.json) | Merged into `~/.claude/settings.json` |
 
-Then restart Claude Code and run `adlc-next doctor`. Its `claude-code-hooks` line says whether all three hooks are
-in place and can run. It reports `not active` when a setting turns the hooks off, a matcher is too narrow, a command
-has another shape, or `hook.mjs` is not at the path that the settings name.
+- `adlc-next enable --project` also merges the hooks into `.claude/settings.json` of the current repository.
+- `adlc-next disable` and `adlc-next uninstall` remove only these files and hook entries. Your own hooks stay.
+- Before a change to a settings file, the old file goes to `<file>.adlc-next.bak`.
+- With `CLAUDE_CONFIG_DIR`, that folder replaces `~/.claude`.
+
+The rules are in [the contract](../../docs/contract.md#disable-enable-or-uninstall). Then restart Claude Code and run
+`adlc-next doctor`. Its `claude-code-hooks` line says whether all three hooks are in place and can run. It reports
+`not active` when a setting turns the hooks off, a matcher is too narrow, a command has another shape, or `hook.mjs`
+is not at the path that the settings name.
 
 ## What the hooks do
 
