@@ -22,7 +22,7 @@ fn git(top: &Path, args: &[&str]) -> Result<Vec<u8>, PackError> {
     }
     Ok(out.stdout)
 }
-pub(super) fn resolve(top: &Path, commit: &str) -> Result<String, PackError> {
+pub(crate) fn resolve(top: &Path, commit: &str) -> Result<String, PackError> {
     let out = git(
         top,
         &[
@@ -152,7 +152,7 @@ pub(super) fn no_links(top: &Path, path: &str) -> Result<(), PackError> {
     safe_path(path)?;
     crate::freeze::no_symlink(top, path)
 }
-pub(super) struct Tree {
+pub(crate) struct Tree {
     temp: Temp,
     path: PathBuf,
     base: BTreeMap<String, Entry>,
@@ -163,7 +163,7 @@ pub(super) struct Tree {
     object_format: String,
 }
 impl Tree {
-    pub(super) fn new(
+    pub(crate) fn new(
         top: &Path,
         base_commit: &str,
         head: &str,
@@ -232,8 +232,14 @@ impl Tree {
         super::deps::copy(&tree.checkout, &tree.path, tree.base.keys())?;
         Ok(tree)
     }
-    pub(super) fn path(&self) -> PathBuf {
+    pub(crate) fn path(&self) -> PathBuf {
         self.path.clone()
+    }
+    /// A new private folder next to the export, removed with it.
+    pub(crate) fn folder(&self, name: &str) -> Result<PathBuf, PackError> {
+        let path = self.temp.0.join(name);
+        private_dir(&path)?;
+        Ok(path)
     }
     fn init_tree(&self) -> Result<(), PackError> {
         private_dir(&self.path)?;

@@ -1775,6 +1775,8 @@ pub const SPECS: &[Spec] = &[
             opt("head", Ty::List),
             opt("tolerance", Ty::Obj),
             opt("masks", Ty::List),
+            // compare: retakes of each side; the default is the longer side.
+            opt("retakes", Ty::Count),
             // ladder: packs.visual-check, whether the storybook pack is on, and the tree.
             opt("settings", Ty::Obj),
             opt("storybook", Ty::Bool),
@@ -2911,7 +2913,7 @@ fn check_visual_image(image: &Value) -> Result<(), String> {
 
 fn check_visual_check_vector(v: &Value) -> Result<(), String> {
     let has = |name: &str| v.get(name).is_some();
-    let compare: &[&str] = &["base", "head", "tolerance", "masks"];
+    let compare: &[&str] = &["base", "head", "tolerance", "masks", "retakes"];
     let ladder: &[&str] = &["settings", "storybook", "files", "changed", "working"];
     let (own, other) = if v["kind"] == "compare" {
         (compare, ladder)

@@ -9413,8 +9413,8 @@ A change with no signal gets one statement of step `minimal`.
 The chain can also hold a `not-run` statement of step `advisory-check` (§5). The gate accepts it but never requires
 it.
 
-The chain can also hold a statement of step `visual-check` from the opt-in pack of §11.2, "Visual-check pack". The gate
-accepts it but never requires it.
+The chain can also hold a statement of step `visual-check` from the opt-in pack of §11.2, "Visual-check pack". Its result
+is `pass`, `needs-attention` or `not-run`. The gate accepts it but never requires it.
 
 A `not-run-waiver` statement records that a person waived a checked step that did not run (§7.1).
 
@@ -11623,8 +11623,41 @@ The **capture ladder** chooses one rung after `static-checks` passes:
 
 - With no rung, the core records a `not-run` statement of step `visual-check` with the reason. It asks no person.
 - The gate accepts a `visual-check` statement but never requires it (§9.2).
-- Not built yet: running the capture commands. Each rung records `not-run`, and its reason names the rung and its
-  targets. So no statement claims a comparison that did not happen.
+- The core records the statement once per run, after the first `static-checks` pass.
+
+The capture command of the rung runs once per side for each retake: base 1, head 1, base 2, head 2, and so on.
+
+| Side | Folder |
+|---|---|
+| `base` | A raw export of the run base, outside the checkout, with a copy of the checkout's installed dependencies (§6, "`base-proof`") |
+| `head` | The working tree |
+
+- The command runs without a shell, from the folder of its side, with a time limit of 600 seconds.
+- `ADLC_VISUAL_SIDE` is `base` or `head`. `ADLC_VISUAL_RETAKE` is the retake number, from 1.
+- `ADLC_VISUAL_OUT` is an empty folder outside the checkout. The command writes one `<shot>.png` file for each shot into
+  it, and nothing else.
+- `ADLC_VISUAL_TARGETS` is a file with one target on each line: the story files or the pages of the rung.
+- `ADLC_VISUAL_URL` is `preview.url`, when it is set.
+- A capture writes at most 64 shots. The command must not change tracked files.
+- A shot that only some retakes of a side hold is `flaky`.
+
+The capture gives `not-run` with the reason, and asks no person, when:
+
+- the core cannot export the run base;
+- the command does not start, fails, or runs out of time;
+- the output folder holds another file, a link, a bad shot name, too many shots or a file over 8 MiB;
+- a file is not a valid PNG file;
+- neither side wrote a shot.
+
+The statement:
+
+| Result | When |
+|---|---|
+| `needs-attention` | A shot is `changed`, `added` or `removed` |
+| `pass` | Otherwise. A `flaky` shot gives a warning only |
+| `not-run` | No rung applies, or the capture gave no usable shots |
+
+Its only evidence entry is `visual-check`, the record below.
 
 The core compares the shots of the two sides. The comparison is integer work on decoded pixels. No model judges an
 image.
@@ -11639,7 +11672,7 @@ Each shot gets one outcome:
 
 | Outcome | Rule | Effect |
 |---|---|---|
-| `flaky` | A retake of one side differs from the first retake of that side | A warning, never a failure |
+| `flaky` | A retake of one side differs from the first retake of that side, or only some retakes of a side hold the shot | A warning, never a failure |
 | `added` | Only the change has the shot | A finding for the reviewer and the owner |
 | `removed` | Only the base has the shot | A finding for the reviewer and the owner |
 | `changed` | The first retakes of the two sides differ | A finding for the reviewer and the owner |
@@ -11658,10 +11691,15 @@ The evidence:
   Each shot has `name`, `outcome`, `changedPixels` and the `sha256:` digest of each retake of each side.
   `changedPixels` counts the first retakes, and is `null` when a side lacks the shot or the sizes differ.
 - The images are never committed to the working branch.
-- The link of an image is `<repository web address>/blob/<evidence commit>/sha256/<hex>?raw=true`. A reader checks that
-  the SHA-256 of the bytes is `<hex>`.
+- The link of an image is `https://github.com/<owner>/<repo>/blob/<evidence commit>/sha256/<hex>?raw=true`. The evidence
+  commit is the tip of the evidence ref after the core stores the images. Later commits keep every earlier file, so the
+  link stays valid. The core makes links only when origin names one repository on github.com.
+- A reader checks that the SHA-256 of the bytes is `<hex>`.
+- The `pull-request` instruction asks for a folded "Visual changes" block. It lists each shot that is not `same`, with
+  its outcome and its links. After `not-run`, it asks to state the reason in the check details.
 
-The compare and ladder cases are in [`visual-check.jsonl`](../conformance/vectors/packs/visual-check.jsonl). They
+The capture scenarios of each rung are in [`visual_step.rs`](../crates/adlc-core/src/visual_step.rs). The compare and
+ladder cases are in [`visual-check.jsonl`](../conformance/vectors/packs/visual-check.jsonl). They
 describe each image as data, and the tests encode it as PNG at run time. The config cases are in
 [`rule-packs.jsonl`](../conformance/vectors/packs/rule-packs.jsonl).
 

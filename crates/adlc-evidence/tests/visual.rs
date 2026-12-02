@@ -111,7 +111,11 @@ fn compare_vectors_pass() {
             base: side("base"),
             head: side("head"),
         };
-        let shots = compare(&[capture], tolerance, |_| masks.clone()).unwrap();
+        // The retakes of each side; the default is the longer side.
+        let retakes = vector["retakes"]
+            .as_u64()
+            .map_or(capture.base.len().max(capture.head.len()), |n| n as usize);
+        let shots = compare(&[capture], retakes, tolerance, |_| masks.clone()).unwrap();
         let actual = json!({"outcome": shots[0].outcome, "changedPixels": shots[0].changed_pixels});
         if actual != vector["expect"] {
             failures.push(format!("{}: got {actual}", vector["id"]));
@@ -161,7 +165,7 @@ fn compare_refuses_bad_input() {
             "more than once",
         ),
     ] {
-        let error = compare(&captures, Tolerance::default(), |_| vec![]).unwrap_err();
+        let error = compare(&captures, 2, Tolerance::default(), |_| vec![]).unwrap_err();
         assert!(error.message.contains(needle), "{needle}: {error:?}");
         assert!(!error.next.is_empty());
     }
@@ -192,7 +196,7 @@ fn shots_are_stored_content_addressed_and_verifiable() {
             Some(bytes)
         );
     }
-    let shots = compare(&captures, Tolerance::default(), |_| vec![]).unwrap();
+    let shots = compare(&captures, 2, Tolerance::default(), |_| vec![]).unwrap();
     assert_eq!(shots[0].outcome, ShotOutcome::Changed);
     assert_eq!(shots[0].base, vec![stored[0].digest.clone(); 2]);
     assert_eq!(shots[0].head, vec![stored[1].digest.clone(); 2]);
@@ -304,7 +308,7 @@ fn above_the_run_cap_no_image_is_stored() {
     assert!(stored.notice.unwrap().contains("stored no image"));
     assert!(git(&repo.0, &["for-each-ref", "refs/adlc/"]).is_empty());
     // The comparison still names every outcome and digest.
-    let shots = compare(&captures, Tolerance::default(), |_| vec![]).unwrap();
+    let shots = compare(&captures, 1, Tolerance::default(), |_| vec![]).unwrap();
     assert_eq!(shots.len(), 12);
     assert!(
         shots

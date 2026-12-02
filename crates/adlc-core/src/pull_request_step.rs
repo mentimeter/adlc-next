@@ -24,6 +24,9 @@ pub(crate) fn instruction(dir: &Path, fallback: String, draft: bool) -> String {
     ) {
         text.push_str(&follow_ups);
     }
+    if let Some(visual) = crate::visual_step::sentence(dir) {
+        text.push_str(&visual);
+    }
     text
 }
 
