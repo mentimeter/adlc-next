@@ -155,9 +155,19 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         if explicit_session || run_id.is_some() {
             return Err(usage(LEARN_FORM));
         }
-        let window = learn_window(&rest)?;
-        // The report only reads: no eval setup, no engine, no run lock and no model.
-        let reply = crate::learn::report(&cwd, window).unwrap_or_else(|refusal| refusal.to_json());
+        let (propose, open_pr, window) = learn_args(&rest)?;
+        // No eval setup, no engine, no run lock and no model. The report and a dry run of
+        // propose write nothing; --open-pr writes only through the host API.
+        let reply = if propose {
+            crate::learn::propose::GitHubHost::from_env(&cwd)
+                .and_then(|host| {
+                    let options = crate::learn::propose::Options { window, open_pr };
+                    crate::learn::propose::propose(&cwd, options, &host)
+                })
+                .unwrap_or_else(|refusal| refusal.to_json())
+        } else {
+            crate::learn::report(&cwd, window).unwrap_or_else(|refusal| refusal.to_json())
+        };
         let known = adlc_evidence::known_from_env();
         let known: Vec<_> = known.iter().map(String::as_str).collect();
         println!("{}", adlc_evidence::scrub(&reply.to_string(), &known));
@@ -927,11 +937,11 @@ impl crate::approve::Confirm for TerminalConfirm {
     }
 }
 
-const LEARN_FORM: &str =
-    "Use adlc-next learn report [--days N] [--runs N], without --session or --run.";
+const LEARN_FORM: &str = "Use adlc-next learn report [--days N] [--runs N], or adlc-next learn propose [--days N] [--runs N] [--open-pr], without --session or --run.";
 
-/// The window of `learn report`. Each flag at most once, each value a whole number above 0.
-fn learn_window(args: &[String]) -> Result<crate::learn::Window, Usage> {
+/// The subcommand, `--open-pr` and the window of `learn`. Each flag at most once, each
+/// number a whole number above 0. Only `propose` takes `--open-pr`.
+fn learn_args(args: &[String]) -> Result<(bool, bool, crate::learn::Window), Usage> {
     let mut window = crate::learn::Window {
         days: crate::learn::DEFAULT_DAYS,
         runs: crate::learn::DEFAULT_RUNS,
@@ -939,12 +949,26 @@ fn learn_window(args: &[String]) -> Result<crate::learn::Window, Usage> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |time| time.as_secs()),
     };
-    let Some((report, mut rest)) = args.split_first() else {
+    let Some((sub, rest)) = args.split_first() else {
         return Err(usage(LEARN_FORM));
     };
-    if report != "report" {
-        return Err(usage(LEARN_FORM));
+    let propose = match sub.as_str() {
+        "report" => false,
+        "propose" => true,
+        _ => return Err(usage(LEARN_FORM)),
+    };
+    let mut open_pr = false;
+    let mut flags = Vec::new();
+    for arg in rest {
+        if propose && arg == "--open-pr" && !open_pr {
+            open_pr = true;
+        } else if arg == "--open-pr" {
+            return Err(usage(LEARN_FORM));
+        } else {
+            flags.push(arg.clone());
+        }
     }
+    let mut rest = flags.as_slice();
     let (mut days, mut runs) = (false, false);
     while let [flag, value, tail @ ..] = rest {
         let number = value
@@ -972,7 +996,7 @@ fn learn_window(args: &[String]) -> Result<crate::learn::Window, Usage> {
     if !rest.is_empty() {
         return Err(usage(LEARN_FORM));
     }
-    Ok(window)
+    Ok((propose, open_pr, window))
 }
 
 fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> Result<i32, Usage> {

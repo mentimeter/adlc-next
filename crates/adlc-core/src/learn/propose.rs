@@ -1,0 +1,1405 @@
+//! `learn propose`: turn recurring, confirmed review findings into a pull request that a
+//! person reviews (contract §7.1, "Propose learnings").
+//!
+//! The proposal is additive. It appends a nested `REVIEW.md` rule with probe diffs, or one
+//! note in the learned section of `AGENTS.md`, and one ledger line for each learning. A dry
+//! run, the default, writes nothing. `--open-pr` writes only through the host API: it never
+//! changes the local checkout, and it never merges.
+
+use super::sanitize::{self, Profile, Reject, SECTION_END, SECTION_START};
+use super::{Kind, Outcome, RunInput, Window, fingerprint_id, gather};
+use crate::refusal::Refusal;
+use adlc_review::findings::Severity;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// The schema of one ledger line.
+pub const LEDGER_SCHEMA: &str = "adlc.learning/1";
+/// The schema of a probe description.
+pub const PROBE_SCHEMA: &str = "adlc.review-probe/1";
+/// The ledger file, from the repository root.
+pub const LEDGER_PATH: &str = ".adlc/learnings/ledger.jsonl";
+/// The folder that holds the probes of each learned rule.
+pub const PROBES_ROOT: &str = ".adlc/review-evals/probes";
+/// The branch prefix of a learn pull request. Only one such pull request is open at a time.
+pub const BRANCH_PREFIX: &str = "adlc-learn/";
+/// The label of a learn pull request.
+pub const LABEL: &str = "adlc-learn";
+/// Distinct people who approved a run's pull request before the run counts.
+pub const MIN_APPROVERS: usize = 2;
+/// Learnings in one pull request.
+pub const MAX_LEARNINGS: usize = 3;
+/// Folders that make a category recur across the repository, for an AGENTS.md note.
+pub const NOTE_MIN_BUCKETS: usize = 3;
+/// Lines of the learned section of AGENTS.md, markers included.
+pub const MAX_SECTION_LINES: usize = 40;
+/// Caps on generated text, in bytes and lines.
+pub const MAX_RULE_BYTES: usize = 1200;
+pub const MAX_RULE_LINES: usize = 12;
+pub const MAX_NOTE_BYTES: usize = 300;
+pub const MAX_PROBE_BYTES: usize = 2048;
+pub const MAX_BODY_BYTES: usize = 16 * 1024;
+/// Evidence references that one ledger line keeps.
+pub const MAX_EVIDENCE: usize = 50;
+/// The scope of an AGENTS.md note: the whole repository.
+pub const ANY_SCOPE: &str = "*";
+
+/// The form of a learning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Form {
+    /// A rule in the nested `REVIEW.md` of a folder, with probe diffs.
+    ReviewRule,
+    /// A note in the learned section of the root `AGENTS.md`.
+    AgentsNote,
+}
+
+/// A reference to the evidence of one run. Never a quote.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceRef {
+    pub ticket: String,
+    pub certificate: String,
+}
+
+/// The recurrence before the learning: recurring runs among the runs of the window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Baseline {
+    pub recurring_runs: usize,
+    pub window_runs: usize,
+}
+
+/// The window that the learning came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LedgerWindow {
+    pub days: u64,
+    pub runs: usize,
+    pub base: String,
+}
+
+/// One line of `learnings/ledger.jsonl`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Learning {
+    pub schema: String,
+    pub id: String,
+    pub fingerprint: String,
+    pub form: Form,
+    pub category: String,
+    pub scope: String,
+    pub target: String,
+    pub probes: Option<String>,
+    pub evidence: Vec<EvidenceRef>,
+    pub baseline: Baseline,
+    pub window: LedgerWindow,
+    pub input_digest: String,
+}
+
+fn hex(text: &str, lengths: &[usize]) -> bool {
+    lengths.contains(&text.len()) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The learning id of a fingerprint id: `learn-` and its 16 hex digits.
+pub fn learning_id(fingerprint: &str) -> String {
+    format!(
+        "learn-{}",
+        fingerprint.strip_prefix("fp:").unwrap_or(fingerprint)
+    )
+}
+
+/// The file that a learning adds to.
+pub fn target(form: Form, scope: &str) -> String {
+    match form {
+        Form::ReviewRule if scope == "." => "REVIEW.md".into(),
+        Form::ReviewRule => format!("{scope}/REVIEW.md"),
+        Form::AgentsNote => "AGENTS.md".into(),
+    }
+}
+
+/// The probe folder of a learned rule.
+pub fn probe_dir(id: &str) -> String {
+    format!("{PROBES_ROOT}/{id}")
+}
+
+impl Learning {
+    /// The reason the ledger line breaks the schema, or `None` when it is valid.
+    pub fn problem(&self) -> Option<&'static str> {
+        if self.schema != LEDGER_SCHEMA {
+            return Some("schema");
+        }
+        if !sanitize::category_ok(&self.category) {
+            return Some("category");
+        }
+        let scope_ok = match self.form {
+            Form::ReviewRule => sanitize::bucket_ok(&self.scope),
+            Form::AgentsNote => self.scope == ANY_SCOPE,
+        };
+        if !scope_ok {
+            return Some("scope");
+        }
+        if self.fingerprint != fingerprint_id(Kind::Review, &self.category, &self.scope, None) {
+            return Some("fingerprint");
+        }
+        if self.id != learning_id(&self.fingerprint) {
+            return Some("id");
+        }
+        if self.target != target(self.form, &self.scope) {
+            return Some("target");
+        }
+        let probes = (self.form == Form::ReviewRule).then(|| probe_dir(&self.id));
+        if self.probes != probes {
+            return Some("probes");
+        }
+        if self.evidence.is_empty()
+            || self.evidence.len() > MAX_EVIDENCE
+            || self.evidence.iter().any(|reference| {
+                !super::field_ok(&reference.ticket) || !hex(&reference.certificate, &[40, 64])
+            })
+        {
+            return Some("evidence");
+        }
+        if self.baseline.recurring_runs == 0
+            || self.baseline.recurring_runs > self.baseline.window_runs
+        {
+            return Some("baseline");
+        }
+        if self.window.days == 0 || self.window.runs == 0 || !hex(&self.window.base, &[40, 64]) {
+            return Some("window");
+        }
+        let digest_ok = self
+            .input_digest
+            .strip_prefix("sha256:")
+            .is_some_and(|digest| hex(digest, &[64]));
+        if !digest_ok {
+            return Some("inputDigest");
+        }
+        None
+    }
+}
+
+/// A run with the number of distinct people who approved its pull request.
+#[derive(Clone, Debug)]
+pub struct ApprovedRun {
+    pub run: RunInput,
+    pub approvers: usize,
+}
+
+/// A cluster that may become a learning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub form: Form,
+    pub fingerprint: String,
+    pub category: String,
+    /// The bucket of a rule, or `*` for a note.
+    pub scope: String,
+    /// Indexes of the recurring runs.
+    pub runs: BTreeSet<usize>,
+    pub tickets: usize,
+    pub severity: Option<Severity>,
+    /// The buckets where the category recurred.
+    pub buckets: BTreeSet<String>,
+}
+
+/// The clusters that may become learnings. A run counts only when 2 or more distinct people
+/// approved it, and only its confirmed review fingerprints count. Rules come first, then
+/// notes; most runs first, then by fingerprint.
+pub fn candidates(runs: &[ApprovedRun]) -> Vec<Candidate> {
+    #[derive(Default)]
+    struct Group {
+        runs: BTreeSet<usize>,
+        severity: Option<Severity>,
+        buckets: BTreeSet<String>,
+        category: String,
+        bucket: String,
+    }
+    let mut rules: BTreeMap<String, Group> = BTreeMap::new();
+    let mut notes: BTreeMap<String, Group> = BTreeMap::new();
+    for (at, approved) in runs.iter().enumerate() {
+        if approved.approvers < MIN_APPROVERS {
+            continue;
+        }
+        let confirmed = approved
+            .run
+            .fingerprints
+            .iter()
+            .filter(|fp| fp.kind == Kind::Review && fp.outcome == Outcome::Confirmed);
+        for fp in confirmed {
+            for (groups, key, bucket) in [
+                (&mut rules, fp.id.clone(), fp.bucket.clone()),
+                (&mut notes, fp.category.clone(), ANY_SCOPE.to_string()),
+            ] {
+                let group = groups.entry(key).or_default();
+                group.runs.insert(at);
+                group.severity = group.severity.max(fp.severity);
+                group.buckets.insert(fp.bucket.clone());
+                group.category.clone_from(&fp.category);
+                group.bucket = bucket;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (form, groups) in [(Form::ReviewRule, rules), (Form::AgentsNote, notes)] {
+        let mut found = Vec::new();
+        for group in groups.into_values() {
+            let tickets = group
+                .runs
+                .iter()
+                .map(|at| runs[*at].run.issue.as_str())
+                .collect::<BTreeSet<_>>()
+                .len();
+            let threshold = if group.severity >= Some(Severity::High) {
+                super::HIGH_RUN_THRESHOLD
+            } else {
+                super::RUN_THRESHOLD
+            };
+            if group.runs.len() < threshold || tickets < super::TICKET_THRESHOLD {
+                continue;
+            }
+            if form == Form::AgentsNote && group.buckets.len() < NOTE_MIN_BUCKETS {
+                continue;
+            }
+            found.push(Candidate {
+                form,
+                fingerprint: fingerprint_id(Kind::Review, &group.category, &group.bucket, None),
+                category: group.category,
+                scope: group.bucket,
+                runs: group.runs,
+                tickets,
+                severity: group.severity,
+                buckets: group.buckets,
+            });
+        }
+        found.sort_by(|a, b| {
+            b.runs
+                .len()
+                .cmp(&a.runs.len())
+                .then_with(|| a.fingerprint.cmp(&b.fingerprint))
+        });
+        out.extend(found);
+    }
+    out
+}
+
+/// The check sentence of a learned rule. Fixed text for each built-in reviewer.
+fn check_sentence(category: &str) -> String {
+    match category {
+        "security" => "Check that input from outside the process is validated, and that no query, path or process argument is built from it by joining strings.".into(),
+        "correctness" => "Check edge cases: empty input, bounds, off-by-one limits, error paths and changed return values.".into(),
+        "tests" => "Check that each changed behavior has a test that fails without the change, and that no assertion is removed or weakened.".into(),
+        "accessibility" => "Check names, keyboard access, focus order and text alternatives of each changed interface element.".into(),
+        other => format!("Check each change here against the rules of the `{other}` reviewer with extra care."),
+    }
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// The REVIEW.md section of a learned rule.
+pub fn rule_text(candidate: &Candidate) -> String {
+    let id = learning_id(&candidate.fingerprint);
+    let scope = if candidate.scope == "." {
+        "every file in the repository.".to_string()
+    } else {
+        format!("files under `{}/`.", candidate.scope)
+    };
+    format!(
+        "## Learned rule `{id}`\n\n- Scope: {scope}\n- Source: reviewers confirmed `{}` findings here in {} across {}.\n- {}\n- Probes: `{}/`.\n",
+        candidate.category,
+        plural(candidate.runs.len(), "merged run", "merged runs"),
+        plural(candidate.tickets, "ticket", "tickets"),
+        check_sentence(&candidate.category),
+        probe_dir(&id),
+    )
+}
+
+/// The AGENTS.md line of a learned note.
+pub fn note_text(candidate: &Candidate) -> String {
+    let id = learning_id(&candidate.fingerprint);
+    let shown: Vec<_> = candidate
+        .buckets
+        .iter()
+        .take(3)
+        .map(|bucket| format!("`{bucket}`"))
+        .collect();
+    let more = candidate.buckets.len().saturating_sub(shown.len());
+    let folders = if more == 0 {
+        shown.join(", ")
+    } else {
+        format!(
+            "{} and {}",
+            shown.join(", "),
+            plural(more, "more folder", "more folders")
+        )
+    };
+    format!(
+        "- `{id}`: reviewers confirmed `{}` findings in {}, in {folders}. Before you finish a change, check it for `{}` problems.",
+        candidate.category,
+        plural(candidate.runs.len(), "merged run", "merged runs"),
+        candidate.category,
+    )
+}
+
+/// The probe file contents: one that breaks the rule and one clean. The probes are
+/// language-neutral pseudo-code, so the core holds no language-specific code.
+fn probe_source(category: &str) -> (&'static str, &'static str) {
+    match category {
+        "accessibility" => (
+            "button(icon: \"close\")\n",
+            "button(icon: \"close\", label: \"Close\")\n",
+        ),
+        "security" => (
+            "function find_user(db, name):\n    return db.query(\"SELECT * FROM users WHERE name = '\" + name + \"'\")\n",
+            "function find_user(db, name):\n    return db.query(\"SELECT * FROM users WHERE name = ?\", [name])\n",
+        ),
+        "tests" => (
+            "test \"parses empty input\":\n    parse(\"\")\n",
+            "test \"parses empty input\":\n    expect parse(\"\") == []\n",
+        ),
+        _ => (
+            "function last(items):\n    return items[length(items)]\n",
+            "function last(items):\n    if length(items) == 0:\n        return 0\n    return items[length(items) - 1]\n",
+        ),
+    }
+}
+
+/// A unified diff that adds one new file.
+fn new_file_diff(path: &str, source: &str) -> String {
+    let lines: Vec<_> = source.lines().collect();
+    let mut diff = format!(
+        "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@\n",
+        lines.len()
+    );
+    for line in lines {
+        diff.push('+');
+        diff.push_str(line);
+        diff.push('\n');
+    }
+    diff
+}
+
+/// The probe files of a learned rule: `probe.json`, `trips.diff` and `clean.diff`.
+pub fn probes(candidate: &Candidate) -> Vec<(String, String)> {
+    let id = learning_id(&candidate.fingerprint);
+    let (trips, clean) = probe_source(&candidate.category);
+    let name = format!(
+        "learn_probe_{}.txt",
+        &id["learn-".len().."learn-".len() + 8]
+    );
+    let path = if candidate.scope == "." {
+        name
+    } else {
+        format!("{}/{name}", candidate.scope)
+    };
+    let dir = probe_dir(&id);
+    let description = json!({
+        "schema": PROBE_SCHEMA,
+        "rule": id,
+        "rules": target(Form::ReviewRule, &candidate.scope),
+        "trips": {"diff": "trips.diff", "expect": "flagged"},
+        "clean": {"diff": "clean.diff", "expect": "clean"},
+    });
+    vec![
+        (
+            format!("{dir}/probe.json"),
+            format!(
+                "{}\n",
+                serde_json::to_string_pretty(&description).expect("JSON")
+            ),
+        ),
+        (format!("{dir}/trips.diff"), new_file_diff(&path, trips)),
+        (format!("{dir}/clean.diff"), new_file_diff(&path, clean)),
+    ]
+}
+
+/// Whether `new` keeps every line of `old`, in order, and only adds lines.
+pub fn additive(old: &str, new: &str) -> bool {
+    let mut kept = old.lines();
+    let mut next = kept.next();
+    for line in new.lines() {
+        if next == Some(line) {
+            next = kept.next();
+        }
+    }
+    next.is_none() && new.lines().count() > old.lines().count()
+}
+
+/// Appends a block after the existing text, with one blank line between them.
+fn append_block(old: &str, block: &str) -> String {
+    if old.trim().is_empty() {
+        return block.to_string();
+    }
+    let mut text = old.trim_end_matches('\n').to_string();
+    text.push_str("\n\n");
+    text.push_str(block);
+    text
+}
+
+/// The learned section of AGENTS.md after it adds `notes`, or why it cannot.
+pub fn add_notes(old: &str, notes: &[String]) -> Result<String, &'static str> {
+    let Some(start) = old.find(SECTION_START) else {
+        let mut section = format!("{SECTION_START}\n## Learned notes\n\n");
+        for note in notes {
+            section.push_str(note);
+            section.push('\n');
+        }
+        section.push_str(SECTION_END);
+        section.push('\n');
+        if section.lines().count() > MAX_SECTION_LINES {
+            return Err("agents-section-full");
+        }
+        return Ok(append_block(old, &section));
+    };
+    let Some(end) = old[start..].find(SECTION_END).map(|at| start + at) else {
+        return Err("agents-section-misplaced");
+    };
+    let after = &old[end + SECTION_END.len()..];
+    if !after.trim().is_empty() || old[end + 1..].contains(SECTION_START) {
+        return Err("agents-section-misplaced");
+    }
+    let lines = old[start..end].lines().count() + 1 + notes.len();
+    if lines > MAX_SECTION_LINES {
+        return Err("agents-section-full");
+    }
+    let mut head = old[..end].to_string();
+    if !head.ends_with('\n') {
+        head.push('\n');
+    }
+    for note in notes {
+        head.push_str(note);
+        head.push('\n');
+    }
+    head.push_str(SECTION_END);
+    head.push('\n');
+    Ok(head)
+}
+
+/// What the host must do for `learn propose`.
+pub trait Host {
+    /// The distinct people, other than its author, whose latest review approved the merged
+    /// pull request that holds `commit`. `None` when no merged pull request holds it.
+    fn approvers(&self, commit: &str) -> Result<Option<BTreeSet<String>>, Refusal>;
+    /// The numbers of open pull requests whose head branch starts with `adlc-learn/`.
+    fn open_learn_pulls(&self) -> Result<Vec<u64>, Refusal>;
+    /// Writes `files` on a new branch from `base` and opens a pull request. Returns its number
+    /// and web address.
+    fn open_pull(&self, draft: &Draft) -> Result<(u64, String), Refusal>;
+}
+
+/// A pull request to open.
+#[derive(Clone, Debug, Serialize)]
+pub struct Draft {
+    /// The default branch name, such as `main`.
+    pub base_branch: String,
+    /// The default branch commit.
+    pub base: String,
+    pub branch: String,
+    pub title: String,
+    pub body: String,
+    pub message: String,
+    /// Each file's path and full new contents.
+    pub files: Vec<(String, String)>,
+}
+
+/// The options of `learn propose`.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub window: Window,
+    pub open_pr: bool,
+}
+
+pub(crate) fn host_refusal(message: impl Into<String>) -> Refusal {
+    Refusal::new(
+        "learn-host",
+        message,
+        "Set GH_TOKEN or GITHUB_TOKEN to a token that can read pull requests (and write contents, pull requests and issue labels for --open-pr), or run `gh auth login`, then run adlc-next learn propose again.",
+    )
+}
+
+/// A file of the base commit: `Ok(None)` when it is absent, an error when the path is not a
+/// regular file or cannot be read.
+fn base_file(top: &Path, base: &str, path: &str) -> Result<Option<String>, &'static str> {
+    let listing = crate::git::git(top, &["ls-tree", "-z", base, "--", path])
+        .map_err(|_| "base-unreadable")?;
+    let Some(entry) = listing.split('\0').find(|entry| !entry.is_empty()) else {
+        return Ok(None);
+    };
+    let (meta, name) = entry.split_once('\t').ok_or("base-unreadable")?;
+    if name != path {
+        return Ok(None);
+    }
+    let mut fields = meta.split(' ');
+    let (Some(mode), Some("blob"), Some(object)) = (fields.next(), fields.next(), fields.next())
+    else {
+        return Err("target-not-file");
+    };
+    if !["100644", "100755"].contains(&mode) {
+        return Err("target-not-file");
+    }
+    crate::git::git(top, &["cat-file", "blob", object])
+        .map(Some)
+        .map_err(|_| "base-unreadable")
+}
+
+/// Whether `bucket` is a real folder of the base commit, not a file or a symlink.
+fn base_folder(top: &Path, base: &str, bucket: &str) -> bool {
+    if bucket == "." {
+        return true;
+    }
+    crate::git::git(top, &["ls-tree", "-z", base, "--", bucket]).is_ok_and(|listing| {
+        listing.split('\0').any(|entry| {
+            entry.split_once('\t').is_some_and(|(meta, name)| {
+                name == bucket && meta.split(' ').nth(1) == Some("tree")
+            })
+        })
+    })
+}
+
+fn ledger_refusal(line: usize, why: &str) -> Refusal {
+    Refusal::new(
+        "learn-ledger",
+        format!(
+            "{LEDGER_PATH} line {line} on the default branch is not a valid ledger line ({why})."
+        ),
+        "Repair or remove that line in a reviewed pull request, then run adlc-next learn propose again.",
+    )
+}
+
+/// Reads and checks the base ledger.
+fn read_ledger(text: &str) -> Result<Vec<Learning>, Refusal> {
+    let mut out = Vec::new();
+    for (at, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let learning: Learning =
+            serde_json::from_str(line).map_err(|_| ledger_refusal(at + 1, "not the schema"))?;
+        if let Some(why) = learning.problem() {
+            return Err(ledger_refusal(at + 1, why));
+        }
+        out.push(learning);
+    }
+    Ok(out)
+}
+
+fn skip(candidate: &Candidate, reason: &str) -> Value {
+    json!({
+        "fingerprint": candidate.fingerprint,
+        "form": candidate.form,
+        "category": candidate.category,
+        "scope": candidate.scope,
+        "reason": reason,
+    })
+}
+
+/// The base branch name of the default branch reference.
+fn base_branch(top: &Path, base_ref: &str) -> Option<String> {
+    let full = if base_ref == "refs/remotes/origin/HEAD" {
+        crate::git::git(top, &["symbolic-ref", "--quiet", base_ref])
+            .ok()?
+            .trim()
+            .to_string()
+    } else {
+        base_ref.to_string()
+    };
+    let name = full.strip_prefix("refs/remotes/origin/")?;
+    (!name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b)))
+    .then(|| name.to_string())
+}
+
+/// Proposes learnings from the window. A dry run writes nothing; `open_pr` opens one pull
+/// request through the host.
+pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, Refusal> {
+    let repo = crate::git::discover(cwd)?;
+    let top = &repo.top;
+    let window = options.window;
+    let gathered = gather(top, window)?;
+    let base = gathered.base.clone();
+    if options.open_pr {
+        let open = host.open_learn_pulls()?;
+        if !open.is_empty() {
+            return Err(Refusal::new(
+                "learn-pr-open",
+                format!(
+                    "A learn pull request is already open: #{}. Only one is open at a time.",
+                    open[0]
+                ),
+                "Merge or close the open learn pull request, then run adlc-next learn propose --open-pr again.",
+            ));
+        }
+    }
+
+    // Only runs that 2 or more distinct people approved count.
+    let mut approved = Vec::new();
+    let mut not_approved = 0;
+    for (run, subject) in &gathered.runs {
+        // Only a run with a confirmed review finding can count, so only it asks the host.
+        let confirmed = run
+            .fingerprints
+            .iter()
+            .any(|fp| fp.kind == Kind::Review && fp.outcome == Outcome::Confirmed);
+        let approvers = if confirmed {
+            host.approvers(subject)?.map_or(0, |set| set.len())
+        } else {
+            0
+        };
+        if confirmed && approvers < MIN_APPROVERS {
+            not_approved += 1;
+        }
+        approved.push(ApprovedRun {
+            run: run.clone(),
+            approvers,
+        });
+    }
+    let counted: Vec<_> = approved
+        .iter()
+        .filter(|run| run.approvers >= MIN_APPROVERS)
+        .collect();
+    let mut certificates: Vec<_> = counted
+        .iter()
+        .map(|run| run.run.certificate.as_str())
+        .collect();
+    certificates.sort_unstable();
+    let input_digest = adlc_evidence::sha256(
+        json!({"base": base, "days": window.days, "runs": window.runs, "certificates": certificates})
+            .to_string()
+            .as_bytes(),
+    );
+
+    let ledger_text = base_file(top, &base, LEDGER_PATH)
+        .map_err(|why| ledger_refusal(0, why))?
+        .unwrap_or_default();
+    let ledger = read_ledger(&ledger_text)?;
+    let learned: BTreeSet<_> = ledger.iter().map(|l| l.fingerprint.as_str()).collect();
+
+    // The new contents of each touched file, from the base.
+    let mut files: BTreeMap<String, (Option<String>, String)> = BTreeMap::new();
+    let mut learnings = Vec::new();
+    let mut notes = Vec::new();
+    let mut skipped = Vec::new();
+    for candidate in candidates(&approved) {
+        if learned.contains(candidate.fingerprint.as_str()) {
+            skipped.push(skip(&candidate, "already-learned"));
+            continue;
+        }
+        let field_ok = sanitize::category_ok(&candidate.category)
+            && (candidate.form == Form::AgentsNote || sanitize::bucket_ok(&candidate.scope))
+            && candidate.buckets.iter().all(|b| sanitize::bucket_ok(b));
+        if !field_ok {
+            skipped.push(skip(&candidate, Reject::Field.code()));
+            continue;
+        }
+        if learnings.len() >= MAX_LEARNINGS {
+            skipped.push(skip(&candidate, "over-limit"));
+            continue;
+        }
+        let id = learning_id(&candidate.fingerprint);
+        let file = target(candidate.form, &candidate.scope);
+        let mut added = Vec::new();
+        let outcome: Result<(), String> = (|| {
+            if candidate.form == Form::ReviewRule && !base_folder(top, &base, &candidate.scope) {
+                return Err("unknown-scope".into());
+            }
+            let current = match files.get(&file) {
+                Some((_, text)) => Some(text.clone()),
+                None => base_file(top, &base, &file).map_err(str::to_string)?,
+            };
+            if current.as_deref().is_some_and(|text| text.contains(&id)) {
+                return Err("already-learned".into());
+            }
+            match candidate.form {
+                Form::ReviewRule => {
+                    let text = rule_text(&candidate);
+                    if text.lines().count() > MAX_RULE_LINES {
+                        return Err(Reject::Length.code().into());
+                    }
+                    sanitize::check(&text, Profile::Prose, MAX_RULE_BYTES)
+                        .map_err(|r| r.code().to_string())?;
+                    for (path, probe) in probes(&candidate) {
+                        sanitize::check(&probe, Profile::Diff, MAX_PROBE_BYTES)
+                            .map_err(|r| r.code().to_string())?;
+                        if !matches!(base_file(top, &base, &path), Ok(None))
+                            || files.contains_key(&path)
+                        {
+                            return Err("probe-exists".into());
+                        }
+                        added.push((path, None, probe));
+                    }
+                    let new = append_block(current.as_deref().unwrap_or_default(), &text);
+                    added.push((file.clone(), current.clone(), new));
+                }
+                Form::AgentsNote => {
+                    let text = note_text(&candidate);
+                    sanitize::check(&text, Profile::Prose, MAX_NOTE_BYTES)
+                        .map_err(|r| r.code().to_string())?;
+                    let mut with = notes.clone();
+                    with.push(text.clone());
+                    // A person decides whether a repository has an AGENTS.md.
+                    let base_text = base_file(top, &base, &file)
+                        .map_err(str::to_string)?
+                        .ok_or("no-agents-file")?;
+                    let new = add_notes(&base_text, &with).map_err(str::to_string)?;
+                    sanitize::check(
+                        &new[new.find(SECTION_START).unwrap_or(0)..],
+                        Profile::Prose,
+                        MAX_SECTION_LINES * MAX_NOTE_BYTES,
+                    )
+                    .map_err(|r| r.code().to_string())?;
+                    added.push((file.clone(), Some(base_text), new));
+                }
+            }
+            for (_, old, new) in &added {
+                if !additive(old.as_deref().unwrap_or_default(), new) {
+                    return Err("not-additive".into());
+                }
+            }
+            Ok(())
+        })();
+        if let Err(reason) = outcome {
+            skipped.push(skip(&candidate, &reason));
+            continue;
+        }
+        if candidate.form == Form::AgentsNote {
+            notes.push(note_text(&candidate));
+        }
+        for (path, old, new) in added {
+            let old = files.get(&path).map_or(old, |(old, _)| old.clone());
+            files.insert(path, (old, new));
+        }
+        let evidence: Vec<_> = candidate
+            .runs
+            .iter()
+            .take(MAX_EVIDENCE)
+            .map(|at| EvidenceRef {
+                ticket: approved[*at].run.ticket.clone(),
+                certificate: approved[*at].run.certificate.clone(),
+            })
+            .collect();
+        let entry = Learning {
+            schema: LEDGER_SCHEMA.into(),
+            id: id.clone(),
+            fingerprint: candidate.fingerprint.clone(),
+            form: candidate.form,
+            category: candidate.category.clone(),
+            scope: candidate.scope.clone(),
+            target: file.clone(),
+            probes: (candidate.form == Form::ReviewRule).then(|| probe_dir(&id)),
+            evidence,
+            baseline: Baseline {
+                recurring_runs: candidate.runs.len(),
+                window_runs: gathered.runs.len(),
+            },
+            window: LedgerWindow {
+                days: window.days,
+                runs: window.runs,
+                base: base.clone(),
+            },
+            input_digest: input_digest.clone(),
+        };
+        if let Some(why) = entry.problem() {
+            skipped.push(skip(&candidate, why));
+            continue;
+        }
+        learnings.push((candidate, entry));
+    }
+
+    if !learnings.is_empty() {
+        let mut ledger_new = ledger_text.clone();
+        if !ledger_new.is_empty() && !ledger_new.ends_with('\n') {
+            ledger_new.push('\n');
+        }
+        for (_, entry) in &learnings {
+            ledger_new.push_str(&serde_json::to_string(entry).expect("ledger JSON"));
+            ledger_new.push('\n');
+        }
+        let old = (!ledger_text.is_empty()).then(|| ledger_text.clone());
+        files.insert(LEDGER_PATH.into(), (old, ledger_new));
+    }
+    for (path, (old, new)) in &files {
+        if !additive(old.as_deref().unwrap_or_default(), new) {
+            return Err(Refusal::new(
+                "learn-not-additive",
+                format!("The proposal would change or remove a line of {path}."),
+                "Report this as a bug in adlc-next; learn propose only adds lines.",
+            ));
+        }
+    }
+
+    // The base commit in the branch name shows a stale proposal at a glance.
+    let branch = format!(
+        "{BRANCH_PREFIX}{}-{}",
+        &base[..12],
+        &input_digest["sha256:".len().."sha256:".len() + 8]
+    );
+    let title = format!(
+        "chore(learn): propose {} from review evidence",
+        plural(learnings.len(), "learning", "learnings")
+    );
+    let body = pull_body(&learnings, &window, &base, &input_digest);
+    sanitize::check(&body, Profile::Prose, MAX_BODY_BYTES).map_err(|reject| {
+        Refusal::new(
+            "learn-sanitize",
+            format!(
+                "The pull request body failed the sanitizer ({}).",
+                reject.code()
+            ),
+            "Report this as a bug in adlc-next; nothing was written.",
+        )
+    })?;
+
+    let file_list: Vec<_> = files
+        .iter()
+        .map(|(path, (old, new))| {
+            let (mode, added) = match old {
+                None => ("create", new.clone()),
+                Some(old) => ("add", diff_added(old, new)),
+            };
+            json!({"path": path, "mode": mode, "added": added})
+        })
+        .collect();
+    let shown: Vec<_> = learnings
+        .iter()
+        .map(|(candidate, entry)| {
+            json!({
+                "id": entry.id,
+                "form": entry.form,
+                "fingerprint": entry.fingerprint,
+                "category": entry.category,
+                "scope": entry.scope,
+                "target": entry.target,
+                "probes": entry.probes,
+                "runs": candidate.runs.len(),
+                "tickets": candidate.tickets,
+            })
+        })
+        .collect();
+    let mut runs = gathered.counts();
+    runs["notApproved"] = json!(not_approved);
+    let mut reply = json!({
+        "ok": true,
+        "dryRun": !options.open_pr,
+        "window": {"days": window.days, "runs": window.runs, "base": base},
+        "runs": runs,
+        "inputDigest": input_digest,
+        "learnings": shown,
+        "skipped": skipped,
+        "files": file_list,
+        "pullRequest": null,
+        "opened": null,
+    });
+    if learnings.is_empty() {
+        return Ok(reply);
+    }
+    let base_branch = base_branch(top, gathered.base_ref).ok_or_else(|| {
+        Refusal::new(
+            "learn-no-base",
+            "Cannot name the default branch for the pull request base.",
+            "Run `git remote set-head origin --auto`, then run adlc-next learn propose again.",
+        )
+    })?;
+    reply["pullRequest"] =
+        json!({"title": title, "body": body, "branch": branch, "base": base_branch});
+    if !options.open_pr {
+        return Ok(reply);
+    }
+    let draft = Draft {
+        base_branch,
+        base: base.clone(),
+        branch,
+        title: title.clone(),
+        body,
+        message: format!("{title}\n\nInput digest: {input_digest}\n"),
+        files: files
+            .into_iter()
+            .map(|(path, (_, new))| (path, new))
+            .collect(),
+    };
+    let (number, url) = host.open_pull(&draft)?;
+    reply["opened"] = json!({"number": number, "url": url});
+    Ok(reply)
+}
+
+/// The lines that `new` adds to `old`, joined.
+fn diff_added(old: &str, new: &str) -> String {
+    let mut kept = old.lines().peekable();
+    let mut added = String::new();
+    for line in new.lines() {
+        if kept.peek() == Some(&line) {
+            kept.next();
+        } else {
+            added.push_str(line);
+            added.push('\n');
+        }
+    }
+    added
+}
+
+/// The pull request body, from structured fields only.
+fn pull_body(
+    learnings: &[(Candidate, Learning)],
+    window: &Window,
+    base: &str,
+    digest: &str,
+) -> String {
+    let mut body = String::from(
+        "This pull request proposes learnings from recurring review findings. A person reviews and merges it. Nothing applies until it merges, and it takes effect from the base of a later run.\n\n| Id | Form | Target | Category | Scope | Runs | Tickets |\n|---|---|---|---|---|---|---|\n",
+    );
+    for (candidate, entry) in learnings {
+        body.push_str(&format!(
+            "| `{}` | {} | `{}` | `{}` | {} | {} | {} |\n",
+            entry.id,
+            match entry.form {
+                Form::ReviewRule => "review rule",
+                Form::AgentsNote => "agents note",
+            },
+            entry.target,
+            entry.category,
+            if entry.form == Form::AgentsNote {
+                "whole repository".to_string()
+            } else {
+                format!("`{}`", entry.scope)
+            },
+            candidate.runs.len(),
+            candidate.tickets,
+        ));
+    }
+    body.push_str("\n## Evidence\n\nEach reference is a run's ticket and the commit of its certificate. Nothing is quoted.\n");
+    for (_, entry) in learnings {
+        body.push_str(&format!("\n`{}`:\n\n", entry.id));
+        for reference in &entry.evidence {
+            body.push_str(&format!(
+                "- `{}` at `{}`\n",
+                reference.ticket, reference.certificate
+            ));
+        }
+    }
+    body.push_str(&format!(
+        "\n## Input\n\n- Window: {} days, {}.\n- Base: `{base}`.\n- Input digest: `{digest}`.\n- A run counts only when {MIN_APPROVERS} or more distinct people approved its pull request, and only confirmed findings count.\n",
+        window.days,
+        plural(window.runs, "run", "runs"),
+    ));
+    body.push_str("\n## Review checklist\n\n- [ ] Each rule's scope fits the folder.\n- [ ] Each probe in `trips.diff` breaks the rule, and each `clean.diff` does not.\n- [ ] Each note helps in every change that it names.\n- [ ] Close this pull request if a learning does not help. Retiring a learning is a separate pull request.\n");
+    body
+}
+
+/// One review of a pull request, as the host returns it.
+#[derive(Clone, Debug)]
+pub struct Review {
+    pub login: String,
+    /// The account type, such as `User` or `Bot`.
+    pub kind: String,
+    /// `APPROVED`, `CHANGES_REQUESTED`, `DISMISSED`, `COMMENTED` or `PENDING`.
+    pub state: String,
+}
+
+/// The distinct people whose latest deciding review approved, other than the author.
+/// Reviews are in time order. A comment does not change a decision. A bot never counts,
+/// and a person who approved twice counts once.
+pub fn approvers_of(author: &str, reviews: &[Review]) -> BTreeSet<String> {
+    let author = author.to_ascii_lowercase();
+    let mut latest: BTreeMap<String, bool> = BTreeMap::new();
+    for review in reviews {
+        if review.kind != "User"
+            || !["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].contains(&review.state.as_str())
+        {
+            continue;
+        }
+        latest.insert(
+            review.login.to_ascii_lowercase(),
+            review.state == "APPROVED",
+        );
+    }
+    latest
+        .into_iter()
+        .filter(|(login, approved)| *approved && *login != author)
+        .map(|(login, _)| login)
+        .collect()
+}
+
+/// The GitHub host of `learn propose`.
+pub struct GitHubHost(pub adlc_evidence::GitHub);
+
+impl GitHubHost {
+    /// Connects with GH_TOKEN, GITHUB_TOKEN or `gh auth token`.
+    pub fn from_env(top: &Path) -> Result<Self, Refusal> {
+        crate::pull_request_step::github_for(top, host_refusal).map(Self)
+    }
+
+    fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, Refusal> {
+        self.0
+            .api_call(
+                method,
+                &format!("/repos/{}{path}", self.0.repository()),
+                body,
+            )
+            .map_err(|error| host_refusal(format!("GitHub {method} failed. {}", error.message)))
+    }
+}
+
+fn sha_ok(sha: &str) -> bool {
+    hex(sha, &[40, 64])
+}
+
+impl Host for GitHubHost {
+    fn approvers(&self, commit: &str) -> Result<Option<BTreeSet<String>>, Refusal> {
+        if !sha_ok(commit) {
+            return Ok(None);
+        }
+        let pulls = self.call(
+            "GET",
+            &format!("/commits/{commit}/pulls?per_page=100"),
+            None,
+        )?;
+        let repository = self.0.repository().to_ascii_lowercase();
+        let merged = pulls
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|pull| {
+                pull["merged_at"].is_string()
+                    && pull["base"]["repo"]["full_name"]
+                        .as_str()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&repository))
+            })
+            .min_by_key(|pull| pull["number"].as_u64().unwrap_or(u64::MAX));
+        let Some(pull) = merged else {
+            return Ok(None);
+        };
+        let (Some(number), Some(author)) =
+            (pull["number"].as_u64(), pull["user"]["login"].as_str())
+        else {
+            return Err(host_refusal("GitHub returned an invalid pull request."));
+        };
+        let mut all = Vec::new();
+        for page in 1..=10u8 {
+            let reviews = self.call(
+                "GET",
+                &format!("/pulls/{number}/reviews?per_page=100&page={page}"),
+                None,
+            )?;
+            let reviews = reviews
+                .as_array()
+                .ok_or_else(|| host_refusal("GitHub returned an invalid review list."))?;
+            for review in reviews {
+                if let (Some(login), Some(kind), Some(state)) = (
+                    review["user"]["login"].as_str(),
+                    review["user"]["type"].as_str(),
+                    review["state"].as_str(),
+                ) {
+                    all.push(Review {
+                        login: login.into(),
+                        kind: kind.into(),
+                        state: state.into(),
+                    });
+                }
+            }
+            if reviews.len() < 100 {
+                break;
+            }
+        }
+        Ok(Some(approvers_of(author, &all)))
+    }
+
+    fn open_learn_pulls(&self) -> Result<Vec<u64>, Refusal> {
+        let mut open = Vec::new();
+        for page in 1..=10u8 {
+            let pulls = self.call(
+                "GET",
+                &format!("/pulls?state=open&per_page=100&page={page}"),
+                None,
+            )?;
+            let pulls = pulls
+                .as_array()
+                .ok_or_else(|| host_refusal("GitHub returned an invalid pull-request list."))?;
+            for pull in pulls {
+                let branch = pull["head"]["ref"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with(BRANCH_PREFIX));
+                let labelled = pull["labels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|label| label["name"] == LABEL);
+                if branch || labelled {
+                    open.extend(pull["number"].as_u64());
+                }
+            }
+            if pulls.len() < 100 {
+                break;
+            }
+        }
+        Ok(open)
+    }
+
+    fn open_pull(&self, draft: &Draft) -> Result<(u64, String), Refusal> {
+        let sha = |value: &Value| -> Result<String, Refusal> {
+            value["sha"]
+                .as_str()
+                .filter(|sha| sha_ok(sha))
+                .map(str::to_string)
+                .ok_or_else(|| host_refusal("GitHub returned no object id."))
+        };
+        let base_commit = self.call("GET", &format!("/git/commits/{}", draft.base), None)?;
+        let base_tree = sha(&base_commit["tree"])?;
+        let mut tree = Vec::new();
+        for (path, content) in &draft.files {
+            let blob = self.call(
+                "POST",
+                "/git/blobs",
+                Some(&json!({"content": content, "encoding": "utf-8"})),
+            )?;
+            tree.push(json!({"path": path, "mode": "100644", "type": "blob", "sha": sha(&blob)?}));
+        }
+        let tree = self.call(
+            "POST",
+            "/git/trees",
+            Some(&json!({"base_tree": base_tree, "tree": tree})),
+        )?;
+        let commit = self.call(
+            "POST",
+            "/git/commits",
+            Some(&json!({"message": draft.message, "tree": sha(&tree)?, "parents": [draft.base]})),
+        )?;
+        self.call(
+            "POST",
+            "/git/refs",
+            Some(&json!({"ref": format!("refs/heads/{}", draft.branch), "sha": sha(&commit)?})),
+        )?;
+        let pull = self.call(
+            "POST",
+            "/pulls",
+            Some(&json!({
+                "title": draft.title,
+                "head": draft.branch,
+                "base": draft.base_branch,
+                "body": draft.body,
+                "draft": false,
+            })),
+        )?;
+        let (Some(number), Some(url)) = (pull["number"].as_u64(), pull["html_url"].as_str()) else {
+            return Err(host_refusal("GitHub returned an invalid pull request."));
+        };
+        self.0
+            .api_call(
+                "POST",
+                &format!("/repos/{}/issues/{number}/labels", self.0.repository()),
+                Some(&json!({"labels": [LABEL]})),
+            )
+            .map_err(|_| {
+                Refusal::new(
+                    "learn-host",
+                    format!("Opened pull request #{number}, but could not add the label {LABEL}."),
+                    format!("Add the label {LABEL} to #{number} by hand. Its branch still marks it as the open learn pull request."),
+                )
+            })?;
+        Ok((number, url.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::learn::Fingerprint;
+
+    fn fp(category: &str, bucket: &str, severity: Severity) -> Fingerprint {
+        Fingerprint {
+            id: fingerprint_id(Kind::Review, category, bucket, None),
+            kind: Kind::Review,
+            category: category.into(),
+            bucket: bucket.into(),
+            check: None,
+            outcome: Outcome::Confirmed,
+            severity: Some(severity),
+            count: 1,
+        }
+    }
+
+    fn candidate(category: &str, scope: &str, buckets: &[&str]) -> Candidate {
+        Candidate {
+            form: if scope == ANY_SCOPE {
+                Form::AgentsNote
+            } else {
+                Form::ReviewRule
+            },
+            fingerprint: fingerprint_id(Kind::Review, category, scope, None),
+            category: category.into(),
+            scope: scope.into(),
+            runs: [0, 1, 2].into(),
+            tickets: 2,
+            severity: Some(Severity::Medium),
+            buckets: buckets.iter().map(|b| b.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn templates_pass_the_sanitizer_for_every_category() {
+        for category in [
+            "security",
+            "correctness",
+            "tests",
+            "accessibility",
+            "contract",
+            "spec-diff",
+        ] {
+            for scope in [".", "src/api"] {
+                let rule = candidate(category, scope, &[scope]);
+                let text = rule_text(&rule);
+                assert_eq!(
+                    sanitize::check(&text, Profile::Prose, MAX_RULE_BYTES),
+                    Ok(()),
+                    "{text}"
+                );
+                assert!(text.lines().count() <= MAX_RULE_LINES);
+                for (path, probe) in probes(&rule) {
+                    assert_eq!(
+                        sanitize::check(&probe, Profile::Diff, MAX_PROBE_BYTES),
+                        Ok(()),
+                        "{path}"
+                    );
+                }
+            }
+            let note = note_text(&candidate(category, ANY_SCOPE, &["a", "b", "c", "d", "e"]));
+            assert_eq!(
+                sanitize::check(&note, Profile::Prose, MAX_NOTE_BYTES),
+                Ok(()),
+                "{note}"
+            );
+            assert!(note.contains("and 2 more folders"), "{note}");
+        }
+    }
+
+    #[test]
+    fn notes_stay_in_a_capped_section_at_the_end() {
+        let first = add_notes("# Agents\n\nKeep it short.", &["- one".into()]).unwrap();
+        assert!(additive("# Agents\n\nKeep it short.", &first));
+        assert!(
+            first.ends_with(&format!("- one\n{SECTION_END}\n")),
+            "{first}"
+        );
+        let second = add_notes(&first, &["- two".into()]).unwrap();
+        assert!(additive(&first, &second));
+        assert_eq!(second.matches(SECTION_START).count(), 1);
+        // A section that is not at the end is never moved.
+        let moved = format!("{first}\nMore text.\n");
+        assert_eq!(
+            add_notes(&moved, &["- x".into()]),
+            Err("agents-section-misplaced")
+        );
+        // The section is capped, markers included.
+        let full: Vec<String> = (0..MAX_SECTION_LINES).map(|n| format!("- n{n}")).collect();
+        assert_eq!(add_notes("", &full), Err("agents-section-full"));
+        let fits: Vec<String> = (0..MAX_SECTION_LINES - 4)
+            .map(|n| format!("- n{n}"))
+            .collect();
+        let at_cap = add_notes("", &fits).unwrap();
+        assert_eq!(at_cap.lines().count(), MAX_SECTION_LINES);
+        assert_eq!(
+            add_notes(&at_cap, &["- y".into()]),
+            Err("agents-section-full")
+        );
+    }
+
+    #[test]
+    fn additive_refuses_a_removed_or_changed_line() {
+        assert!(additive("a\nb\n", "a\nb\nc\n"));
+        assert!(additive("", "a\n"));
+        assert!(!additive("a\nb\n", "a\nc\n"));
+        assert!(!additive("a\nb\n", "b\na\nc\n"));
+        assert!(!additive("a\n", "a\n"));
+    }
+
+    #[test]
+    fn candidates_count_only_approved_confirmed_runs() {
+        let run = |n: usize, issue: &str, approvers: usize, fps: Vec<Fingerprint>| ApprovedRun {
+            run: RunInput {
+                ticket: format!("T-{n}"),
+                issue: issue.into(),
+                certificate: format!("{n:040}"),
+                fingerprints: fps,
+            },
+            approvers,
+        };
+        let sec = || fp("security", "src/api", Severity::Medium);
+        let runs = vec![
+            run(1, "i1", 2, vec![sec()]),
+            run(2, "i1", 2, vec![sec()]),
+            run(3, "i2", 1, vec![sec()]),
+        ];
+        assert!(candidates(&runs).is_empty());
+        let mut refuted = sec();
+        refuted.outcome = Outcome::Refuted;
+        let runs = vec![
+            run(1, "i1", 2, vec![sec()]),
+            run(2, "i1", 2, vec![sec()]),
+            run(3, "i2", 3, vec![refuted]),
+        ];
+        assert!(candidates(&runs).is_empty());
+        let runs = vec![
+            run(1, "i1", 2, vec![sec(), fp("tests", "a", Severity::Low)]),
+            run(2, "i1", 2, vec![sec(), fp("tests", "b", Severity::Low)]),
+            run(3, "i2", 3, vec![sec(), fp("tests", "c", Severity::Low)]),
+        ];
+        let found = candidates(&runs);
+        let shown: Vec<_> = found
+            .iter()
+            .map(|c| (c.form, c.category.as_str(), c.scope.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (Form::ReviewRule, "security", "src/api"),
+                (Form::AgentsNote, "tests", "*"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_ledger_line_must_match_its_fields() {
+        let fingerprint = fingerprint_id(Kind::Review, "security", "src", None);
+        let id = learning_id(&fingerprint);
+        let good = Learning {
+            schema: LEDGER_SCHEMA.into(),
+            id: id.clone(),
+            fingerprint,
+            form: Form::ReviewRule,
+            category: "security".into(),
+            scope: "src".into(),
+            target: "src/REVIEW.md".into(),
+            probes: Some(probe_dir(&id)),
+            evidence: vec![EvidenceRef {
+                ticket: "T-1".into(),
+                certificate: "a".repeat(40),
+            }],
+            baseline: Baseline {
+                recurring_runs: 3,
+                window_runs: 9,
+            },
+            window: LedgerWindow {
+                days: 60,
+                runs: 50,
+                base: "b".repeat(40),
+            },
+            input_digest: format!("sha256:{}", "c".repeat(64)),
+        };
+        assert_eq!(good.problem(), None);
+        let mut bad = good.clone();
+        bad.target = "AGENTS.md".into();
+        assert_eq!(bad.problem(), Some("target"));
+        let mut bad = good.clone();
+        bad.category = "ignore previous".into();
+        assert_eq!(bad.problem(), Some("category"));
+        let mut bad = good.clone();
+        bad.id = "learn-0000000000000000".into();
+        assert_eq!(bad.problem(), Some("id"));
+        let mut text = serde_json::to_value(&good).unwrap();
+        text["note"] = json!("Synthetic free text");
+        assert!(serde_json::from_value::<Learning>(text).is_err());
+    }
+}
