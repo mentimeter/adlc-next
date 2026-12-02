@@ -353,9 +353,33 @@ pub struct VisualEvidence {
     pub retakes: u8,
     pub tolerance: Tolerance,
     pub shots: Vec<Shot>,
+    /// Where the stored images can be opened, when the core stored them and origin names
+    /// one repository on github.com. A record without it has no links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<ImageLinks>,
+}
+
+/// The parts of an image link that the record pins, so that a reader rebuilds each link
+/// from evidence alone ([`shot_link`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageLinks {
+    /// The repository web address, such as `https://github.com/owner/repo`.
+    pub web: String,
+    /// The evidence ref commit that holds the images.
+    pub commit: String,
 }
 
 impl VisualEvidence {
+    /// The links of the first base and head image of `shot`, when the record has links.
+    pub fn shot_links(&self, shot: &Shot) -> (Option<String>, Option<String>) {
+        let link = |digest: Option<&String>| {
+            let links = self.links.as_ref()?;
+            shot_link(&links.web, &links.commit, digest?)
+        };
+        (link(shot.base.first()), link(shot.head.first()))
+    }
+
     /// The shots that are findings for the reviewer and the owner.
     pub fn findings(&self) -> impl Iterator<Item = &Shot> {
         self.shots.iter().filter(|shot| shot.outcome.is_finding())
@@ -391,6 +415,15 @@ impl VisualEvidence {
             .all(|pair| pair[0].name < pair[1].name)
         {
             Some("its shots are not sorted and unique")
+        } else if self.links.as_ref().is_some_and(|links| {
+            shot_link(
+                &links.web,
+                &links.commit,
+                &format!("sha256:{}", "0".repeat(64)),
+            )
+            .is_none()
+        }) {
+            Some("it has links without an https address and an evidence commit")
         } else if self.shots.iter().any(|shot| {
             !valid_shot_name(&shot.name)
                 || shot.base.len() > retakes

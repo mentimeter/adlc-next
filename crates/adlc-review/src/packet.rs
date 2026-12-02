@@ -53,6 +53,67 @@ struct FlakyTest {
 const FLAKY_TAIL_BYTES: usize = 4 * 1024;
 /// The most `flakyTests` entries a packet carries, the latest ones.
 const FLAKY_ENTRIES: usize = 20;
+
+/// The shots of the run's `visual-check` statement that are not `same`, with the links that
+/// its record pins. The list is optional context: a chain or record that cannot be read, or
+/// a statement that did not compare, leaves it empty. So it rebuilds from evidence alone.
+fn visual_changes(top: &Path, run: &str) -> Vec<VisualChange> {
+    use adlc_evidence::visual::{ShotOutcome, VISUAL_EVIDENCE, VisualEvidence};
+    let Ok(chain) = adlc_evidence::read_chain(top, run) else {
+        return vec![];
+    };
+    for (_, bytes) in chain {
+        let Ok(statement) = serde_json::from_slice::<adlc_evidence::Statement>(&bytes) else {
+            return vec![];
+        };
+        if statement.predicate.step != VISUAL_EVIDENCE
+            || !matches!(
+                statement.predicate.result,
+                adlc_evidence::StepResult::Pass | adlc_evidence::StepResult::NeedsAttention
+            )
+        {
+            continue;
+        }
+        let Some(record) = statement
+            .predicate
+            .evidence
+            .iter()
+            .find(|entry| entry.name == VISUAL_EVIDENCE)
+            .and_then(|entry| adlc_evidence::read_evidence(top, run, entry).ok().flatten())
+            .and_then(|bytes| serde_json::from_slice::<VisualEvidence>(&bytes).ok())
+            .filter(|record| record.shape_problem().is_none())
+        else {
+            return vec![];
+        };
+        return record
+            .shots
+            .iter()
+            .filter(|shot| shot.outcome != ShotOutcome::Same)
+            .map(|shot| {
+                let (base, head) = record.shot_links(shot);
+                VisualChange {
+                    name: shot.name.clone(),
+                    outcome: shot.outcome,
+                    changed_pixels: shot.changed_pixels,
+                    base,
+                    head,
+                }
+            })
+            .collect();
+    }
+    vec![]
+}
+/// One shot of the run's visual check that is not `same` (contract §11.2, "Visual-check
+/// pack"). It never holds image bytes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct VisualChange {
+    name: String,
+    outcome: adlc_evidence::visual::ShotOutcome,
+    changed_pixels: Option<u64>,
+    base: Option<String>,
+    head: Option<String>,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ChangedTest {
     path: String,
@@ -93,6 +154,12 @@ pub struct Packet {
     mutation_tests: Vec<String>,
     #[serde(default, rename = "flakyTests", skip_serializing_if = "Vec::is_empty")]
     flaky_tests: Vec<FlakyTest>,
+    #[serde(
+        default,
+        rename = "visualChanges",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    visual_changes: Vec<VisualChange>,
     pub spec: String,
     pub ticket: String,
     pub guides: BTreeMap<String, String>,
@@ -308,6 +375,7 @@ impl Packet {
             move_candidates: self.has_test_move_candidates(),
             mutation_tests: !self.mutation_tests.is_empty(),
             flaky_tests: self.has_flaky_tests(),
+            visual_changes: !self.visual_changes.is_empty(),
         }
     }
 
@@ -679,6 +747,7 @@ impl Packet {
             test_move_candidates: BTreeMap::new(),
             mutation_tests: vec![],
             flaky_tests: vec![],
+            visual_changes: visual_changes(top, run),
             spec: document("spec.md")?,
             ticket: document("ticket.json")?,
             guides: rules.guides,

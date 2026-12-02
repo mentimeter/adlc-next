@@ -2764,6 +2764,26 @@ The `tests` reviewer reads `## Outside states` against the diff. It flags:
 - each state with no test and no reason,
 - a missing section, when the diff touches an outside dependency.
 
+#### Review: visual changes
+
+Every reviewer's packet lists in `visualChanges` each shot of the run's `visual-check` statement whose outcome is not
+`same` (§11.2, "Visual-check pack").
+
+- Each entry has `name`, `outcome`, `changedPixels`, `base` and `head`. `base` and `head` are the links of the first
+  retake of each side, or `null` when the record has no links or the side has no image. The packet never holds image
+  bytes.
+- The core builds the list from the statement and its `visual-check` record on the evidence ref, and nothing else. So
+  the packet hash rebuilds from evidence.
+- Only a `pass` or `needs-attention` statement gives entries. The field is absent when the run has no such statement,
+  every shot is `same`, or the core cannot read the chain or the record. Then the packet bytes are the same as without
+  the pack.
+- When the field is present, the `correctness` reviewer's instructions hold
+  [`VISUAL_CHANGES_RULE`](../crates/adlc-review/src/reviewers.rs). The reviewer reports an entry that the spec does not
+  explain.
+
+The checks are `the_review_packet_names_the_visual_changes_with_links_and_no_image_bytes` and
+`a_packet_without_a_visual_check_has_no_visual_changes` in [`harness.rs`](../crates/adlc-review/tests/harness.rs).
+
 #### Review: routes for reviewers
 
 Without a provider key, review dispatches one fresh-context `reviewer.<id>` through the harness at a time:
@@ -11911,13 +11931,16 @@ The evidence:
   file. The core decodes every file before it stores any.
 - A run stores at most 64 MiB of distinct PNG files. Above that, the core stores no image and gives a notice. The
   record still holds each outcome and digest.
-- The `visual-check` record has `schema` (`adlc.visual-check/1`), `rung`, `tree`, `retakes`, `tolerance` and `shots`.
+- The `visual-check` record has `schema` (`adlc.visual-check/1`), `rung`, `tree`, `retakes`, `tolerance`, `shots` and,
+  when the core made links, `links`.
   Each shot has `name`, `outcome`, `changedPixels` and the `sha256:` digest of each retake of each side.
   `changedPixels` counts the first retakes, and is `null` when a side lacks the shot or the sizes differ.
 - The images are never committed to the working branch.
 - The link of an image is `https://github.com/<owner>/<repo>/blob/<evidence commit>/sha256/<hex>?raw=true`. The evidence
   commit is the tip of the evidence ref after the core stores the images. Later commits keep every earlier file, so the
   link stays valid. The core makes links only when origin names one repository on github.com.
+- `links` pins `web` (`https://github.com/<owner>/<repo>`) and `commit` (the evidence commit). A reader rebuilds each
+  link from the record alone. The review packet uses it (§6, "Review: visual changes").
 - A reader checks that the SHA-256 of the bytes is `<hex>`.
 - The `pull-request` instruction asks for a folded "Visual changes" block. It lists each shot that is not `same`, with
   its outcome and its links. After `not-run`, it asks to state the reason in the check details.

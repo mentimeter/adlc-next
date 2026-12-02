@@ -1638,6 +1638,15 @@ fn pass_statement(repo: &Repo, step: &str) {
 }
 
 fn pass_statement_with(repo: &Repo, step: &str, evidence: Vec<adlc_evidence::EvidenceRef>) {
+    statement_with(repo, step, adlc_evidence::StepResult::Pass, evidence);
+}
+
+fn statement_with(
+    repo: &Repo,
+    step: &str,
+    result: adlc_evidence::StepResult,
+    evidence: Vec<adlc_evidence::EvidenceRef>,
+) {
     use adlc_evidence::*;
     let st = Statement {
         _type: STATEMENT_TYPE.into(),
@@ -1650,7 +1659,7 @@ fn pass_statement_with(repo: &Repo, step: &str, evidence: Vec<adlc_evidence::Evi
             eval: false,
             ticket: RUN.into(),
             step: step.into(),
-            result: StepResult::Pass,
+            result,
             signals: vec![],
             reviewers: vec![],
             missing_capabilities: vec![],
@@ -1818,4 +1827,85 @@ fn tests_reviewer_packet_names_a_flaky_pass_at_build() {
             assert!(!instructions.contains("flakyTests"), "{instructions}");
         }
     }
+}
+
+#[test]
+fn the_review_packet_names_the_visual_changes_with_links_and_no_image_bytes() {
+    use adlc_evidence::visual::*;
+    let mut repo = Repo::default();
+    commit(&repo, "src/base.rs", "base\n");
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    commit(&repo, "src/a.rs", "built\n");
+    let digest = |n: u8| format!("sha256:{}", format!("{n:x}").repeat(64));
+    let shot = |name: &str, outcome, base: u8, head: u8| Shot {
+        name: name.into(),
+        outcome,
+        changed_pixels: Some(u64::from(head)),
+        base: vec![digest(base); 2],
+        head: vec![digest(head); 2],
+    };
+    let commit_id = "c".repeat(40);
+    let record = VisualEvidence {
+        schema: VISUAL_SCHEMA.into(),
+        rung: "preview".into(),
+        tree: "a".repeat(40),
+        retakes: 2,
+        tolerance: Tolerance::default(),
+        shots: vec![
+            shot("button", ShotOutcome::Changed, 1, 2),
+            shot("footer", ShotOutcome::Same, 3, 3),
+            shot("spinner", ShotOutcome::Flaky, 4, 5),
+        ],
+        links: Some(ImageLinks {
+            web: "https://github.com/example/project".into(),
+            commit: commit_id.clone(),
+        }),
+    };
+    let entry = store_record(&repo.top, RUN, &record).unwrap();
+    statement_with(
+        &repo,
+        "visual-check",
+        adlc_evidence::StepResult::NeedsAttention,
+        vec![entry],
+    );
+    let config = ModelsConfig::builtin();
+    assert_eq!(
+        step::advance(&context(&repo, &config)).unwrap(),
+        Action::Continue
+    );
+    let packet = std::fs::read_to_string(repo.dir.join("review-packet-correctness.txt")).unwrap();
+    let (instructions, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+    let data: serde_json::Value = serde_json::from_str(data).unwrap();
+    let link = |n: u8| {
+        format!(
+            "https://github.com/example/project/blob/{commit_id}/sha256/{}?raw=true",
+            format!("{n:x}").repeat(64)
+        )
+    };
+    assert_eq!(
+        data["visualChanges"],
+        json!([
+            {"name": "button", "outcome": "changed", "changedPixels": 2, "base": link(1), "head": link(2)},
+            {"name": "spinner", "outcome": "flaky", "changedPixels": 5, "base": link(4), "head": link(5)},
+        ])
+    );
+    assert!(
+        instructions.contains(adlc_review::reviewers::VISUAL_CHANGES_RULE),
+        "{instructions}"
+    );
+}
+
+#[test]
+fn a_packet_without_a_visual_check_has_no_visual_changes() {
+    let mut repo = Repo::default();
+    commit(&repo, "src/base.rs", "base\n");
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    commit(&repo, "src/a.rs", "built\n");
+    let config = ModelsConfig::builtin();
+    assert_eq!(
+        step::advance(&context(&repo, &config)).unwrap(),
+        Action::Continue
+    );
+    let packet = std::fs::read_to_string(repo.dir.join("review-packet-correctness.txt")).unwrap();
+    assert!(!packet.contains("visualChanges"), "{packet}");
 }

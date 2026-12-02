@@ -207,6 +207,7 @@ fn shots_are_stored_content_addressed_and_verifiable() {
         retakes: 2,
         tolerance: Tolerance::default(),
         shots,
+        links: None,
     };
     assert_eq!(record.findings().count(), 1);
     assert_eq!(record.flaky().count(), 0);
@@ -245,8 +246,26 @@ fn record_shape_problems_are_named() {
             base: vec![digest.clone(); 2],
             head: vec![digest.clone(); 2],
         }],
+        links: None,
     };
     assert_eq!(good.shape_problem(), None);
+    let mut linked = good.clone();
+    linked.links = Some(ImageLinks {
+        web: "https://github.com/example/project".into(),
+        commit: "c".repeat(40),
+    });
+    assert_eq!(linked.shape_problem(), None);
+    let (base, head) = linked.shot_links(&linked.shots[0]);
+    assert!(
+        base.unwrap()
+            .ends_with(&format!("/sha256/{}?raw=true", "0".repeat(64)))
+    );
+    assert!(head.is_some());
+    linked.links = Some(ImageLinks {
+        web: "http://example.test/project".into(),
+        commit: "HEAD".into(),
+    });
+    assert!(linked.shape_problem().is_some());
     let mut bad = good.clone();
     bad.schema = "adlc.visual-check/0".into();
     assert!(bad.shape_problem().is_some());
