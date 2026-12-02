@@ -101,7 +101,7 @@ pub fn statement_replaced_checks(
     verify_config_freeze(top, run_dir)?;
     let base = changes::base(run_dir)?;
     let files = changes::changed_files(top, &base)?;
-    let plan = static_check_plan(top, &base, &files)?;
+    let plan = static_check_plan(top, &base, &files, false)?;
     frozen.verify(top, run_dir)?;
     Ok(plan.replaced)
 }
@@ -325,6 +325,10 @@ fn test_first_check(
 
 /// The selected commands count as one: the first command that fails is the proof.
 fn test_first_at_head(ctx: &Ctx, selected: &config::SelectedTest) -> Result<(), PackError> {
+    removing_check_outputs(ctx, || run_test_first_at_head(ctx, selected))
+}
+
+fn run_test_first_at_head(ctx: &Ctx, selected: &config::SelectedTest) -> Result<(), PackError> {
     for (index, command) in selected.commands().into_iter().enumerate() {
         let id = command_id("test", index);
         let limits = limits(ctx, "test-first", &id)?;
@@ -397,7 +401,10 @@ pub(crate) fn test_file_checks(
                 let key = format!("{}/{}", pack.id, check.id);
                 let id = format!("{}-{}", pack.id, check.id);
                 let resolved = resolver.resolve(&key, check);
-                let command = resolved.command.as_ref();
+                let scoped = (resolved.source == Source::Pack)
+                    .then(|| nearest_command(ctx.top, check, files))
+                    .flatten();
+                let command = scoped.as_deref().unwrap_or(resolved.command.as_ref());
                 if check.lint.is_none() || resolved.source != Source::Pack {
                     let (ran, limit) = guard_test_file_check(ctx, frozen, format, || {
                         let mut limit = limits(ctx, "test-first", &id)?;
@@ -463,6 +470,7 @@ fn guard_test_file_check<T>(
     let before = changes::snapshot(ctx.top, ctx.run_dir)?;
     let result = run();
     let paths = changes::differ(&before, &changes::snapshot(ctx.top, ctx.run_dir)?);
+    let paths = without_check_outputs(ctx.top, ctx.run_dir, &before, paths)?;
     if !paths.is_empty() {
         return Err(code_changed(&format!("A {label}"), &paths));
     }
@@ -1444,8 +1452,14 @@ fn build_checked<'a>(
         if result.is_ok() {
             crate::test_results::prove(ctx.top, &needed, &results)?;
         }
-        let after = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
-        let paths = changes::differ(&before, &after.snapshot()?);
+        let mut after = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
+        let moved = changes::differ(&before, &after.snapshot()?);
+        let count = moved.len();
+        let paths = without_check_outputs(ctx.top, ctx.run_dir, &before, moved)?;
+        if paths.len() != count {
+            // The core removed a declared output, so read the tree again.
+            after = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
+        }
         if !paths.is_empty() {
             return Err(code_changed(
                 "The test command or a done-when check",
@@ -1468,6 +1482,100 @@ fn build_checked<'a>(
         Err(error)
     }
 }
+/// Remove the files that a check created at a pack's declared `checkOutputs` paths, and
+/// return the other changed paths. A declared path counts only when it was absent from
+/// `before` and from the base, and is now a regular file. Every other path still counts.
+pub(crate) fn without_check_outputs(
+    top: &Path,
+    run_dir: &Path,
+    before: &serde_json::Value,
+    paths: Vec<String>,
+) -> Result<Vec<String>, PackError> {
+    let declared: BTreeSet<&str> = manifest::builtin()?
+        .iter()
+        .flat_map(|pack| pack.check_outputs.iter().map(String::as_str))
+        .collect();
+    if !paths.iter().any(|path| declared.contains(path.as_str())) {
+        return Ok(paths);
+    }
+    let base = changes::base(run_dir)?;
+    let mut kept = Vec::new();
+    for path in paths {
+        let in_before = before["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|file| file["path"] == *path);
+        let created = declared.contains(path.as_str())
+            && !in_before
+            && std::fs::symlink_metadata(top.join(&path)).is_ok_and(|meta| meta.is_file())
+            && !changes::existed_at_base(top, &base, &path)?;
+        if !created {
+            kept.push(path);
+            continue;
+        }
+        record_check_output(top, run_dir, &path)?;
+        std::fs::remove_file(top.join(&path)).map_err(|e| {
+            PackError::new(
+                format!("A check created `{path}`, and the core cannot remove it: {e}."),
+                format!(
+                    "Remove `{path}` or add it to a committed .gitignore, then call done again."
+                ),
+            )
+            .with_cause("code-changed")
+        })?;
+    }
+    Ok(kept)
+}
+
+/// The run state file that lists each check output the core removed.
+pub const CHECK_OUTPUTS_FILE: &str = "check-outputs.jsonl";
+
+/// Append one removed check output, with the SHA-256 of its bytes, before the removal.
+fn record_check_output(top: &Path, run_dir: &Path, path: &str) -> Result<(), PackError> {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    let fail = |e: std::io::Error| {
+        PackError::new(
+            format!("Cannot record the check output `{path}` before the core removes it: {e}."),
+            format!("Make the run folder writable, or remove `{path}`, then call done again."),
+        )
+    };
+    let bytes = std::fs::read(top.join(path)).map_err(fail)?;
+    let line = serde_json::json!({
+        "path": path,
+        "sha256": adlc_evidence::lower_hex(&Sha256::digest(bytes)),
+    });
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(run_dir.join(CHECK_OUTPUTS_FILE))
+        .and_then(|mut file| writeln!(file, "{line}"))
+        .map_err(fail)
+}
+
+/// Run `f`, then remove the declared check outputs that it created in the checkout.
+/// Other changes stay for the caller's own checks. Without a readable snapshot, nothing
+/// is removed, and the clean-tree check still sees every file.
+pub(crate) fn removing_check_outputs<T>(
+    ctx: &Ctx,
+    f: impl FnOnce() -> Result<T, PackError>,
+) -> Result<T, PackError> {
+    let before = changes::snapshot(ctx.top, ctx.run_dir).ok();
+    let result = f();
+    if let Some(before) = before
+        && let Ok(after) = changes::snapshot(ctx.top, ctx.run_dir)
+    {
+        without_check_outputs(
+            ctx.top,
+            ctx.run_dir,
+            &before,
+            changes::differ(&before, &after),
+        )?;
+    }
+    result
+}
+
 fn code_changed(what: &str, paths: &[String]) -> PackError {
     PackError::new(
         format!(
@@ -1629,10 +1737,32 @@ pub fn static_check_instruction(top: &Path, run_dir: &Path) -> Result<Option<Str
     Ok((!entries.is_empty()).then(|| format!("Static checks: {}.", entries.join("; "))))
 }
 
+/// The nearest-package form of a pack check for `files`, or `None` to run the check at
+/// the repository root. All files must share one package folder below the root.
+pub(crate) fn nearest_command(
+    top: &Path,
+    check: &manifest::StaticCheck,
+    files: &[String],
+) -> Option<String> {
+    let nearest = check.nearest.as_ref()?;
+    let mut folders = files.iter().map(|file| {
+        crate::mutation::related::nearest_package(top, file, &nearest.package)
+            .map(|(folder, _)| folder)
+    });
+    let folder = folders.next()??;
+    if folders.any(|other| other.as_deref() != Some(folder.as_str())) || folder.is_empty() {
+        return None;
+    }
+    let manifest = format!("{folder}/{}", nearest.package.manifest);
+    manifest::plain_output(&manifest).then(|| nearest.command.replacen("{manifest}", &manifest, 1))
+}
+
+/// `nearest` runs pack checks for the nearest package of the files when the pack allows it.
 fn static_check_plan(
     top: &Path,
     base: &str,
     files: &[String],
+    nearest: bool,
 ) -> Result<StaticCheckPlan, PackError> {
     let mut checks = Vec::new();
     let mut replaced = Vec::new();
@@ -1655,10 +1785,13 @@ fn static_check_plan(
                     lint_checks.push(key);
                     continue;
                 }
+                let scoped = (shipped && nearest)
+                    .then(|| nearest_command(top, check, &owned))
+                    .flatten();
                 checks.push(CheckCommand {
                     id: format!("{}-{}", pack.id, check.id),
                     label: format!("Static check `{key}`"),
-                    command: resolved.command.into_owned(),
+                    command: scoped.unwrap_or_else(|| resolved.command.into_owned()),
                     source: CheckSource::Static {
                         pack,
                         shipped,
@@ -1690,7 +1823,7 @@ pub(crate) fn mutation_static_checks(
     }
     frozen.verify_at(ctx)?;
     verify_config_freeze(ctx.top, ctx.run_dir)?;
-    let plan = static_check_plan(ctx.top, base, paths)?;
+    let plan = static_check_plan(ctx.top, base, paths, true)?;
     let report = crate::lint::run_files(ctx.top, changed, plan.lint, paths, Some(ctx.deadline))?;
     let mut result = run_checks(ctx, "mutation-static-checks", plan.checks);
     if let Some(message) = crate::lint::failure(&report) {
@@ -1761,7 +1894,7 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
         let changed = changes::ChangeSnapshot::read(ctx.top, &base)?;
         (changed.snapshot()?, changed)
     };
-    let plan = static_check_plan(ctx.top, &base, &changed.paths)?;
+    let plan = static_check_plan(ctx.top, &base, &changed.paths, false)?;
     let report = crate::lint::run(ctx.top, &mut changed, plan.lint)?;
     let mut result = run_checks(ctx, "static-checks", plan.checks);
     std::fs::write(ctx.run_dir.join("lint.json"), report.to_json().to_string()).map_err(|e| {
@@ -1798,6 +1931,7 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
     }
     frozen.verify_at(ctx)?;
     let paths = changes::differ(&built, &changes::snapshot(ctx.top, ctx.run_dir)?);
+    let paths = without_check_outputs(ctx.top, ctx.run_dir, &built, paths)?;
     if !paths.is_empty() {
         return Err(code_changed("A static check", &paths));
     }
@@ -1835,6 +1969,10 @@ pub fn may_write_test_first() -> &'static [&'static str] {
 #[cfg(test)]
 #[path = "../tests/support/format_step.rs"]
 mod format_tests;
+
+#[cfg(test)]
+#[path = "../tests/support/nearest_step.rs"]
+mod nearest_tests;
 
 /// What one static check did when doctor ran it outside a run.
 #[derive(Debug, PartialEq, Eq)]

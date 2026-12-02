@@ -1641,7 +1641,8 @@ The default TypeScript command runs `tsc` on the whole project, with its `tsconf
 TS2306 is not allowed. It reports a resolved path, not the import specifier. TS2339 and TS2551 can hide a typo on an
 existing type. This is an accepted trade-off.
 
-The Rust pack runs Clippy on the whole project. The core groups its output by diagnostic header when a located error has
+The Rust pack runs Clippy for the nearest package of the changed test files when it can (§11.1, "Nearest package").
+Otherwise it runs Clippy on the whole project. The core groups its output by diagnostic header when a located error has
 a `--> path:row:col` line. Only errors count. Only the first such line in each error gives its primary location.
 
 On changed test files, the Rust pack allows E0061, E0412, E0422, E0423, E0425, E0432, E0433, E0560, E0599 and E0609.
@@ -2001,8 +2002,9 @@ no files changed, it runs no extra static checks.
 
 - The check commands use the same frozen config, overrides and scripts as `static-checks`.
 - They run within mutation's own step deadline.
-- Pack checks such as `tsc --noEmit` or clippy check the whole project. They run on each mutation `done` with changed
-  files.
+- Pack checks such as `tsc --noEmit` check the whole project. Clippy checks the nearest package of the changed files
+  when it can, and the whole project otherwise (§11.1, "Nearest package"). They run on each mutation `done` with
+  changed files.
 - A failure keeps mutation open for the builder.
 
 Mutation's passing evidence names the tree used to select those checks. The checked tree is the latest passing
@@ -2865,6 +2867,15 @@ after the prerequisite checks. An absent or empty setting prints no line.
 - An absolute path to an executable file prints `cargo-test-wrapper: <path> (doctor environment)`.
 - Any other value prints `cargo-test-wrapper: warning: <what>. Fix: <what to set>`. The fix names an OpenCode restart,
   because the core reads the setting from the process that starts it.
+- The line does not fail doctor.
+
+Checks in the working checkout use the checkout's Cargo target folder, unless the environment sets one. When doctor's
+own environment sets `CARGO_TARGET_DIR` or `CARGO_BUILD_TARGET_DIR` to a nonempty value, doctor prints
+`cargo-target: warning: <name> is <value>, so Cargo checks of every run and your own builds share one target folder.
+… Fix: unset <name>, then restart OpenCode` after the `cargo-test-wrapper` line.
+
+- The shared folder makes runs wait for each other and rebuild each other's changes.
+- Base proof runs in an exported tree with its own target folder, so the warning is not about them.
 - The line does not fail doctor.
 
 **Roles.** Doctor lists each supported role and each configured reviewer. Each line shows the model, the strength or
@@ -5765,7 +5776,9 @@ These clear the saved message:
 - the step changes;
 - the owner answers.
 
-Local excludes still do not hide untracked paths. This rule does not change the freeze or the commit scope.
+Local excludes still do not hide untracked paths. This rule does not change the freeze or the commit scope. A file
+that a check creates at a path that a pack declares in `checkOutputs` does not reach this check: the core removes it
+after the check (§11.1, "Check outputs").
 ### 7.3 Modes of the binary
 
 | Mode | Use |
@@ -10088,6 +10101,49 @@ evidence entry with these fields:
 - Repository `.adlc/config.json` `staticChecks` maps `pack/check-id` to replacement commands. The core refuses
   unknown keys. This config freezes after `test-first` or `base-proof`.
 
+#### Nearest package
+
+A command check that is not a format check may set `nearest`, with `package` and `command`. `package` has `manifest`,
+`table` and `key`, as in a related mutation form. `command` contains `{manifest}` once, as its own word. The Rust pack
+uses this for Clippy, with `--manifest-path {manifest}`.
+
+At `test-first` and in mutation's static checks, the core runs the `nearest` command in place of `command` when all of
+these hold:
+
+- The check runs its shipped command. A `.adlc/config.json` override or a package script runs as configured.
+- For each changed file of the pack, the nearest manifest is found as for a related mutation form, and it names a
+  package. On Windows, this lookup always fails.
+- All these files share one manifest folder, and it is not the repository root.
+- The manifest path has only ASCII letters, digits, `-`, `_`, `.` and `/`.
+
+`{manifest}` becomes that manifest path, relative to the repository root. The command still runs from the root.
+Otherwise the core runs `command` from the root.
+
+The final `static-checks` step always runs `command`. A change in one package can break another package that uses
+it, and only the whole project shows that.
+
+#### Check outputs
+
+A pack may set `checkOutputs`: exact relative paths that its tools create, with no glob and no `.` or `..` part. The
+Rust pack declares `Cargo.lock`. The core reads the list from all built-in packs.
+
+When the core runs a check in the working checkout, it compares the tree before and after. A declared path is a check
+output when all of these hold:
+
+- Before the check, the path was not a change from the run's base, and it was not in the base.
+- After the check, it is a regular file.
+
+The core removes each check output after the check, and the check does not count it as a change. Before it removes
+the file, it appends one JSON line with `path` and `sha256` to `check-outputs.jsonl` in the run's state folder (§13).
+A symbolic link or a folder at a declared path is not a check output. This holds for the
+test command and static checks at `test-first`, for `build` checks, for `static-checks` and for `mutation`. Any other
+new or changed path still refuses the check, as before. A declared path that existed before the check also refuses.
+The conformance checks are `test_first_removes_a_declared_output_that_a_check_creates`,
+`test_first_refuses_an_undeclared_file_that_a_check_creates`,
+`test_first_refuses_a_check_that_changes_an_existing_declared_output`,
+`test_first_refuses_a_link_or_folder_at_a_declared_output_path` and
+`build_removes_a_lock_file_that_the_test_command_creates` in [`steps.rs`](../crates/adlc-packs/tests/steps.rs).
+
 #### Static checks in `test-first`
 
 - `"testFirst": {}` opts a static check into `test-first`.
@@ -11603,6 +11659,9 @@ A confirmed terminal stop appends this line, with the stop reply from §7.1:
 
 - Dropping a frozen path or replacing its hash refuses the check.
 - Replacing a build cache cannot skip build checks for a different tree.
+
+`check-outputs.jsonl` lists the check outputs that the core removed (§11.1, "Check outputs"). It is a record for
+people, not statement evidence, and no check reads it.
 
 Local run files and the local statement chain are not authentication. Check code can forge them together. Only the
 gate decides.

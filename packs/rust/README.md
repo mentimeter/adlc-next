@@ -23,9 +23,20 @@ The security lint needs no extra tool. It runs inside the core.
 
 | Step | Checks |
 |---|---|
-| `test-first` | `cargo fmt --check`, then Clippy on the whole project, then the security lint on changed tests |
-| `static-checks` | `cargo fmt --check`, Clippy and the security lint, with no exceptions |
+| `test-first` | `cargo fmt --check`, then Clippy for the nearest package of the changed tests, then the security lint on changed tests |
+| `static-checks` | `cargo fmt --check`, Clippy on the whole project and the security lint, with no exceptions |
 | `mutation` | `cargo check` on the unmutated code, and on each mutant that fails the tests |
+
+When all changed files of a step share one package below the repository root, Clippy at `test-first` and in mutation's
+static checks runs with `--manifest-path <package>/Cargo.toml`. Otherwise it runs on the whole project.
+[Nearest package](../../docs/contract.md#nearest-package) in the contract gives the rules.
+
+A check can create `Cargo.lock` when the repository does not commit one. The pack declares it in `checkOutputs`, so the
+core removes a new `Cargo.lock` after the check. It lists each removal in `check-outputs.jsonl` in the run's state
+folder. See [check outputs](../../docs/contract.md#check-outputs).
+
+If `adlc-next doctor` prints `cargo-target: warning`, the environment sets one Cargo target folder for every checkout.
+Unset it, so runs do not wait for each other.
 
 Test files match `testFiles` in [`pack.json`](pack.json): files under `tests/` and files named `tests.rs`.
 Inline `#[cfg(test)]` modules are not test files, so `test-first` does not freeze them.
