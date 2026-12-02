@@ -667,13 +667,53 @@ esac
 "##,
         0o755,
     );
-    let output = bed
-        .command(&installed, &["update", "v999.0.0"])
+    // Update needs a person at a terminal, so run it through `script` and answer the prompt.
+    let Some(script) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("script"))
+        .find(|path| path.is_file())
+    else {
+        eprintln!("skipped: update needs a terminal, and script is not installed");
+        return;
+    };
+    let template = bed.command(&installed, &[]);
+    let mut command = Command::new(script);
+    if cfg!(target_os = "macos") {
+        command
+            .args(["-q", "/dev/null"])
+            .arg(&installed)
+            .args(["update", "v999.0.0"]);
+    } else {
+        let quoted = format!("'{}' update v999.0.0", installed.display());
+        command.args(["-q", "-e", "-c", &quoted, "/dev/null"]);
+    }
+    command.env_clear().current_dir(&bed.root);
+    for (key, value) in template.get_envs() {
+        if let Some(value) = value {
+            command.env(key, value);
+        }
+    }
+    command
+        .env("TERM", "dumb")
+        .env("SHELL", "/bin/sh")
         .env("ASSET", &asset)
         .env("ASSETS", &assets)
         .env("REAL_BINARY", &bed.binary)
-        .output()
-        .unwrap();
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(b"y\n").unwrap();
+        // Keep stdin open until the child ends, so script does not see EOF early.
+        let output = child.wait_with_output().unwrap();
+        drop(stdin);
+        check_disabled_update(&bed, &installed, shim, output);
+    }
+}
+
+fn check_disabled_update(bed: &Bed, installed: &Path, shim: &str, output: std::process::Output) {
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8_lossy(&output.stdout).to_lowercase();
     assert!(
@@ -682,6 +722,6 @@ esac
     );
     assert!(bed.marker().is_file());
     bed.assert_managed(false);
-    assert_eq!(fs::read_to_string(&installed).unwrap(), shim);
+    assert_eq!(fs::read_to_string(installed).unwrap(), shim);
     assert!(bed.binary.is_file());
 }

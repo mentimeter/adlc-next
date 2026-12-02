@@ -161,12 +161,17 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         return crate::update::main(&rest).map_err(usage);
     }
     if matches!(verb.as_str(), "enable" | "disable" | "uninstall") {
-        if explicit_session || run_id.is_some() || !rest.is_empty() {
+        let project = verb == "enable" && rest == ["--project"];
+        if explicit_session || run_id.is_some() || !(rest.is_empty() || project) {
             return Err(usage(&format!(
-                "Use adlc-next {verb} without arguments, --session or --run."
+                "Use adlc-next {verb} without arguments, --session or --run. Only enable takes --project."
             )));
         }
-        return Ok(crate::doctor::lifecycle(&verb, &mut io::stdout().lock()));
+        return Ok(crate::doctor::lifecycle(
+            &verb,
+            project,
+            &mut io::stdout().lock(),
+        ));
     }
     if verb == "completion" {
         if explicit_session || run_id.is_some() {

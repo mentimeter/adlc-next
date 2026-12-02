@@ -1039,11 +1039,33 @@ fn doctor_reports_an_origin_that_refuses_refs_adlc_pushes() {
         text.find(row).unwrap() < text.find("\nsigning: note:").unwrap(),
         "{text}"
     );
+    let first = text.lines().next().unwrap_or_default();
+    assert!(
+        first.starts_with(
+            "remote: missing: this remote cannot hold a run. Origin refused a probe push to refs/adlc/probe/"
+        ),
+        "the first line says that a run cannot publish here: {text}"
+    );
+    assert!(
+        first.contains("So adlc-next start refuses here with publication-refused. Fix: Make origin accept pushes to refs/adlc/*"),
+        "{first}"
+    );
+    assert_eq!(
+        text.lines()
+            .filter(|line| line.starts_with("remote:"))
+            .count(),
+        1,
+        "{text}"
+    );
 
     git(&remote, &["config", "--unset", "receive.hideRefs"]);
     let output = model_doctor(&root, &stub, false);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("\npublication: ok\n"), "{text}");
+    assert!(
+        !text.lines().any(|line| line.starts_with("remote:")),
+        "an origin that accepts the probe gets no remote line: {text}"
+    );
     assert_eq!(
         git(&remote, &["for-each-ref", "refs/adlc/"]),
         "",

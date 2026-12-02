@@ -32,6 +32,20 @@ pub(crate) fn probe(repo: &Repo, branch: Option<&str>) -> Result<Option<Vec<Stri
     }
 }
 
+/// The first line of `init` and doctor when origin refused the probe push.
+/// Other probe results give no line: `start` goes on for them.
+pub(crate) fn cannot_hold_run_line(probe: &adlc_evidence::PublicationProbe) -> Option<String> {
+    let adlc_evidence::PublicationProbe::Refused(error) = probe else {
+        return None;
+    };
+    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(format!(
+        "remote: missing: this remote cannot hold a run. {} So adlc-next start refuses here with publication-refused. Fix: {}",
+        one_line(&error.message),
+        one_line(&error.next)
+    ))
+}
+
 pub(crate) fn publish_plan(repo: &Repo, st: &RunState, head: &str) -> Result<String, Refusal> {
     let branch = st.branch.as_deref().ok_or_else(|| {
         Refusal::new(
