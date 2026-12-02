@@ -46,7 +46,7 @@ fn contract_states_the_mcp_tool_rules() {
         "#### The `adlc_next` MCP tool",
     );
     assert!(adapter.contains(
-        "The **agent verbs** are `start`, `next`, `done`, `answer`, `status` and `why`. As a fallback, the agent runs them in the shell"
+        "The **agent verbs** are `start`, `next`, `done`, `answer`, `status`, `why` and `rebase`. As a fallback, the agent runs them in the shell"
     ));
     let lifecycle = section(
         &contract,

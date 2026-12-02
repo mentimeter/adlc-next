@@ -1,6 +1,6 @@
 //! The command line of `adlc-next`:
 //! `adlc-next [--session S] [--run ID] start <request…> | next | done [--step ID]
-//! | answer <qid> <text…> | status | runs | why [signal | step | reviewer.<id>] | report [--run ID] | feedback [--run ID]
+//! | answer <qid> <text…> | status | rebase | runs | why [signal | step | reviewer.<id>] | report [--run ID] | feedback [--run ID]
 //! | reopen [--run ID] ITEM…
 //! | serve | conformance <area>
 //! | update [v<version> | <branch>]`.
@@ -805,7 +805,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             }
             request["request"] = json!(text.join(" "));
         }
-        "next" | "status" => no_more(&rest, &verb)?,
+        "next" | "status" | "rebase" => no_more(&rest, &verb)?,
         "done" => match rest.as_slice() {
             [] => {}
             [flag, id] if flag == "--step" => request["step"] = json!(id),

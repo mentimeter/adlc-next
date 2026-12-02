@@ -23,6 +23,7 @@ fn decision_record_vectors_pass() {
             "stoppedAt": case.value.get("stoppedAt"),
             "stoppedStep": case.value.get("stoppedStep"),
             "decisionRecord": case.value.get("decisionRecord"),
+            "rebases": case.value.get("rebases").cloned().unwrap_or(json!([])),
             "refusedReplies": refused_replies(case.value.get("refusedReplies"), case.at()),
             "flail": {},
             "waiting_for": "agent",

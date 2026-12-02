@@ -135,7 +135,23 @@ fn stop_entry(st: &RunState, answers: &[&Answer]) -> Option<Value> {
     Some(Value::Object(entry))
 }
 
-/// The record for a run: one entry for each recorded answer, in order, and the stop last.
+/// The entry for one move of the run onto a newer base. The agent asked for it, and the core
+/// checked and made it.
+fn rebase_entry(rebase: &crate::state::Rebase) -> Value {
+    json!({
+        "id": "rebase",
+        "kind": "rebase",
+        "source": "agent",
+        "step": rebase.step,
+        "from": rebase.from,
+        "to": rebase.to,
+        "answer": "rebase",
+        "answeredAt": rebase.at,
+    })
+}
+
+/// The record for a run: one entry for each recorded answer, in order, each move onto a newer
+/// base before the first answer after it, and the stop last.
 /// A handover `retry` with a later answer to the same handover folds into that answer's
 /// entry. Eval answers stay out.
 pub fn build(st: &RunState) -> Value {
@@ -160,6 +176,14 @@ pub fn build(st: &RunState) -> Value {
             continue;
         }
         decisions.push(entry(st, answer, retries, earlier));
+    }
+    // A move onto a newer base goes before the first answer given after it, and before the stop.
+    for rebase in &st.rebases {
+        let at = decisions
+            .iter()
+            .position(|entry| entry["answeredAt"].as_u64().is_some_and(|t| t > rebase.at))
+            .unwrap_or(decisions.len());
+        decisions.insert(at, rebase_entry(rebase));
     }
     decisions.extend(stop_entry(st, &answers));
     json!({"run": st.run, "decisions": decisions})

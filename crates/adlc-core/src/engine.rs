@@ -36,7 +36,7 @@ const WAIT_LIMIT: u32 = 10;
 const FREE_PLAN_REFUSALS: u32 = 3;
 
 /// The ops the engine answers.
-pub const OPS: [&str; 9] = [
+pub const OPS: [&str; 10] = [
     "confirm",
     "start",
     "next",
@@ -45,6 +45,7 @@ pub const OPS: [&str; 9] = [
     "approve",
     "status",
     "why",
+    "rebase",
     "tool-before",
 ];
 
@@ -957,6 +958,19 @@ impl Engine {
         self.table.check_binding(&dir).map_err(logged)?;
         crate::signals::ids(&dir, &self.table).map_err(logged)?;
         crate::signals::check_existing_work(&repo.top, &dir, &st).map_err(logged)?;
+        if op == "rebase" {
+            // The move checks, fetches and saves under this lock, before any other op work.
+            return crate::rebase::rebase(
+                &repo,
+                &dir,
+                &mut st,
+                &session,
+                req,
+                &self.table,
+                self.eval.as_ref(),
+            )
+            .map_err(logged);
+        }
         if matches!(op, "done" | "answer") {
             crate::existing_work::local::check_moved(&repo, &st).map_err(logged)?;
         }
@@ -2115,6 +2129,7 @@ impl Engine {
                 stopped_step: None,
                 decision_record: None,
                 team_review_skip: None,
+                rebases: Vec::new(),
                 refreeze: None,
                 asked: BTreeMap::new(),
                 planning_questions: BTreeMap::new(),
@@ -5245,7 +5260,7 @@ fn team_rules_line(top: &Path, state_dir: &Path) -> Result<String, Refusal> {
     Ok(crate::steps::team_rules_line(&path))
 }
 
-fn state_io(path: &Path, error: &io::Error) -> Refusal {
+pub(crate) fn state_io(path: &Path, error: &io::Error) -> Refusal {
     Refusal::new(
         "state-io",
         format!(

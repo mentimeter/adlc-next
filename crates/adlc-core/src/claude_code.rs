@@ -178,7 +178,7 @@ pub fn tool_call(tool: &str, input: &Value) -> (String, Value) {
 /// The agent verbs. They are the actions of the `adlc_next` MCP tool, and the verbs that the
 /// agent may run in the shell as its tool call. Owner actions, such as `approve`, `confirm`,
 /// `stop`, `grant` and `update`, are not among them.
-pub const AGENT_VERBS: &[&str] = &["start", "next", "done", "answer", "status", "why"];
+pub const AGENT_VERBS: &[&str] = &["start", "next", "done", "answer", "status", "why", "rebase"];
 
 /// The name of the MCP server that `adlc-next enable` adds to Claude Code.
 pub const MCP_SERVER: &str = "adlc-next";
