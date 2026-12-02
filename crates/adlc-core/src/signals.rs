@@ -848,11 +848,52 @@ pub(crate) fn head(top: &Path) -> Result<Option<String>, Refusal> {
         ))),
     }
 }
+/// Whether the clone is shallow, from `git rev-parse --is-shallow-repository`.
+fn shallow(top: &Path) -> Result<bool, Refusal> {
+    let out = adlc_evidence::git_output(
+        reader(top)?.args(["rev-parse", "--is-shallow-repository"]),
+        &[],
+    )
+    .map_err(start_read_failure)?;
+    if !out.status.success() {
+        return Err(start_read_failure(git_stderr("rev-parse", &out.stderr)));
+    }
+    match String::from_utf8_lossy(&out.stdout).trim() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(start_read_failure(
+            "git did not report whether the repository is shallow",
+        )),
+    }
+}
+/// The next action for a shallow clone that lacks the history the run base needs.
+const UNSHALLOW: &str = "Run `git fetch --unshallow origin`, then call start again.";
+/// Whether the repository names a remote called `origin`.
+fn origin_configured(top: &Path) -> Result<bool, Refusal> {
+    let out = adlc_evidence::git_output(reader(top)?.args(["remote"]), &[])
+        .map_err(start_read_failure)?;
+    if !out.status.success() {
+        return Err(start_read_failure(git_stderr("remote", &out.stderr)));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .any(|remote| remote.trim() == "origin"))
+}
+/// The run base and its label. `start` never fetches: in a shallow clone that
+/// lacks the history the base needs, it refuses with the fetch command.
 fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
     // Look up trusted git first, so a missing git refuses `trusted-git`.
     reader(top)?;
+    let shallow_clone = shallow(top)?;
     let reference = match adlc_evidence::default_base(top).map_err(start_read_failure)? {
         adlc_evidence::DefaultBase::Found(reference) => reference,
+        adlc_evidence::DefaultBase::Missing if shallow_clone && origin_configured(top)? => {
+            return Err(Refusal::new(
+                "signals-diff",
+                "Cannot choose the run base: this clone is shallow, and it has no local ref of origin's default branch (refs/remotes/origin/HEAD, refs/remotes/origin/main or refs/remotes/origin/master).",
+                UNSHALLOW,
+            ));
+        }
         adlc_evidence::DefaultBase::Missing => return Ok((head.into(), "HEAD".into())),
         adlc_evidence::DefaultBase::Ambiguous => {
             return Err(Refusal::new(
@@ -891,43 +932,28 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
     )
     .map_err(start_read_failure)?;
     if !base.status.success() {
-        let mut shallow_clone = false;
-        let next = if base.status.code() == Some(1) {
-            let shallow = adlc_evidence::git_output(
-                reader(top)?.args(["rev-parse", "--is-shallow-repository"]),
-                &[],
+        // In a shallow clone, any merge-base failure can come from the missing
+        // history, so the refusal names the fetch for every exit status.
+        let (message, next) = if shallow_clone {
+            (
+                format!(
+                    "Cannot find the run's merge base with {reference}: this clone is shallow, so the history that joins the run branch to {reference} is missing (git merge-base exited with {}).",
+                    base.status
+                ),
+                UNSHALLOW,
             )
-            .map_err(start_read_failure)?;
-            if !shallow.status.success() {
-                return Err(start_read_failure(git_stderr("rev-parse", &shallow.stderr)));
-            }
-            match String::from_utf8_lossy(&shallow.stdout).trim() {
-                "true" => {
-                    shallow_clone = true;
-                    "Run `git fetch --unshallow origin`, then call start again."
-                }
-                "false" => {
+        } else {
+            (
+                format!(
+                    "Cannot find the run's merge base with {reference}: git merge-base exited with {}. {}",
+                    base.status,
+                    git_stderr("merge-base", &base.stderr)
+                ),
+                if base.status.code() == Some(1) {
                     "Rebase the run branch onto the origin default branch, or fetch the history that connects them, then call start again."
-                }
-                _ => {
-                    return Err(start_read_failure(
-                        "git did not report whether the repository is shallow",
-                    ));
-                }
-            }
-        } else {
-            "Fix the git error above, then call start again."
-        };
-        let message = if shallow_clone {
-            format!(
-                "Cannot find the run's merge base with {reference}: this clone is shallow, so the history that joins the run branch to {reference} is missing (git merge-base exited with {}).",
-                base.status
-            )
-        } else {
-            format!(
-                "Cannot find the run's merge base with {reference}: git merge-base exited with {}. {}",
-                base.status,
-                git_stderr("merge-base", &base.stderr)
+                } else {
+                    "Fix the git error above, then call start again."
+                },
             )
         };
         return Err(Refusal::new("signals-diff", message, next));
@@ -3140,6 +3166,63 @@ mod planted_tests {
         let error = run_base(&repo.0, &head).unwrap_err();
         assert!(error.message.contains("this clone is shallow"), "{error:?}");
         assert!(!error.message.contains("said: "), "{error:?}");
+    }
+
+    #[test]
+    fn run_base_refuses_a_shallow_clone_without_a_default_branch_ref() {
+        let repo = fixture::Repo::new();
+        let head = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
+        fixture::git(
+            &repo.0,
+            &["remote", "add", "origin", "https://example.invalid/r.git"],
+        );
+        // A full clone without the ref keeps HEAD as the base.
+        assert_eq!(
+            run_base(&repo.0, &head).unwrap(),
+            (head.clone(), "HEAD".into())
+        );
+        std::fs::write(repo.0.join(".git/shallow"), format!("{head}\n")).unwrap();
+        let error = run_base(&repo.0, &head).unwrap_err();
+        assert!(error.message.contains("this clone is shallow"), "{error:?}");
+        assert!(
+            error.message.contains("refs/remotes/origin/HEAD"),
+            "{error:?}"
+        );
+        assert_base_history_refusal(
+            error,
+            "Run `git fetch --unshallow origin`, then call start again.",
+        );
+    }
+
+    #[test]
+    fn run_base_keeps_head_in_a_shallow_repository_without_origin() {
+        let repo = fixture::Repo::new();
+        let head = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
+        std::fs::write(repo.0.join(".git/shallow"), format!("{head}\n")).unwrap();
+        assert_eq!(run_base(&repo.0, &head).unwrap(), (head, "HEAD".into()));
+    }
+
+    #[test]
+    fn run_base_names_the_fetch_for_any_merge_base_failure_in_a_shallow_clone() {
+        let repo = fixture::Repo::new();
+        let base = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
+        fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
+        let middle = repo.commit("middle.md", "Middle change\n");
+        let head = repo.commit("branch.md", "Branch change\n");
+        std::fs::write(repo.0.join(".git/shallow"), format!("{base}\n")).unwrap();
+        std::fs::remove_file(
+            repo.0
+                .join(".git/objects")
+                .join(&middle[..2])
+                .join(&middle[2..]),
+        )
+        .unwrap();
+        let error = run_base(&repo.0, &head).unwrap_err();
+        assert!(error.message.contains("this clone is shallow"), "{error:?}");
+        assert_base_history_refusal(
+            error,
+            "Run `git fetch --unshallow origin`, then call start again.",
+        );
     }
 
     #[test]

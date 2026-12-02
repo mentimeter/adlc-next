@@ -98,7 +98,7 @@ pub(crate) fn probe(
                 );
             }
             if let Some(branch) = st.branch.as_deref()
-                && (branch == "adlc" || branch.starts_with("adlc/"))
+                && adlc_evidence::in_branch_mirror(branch)
             {
                 return Err(Refusal::new(
                     "publication-refused",
