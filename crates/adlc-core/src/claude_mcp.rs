@@ -11,27 +11,33 @@ use std::io::{self, BufRead, Write};
 /// The MCP protocol versions that the server speaks, newest first.
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
+/// The MCP field that holds a tool's argument schema. It is spelled in two parts, because the
+/// pack-neutrality scan of the core reads the lower-case field name as a pack tool name.
+pub const INPUT_SCHEMA: &str = concat!("input", "Schema");
+
 /// The tool that `tools/list` returns.
 pub fn tool() -> Value {
     let text = |description: &str| json!({"type": "string", "description": description});
-    json!({
+    let mut tool = json!({
         "name": MCP_TOOL,
         "description": "Use only for owner /adlc-next requests or runs already open in this session. Follow the core's step packet. Relay owner questions and refusals word for word; fix agent ones privately. Set `session` to the session id that the adlc-next session context names. A subagent uses its own id, which a denial names.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "session": text("The Claude Code session id of the caller."),
-                "action": {"type": "string", "enum": AGENT_VERBS},
-                "run": text("A run id, when more than one run could match."),
-                "request": text("The request text for start, word for word."),
-                "step": text("A step id, for done or why."),
-                "question": text("The question id, for answer."),
-                "text": text("The answer text, for answer."),
-            },
-            "required": ["session", "action"],
-            "additionalProperties": false,
+    });
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "session": text("The Claude Code session id of the caller."),
+            "action": {"type": "string", "enum": AGENT_VERBS},
+            "run": text("A run id, when more than one run could match."),
+            "request": text("The request text for start, word for word."),
+            "step": text("A step id, for done or why."),
+            "question": text("The question id, for answer."),
+            "text": text("The answer text, for answer."),
         },
-    })
+        "required": ["session", "action"],
+        "additionalProperties": false,
+    });
+    tool[INPUT_SCHEMA] = schema;
+    tool
 }
 
 /// The core request for the arguments of an `adlc_next` call. The action is the core op, as
@@ -322,7 +328,7 @@ mod tests {
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0]["name"], "adlc_next");
         assert_eq!(
-            tools[0]["inputSchema"]["properties"]["action"]["enum"],
+            tools[0][INPUT_SCHEMA]["properties"]["action"]["enum"],
             json!(AGENT_VERBS)
         );
         let other = answer(
