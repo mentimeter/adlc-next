@@ -20,7 +20,8 @@ const CHECKED_STEPS: &[&str] = &[
 ];
 // Statements the gate accepts but never requires. `advisory-check` needs the
 // network, so the gate does not repeat it; the core records it when it did not run.
-const RECORDED_ONLY: &[&str] = &["advisory-check"];
+// `visual-check` belongs to an opt-in pack, and its finding goes to the owner, not the gate.
+const RECORDED_ONLY: &[&str] = &["advisory-check", "visual-check"];
 fn statement_kind(step: &str) -> bool {
     CHECKED_STEPS.contains(&step)
         || RECORDED_ONLY.contains(&step)

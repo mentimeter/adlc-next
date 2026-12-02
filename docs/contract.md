@@ -1265,7 +1265,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the tests are frozen | `behavior-change` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged, unless the owner confirmed a re-freeze | Any signal |
-| `static-checks` | Nothing | The language packs' static checks, adlc-lint and the checks of the active `storybook` pack (§11.2) | Always |
+| `static-checks` | Nothing | The language packs' static checks, adlc-lint and the checks of the active `storybook` pack (§11.2); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs |
@@ -1275,7 +1275,8 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
 
 Not built yet: the smaller steps named in the signal table. They are `consumer-list`, `rollback-note`,
-`visual-check`, `split-offer` and `consent`. They will follow the same shape.
+`visual-check`, `split-offer` and `consent`. They will follow the same shape. The opt-in `visual-check` rule pack
+records its statement after `static-checks` passes, without a step of its own (§11.2, "Visual-check pack").
 
 #### `removal-check`
 
@@ -9299,6 +9300,9 @@ A change with no signal gets one statement of step `minimal`.
 The chain can also hold a `not-run` statement of step `advisory-check` (§5). The gate accepts it but never requires
 it.
 
+The chain can also hold a statement of step `visual-check` from the opt-in pack of §11.2, "Visual-check pack". The gate
+accepts it but never requires it.
+
 A `not-run-waiver` statement records that a person waived a checked step that did not run (§7.1).
 
 - Its result is `pass`. It never makes the waived step pass.
@@ -9451,6 +9455,9 @@ A closing statement (`certificate` or `minimal`) has one evidence entry named `p
 - For `storybook`, the data bytes are the pack data, a zero byte and then the run base's `packs.storybook` settings as
   compact JSON. The settings have sorted keys and the defaults filled in, and a missing `test` is `null`. So the
   digest also pins the commands and globs that ran.
+- For `visual-check`, the data bytes are built the same way from the run base's `packs.visual-check` settings. A
+  missing `stories` or `preview` is `null`, and `masks` is a list. So the digest also pins the capture commands, the
+  retakes and the tolerance.
 - An external pack (§11.2) has `source` `external` and the fields `schema`, `pack` and `path`. A valid pack adds
   `version` and `digest`. A refused pack adds `refused`, the reason, and has no digest.
 - The digest of an external pack is the SHA-256 over each file of the pack folder, sorted by path, as
@@ -11360,6 +11367,7 @@ The built-in rule packs:
 | `rust-lint` | The lint rules of the Rust language pack. |
 | `storybook` | Opt-in. The story checks of "Storybook pack" below. |
 | `typescript-lint` | The lint rules of the TypeScript language pack. |
+| `visual-check` | Opt-in. The screenshot comparison of "Visual-check pack" below. |
 
 An **opt-in** pack is off unless `packs.use` names it. The **recommended set** holds every built-in rule pack that is
 not opt-in.
@@ -11378,6 +11386,7 @@ not opt-in.
 | `use` | Required. A list of built-in rule pack ids, each once, in any order. |
 | `off` | Optional. A list of rules to turn off. Each entry has exactly `rule` and `reason`. |
 | `storybook` | The settings of the `storybook` pack. Required when `use` names `storybook`, and refused otherwise. |
+| `visual-check` | The settings of the `visual-check` pack. Required when `use` names `visual-check`, and refused otherwise. |
 | `external` | Optional. A list of external packs. See "External rule packs" below. |
 
 - An `off` rule is `<pack>/<rule-id>`. The pack must be in `use`, and the rule must be a rule of that pack.
@@ -11456,10 +11465,92 @@ these checks:
   ignores. Otherwise `static-checks` refuses as for any check that changes files.
 - The pack runs only at the final `static-checks`, also after review. It does not run at `test-first` or in the
   static checks of `mutation`.
-- Visual comparison of screenshots is not part of this pack.
+- Visual comparison of screenshots is part of the `visual-check` pack below.
 
 The pack scenarios are in [`storybook_step.rs`](../crates/adlc-packs/tests/support/storybook_step.rs). The config
 cases are in [`rule-packs.jsonl`](../conformance/vectors/packs/rule-packs.jsonl).
+
+#### Visual-check pack
+
+The `visual-check` pack compares screenshots of the run base and of the change. It is opt-in. A **shot** is one PNG
+file of one story or page. The pack's commands capture the shots. The core holds no browser or Storybook logic. It only
+chooses the capture rung, compares the PNG files and stores them.
+
+```json
+{"packs": {"use": ["accessibility", "rust-lint", "storybook", "typescript-lint", "visual-check"],
+  "storybook": {"build": "npm run build-storybook"},
+  "visual-check": {"stories": "npm run capture-stories",
+    "preview": {"command": "npm run capture-pages", "url": "http://localhost:4173", "pages": ["/", "/settings"]},
+    "retakes": 3, "tolerance": {"pixels": 0, "channel": 0},
+    "masks": [{"shot": "spinner-*", "x": 0, "y": 0, "width": 32, "height": 32}]}}}
+```
+
+| Key | Content |
+|---|---|
+| `stories` | Optional. The command that captures stories. It needs `storybook` in `packs.use`. |
+| `preview` | Optional. `command` is required. `url` is an http or https address. `pages` holds 1 to 32 paths that start with one `/`. The default is `["/"]`. |
+| `retakes` | Optional. The captures of each side, from 2 to 5. |
+| `tolerance` | Optional. `pixels` is the most differing pixels of the same image. `channel` is the largest channel difference of the same pixel, from 0 to 255. |
+| `masks` | Optional. Rectangles that the comparison ignores, such as an animation. `shot` is a glob of shot names. |
+
+- The defaults are in the pack data, [`visual-check.json`](../crates/adlc-review/rule-packs/visual-check.json). `{}`
+  turns the pack on with no capture.
+- A command is one line. It runs without a shell and splits its words as checks do (§4).
+- Unknown keys, values out of range and a wrong shape refuse `config`.
+- The core reads the settings from the config of the run base, with the rest of `packs`. A capture command that only
+  the branch or the working tree sets never runs.
+
+The **capture ladder** chooses one rung after `static-checks` passes:
+
+| Rung | When | Targets |
+|---|---|---|
+| `stories` | `stories` is set, and a changed path is a story file, or a component that still exists and has a story (§11.2, "Storybook pack") | The story files, sorted |
+| `preview` | The `stories` rung does not apply, and `preview` is set | `pages` |
+| none | Neither rung applies | None |
+
+- With no rung, the core records a `not-run` statement of step `visual-check` with the reason. It asks no person.
+- The gate accepts a `visual-check` statement but never requires it (§9.2).
+- Not built yet: running the capture commands. Each rung records `not-run`, and its reason names the rung and its
+  targets. So no statement claims a comparison that did not happen.
+
+The core compares the shots of the two sides. The comparison is integer work on decoded pixels. No model judges an
+image.
+
+1. The core decodes each PNG file to 8-bit RGBA. Palette, gray and low-bit images expand. A 16-bit sample keeps its
+   high byte. A fully transparent pixel counts as `(0, 0, 0, 0)`. A file has at most 8 MiB and 16 Mi pixels.
+2. The masks of a shot become `(0, 0, 0, 0)` in both images, clipped to the image.
+3. A pixel differs when one channel differs by more than `tolerance.channel`.
+4. Two images differ when their sizes differ, or when more than `tolerance.pixels` pixels differ.
+
+Each shot gets one outcome:
+
+| Outcome | Rule | Effect |
+|---|---|---|
+| `flaky` | A retake of one side differs from the first retake of that side | A warning, never a failure |
+| `added` | Only the change has the shot | A finding for the reviewer and the owner |
+| `removed` | Only the base has the shot | A finding for the reviewer and the owner |
+| `changed` | The first retakes of the two sides differ | A finding for the reviewer and the owner |
+| `same` | Otherwise | None |
+
+The rules apply in this order. A shot name has 1 to 64 lowercase letters, digits, `.`, `_` and `-`, and does not start
+with `.`.
+
+The evidence:
+
+- Each PNG file is a `screenshot` entry on the run's evidence ref (§9.1), at `sha256/<hex>`. Identical retakes share one
+  file. The core decodes every file before it stores any.
+- A run stores at most 64 MiB of distinct PNG files. Above that, the core stores no image and gives a notice. The
+  record still holds each outcome and digest.
+- The `visual-check` record has `schema` (`adlc.visual-check/1`), `rung`, `tree`, `retakes`, `tolerance` and `shots`.
+  Each shot has `name`, `outcome`, `changedPixels` and the `sha256:` digest of each retake of each side.
+  `changedPixels` counts the first retakes, and is `null` when a side lacks the shot or the sizes differ.
+- The images are never committed to the working branch.
+- The link of an image is `<repository web address>/blob/<evidence commit>/sha256/<hex>?raw=true`. A reader checks that
+  the SHA-256 of the bytes is `<hex>`.
+
+The compare and ladder cases are in [`visual-check.jsonl`](../conformance/vectors/packs/visual-check.jsonl). They
+describe each image as data, and the tests encode it as PNG at run time. The config cases are in
+[`rule-packs.jsonl`](../conformance/vectors/packs/rule-packs.jsonl).
 
 #### Team rules
 
