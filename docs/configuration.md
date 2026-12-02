@@ -205,6 +205,7 @@ the alias prefix in `models.virtualFamilies`. Each alias under it is then its ow
 | `gate.mode` | `off`, `warn` or `enforce` for the pull request gate. It takes precedence over the `--mode` flag. |
 | `gate.botAccounts` | Host logins, such as `dependabot[bot]`. The gate passes their dependency-only pull requests without a run. See [contract §10](contract.md#10-the-pull-request-gate). |
 | `policy` | The path of the organisation policy file, in this repository. |
+| `harnessOwned` | Path patterns that every step may write, such as `[".harness/notes/**"]`. Use it for a harness's own files and for agent notes. Add the folders to `.gitignore` too. See [agent notes](contract.md#agent-notes). |
 
 ## Personal settings
 
