@@ -1562,8 +1562,11 @@ mod tests {
     fn skill_templates_pass_the_sanitizer_for_every_mutation_rule() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
         let mut rules = BTreeSet::new();
-        for pack in ["rust", "typescript"] {
-            let text = std::fs::read_to_string(root.join(pack).join("rules.json")).unwrap();
+        // Every built-in pack with mutation rules, found by listing: the core names no pack.
+        for pack in std::fs::read_dir(&root).unwrap() {
+            let Ok(text) = std::fs::read_to_string(pack.unwrap().path().join("rules.json")) else {
+                continue;
+            };
             let data: Value = serde_json::from_str(&text).unwrap();
             for rule in data["rules"].as_array().unwrap() {
                 rules.insert(rule["name"].as_str().unwrap().to_string());
