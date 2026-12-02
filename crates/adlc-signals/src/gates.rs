@@ -47,7 +47,7 @@ impl Level {
             Self::Autonomous => "autonomous",
         }
     }
-    fn parse(text: &str) -> Option<Self> {
+    pub fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|level| level.as_str() == text)
     }
 }
@@ -137,6 +137,17 @@ pub struct HumanGates {
     pub paths: Vec<PathGate>,
     pub floor_paths: Vec<String>,
     pub grant_keys: Vec<String>,
+    pub on_person_needed: Option<OnPersonNeeded>,
+}
+
+/// What a run does when a human gate needs a person: wait for the person's answer, or
+/// stop the run, for example in an unattended run without a grant.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnPersonNeeded {
+    #[default]
+    Wait,
+    Stop,
 }
 
 /// Plan approval for a trust-root change. It belongs to the floor.
@@ -203,7 +214,7 @@ impl HumanGates {
         let fields = section.as_object().ok_or_else(|| {
             fix(
                 "",
-                "an object with level, max, gates, paths, floorPaths and grantKeys",
+                "an object with level, max, gates, paths, floorPaths, grantKeys and onPersonNeeded",
             )
         })?;
         let names = gate_names();
@@ -256,6 +267,13 @@ impl HumanGates {
                     }
                 }
                 "floorPaths" => gates.floor_paths = patterns(value, "floorPaths", false)?,
+                "onPersonNeeded" => {
+                    gates.on_person_needed = Some(match value.as_str() {
+                        Some("wait") => OnPersonNeeded::Wait,
+                        Some("stop") => OnPersonNeeded::Stop,
+                        _ => return Err(fix("onPersonNeeded", "wait or stop")),
+                    })
+                }
                 "grantKeys" => {
                     let invalid = || {
                         fix(
@@ -285,7 +303,7 @@ impl HumanGates {
                 other => {
                     return Err(ConfigError {
                         message: format!(
-                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths and grantKeys."
+                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths, grantKeys and onPersonNeeded."
                         ),
                     });
                 }
@@ -452,6 +470,8 @@ pub struct Effective {
     /// against them. Not shown: `grant_keys` gives their number.
     #[serde(skip)]
     pub grant_key_values: Vec<String>,
+    /// What a run does when a human gate needs a person. The repository's value wins.
+    pub on_person_needed: OnPersonNeeded,
 }
 
 /// The effective table. The repository's values win over the organisation's. The lower
@@ -527,6 +547,10 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
             .collect(),
         grant_keys: sections.clone().map(|g| g.grant_keys.len()).sum(),
         grant_key_values: sections.flat_map(|g| g.grant_keys.clone()).collect(),
+        on_person_needed: repository
+            .and_then(|g| g.on_person_needed)
+            .or_else(|| organisation.and_then(|g| g.on_person_needed))
+            .unwrap_or_default(),
     }
 }
 
@@ -534,11 +558,25 @@ impl Effective {
     /// The value of `gate` for a change to `changed`: the table value, capped by the
     /// gate of every `paths` entry that a changed path matches. An unknown gate is `person`.
     pub fn value(&self, gate: &str, changed: &[String]) -> GateValue {
+        self.value_under(gate, changed, None)
+    }
+
+    /// Like [`Self::value`], where a standing grant's personal `level` raises a gate whose
+    /// preset at that level is above its table value. It raises the gate to `grant` at
+    /// most, and never above the cap of the table's `max`: a person's grant still settles
+    /// it. `policyChange` never moves.
+    pub fn value_under(&self, gate: &str, changed: &[String], level: Option<Level>) -> GateValue {
         let mut value = self
             .gates
             .iter()
             .find(|row| row.gate == gate)
             .map_or(GateValue::Person, |row| row.value);
+        if let Some(level) = level
+            && gate != POLICY_CHANGE
+            && preset(level, gate) > value
+        {
+            value = value.max(GateValue::Grant.min(cap(self.max, gate)));
+        }
         for rule in &self.paths {
             if changed.iter().any(|path| {
                 rule.paths
@@ -573,22 +611,21 @@ impl Effective {
         gate != POLICY_CHANGE && self.value(gate, changed) == GateValue::Policy
     }
 
-    /// Who settles `gate` for a change to `changed` without a person. `scope` is the scope
-    /// of the run's valid grant, if any. `None`: a person settles it.
+    /// Who settles `gate` for a change to `changed` without a person. `grant` is the run's
+    /// valid grant, if any: its scope and its personal level. `None`: a person settles it.
     pub fn settles(
         &self,
         gate: &str,
         changed: &[String],
-        scope: Option<&[String]>,
+        grant: Option<&crate::grants::Grant>,
     ) -> Option<Settles> {
         if gate == POLICY_CHANGE {
             return None;
         }
-        match self.value(gate, changed) {
+        let level = grant.and_then(|grant| grant.personal_level);
+        match self.value_under(gate, changed, level) {
             GateValue::Policy => Some(Settles::Rules),
-            GateValue::Grant
-                if scope.is_some_and(|scope| scope.iter().any(|known| known == gate)) =>
-            {
+            GateValue::Grant if grant.is_some_and(|grant| grant.covers(gate)) => {
                 Some(Settles::Grant)
             }
             _ => None,
@@ -601,18 +638,17 @@ impl Effective {
         self.allows_approval_with(gates, changed, None)
     }
 
-    /// Like [`Self::allows_approval`], where a valid grant with `scope` opens its `grant`
-    /// gates.
+    /// Like [`Self::allows_approval`], where a valid grant opens its `grant` gates.
     pub fn allows_approval_with(
         &self,
         gates: &[String],
         changed: &[String],
-        scope: Option<&[String]>,
+        grant: Option<&crate::grants::Grant>,
     ) -> bool {
         !gates.is_empty()
             && gates
                 .iter()
-                .all(|gate| self.settles(gate, changed, scope).is_some())
+                .all(|gate| self.settles(gate, changed, grant).is_some())
     }
 
     /// The lines that `doctor` prints for the table.
@@ -819,18 +855,88 @@ mod tests {
         assert_eq!(row("waiverNotBuilt").decider, "grant");
         assert!(!table.by_policy("waiverNotBuilt", &[]));
         assert_eq!(table.settles("waiverNotBuilt", &[], None), None);
-        let other = ["planApproval.sensitive-code".to_string()];
+        let other = grant(&["planApproval.sensitive-code"], None);
         assert_eq!(table.settles("waiverNotBuilt", &[], Some(&other)), None);
-        let named = ["waiverNotBuilt".to_string()];
+        let named = grant(&["waiverNotBuilt"], None);
         assert_eq!(
             table.settles("waiverNotBuilt", &[], Some(&named)),
             Some(Settles::Grant)
         );
         // A grant never opens policyChange or a gate that the table keeps at person.
-        let all: Vec<String> = gate_names();
+        let names = gate_names();
+        let all: Vec<&str> = names
+            .iter()
+            .map(String::as_str)
+            .filter(|g| *g != POLICY_CHANGE)
+            .collect();
+        let all = grant(&all, None);
         assert_eq!(table.settles(POLICY_CHANGE, &[], Some(&all)), None);
         assert_eq!(table.settles("trustRoot", &[], Some(&all)), None);
         assert_eq!(table.settles("questions", &[], None), Some(Settles::Rules));
+    }
+
+    fn grant(scope: &[&str], level: Option<Level>) -> crate::grants::Grant {
+        crate::grants::Grant {
+            repository: "acme/app".into(),
+            scope: scope.iter().map(|gate| gate.to_string()).collect(),
+            expires: "2999-01-01T00:00:00Z".into(),
+            request: None,
+            personal_level: level,
+        }
+    }
+
+    #[test]
+    fn a_personal_level_raises_gates_to_grant_only_under_a_grant_and_the_cap() {
+        let strict = parse(json!({"level": "strict"})).unwrap().unwrap();
+        let table = effective(Some(&strict), None);
+        let scope = ["questions", "planApproval.sensitive-code", "trustRoot"];
+        // Without a personal level, a strict table needs a person.
+        let plain = grant(&scope, None);
+        assert_eq!(table.settles("questions", &[], Some(&plain)), None);
+        // A standing grant with a personal level raises the gate to grant, never policy.
+        let raised = grant(&scope, Some(Level::Autonomous));
+        assert_eq!(
+            table.value_under("questions", &[], Some(Level::Autonomous)),
+            GateValue::Grant
+        );
+        assert_eq!(
+            table.settles("questions", &[], Some(&raised)),
+            Some(Settles::Grant)
+        );
+        assert_eq!(
+            table.settles("planApproval.sensitive-code", &[], Some(&raised)),
+            Some(Settles::Grant)
+        );
+        // The floor keeps its preset of person at every level.
+        assert_eq!(table.settles("trustRoot", &[], Some(&raised)), None);
+        // A gate outside the scope needs a person.
+        assert_eq!(table.settles("handover", &[], Some(&raised)), None);
+        // The table's max caps the raise.
+        let capped = parse(json!({"level": "strict", "max": "standard"}))
+            .unwrap()
+            .unwrap();
+        let table = effective(Some(&capped), None);
+        assert_eq!(
+            table.settles("planApproval.sensitive-code", &[], Some(&raised)),
+            None
+        );
+        assert_eq!(
+            table.settles("questions", &[], Some(&raised)),
+            Some(Settles::Grant)
+        );
+        // A paths entry still caps the raised value.
+        let paths = parse(json!({"paths": [{"paths": ["payments/**"], "gate": "person"}]}))
+            .unwrap()
+            .unwrap();
+        let table = effective(Some(&paths), None);
+        assert_eq!(
+            table.settles("questions", &["payments/a.rs".into()], Some(&raised)),
+            None
+        );
+        // An organisation max caps it too.
+        let org = parse(json!({"max": "strict"})).unwrap().unwrap();
+        let table = effective(Some(&strict), Some(&org));
+        assert_eq!(table.settles("questions", &[], Some(&raised)), None);
     }
 
     #[test]

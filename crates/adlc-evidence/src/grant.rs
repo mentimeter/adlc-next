@@ -129,6 +129,138 @@ pub fn verify_grant_signature(
     Ok(())
 }
 
+/// The ref of a terminal grant.
+pub fn grant_ref(id: &str) -> Result<String, Error> {
+    crate::git::reference("grants", id)
+}
+
+/// The ref that names a person's standing grant in this clone.
+pub const STANDING_GRANT_REF: &str = "refs/adlc/grants/standing";
+
+/// The file that holds the grant in a terminal grant's commit.
+const GRANT_FILE: &str = "grant.json";
+
+/// Writes a terminal grant: a commit whose tree holds `grant` as `grant.json`, signed by
+/// `signer` with `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. It sets
+/// `refs/adlc/grants/<id>`, and `refs/adlc/grants/standing` when `standing`, then pushes
+/// the grant ref to origin when the clone has one. Returns the commit.
+pub fn write_grant(
+    repo: &Path,
+    id: &str,
+    grant: &[u8],
+    signer: &crate::Signer,
+    standing: bool,
+) -> Result<String, Error> {
+    let reference = grant_ref(id)?;
+    let blob = crate::git::blob(repo, grant)?;
+    let tree = crate::git::tree(
+        repo,
+        format!("100644 blob {blob}\t{GRANT_FILE}\0").as_bytes(),
+    )?;
+    let commit = crate::sign::commit(
+        repo,
+        &tree,
+        None,
+        &format!("Grant {id}"),
+        signer,
+        "person",
+        Some(crate::ApprovalSource::Terminal),
+        None,
+    )?;
+    if matches!(signer, crate::Signer::Git) && !crate::sign::signature_shaped(repo, &commit)? {
+        return Err(Error::new(
+            "The grant does not carry one OpenPGP or SSH signature header.",
+            "Use an OpenPGP or SSH signing key (gpg.format openpgp or ssh), then run adlc-next grant again.",
+        ));
+    }
+    crate::git::update(repo, &reference, &commit, None)?;
+    if standing {
+        crate::git::run(repo, &["update-ref", STANDING_GRANT_REF, &commit], &[])?;
+    }
+    let publisher = crate::program::Publisher::new(repo)?;
+    if publisher
+        .text(&["remote"])?
+        .lines()
+        .any(|remote| remote == "origin")
+    {
+        crate::evidence::push_grant(&publisher, &reference)?;
+    }
+    Ok(commit)
+}
+
+/// A terminal grant read from a ref: its commit, the commit's raw bytes and the grant file.
+pub struct StoredGrant {
+    pub commit: String,
+    pub raw: Vec<u8>,
+    pub grant: Vec<u8>,
+}
+
+/// Reads the terminal grant that `reference` names. `None` when the ref is missing.
+pub fn read_grant(repo: &Path, reference: &str) -> Result<Option<StoredGrant>, Error> {
+    let Some(commit) = crate::git::resolve(repo, reference)? else {
+        return Ok(None);
+    };
+    let raw = crate::git::commit(repo, &commit)?;
+    let grant = crate::git::run(
+        repo,
+        &["cat-file", "blob", &format!("{commit}:{GRANT_FILE}")],
+        &[],
+    )?;
+    let checked = grant_commit(repo, &raw, &grant)?;
+    if checked != commit {
+        return Err(Error::new(
+            "The grant commit does not hash to its ref.",
+            "Run adlc-next grant again in a terminal.",
+        ));
+    }
+    Ok(Some(StoredGrant { commit, raw, grant }))
+}
+
+/// Checks that the raw commit `raw` holds `grant` as its only file and carries exactly one
+/// `Adlc-Actor: person` trailer. Returns the commit id. It reads no object from the
+/// repository: the gate checks a grant that the closing statement carries.
+pub fn grant_commit(repo: &Path, raw: &[u8], grant: &[u8]) -> Result<String, Error> {
+    let invalid = |what: &str| {
+        Error::new(
+            format!("The terminal grant's commit {what}."),
+            "Run adlc-next grant again in a terminal, then start a new run with it.",
+        )
+    };
+    let blob = crate::git::text(repo, &["hash-object", "--stdin"], grant)?;
+    let blob_bytes = hex_bytes(&blob).ok_or_else(|| invalid("names an invalid object id"))?;
+    let mut entry = format!("100644 {GRANT_FILE}\0").into_bytes();
+    entry.extend_from_slice(&blob_bytes);
+    let tree = crate::git::text(repo, &["hash-object", "-t", "tree", "--stdin"], &entry)?;
+    let text = String::from_utf8_lossy(raw);
+    let header = text.split("\n\n").next().unwrap_or_default();
+    if header.lines().next() != Some(format!("tree {tree}").as_str()) {
+        return Err(invalid("does not hold the grant file"));
+    }
+    if header.lines().any(|line| line.starts_with("parent ")) {
+        return Err(invalid("has a parent"));
+    }
+    let message = text.split_once("\n\n").map_or("", |(_, message)| message);
+    let actors: Vec<&str> = message
+        .lines()
+        .filter_map(|line| line.strip_prefix("Adlc-Actor: "))
+        .collect();
+    if actors != ["person"] {
+        return Err(invalid("is not a person's"));
+    }
+    crate::git::text(repo, &["hash-object", "-t", "commit", "--stdin"], raw)
+}
+
+fn hex_bytes(hex: &str) -> Option<Vec<u8>> {
+    (hex.len().is_multiple_of(2) && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| {
+            (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+                .collect()
+        })
+        .flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::key_fields;

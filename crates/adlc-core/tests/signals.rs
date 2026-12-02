@@ -1037,8 +1037,9 @@ fn minimal_plain_commit_reaches_certificate() {
     assert!(instruction.contains("git add <paths>"), "{next}");
     assert!(instruction.contains("git commit -m"), "{next}");
     let command = "git add README.md && git commit -m \"Docs\"";
+    // The command line holds the run as session `cli`; ask the guard as that holder.
     let request = json!({
-        "op":"tool-before", "session":"signals-test",
+        "op":"tool-before", "session":"cli",
         "tool":"bash", "args":{"command":command,"workdir":r.repo}
     });
     let output = support::command()
@@ -1124,8 +1125,9 @@ fn minimal_chained_commit_reaches_certificate_without_running_hooks() {
         } else {
             "git add README.md && git commit -m \"Docs\""
         };
+        // The command line holds the run as session `cli`; ask the guard as that holder.
         let request = json!({
-            "op":"tool-before", "session":"signals-test",
+            "op":"tool-before", "session":"cli",
             "tool":"bash", "args":{"command":command,"workdir":r.repo}
         });
         let output = support::command()

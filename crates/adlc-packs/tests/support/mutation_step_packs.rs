@@ -1585,7 +1585,7 @@ fn different_key_check_that_finishes_a_mutant_counts() {
 fn progress_result() -> Value {
     json!({
         "key":"synthetic-source",
-        "binaryVersion":crate::BINARY_VERSION,
+        "binaryVersion":crate::binary_version(),
         "baselineMs":10,
         "mutants":[
             {"id":"first","outcome":"killed"},
@@ -1998,4 +1998,37 @@ fn mutation_with_a_changed_assignment_statement_runs_its_deletion_mutant() {
         text.contains("Surviving mutants") && text.contains("src/lib.rs:24:5:remove-statement"),
         "{text}"
     );
+}
+
+#[test]
+fn a_result_saved_by_a_build_with_the_same_crate_version_is_not_resumed() {
+    let mut cached = progress_result();
+    assert!(crate::mutation::resumes(Some(&cached), "synthetic-source"));
+    cached["binaryVersion"] = json!(env!("CARGO_PKG_VERSION"));
+    assert!(!crate::mutation::resumes(Some(&cached), "synthetic-source"));
+    cached["binaryVersion"] = json!(format!("{}+commit.other", env!("CARGO_PKG_VERSION")));
+    assert!(!crate::mutation::resumes(Some(&cached), "synthetic-source"));
+}
+
+#[test]
+fn counts_add_up_when_a_call_reuses_outcomes_of_the_same_build() {
+    let result = json!({
+        "ms": 5,
+        "mutants": [
+            {"id":"a","outcome":"killed","carried":true},
+            {"id":"b","outcome":"killed"},
+            {"id":"c","outcome":"killed"},
+            {"id":"d","outcome":"survived"},
+        ]
+    });
+    let totals = crate::mutation::report(&result, 2);
+    assert_eq!(totals["selected"], 4);
+    assert_eq!(totals["run"], 2);
+    assert_eq!(totals["carriedOver"], 1);
+    assert_eq!(totals["cached"], 1);
+    let sum: u64 = ["run", "carriedOver", "cached"]
+        .iter()
+        .map(|k| totals[k].as_u64().unwrap())
+        .sum();
+    assert_eq!(sum, totals["selected"].as_u64().unwrap());
 }

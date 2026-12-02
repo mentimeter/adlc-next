@@ -247,12 +247,14 @@ pub(crate) fn decide_guarded(
     }
     let wrapper_active = listed.iter().any(|entry| entry.requires_wrapper);
     if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-        && let Some(denial) = args
-            .get("command")
-            .and_then(Value::as_str)
-            .and_then(crate::shell::signing_denial)
+        && let Some(command) = args.get("command").and_then(Value::as_str)
     {
-        return signing_denial(denial);
+        if let Some(denial) = crate::shell::signing_denial(command) {
+            return signing_denial(denial);
+        }
+        if let Some(denial) = crate::shell::core_update_denial(command) {
+            return core_update_denial(denial);
+        }
     }
     if crate::tools::is_render_tool(tool) {
         fn scan(value: &Value, depth: usize, count: &mut usize) -> Result<bool, ()> {
@@ -834,16 +836,36 @@ fn signing_denial(denial: shell::SigningDenial) -> Decision {
     match denial {
         shell::SigningDenial::Eval => eval_denial(EVAL_VARIABLE_NEXT),
         shell::SigningDenial::Grant => grant_denial(),
+        shell::SigningDenial::GrantVerb => deny("Granting a run is reserved for the person.".into(), "Ask the owner to run adlc-next grant in their terminal.".into()),
         shell::SigningDenial::TooDeep => deny("This command is nested too deeply to read.".into(), "Flatten the command: remove nested shells and wrappers, or run the commands separately.".into()),
         shell::SigningDenial::GitEnvironment => git_environment_denial(),
         shell::SigningDenial::Stop => deny("Stopping a run is reserved for the person.".into(), "Ask the owner to use the `confirm` action with kind `stop` to stop the run.".into()),
-        shell::SigningDenial::BranchUpdate => deny("Installing a branch build of adlc-next is reserved for the person.".into(), "Ask the owner to run `adlc-next update <branch>` in their terminal.".into()),
+        shell::SigningDenial::Update => core_update_denial(shell::CoreUpdateDenial::Update),
         shell::SigningDenial::Completion => deny("`adlc-next __complete` is for shell completion, not for the agent.".into(), "Use adlc-next status or next to read the run.".into()),
         shell::SigningDenial::VariableVerb => deny("Cannot establish that this adlc-next command avoids a reserved action.".into(), "Write the verb and reserved arguments literally. For an owner decision, use the `confirm` action with the appropriate kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`.".into()),
         shell::SigningDenial::Command => deny("Signing approvals and writing certificate refs are reserved for the core.".into(), "If the owner approves in chat, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If the id is stale or you cannot identify the plan, ask for approval of the current plan. Do not answer approval prompts or write refs/adlc/ from the agent.".into()),
         shell::SigningDenial::ParseError => deny("Cannot read this shell command containing reserved signing text.".into(), "Rewrite the command without $(…), backticks or a here-document, so the core can read it.".into()),
         shell::SigningDenial::ProgramConfig => deny("Git config keys that name a program for git or the signer are reserved for the owner.".into(), "Ask the owner to set the key in their global git config. Reads with `git config --get` stay allowed.".into()),
         shell::SigningDenial::HiddenCode => deny("Cannot read code supplied to this command.".into(), "Write the command out in the shell call, or run a script file, so the core can read it.".into()),
+    }
+}
+
+/// The next action for any denied core update.
+pub const CORE_UPDATE_NEXT: &str = "Ask the owner to confirm it on the core's page: use the `confirm` action with kind `update-core` and params target `release` (with an optional tag) or `main`. The owner can also run `adlc-next update` in their terminal.";
+
+/// The denial for an agent command that updates the installed core, or may update it.
+pub fn core_update_denial(denial: shell::CoreUpdateDenial) -> Decision {
+    match denial {
+        shell::CoreUpdateDenial::Update => deny(
+            "Updating adlc-next is reserved for the owner.".into(),
+            CORE_UPDATE_NEXT.into(),
+        ),
+        shell::CoreUpdateDenial::Unreadable => deny(
+            "Cannot establish that this command does not update adlc-next.".into(),
+            format!(
+                "Write the adlc-next verb literally, without $(…), backticks or hidden code. {CORE_UPDATE_NEXT}"
+            ),
+        ),
     }
 }
 
@@ -1985,6 +2007,16 @@ pub trait RunLookup {
         })
     }
 
+    /// Open runs in the caller's worktree whose session tree does not hold the caller.
+    /// The guard denies the caller every write while such a run is open (contract 8,
+    /// "Guarded sessions"). The default finds none.
+    fn outside_runs_for_session(
+        &self,
+        _session: &str,
+    ) -> Result<Vec<(String, GuardedStep)>, Decision> {
+        Ok(Vec::new())
+    }
+
     /// Commands that this run's open step may list for shell calls.
     fn listed_commands(&self, _run: &str) -> Vec<Listed> {
         Vec::new()
@@ -2100,7 +2132,51 @@ pub fn decide_for_session(
             };
         }
     }
+    let outside = match runs.outside_runs_for_session(session) {
+        Ok(outside) => outside,
+        Err(denial) => return denial,
+    };
+    for (run, guarded) in outside {
+        if let Some(denial) = decide_outside(&run, &guarded, tool, args) {
+            return denial;
+        }
+    }
     Decision::Allow
+}
+
+/// Judges a call from a session outside the tree of `run`, which is open in the
+/// caller's worktree. The call is judged as in a step with nothing writable and no
+/// step-specific exceptions, so reads pass and every write is denied with one
+/// reason and one next action. Programs that the build steps let members run are
+/// writes here.
+/// The step name under which a session outside the run is judged. No step has it.
+const OUTSIDE_STEP: &str = "outside-run";
+
+fn decide_outside(run: &str, guarded: &GuardedStep, tool: &str, args: &Value) -> Option<Decision> {
+    let read_only = StepContext {
+        step: OUTSIDE_STEP.into(),
+        may_write: Vec::new(),
+        harness_owned: Vec::new(),
+        ..guarded.context.clone()
+    };
+    match decide_guarded(
+        &read_only,
+        &[],
+        tool,
+        args,
+        None,
+        TestConfigRepair::Inactive,
+        false,
+    ) {
+        Decision::Allow => None,
+        Decision::Deny { .. } => Some(deny(
+            format!(
+                "Run {run} is open in this worktree at step `{}`, and this session is outside its session tree, so it cannot write.",
+                guarded.context.step
+            ),
+            "To work on that run, resume it in this session with the `next` action. To end it, ask the owner to stop it with `adlc-next stop`. For other work, use another worktree.".into(),
+        )),
+    }
 }
 
 const EVAL_VARIABLE_NEXT: &str =

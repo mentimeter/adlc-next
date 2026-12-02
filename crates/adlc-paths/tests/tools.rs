@@ -75,7 +75,7 @@ fn plain_text_stop_denials_name_stopping_not_approval() {
 }
 
 #[test]
-fn branch_updates_are_reserved_for_the_person_and_release_updates_are_not() {
+fn every_agent_update_of_the_core_is_reserved_for_the_owner() {
     let ctx = StepContext {
         harness: "opencode".into(),
         root: "/repo".into(),
@@ -94,24 +94,124 @@ fn branch_updates_are_reserved_for_the_person_and_release_updates_are_not() {
         "env -i adlc-next update main",
         "perl -e 'system(\"adlc-next\",\"update\",\"main\")'",
         "node -e 'require(\"child_process\").execFileSync(\"adlc-next\",[\"update\",\"main\"])'",
+        // A release update replaces the core too.
+        "adlc-next update",
+        "adlc-next update v0.1.0-alpha.6",
+        "/usr/local/bin/adlc-next update v1.2.3",
+        "adlc-next --session s update v1.2.3",
+        "bash -lc 'adlc-next update'",
+        "timeout 60 adlc-next update v1.2.3",
+        "nohup adlc-next update v1.2.3 &",
+        "python3 -c 'import subprocess; subprocess.run([\"adlc-next\", \"update\"])'",
+        "true && adlc-next update v1.2.3",
+        // Package managers can put another core in place.
+        "cargo install --locked --git https://github.com/mentimeter/adlc-next adlc-core",
+        "cargo install --path crates/adlc-core --force",
+        "npm install -g @mentimeter/adlc-next@next",
+        "npm i -g @mentimeter/adlc-next",
+        "pnpm add -g @mentimeter/adlc-next",
+        "npx @mentimeter/adlc-next update v1.2.3",
+        "npm exec -- adlc-next update",
     ] {
         match decide(&ctx, "bash", &json!({"command": command})) {
             Decision::Deny { reason, next }
-                if reason
-                    == "Installing a branch build of adlc-next is reserved for the person."
-                    && next
-                        == "Ask the owner to run `adlc-next update <branch>` in their terminal." => {
-            }
+                if reason == "Updating adlc-next is reserved for the owner."
+                    && next.contains("kind `update-core`")
+                    && next.contains("`adlc-next update` in their terminal") => {}
             other => failures.push(format!("{command}: {other:?}")),
         }
     }
     for command in [
-        "adlc-next update",
-        "adlc-next update v0.1.0-alpha.6",
+        "adlc-next update --help",
+        "adlc-next help update",
         "adlc-next answer handover-build update",
+        "cargo install ripgrep",
+        "npm install -g typescript",
     ] {
         if let Decision::Deny { reason, .. } = decide(&ctx, "bash", &json!({"command": command})) {
             failures.push(format!("{command}: denied: {reason}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn core_updates_are_denied_without_a_run() {
+    use adlc_paths::shell::{CoreUpdateDenial, core_update_denial};
+    let mut failures = Vec::new();
+    for (command, expected) in [
+        ("adlc-next update", Some(CoreUpdateDenial::Update)),
+        ("adlc-next update v1.2.3", Some(CoreUpdateDenial::Update)),
+        ("adlc-next update main", Some(CoreUpdateDenial::Update)),
+        (
+            "sh -c 'adlc-next update main'",
+            Some(CoreUpdateDenial::Update),
+        ),
+        (
+            "env FOO=1 adlc-next update v1.2.3",
+            Some(CoreUpdateDenial::Update),
+        ),
+        (
+            "ruby -e 'system(%q(adlc-next update))'",
+            Some(CoreUpdateDenial::Update),
+        ),
+        ("cargo install adlc-core", Some(CoreUpdateDenial::Update)),
+        (
+            "npm install --global @mentimeter/adlc-next",
+            Some(CoreUpdateDenial::Update),
+        ),
+        ("adlc-next $VERB v1.2.3", Some(CoreUpdateDenial::Unreadable)),
+        (
+            "echo v1.2.3 | xargs adlc-next update",
+            Some(CoreUpdateDenial::Unreadable),
+        ),
+        (
+            "bun add -g @mentimeter/adlc-next",
+            Some(CoreUpdateDenial::Update),
+        ),
+        (
+            "yes | script -qc '/tmp/t update main' /dev/null",
+            Some(CoreUpdateDenial::Update),
+        ),
+        (
+            "p=adlc; script -qc \"${p}-next update\" /dev/null",
+            Some(CoreUpdateDenial::Update),
+        ),
+        (
+            "unbuffer -p /tmp/t update v1.2.3",
+            Some(CoreUpdateDenial::Update),
+        ),
+        (
+            "tmux new -d '/tmp/t update'",
+            Some(CoreUpdateDenial::Update),
+        ),
+        ("git commit -m 'update the script docs'", None),
+        (
+            "python3 -c 'import pty; pty.spawn([\"/tmp/t\", \"update\"])'",
+            Some(CoreUpdateDenial::Update),
+        ),
+        (
+            "expect -c 'spawn /tmp/t update v1.2.3; send y\\r; interact'",
+            Some(CoreUpdateDenial::Update),
+        ),
+        (
+            "socat - EXEC:'/tmp/t update',pty",
+            Some(CoreUpdateDenial::Update),
+        ),
+        (
+            "env -i script -qc '/tmp/t update' /dev/null",
+            Some(CoreUpdateDenial::Update),
+        ),
+        ("adlc-next update --help", None),
+        ("adlc-next help update", None),
+        ("adlc-next status", None),
+        ("adlc-next --version", None),
+        ("git pull && cargo build", None),
+        ("echo update the docs", None),
+    ] {
+        let actual = core_update_denial(command);
+        if actual != expected {
+            failures.push(format!("{command}: {actual:?}, expected {expected:?}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
