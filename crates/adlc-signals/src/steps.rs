@@ -9,6 +9,7 @@ pub const ORDER: &[&str] = &[
     "base-proof",
     "build",
     "static-checks",
+    "removal-check",
     "advisory-check",
     "mutation",
     "review",
@@ -49,7 +50,8 @@ pub fn phase(step: &str) -> Option<u8> {
         "plan-approval" => Some(2),
         "premortem" | "test-first" | "base-proof" => Some(3),
         "minimal" | "build" => Some(4),
-        "static-checks" | "advisory-check" | "mutation" | "review" | "second-opinion" => Some(5),
+        "static-checks" | "removal-check" | "advisory-check" | "mutation" | "review"
+        | "second-opinion" => Some(5),
         "pull-request" => Some(7),
         _ => None,
     }
@@ -88,7 +90,12 @@ pub fn may_recur(step: &str) -> bool {
 fn post_build(step: &str) -> bool {
     matches!(
         step,
-        "static-checks" | "advisory-check" | "mutation" | "review" | "second-opinion"
+        "static-checks"
+            | "removal-check"
+            | "advisory-check"
+            | "mutation"
+            | "review"
+            | "second-opinion"
     )
 }
 
@@ -154,6 +161,8 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::LintIgnore => &["review"],
         // A change to adlc-next's own configuration or policy always needs a person (contract §12).
         SignalId::GatePolicyChange => &["plan-approval"],
+        // A new test must not keep removed behavior alive.
+        SignalId::Removal => &["removal-check"],
     }
 }
 #[derive(Serialize)]

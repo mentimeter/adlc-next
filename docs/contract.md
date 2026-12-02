@@ -646,7 +646,7 @@ The starting list of signals:
 | `contract-change` | Not built yet. Reviewer `contract`, `consumer-list` |
 | `hard-to-undo` | Not built yet. `premortem`, `plan-approval`, `second-opinion`, `rollback-note` |
 | `wide-change` | `premortem`, `review` with reviewer `spec-diff`. Not built yet: `split-offer` joins once built |
-| `removal` | Not built yet. `removal-check` |
+| `removal` | `plan`, `build` and `removal-check` |
 | `trust-root-change` | `second-opinion`, `plan-approval` |
 | `unclear-request` | `questions`, `plan-approval` |
 | `dependency-change` | `plan`, `build` and `advisory-check`. No `test-first` |
@@ -751,6 +751,7 @@ Of the signals that a judgment can decide, the harness can leave out these:
 |---|---|
 | `behavior-change` | Yes |
 | `outside-dependency` | Yes |
+| `removal` | Yes |
 | `unclear-request` | No: it adds `questions` and `plan-approval` |
 
 Records:
@@ -843,6 +844,35 @@ Request rules match whole words. They ignore case, and skip paths and text in ba
 
 Diff rules check added lines for `fetch(`, `WebSocket`, `EventSource`, `localStorage`, `reqwest` and `redis`, at
 identifier boundaries. They do not check paths or removed lines.
+
+#### `removal`
+
+`removal` marks a change that removes a feature. Its step, `removal-check` (§6), keeps tests of the removed behavior
+out of the change.
+
+Request rules match whole words, as the `outside-dependency` rules do:
+
+- These words raise `removal`: `deprecate`, `deprecates`, `deprecating`, `deprecation`, `retire`, `retires`,
+  `retiring`, `sunset`, `sunsets` and `sunsetting`.
+- These words join the request judgment: `remove`, `removes`, `removed`, `removing`, `removal`, `delete`, `deletes`,
+  `deleted`, `deleting`, `deletion`, `drop`, `drops`, `dropped`, `dropping`, `disable`, `disables`, `disabled` and
+  `disabling`.
+- When that judgment is unavailable or unsure, the core adds the signal.
+
+Diff rules read only code files. A code file has one of the file types in
+[removal.rs](../crates/adlc-signals/src/rules/removal.rs). The rules skip test paths by common names, run data, binary
+files, links and exempt generated files. A diff raises `removal` when it does one of these:
+
+- It deletes a code file. A move does not count: the diff adds no file with the same name or the same text.
+- It removes a name that a code file defined at the base, and no changed file defines that name now.
+
+A definition is a line that starts with `fn`, `function`, `def`, `class`, `struct`, `enum`, `trait`, `interface`,
+`func` or `fun`, after modifiers such as `pub` or `export`. At the start of a line without indent, `const`, `type`,
+`mod` and `module` also count. These names do not count:
+
+- names of fewer than three characters, and `new`, `main`, `default`, `init`, `__init__`, `self` and `run`;
+- names that start with `test`, in any letter case;
+- definitions after an attribute or decorator line that holds `test`.
 
 #### `lint-ignore`
 
@@ -1137,6 +1167,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged, unless the owner confirmed a re-freeze | Any signal |
 | `static-checks` | Nothing | The language packs' static checks and adlc-lint | Always |
+| `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs |
 | `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
@@ -1145,7 +1176,41 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
 
 Not built yet: the smaller steps named in the signal table. They are `consumer-list`, `rollback-note`,
-`removal-check`, `visual-check`, `split-offer` and `consent`. They will follow the same shape.
+`visual-check`, `split-offer` and `consent`. They will follow the same shape.
+
+#### `removal-check`
+
+`removal-check` keeps tests of removed behavior out of a change. A test of a removed feature adds work and protects
+nothing. The step runs after `static-checks`, and again after each new `build`.
+
+What the core reads, from the run base to `HEAD`:
+
+- The removed names and deleted code files, by the `removal` diff rules (§5).
+- A removed name counts only when no code file at `HEAD` still uses it as a whole word. Test files do not count.
+- The added lines of files that match a pack's `testFiles` globs. A second copy of an old line counts as added.
+
+An added test line uses a removed name when it holds the name as a whole word. It uses a deleted file when it holds
+the file's path without its file type. It also uses the file when it holds the file's name without its file type, if
+that name has at least three characters and no code file at `HEAD` uses it.
+
+The test asserts the absence when that line, or a line up to three lines before or after it, holds an absence mark:
+
+- one of the words `not`, `none`, `null`, `nil`, `undefined`, `err`, `is_err`, `is_none`, `throw`, `throws`, `raise`,
+  `raises`, `reject`, `rejects`, `absent`, `missing`, `removed`, `gone`, `unknown`, `notfound`, `not_found`, `false`,
+  `falsy` or `404`, or an assertion name such as `toThrow`, `toBeUndefined` or `assertNotIn`;
+- `(!`, ` !`, `!=` or `assert_ne`.
+
+The outcome:
+
+| Found | Result |
+|---|---|
+| No removed name or file, or no added test line that uses one | The step passes |
+| Added test lines that use a removed name or file, with no absence mark near them | `done` refuses and lists up to ten such lines |
+
+- The refusal's next action: delete each listed test, or rewrite it to assert that the removed behavior is gone. Then
+  commit and call `done` again.
+- The agent may write only test files in this step. A frozen test changes only through a re-freeze at `build`.
+- A pass writes no statement. The gate does not repeat the check.
 
 #### `premortem`
 
