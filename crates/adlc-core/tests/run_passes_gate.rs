@@ -6000,6 +6000,39 @@ fn chat_reopen_needs_the_requesting_chats_page_and_binds_the_round() {
     assert_eq!(rounds(&run), 0);
     chat_reopen_host(&server, &certified, "Rename ANSWER to EXPECTED.");
 
+    // A comment removed after the page was shown refuses, and nothing changes.
+    let prompt = ask(
+        &run,
+        "owner-chat",
+        json!({"run":id,"items":["review-comment-61"]}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    server.respond_path(
+        "/repos/example/project/pulls/7/comments?per_page=100&page=1",
+        200,
+        json!([]),
+    );
+    let removed = run.click_as("owner-chat", &prompt, YES, &envs);
+    assert_eq!(
+        removed["refusal"]["code"], "unknown-feedback-item",
+        "{removed}"
+    );
+    assert_eq!(rounds(&run), 0);
+    chat_reopen_host(&server, &certified, "Rename ANSWER to EXPECTED.");
+
+    // A commit pushed to the pull request after the page was shown refuses, and nothing changes.
+    let prompt = ask(
+        &run,
+        "owner-chat",
+        json!({"run":id,"items":["review-comment-61"]}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    chat_reopen_host(&server, &"f".repeat(40), "Rename ANSWER to EXPECTED.");
+    let pushed = run.click_as("owner-chat", &prompt, YES, &envs);
+    assert_eq!(pushed["refusal"]["code"], "head-moved", "{pushed}");
+    assert_eq!(rounds(&run), 0);
+    chat_reopen_host(&server, &certified, "Rename ANSWER to EXPECTED.");
+
     // A declined page changes nothing.
     let prompt = ask(
         &run,

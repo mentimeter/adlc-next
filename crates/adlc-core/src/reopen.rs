@@ -540,6 +540,31 @@ pub(crate) fn reopen_from(
             ),
         });
     }
+    // The statement's subject is HEAD: under the lock, HEAD must still be the certified
+    // commit and the tree must still be clean.
+    if crate::statements::head(repo)? != certified_commit {
+        return Err(match source {
+            Source::Page { .. } => page_stale(),
+            _ => for_owner(
+                "head-moved",
+                "HEAD moved from the certified commit while the reopen was checked, so nothing was signed.",
+                "Check out the run's branch at its certified commit, without new commits, then run adlc-next reopen again.",
+            ),
+        });
+    }
+    if !git::git(&repo.top, &["status", "--porcelain"])?
+        .trim()
+        .is_empty()
+    {
+        return Err(match source {
+            Source::Page { .. } => page_stale(),
+            _ => for_owner(
+                "uncommitted-changes",
+                "The working tree changed while the reopen was checked, so nothing was signed.",
+                "Commit or remove the changes in the working tree, then run adlc-next reopen again.",
+            ),
+        });
+    }
     if let Source::Page { check, .. } = &mut source {
         check(&st)?;
     }

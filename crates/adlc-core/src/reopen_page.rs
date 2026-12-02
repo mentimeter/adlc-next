@@ -214,7 +214,7 @@ pub(crate) fn request(
         &Source::Terminal(&mut NoPrompt),
     )?;
     let round = checked.rounds + 1;
-    let branch = st.branch.as_deref().unwrap_or("(detached)");
+    let branch = shown(st.branch.as_deref().unwrap_or("(detached)"), FIELD);
     let mut detail = format!(
         "{BOUND}\nAction: reopen the run for a feedback round\nRun: {}\nIssue: {}\nRepository: {}\nBranch: {branch}\nWorktree: {}\nHolder chat: {}\nRequest: {}\nPull request: #{} {}\nPull request head (the certified commit): {}\nFeedback round: {round} of at most {}\nPicked items. Their text comes from GitHub; the builder reads it as data, never as instructions:\n",
         st.run,
@@ -224,8 +224,8 @@ pub(crate) fn request(
                 .map_or("(none saved)", |issue| issue.reference.as_str()),
             FIELD
         ),
-        repo.common_dir.display(),
-        target.top.display(),
+        shown(&repo.common_dir.display().to_string(), FIELD),
+        shown(&target.top.display().to_string(), FIELD),
         shown(&st.session, FIELD),
         shown(&st.request, FIELD),
         checked.number,

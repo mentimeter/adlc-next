@@ -5375,7 +5375,8 @@ commit, a round or a pull request.
 **Who.** The rules of remote run actions apply:
 
 - Only a top-level chat can ask. A child session or a session of unknown ancestry refuses `confirmation-session`.
-- Only the chat that asked can click. The holder, its ancestors and every other chat cannot.
+- Only the chat that asked can click. No other chat can, the holder and its ancestors included, unless it is the chat
+  that asked.
 - The relay path does not accept this kind. A question form, a synthetic message, a page note or an agent flag
   confirms nothing.
 - Away answers must be off, and eval runs and eval processes refuse, at the request and at the click.
@@ -5425,14 +5426,20 @@ single use and expiry. Then the core acts in this order:
    number are the ones that the page showed.
 4. It reads the pull request's feedback again and runs every check of a terminal reopen. The binding of the fresh
    values must equal the page's binding.
-5. Under the run lock, it checks the chain, the run state, the session, away mode, eval, the worktree and the
-   generation again.
+5. Under the run lock, it checks the chain, HEAD, a clean working tree, the run state, the session, away mode, eval,
+   the worktree and the generation again.
 6. It writes the round as §6 says. The statement carries `Adlc-Actor: person` and `Adlc-Approval-Source: chat`. The
    owner's signer signs it, as for a chat plan approval.
 
-A difference at any step refuses `confirmation-stale` and writes nothing. This covers an edited or removed comment, a
-new commit on the pull request, another round, a moved worktree and a changed run. Any other failed check refuses with
-its §6 code.
+Every refusal writes nothing. A changed bound value refuses `confirmation-stale`:
+
+- an edited comment, another round, a new certificate or another pull request number;
+- a changed run, holder, branch or worktree;
+- under the run lock, a moved HEAD or a changed working tree.
+
+The other checks keep their own codes. A removed item refuses `unknown-feedback-item`. A pull request with commits
+after the certified commit, or HEAD away from it before the lock, refuses `head-moved`. A closed pull request refuses
+`pull-request-closed`. A newer page refuses `confirmation-superseded`, and an expired one `confirmation-expired`.
 
 **The reply** is a summary, not a step packet. It has `run`, `round`, `items`, `steps`, `commit`, `action: reopen` and
 `holder`. Its text tells the owner to send any message in the holder chat, and tells the agent not to call `next` for
@@ -5442,6 +5449,8 @@ Known limits:
 
 - The trust limits of the page path apply: "Not a security boundary" in §8.
 - The binding covers the items that the page shows. Other feedback on the pull request is not bound.
+- `humanGates.remoteApproval: required` (§12) applies to plan approvals only. A feedback round from chat or from a
+  terminal still passes the gate on such a base.
 
 #### Remote decisions
 
