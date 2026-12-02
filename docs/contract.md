@@ -5613,6 +5613,9 @@ chain.
 - It prints a JSON signature report on stdout first. The local usage check (below) runs after the report.
 - In warn mode, it exits 0 unless the local usage check fails.
 - In enforce mode, it also exits 1 unless every statement is certified.
+- The chain must end with a closing statement, `certificate` or `minimal`. Otherwise the report's summary is
+  `incomplete`, and stderr says so. An empty chain is also `incomplete`.
+- In enforce mode, an `incomplete` summary exits 1, also for an eval chain with `--allow-eval`.
 - An error that prevents a report exits 1 in both modes and names the next action. Examples are bad settings, a
   missing token and a host error. It never turns a failed verification request into a certified report.
 
@@ -5626,6 +5629,11 @@ The local usage check compares each `usage` entry in the verified chain with the
 - When the local evidence ref is present, it must name a commit whose tree holds only a `sha256` tree. That tree must
   hold only regular blobs, each named by 64 lowercase hexadecimal characters.
 - An invalid ref or tree, or a missing or mismatched usage blob, exits 1 in both modes and names the next action.
+- A usage blob is a blob whose JSON has the schema `adlc.usage/1`. A usage blob on the ref that no `usage` entry
+  names is unreferenced. A removed closing statement leaves its usage blob behind.
+- Each unreferenced usage blob is reported on stderr. It exits 1 in enforce mode. In warn mode the exit code is
+  unchanged, because a failed close can also leave one.
+- The check reads blobs up to 1 MiB only. A larger blob is not a usage blob.
 - The check never fetches or writes evidence. The gate does not check usage blobs.
 - The signature report on stdout does not change.
 
@@ -5636,6 +5644,7 @@ The usage check reports one of these results:
 | The local evidence ref is absent | `usage: not checked (no local evidence ref)`, on stderr | Unchanged |
 | All usage blobs match | `usage: checked` | Unchanged |
 | The chain has no usage entries | `usage: no entries` | Unchanged |
+| A usage blob is unreferenced | `usage: unreferenced blob sha256:<hex>`, one line for each | 1 in enforce mode |
 
 #### Trusted programs
 
@@ -9122,6 +9131,8 @@ A signature shows that a statement was not altered. It cannot show that a statem
 every statement it has verified to a place only CI can write. The gate fails when a statement it saw before is gone.
 
 Not built yet: this protection. The gate status comment reports it as not checked.
+
+`verify --chain` covers one case without it. A chain whose tip is not a closing statement is `incomplete` (§7.3).
 
 ## 10. The pull request gate
 

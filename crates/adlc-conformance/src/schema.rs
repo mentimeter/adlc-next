@@ -920,6 +920,7 @@ pub const SPECS: &[Spec] = &[
             req("statements", Ty::StrList),
             opt("head", Ty::Obj),
             opt("usageFixture", Ty::Obj),
+            opt("chainTip", Ty::OneOf(&["closed", "incomplete"])),
             req(
                 "expect",
                 Ty::OneOf(&[
