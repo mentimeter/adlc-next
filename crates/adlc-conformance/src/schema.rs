@@ -1014,6 +1014,65 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "evidence/findings.jsonl",
+        id_prefix: "findings.",
+        fields: &[
+            // A fingerprint's id and bucket.
+            opt("fingerprint", Ty::Obj),
+            opt("expectBucket", Ty::NonEmptyStr),
+            opt("expectId", Ty::NonEmptyStr),
+            // The record rules of the `findings` evidence entry.
+            opt("record", Ty::Obj),
+            opt("valid", Ty::Bool),
+            // The clusters of `learn report` over a window of runs.
+            opt("runs", Ty::List),
+            opt("clusters", Ty::StrList),
+            opt("noisy", Ty::StrList),
+            opt("belowThreshold", Ty::Count),
+        ],
+        check: |v| {
+            let has = |names: &[&str]| names.iter().all(|name| v.get(*name).is_some());
+            let none = |names: &[&str]| names.iter().all(|name| v.get(*name).is_none());
+            let id = ["fingerprint", "expectBucket", "expectId"];
+            let record = ["record", "valid"];
+            let runs = ["runs", "clusters", "noisy", "belowThreshold"];
+            let shapes = [
+                has(&id) && none(&record) && none(&runs),
+                has(&record) && none(&id) && none(&runs),
+                has(&runs) && none(&id) && none(&record),
+            ];
+            if shapes.iter().filter(|shape| **shape).count() != 1 {
+                return Err("a vector has exactly one of: fingerprint with expectBucket and expectId; record with valid; runs with clusters, noisy and belowThreshold".into());
+            }
+            if let Some(fingerprint) = v.get("fingerprint") {
+                check_fields(
+                    fingerprint,
+                    &[
+                        req("kind", Ty::OneOf(&["review", "mutation-survivor"])),
+                        req("category", Ty::NonEmptyStr),
+                        req("path", Ty::NonEmptyStr),
+                        req("check", Ty::Null),
+                        // Folders that hold a package manifest.
+                        opt("packages", Ty::StrList),
+                    ],
+                    "fingerprint",
+                )?;
+            }
+            for run in v["runs"].as_array().into_iter().flatten() {
+                check_fields(
+                    run,
+                    &[
+                        req("ticket", Ty::NonEmptyStr),
+                        req("issue", Ty::NonEmptyStr),
+                        req("fingerprints", Ty::List),
+                    ],
+                    "runs[]",
+                )?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "evidence/statements.jsonl",
         id_prefix: "statements.",
         fields: &[

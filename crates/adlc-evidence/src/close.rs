@@ -7,6 +7,9 @@ use crate::{
 /// The name prefix of rule pack evidence in a closing statement (§9.2).
 pub const RULE_PACK_PREFIX: &str = "pack:";
 
+/// The name of the finding fingerprints entry in a closing statement (§9.2).
+pub const FINDINGS: &str = "findings";
+
 /// Closes a run and reports a log event. Publication failures leave local refs intact.
 pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
     close_run_with_evidence(req, &[])
@@ -175,7 +178,10 @@ fn close(
         || matches!(req.signer, crate::Signer::Eval { .. });
     let evidence = evidence
         .iter()
-        .filter(|entry| entry.name != "usage" && (keep_other || entry.name == "gate-record"))
+        .filter(|entry| {
+            entry.name != "usage"
+                && (keep_other || entry.name == "gate-record" || entry.name == FINDINGS)
+        })
         .chain(evidence.iter().filter(|entry| entry.name == "usage"))
         .cloned()
         .collect();
