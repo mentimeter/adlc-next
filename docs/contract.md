@@ -9060,12 +9060,15 @@ The core denies these forms:
   The writing programs are `cp`, `mv`, `install`, `ln`, `tee`, `dd`, `curl`, `wget`, `tar`, `bsdtar`, `unzip`,
   `rsync`, `scp`, `gh`, `ditto`, `rename`, `truncate`, `sponge`, `sed`, `perl`, `patch`, `rm`, `unlink`, `chmod` and
   `cargo`. `~/`, `$HOME/` and `${HOME}/` count as the home folder, quoted or not. After a `cd` or `pushd`, a
-  writing program that names `adlc-next` or the folder below the home folder counts too. Running the core by its
-  path stays allowed.
+  writing program counts too when the command names the folder below the home folder, or a word whose last part is
+  `adlc-next` or the executable's file name. The folder that `cd` or `pushd` names is not such a word. So a
+  repository folder or a run folder whose path contains `adlc-next` does not count. Running the core by its path
+  stays allowed.
 - A named write to the executable's folder, when that folder is inside the working tree, or inside the main working
   tree of a linked worktree.
-- An `adlc-next` command with a dynamic verb, and a command that names `adlc-next` and `update` that the guard cannot
-  read.
+- An `adlc-next` command with a dynamic verb or a dynamic global option value before the verb, and a command that
+  names `adlc-next` and `update` that the guard cannot read. A literal verb other than `update` with dynamic
+  arguments is not an update. In a run, "Arguments to `adlc-next`" still denies it.
 
 Rules for the denials:
 
@@ -9082,7 +9085,8 @@ The guard denies a dynamic verb, a substitution, or an ambiguous global option v
 still apply.
 
 - For a verb not on the read-only list, the guard denies any non-literal argument. This includes an inherited
-  variable, and a variable with a known value.
+  variable, and a variable with a known value. The denial says "Cannot establish that this adlc-next command avoids
+  a reserved action." For the literal verb `update`, it says "Updating adlc-next is reserved for the owner."
 - Only the early-exit `help`, `--help`, `-h`, `--version` and `-V` options allow simple variable arguments. The
   variable must have no recorded value or an unknown value.
 - Known values that name a reserved action or signing text stay denied.
@@ -9203,7 +9207,8 @@ reads. A proven line is a read in every step. The proof accepts only these forms
 
 - commands joined by `;`, newlines, `&&`, `||`, `|` and `|&`;
 - a command whose program is a literal, unquoted name from the read-only list: `cat`, `grep`, `ls`, `head`, `tail`,
-  `wc`, `echo`, `printf`, `pwd`, `true`, `test`, `[` and `diff`;
+  `wc`, `echo`, `printf`, `pwd`, `true`, `test`, `[`, `diff` and `cut`;
+- a read form of `date` or `sed` ("Read forms"), with literal arguments;
 - a command made only of assignments, such as `f=$(ls)`;
 - `for NAME in WORDS; do LIST; done`, with a separator before `do`;
 - `$NAME`, `${NAME}`, special parameters such as `$?`, and `$(LIST)` in words, also inside double quotes;
@@ -9222,14 +9227,44 @@ The same rules apply to the commands inside each substitution and loop body. The
 - The working folder must resolve to the repository root.
 
 A line that the proof refuses keeps the rule for unknown commands. The signing check runs before the proof. The
-planning steps keep their own rule, which refuses assignments ("Planning steps"). The `tool-before.read-only-*`
-vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
+planning steps accept a proven line only when it has no assignment and no `for` loop ("Planning steps"). The
+`tool-before.read-only-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin
+this rule.
+
+#### Read forms
+
+Some programs only read in some forms. The guard treats these forms like the read-only list, in every step:
+
+| Program | Read form |
+| --- | --- |
+| `date` | Only a `+FORMAT` operand and these options: `-u`, `--utc`, `--universal`, `-R`, `--rfc-email`, `-I`, `-I` or `--iso-8601` with `=date`, `hours`, `minutes`, `seconds` or `ns`, `--rfc-3339=` with `date`, `seconds` or `ns`, and `-d`, `--date`, `-r` or `--reference` with a value. |
+| `sed` | `sed -n LINESp FILE…`, where `LINES` is `N`, `$`, `N,M` or `N,$`. `--quiet` and `--silent` may replace `-n`. No file may start with `-`. |
+
+- Every argument must be literal.
+- `date -s`, `date --set` and a bare `date` operand set the clock. They are not read forms.
+- Other `sed` scripts, such as `w`, `e` and `s///`, are not read forms. Outside the planning steps, `sed` keeps its
+  own rule.
+- A form that is not a read form keeps the rule for unknown commands.
+- The `tool-before.read-form-*` vectors pin these forms.
+
+#### `git fetch`
+
+`git fetch` changes no tracked file, but it writes refs and `FETCH_HEAD` under `.git`. So it is a write, not a read.
+
+- A narrow step, or a step with frozen files, denies it. The denial says "`git fetch` writes refs and `FETCH_HEAD`
+  under `.git`", and names the step's write limit.
+- The next action asks the owner to run `git fetch` in their terminal.
+- In `questions` and `plan-approval`, the denial of "Planning steps" comes first.
+- A fetch into `refs/adlc/` gets the signing denial.
+- The `tool-before.git-fetch-*` vectors pin this rule.
 
 #### Planning steps
 
 In `questions` and `plan-approval`, shell calls may run only programs from the core's read-only list. The scoped
 commit forms are the exception.
 
+- Programs from the read-only list and the read forms ("Read forms") may run. So may a line that "Read-only
+  substitutions and loops" proves, when it has no assignment and no `for` loop.
 - Known read-only Git commands may run. For `git worktree`, only `list` is read-only. `git branch --show-current`
   and `git branch --list` are read-only too. Git can run configured helpers even for inspection, so this is not a
   sandbox.
@@ -9398,8 +9433,9 @@ The signing check accepts these limits. The limit vectors live in
 `gh pr view`, `list`, `status`, `diff` and `checks` have no known local writes in any step. `gh issue view`, `list`
 and `status` have none either. A `gh api` read of one issue or pull request has none either.
 
-- A `gh api` read names exactly one endpoint: `repos/OWNER/REPO/issues/N`, `repos/OWNER/REPO/pulls/N`, or one of
-  them followed by `/comments`.
+- A `gh api` read names exactly one endpoint: `repos/OWNER/REPO/issues/N` or `repos/OWNER/REPO/pulls/N`. One of
+  these parts may follow: `/comments`, `/events` or `/timeline`, and for a pull request also `/files` or
+  `/commits`.
   - `OWNER` and `REPO` are plain names of letters, digits, `.`, `_` and `-`, or the `{owner}` and `{repo}`
     placeholders. `N` is digits. One leading `/` is accepted.
   - A query, a fragment, an escape such as `%2F`, a dot segment, a full URL and `graphql` stay unknown.

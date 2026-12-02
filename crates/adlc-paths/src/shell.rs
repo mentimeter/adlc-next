@@ -387,7 +387,7 @@ pub fn core_update_denial(command: &str) -> Option<CoreUpdateDenial> {
     let markers = update_markers(command);
     if state.update || pty_update(command) {
         Some(CoreUpdateDenial::Update)
-    } else if state.variable_verb
+    } else if state.unknown_verb
         || markers && (state.parse_error || state.too_deep || state.hidden_code)
     {
         Some(CoreUpdateDenial::Unreadable)
@@ -1653,6 +1653,8 @@ struct SigningRead {
     completion: bool,
     mcp: bool,
     variable_verb: bool,
+    /// The `adlc-next` verb, or a global option value before it, is not literal.
+    unknown_verb: bool,
     parse_error: bool,
     hidden_code: bool,
     too_deep: bool,
@@ -1670,7 +1672,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
     reserved.then(|| {
         if state.too_deep {
             SigningDenial::TooDeep
-        } else if state.variable_verb {
+        } else if state.variable_verb && !state.update {
             SigningDenial::VariableVerb
         } else if state.stop {
             SigningDenial::Stop
@@ -2000,10 +2002,13 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
                             "help" | "--help" | "-h" | "--version" | "-V"
                         )
                 });
-                if args[..args.len() - verb.len()]
+                // A dynamic verb or global option value may hide `update`.
+                // A literal verb with dynamic arguments is an update only when the verb is `update`.
+                let unknown_verb = args[..args.len() - verb.len()]
                     .iter()
                     .any(|word| word.literal().is_err())
-                    || verb.first().is_some_and(|word| word.literal().is_err())
+                    || verb.first().is_some_and(|word| word.literal().is_err());
+                if unknown_verb
                     || (!read_only && args.iter().any(|word| word.literal().is_err()))
                     || args.iter().any(|word| {
                         word.text.contains(HIDDEN_WORD)
@@ -2028,6 +2033,10 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
                     })
                 {
                     state.variable_verb = true;
+                    state.unknown_verb |= unknown_verb;
+                    state.update |= !unknown_verb
+                        && verb.first().is_some_and(|word| word.text == "update")
+                        && !adlc_command_help(args);
                     return true;
                 }
                 if verb.first().is_some_and(|word| word.text == "stop")
@@ -3683,6 +3692,8 @@ pub(crate) fn read_only_programs(command: &str) -> bool {
             return false;
         };
         READ_ONLY.contains(&name)
+            || (READ_ONLY_FORMS.contains(&name)
+                && literal_texts(&words[1..]).is_some_and(|texts| reads_only(name, &texts)))
             || (name == "git" && planning_git_read(words))
             || (name == "adlc-next" && adlc_help_or_version(&words[1..]))
     })
@@ -8218,8 +8229,74 @@ pub(crate) fn has_drive(text: &str) -> bool {
 
 /// Programs that only read.
 pub(crate) const READ_ONLY: &[&str] = &[
-    "cat", "grep", "ls", "head", "tail", "wc", "echo", "printf", "pwd", "true", "test", "[", "diff",
+    "cat", "grep", "ls", "head", "tail", "wc", "echo", "printf", "pwd", "true", "test", "[",
+    "diff", "cut",
 ];
+
+/// Programs that only read in some forms: [`reads_only`] checks their arguments.
+pub(crate) const READ_ONLY_FORMS: &[&str] = &["date", "sed"];
+
+/// Whether a program from [`READ_ONLY`] or [`READ_ONLY_FORMS`] only reads with these literal arguments.
+pub(crate) fn reads_only(program: &str, args: &[&str]) -> bool {
+    match program {
+        "date" => date_reads(args),
+        "sed" => sed_prints(args),
+        _ => READ_ONLY.contains(&program),
+    }
+}
+
+/// `date` that only prints: a `+FORMAT` and options that choose the time or its form. A bare operand
+/// and `-s`/`--set` set the clock, and every other option stays unknown.
+fn date_reads(args: &[&str]) -> bool {
+    let mut words = args.iter();
+    while let Some(&text) = words.next() {
+        let valued = matches!(text, "-d" | "--date" | "-r" | "--reference");
+        if valued {
+            if words.next().is_none() {
+                return false;
+            }
+            continue;
+        }
+        let iso = |spec: &str| matches!(spec, "date" | "hours" | "minutes" | "seconds" | "ns");
+        let reads = text.starts_with('+')
+            || matches!(
+                text,
+                "-u" | "--utc" | "--universal" | "-R" | "--rfc-email" | "-I" | "--iso-8601"
+            )
+            || text.strip_prefix("-I").is_some_and(iso)
+            || text.strip_prefix("--iso-8601=").is_some_and(iso)
+            || text
+                .strip_prefix("--rfc-3339=")
+                .is_some_and(|spec| matches!(spec, "date" | "seconds" | "ns"))
+            || text.starts_with("--date=")
+            || text.starts_with("--reference=");
+        if !reads {
+            return false;
+        }
+    }
+    true
+}
+
+/// `sed -n 'LINESp' FILE…`: print a line or a range of lines. `LINES` is `N`, `$`, `N,M` or `N,$`. Every
+/// other script can write or run a program (`w`, `e`, `s///w`), so it stays unknown.
+fn sed_prints(args: &[&str]) -> bool {
+    let [quiet, script, files @ ..] = args else {
+        return false;
+    };
+    let line =
+        |part: &str| part == "$" || (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    let lines = script
+        .strip_suffix('p')
+        .is_some_and(|range| match range.split_once(',') {
+            Some((from, to)) => from != "$" && line(from) && line(to),
+            None => line(range),
+        });
+    matches!(*quiet, "-n" | "--quiet" | "--silent")
+        && lines
+        && files
+            .iter()
+            .all(|file| !file.is_empty() && !file.starts_with('-'))
+}
 
 /// Used only after program_targets accepts this runner's subcommand.
 fn is_runner(program: &str) -> bool {
@@ -8668,6 +8745,45 @@ mod gh_tests {
     use super::*;
 
     #[test]
+    fn read_forms_only_read() {
+        for (program, args) in [
+            ("date", &[][..]),
+            ("date", &["-u", "+%s"]),
+            ("date", &["-d", "2026-01-01", "+%F"]),
+            ("date", &["--iso-8601=seconds"]),
+            ("date", &["-Iminutes", "--utc"]),
+            ("date", &["--rfc-3339=ns"]),
+            ("date", &["-r", "Cargo.toml"]),
+            ("sed", &["-n", "10,20p", "a.txt"]),
+            ("sed", &["-n", "$p", "a.txt"]),
+            ("sed", &["--quiet", "5,$p", "a.txt", "b.txt"]),
+            ("sed", &["-n", "3p"]),
+            ("cut", &["-d:", "-f1", "a.txt"]),
+        ] {
+            assert!(reads_only(program, args), "{program} {args:?}");
+        }
+        for (program, args) in [
+            ("date", &["-s", "2020-01-01"][..]),
+            ("date", &["--set=2020-01-01"]),
+            ("date", &["0101"]),
+            ("date", &["-d"]),
+            ("date", &["-f", "dates.txt"]),
+            ("date", &["-Ifoo"]),
+            ("sed", &["10,20p", "a.txt"]),
+            ("sed", &["-n", "s/a/b/p", "a.txt"]),
+            ("sed", &["-n", "1w", "a.txt"]),
+            ("sed", &["-n", "1,5w out.txt", "a.txt"]),
+            ("sed", &["-n", "$,3p", "a.txt"]),
+            ("sed", &["-n", "p", "a.txt"]),
+            ("sed", &["-n", "1p", "-i", "a.txt"]),
+            ("sed", &["-i", "-n", "1p", "a.txt"]),
+            ("node", &["a.js"]),
+        ] {
+            assert!(!reads_only(program, args), "{program} {args:?}");
+        }
+    }
+
+    #[test]
     fn pull_request_commands_have_no_local_targets() {
         for command in ["view", "list", "status", "diff", "checks"] {
             let shell = format!("gh pr {command}");
@@ -8931,6 +9047,11 @@ mod gh_tests {
     }
 }
 
+/// The texts of the words when every word is literal.
+fn literal_texts(words: &[Word]) -> Option<Vec<&str>> {
+    words.iter().map(|word| word.literal().ok()).collect()
+}
+
 fn adlc_command_help(args: &[Word]) -> bool {
     matches!(args, [verb, flag]
         if verb.literal().is_ok_and(|text| !text.is_empty() && !text.starts_with('-'))
@@ -9149,6 +9270,7 @@ fn program_targets(
         // These forms exit before eval setup or any run action.
         "adlc-next" if adlc_help_or_version(args) => Ok(Vec::new()),
         read_only if READ_ONLY.contains(&read_only) => Ok(Vec::new()),
+        "date" if literal_texts(args).is_some_and(|texts| date_reads(&texts)) => Ok(Vec::new()),
         other => Err(other.to_string()),
     }
 }
@@ -9324,9 +9446,11 @@ fn accept_header(value: &str) -> bool {
     })
 }
 
-/// `repos/OWNER/REPO/issues/N`, `.../pulls/N`, or either with `/comments`.
-/// The owner and repository are plain names or the `{owner}` and `{repo}`
-/// placeholders. No query, fragment, escape or dot segment is accepted.
+/// `repos/OWNER/REPO/issues/N` or `.../pulls/N`, alone or with one part that
+/// lists what belongs to it: `comments`, `events` or `timeline`, and for a pull
+/// request also `files` or `commits`. The owner and repository are
+/// plain names or the `{owner}` and `{repo}` placeholders. No query, fragment,
+/// escape or dot segment is accepted.
 fn gh_api_read_endpoint(endpoint: &str) -> bool {
     let path = endpoint.strip_prefix('/').unwrap_or(endpoint);
     let name = |part: &str, placeholder: &str| {
@@ -9339,11 +9463,22 @@ fn gh_api_read_endpoint(endpoint: &str) -> bool {
     };
     let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
     match path.split('/').collect::<Vec<_>>().as_slice() {
-        ["repos", owner, repo, "issues" | "pulls", n, tail @ ..] => {
+        [
+            "repos",
+            owner,
+            repo,
+            kind @ ("issues" | "pulls"),
+            n,
+            tail @ ..,
+        ] => {
             name(owner, "{owner}")
                 && name(repo, "{repo}")
                 && number(n)
-                && matches!(tail, [] | ["comments"])
+                && match tail {
+                    [] | ["comments" | "events" | "timeline"] => true,
+                    ["files" | "commits"] => *kind == "pulls",
+                    _ => false,
+                }
         }
         _ => false,
     }
