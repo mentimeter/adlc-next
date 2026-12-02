@@ -385,3 +385,53 @@ fn config_lint_ignore_covers_json_and_needs_a_reason_and_a_narrow_glob() {
     );
     refusal(check(&s), "unknown rule `no-such-rule`");
 }
+
+/// Write `packs` into the scenario config, commit it and make that commit the run base.
+fn with_base_packs(s: &Scenario, packs: Value) {
+    let path = s.top.join(".adlc/config.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["packs"] = packs;
+    std::fs::write(&path, config.to_string()).unwrap();
+    support::commit(&s.top);
+    adlc_packs::changes::record_base(&s.top, &s.state).unwrap();
+}
+
+#[test]
+fn a_lint_pack_that_the_base_leaves_out_does_not_run() {
+    let s = scenario(false);
+    with_base_packs(&s, json!({"use": ["accessibility", "rust-lint"]}));
+    write(&s, "src/sample.ts", "eval(source);\n");
+    assert_eq!(check(&s), Verdict::Pass);
+}
+
+#[test]
+fn a_rule_that_the_base_turns_off_does_not_run_and_the_other_rules_do() {
+    let s = scenario(false);
+    with_base_packs(
+        &s,
+        json!({"use": ["accessibility", "rust-lint", "typescript-lint"],
+            "off": [{"rule": "typescript-lint/code-from-string",
+                "reason": "This fixture evaluates trusted generated expressions only"}]}),
+    );
+    write(&s, "src/sample.ts", "eval(source);\n");
+    assert_eq!(check(&s), Verdict::Pass);
+    // The same file with a disable comment still meets the rules that stay on.
+    write(&s, "src/sample.ts", "/* eslint-disable */\neval(source);\n");
+    refusal(check(&s), "lint-off-blanket");
+}
+
+#[test]
+fn a_rule_turned_off_only_in_the_working_tree_still_runs() {
+    let s = scenario(false);
+    with_base_packs(
+        &s,
+        json!({"use": ["accessibility", "rust-lint", "typescript-lint"]}),
+    );
+    let path = s.top.join(".adlc/config.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["packs"]["off"] = json!([{"rule": "typescript-lint/code-from-string",
+        "reason": "This fixture evaluates trusted generated expressions only"}]);
+    std::fs::write(&path, config.to_string()).unwrap();
+    write(&s, "src/sample.ts", "eval(source);\n");
+    refusal(check(&s), "code-from-string");
+}

@@ -76,15 +76,9 @@ pub(crate) fn instructions_for(spec: &ReviewerSpec, data: TestsData, lint_ignore
     } else {
         prompt(spec).to_string()
     };
-    if let Some(pack) = &spec.rule_pack {
+    if let Some(prose) = pack_prose(spec) {
         text.push('\n');
-        text.push_str(
-            PACKS
-                .iter()
-                .find(|(name, _)| *name == format!("{pack}.md"))
-                .expect("validated rule pack")
-                .1,
-        );
+        text.push_str(prose);
     }
     if !data.visual_changes {
         // The rule is its own paragraph or a sentence inside one.
@@ -99,6 +93,25 @@ pub(crate) fn instructions_for(spec: &ReviewerSpec, data: TestsData, lint_ignore
             .replace(&format!("{LINT_IGNORES_RULE} "), "");
     }
     text
+}
+/// The prose of the built-in rule pack that `spec` names, if any.
+fn pack_prose(spec: &ReviewerSpec) -> Option<&'static str> {
+    let pack = spec.rule_pack.as_ref()?;
+    Some(
+        PACKS
+            .iter()
+            .find(|(name, _)| *name == format!("{pack}.md"))
+            .expect("validated rule pack")
+            .1,
+    )
+}
+/// `text` without the prose of the rule pack that `spec` names, for a run whose pack choice
+/// leaves that pack out (contract §11.2, "Choosing rule packs").
+pub(crate) fn without_pack_prose(spec: &ReviewerSpec, text: &str) -> String {
+    match pack_prose(spec) {
+        Some(prose) => text.replacen(&format!("\n{prose}"), "", 1),
+        None => text.to_string(),
+    }
 }
 pub fn validate() -> Result<()> {
     let mut ids = BTreeSet::new();

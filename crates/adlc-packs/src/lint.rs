@@ -51,12 +51,22 @@ fn asset(pack: &Pack, file: &str) -> Result<&'static [u8], PackError> {
         .ok_or_else(|| error(format!("Pack `{}` has no embedded `{file}`.", pack.id)))
 }
 
-pub(crate) fn document(pack: &Pack, file: &str) -> Result<Doc, PackError> {
-    Ok(Doc {
+/// The lint document `file` of the built-in `pack`, as the run's pack `choice` runs it.
+///
+/// `None` when the choice leaves the `<pack>-lint` rule pack out. The rules that `packs.off`
+/// turns off are not in the document.
+pub(crate) fn document(
+    pack: &Pack,
+    file: &str,
+    choice: &crate::rule_packs::Choice,
+) -> Result<Option<Doc>, PackError> {
+    let text = std::str::from_utf8(asset(pack, file)?).map_err(|e| error(e.to_string()))?;
+    let Some(text) = choice.lint_text(&format!("{}-lint", pack.id), text)? else {
+        return Ok(None);
+    };
+    Ok(Some(Doc {
         source: format!("{}/{file}", pack.id),
-        text: std::str::from_utf8(asset(pack, file)?)
-            .map_err(|e| error(e.to_string()))?
-            .into(),
+        text: text.into_owned(),
         files: pack.files.clone(),
         grammars: pack
             .grammars
@@ -69,7 +79,7 @@ pub(crate) fn document(pack: &Pack, file: &str) -> Result<Doc, PackError> {
                 })
             })
             .collect::<Result<_, PackError>>()?,
-    })
+    }))
 }
 
 fn load(
@@ -420,21 +430,24 @@ fn run_files_inner(
     ))
 }
 
-/// Read the reviewed object tree, never a working file or a run-folder report.
+/// Read the reviewed object tree, never a working file or a run-folder report. It uses the
+/// recommended set of rule packs.
 pub fn for_review(
     top: &Path,
     tree: &str,
     files: &[(String, BTreeSet<usize>)],
 ) -> Result<Report, PackError> {
-    for_review_with(top, tree, files, vec![])
+    for_review_with(top, tree, files, vec![], &crate::rule_packs::choice(None)?)
 }
 
-/// [`for_review`] with more documents, such as the team lint rules of the run base.
+/// [`for_review`] with more documents, such as the team lint rules of the run base, and the
+/// run base's pack `choice`.
 pub fn for_review_with(
     top: &Path,
     tree: &str,
     files: &[(String, BTreeSet<usize>)],
     extra: Vec<Doc>,
+    choice: &crate::rule_packs::Choice,
 ) -> Result<Report, PackError> {
     if ![40, 64].contains(&tree.len()) || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(PackError::new(
@@ -477,7 +490,7 @@ pub fn for_review_with(
         if inputs.iter().any(|i| pack.owns(&i.path)) {
             for check in &pack.static_checks {
                 if let Some(file) = &check.lint {
-                    docs.push(document(pack, file)?);
+                    docs.extend(document(pack, file, choice)?);
                 }
             }
         }
@@ -501,6 +514,25 @@ pub fn for_review_with(
         };
     let path_ignores = config_ignores(config.as_deref(), &known)?;
     Ok(linter.lint_with(&inputs, &known, &Limits::default(), &path_ignores))
+}
+
+/// The rules that `choice` turns off in a built-in lint pack that owns one of `paths`. The
+/// review packet names them, so reviewers see each check that did not run.
+pub fn off_for_paths<'a>(
+    choice: &'a crate::rule_packs::Choice,
+    paths: &[&str],
+) -> Result<Vec<&'a crate::rule_packs::RuleOff>, PackError> {
+    let packs = manifest::builtin()?;
+    Ok(choice
+        .off
+        .iter()
+        .filter(|entry| {
+            let pack = entry.rule.split_once('/').map_or("", |(pack, _)| pack);
+            packs.iter().any(|owner| {
+                format!("{}-lint", owner.id) == pack && paths.iter().any(|path| owner.owns(path))
+            })
+        })
+        .collect())
 }
 
 pub(crate) fn failure(report: &Report) -> Option<String> {

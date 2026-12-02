@@ -41,7 +41,7 @@ pub use chain::{
     check_statements, checked_chain, closed_tip, closing, entry_signals, eval_tip, read_chain,
 };
 pub use close::{
-    RULE_PACK_PREFIX, close_run, close_run_with_evidence, close_run_with_packs,
+    RULE_OFF_PREFIX, RULE_PACK_PREFIX, close_run, close_run_with_evidence, close_run_with_packs,
     close_run_with_usage,
 };
 pub use evidence::{

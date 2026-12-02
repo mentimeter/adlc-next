@@ -89,7 +89,17 @@ which holds every built-in rule pack that is not opt-in:
 - A repository without `packs` gets the same set.
 - A run reads `packs` from the base branch. A change to the list applies only to later runs.
 - The certificate names each active pack and the digest of its data.
-- Turning off a pack or one rule is not built yet. [Contract §11.2](contract.md#112-rule-pack) has the exact rules.
+- Leave a pack out of `use` to turn it off. Its lint rules do not run, and reviewers do not get its prose.
+- Turn off one lint rule with `off` and a reason:
+
+  ```json
+  { "packs": { "use": ["accessibility", "rust-lint", "typescript-lint"],
+      "off": [{ "rule": "typescript-lint/sql-all-columns", "reason": "Our generated SQL layer pins every selected column" }] } }
+  ```
+
+- The certificate records each rule that is off, with its reason. The review packet shows it to reviewers.
+- An organisation policy can lock a pack on. A locked pack cannot be left out, and none of its rules can be off.
+- [Contract §11.2](contract.md#112-rule-pack) has the exact rules.
 
 The `storybook` pack is opt-in, so it is not in the recommended set. It checks that each changed component has a
 story, and that the stories build and pass their tests. Add it to `use` and set its commands:

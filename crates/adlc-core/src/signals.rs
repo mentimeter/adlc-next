@@ -3644,13 +3644,22 @@ mod planted_tests {
     fn rule_packs_refuse_an_invalid_base_choice() {
         let repo = fixture::Repo::new();
         std::fs::create_dir(repo.0.join(".adlc")).unwrap();
-        let base = repo.commit(".adlc/config.json", r#"{"packs":{"use":["rust-lint"]}}"#);
+        let base = repo.commit(
+            ".adlc/config.json",
+            r#"{"packs":{"use":["rust-lint"],"off":[{"rule":"rust-lint/nesting-limit"}]}}"#,
+        );
         let error = rule_packs_at(&repo.0, Some(&base)).unwrap_err();
         assert_eq!(error.code, "config");
-        assert!(
-            error.message.contains("leaves out `accessibility`"),
-            "{error:?}"
+        assert!(error.message.contains("needs a reason"), "{error:?}");
+        assert_eq!(
+            check_rule_packs_at(&repo.0, &base).unwrap_err().code,
+            "config"
         );
+        // A use list without a recommended pack is valid. That pack does not run.
+        let base = repo.commit(".adlc/config.json", r#"{"packs":{"use":["rust-lint"]}}"#);
+        let choice = rule_packs_at(&repo.0, Some(&base)).unwrap();
+        let ids: Vec<_> = choice.packs.iter().map(|pack| pack.id.as_str()).collect();
+        assert_eq!(ids, ["rust-lint"]);
     }
 
     #[test]

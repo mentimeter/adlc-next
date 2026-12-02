@@ -180,6 +180,10 @@ pub struct Packet {
     pub review_findings: Vec<crate::findings::Finding>,
     #[serde(default, skip_serializing_if = "Lint::is_empty")]
     pub lint: Lint,
+    /// The built-in rule packs that the run base's choice leaves out. Their reviewer prose is
+    /// not in the instructions. The packet data does not hold it.
+    #[serde(skip)]
+    pub(crate) inactive_packs: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -219,9 +223,18 @@ impl Lint {
         tree: &str,
         files: &[(String, BTreeSet<usize>)],
         team: Vec<adlc_packs::team_lint::Doc>,
+        choice: &adlc_packs::rule_packs::Choice,
     ) -> Result<Self> {
-        let report =
-            adlc_packs::lint::for_review_with(top, tree, files, team).map_err(|e| e.to_string())?;
+        let report = adlc_packs::lint::for_review_with(top, tree, files, team, choice)
+            .map_err(|e| e.to_string())?;
+        // Each rule that the run base turns off in a lint pack of a reviewed file. It comes
+        // first, and the cap never cuts it.
+        let paths: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
+        let off: Vec<Value> = adlc_packs::lint::off_for_paths(choice, &paths)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|entry| json!({"kind":"pack-off","rule":scrub(&entry.rule),"reason":reason(&entry.reason)}))
+            .collect();
         let mut ignores: Vec<_> = report
             .ignores
             .into_iter()
@@ -277,7 +290,13 @@ impl Lint {
             .filter(|f| f.severity == adlc_packs::lint::Severity::Advice)
             .map(|f| json!({"rule":f.rule,"path":f.path,"line":f.line,"message":f.message}))
             .collect();
-        let ignore_limit = 200.max(ignores.iter().take_while(|i| run_data_ignore(i)).count());
+        let mut ignores: Vec<Value> = off.into_iter().chain(ignores).collect();
+        let ignore_limit = 200.max(
+            ignores
+                .iter()
+                .take_while(|i| i["kind"] == "pack-off" || run_data_ignore(i))
+                .count(),
+        );
         let ignores_more = ignores.len().saturating_sub(ignore_limit);
         let advice_more = advice.len().saturating_sub(200);
         ignores.truncate(ignore_limit);
@@ -707,10 +726,12 @@ impl Packet {
         rules.notices.extend(control_notices);
         // External packs add reviewer prose after the controls are read, so pack prose never
         // holds a rule control (§11.2, "External rule packs").
-        let packs = crate::external::base_packs(top, base)?;
+        let choice = crate::external::base_choice(top, base)?
+            .map_err(|e| format!("{} {}", e.message, e.next))?;
+        let packs = &choice.external;
         rules
             .guides
-            .extend(crate::external::reviewer_guides(&packs, &guide_paths));
+            .extend(crate::external::reviewer_guides(packs, &guide_paths));
         rules.notices.extend(
             packs
                 .iter()
@@ -734,7 +755,14 @@ impl Packet {
         let team =
             adlc_packs::team_lint::for_paths(top, base, &guide_paths).map_err(|e| e.to_string())?;
         rules.notices.extend(team.notices);
-        let lint = Lint::build(top, to, &lint_files, team.docs)?;
+        let lint = Lint::build(top, to, &lint_files, team.docs, &choice)?;
+        // Reviewers get the prose of a built-in pack only while the run base keeps it active.
+        let inactive_packs = adlc_packs::rule_packs::builtin()
+            .map_err(|e| e.to_string())?
+            .iter()
+            .filter(|pack| !choice.is_active(&pack.id))
+            .map(|pack| pack.id.clone())
+            .collect();
         Ok(Self {
             round,
             from: from.into(),
@@ -756,6 +784,7 @@ impl Packet {
             controls,
             review_findings: vec![],
             lint,
+            inactive_packs,
         })
     }
     pub fn render(&self) -> Result<String> {

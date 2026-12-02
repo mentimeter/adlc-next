@@ -1244,6 +1244,7 @@ fn lint_new_tests(
     check_deadline()?;
     let overrides = config::static_checks(ctx.top, packs)?;
     let resolver = Resolver::new(ctx.top, base, &overrides);
+    let choice = crate::rule_packs::at_base(ctx.top, base)?;
     let mut selected = Vec::new();
     let mut hash = Sha256::new();
     lint_key_part(&mut hash, crate::binary_version().as_bytes());
@@ -1264,7 +1265,7 @@ fn lint_new_tests(
             if let Some(file) = &check.lint {
                 let key = format!("{}/{}", pack.id, check.id);
                 let source = resolver.resolve(&key, check).source;
-                docs.extend(crate::steps::test_lint_docs(pack, file, source)?);
+                docs.extend(crate::steps::test_lint_docs(pack, file, source, &choice)?);
             }
         }
         for doc in &docs {

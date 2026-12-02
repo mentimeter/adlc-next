@@ -873,6 +873,73 @@ fn closing_statement_names_the_recommended_rule_packs_without_pack_config() {
     }
 }
 
+#[test]
+fn closing_statement_records_each_rule_turned_off_at_the_base_with_its_reason() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    let reason = "Our generated SQL layer already pins every selected column";
+    repo.commit(
+        ".adlc/config.json",
+        &json!({"signing": {"mode": "unsigned"}, "packs": {"use": ["rust-lint", "typescript-lint"],
+            "off": [{"rule": "typescript-lint/sql-all-columns", "reason": reason}]}})
+        .to_string(),
+    );
+    let engine = Engine::new(
+        repo.0.clone(),
+        StepTable::new(vec![Step {
+            id: "no-write",
+            instruction: "Call done.",
+            may_write: &[],
+            why: "Exercise a run that turns a pack and a rule off.",
+            check: |_| Outcome::Pass,
+            dispatch: None,
+        }])
+        .unwrap(),
+    );
+    let run = ask(&engine, "start")["run"].as_str().unwrap().to_string();
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let st: Value = serde_json::from_str(&git(
+        &repo.0,
+        &["show", &format!("refs/adlc/cert/{run}:statement.json")],
+    ))
+    .unwrap();
+    let entries = st["predicate"]["evidence"].as_array().unwrap();
+    let names: Vec<&str> = entries
+        .iter()
+        .filter_map(|entry| entry["name"].as_str())
+        .filter(|name| name.starts_with("pack:") || name.starts_with("rule-off:"))
+        .collect();
+    // accessibility is left out, so it is not named.
+    assert_eq!(
+        names,
+        [
+            "pack:rust-lint",
+            "pack:typescript-lint",
+            "rule-off:typescript-lint/sql-all-columns"
+        ]
+    );
+    let entry = entries
+        .iter()
+        .find(|entry| entry["name"] == "rule-off:typescript-lint/sql-all-columns")
+        .unwrap();
+    let hex = entry["digest"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("sha256:")
+        .unwrap();
+    let evidence = format!("refs/adlc/evidence/{}/{run}", adlc_evidence::shard(&run));
+    let stored: Value = serde_json::from_str(&git(
+        &repo.0,
+        &["show", &format!("{evidence}:sha256/{hex}")],
+    ))
+    .unwrap();
+    assert_eq!(
+        stored,
+        json!({"schema": "adlc.rule-off/1", "rule": "typescript-lint/sql-all-columns", "reason": reason})
+    );
+}
+
 /// The synthetic example pack of the test fixtures. It holds no real rules.
 fn example_pack_files() -> std::collections::BTreeMap<String, Vec<u8>> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
