@@ -100,20 +100,40 @@ pub struct ApprovalEvidence<'a> {
     /// The `approved-checks` digest: the Appendix checks frozen at approval.
     /// Approvals written before this entry existed have none.
     pub checks: Option<&'a str>,
+    /// The `remote-decision` digest of a remote approval: the SHA-256 of the record that
+    /// holds the owner's signed decision (contract §9.3).
+    pub remote: Option<&'a str>,
 }
 
-/// Reads a plan approval's evidence. It is exactly `[approved-plan]` or
-/// `[approved-plan, approved-checks]`, in that order. Any other shape gives none.
+/// The evidence name of a remote approval's decision record.
+pub const REMOTE_DECISION_EVIDENCE: &str = "remote-decision";
+
+/// Reads a plan approval's evidence. It is exactly `[approved-plan]`,
+/// `[approved-plan, approved-checks]` or `[approved-plan, approved-checks,
+/// remote-decision]`, in that order. Any other shape gives none.
 pub fn approval_evidence(evidence: &[EvidenceRef]) -> Option<ApprovalEvidence<'_>> {
     match evidence {
         [plan] if plan.name == "approved-plan" => Some(ApprovalEvidence {
             plan: &plan.digest,
             checks: None,
+            remote: None,
         }),
         [plan, checks] if plan.name == "approved-plan" && checks.name == "approved-checks" => {
             Some(ApprovalEvidence {
                 plan: &plan.digest,
                 checks: Some(&checks.digest),
+                remote: None,
+            })
+        }
+        [plan, checks, remote]
+            if plan.name == "approved-plan"
+                && checks.name == "approved-checks"
+                && remote.name == REMOTE_DECISION_EVIDENCE =>
+        {
+            Some(ApprovalEvidence {
+                plan: &plan.digest,
+                checks: Some(&checks.digest),
+                remote: Some(&remote.digest),
             })
         }
         _ => None,

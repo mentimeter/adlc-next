@@ -10,6 +10,7 @@ mod diff;
 pub mod gates;
 pub mod grants;
 pub mod judge;
+pub mod remote;
 pub mod reviewers;
 mod rules;
 pub mod steps;

@@ -478,10 +478,15 @@ impl Engine {
                 } else {
                     run(announce)
                 };
-                match result {
+                let mut reply = match result {
                     Ok(reply) => reply,
                     Err(refusal) => refusal.to_json(),
+                };
+                let remote = crate::remote_decision::take_notices();
+                if !remote.is_empty() && reply.is_object() {
+                    reply["remoteDecisions"] = Value::Array(remote);
                 }
+                reply
             })
         })
     }
@@ -761,6 +766,19 @@ impl Engine {
             refusal
         })?;
         let dir = state::run_dir(&repo.common_dir, &st.run);
+        // An owner's signed decision from another machine acts before the run lock is
+        // taken here, because it takes the lock itself (contract §7.2, "Remote decisions").
+        if matches!(op, "next" | "done" | "status")
+            && self.eval.is_none()
+            && crate::remote_decision::pickup(&repo, &st)
+        {
+            return Ok(json!({
+                "ok": true,
+                "run": st.run,
+                "status": "archived",
+                "text": "The owner's signed remote decision archived this run. Start new work only when the owner asks.",
+            }));
+        }
         if op == "approve" {
             let result = (|| {
                 if self.eval.is_some() || st.eval {
@@ -4624,6 +4642,22 @@ impl Engine {
             }
         } else if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
             packet["approvalPrompt"] = prompt;
+        }
+        if step == "plan-approval"
+            && !st.eval
+            && st.status == RunStatus::Open
+            && packet.get("approvalPage").is_none()
+            && packet.get("approvalPrompt").is_none()
+            && !crate::remote_decision::chat_approval(st)
+            && st.questions.iter().any(|q| q.id.starts_with("approval-"))
+            && let Some(elsewhere) = crate::remote_decision::approve_elsewhere(repo, st)
+        {
+            let instruction = packet["instruction"].as_str().unwrap_or_default();
+            packet["instruction"] = json!(format!(
+                "{instruction} {}",
+                elsewhere["text"].as_str().unwrap_or_default()
+            ));
+            packet["approveElsewhere"] = elsewhere;
         }
         if let Some(page) = question_page {
             packet["questionPage"] = page;

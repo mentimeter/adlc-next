@@ -264,6 +264,21 @@ pub(crate) fn check(
         &report_name,
         &mut violations,
     );
+    // A remote approval counts only when its owner's signed decision holds against the
+    // trusted base (contract §10, "Remote approvals").
+    if !eval {
+        remote_approvals(
+            reader,
+            top,
+            id,
+            &statements,
+            &entries,
+            policy,
+            host,
+            &report_name,
+            &mut violations,
+        );
+    }
     let scope = grant.as_ref().map(|(_, grant)| grant);
     let allow_policy = !eval
         && policy
@@ -783,6 +798,119 @@ fn run_grant(
         Err(reason) => {
             violations.push(fail(&reason));
             None
+        }
+    }
+}
+
+/// Checks each plan approval that came from a remote decision: its source and its
+/// `remote-decision` evidence go together, the decision's signature verifies with a key in
+/// the trusted base's `humanGates.grantKeys`, and the decision binds to this repository,
+/// this run, the approved plan and checks, and the statement's time. Each decision counts
+/// once in the chain. Any doubt is a violation.
+#[allow(clippy::too_many_arguments)]
+fn remote_approvals(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statements: &[Statement],
+    entries: &[(String, Vec<u8>)],
+    policy: &BasePolicy,
+    host: &dyn HostVerifier,
+    report_name: &dyn Fn(&str) -> String,
+    violations: &mut Vec<String>,
+) {
+    use adlc_signals::remote::{self, Action, Expected, RECORD_SCHEMA, Record};
+    let mut used: Vec<String> = Vec::new();
+    for (statement, (sha, _)) in statements.iter().zip(entries) {
+        if statement.predicate.step != "plan-approval" {
+            continue;
+        }
+        let source = adlc_evidence::approval_source(top, sha).ok().flatten();
+        let evidence = adlc_evidence::approval_evidence(&statement.predicate.evidence);
+        let remote_source = source == Some(adlc_evidence::ApprovalSource::Remote);
+        let remote_evidence = evidence.is_some_and(|evidence| evidence.remote.is_some())
+            || statement
+                .predicate
+                .evidence
+                .iter()
+                .any(|entry| entry.name == adlc_evidence::REMOTE_DECISION_EVIDENCE);
+        if !remote_source && !remote_evidence {
+            continue;
+        }
+        let fail = |reason: &str| {
+            format!(
+                "The remote approval in {} does not hold: {reason} A person must approve the plan in a new run.",
+                report_name(sha)
+            )
+        };
+        let Some(evidence) = evidence.filter(|evidence| evidence.remote.is_some()) else {
+            violations.push(fail(
+                "its evidence is not approved-plan, approved-checks and remote-decision.",
+            ));
+            continue;
+        };
+        if !remote_source {
+            violations.push(fail(
+                "it carries a remote decision but not Adlc-Approval-Source: remote.",
+            ));
+            continue;
+        }
+        let record = evidence_blob(
+            reader,
+            top,
+            run,
+            statement,
+            adlc_evidence::REMOTE_DECISION_EVIDENCE,
+        )
+        .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
+        .filter(|record| record.schema == RECORD_SCHEMA);
+        let Some(record) = record else {
+            violations.push(fail(
+                "cannot read its remote-decision evidence; publish the run's evidence ref.",
+            ));
+            continue;
+        };
+        if remote::id(record.decision.as_bytes()) != record.id {
+            violations.push(fail("its id does not match the decision file."));
+            continue;
+        }
+        if used.contains(&record.id) {
+            violations.push(fail(&format!(
+                "the decision {} approved an earlier plan approval of this chain.",
+                report_name(&record.id)
+            )));
+            continue;
+        }
+        used.push(record.id.clone());
+        let Some(table) = policy.human_gates.as_ref() else {
+            violations.push(fail(
+                "the trusted base has no humanGates section, so no owner key is listed.",
+            ));
+            continue;
+        };
+        let Some(checks) = evidence.checks else {
+            violations.push(fail("it has no approved-checks entry."));
+            continue;
+        };
+        let question = remote::approval_question(evidence.plan);
+        let repository = host.repository();
+        let expected = Expected {
+            repository: repository.as_deref(),
+            run,
+            action: Action::Approve,
+            question: Some(question.as_deref().unwrap_or("(invalid plan digest)")),
+            plan: Some(evidence.plan),
+            checks: Some(checks),
+            at: &statement.predicate.time,
+        };
+        if let Err((_, reason)) = remote::check(
+            top,
+            &table.grant_key_values,
+            record.decision.as_bytes(),
+            record.signature.as_bytes(),
+            &expected,
+        ) {
+            violations.push(fail(&reason));
         }
     }
 }

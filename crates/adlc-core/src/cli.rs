@@ -249,6 +249,14 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
+        "approve" | "stop" | "archive" if rest.iter().any(|arg| arg == "--remote") => {
+            return remote_decision(&verb, &rest, run_id, explicit_session, eval.is_some());
+        }
+        "archive" => {
+            return Err(usage(
+                "archive works only with --remote: adlc-next archive --remote --run ID [--key PATH]. In a chat, ask for the confirm action with kind archive.",
+            ));
+        }
         "dashboard" | "dash" => {
             let mut open_number = None;
             let mut args = rest.iter();
@@ -759,6 +767,96 @@ fn approve_chat() -> i32 {
         0
     } else {
         1
+    }
+}
+
+/// `approve --remote BRANCH`, `stop --remote` and `archive --remote`, each with `--run ID`
+/// and an optional `--key PATH` (contract §7.1, "Act on a run from another machine").
+fn remote_decision(
+    verb: &str,
+    rest: &[String],
+    mut run_id: Option<String>,
+    explicit_session: bool,
+    eval: bool,
+) -> Result<i32, Usage> {
+    use adlc_signals::remote::Action;
+    let form = match verb {
+        "approve" => "Use approve --remote BRANCH --run ID [--key PATH].",
+        "stop" => "Use stop --remote --run ID [--key PATH].",
+        _ => "Use archive --remote --run ID [--key PATH].",
+    };
+    if explicit_session {
+        return Err(usage(form));
+    }
+    let mut branch = None;
+    let mut key = None;
+    let mut remote = false;
+    let mut options = rest.iter();
+    while let Some(flag) = options.next() {
+        match flag.as_str() {
+            "--remote" if !remote => {
+                remote = true;
+                if verb == "approve" {
+                    branch = Some(options.next().ok_or_else(|| usage(form))?.clone());
+                }
+            }
+            "--run" if run_id.is_none() => {
+                run_id = Some(options.next().ok_or_else(|| usage(form))?.clone())
+            }
+            "--key" if key.is_none() => {
+                key = Some(std::path::PathBuf::from(
+                    options.next().ok_or_else(|| usage(form))?,
+                ))
+            }
+            _ => return Err(usage(form)),
+        }
+    }
+    let Some(run) = run_id else {
+        return Err(usage(form));
+    };
+    let action = match verb {
+        "approve" => Action::Approve,
+        "stop" => Action::Stop,
+        _ => Action::Archive,
+    };
+    let reply = if eval {
+        crate::approve::eval_refusal().to_json()
+    } else if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        // Only a person signs a remote decision; the agent's shell has no terminal.
+        crate::refusal::Refusal::new(
+            "person-remote-required",
+            "Only a person can sign a remote decision, in a terminal.",
+            "Ask the owner to run this command in their own terminal.",
+        )
+        .to_json()
+    } else {
+        let cwd = std::env::current_dir().map_err(|_| usage("Run from a git repository."))?;
+        let request = crate::remote_decision::Request {
+            action,
+            run: &run,
+            branch: branch.as_deref(),
+            key: key.as_deref(),
+        };
+        crate::remote_decision::create(&cwd, &request, &mut TerminalAsk)
+            .unwrap_or_else(|refusal| refusal.to_json())
+    };
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&reply).expect("remote decision reply")
+    );
+    Ok(if reply["ok"] == true { 0 } else { 1 })
+}
+
+struct TerminalAsk;
+impl crate::remote_decision::Ask for TerminalAsk {
+    fn ask(&mut self, text: &str, word: &str) -> bool {
+        // Keep stdout for the JSON reply.
+        eprintln!("{text}\n\n{APPROVE_KEY_NOTE}\nType {word} to sign this decision:");
+        if io::stderr().flush().is_err() {
+            return false;
+        }
+        let mut line = String::new();
+        io::stdin().read_line(&mut line).is_ok() && line.trim() == word
     }
 }
 

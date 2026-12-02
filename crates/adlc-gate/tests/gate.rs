@@ -643,6 +643,14 @@ impl Fixture {
                 append_policy(&self.repo.0, ID, st, &Signer::Unsigned, Approver::Rules)
             } else if *step == "plan-approval" && approver == "model" {
                 append_policy(&self.repo.0, ID, st, &Signer::Unsigned, Approver::Model)
+            } else if *step == "plan-approval" && approver == "remote" {
+                append_person_from(
+                    &self.repo.0,
+                    ID,
+                    st,
+                    &Signer::Unsigned,
+                    ApprovalSource::Remote,
+                )
             } else if *step == "plan-approval" {
                 append_person(&self.repo.0, ID, st, &Signer::Unsigned)
             } else if *step == WAIVER_STEP {
@@ -4693,5 +4701,161 @@ fn the_model_approver_never_settles_what_a_grant_does_not_open() {
         // Without a grant, a `grant` gate needs a person whoever approved.
         let report = grant_report_by("model", &public, None, model_record(None), mode, &RepoHost);
         assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
+    }
+}
+
+/// A remote decision that approves `plan` and `checks` for `run`, signed with `key`, as
+/// the `remote-decision` record of a plan approval (contract §10, "Remote approvals").
+fn remote_record(key: &std::path::Path, run: &str, plan: &str, checks: &str) -> serde_json::Value {
+    let question = adlc_signals::remote::approval_question(plan).unwrap();
+    let decision = format!(
+        "{}\n",
+        json!({"schema":"adlc.remote/1","repository":"acme/app","run":run,"action":"approve","question":question,
+            "plan":plan,"checks":checks,"nonce":"0123456789abcdef0123456789abcdef",
+            "issued":"2026-12-09T00:00:00Z","expires":"2026-12-11T00:00:00Z"})
+    );
+    let path = key.with_file_name("decision.json");
+    std::fs::write(&path, &decision).unwrap();
+    let _ = std::fs::remove_file(key.with_file_name("decision.json.sig"));
+    assert!(
+        std::process::Command::new("ssh-keygen")
+            .args(["-q", "-Y", "sign", "-n", REMOTE_NAMESPACE, "-f"])
+            .arg(key)
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let signature = std::fs::read_to_string(key.with_file_name("decision.json.sig")).unwrap();
+    json!({"schema":"adlc.remote-record/1","id":adlc_signals::remote::id(decision.as_bytes()),
+        "decision":decision,"signature":signature})
+}
+
+/// A chain whose plan approval by `approver` carries `record` as its `remote-decision`,
+/// against a base that lists `public` in `humanGates.grantKeys`. `record` gets the
+/// approved plan and checks digests.
+fn remote_report(
+    approver: &str,
+    public: &str,
+    record: impl Fn(&str, &str) -> serde_json::Value,
+    host: &dyn HostVerifier,
+) -> Report {
+    let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"strict","grantKeys":[public]}}).to_string();
+    let mut f = Fixture::new(&config);
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
+    let plan = head_covered(&f.repo.0, spec).hash();
+    let checks = adlc_ticket::approval::checks_hash(&adlc_ticket::spec::parse(spec).unwrap());
+    let mut remote = put_evidence(
+        &f.repo.0,
+        ID,
+        EvidenceKind::TestOutput,
+        record(&plan, &checks).to_string().as_bytes(),
+    )
+    .unwrap();
+    remote.name = REMOTE_DECISION_EVIDENCE.into();
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    reuse_object_reads(|| {
+        f.chain_steps_by(&steps, true, approver, |_, st| {
+            if st.predicate.step == "plan-approval" {
+                st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+                st.predicate.time = "2026-12-10T00:00:00Z".into();
+                st.predicate.evidence = plan_and_checks(plan.clone(), checks.clone());
+                st.predicate.evidence.push(remote.clone());
+            }
+        })
+    });
+    f.run(Mode::Enforce, host, &Secret::new(String::new()))
+}
+
+#[test]
+fn a_remote_approval_signed_by_a_listed_key_certifies_contract() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let report = remote_report(
+        "remote",
+        &public,
+        |plan, checks| remote_record(&key, ID, plan, checks),
+        &RepoHost,
+    );
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+}
+
+#[test]
+fn a_forged_replayed_or_misbound_remote_approval_fails_contract() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let Some((_other_folder, other_key, _)) = grant_key() else {
+        return;
+    };
+    let other_plan = format!("sha256:{}", "e".repeat(64));
+    // Each case: the approver, the record, the host, and a part of the finding.
+    type Record<'a> = Box<dyn Fn(&str, &str) -> serde_json::Value + 'a>;
+    let cases: Vec<(&str, Record<'_>, &dyn HostVerifier, &str)> = vec![
+        (
+            "remote",
+            Box::new(|plan, checks| remote_record(&other_key, ID, plan, checks)),
+            &RepoHost,
+            "does not verify with a key in humanGates.grantKeys",
+        ),
+        (
+            "remote",
+            Box::new(|plan, checks| {
+                remote_record(&key, "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YZ", plan, checks)
+            }),
+            &RepoHost,
+            "for run T-01M9ZK3V7Q4X8N2B6D0R5WJ1YZ",
+        ),
+        (
+            "remote",
+            Box::new(|_, checks| remote_record(&key, ID, &other_plan, checks)),
+            &RepoHost,
+            "Sign a decision for the current plan",
+        ),
+        (
+            "remote",
+            Box::new(|plan, _| {
+                remote_record(&key, ID, plan, &format!("sha256:{}", "f".repeat(64)))
+            }),
+            &RepoHost,
+            "The Appendix checks changed",
+        ),
+        (
+            "remote",
+            Box::new(|plan, checks| remote_record(&key, ID, plan, checks)),
+            &Host("author@example.org"),
+            "repository of this run is unknown",
+        ),
+        (
+            "remote",
+            Box::new(|plan, checks| {
+                let mut record = remote_record(&key, ID, plan, checks);
+                record["id"] = json!("remote-000000000000");
+                record
+            }),
+            &RepoHost,
+            "its id does not match",
+        ),
+        (
+            "person",
+            Box::new(|plan, checks| remote_record(&key, ID, plan, checks)),
+            &RepoHost,
+            "not Adlc-Approval-Source: remote",
+        ),
+    ];
+    for (approver, record, host, needle) in cases {
+        let report = remote_report(approver, &public, record, host);
+        assert_eq!(report.verdict, Verdict::Fail, "{needle}: {}", report.text);
+        assert!(report.text.contains(needle), "{needle}: {}", report.text);
+        assert!(
+            report
+                .text
+                .contains("A person must approve the plan in a new run."),
+            "{needle}: {}",
+            report.text
+        );
     }
 }

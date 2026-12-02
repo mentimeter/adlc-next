@@ -19,6 +19,7 @@ mod not_run;
 mod private_group;
 mod program;
 mod refreeze;
+mod remote;
 pub mod run_data;
 mod scrub;
 mod settings;
@@ -59,8 +60,8 @@ pub use git_deadline::{
 };
 pub use github::{GitHub, RATE_LIMIT_MESSAGE, Secret};
 pub use grant::{
-    GRANT_NAMESPACE, STANDING_GRANT_REF, StoredGrant, grant_commit, grant_ref, read_grant,
-    verify_grant_signature, write_grant,
+    GRANT_NAMESPACE, REMOTE_NAMESPACE, STANDING_GRANT_REF, StoredGrant, grant_commit, grant_ref,
+    read_grant, sign_remote_decision, verify_grant_signature, verify_remote_signature, write_grant,
 };
 pub use identity::*;
 #[cfg(feature = "test-trace")]
@@ -74,6 +75,12 @@ pub use program::{
 };
 pub use refreeze::{
     REFREEZE_REASON_LIMIT, REFREEZE_SCHEMA, RefreezeEvidence, refreeze_digest, regular_blobs,
+};
+pub use remote::{
+    DECISION_FILE, ListedDecision, SIGNATURE_FILE, fetch_origin_branch, fetch_remote_decisions,
+    list_remote_decisions, origin_default_branch, push_remote_decision, read_remote_decision,
+    remote_decision_ref, resolve_ref, valid_name as valid_remote_decision_name,
+    write_remote_decision,
 };
 pub use run_data::Change;
 pub use scrub::{known_from_env, labelled_known_from_env, scrub, scrub_with_kinds, scrub_wrapped};

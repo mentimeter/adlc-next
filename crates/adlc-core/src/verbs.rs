@@ -172,13 +172,17 @@ pub const VERBS: &[Verb] = &[
             flag("--without-team-review"),
             valued("--waive", Values::Steps),
             flag("--chat"),
+            valued("--remote", Values::Free),
+            valued("--key", Values::Free),
         ],
         args: &[],
         help: "  approve [--run ID] [--without-team-review]
                           approve the covered plan in a person's terminal
   approve [--run ID] --waive STEP
                           waive a step that did not run, in a person's terminal
-  approve --chat          for harness plugins: sign a plan the person approved in the chat prompt",
+  approve --chat          for harness plugins: sign a plan the person approved in the chat prompt
+  approve --remote BRANCH --run ID [--key PATH]
+                          sign an approval for a run on another machine, in a person's terminal",
     },
     Verb {
         name: "grant",
@@ -195,9 +199,28 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "stop",
         aliases: &[],
-        flags: &[valued("--run", Values::Runs), flag("--json")],
+        flags: &[
+            valued("--run", Values::Runs),
+            flag("--json"),
+            flag("--remote"),
+            valued("--key", Values::Free),
+        ],
         args: &[],
-        help: "  stop [--run ID] [--json]  stop an open run in a person's terminal",
+        help: "  stop [--run ID] [--json]  stop an open run in a person's terminal
+  stop --remote --run ID [--key PATH]
+                          sign a stop for a run on another machine, in a person's terminal",
+    },
+    Verb {
+        name: "archive",
+        aliases: &[],
+        flags: &[
+            flag("--remote"),
+            valued("--run", Values::Free),
+            valued("--key", Values::Free),
+        ],
+        args: &[],
+        help: "  archive --remote --run ID [--key PATH]
+                          sign an archive of a stopped run on another machine, in a person's terminal",
     },
     Verb {
         name: "report",
