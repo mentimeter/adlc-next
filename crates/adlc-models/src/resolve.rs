@@ -119,6 +119,45 @@ pub fn resolve_reviewer(cfg: &ModelsConfig, role: &Role, builder: &Resolution) -
     reviewer
 }
 
+/// The model approver of the human gate policy (contract §7.4). It never shares the
+/// planner's family: a candidate of that family is skipped. A pinned approver in the
+/// planner's family, or no candidate of another family, is an error, and a person decides.
+pub fn resolve_approver(cfg: &ModelsConfig, planner: &Resolution) -> Result<Resolution, String> {
+    let preferred = resolve(cfg, &Role::Approver);
+    if preferred.family != planner.family {
+        return Ok(preferred);
+    }
+    let Some(strength) = preferred.strength else {
+        return Err(format!(
+            "The approver {} shares the planner's model family ({}). Pin models.roles.approver to a model of another family in .adlc/config.json.",
+            preferred.model.as_str(),
+            planner.family
+        ));
+    };
+    cfg.strengths[&strength]
+        .iter()
+        .find(|model| cfg.family(model) != planner.family)
+        .map(|model| {
+            let mut candidate = preferred.clone();
+            candidate.note = Some(format!(
+                "Replaced {} with {} to approve from another model family than the planner's.",
+                preferred.model.as_str(),
+                model.as_str()
+            ));
+            candidate.family = cfg.family(model);
+            candidate.model = model.clone();
+            candidate
+        })
+        .ok_or_else(|| {
+            format!(
+                "No {} model outside the planner's family ({}) can approve. Add another family to models.strengths.{} or pin models.roles.approver in .adlc/config.json.",
+                strength.as_str(),
+                planner.family,
+                strength.as_str()
+            )
+        })
+}
+
 impl Resolution {
     /// Bypass repository model and effort settings for the process-owned owner.
     pub fn eval_owner(model: ModelId) -> Self {

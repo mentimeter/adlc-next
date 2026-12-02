@@ -45,6 +45,9 @@ pub enum Role {
     SecondOpinion,
     /// The packet-only spec check of the `premortem` step.
     Premortem,
+    /// The packet-only model approver of the human gate policy. It answers `approve` or
+    /// `escalate`, and never shares the planner's model family.
+    Approver,
     /// Process-owned eval role. Deliberately absent from `parse`.
     EvalOwner,
 }
@@ -59,6 +62,7 @@ impl Role {
             "judge" => Ok(Self::Judge),
             "second-opinion" => Ok(Self::SecondOpinion),
             "premortem" => Ok(Self::Premortem),
+            "approver" => Ok(Self::Approver),
             _ => {
                 if let Some(id) = text.strip_prefix("reviewer.")
                     && !id.is_empty()
@@ -68,7 +72,7 @@ impl Role {
                 {
                     return Ok(Self::Reviewer(id.into()));
                 }
-                Err("Choose planner, builder, reviewer.<id>, verifier, fixer, judge, second-opinion or premortem.".into())
+                Err("Choose planner, builder, reviewer.<id>, verifier, fixer, judge, second-opinion, premortem or approver.".into())
             }
         }
     }
@@ -83,6 +87,7 @@ impl Role {
             Self::Judge => "judge".into(),
             Self::SecondOpinion => "second-opinion".into(),
             Self::Premortem => "premortem".into(),
+            Self::Approver => "approver".into(),
             Self::EvalOwner => "eval-owner".into(),
         }
     }

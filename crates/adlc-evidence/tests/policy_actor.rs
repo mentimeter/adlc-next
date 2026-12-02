@@ -76,3 +76,41 @@ fn other_actors_have_no_approver() {
     assert_eq!(actor(&repo.0, &commit).unwrap(), "express");
     assert_eq!(approver(&repo.0, &commit).unwrap(), None);
 }
+
+#[test]
+fn a_model_approval_names_the_model_approver() {
+    let repo = Repo::new();
+    let commit = append_policy(
+        &repo.0,
+        TICKET,
+        statement(&repo.0, "plan-approval"),
+        &Signer::Unsigned,
+        Approver::Model,
+    )
+    .unwrap();
+    assert_eq!(actor(&repo.0, &commit).unwrap(), "policy");
+    assert_eq!(approver(&repo.0, &commit).unwrap(), Some(Approver::Model));
+    let message = String::from_utf8(
+        std::process::Command::new("git")
+            .current_dir(&repo.0)
+            .args(["show", "-s", "--format=%B", &commit])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert!(
+        message.ends_with("Adlc-Actor: policy\nAdlc-Approver: model\nAdlc-Signer: unsigned\n\n"),
+        "{message:?}"
+    );
+    check_chain(&repo.0, TICKET, &Verify::Unsigned).unwrap();
+}
+
+#[test]
+fn approver_values_parse_exactly() {
+    assert_eq!(Approver::parse("rules"), Some(Approver::Rules));
+    assert_eq!(Approver::parse("model"), Some(Approver::Model));
+    for text in ["", "Model", "person", "model ", "rules,model"] {
+        assert_eq!(Approver::parse(text), None, "{text:?}");
+    }
+}
