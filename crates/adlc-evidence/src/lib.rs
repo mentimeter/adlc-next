@@ -58,7 +58,10 @@ pub use git_deadline::{
     with_git_deadline,
 };
 pub use github::{GitHub, RATE_LIMIT_MESSAGE, Secret};
-pub use grant::{GRANT_NAMESPACE, verify_grant_signature};
+pub use grant::{
+    GRANT_NAMESPACE, STANDING_GRANT_REF, StoredGrant, grant_commit, grant_ref, read_grant,
+    verify_grant_signature, write_grant,
+};
 pub use identity::*;
 #[cfg(feature = "test-trace")]
 #[doc(hidden)]

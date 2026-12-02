@@ -103,7 +103,7 @@ fn session_refusal() -> Refusal {
 }
 
 /// The requesting chat must be a reported top-level session.
-fn top_level(repo: &Repo, session: &str) -> bool {
+pub(crate) fn top_level(repo: &Repo, session: &str) -> bool {
     matches!(
         state::ancestry_checked(&repo.common_dir, session),
         Ok(Ancestry::Root)

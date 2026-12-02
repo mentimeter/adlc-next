@@ -1502,7 +1502,16 @@ fn sibling_cannot_adopt_through_a_blocked_sessions_parent() {
         "tool-before",
         json!({"session":"s-2","parentSession":"other-root","tool":"bash","args":{"command":"git fetch"}}),
     ));
-    assert_eq!(guard["decision"], "allow", "{guard}");
+    // The blocked session is still outside the run's tree, so the run open in
+    // this worktree denies the write without applying its step rules.
+    assert_eq!(guard["decision"], "deny", "{guard}");
+    assert!(
+        guard["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("outside its session tree"),
+        "{guard}"
+    );
 }
 
 #[test]
@@ -1708,16 +1717,25 @@ fn damaged_policy_does_not_block_a_proven_unrelated_session() {
         .repo
         .join(format!(".git/adlc-next/runs/{run}/adoption-policy.json"));
     std::fs::write(path, "not-json").unwrap();
-    for (tool, args) in [
-        ("read", json!({"filePath":"README.md"})),
-        ("write", json!({"filePath":"src/new.txt","content":"note"})),
-    ] {
-        let reply = model.one(Call::send_with(
-            "tool-before",
-            json!({"session":"unrelated","tool":tool,"args":args}),
-        ));
-        assert_eq!(reply["decision"], "allow", "{reply}");
-    }
+    let read = model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"unrelated","tool":"read","args":{"filePath":"README.md"}}),
+    ));
+    assert_eq!(read["decision"], "allow", "{read}");
+    // The damaged policy does not decide the write: the run open in this
+    // worktree denies it because the session is outside the run's tree.
+    let write = model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"unrelated","tool":"write","args":{"filePath":"src/new.txt","content":"note"}}),
+    ));
+    assert_eq!(write["decision"], "deny", "{write}");
+    assert!(
+        write["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("outside its session tree"),
+        "{write}"
+    );
 }
 
 #[test]

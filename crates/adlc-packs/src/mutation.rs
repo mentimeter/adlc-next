@@ -479,11 +479,34 @@ fn owned_input(
         return Ok(None);
     }
     let bytes = fs::read(safe_file(top, file)?).map_err(|e| error(e.to_string()))?;
+    let lines = without_test_modules(file, &bytes, lines);
     Ok(Some(Input {
         file: file.into(),
         bytes,
         lines,
     }))
+}
+/// Leave out the 1-based lines of inline test modules: they are tests, not code to mutate.
+fn without_test_modules(
+    file: &str,
+    bytes: &[u8],
+    lines: Option<std::collections::BTreeSet<usize>>,
+) -> Option<std::collections::BTreeSet<usize>> {
+    let Some(crate::test_modules::Modules::Parsed { spans, .. }) =
+        crate::test_modules::find(file, bytes)
+    else {
+        return lines;
+    };
+    if spans.is_empty() {
+        return lines;
+    }
+    let line_of = |offset: usize| 1 + bytes[..offset].iter().filter(|b| **b == b'\n').count();
+    let tests: std::collections::BTreeSet<usize> = spans
+        .iter()
+        .flat_map(|span| line_of(span.start)..=line_of(span.end))
+        .collect();
+    let all = lines.unwrap_or_else(|| (1..=line_of(bytes.len())).collect());
+    Some(all.difference(&tests).copied().collect())
 }
 fn reply(input: &Value, work: impl FnOnce() -> Result<Value, PackError>) -> Value {
     match work() {
@@ -928,7 +951,7 @@ fn no_progress(mutant: &Value, baseline: Duration) -> PackError {
 }
 pub(crate) fn resumes(cached: Option<&Value>, key: &str) -> bool {
     cached.is_some_and(|v| {
-        v["key"] == key && v["binaryVersion"] == crate::BINARY_VERSION && v["baselineMs"].is_u64()
+        v["key"] == key && v["binaryVersion"] == crate::binary_version() && v["baselineMs"].is_u64()
     })
 }
 
@@ -1020,9 +1043,12 @@ pub fn recover_leftover(top: &Path, run_dir: &Path) -> Result<(), MutatorError> 
 pub fn totals(run_dir: &Path) -> Option<Value> {
     let totals: Value =
         serde_json::from_slice(&fs::read(run_dir.join("mutation/totals.json")).ok()?).ok()?;
-    (totals.as_object()?.len() == 5
+    // `cached` is optional: a saved totals file from before it existed has five fields.
+    let fields = totals.as_object()?.len();
+    (fields == 5 + usize::from(totals.get("cached").is_some())
         && ["selected", "run", "carriedOver", "ms"]
             .iter()
+            .chain(totals.get("cached").map(|_| &"cached"))
             .all(|field| totals[field].is_u64())
         && totals["skipped"].as_object()?.values().all(Value::is_u64))
     .then_some(totals)
@@ -1042,14 +1068,14 @@ fn skipped(ctx: &Ctx, started: Instant) -> Result<Value, PackError> {
     summary(
         ctx,
         &format!(
-            "Mutation skipped: the sealed ticket and verified run evidence do not require tests. 0 selected, 0 run, 0 carried over, {} ms. Skipped files by reason: {{}}.",
+            "Mutation skipped: the sealed ticket and verified run evidence do not require tests. 0 selected, 0 run, 0 carried over, 0 cached, {} ms. Skipped files by reason: {{}}.",
             totals["ms"]
         ),
     )?;
     Ok(checked_totals(totals, ctx))
 }
 
-fn report(result: &Value, run: usize) -> Value {
+pub(crate) fn report(result: &Value, run: usize) -> Value {
     let mutants = result["mutants"]
         .as_array()
         .map(Vec::as_slice)
@@ -1061,8 +1087,15 @@ fn report(result: &Value, run: usize) -> Value {
             *skipped.entry(reason).or_default() += 1;
         }
     }
-    json!({"selected":mutants.len(), "run":run, "carriedOver":carried_over, "skipped":skipped,
-        "ms":result["ms"].as_u64().unwrap_or(0)})
+    // Finished mutants that neither ran in this call nor carried over came from
+    // the saved result of the same build and run.
+    let finished = mutants
+        .iter()
+        .filter(|m| m["outcome"] != "pending" && m["carried"] != true)
+        .count();
+    let cached = finished.saturating_sub(run);
+    json!({"selected":mutants.len(), "run":run, "carriedOver":carried_over, "cached":cached,
+        "skipped":skipped, "ms":result["ms"].as_u64().unwrap_or(0)})
 }
 
 const LINT_HANDOFF_RESERVE: Duration = Duration::from_secs(60);
@@ -1187,7 +1220,7 @@ fn lint_new_tests(
     let resolver = Resolver::new(ctx.top, base, &overrides);
     let mut selected = Vec::new();
     let mut hash = Sha256::new();
-    lint_key_part(&mut hash, crate::BINARY_VERSION.as_bytes());
+    lint_key_part(&mut hash, crate::binary_version().as_bytes());
     lint_key_part(&mut hash, adlc_lint::COMMON_RULES.as_bytes());
     for pack in packs {
         check_deadline()?;
@@ -1598,7 +1631,7 @@ fn mutation_check(
         snapshot.to_string(),
         code_sha.clone(),
         command.clone(),
-        crate::BINARY_VERSION.into(),
+        crate::binary_version().into(),
         assets.clone(),
     ] {
         hash.update((value.len() as u64).to_le_bytes());
@@ -1716,7 +1749,7 @@ fn mutation_check(
             let previous = cached
                 .as_ref()
                 .filter(|saved| {
-                    saved["binaryVersion"] == crate::BINARY_VERSION
+                    saved["binaryVersion"] == crate::binary_version()
                         && saved["testCommand"] == command
                         && saved["packAssets"] == assets
                         && saved["carry"]["codeSha256"] == code_sha
@@ -1785,7 +1818,7 @@ fn mutation_check(
             keep_previous(&state, cached.as_ref())?;
         }
         let value = json!({
-            "schema":"adlc.mutation-result/1","key":key,"base":base,"binaryVersion":crate::BINARY_VERSION,
+            "schema":"adlc.mutation-result/1","key":key,"base":base,"binaryVersion":crate::binary_version(),
             "baselineMs":baseline.as_millis(),"testCommand":command,"relatedBaselines":related_baselines,
             "packAssets":assets,"carry":carry,"ms":previous_ms,"mutants":generated.mutants,
             "skipped":generated.skipped,"unmatched":generated.unmatched,"noMutants":no_mutants
@@ -1912,10 +1945,11 @@ fn mutation_check(
     summary(
         ctx,
         &format!(
-            "{verdict} {} selected, {} run, {} carried over, {} ms total. {} killed, {} survived (explained), {} invalid, {} unviable, {} timeout. Unmatched: {}. Skipped files by reason: {}. Skipped: {}.{}",
+            "{verdict} {} selected, {} run, {} carried over, {} cached, {} ms total. {} killed, {} survived (explained), {} invalid, {} unviable, {} timeout. Unmatched: {}. Skipped files by reason: {}. Skipped: {}.{}",
             totals["selected"],
             totals["run"],
             totals["carriedOver"],
+            totals["cached"],
             totals["ms"],
             count("killed"),
             count("survived"),

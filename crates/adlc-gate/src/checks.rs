@@ -264,7 +264,7 @@ pub(crate) fn check(
         &report_name,
         &mut violations,
     );
-    let scope = grant.as_ref().map(|(_, grant)| grant.scope.as_slice());
+    let scope = grant.as_ref().map(|(_, grant)| grant);
     let allow_policy = !eval
         && policy
             .human_gates
@@ -742,23 +742,64 @@ fn run_grant(
         return None;
     };
     let repository = host.repository();
-    let checked = adlc_signals::grants::check(
-        top,
-        table,
-        record.grant.as_bytes(),
-        record.signature.as_bytes(),
-        &Binding {
-            repository: repository.as_deref(),
-            request: ticket["request"]["text"].as_str().unwrap_or_default(),
-            at: &closing.predicate.time,
-        },
-    );
+    let binding = Binding {
+        repository: repository.as_deref(),
+        request: ticket["request"]["text"].as_str().unwrap_or_default(),
+        at: &closing.predicate.time,
+    };
+    let checked = match &record.commit {
+        // A terminal grant: a person's signed commit, checked like a person's approval.
+        Some(raw) => terminal_grant(top, policy, host, raw, &record.grant).and_then(|()| {
+            let grant = adlc_signals::grants::Grant::parse(record.grant.as_bytes())?;
+            grant.binds(&binding).map_err(|(_, reason)| reason)?;
+            Ok(grant)
+        }),
+        None => adlc_signals::grants::check(
+            top,
+            table,
+            record.grant.as_bytes(),
+            record.signature.as_bytes(),
+            &binding,
+        ),
+    };
     match checked {
         Ok(grant) => Some((record.id, grant)),
         Err(reason) => {
             violations.push(fail(&reason));
             None
         }
+    }
+}
+
+/// Checks a terminal grant's commit: it holds the grant file, carries `Adlc-Actor:
+/// person`, and the host verifies its signature by an allowed person, as for a person's
+/// plan approval (contract §9.3). An unsigned repository checks no signature.
+fn terminal_grant(
+    top: &Path,
+    policy: &BasePolicy,
+    host: &dyn HostVerifier,
+    raw: &str,
+    grant: &str,
+) -> Result<(), String> {
+    let commit = adlc_evidence::grant_commit(top, raw.as_bytes(), grant.as_bytes())
+        .map_err(|error| format!("{} {}", error.message, error.next))?;
+    match (&policy.signing.signer, &policy.signing.domain) {
+        (Signer::Git, Some(domain)) => {
+            let verification = host
+                .verify(&commit)
+                .map_err(|error| format!("{} {}", error.message, error.next))?;
+            match adlc_evidence::judge(&verification, domain, "grant", "person") {
+                adlc_evidence::Outcome::Certified => Ok(()),
+                _ => Err(format!(
+                    "the host does not verify commit {} as signed by an allowed person.",
+                    crate::report::name(&commit)
+                )),
+            }
+        }
+        (Signer::Git, None) => {
+            Err("the trusted base sets no signing.emailDomain, so no signer is allowed.".into())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -830,7 +871,7 @@ fn human_gate_record(
     {
         violations.push("The human gate policy approved the plan, but the gate-record does not list the approval; a person must approve the plan in a new run.".into());
     }
-    let scope = grant.map(|(_, grant)| grant.scope.as_slice());
+    let scope = grant.map(|(_, grant)| grant);
     for decision in &record.decisions {
         let settles = policy
             .human_gates
@@ -1487,7 +1528,25 @@ fn frozen(
         .filter(|f| globs.iter().any(|g| adlc_paths::glob::matches(g, &f.path)))
         .map(|f| f.path.clone())
         .collect();
+    // Inline test modules count as tests at test-first (contract 11.1).
+    // The gate classifies them with the core's own function.
+    let mut modules: Vec<String> = Vec::new();
+    if step == "test-first" {
+        for f in diff.files.iter().filter(|f| f.status != Status::Deleted) {
+            if adlc_packs::test_modules::rule_for(&f.path).is_none() {
+                continue;
+            }
+            let before = git::file(top, &merge, &f.path)?;
+            let after = git::file(top, first, &f.path)?;
+            if adlc_packs::test_modules::change(&f.path, before.as_deref(), after.as_deref())
+                == Some(adlc_packs::test_modules::Change::Tests)
+            {
+                modules.push(f.path.clone());
+            }
+        }
+    }
     let needs_test = (step == "test-first" || tests_required)
+        && modules.is_empty()
         && !diff
             .files
             .iter()
@@ -1502,7 +1561,13 @@ fn frozen(
     if step == "base-proof" {
         paths.push(format!(".adlc/changes/{}/ticket.json", change.run));
     }
-    for path in git::changed_frozen_paths(top, change.base, first, head, &paths)? {
+    let mut changed = git::changed_frozen_paths(top, change.base, first, head, &paths)?;
+    for path in &modules {
+        if changed_test_modules(top, change.base, first, head, path)? {
+            changed.insert(path.clone());
+        }
+    }
+    for path in changed {
         // A test that the run created at test-first may only grow at mutation (§10).
         if let Some((Some(tree), is_test)) = growth
             && !path.starts_with(".adlc/")
@@ -1521,6 +1586,52 @@ fn frozen(
         ));
     }
     Ok(skipped)
+}
+
+/// Whether a commit after test-first changed the frozen test modules of `path`. Only the
+/// modules are frozen, so code outside them may change. When a version cannot be parsed, the
+/// whole file counts, so any change to it is a change to the modules.
+fn changed_test_modules(
+    top: &Path,
+    base: &str,
+    first: &str,
+    head: &str,
+    path: &str,
+) -> Result<bool, Error> {
+    let Some(frozen) = git::file(top, first, path)? else {
+        return Ok(true);
+    };
+    let modules = |bytes: &[u8]| {
+        adlc_packs::test_modules::find(path, bytes).and_then(|modules| modules.digest(bytes))
+    };
+    let frozen_modules = modules(&frozen);
+    let commits = git::text(
+        top,
+        &[
+            "--literal-pathspecs",
+            "rev-list",
+            "--full-history",
+            head,
+            &format!("^{first}"),
+            &format!("^{base}"),
+            "--",
+            path,
+        ],
+    )?;
+    // History simplification can skip a merge, so head always counts.
+    for commit in commits.lines().chain([head]) {
+        let Some(bytes) = git::file(top, commit, path)? else {
+            return Ok(true);
+        };
+        let same = match (&frozen_modules, modules(&bytes)) {
+            (Some(frozen), Some(now)) => *frozen == now,
+            _ => bytes == frozen,
+        };
+        if !same {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a test that the run created at `first` only grew after it. The latest passing
@@ -1648,5 +1759,36 @@ mod tests {
             error.next,
             "Restore the certificate ref with valid statements, then retry verify."
         );
+    }
+
+    #[test]
+    fn only_a_change_inside_a_frozen_test_module_counts() {
+        let repo = repo::Repo::new();
+        let base = repo::git(&repo.0, &["rev-parse", "HEAD"]);
+        let module = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn one() {\n        assert_eq!(super::one(), 1);\n    }\n}\n";
+        let file =
+            |code: &str, module: &str| format!("pub fn one() -> u8 {{\n    {code}\n}}\n\n{module}");
+        let first = repo.commit("lib.rs", &file("0", module));
+        let changed =
+            |head: &str| changed_test_modules(&repo.0, &base, &first, head, "lib.rs").unwrap();
+        let code = repo.commit("lib.rs", &file("1", module));
+        assert!(
+            !changed(&code),
+            "a code change outside the module is allowed"
+        );
+        let test = repo.commit("lib.rs", &file("1", &module.replace("1);", "2);")));
+        assert!(changed(&test), "a change inside the module is refused");
+        let restored = repo.commit("lib.rs", &file("1", module));
+        assert!(changed(&restored), "a transient module change still counts");
+    }
+
+    #[test]
+    fn a_frozen_test_module_file_that_cannot_be_parsed_counts_whole() {
+        let repo = repo::Repo::new();
+        let base = repo::git(&repo.0, &["rev-parse", "HEAD"]);
+        let module = "#[cfg(test)]\nmod tests {}\n";
+        let first = repo.commit("lib.rs", &format!("pub fn one() {{}}\n{module}"));
+        let broken = repo.commit("lib.rs", &format!("pub fn one( {{}}\n{module}"));
+        assert!(changed_test_modules(&repo.0, &base, &first, &broken, "lib.rs").unwrap());
     }
 }

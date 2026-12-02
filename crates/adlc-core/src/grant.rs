@@ -161,10 +161,16 @@ pub(crate) fn bind(repo: &Repo, st: &RunState, launch: &LaunchGrant) -> Result<S
             .map_err(|_| unusable("The grant file is not UTF-8."))?,
         signature: String::from_utf8(launch.signature.clone())
             .map_err(|_| unusable("The grant signature is not UTF-8 text."))?,
+        commit: None,
     };
+    keep(repo, st, &record, "launch")?;
+    Ok(id)
+}
+
+fn keep(repo: &Repo, st: &RunState, record: &RunGrant, source: &str) -> Result<(), Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let path = dir.join(FILE);
-    std::fs::write(&path, serde_json::to_vec(&record).expect("run grant")).map_err(|_| {
+    std::fs::write(&path, serde_json::to_vec(record).expect("run grant")).map_err(|_| {
         Refusal::new(
             "state-io",
             format!("Cannot write {}.", path.display()),
@@ -173,9 +179,227 @@ pub(crate) fn bind(repo: &Repo, st: &RunState, launch: &LaunchGrant) -> Result<S
     })?;
     let _ = state::append_log(
         &dir,
-        &serde_json::json!({"ts":crate::engine::now_millis(),"event":"grant","grant":id,"source":"launch"}),
+        &serde_json::json!({"ts":crate::engine::now_millis(),"event":"grant","grant":record.id,"source":source}),
     );
+    Ok(())
+}
+
+/// Checks a terminal grant: its commit holds the grant file and is a person's, the
+/// commit carries a signature header unless the repository is unsigned, and the grant
+/// binds to the run at `at`. The host checks the signature itself at the gate.
+fn check_terminal(
+    repo: &Repo,
+    st: &RunState,
+    raw: &[u8],
+    grant: &[u8],
+    at: &str,
+) -> Result<Grant, String> {
+    base_table(repo, st)?;
+    adlc_evidence::grant_commit(&repo.top, raw, grant)
+        .map_err(|error| format!("{} {}", error.message, error.next))?;
+    let signed = crate::signing::load(&repo.top)
+        .map(|settings| matches!(settings.signer, adlc_evidence::Signer::Git))
+        .unwrap_or(true);
+    if signed
+        && !adlc_evidence::signature_header(raw, b"gpgsig")
+        && !adlc_evidence::signature_header(raw, b"gpgsig-sha256")
+    {
+        return Err("The terminal grant carries no signature. Run adlc-next grant again with a git signing key.".into());
+    }
+    let parsed = Grant::parse(grant)?;
+    let repository = repository(repo);
+    parsed
+        .binds(&Binding {
+            repository: repository.as_deref(),
+            request: &st.request,
+            at,
+        })
+        .map_err(|(_, reason)| reason)?;
+    Ok(parsed)
+}
+
+/// Binds the terminal grant that `reference` names to a new real run. `source` is
+/// `terminal` for `start --grant`, `standing` for a standing grant.
+pub(crate) fn bind_terminal(
+    repo: &Repo,
+    st: &RunState,
+    reference: &str,
+    source: &str,
+) -> Result<String, Refusal> {
+    let refuse = |reason: String| {
+        Refusal::new(
+            "grant",
+            format!("The grant at {reference} does not apply to this run: {reason}"),
+            "Run adlc-next grant in a terminal for a new grant, or start without a grant.",
+        )
+    };
+    let stored = adlc_evidence::read_grant(&repo.top, reference)
+        .map_err(|error| refuse(format!("{} {}", error.message, error.next)))?
+        .ok_or_else(|| refuse("the ref does not exist.".into()))?;
+    check_terminal(
+        repo,
+        st,
+        &stored.raw,
+        &stored.grant,
+        &adlc_evidence::timestamp(),
+    )
+    .map_err(refuse)?;
+    let text = |bytes: Vec<u8>| {
+        String::from_utf8(bytes).map_err(|_| refuse("the grant is not UTF-8 text.".into()))
+    };
+    let id = grants::id(&stored.grant);
+    let record = RunGrant {
+        schema: RUN_GRANT_SCHEMA.into(),
+        id: id.clone(),
+        grant: text(stored.grant)?,
+        signature: String::new(),
+        commit: Some(text(stored.raw)?),
+    };
+    keep(repo, st, &record, source)?;
     Ok(id)
+}
+
+/// The `doctor` line for this clone's standing grant (contract §7.1). `None` without one.
+pub(crate) fn standing_line(top: &Path) -> Option<String> {
+    let stored = match adlc_evidence::read_grant(top, adlc_evidence::STANDING_GRANT_REF) {
+        Ok(Some(stored)) => stored,
+        Ok(None) => return None,
+        Err(error) => {
+            return Some(format!(
+                "standing-grant: warning: {} Fix: {}",
+                error.message, error.next
+            ));
+        }
+    };
+    let id = grants::id(&stored.grant);
+    let Ok(grant) = Grant::parse(&stored.grant) else {
+        return Some(format!(
+            "standing-grant: warning: {id} is not a valid grant; runs ignore it. Fix: run adlc-next grant --standing in a terminal"
+        ));
+    };
+    let level = grant
+        .personal_level
+        .map_or("no personal level".to_string(), |level| {
+            format!("personal level {}", level.as_str())
+        });
+    Some(
+        if grant.expires.as_str() <= adlc_evidence::timestamp().as_str() {
+            format!(
+                "standing-grant: warning: {id} expired at {}; runs ignore it. Fix: run adlc-next grant --standing in a terminal for a new one",
+                grant.expires
+            )
+        } else {
+            format!(
+                "standing-grant: ok ({id} for {}, scope {}, {level}, until {})",
+                grant.repository,
+                grant.scope.join(", "),
+                grant.expires
+            )
+        },
+    )
+}
+
+/// The most days that a terminal grant may last.
+pub const MAX_DAYS: u64 = 30;
+
+/// Reads `--expires`: a number of hours (`8h`) or days (`3d`), at most 30 days.
+fn expiry(text: &str, now: u64) -> Result<String, Refusal> {
+    let invalid = || {
+        Refusal::new(
+            "usage",
+            format!("--expires {text} is not a duration of at most {MAX_DAYS} days."),
+            "Give --expires as hours or days, such as 8h or 7d, at most 30d.",
+        )
+    };
+    let (number, unit) = text.split_at(text.len().saturating_sub(1));
+    let count: u64 = number.parse().ok().filter(|n| *n > 0).ok_or_else(invalid)?;
+    let seconds = match unit {
+        "h" => count.checked_mul(3600),
+        "d" => count.checked_mul(86400),
+        _ => None,
+    }
+    .filter(|seconds| *seconds <= MAX_DAYS * 86400)
+    .ok_or_else(invalid)?;
+    Ok(adlc_evidence::timestamp_at(now + seconds))
+}
+
+/// The scope of `--scope`: comma-separated human gate names, or `all` for every gate
+/// except `policyChange`.
+fn scope(text: &str) -> Vec<String> {
+    if text == "all" {
+        adlc_signals::gates::gate_names()
+            .into_iter()
+            .filter(|gate| gate != adlc_signals::gates::POLICY_CHANGE)
+            .collect()
+    } else {
+        text.split(',')
+            .map(|gate| gate.trim().to_string())
+            .collect()
+    }
+}
+
+/// `adlc-next grant`: signs a terminal grant in a person's terminal (contract §12, "Run
+/// grants"). A standing grant also carries the personal `humanGates.level`, and later
+/// runs in this clone use it without `--grant`.
+pub fn create(
+    top: &Path,
+    scope_text: &str,
+    expires: &str,
+    standing: bool,
+) -> Result<serde_json::Value, Refusal> {
+    let repo = crate::git::discover(top)?;
+    let repository = repository(&repo).ok_or_else(|| {
+        Refusal::new(
+            "grant",
+            "origin does not name one GitHub repository, so a grant cannot bind to it.",
+            "Set origin to the GitHub repository, then run adlc-next grant again.",
+        )
+    })?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let mut body = serde_json::json!({
+        "schema": grants::GRANT_SCHEMA,
+        "repository": repository,
+        "scope": scope(scope_text),
+        "expires": expiry(expires, now)?,
+    });
+    let level = if standing {
+        crate::settings::Settings::load()?.human_gates_level
+    } else {
+        None
+    };
+    if let Some(level) = level {
+        body["personalLevel"] = serde_json::json!(level.as_str());
+    }
+    let bytes = body.to_string().into_bytes();
+    let grant = Grant::parse(&bytes).map_err(|reason| {
+        Refusal::new(
+            "usage",
+            reason,
+            "Name human gates in --scope, separated by commas, or use --scope all.",
+        )
+    })?;
+    let signer = crate::signing::load(&repo.top)?.signer;
+    let id = grants::id(&bytes);
+    let commit = adlc_evidence::write_grant(&repo.top, &id, &bytes, &signer, standing)
+        .map_err(|error| Refusal::new("grant", error.message, error.next))?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "grant": id,
+        "commit": commit,
+        "repository": grant.repository,
+        "scope": grant.scope,
+        "expires": grant.expires,
+        "standing": standing,
+        "personalLevel": level.map(|level| level.as_str()),
+        "next": if standing {
+            "Runs that start in this clone use this grant until it expires.".to_string()
+        } else {
+            format!("Start a run with it: adlc-next start --grant {id} <request>.")
+        },
+    }))
 }
 
 /// The run's grant record, when the run holds one.
@@ -194,7 +418,24 @@ pub(crate) fn record(repo: &Repo, st: &RunState) -> Option<RunGrant> {
 pub(crate) fn status(repo: &Repo, st: &RunState) -> Option<serde_json::Value> {
     let record = record(repo, st)?;
     let grant = Grant::parse(record.grant.as_bytes()).ok()?;
-    Some(serde_json::json!({"id": record.id, "scope": grant.scope, "expires": grant.expires}))
+    let log = std::fs::read_to_string(state::run_dir(&repo.common_dir, &st.run).join("log.jsonl"))
+        .unwrap_or_default();
+    // Where the grant came from: `launch`, `terminal` or `standing`.
+    let source = log
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|event| event["event"] == "grant" && event["grant"] == record.id.as_str())
+        .and_then(|event| event["source"].as_str().map(str::to_owned));
+    let mut value =
+        serde_json::json!({"id": record.id, "scope": grant.scope, "expires": grant.expires});
+    if let Some(source) = source {
+        value["source"] = serde_json::json!(source);
+    }
+    if let Some(level) = grant.personal_level {
+        value["personalLevel"] = serde_json::json!(level.as_str());
+    }
+    Some(value)
 }
 
 /// The run's grant, when it still holds now: the signature, the base keys, the
@@ -209,13 +450,16 @@ pub(crate) fn held_at(repo: &Repo, st: &RunState, at: &str) -> Option<Held> {
     if grants::id(record.grant.as_bytes()) != record.id {
         return None;
     }
-    let grant = check(
-        repo,
-        st,
-        record.grant.as_bytes(),
-        record.signature.as_bytes(),
-        at,
-    )
+    let grant = match &record.commit {
+        Some(raw) => check_terminal(repo, st, raw.as_bytes(), record.grant.as_bytes(), at),
+        None => check(
+            repo,
+            st,
+            record.grant.as_bytes(),
+            record.signature.as_bytes(),
+            at,
+        ),
+    }
     .ok()?;
     Some(Held {
         id: record.id,

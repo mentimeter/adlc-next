@@ -145,18 +145,26 @@ fn with_no_active_run_every_write_is_allowed() {
     let reply = tool_before(&mut model, "child", Some("s-1"), "src/lib.rs");
     assert_eq!(reply["decision"], "allow", "{reply}");
 
-    // A run held by one session does not govern an unrelated session.
+    // A run held by one session does not adopt an unrelated session, but its
+    // writes are denied while the run is open in this worktree.
     model.one(Call::send_with("start", json!({ "request": "x" })));
     let reply = tool_before(&mut model, "stranger", None, "src/lib.rs");
-    assert_eq!(reply["decision"], "allow", "{reply}");
+    assert_outside(&reply);
 
     tool_before(&mut model, "child", Some("s-1"), "src/lib.rs");
     let adopted = model.one(Call::send_with("next", json!({"session":"child"})));
     assert_eq!(adopted["ok"], true, "{adopted}");
     for (session, parent) in [("stranger", None), ("stranger-child", Some("stranger"))] {
         let reply = tool_before(&mut model, session, parent, "src/lib.rs");
-        assert_eq!(reply["decision"], "allow", "{reply}");
+        assert_outside(&reply);
     }
+}
+
+/// A denial for a session outside the open run's tree, not one of the run's step rules.
+fn assert_outside(reply: &serde_json::Value) {
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    let reason = reply["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("outside its session tree"), "{reply}");
 }
 
 #[test]
