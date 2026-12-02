@@ -3975,6 +3975,15 @@ fn a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fres
         instruction.contains("allows plan approval through the prompt"),
         "{instruction}"
     );
+    // The adlc_next tool has no approve action under Claude Code.
+    assert!(
+        instruction.contains("The adlc_next tool has no approve action"),
+        "{instruction}"
+    );
+    assert!(
+        !instruction.contains("call adlc_next with action approve"),
+        "{instruction}"
+    );
 
     // Without the PreToolUse record, nothing signs.
     let context = hook_context(&model.hook(
@@ -4019,7 +4028,7 @@ fn a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fres
         &post_tool_use("call-1", &questions, "approve"),
     ));
     assert!(
-        context.contains("only the option `Approve plan` signs"),
+        context.contains("only the options `Approve plan` and `Stop the run` act"),
         "{context}"
     );
     assert!(plan_approved(&model, &run).is_empty());
@@ -4136,4 +4145,51 @@ fn a_stale_code_or_a_code_for_another_plan_or_base_signs_nothing() {
         "{reply}"
     );
     assert_ne!(ask["args"]["questions"], questions, "{reply}");
+}
+
+#[test]
+fn the_owner_stops_the_run_from_the_prompt_only_for_the_recorded_prompt() {
+    let (mut model, run, reply) =
+        prompt_approval_model("prompt-approval-stop", json!({"promptApproval":"allowed"}));
+    let questions = reply["nativeQuestion"]["args"]["questions"].clone();
+    let labels: Vec<&str> = questions[0]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| option["label"].as_str().unwrap())
+        .collect();
+    // The first option acts on nothing.
+    assert_eq!(labels, ["Change the plan", "Stop the run", "Approve plan"]);
+    // Without the PreToolUse record, the run keeps going.
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Stop the run"),
+    ));
+    assert!(context.contains("did not record this prompt"), "{context}");
+    assert_eq!(run_state(&model, &run)["status"], "open");
+    assert_eq!(
+        model.hook("pre-tool-use", &pre_tool_use("call-1", &questions)),
+        ""
+    );
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Stop the run"),
+    ));
+    assert!(
+        context.contains("stopped the run for the owner"),
+        "{context}"
+    );
+    let state = run_state(&model, &run);
+    assert_eq!(state["status"], "stopped", "{state}");
+    assert_eq!(state["stopped"]["by"], "owner", "{state}");
+    assert!(
+        model
+            .log(&run)
+            .iter()
+            .any(|entry| entry["request"]["op"] == "stop" && entry["request"]["source"] == "prompt"),
+        "stop logged with source prompt"
+    );
+    assert!(plan_approved(&model, &run).is_empty());
+    let reply = model.one(Call::send("next"));
+    assert!(reply.get("nativeQuestion").is_none(), "{reply}");
 }

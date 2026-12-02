@@ -22,6 +22,7 @@ pub const FILE: &str = "prompt-approval.json";
 pub const HEADER: &str = "Approve plan";
 pub const APPROVE: &str = "Approve plan";
 pub const CHANGE: &str = "Change the plan";
+pub const STOP: &str = "Stop the run";
 /// How long a code holds after the core draws it.
 pub const LIFETIME_MS: u64 = 30 * 60 * 1000;
 
@@ -126,6 +127,7 @@ pub fn entry(repo: &Repo, st: &RunState, covered: &Covered, code: &str) -> Optio
         // option by itself, such as on a timeout, never approves.
         "options": [
             {"label": CHANGE, "description": "Signs nothing. Tell the agent what to change."},
+            {"label": STOP, "description": "Stops the run as you, from this prompt. Its work stays."},
             {"label": APPROVE, "description": "Signs the plan approval as you, from this prompt."},
         ],
         "multiSelect": false,
@@ -353,6 +355,55 @@ impl crate::approve::Confirm for PromptConfirm<'_> {
     }
 }
 
+/// Stops the run for the owner's `Stop the run`, under the same binding as an approval.
+fn stop(repo: &Repo, st: &RunState, session: &str, completed: &Value) -> String {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let code = read(&dir).map(|code| code.code).unwrap_or_default();
+    let mut bound = |current: &RunState| -> Result<(), Refusal> {
+        let Some((covered, id)) = open(repo, current) else {
+            return Err(Refusal::new(
+                "prompt-approval",
+                "The run has no open plan approval.",
+                AGAIN,
+            ));
+        };
+        check(repo, current, session, completed, &covered, &id)
+            .map_err(|reason| Refusal::new("prompt-approval", reason, AGAIN))?;
+        // Use the code up before the stop is saved, so it never acts twice.
+        let mut used = read(&dir)
+            .ok_or_else(|| Refusal::new("prompt-approval", "The approval code is gone.", AGAIN))?;
+        used.used = true;
+        used.refused = None;
+        write(&dir, &used).map_err(|_| {
+            Refusal::new(
+                "state-io",
+                "Cannot use up the approval code, so the run was not stopped.",
+                "Make the run folder writable, then call next.",
+            )
+        })
+    };
+    match crate::stop::stop_confirmed(
+        repo,
+        &dir,
+        &st.run,
+        None,
+        crate::stop::StopSource::Prompt {
+            session,
+            code: &code,
+            check: &mut bound,
+        },
+    ) {
+        Ok(_) => "adlc-next stopped the run for the owner from this prompt. Its work stays on the branch. Tell the owner that the run is stopped, and do nothing more for it.".into(),
+        Err(refusal) => {
+            remember_refusal(repo, st, &refusal.message);
+            format!(
+                "adlc-next did not stop the run from this prompt: {} {}",
+                refusal.message, refusal.next
+            )
+        }
+    }
+}
+
 const AGAIN: &str = "Call next, show the approval request, and call the tool with the packet's nativeQuestion.args exactly.";
 
 /// Handles one completed approval prompt of `session`: signs the plan approval for the
@@ -372,12 +423,13 @@ pub fn complete(repo: &Repo, st: &RunState, session: &str, completed: &Value) ->
         .unwrap_or_default();
     match completed["answers"][text].as_str() {
         Some(APPROVE) => {}
+        Some(STOP) => return stop(repo, st, session, completed),
         Some(CHANGE) => {
             return "adlc-next signed nothing: the owner asked to change the plan. Ask what to change and use the change flow.".into();
         }
         Some(other) if !other.trim().is_empty() => {
             return format!(
-                "adlc-next signed nothing: only the option `{APPROVE}` signs. The owner wrote: {}. Reply to what they wrote; if they asked for a change, use the change flow. {AGAIN}",
+                "adlc-next signed nothing: only the options `{APPROVE}` and `{STOP}` act. The owner wrote: {}. Reply to what they wrote; if they asked for a change, use the change flow. {AGAIN}",
                 crate::approve::relay_words(other)
             );
         }

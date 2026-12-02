@@ -51,6 +51,18 @@ pub const OPS: [&str; 10] = [
 ];
 
 pub(crate) const HANDOVER_PREFIX: &str = "handover-";
+/// The relayed-approval sentence of the `plan-approval` instruction.
+const RELAY_APPROVAL: &str = "If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again.";
+/// What the agent does when the owner approves in chat and its tool has no `approve`
+/// action, as under Claude Code (contract §8, "The Claude Code adapter").
+pub(crate) const NO_APPROVE_ACTION: &str = "The adlc_next tool has no approve action, and the agent cannot approve a plan. When the owner approves in chat, ask them to approve the current plan with adlc-next approve in their terminal, with the approveElsewhere command from their own clone, or in the approval prompt when the packet's nativeQuestion offers it. Then call next.";
+
+/// Whether the run's harness has no relayed `approve` action: an adapter that reports
+/// `nativeQuestion` (Claude Code) has none.
+pub(crate) fn no_approve_action(st: &RunState) -> bool {
+    st.capabilities.get(crate::native_question::CAPABILITY) == Some(&true)
+}
+
 /// The planner-question instruction's first sentence when no form or page applies.
 const QUESTION_SURFACE: &str = "Use any available ask tool or form, or ask in chat.";
 const WAIT_FOR_DISPATCH: &str = "If it is still running, wait for it to return, commit its file, then call done. Dispatch it again only if it ended without writing the file.";
@@ -3678,7 +3690,11 @@ impl Engine {
             return Err(Refusal::new(
                 "person-approval-required",
                 "An agent answer cannot approve a plan.",
-                "Call adlc_next with action approve, the id of the plan the owner approved as question and their words verbatim as reply. If the id is stale or you cannot identify the plan they approved, show the current request and ask for approval again.",
+                if no_approve_action(st) {
+                    NO_APPROVE_ACTION
+                } else {
+                    "Call adlc_next with action approve, the id of the plan the owner approved as question and their words verbatim as reply. If the id is stale or you cannot identify the plan they approved, show the current request and ask for approval again."
+                },
             ));
         }
         if let Some(step) = id.strip_prefix(HANDOVER_PREFIX)
@@ -4927,6 +4943,13 @@ impl Engine {
                 elsewhere["text"].as_str().unwrap_or_default()
             ));
             packet["answerElsewhere"] = elsewhere;
+        }
+        if step == "plan-approval" && no_approve_action(st) {
+            let instruction = packet["instruction"].as_str().unwrap_or_default();
+            if instruction.contains(RELAY_APPROVAL) {
+                packet["instruction"] =
+                    json!(instruction.replacen(RELAY_APPROVAL, NO_APPROVE_ACTION, 1));
+            }
         }
         // Claude Code's own prompt for owner questions (contract §7.2, "Packet field:
         // `nativeQuestion`"). The hook submits its answers.

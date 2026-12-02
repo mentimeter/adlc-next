@@ -5419,6 +5419,33 @@ fn a_base_that_requires_remote_approvals_refuses_other_person_approvals_contract
 /// A chain whose plan approval by `approver` is an ordinary approval of the plan, against a
 /// base with the `humanGates` section `gates`.
 fn approval_report(approver: &str, gates: serde_json::Value) -> Report {
+    approval_report_signed(approver, gates, "author@example.org")
+}
+
+/// Like [`approval_report`]. The host reports the plan approval's commit as signed by
+/// `approval_email`, and every other statement as signed inside the domain.
+fn approval_report_signed(
+    approver: &str,
+    gates: serde_json::Value,
+    approval_email: &'static str,
+) -> Report {
+    struct ApprovalSigner {
+        approval: String,
+        email: &'static str,
+    }
+    impl HostVerifier for ApprovalSigner {
+        fn verify(&self, sha: &str) -> Result<HostVerification, Error> {
+            Host(if sha == self.approval {
+                self.email
+            } else {
+                "author@example.org"
+            })
+            .verify(sha)
+        }
+        fn repository(&self) -> Option<String> {
+            Some("acme/app".into())
+        }
+    }
     let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":gates})
         .to_string();
     let mut f = Fixture::new(&config);
@@ -5439,7 +5466,42 @@ fn approval_report(approver: &str, gates: serde_json::Value) -> Report {
             }
         })
     });
-    f.run(Mode::Enforce, &RepoHost, &Secret::new(String::new()))
+    let approval = read_chain(&f.repo.0, ID)
+        .unwrap()
+        .into_iter()
+        .find(|(_, bytes)| {
+            serde_json::from_slice::<serde_json::Value>(bytes).unwrap()["predicate"]["step"]
+                == "plan-approval"
+        })
+        .unwrap()
+        .0;
+    let host = ApprovalSigner {
+        approval,
+        email: approval_email,
+    };
+    f.run(Mode::Enforce, &host, &Secret::new(String::new()))
+}
+
+#[test]
+fn a_listed_prompt_signer_certifies_only_a_prompt_approval_where_the_base_allows_it_contract() {
+    let container = "Container@Cloud.Example";
+    let listed = json!({"level":"strict","promptApproval":"allowed","promptSigners":["container@cloud.example"]});
+    let report = approval_report_signed("prompt", listed.clone(), container);
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    // Not listed, or the opt-in off: the domain rule applies, and the statement is
+    // evidence only.
+    for gates in [
+        json!({"level":"strict","promptApproval":"allowed"}),
+        json!({"level":"strict","promptApproval":"off","promptSigners":["container@cloud.example"]}),
+        json!({"level":"strict","promptApproval":"allowed","remoteApproval":"required","promptSigners":["container@cloud.example"]}),
+    ] {
+        let report = approval_report_signed("prompt", gates, container);
+        assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    }
+    // A terminal approval by the same signer never uses the list.
+    let terminal = approval_report_signed("person", listed, container);
+    assert_eq!(terminal.verdict, Verdict::Fail, "{}", terminal.text);
+    assert!(terminal.text.contains("evidence-only"), "{}", terminal.text);
 }
 
 #[test]

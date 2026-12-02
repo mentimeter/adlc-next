@@ -342,7 +342,15 @@ pub(crate) fn check(
                         == Some(adlc_signals::gates::Settles::Grant)
                 })
         });
-    let report = adlc_evidence::check_chain_entries_allowed(
+    // A prompt approval's signer may be a listed email instead of the domain, only where
+    // the trusted base allows prompt approvals (contract §10, "Prompt approvals").
+    let prompt_signers: Vec<String> = policy
+        .human_gates
+        .as_ref()
+        .filter(|table| !eval && table.prompt_approval_allowed && !table.remote_approval_required)
+        .map(|table| table.prompt_signers.clone())
+        .unwrap_or_default();
+    let report = adlc_evidence::check_chain_entries_with_prompt_signers(
         top,
         id,
         &verification,
@@ -352,6 +360,7 @@ pub(crate) fn check(
             policy: allow_policy,
             policy_waiver: allow_policy_waiver,
         },
+        &prompt_signers,
     )?;
     if report.signatures.commits.iter().any(|entry| {
         matches!(&entry.outcome, adlc_evidence::Outcome::EvidenceOnly { reason } if reason == "approval-by-express")

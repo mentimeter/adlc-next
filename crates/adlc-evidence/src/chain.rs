@@ -154,6 +154,21 @@ pub fn check_chain_entries_allowed(
     entries: &[(String, Vec<u8>)],
     allowed: crate::Allowed,
 ) -> Result<ChainReport, Error> {
+    check_chain_entries_with_prompt_signers(repo, ticket, verify, entries, allowed, &[])
+}
+
+/// Checks like [`check_chain_entries_allowed`]. A person's plan approval with
+/// `Adlc-Approval-Source: prompt` whose host-verified committer email is one of
+/// `prompt_signers` (lower case) is certified in place of the domain rule. The caller
+/// passes signers only where the trusted base allows prompt approvals.
+pub fn check_chain_entries_with_prompt_signers(
+    repo: &Path,
+    ticket: &str,
+    verify: &Verify,
+    entries: &[(String, Vec<u8>)],
+    allowed: crate::Allowed,
+    prompt_signers: &[String],
+) -> Result<ChainReport, Error> {
     check_entries(repo, ticket, verify, entries)?;
     let mut signatures = Vec::new();
     for (commit, bytes) in entries {
@@ -175,7 +190,20 @@ pub fn check_chain_entries_allowed(
             if answer.sha != *commit {
                 return Err(invalid(commit, "host verification SHA does not match"));
             }
-            crate::judge_allowed(&answer, domain, &st.predicate.step, &actor, allowed)
+            let outcome =
+                crate::judge_allowed(&answer, domain, &st.predicate.step, &actor, allowed);
+            let prompt_signer = matches!(&outcome, crate::Outcome::EvidenceOnly { reason } if reason == "identity-not-allowed")
+                && st.predicate.step == "plan-approval"
+                && actor == "person"
+                && answer.verified
+                && answer.reason == "valid"
+                && prompt_signers.contains(&answer.committer_email.to_ascii_lowercase())
+                && sign::approval_source(repo, commit)? == Some(sign::ApprovalSource::Prompt);
+            if prompt_signer {
+                crate::Outcome::Certified
+            } else {
+                outcome
+            }
         } else {
             crate::Outcome::EvidenceOnly {
                 reason: "identity-not-checked".into(),
