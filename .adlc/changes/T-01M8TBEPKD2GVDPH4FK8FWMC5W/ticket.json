@@ -1,0 +1,57 @@
+{
+  "schema": "adlc.ticket/1",
+  "decisions": [],
+  "id": "T-01M8TBEPKD2GVDPH4FK8FWMC5W",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/233",
+    "stack": {
+      "parent": null
+    }
+  },
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#233"
+    },
+    "text": "Add a read-only `adlc-next stats` verb (issue #233, second slice). It reads every spend.jsonl under <git common dir>/adlc-next/runs/* and <git common dir>/adlc-next/archive/*, and prints one row per `check` value with: runs (distinct run folders), calls, cost in USD, items raised (sum of `items`), and items acted on (printed as `-` until the evidence records it). Lines without a `check` field are ignored. With no check lines it prints \"no check has run\" and exits 0. A malformed line names the file and line and exits non-zero. Nothing is written and nothing is sent off the machine. Add the verb to the verb table in crates/adlc-core/src/verbs.rs and document it in docs/contract.md section 7.1, with conformance tests."
+  },
+  "scope": [
+    "crates/adlc-core/**",
+    "docs/contract.md",
+    "conformance/vectors/run-state/**"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "judge not configured (unavailable); add conservatively"
+    },
+    {
+      "from": "request",
+      "id": "outside-dependency",
+      "reason": "judge not configured (unavailable); add conservatively"
+    },
+    {
+      "from": "request",
+      "id": "unclear-request",
+      "reason": "judge not configured (unavailable); add conservatively"
+    }
+  ],
+  "size": "standard",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Add adlc-next stats for cost and yield per check"
+}
