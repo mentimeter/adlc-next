@@ -3,9 +3,10 @@
 //! A pack names its result format in `test.results`. At `build`, the core gives
 //! each test command a fresh file path in [`RESULTS_ENV`]. The command writes its
 //! results there, and the core reads them with this module. The core reads JUnit
-//! XML. It refuses the other formats until it can read them. A repository turns
+//! XML, TAP and libtest JSON. It refuses any other format. A repository turns
 //! a format on for a shipped pack with `test.results` in `.adlc/config.json`.
 use crate::{PackError, freeze::FrozenFile, manifest::Pack};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The process setting that names the results file of one test command.
@@ -32,14 +33,19 @@ pub struct Case {
 pub fn read(format: &str, text: &str) -> Result<Vec<Case>, String> {
     match format {
         "junit" => read_junit(text),
+        "tap" => read_tap(text),
+        "libtest-json" => read_libtest_json(text),
         other => Err(format!("The core cannot read `{other}` test results.")),
     }
 }
 
 /// Whether the core can read this result format.
 pub fn readable(format: &str) -> bool {
-    format == "junit"
+    FORMATS.contains(&format)
 }
+
+/// The result formats that the core reads.
+pub const FORMATS: [&str; 3] = ["junit", "tap", "libtest-json"];
 
 /// Check that every frozen test file has at least one case, and that each of its
 /// cases passed. Returns one line for each problem, in frozen path order.
@@ -401,6 +407,245 @@ pub fn read_junit(text: &str) -> Result<Vec<Case>, String> {
     }
     if !root {
         return Err("The results hold no XML element.".into());
+    }
+    Ok(cases)
+}
+
+/// Read TAP (version 13 or 14): test points `ok` and `not ok`, with the `SKIP`
+/// and `TODO` directives, `# Subtest:` names and YAML blocks. TAP has no file
+/// field, so the paths of a case come from a `file` or `location` key in its YAML
+/// block, then its description, then the enclosing `# Subtest:` names. The core
+/// refuses a missing version line, `Bail out!`, and a plan that does not match the
+/// test points of its level.
+pub fn read_tap(text: &str) -> Result<Vec<Case>, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let version = lines.next().unwrap_or_default().trim();
+    if !matches!(version, "TAP version 13" | "TAP version 14") {
+        return Err("The results do not start with `TAP version 13` or `TAP version 14`, so they are not TAP.".into());
+    }
+    let mut cases: Vec<Case> = Vec::new();
+    // Per indent: the `# Subtest:` name, the count of points and the plan.
+    let mut subtests: BTreeMap<usize, String> = BTreeMap::new();
+    let mut levels: BTreeMap<usize, (usize, Option<usize>)> = BTreeMap::new();
+    let mut yaml_of: Option<usize> = None;
+    let mut in_yaml = false;
+    for line in lines {
+        let indent = line.len() - line.trim_start().len();
+        let body = line.trim();
+        if in_yaml {
+            if body == "..." {
+                in_yaml = false;
+            } else if let Some(case) = yaml_of.and_then(|at| cases.get_mut(at))
+                && let Some((_, value)) = body
+                    .split_once(':')
+                    .filter(|(key, _)| matches!(*key, "file" | "location"))
+            {
+                case.files.insert(0, tap_location(value));
+            }
+            continue;
+        }
+        if body == "---" {
+            in_yaml = yaml_of.is_some();
+            continue;
+        }
+        if body.starts_with("Bail out!") {
+            return Err("The results hold `Bail out!`, so the test run stopped early.".into());
+        }
+        if let Some(name) = body.strip_prefix("# Subtest:") {
+            subtests.retain(|at, _| *at < indent);
+            subtests.insert(indent, name.trim().to_owned());
+            continue;
+        }
+        if let Some(plan) = body.strip_prefix("1..") {
+            let count = plan
+                .split(|c: char| c.is_whitespace() || c == '#')
+                .next()
+                .and_then(|n| n.parse::<usize>().ok())
+                .ok_or("The results have a plan line that is not `1..N`.")?;
+            levels.entry(indent).or_default().1 = Some(count);
+            continue;
+        }
+        let Some((ok, rest)) = body
+            .strip_prefix("not ok")
+            .map(|r| (false, r))
+            .or_else(|| body.strip_prefix("ok").map(|r| (true, r)))
+            .filter(|(_, r)| r.is_empty() || r.starts_with(char::is_whitespace))
+        else {
+            continue;
+        };
+        // A point at this indent closes every deeper group.
+        close_levels(&mut levels, indent + 1)?;
+        levels.entry(indent).or_default().0 += 1;
+        let rest = rest.trim_start();
+        let rest = rest
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .trim_start();
+        let rest = rest.strip_prefix('-').unwrap_or(rest).trim_start();
+        let (description, directive) = split_directive(rest);
+        let directive = directive.to_ascii_lowercase();
+        // `SKIP`, `SKIPPED` and `TODO` all mean the test did not prove its code.
+        let skipped = directive.starts_with("skip") || directive.starts_with("todo");
+        let mut files = vec![description.to_owned()];
+        files.extend(subtests.range(..indent).rev().map(|(_, name)| name.clone()));
+        cases.push(Case {
+            name: description.to_owned(),
+            files,
+            status: match (ok, skipped) {
+                (false, false) => Status::Failed,
+                (_, true) => Status::Skipped,
+                (true, false) => Status::Passed,
+            },
+        });
+        yaml_of = Some(cases.len() - 1);
+    }
+    if in_yaml {
+        return Err("The results end inside a YAML block.".into());
+    }
+    close_levels(&mut levels, 0)?;
+    Ok(cases)
+}
+
+/// Check and drop the groups at this indent or deeper. Each needs a plan that
+/// matches its count of test points.
+fn close_levels(
+    levels: &mut BTreeMap<usize, (usize, Option<usize>)>,
+    from: usize,
+) -> Result<(), String> {
+    let closing: Vec<usize> = levels.range(from..).map(|(at, _)| *at).collect();
+    for at in closing {
+        let (count, plan) = levels.remove(&at).unwrap_or_default();
+        match plan {
+            Some(plan) if plan == count => {}
+            Some(plan) => {
+                return Err(format!(
+                    "The results plan {plan} test points but hold {count}, so they are cut short or changed."
+                ));
+            }
+            None => return Err("The results have test points with no plan line `1..N`.".into()),
+        }
+    }
+    Ok(())
+}
+
+/// Split a description from its directive at the first `#` with no `\` before it.
+fn split_directive(text: &str) -> (&str, &str) {
+    let mut previous = ' ';
+    for (at, c) in text.char_indices() {
+        if c == '#' && previous != '\\' {
+            return (text[..at].trim_end(), text[at + 1..].trim());
+        }
+        previous = c;
+    }
+    (text.trim_end(), "")
+}
+
+/// A path from a YAML `file` or `location` value: no quotes, no `file://`, and no
+/// trailing `:line:column`.
+fn tap_location(value: &str) -> String {
+    let value = value.trim().trim_matches(|c| c == '\'' || c == '"');
+    let mut value = value.strip_prefix("file://").unwrap_or(value);
+    for _ in 0..2 {
+        match value.rsplit_once(':') {
+            Some((head, tail)) if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) => {
+                value = head;
+            }
+            _ => break,
+        }
+    }
+    value.to_owned()
+}
+
+/// Read libtest JSON, one JSON object on each line. Stable Rust needs
+/// `-Z unstable-options` for it. A `test` event with `ok`, `ignored`, `failed`
+/// or `timeout` ends a case. The core reads the path of a case from its `file`
+/// or `source_path` field, which libtest does not write. The core refuses a line
+/// that is not JSON, a test that starts and does not end, and a suite that does
+/// not end or has another count of tests than it announced.
+pub fn read_libtest_json(text: &str) -> Result<Vec<Case>, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut cases = Vec::new();
+    // The open suite: its announced count and the names that started and did not end.
+    let mut suite: Option<(usize, usize, Vec<String>)> = None;
+    let mut any = false;
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let value: serde_json::Value = serde_json::from_str(line)
+            .map_err(|_| "The results have a line that is not a JSON object.".to_owned())?;
+        let (Some(kind), Some(event)) = (
+            value.get("type").and_then(|v| v.as_str()),
+            value.get("event").and_then(|v| v.as_str()),
+        ) else {
+            return Err("The results have a JSON line with no `type` and `event`.".into());
+        };
+        any = true;
+        match (kind, event) {
+            ("suite", "started") => {
+                if suite.is_some() {
+                    return Err("The results start a suite inside another.".into());
+                }
+                let count = value
+                    .get("test_count")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or("The results start a suite with no `test_count`.")?;
+                suite = Some((count, 0, Vec::new()));
+            }
+            ("suite", _) => {
+                let (count, ended, open) = suite
+                    .take()
+                    .ok_or("The results end a suite that did not start.")?;
+                if let Some(name) = open.first() {
+                    return Err(format!(
+                        "The results start test `{name}` and do not end it."
+                    ));
+                }
+                if count != ended {
+                    return Err(format!(
+                        "The results announce {count} tests in a suite but end {ended}."
+                    ));
+                }
+            }
+            ("test", _) => {
+                let (_, ended, open) = suite
+                    .as_mut()
+                    .ok_or("The results have a test event outside a suite.")?;
+                let name = value
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .ok_or("The results have a test event with no `name`.")?;
+                if event == "started" {
+                    open.push(name.to_owned());
+                    continue;
+                }
+                let at = open
+                    .iter()
+                    .position(|started| started == name)
+                    .ok_or_else(|| format!("The results end test `{name}` that did not start."))?;
+                open.remove(at);
+                *ended += 1;
+                let files = ["file", "source_path"]
+                    .iter()
+                    .filter_map(|key| value.get(*key).and_then(|v| v.as_str()))
+                    .map(String::from)
+                    .collect();
+                cases.push(Case {
+                    name: name.to_owned(),
+                    files,
+                    status: match event {
+                        "ok" => Status::Passed,
+                        "ignored" => Status::Skipped,
+                        _ => Status::Failed,
+                    },
+                });
+            }
+            _ => {}
+        }
+    }
+    if !any {
+        return Err("The results hold no libtest JSON.".into());
+    }
+    if suite.is_some() {
+        return Err("The results end before the last suite ends.".into());
     }
     Ok(cases)
 }
