@@ -1464,6 +1464,78 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "learn/retire.jsonl",
+        id_prefix: "retire.",
+        fields: &[
+            // A base config text and the `learn.retire` settings it sets, or `refuse`.
+            opt("config", Ty::Str),
+            opt("settings", Ty::Obj),
+            opt("refuse", Ty::Bool),
+            // Newest first, whether each run that held a learning recurred, and the verdict.
+            opt("recurred", Ty::List),
+            opt("quietRuns", Ty::Count),
+            opt("decayed", Ty::Bool),
+            // Ledger lines, and the active learnings as `category:scope`, or `refuse`.
+            opt("ledger", Ty::List),
+            opt("active", Ty::StrList),
+            // A learning, the text of its target file (absent: no file) and where it stands.
+            opt("form", Ty::OneOf(&["review-rule", "agents-note"])),
+            opt("category", Ty::NonEmptyStr),
+            opt("scope", Ty::NonEmptyStr),
+            opt("target", Ty::Str),
+            opt("located", Ty::OneOf(&["intact", "edited", "gone"])),
+        ],
+        check: |v| {
+            let has = |name: &str| v.get(name).is_some();
+            let shapes = [
+                has("config") && (has("settings") != (v["refuse"] == true)),
+                has("recurred") && has("quietRuns") && has("decayed"),
+                has("ledger") && (has("active") != (v["refuse"] == true)),
+                has("form") && has("category") && has("scope") && has("located"),
+            ];
+            if shapes.iter().filter(|shape| **shape).count() != 1 {
+                return Err("a vector has exactly one of: config with settings or refuse; recurred with quietRuns and decayed; ledger with active or refuse; form, category, scope and located".into());
+            }
+            if v.get("refuse").is_some_and(|refuse| refuse != true) {
+                return Err("refuse is true when present".into());
+            }
+            if v["recurred"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|r| !r.is_boolean())
+            {
+                return Err("recurred holds booleans".into());
+            }
+            for line in v["ledger"].as_array().into_iter().flatten() {
+                match (line.get("learn"), line.get("retire")) {
+                    (Some(learn), None) => check_fields(
+                        learn,
+                        &[
+                            req("form", Ty::OneOf(&["review-rule", "agents-note"])),
+                            req("category", Ty::NonEmptyStr),
+                            req("scope", Ty::NonEmptyStr),
+                        ],
+                        "ledger[].learn",
+                    )?,
+                    (None, Some(retire)) => check_fields(
+                        retire,
+                        &[
+                            req("category", Ty::NonEmptyStr),
+                            req("scope", Ty::NonEmptyStr),
+                            req("reason", Ty::NonEmptyStr),
+                            req("heldRuns", Ty::Count),
+                            req("quietRuns", Ty::Count),
+                        ],
+                        "ledger[].retire",
+                    )?,
+                    _ => return Err("a ledger line has exactly one of learn and retire".into()),
+                }
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "learn/ci.jsonl",
         id_prefix: "ci.",
         fields: &[

@@ -40,7 +40,8 @@ pub struct Inputs<'a> {
     pub counted: usize,
     pub input_digest: &'a str,
     /// The branch and the new contents of each file of the proposal, or `None` without learnings.
-    pub proposal: Option<(&'a str, &'a BTreeMap<String, String>)>,
+    /// A file that the proposal deletes has no contents.
+    pub proposal: Option<(&'a str, &'a BTreeMap<String, Option<String>>)>,
 }
 
 /// The learn statement: an in-toto statement whose subject is the input digest.
@@ -360,7 +361,7 @@ mod tests {
 
     #[test]
     fn the_statement_binds_the_ledger_and_the_window() {
-        let files = BTreeMap::from([("a".to_string(), "b\n".to_string())]);
+        let files = BTreeMap::from([("a".to_string(), Some("b\n".to_string()))]);
         let base = "a".repeat(40);
         let digest = format!("sha256:{}", "c".repeat(64));
         let inputs = |certificates: Vec<&'static str>, ledger: Option<&'static str>| Inputs {

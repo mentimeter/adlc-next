@@ -3601,7 +3601,8 @@ The ledger (see "The ledger" below) of the default branch commit says which show
 | `lint-rule` | The cluster whose `id` is the learning's `fingerprint`. Its check is part of the id |
 | `agents-note` | Every `review` cluster of the learning's `category`, in any bucket |
 
-No ledger means no learning. A `mutation-survivor` cluster has no form of learning yet, so it never has one.
+No ledger means no learning. A retired learning (see "Retire learnings" below) covers no cluster. A
+`mutation-survivor` cluster has no form of learning yet, so it never has one.
 
 **Certificate notice.** When a real run writes its certificate, the core counts the shown clusters without a learning,
 with the default window of `learn report`. When the count is 1 or more, the `done` reply's `notice` says
@@ -3617,7 +3618,8 @@ blocks. When the core cannot make the count, it shows no notice. Eval runs show 
 
 - The gate fails closed. With `high`, a count that cannot be made also refuses `learn-gate`, and the message names the
   refusal code of the count, such as `learn-no-base` or `learn-ledger`.
-- Any other `learn` key or `gate` value refuses `config`. So a typing error never turns the gate off.
+- The `learn` keys are `gate` and `retire` (see "Retire learnings" below). Any other key, any other `gate` value and
+  a bad `retire` value refuse `config`. So a typing error never turns the gate off.
 - The core reads `learn.gate` from the root `.adlc/config.json` of the run base only. A `.adlc/config.json` in a
   folder below the root that holds a `learn` section refuses `config` at the closing step, with the gate on or off.
 - The core reads the ledger from the committed tree of the default branch commit, never from the run branch or the
@@ -3703,7 +3705,10 @@ A lint rule is a team lint rule (§11.3) of its folder:
 
 - A line has no other field. Each field must match the others: the id, the fingerprint with its check, the target and
   the probes. A line without a check has no `check` key.
-- A fingerprint already in the ledger, or an id already in the target file, is never proposed again.
+- A fingerprint already in the ledger, or an id already in the target file, is never proposed again. A retired
+  fingerprint is skipped with `retired`, and any other one with `already-learned`.
+- The ledger also holds `retired` lines (see "Retire learnings" below). A retired learning is not active: `learn
+  report`, the gate, the notice and `stats` read only active learnings.
 - A ledger line that breaks the schema refuses `learn-ledger` and exits 1.
 
 ##### The sanitizer
@@ -3731,7 +3736,7 @@ Each finished text must then pass every check of its profile, or the learning is
 
 - The sanitizer never repairs a text. It rejects the learning.
 - Each touched file keeps every line of the base, in order. A proposal that would change or remove a line refuses
-  `learn-not-additive`. Retiring or loosening a learning is a separate pull request.
+  `learn-not-additive`. Retiring a learning is a separate pull request (see "Retire learnings" below).
 
 ##### The pull request
 
@@ -3775,7 +3780,7 @@ The learn statement records what one proposal read. It follows the in-toto state
 | `predicate.evidence` | The SHA-256 of the sorted certificate commits of every run of the window, as a JSON array |
 | `predicate.windowRuns`, `predicate.countedRuns` | The runs of the window, and the runs that 2 or more people approved |
 | `predicate.inputDigest` | The input digest of the reply |
-| `predicate.proposal` | `{branch, files}`: the branch and the SHA-256 of the JSON object of each file's new contents. `null` without learnings |
+| `predicate.proposal` | `{branch, files}`: the branch and the SHA-256 of the JSON object of each file's new contents, with `null` for a deleted file. `null` without learnings |
 | `predicate.tool` | `{version}` of adlc-next |
 
 - The stored bytes are compact JSON and one newline. The statement holds digests, ids and counts, never finding text.
@@ -3816,6 +3821,115 @@ The safety check reads the workflow text. `init` writes a file that passes it, a
 - The repository setting that allows GitHub Actions to create pull requests must be on.
 - The [CI vectors](../conformance/vectors/learn/ci.jsonl) pin the safety check.
 
+#### Retire learnings: `adlc-next learn propose --retire`
+
+`adlc-next learn propose --retire [--open-pr] [--statement FILE]` proposes to retire learnings that no longer earn
+their keep. The proposal is one pull request that a person reviews and merges. It never applies a change, and it
+never merges.
+
+- Without `--open-pr`, it is a dry run. With `--open-pr`, it writes only through the host API. The checkout and refs
+  do not change.
+- It calls no model and asks the host nothing about approvals. It reads the ledger, the targets and the root
+  `.adlc/config.json` from the default branch commit, never from the working tree.
+- It takes no `--days` or `--runs`: the settings below set its window. A bad flag exits 2.
+
+##### When a learning is retired
+
+The proposal checks each active learning of the ledger in this order. The first reason that holds wins.
+
+| Reason | When | What the pull request does |
+|---|---|---|
+| `floor` | The category is a security-floor reviewer: `security` or `contract` (§11.2, "Rule controls") | Nothing. The learning is skipped and never retired |
+| `target-gone` | The target file is gone, or it holds no line with the learning id | Deletes the probe files that are left |
+| `target-edited` | The learning's section or line no longer matches its template, appears twice, or is outside the learned section | Keeps the text, which a person now owns. It only adds the `retired` line |
+| `rot` | The text matches its template, but the folders that it names hold no file other than a `REVIEW.md` | Removes the section or line and deletes the probe files |
+| `decayed` | The newest `quietRuns` runs in a row that held the learning have no recurrence of it | Removes the section or line and deletes the probe files |
+
+- A rule names its scope folder. The root `.` never rots. A note names up to 3 folders. A note that names more
+  folders than it shows never rots.
+- The template match ignores the counts of the source line. Any other change is an edit.
+- A run held a learning when its certified commit's ledger holds it as active. A recurrence is the same as the rate
+  after in `stats`: a `confirmed` or `survived` entry for a rule's fingerprint, or a `confirmed` `review` entry of a
+  note's category.
+- The window is every merged, certified run (see `learn report`) within `days` days, up to 2000 runs. A learning
+  with fewer held runs than `quietRuns` never decays. So a quiet repository keeps its learnings.
+- A rule file that holds nothing after the removal is deleted. `AGENTS.md` is never deleted, and its learned section
+  keeps its markers.
+- At most 3 learnings go in one pull request: `target-gone`, then `rot`, then `target-edited`, then `decayed`, then by
+  id. The others are skipped with `over-limit`.
+
+##### Settings
+
+The root `.adlc/config.json` of the default branch may set `{"learn": {"retire": {"quietRuns": N, "days": D}}}`.
+
+| Key | Default | Allowed |
+|---|---|---|
+| `quietRuns` | 50 | A whole number from 10 to 1000 |
+| `days` | 90 | A whole number from 30 to 3650 |
+
+- A missing key keeps its default. Any other key or value refuses `config` and exits 1, so a typing error never
+  makes retirement faster.
+- The closing step reads the same section for `learn.gate`, so a bad `retire` value refuses there too.
+
+##### The `retired` line
+
+The pull request appends one line to `.adlc/learnings/ledger.jsonl` for each retired learning, with the schema
+`adlc.learning-retired/1`:
+
+| Field | Value |
+|---|---|
+| `id`, `fingerprint` | The learning id and its fingerprint id |
+| `reason` | `target-gone`, `rot`, `target-edited` or `decayed` |
+| `heldRuns` | The runs of the window that held the learning |
+| `quietRuns` | The newest of those runs in a row without a recurrence. At least 1 for `decayed`, and at most `heldRuns` |
+| `window` | `days`, `runs` and `base` of the proposal |
+| `inputDigest` | The input digest of the proposal |
+
+- A line has no other field. It must name an earlier learning line with the same id and fingerprint, and a learning
+  is retired once. Otherwise the ledger refuses `learn-ledger`.
+- The ledger only grows. A retired learning is not proposed again by `learn propose`. To bring it back, a person adds
+  it by hand.
+
+##### Safety
+
+- Each text comes from fixed templates and these fields only: ids, the category, the scope, the target, reason codes
+  and counts. The body passes the prose checks of the sanitizer (see "The sanitizer" above), or the proposal refuses
+  `learn-sanitize`.
+- Each touched file other than the ledger only loses the learning's own lines, in order. It gains no line. The
+  ledger only gains lines. Otherwise the proposal refuses `learn-not-subtractive`.
+- The pull request deletes only the files of the learning's probe folder and an emptied rule file.
+- An edited text is never removed. A floor learning is never retired.
+
+##### The pull request
+
+- Title: `chore(learn): retire <N> learning(s) that no longer earn(s) their keep`.
+- Branch: `adlc-learn/retire-<base>-<digest>`, with the first 12 hex digits of the base commit and the first 8 of the
+  input digest. Base: the default branch. Label: `adlc-learn`.
+- It is a learn pull request, so only one learn pull request of either kind is open at a time.
+- Body: a table of the learnings with the reason, the held runs and the quiet runs; the meaning of each reason; the
+  window, the settings, the base and the input digest; and a review checklist.
+- The input digest is the SHA-256 of the mode `retire`, the base, the window, `quietRuns` and the sorted certificates
+  of the window's runs.
+- `--statement FILE` writes the learn statement as for `learn propose` (see "The learn statement" above).
+  `predicate.countedRuns` is the number of runs of the window.
+
+The reply has these fields:
+
+- `ok`, `dryRun`, `mode` (`retire`), `window`, `settings` (`{quietRuns, days}`), `runs` (the counts of `learn
+  report`) and `inputDigest`.
+- `retirements`: one `{id, form, category, scope, target, reason, heldRuns, quietRuns}` for each learning.
+- `skipped`: one `{id, form, category, scope, reason}` for each learning that was not retired. `reason` is `floor`,
+  `over-limit`, or why the target cannot be read, such as `target-not-file`.
+- `kept`: the number of active learnings that still earn their keep.
+- `files`: one `{path, mode, added, removed}` for each touched file. `mode` is `add` or `create` for the ledger,
+  `remove` for a target that loses lines and `delete` for a deleted file.
+- `pullRequest`, `opened`, `statement` and `statementDigest`, as for `learn propose`.
+
+Refusals: an open learn pull request refuses `learn-pr-open`. No host access refuses `learn-host`. No default branch,
+or a default branch that moves during the read, refuses `learn-no-base`. A bad setting refuses `config`. Each exits 1.
+The [retire vectors](../conformance/vectors/learn/retire.jsonl) pin the settings, the decay, the `retired` line and the
+template match.
+
 #### Check yield: `adlc-next stats`
 
 `adlc-next stats [--json]` shows the cost and the yield of each judgment check, such as `premortem`, in this
@@ -3848,7 +3962,7 @@ The recurrence rate is the number of recurring runs per 10 runs, rounded to 2 de
 | Field | Value |
 |---|---|
 | `recurrence` | `{runs, recurringRuns, per10}`. `runs` are the merged, certified runs of the window. A recurring run has a `confirmed` or `survived` entry for a shown cluster |
-| `learnings` | One `{id, form, before, afterRuns, afterRecurring, after, targetMet}` for each line of the ledger on the default branch, in ledger order |
+| `learnings` | One `{id, form, before, afterRuns, afterRecurring, after, targetMet}` for each active learning of the ledger on the default branch, in ledger order |
 | `before` | The rate of the ledger line's `baseline` |
 | `afterRuns` | The runs of the window whose certified commit holds the learning id in its ledger. A learning takes effect only from a later run's base |
 | `afterRecurring` | Those runs with a `confirmed` entry for the fingerprint of a rule, or with a `confirmed` `review` entry of the category of a note |
