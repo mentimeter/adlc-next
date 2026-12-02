@@ -548,6 +548,11 @@ fn writes_to_the_core_by_home_folder_and_by_other_writers_are_denied() {
         "rsync -a build/ ~/.local/bin/",
         "cat x > ~/.local/bin/adlc-next",
         "echo x >>'/home/owner/.local/bin/adlc-next'",
+        "cp /tmp/x \"$HOME\"/.local/bin/adlc-next",
+        "cp /tmp/x \"${HOME}\"/.local/bin/adlc-next",
+        "cd ~ && cp /tmp/x .local/bin/adlc-next",
+        "cd; cp /tmp/x .local/bin/",
+        "cd \"$HOME\" && mv /tmp/x .local/bin/a",
     ] {
         assert!(super::writes_core(command, &paths, Some(home)), "{command}");
     }
@@ -615,10 +620,7 @@ fn a_program_changed_after_the_page_does_not_run() {
     let f = fixture("core-update-tool-changed");
     let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
     assert!(
-        shown(&prompt).contains(&format!(
-            "Runs gh: {}",
-            f.fix.join("gh").canonicalize().unwrap().display()
-        )),
+        shown(&prompt).contains(&format!("Runs gh: {}", f.fix.join("gh").display())),
         "{}",
         shown(&prompt)
     );

@@ -247,12 +247,14 @@ pub(crate) fn decide_guarded(
     }
     let wrapper_active = listed.iter().any(|entry| entry.requires_wrapper);
     if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-        && let Some(denial) = args
-            .get("command")
-            .and_then(Value::as_str)
-            .and_then(crate::shell::signing_denial)
+        && let Some(command) = args.get("command").and_then(Value::as_str)
     {
-        return signing_denial(denial);
+        if let Some(denial) = crate::shell::signing_denial(command) {
+            return signing_denial(denial);
+        }
+        if let Some(denial) = crate::shell::core_update_denial(command) {
+            return core_update_denial(denial);
+        }
     }
     if crate::tools::is_render_tool(tool) {
         fn scan(value: &Value, depth: usize, count: &mut usize) -> Result<bool, ()> {

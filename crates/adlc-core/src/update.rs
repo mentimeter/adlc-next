@@ -259,7 +259,7 @@ fn confirm_release(installed: &Installed, release: &Release) -> bool {
         release.tag,
         installed.path.display()
     );
-    ask(&mut io::stdin().lock(), &mut io::stdout().lock(), &question).unwrap_or(false)
+    ask_person(&question)
 }
 
 // --- Releases ---
@@ -405,7 +405,7 @@ fn install_release(
         }
         let question =
             format!("adlc-next {version} is already installed. Install it again? [y/N] ");
-        if !ask(&mut io::stdin().lock(), &mut io::stdout().lock(), &question).unwrap_or(false) {
+        if !ask_person(&question) {
             println!("Nothing changed.");
             return Ok(0);
         }
@@ -705,6 +705,22 @@ pub(crate) fn branch_commit(branch: &str) -> Result<Commit, Failure> {
     Ok(Commit { sha, time })
 }
 
+/// Ask the person at the controlling terminal, `/dev/tty`, not stdin: piped input does not answer. Without a
+/// controlling terminal the answer is no.
+fn ask_person(question: &str) -> bool {
+    let Ok(tty) = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+    else {
+        return false;
+    };
+    let Ok(mut output) = tty.try_clone() else {
+        return false;
+    };
+    ask(&mut io::BufReader::new(tty), &mut output, question).unwrap_or(false)
+}
+
 /// Ask until the answer is yes or no. `y`, `yes`, `n` and `no` count in any case; Enter and end of input
 /// mean no.
 pub(crate) fn ask(
@@ -742,7 +758,7 @@ fn install_branch(installed: &Installed, branch: &str, terminal: bool) -> Result
         "Install adlc-next from branch {branch} at {} ({time})? This builds code that may not be reviewed. [y/N] ",
         &commit.sha[..8]
     );
-    let yes = ask(&mut io::stdin().lock(), &mut io::stdout().lock(), &question).unwrap_or(false);
+    let yes = ask_person(&question);
     if !yes {
         println!("Nothing changed.");
         return Ok(0);
@@ -1447,7 +1463,8 @@ fn program(name: &'static str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// The canonical path of the program that PATH finds for `name`.
+/// The path of the program that PATH finds for `name`. It is not resolved: a rustup proxy or a BusyBox tool
+/// chooses what it does by the name it was started with. Its content is bound by hash elsewhere.
 pub(crate) fn find_program(name: &'static str) -> Result<PathBuf, Failure> {
     let missing = || {
         Failure::new(
@@ -1461,7 +1478,7 @@ pub(crate) fn find_program(name: &'static str) -> Result<PathBuf, Failure> {
     };
     #[cfg(test)]
     if let Some(path) = test_hooks::program(name) {
-        return path.canonicalize().map_err(|_| missing());
+        return path.is_file().then_some(path).ok_or_else(missing);
     }
     let search = std::env::var_os("PATH").ok_or_else(missing)?;
     std::env::split_paths(&search)
@@ -1479,7 +1496,6 @@ pub(crate) fn find_program(name: &'static str) -> Result<PathBuf, Failure> {
                 path.is_file()
             }
         })
-        .and_then(|path| path.canonicalize().ok())
         .ok_or_else(missing)
 }
 

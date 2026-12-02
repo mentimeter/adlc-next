@@ -414,7 +414,20 @@ fn pty_update(command: &str) -> bool {
                     | "faketty"
             )
         });
-    named && pty
+    // Inline code can open a terminal too, such as Python's `pty` module.
+    let inline = [
+        "import pty",
+        "pty.spawn",
+        "pty.fork",
+        "openpty",
+        "forkpty",
+        "node-pty",
+        "IO.popen",
+        "PTY.spawn",
+    ]
+    .iter()
+    .any(|marker| command.contains(marker));
+    named && (pty || inline)
 }
 
 /// Why [`core_update_denial`] denies a command.

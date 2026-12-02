@@ -2958,6 +2958,8 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
   when a release has no archive. The archive must hold exactly one regular file, `adlc-next`.
 - A `SHA256SUMS` file of the release must list the download, and the download must match it.
 - The new binary must report `adlc-next <version>` before it replaces anything.
+- Every yes-or-no question reads the answer from the controlling terminal, `/dev/tty`, not from stdin. Without a
+  controlling terminal, the answer is no.
 - When the chosen release has the installed version and the installed binary has no build info, update asks
   `adlc-next <version> is already installed. Install it again? [y/N]`, with the yes-or-no rules of a branch build.
   A build without build info, such as a local `cargo build`, looks like the release of its version, so a person can
@@ -4290,7 +4292,8 @@ Core installs (kind `update-core`, §7.1 "Update the core"):
   the release's checksum files.
 - For `main`, the page shows the full commit, its time, and a warning that a branch build is not a release.
 - The page names each program that the install runs, `gh` and, when needed, `cargo` or `tar`. It shows each
-  program's canonical path from PATH and its SHA-256.
+  program's path on PATH and its SHA-256. The install runs that path unresolved, because a rustup proxy or a BusyBox
+  tool chooses what it does by its name.
 - The page shows the agent's reason on one line, labelled as the agent's words that the core did not check. Control
   characters and line breaks become spaces, and the reason is cut at 300 characters.
 - The page ends with the restart notice of §7.1.
@@ -7323,7 +7326,9 @@ The core denies these forms:
 - A shell command that names one of those paths, or its folder, with a writing program or as a redirect target.
   The writing programs are `cp`, `mv`, `install`, `ln`, `tee`, `dd`, `curl`, `wget`, `tar`, `bsdtar`, `unzip`,
   `rsync`, `scp`, `gh`, `ditto`, `rename`, `truncate`, `sponge`, `sed`, `perl`, `patch`, `rm`, `unlink`, `chmod` and
-  `cargo`. `~/`, `$HOME/` and `${HOME}/` count as the home folder. Running the core by its path stays allowed.
+  `cargo`. `~/`, `$HOME/` and `${HOME}/` count as the home folder, quoted or not. After a `cd` or `pushd`, a
+  writing program that names `adlc-next` or the folder below the home folder counts too. Running the core by its
+  path stays allowed.
 - A named write to the executable's folder, when that folder is inside the working tree, or inside the main working
   tree of a linked worktree.
 - An `adlc-next` command with a dynamic verb, and a command that names `adlc-next` and `update` that the guard cannot

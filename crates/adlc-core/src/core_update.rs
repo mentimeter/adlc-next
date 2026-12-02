@@ -538,8 +538,17 @@ pub(crate) fn tool_denial(
 fn writes_core(command: &str, paths: &[PathBuf], home: Option<&Path>) -> bool {
     let mut text = command.to_owned();
     if let Some(home) = home.and_then(Path::to_str) {
-        for form in ["${HOME}", "$HOME", "~"] {
-            text = text.replace(&format!("{form}/"), &format!("{home}/"));
+        for form in [
+            "\"${HOME}\"/",
+            "\"$HOME\"/",
+            "'~'/",
+            "\"${HOME}/",
+            "\"$HOME/",
+            "${HOME}/",
+            "$HOME/",
+            "~/",
+        ] {
+            text = text.replace(form, &format!("{home}/"));
         }
     }
     let mut targets: Vec<String> = Vec::new();
@@ -612,7 +621,20 @@ fn writes_core(command: &str, paths: &[PathBuf], home: Option<&Path>) -> bool {
                 | "cargo"
         )
     });
-    mentioned && writer
+    // After a `cd`, a relative path can name the core: compare the parts below the home folder and the name.
+    let moved = words.iter().any(|word| *word == "cd" || *word == "pushd");
+    let relative = moved
+        && paths.iter().any(|path| {
+            let below = home.and_then(|home| path.strip_prefix(home).ok());
+            text.contains("adlc-next")
+                || below.is_some_and(|below| {
+                    below
+                        .parent()
+                        .and_then(Path::to_str)
+                        .is_some_and(|folder| !folder.is_empty() && text.contains(folder))
+                })
+        });
+    (mentioned || relative) && writer
 }
 
 /// The executable, and every path that leads to it: the path it was started by, and an `adlc-next` on PATH

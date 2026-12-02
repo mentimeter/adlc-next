@@ -23,6 +23,7 @@ fn the_contract_states_the_page_confirmed_core_install() {
         "A second install of the same binary refuses while the lock is held, and changes nothing.",
         "Nothing restarts on its own. A restart of one child session does not reload the plugin or other instances.",
         "Without one, every form refuses, exits one and installs nothing.",
+        "Every yes-or-no question reads the answer from the controlling terminal, `/dev/tty`, not from stdin.",
         "It refuses `update-stale` unless the clicked page holds the text that the bound values give.",
         "It sets `RUSTUP_TOOLCHAIN=stable` and a new `CARGO_HOME` in that folder.",
         "labelled as the agent's words that the core did not check",
@@ -42,7 +43,7 @@ fn the_contract_reserves_every_agent_update_form() {
         "The denial says \"Updating adlc-next is reserved for the owner.\"",
         "`adlc-next update --help` and `adlc-next help update` stay allowed.",
         "when the command names `update`. `adlc-next update` reads a terminal as proof of a person.",
-        "`~/`, `$HOME/` and `${HOME}/` count as the home folder.",
+        "`~/`, `$HOME/` and `${HOME}/` count as the home folder, quoted or not.",
     ] {
         assert!(contract.contains(rule), "the contract must state: {rule}");
     }

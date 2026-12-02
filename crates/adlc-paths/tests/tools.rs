@@ -187,6 +187,18 @@ fn core_updates_are_denied_without_a_run() {
         ),
         ("git commit -m 'update the script docs'", None),
         (
+            "python3 -c 'import pty; pty.spawn([\"/tmp/t\", \"update\"])'",
+            Some(CoreUpdateDenial::Update),
+        ),
+        (
+            "expect -c 'spawn /tmp/t update v1.2.3; send y\\r; interact'",
+            Some(CoreUpdateDenial::Update),
+        ),
+        (
+            "socat - EXEC:'/tmp/t update',pty",
+            Some(CoreUpdateDenial::Update),
+        ),
+        (
             "env -i script -qc '/tmp/t update' /dev/null",
             Some(CoreUpdateDenial::Update),
         ),
