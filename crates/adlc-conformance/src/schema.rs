@@ -1609,6 +1609,121 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "learn/export.jsonl",
+        id_prefix: "export.",
+        fields: &[
+            // Ledger lines, each learning with where its target stands, and the export:
+            // `form:category:scope:text` for each exported learning, the counts, `retired` and
+            // `notHeld`.
+            opt("ledger", Ty::List),
+            opt("exported", Ty::StrList),
+            opt("counts", Ty::Obj),
+            opt("retired", Ty::Count),
+            opt("notHeld", Ty::Count),
+            // A one-learning document that the core builds, one change to it, and the answer
+            // of the schema check. `set` is a JSON pointer and a value; `remove` is a JSON
+            // pointer; `duplicate` repeats the learning.
+            opt("learning", Ty::Obj),
+            opt("set", Ty::List),
+            opt("remove", Ty::NonEmptyStr),
+            opt("duplicate", Ty::Bool),
+            opt("expect", Ty::OneOf(&["pass", "reject"])),
+            opt(
+                "reason",
+                Ty::OneOf(&[
+                    "shape",
+                    "schema",
+                    "base",
+                    "tool",
+                    "category",
+                    "scope",
+                    "check",
+                    "fingerprint",
+                    "id",
+                    "target",
+                    "baseline",
+                    "order",
+                    "counts",
+                ]),
+            ),
+        ],
+        check: |v| {
+            let has = |name: &str| v.get(name).is_some();
+            let build = ["ledger", "exported", "counts", "retired", "notHeld"];
+            let schema = ["learning", "expect"];
+            let shapes = [
+                build.iter().all(|name| has(name)) && !schema.iter().any(|name| has(name)),
+                schema.iter().all(|name| has(name)) && !build.iter().any(|name| has(name)),
+            ];
+            if shapes.iter().filter(|shape| **shape).count() != 1 {
+                return Err("a vector has exactly one of: ledger with exported, counts, retired and notHeld; learning with expect".into());
+            }
+            if has("ledger") && (has("set") || has("remove") || has("duplicate")) {
+                return Err("set, remove and duplicate go with learning".into());
+            }
+            if has("reason") != (v["expect"] == "reject") {
+                return Err("a reject vector names its reason, and only a reject vector".into());
+            }
+            if [has("set"), has("remove"), v["duplicate"] == true]
+                .iter()
+                .filter(|change| **change)
+                .count()
+                > 1
+            {
+                return Err("a vector makes at most one change".into());
+            }
+            if v["set"]
+                .as_array()
+                .is_some_and(|set| set.len() != 2 || !set[0].is_string())
+            {
+                return Err("set is a JSON pointer and a value".into());
+            }
+            for line in v["ledger"].as_array().into_iter().flatten() {
+                match (line.get("learn"), line.get("retire")) {
+                    (Some(learn), None) => check_fields(
+                        learn,
+                        &[
+                            req(
+                                "form",
+                                Ty::OneOf(&["review-rule", "lint-rule", "agents-note"]),
+                            ),
+                            req("category", Ty::NonEmptyStr),
+                            req("scope", Ty::NonEmptyStr),
+                            opt("check", Ty::NonEmptyStr),
+                            req("located", Ty::OneOf(&["intact", "edited", "gone"])),
+                        ],
+                        "ledger[].learn",
+                    )?,
+                    (None, Some(retire)) => check_fields(
+                        retire,
+                        &[
+                            req("category", Ty::NonEmptyStr),
+                            req("scope", Ty::NonEmptyStr),
+                        ],
+                        "ledger[].retire",
+                    )?,
+                    _ => return Err("a ledger line has exactly one of learn and retire".into()),
+                }
+            }
+            if let Some(learning) = v.get("learning") {
+                check_fields(
+                    learning,
+                    &[
+                        req(
+                            "form",
+                            Ty::OneOf(&["review-rule", "lint-rule", "agents-note"]),
+                        ),
+                        req("category", Ty::NonEmptyStr),
+                        req("scope", Ty::NonEmptyStr),
+                        opt("check", Ty::NonEmptyStr),
+                    ],
+                    "learning",
+                )?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "learn/ci.jsonl",
         id_prefix: "ci.",
         fields: &[

@@ -3856,10 +3856,14 @@ The job runs once a week and when a person starts it. It runs in the repository'
    `SHA256SUMS`.
 2. It fetches `refs/adlc/*` and the branch mirror (§9.1). The token is passed in one command's header and is not
    stored.
-3. It runs `learn report`, then `learn propose --open-pr --statement <file>`. An open learn pull request
-   (`learn-pr-open`) ends the job without an error. Any other refusal fails the job.
-4. It checks the statement file against `statementDigest`, and uploads the report, the reply and the statement as an
-   artifact of the workflow run.
+3. It runs `learn report`, then `learn propose --open-pr --statement <file>`, then
+   `learn propose --retire --open-pr --statement <file>`. For each proposal, an open learn pull request
+   (`learn-pr-open`) ends that step without an error. Any other refusal fails the job.
+4. It checks each statement file against the `statementDigest` of its reply. It uploads the report, each reply and
+   each statement as an artifact of the workflow run.
+
+Only one learn pull request is open at a time. So in a week where `learn propose` opens a pull request, the retire
+step finds it open and waits for a later week.
 
 The safety check reads the workflow text. `init` writes a file that passes it, and doctor runs it:
 
@@ -3994,6 +3998,49 @@ Refusals: an open learn pull request refuses `learn-pr-open`. No host access ref
 or a default branch that moves during the read, refuses `learn-no-base`. A bad setting refuses `config`. Each exits 1.
 The [retire vectors](../conformance/vectors/learn/retire.jsonl) pin the settings, the decay, the `retired` line and the
 template match.
+
+#### Export learnings: `adlc-next learn export`
+
+`adlc-next learn export` prints the merged learnings of the default branch as one portable JSON document. It takes no
+flag. It writes nothing, asks the host nothing and calls no model.
+
+- It reads the ledger and the target files from the default branch commit, never from the working tree.
+- It exports each active learning (see "The ledger" above) that its target file still holds. A target holds a
+  learning when the learning's section or line is there, as `learn propose --retire` finds it.
+- An active learning that its target does not hold counts in `notHeld`. A target that is not a regular file holds
+  none.
+
+The reply is `{ok, export}`. `export` has the schema `adlc.learn-export/1`:
+
+| Field | Value |
+|---|---|
+| `schema` | `adlc.learn-export/1` |
+| `base` | The default branch commit |
+| `tool` | `{version}` of adlc-next |
+| `learnings` | One object for each exported learning, by id |
+| `counts` | `byForm`, `byCategory` and `byPack`: the exported learnings counted by form, by category, and by the pack of their check. A learning without a check counts in no pack |
+| `retired` | The learnings of the ledger that a `retired` line retires |
+| `notHeld` | The active learnings that their target does not hold |
+
+Each learning has exactly these fields:
+
+| Field | Value |
+|---|---|
+| `id`, `fingerprint`, `form`, `category`, `scope`, `target` | As in the ledger line |
+| `check` | As in the ledger line, or `null` without one. The key is always present |
+| `text` | `template` when the section or line matches its template, `edited` when a person changed it |
+| `baseline` | `recurringRuns` and `windowRuns`, as in the ledger line |
+
+- The export holds ids, the fields above and counts only. It never holds finding text, prose of a target file,
+  evidence references, ticket ids, certificate commits, input digests or the repository URL.
+- Each field follows the rules of the ledger line and of the sanitizer (see "The sanitizer" above). A learning id
+  appears once.
+- The core checks the finished document against the schema before it prints it. The reply is scrubbed like the other
+  `learn` replies.
+- No default branch refuses `learn-no-base`. A ledger line that breaks the schema refuses `learn-ledger`. A document
+  that breaks the schema refuses `learn-export`. Each exits 1. Any argument after `export` exits 2.
+- The [export vectors](../conformance/vectors/learn/export.jsonl) pin which learnings are exported, the counts and the
+  schema check.
 
 #### Check yield: `adlc-next stats`
 

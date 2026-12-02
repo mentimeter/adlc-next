@@ -37,6 +37,7 @@ fn the_shipped_workflow_holds_the_rules_of_the_contract() {
         "cron:",
         "adlc-next learn report",
         "adlc-next learn propose --open-pr --statement",
+        "adlc-next learn propose --retire --open-pr --statement",
         "persist-credentials: false",
         &format!("ADLC_NEXT_VERSION: '{}'", adlc_core::version()),
     ] {
@@ -44,6 +45,12 @@ fn the_shipped_workflow_holds_the_rules_of_the_contract() {
     }
     assert!(!text.contains("pull_request"));
     assert!(!text.contains("secrets."));
+    // Retiring runs after proposing, and an open learn pull request ends each step quietly.
+    let propose = text.find("learn propose --open-pr").unwrap();
+    let retire = text.find("learn propose --retire --open-pr").unwrap();
+    assert!(propose < retire);
+    assert_eq!(text.matches("= learn-pr-open ]").count(), 2);
+    assert!(text.contains("learn-retire-statement.json"));
 }
 
 struct Repo(adlc_conformance::fixture::Scratch);
