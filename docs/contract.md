@@ -5435,6 +5435,8 @@ name.
 - `unmapped` lists `{field, reason, next}` for each missing `model` or `agent`. When both map, `unmapped` is `null`.
 - The agent repairs the named mapping before it dispatches. The one exception is the model entry without
   `modelPerDispatch`, below.
+- Without a `harness` report, as in the plain CLI, `dispatch` also has `selfDispatch`: `No harness agents: act as the
+  <role> yourself, or start a subagent with this brief.` With a report, `selfDispatch` is absent.
 - Without `modelPerDispatch`, `gatewayModel` and `model` are `null`, with an explicit unmapped-model entry. There is
   no silent default.
   - The entry's next action is not a repair. The agent dispatches without a model, and the harness uses its own model.
@@ -8823,6 +8825,7 @@ Some remotes refuse every ref outside `refs/heads/*`. A run on such a remote pub
 - A workflow that runs on every push also runs on the mirror. Teams add `branches-ignore: ['adlc/**']` to such
   workflows. A workflow with a `branches` filter that leaves out `adlc/**` needs no change.
 - A local or remote branch named `adlc` blocks the mirror. The probe then refuses.
+- The mirror probe uses one ref per remote, `refs/heads/adlc/probe/<key>` (§9.3). It never adds a second one.
 
 A remote that accepts only one branch, such as a session branch, can hold neither namespace. A route that carries the
 evidence on the working branch is possible but not built. Its branch tip would be a commit with the change's tree and
@@ -9488,17 +9491,30 @@ Some remotes accept the run branch but refuse other refs. A git proxy that allow
 publication probe finds this before planning starts.
 
 - The probe reads each push URL of origin with `ls-remote`.
-- It pushes `HEAD` to a new ref `refs/adlc/probe/<nonce>` with the publication pins. Then it deletes that ref.
+- `<key>` is the first 16 hex digits of the SHA-256 of origin's push URLs, one per line. A remote has one probe ref,
+  so probes never pile up.
+- It pushes `HEAD` to `refs/adlc/probe/<key>` with the publication pins and a force-with-lease. The lease names the
+  object that the `ls-remote` read found at the ref, or no object when the ref is absent. When the push URLs of origin
+  hold different objects there, the probe forces its own ref. Then the probe deletes the ref.
 - It does not use `git push --dry-run`. A dry run never reaches the server's ref rules.
 - Each git call has 30 s. The core kills git when the limit passes.
 - The probe writes no local ref.
 - The probe tries to delete its ref after every push, also when the push was refused or did not finish. It tries
-  once. When origin keeps the ref, the probe result names the ref once and gives the command that deletes it.
+  once. When origin keeps the ref, the probe result names the ref once and gives the command that deletes it. The
+  next probe of that remote updates the kept ref and adds no second one.
+- The core keeps the result of an accepted probe, and of a mirror probe, in
+  `<git common dir>/adlc-next/publication-probe.json`. The file holds `<key>` and the time. A refused, unreachable or
+  kept-ref result is never kept.
+- `start` reuses that result for 10 minutes when `<key>` matches. It still reads origin with `ls-remote`, so the
+  stale-base check keeps its data, but it pushes nothing. A missing, unreadable, older or non-matching result means
+  `start` runs the full probe. A changed push URL changes `<key>`, so it invalidates the result. A kept mirror result
+  does not apply when the config turned the mirror off.
+- `init` and doctor never reuse the result. They probe in full and replace it.
 
 `start` runs the probe at its publication point when origin is configured, also when the run has no refs yet:
 
 - When origin refuses the probe push, and the branch mirror is allowed, the probe pushes a parentless commit with the
-  empty tree to `refs/heads/adlc/probe/<nonce>`, with the same pins. Then it deletes that ref. A branch push can start
+  empty tree to `refs/heads/adlc/probe/<key>`, with the same pins and a force-with-lease. Then it deletes that ref. A branch push can start
   push-triggered workflows, and they read the pushed tree, so the mirror probe never pushes `HEAD`.
 - The branch mirror is allowed unless `.adlc/config.json` in the working tree sets `publication.branchMirror` to
   `false` (§12).
