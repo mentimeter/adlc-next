@@ -194,11 +194,6 @@ impl<'a> StoreLookup<'a> {
         self.runs.as_deref().unwrap_or_default()
     }
 
-    /// Open runs of this worktree that do not hold the caller.
-    pub(crate) fn outside_runs(&self) -> &[state::RunState] {
-        &self.outside
-    }
-
     /// A fresh single-run lookup for callers inspecting one run's current phase.
     pub fn step_of(&self, session: &str) -> Option<StepContext> {
         let run = state::find_open_run_of(&self.repo.common_dir, session)?;
@@ -1109,22 +1104,15 @@ mod tests {
             let reply = call("other", tool, args.clone());
             assert_eq!(reply["decision"], "allow", "{tool} {args}: {reply}");
         }
-        // The guard reads a settings command only when it names the running core.
+        // Personal settings are not files of the run, so the settings rules still decide.
         let core = std::env::current_exe().unwrap();
         let core = core.to_str().unwrap();
         let setting = call(
             "other",
             "bash",
-            json!({"command":format!("'{core}' settings set pullRequest.hold true")}),
+            json!({"command":format!("'{core}' settings set owner.away off")}),
         );
-        assert_eq!(setting["decision"], "deny", "{setting}");
-        assert!(
-            setting["reason"]
-                .as_str()
-                .unwrap()
-                .contains("An open run must not change pullRequest.hold"),
-            "{setting}"
-        );
+        assert_eq!(setting["decision"], "allow", "{setting}");
         // After next adopts the session, the open step's normal rules apply.
         let adopted = engine.handle(&json!({"session":"other", "op":"next"}));
         assert_eq!(adopted["ok"], true, "{adopted}");

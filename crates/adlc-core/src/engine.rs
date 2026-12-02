@@ -1382,7 +1382,7 @@ impl Engine {
                             | "pullRequest.titleRule"
                             | "branch.nameRule"
                             | "session.titleRule"
-                    ) && (!open.is_empty() || !runs.outside_runs().is_empty()) =>
+                    ) && !open.is_empty() =>
                 {
                     let command = crate::settings::terminal_set_command(key, &value);
                     json!({"decision":"deny", "reason":format!("An open run must not change {key}."), "next":format!("Ask the owner with the `confirm` action and kind `setting`, ask them to run `{command}` in their terminal, or retry when no run is open.")})

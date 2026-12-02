@@ -300,6 +300,7 @@ impl RunLookup for Outside {
                 context: self.0.clone(),
                 test_config_repair: TestConfigRepair::Inactive,
                 existing_tests: Default::default(),
+                restore: None,
             },
         )])
     }

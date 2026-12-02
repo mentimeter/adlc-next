@@ -3166,7 +3166,7 @@ When the agent may change a setting:
 | Setting | Rule for the agent |
 |---|---|
 | `worktree.mode` | Allowed with or without an open run. |
-| `pullRequest.hold`, `owner.away off`, text settings | Allowed only with no open run in the session or an ancestor, and none in its worktree. |
+| `pullRequest.hold`, `owner.away off`, text settings | Allowed only with no open run in the session or an ancestor. |
 | `settings set owner.away` | Denied for any value but `off`, with or without an open run. |
 | `settings set approval.express` | Denied for any value but `false`, with or without an open run. |
 | `settings set planReview.team` | Denied for any value but `true`, with or without an open run. |
@@ -6784,8 +6784,8 @@ The rule covers the session's subagents too:
   step's normal rules then apply.
 - A run whose branch is checked out only in another worktree does not apply. With no open run in the worktree, the
   normal rules apply.
-- An open run in the worktree also refuses the settings that an open run must not change (§7.1, "The shell guard for
-  settings").
+- A literal settings command keeps the rules of "The shell guard for settings" (§7.1). Personal settings are not
+  files of the run.
 
 The `claude-code.other-session-write-denied` and `claude-code.detached-head-fails-closed`
 [vectors](../conformance/vectors/adapter/claude-code.jsonl) and the `serve.unrelated-session-write-denied`
