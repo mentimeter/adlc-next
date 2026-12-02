@@ -4810,6 +4810,9 @@ fn the_model_approver_never_settles_what_a_grant_does_not_open() {
     }
 }
 
+/// Another synthetic run id.
+const OTHER_RUN: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YZ";
+
 /// A remote decision that approves `plan` and `checks` for `run`, signed with `key`, as
 /// the `remote-decision` record of a plan approval (contract §10, "Remote approvals").
 fn remote_record(key: &std::path::Path, run: &str, plan: &str, checks: &str) -> serde_json::Value {
@@ -4941,11 +4944,9 @@ fn a_forged_replayed_or_misbound_remote_approval_fails_contract() {
         ),
         (
             "remote",
-            Box::new(|plan, checks| {
-                remote_record(&key, "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YZ", plan, checks)
-            }),
+            Box::new(|plan, checks| remote_record(&key, OTHER_RUN, plan, checks)),
             &RepoHost,
-            "for run T-01M9ZK3V7Q4X8N2B6D0R5WJ1YZ",
+            "for run T-01M9ZK3V7Q4X8N2B6D0R5WJ1YZ,",
         ),
         (
             "remote",
