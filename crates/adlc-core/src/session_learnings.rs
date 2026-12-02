@@ -354,11 +354,9 @@ mod tests {
 
     #[test]
     fn outside_a_repository_there_is_no_summary() {
-        let dir = std::env::temp_dir().join(format!("adlc-no-repo-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::Scratch::temp("session-learnings-no-repo");
         // A temp folder may sit inside a checkout on some machines; only a missing base matters.
         let _ = at_session_start(&dir);
         assert_eq!(at_session_start(&dir.join("missing")), None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
