@@ -294,6 +294,17 @@ pub fn plain_pipelines(command: &str) -> Option<Vec<Vec<PlainCommand>>> {
     Some(pipelines)
 }
 
+/// Whether every command list separator of `command` is `&&`, so a failed command stops
+/// the parts after it. Pipes inside a part are fine.
+pub(crate) fn and_list(command: &str) -> bool {
+    tokenise(command).is_ok_and(|tokens| {
+        tokens.iter().all(|token| match token {
+            Token::Sep(sep) => matches!(sep, Sep::And | Sep::Pipe),
+            _ => true,
+        })
+    })
+}
+
 /// The folder of a leading `cd <folder>` part, when the part is exactly `cd` and one
 /// literal absolute folder, with no option, redirect or expansion. An absolute folder
 /// does not read `CDPATH`.
@@ -334,114 +345,75 @@ pub(crate) enum MessageSigning {
 /// The most words of one message line with reserved markers that the scan reads.
 const MESSAGE_LINE_WORDS: usize = 512;
 
-/// The most places in the strings of one call where the message scan starts a reading.
+/// The most readings that the message scan starts across the strings of one call.
 pub(crate) const MESSAGE_STARTS: usize = 2048;
 
-/// Programs that run the program after them, or code. A reading of message words also
-/// starts at each of them, so a command such as `echo approve | xargs adlc-next` is read
-/// with its wrapper.
-const MESSAGE_START_PROGRAMS: &[&str] = &[
-    "adlc-next",
-    "git",
-    "env",
-    "command",
-    "exec",
-    "sudo",
-    "doas",
-    "nice",
-    "timeout",
-    "nohup",
-    "setsid",
-    "xargs",
-    "parallel",
-    "script",
-    "ssh",
-    "sh",
-    "bash",
-    "zsh",
-    "dash",
-    "ksh",
-    "fish",
-    "eval",
-    "watch",
-    "flock",
-    "su",
-    "runuser",
-    "sg",
-    "capsh",
-    "chroot",
-    "unshare",
-    "nsenter",
-    "pkexec",
-    "chpst",
-    "setpriv",
-    "stdbuf",
-    "npx",
-    "bunx",
-    "busybox",
-    "time",
-    "builtin",
-    "coproc",
-    "echo",
-    "printf",
-    "cat",
-    "curl",
-    "wget",
-    "node",
-    "python",
-    "python3",
-    "perl",
-    "ruby",
-    "pwsh",
-    "powershell",
-    "cmd",
-    "cargo",
-    "find",
-    "alias",
-];
-
-/// Whether a reading of message words starts at `word`: a program that signs or writes
-/// refs, or one that runs another program.
-fn message_start(word: &str) -> bool {
-    let name = word
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(word)
-        .trim_end_matches(['.', ' '])
-        .to_ascii_lowercase();
-    let name = [".exe", ".cmd", ".bat", ".com", ".ps1"]
-        .iter()
-        .find_map(|extension| name.strip_suffix(extension))
-        .unwrap_or(&name);
-    name.starts_with("git-") || MESSAGE_START_PROGRAMS.contains(&name)
-}
+/// The most lines that the message scan reads together after a line with markers.
+const MESSAGE_LINE_WINDOW: usize = 8;
 
 /// The signing scan of message text. It looks for signing *actions*: commands that would
-/// run if the person or session that receives the message ran them (contract §8, "Message
-/// tools"). Words that only name a signing step, such as "approved", a ref name or a
-/// folder named `adlc-next`, pass.
+/// run if the person or session that receives the message ran them (contract §8, "Signing
+/// actions in messages"). Words that only name a signing step, such as "approved", a ref
+/// name or a folder named `adlc-next`, pass.
 ///
-/// A backtick in a message marks a code span, not a substitution. The reader reads:
+/// The text is read without invisible format characters, and with line continuations
+/// joined. A backtick marks a code span, not a substitution. The reader reads:
 ///
-/// - the whole text, and each line, with backticks removed;
+/// - the whole text, each line and each code block, with backticks removed;
 /// - each code span alone;
+/// - from each line with reserved markers, `$(` or `<<`, that line with up to 7 lines
+///   after it, joined by line breaks and by spaces;
 /// - in a line with reserved markers, the words of each sentence from every word to the
-///   sentence's end: once as written, and once with quotes, backslashes, `$` and edge
-///   punctuation removed, as the shell joins words. So a command inside prose or quotes
-///   is still found.
+///   sentence's end, as written, with backslashes as `/`, and joined as the shell joins
+///   words. So prose, quotes and code around a command do not hide it.
 ///
 /// A parse error alone is not an action, since prose is often not shell. A command that
-/// writes a file under `refs/adlc` or `packed-refs` is one. A request to a harness reply
-/// endpoint keeps its marker rule.
-///
-/// A reading of words starts at the first word of each sentence, after `:`, `;`, `|` or
-/// `&`, and at each program of [`MESSAGE_START_PROGRAMS`]. `starts` counts the readings
-/// across all strings of one call; past [`MESSAGE_STARTS`], the text is too long to read.
+/// writes a file under `refs/adlc` or `packed-refs` is one, and so is a request to a
+/// harness reply endpoint, also percent-encoded. `starts` counts the readings across all
+/// strings of one call; past [`MESSAGE_STARTS`], the text is too long to read.
 pub(crate) fn message_signing(text: &str, starts: &mut usize) -> MessageSigning {
-    if reply_markers(&text.to_ascii_lowercase()) || message_action(&text.replace('`', " ")) {
+    // An invisible character may join two words or split them, so read it both ways.
+    let removed: String = text.chars().filter(|c| !format_character(*c)).collect();
+    let mut texts = Vec::new();
+    for visible in [removed.clone(), text.replace(format_character, " ")] {
+        if reply_markers(&percent_decoded(&visible).to_ascii_lowercase()) {
+            return MessageSigning::Action;
+        }
+        let joined = join_continuations(&visible, &["\\\r\n", "\\\n", "^\r\n", "^\n"]);
+        // A PowerShell continuation is a backtick at the end of a line, which can also
+        // close a code span. So read the text both ways.
+        if joined.contains("`\n") || joined.contains("`\r\n") {
+            texts.push(join_continuations(&joined, &["`\r\n", "`\n"]));
+        }
+        texts.push(joined);
+        if removed == text {
+            break;
+        }
+    }
+    for text in &texts {
+        let found = message_text(text, starts);
+        if found != MessageSigning::None {
+            return found;
+        }
+    }
+    MessageSigning::None
+}
+
+fn message_text(text: &str, starts: &mut usize) -> MessageSigning {
+    if message_action(&text.replace('`', " ")) {
         return MessageSigning::Action;
     }
-    for line in text.split(['\n', '\r']) {
+    // A fenced code block is code: read it whole.
+    for (index, block) in text.split("```").enumerate() {
+        if index % 2 == 1 {
+            let code = block.split_once('\n').map_or("", |(_, code)| code);
+            if message_action(code) {
+                return MessageSigning::Action;
+            }
+        }
+    }
+    let lines: Vec<&str> = text.split(['\n', '\r']).collect();
+    for (index, line) in lines.iter().enumerate() {
         let flat = line.replace('`', " ");
         for piece in line.split('`').chain([flat.as_str()]) {
             let piece = message_line(piece);
@@ -450,10 +422,42 @@ pub(crate) fn message_signing(text: &str, starts: &mut usize) -> MessageSigning 
             }
         }
         let flat = message_line(&flat);
-        if !signing_markers(flat)
-            && !update_markers(flat)
-            && !flat.to_ascii_lowercase().contains("packed-refs")
-        {
+        let marked = signing_markers(flat)
+            || update_markers(flat)
+            || flat.to_ascii_lowercase().contains("packed-refs")
+            || message_reserved_words(flat);
+        // A command can span lines, as a substitution or a here-document does.
+        if marked || line.contains("$(") || line.contains("<<") {
+            // A line break inside a substitution reads as a separator, so read the lines
+            // joined by spaces too.
+            for end in index + 2..=(index + MESSAGE_LINE_WINDOW).min(lines.len()) {
+                let window = &lines[index..end];
+                // A long window costs as much as many short readings.
+                let words: usize = window
+                    .iter()
+                    .map(|line| line.split_whitespace().count())
+                    .sum();
+                if words > MESSAGE_LINE_WORDS {
+                    // A substitution or a here-document could hide a command past the
+                    // limit, so such a line is too long to read.
+                    if line.contains("$(") || line.contains("<<") {
+                        return MessageSigning::TooLong;
+                    }
+                    break;
+                }
+                *starts += 2 + words / 16;
+                if *starts > MESSAGE_STARTS {
+                    return MessageSigning::TooLong;
+                }
+                if [window.join("\n"), window.join(" ")]
+                    .iter()
+                    .any(|text| message_window_action(&text.replace('`', " ")))
+                {
+                    return MessageSigning::Action;
+                }
+            }
+        }
+        if !marked {
             continue;
         }
         if flat.split_whitespace().count() > MESSAGE_LINE_WORDS {
@@ -461,18 +465,17 @@ pub(crate) fn message_signing(text: &str, starts: &mut usize) -> MessageSigning 
         }
         // A word that the shell would expand is not a program name here.
         let literal = |word: &str| !word.contains(['$', '*', '?', '[']);
-        for (written, joined) in message_sentences(flat) {
-            for words in [&joined, &written] {
-                for (start, (word, separated)) in words.iter().enumerate() {
-                    if !(*separated || message_start(word)) || !literal(word) {
+        for sentence in message_sentences(flat) {
+            for words in &sentence {
+                for start in 0..words.len() {
+                    if !literal(&words[start]) {
                         continue;
                     }
                     *starts += 1;
                     if *starts > MESSAGE_STARTS {
                         return MessageSigning::TooLong;
                     }
-                    let rest: Vec<&str> = words[start..].iter().map(|(w, _)| w.as_str()).collect();
-                    if message_action(&rest.join(" ")) {
+                    if message_action(&words[start..].join(" ")) {
                         return MessageSigning::Action;
                     }
                 }
@@ -482,10 +485,75 @@ pub(crate) fn message_signing(text: &str, starts: &mut usize) -> MessageSigning 
     MessageSigning::None
 }
 
+/// Characters that a reader does not see, such as a zero-width space (Unicode category
+/// Cf). A model that reads the text may still type the command without them.
+fn format_character(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
+}
+
+/// `text` with `%XX` escapes decoded, as a URL reader does.
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[at] == b'%'
+            && let (Some(high), Some(low)) = (
+                bytes.get(at + 1).and_then(|b| hex(*b)),
+                bytes.get(at + 2).and_then(|b| hex(*b)),
+            )
+        {
+            out.push((high * 16 + low) as u8);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `text` with each of `continuations`, a mark and a line break, read as a space.
+fn join_continuations(text: &str, continuations: &[&str]) -> String {
+    continuations
+        .iter()
+        .fold(text.to_string(), |text, mark| text.replace(mark, " "))
+}
+
+/// Reserved `adlc-next` verbs that the shell reader marks only in shell commands. In a
+/// message, `adlc-next grant` or `adlc-next confirm` is an action too.
+const MESSAGE_RESERVED_VERBS: &[&str] = &["grant", "confirm", "reopen", "archive"];
+
+/// Whether `text` holds the program word and a verb of [`MESSAGE_RESERVED_VERBS`].
+fn message_reserved_words(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("adlc-next")
+        && MESSAGE_RESERVED_VERBS
+            .iter()
+            .any(|verb| lower.contains(verb))
+}
+
+/// A reading of lines together. The reader cannot parse every substitution or
+/// here-document that spans lines. So a window with `$(` or `<<` that the reader cannot
+/// parse, and that holds reserved markers, is an action.
+fn message_window_action(text: &str) -> bool {
+    message_action(text)
+        || ((text.contains("$(") || text.contains("<<"))
+            && matches!(
+                signing_denial_as(text, false),
+                Some(SigningDenial::ParseError)
+            ))
+}
+
 /// Whether the reader finds a signing action in one candidate of [`message_signing`].
 fn message_action(text: &str) -> bool {
     signing_denial_as(text, false)
         .is_some_and(|denial| !matches!(denial, SigningDenial::ParseError))
+        || reserved_verb_command(text)
         || match targets(text, None) {
             ShellTargets::Known(targets) => targets.iter().any(|target| {
                 let path = target.raw.to_ascii_lowercase().replace('\\', "/");
@@ -493,6 +561,31 @@ fn message_action(text: &str) -> bool {
             }),
             ShellTargets::Unknown { .. } => false,
         }
+}
+
+/// `adlc-next [--run <id>] [--session <id>] <verb>` with a verb of
+/// [`MESSAGE_RESERVED_VERBS`] as the first words of `text`.
+fn reserved_verb_command(text: &str) -> bool {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let Some((first, mut rest)) = words.split_first() else {
+        return false;
+    };
+    let name = first
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(first)
+        .to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    if name != "adlc-next" {
+        return false;
+    }
+    while let [flag, _, more @ ..] = rest
+        && matches!(*flag, "--run" | "--session")
+    {
+        rest = more;
+    }
+    rest.first()
+        .is_some_and(|verb| MESSAGE_RESERVED_VERBS.contains(&verb.to_ascii_lowercase().as_str()))
 }
 
 /// A message line without the leading marks of a list, a quote, a heading or a prompt.
@@ -531,30 +624,37 @@ fn message_words(word: &str) -> impl Iterator<Item = String> + '_ {
         .filter(|part| !part.is_empty())
 }
 
-/// A word of a message sentence, and whether a reading starts at it because a sentence
-/// start or a separator comes before it.
-type MessageWord = (String, bool);
-
-/// The sentences of a message line: each as its words as written, and as
-/// [`message_words`] joins them. A sentence ends after a word that ends with `.`, `!` or
-/// `?` and holds a letter or a digit, so `.` and `..` as folder names do not end one.
-fn message_sentences(line: &str) -> Vec<(Vec<MessageWord>, Vec<MessageWord>)> {
-    let mut sentences = vec![(Vec::new(), Vec::new())];
-    let mut separated = true;
-    for raw in line.split_whitespace() {
-        let (written, joined) = sentences.last_mut().expect("never empty");
-        written.push((raw.to_string(), separated));
-        for (index, word) in message_words(raw).enumerate() {
-            joined.push((word, separated || index > 0));
-        }
-        separated = raw.ends_with([':', ';', '|', '&']);
-        let end = raw.trim_end_matches(['\'', '"', ')', ']', '}', '*', '_', '`']);
-        if end.ends_with(['.', '!', '?']) && end.chars().any(char::is_alphanumeric) {
-            sentences.push((Vec::new(), Vec::new()));
-            separated = true;
+/// The sentences of a message line, each in three spellings: as written, as written with
+/// each backslash read as `/` (a Windows path), and as [`message_words`] joins them.
+///
+/// A sentence ends after a word that ends with `.`, `!` or `?`, holds a letter or a
+/// digit, and comes before a word that starts with a capital letter. A reading also ends
+/// after a word that ends with `,` or `:`, where prose goes on.
+fn message_sentences(line: &str) -> Vec<[Vec<String>; 3]> {
+    let raw: Vec<&str> = line.split_whitespace().collect();
+    let mut sentences = vec![<[Vec<String>; 3]>::default()];
+    for (index, word) in raw.iter().enumerate() {
+        let [written, slashed, joined] = sentences.last_mut().expect("never empty");
+        written.push(word.to_string());
+        slashed.push(word.replace('\\', "/"));
+        joined.extend(message_words(word));
+        let end = word.trim_end_matches(['\'', '"', ')', ']', '}', '*', '_', '`']);
+        let next_capital = raw
+            .get(index + 1)
+            .and_then(|next| {
+                next.trim_start_matches(['\'', '"', '(', '*', '_', '`'])
+                    .chars()
+                    .next()
+            })
+            .is_some_and(char::is_uppercase);
+        let sentence_end = end.ends_with(['.', '!', '?'])
+            && end.chars().any(char::is_alphanumeric)
+            && next_capital;
+        if sentence_end || end.ends_with([',', ':']) {
+            sentences.push(Default::default());
         }
     }
-    sentences.retain(|(written, _)| !written.is_empty());
+    sentences.retain(|[written, ..]| !written.is_empty());
     sentences
 }
 

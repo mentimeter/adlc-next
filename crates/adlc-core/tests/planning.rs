@@ -3892,6 +3892,32 @@ fn questions_let_the_agent_resume_its_own_planner_once_the_packet_dispatches_it(
 }
 
 #[test]
+fn no_resume_while_the_packet_dispatches_no_planner() {
+    let (mut model, run) = start("resume-without-dispatch");
+    valid_files(&mut model, &run);
+    write(&mut model, &run, "questions.json", "[]");
+    let packet = model.one(Call::send("done"));
+    assert_eq!(packet["dispatch"], Value::Null, "{packet}");
+    let mut ask = |session: &str, request: Value| {
+        let mut request = request;
+        request["session"] = json!(session);
+        request["harness"] = json!("claude-code");
+        model.one(Call::send_with("tool-before", request))
+    };
+    let child = ask(
+        "s-1:planner-1",
+        json!({"parentSession":"s-1","tool":"read","args":{"filePath":"README.md"}}),
+    );
+    assert_eq!(child["decision"], "allow", "{child}");
+    let resume = ask(
+        "s-1",
+        json!({"tool":"SendMessage","args":{"to":"planner-1","message":"Revise the plan."}}),
+    );
+    assert_eq!(packet["step"], "questions", "{packet}");
+    assert_eq!(resume["decision"], "deny", "{packet} {resume}");
+}
+
+#[test]
 fn questions_allow_the_message_tool_of_the_harness_in_use() {
     let (mut model, _, packet) = support::planning::waiting_away("message-tool-harness", "5m");
     assert_eq!(packet["step"], "questions");

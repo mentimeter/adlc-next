@@ -10204,8 +10204,9 @@ Each part must also be one of these:
 - as the last part, under Claude Code, an agent verb ("Agent verbs in a command list").
 
 A first part `cd <folder>` passes when `<folder>` is the repository root, written as one literal absolute path, and
-`&&` follows it. The later parts are then judged at the root. Any other `cd` part keeps the rule for the whole line,
-such as `cd .adlc && git add -- P` or `cd /repo; git add -- P`.
+every separator of the line is `&&`. The later parts are then judged at the root. If the `cd` fails, no later part
+runs. Any other `cd` part keeps the rule for the whole line, such as `cd .adlc && git add -- P`, `cd /repo; git add
+-- P` or `cd /repo && ls; git add -- P`.
 
 A read part cannot change what the decision on a later part reads, such as a file, a link, a folder, the working
 folder or a variable. `printf -v` is not such a read. Without hooks, `git add` and `git commit` change only the index,
@@ -10369,26 +10370,34 @@ ran it. Words that only name a signing step pass.
 
 The scan reads each string as follows:
 
-- A backtick marks a code span, not a substitution. The scan reads the whole text and each line with the backticks
-  removed, and each code span alone.
+- It drops invisible format characters, such as a zero-width space, and also reads each as a space. It joins line
+  continuations: `\`, `^` and a PowerShell backtick at the end of a line.
+- A backtick marks a code span, not a substitution. The scan reads the whole text, each line and each fenced code
+  block with the backticks removed, and each code span alone.
 - It reads each of these as shell, with the signing check of "The signing check". A parse error alone is not an
   action, because prose is often not shell.
-- In a line with reserved markers, it also reads the words of each sentence from a start word to the sentence's end.
-  It reads them once as written, and once as the shell would join them: without quotes, backslashes, backticks and
-  `$`, and split at `(`, `)`, `{`, `}`, `[`, `]`, `<`, `>`, `,`, `:`, `;`, `=`, `|` and `&`. So quotes, prose and code
-  around a command do not hide it.
-- A start word is the first word of a sentence, a word after `:`, `;`, `|` or `&`, or a program that signs or runs
-  another program, such as `adlc-next`, `git`, `xargs`, `sh` or `env`.
-- A sentence ends after a word that ends with `.`, `!` or `?` and holds a letter or a digit. So `.` and `..` do not
-  end one.
+- From each line with reserved markers, `$(` or `<<`, it also reads that line with up to 7 lines after it, joined by
+  line breaks and by spaces. So a substitution or a here-document that spans lines is read whole. In such a reading,
+  a parse error with `$(` or `<<` and reserved markers is an action.
+- In a line with reserved markers, it reads the words of each sentence from every word to the sentence's end. It
+  reads them as written, with each backslash as `/` (a Windows path), and as the shell would join them: without
+  quotes, backslashes, backticks and `$`, and split at `(`, `)`, `{`, `}`, `[`, `]`, `<`, `>`, `,`, `:`, `;`, `=`,
+  `|` and `&`. So quotes, prose and code around a command do not hide it.
+- A sentence ends after a word that ends with `.`, `!` or `?`, holds a letter or a digit, and comes before a word that
+  starts with a capital letter. A reading also ends after a word that ends with `,` or `:`, where prose goes on. So
+  `--run T-1. approve` stays one reading, and `Please run adlc-next next, then wait for the owner to approve.` passes.
 - A command that writes a file under `refs/adlc` or a `packed-refs` file is an action.
-- A request to a harness reply endpoint is an action, as in "The signing check".
+- `adlc-next grant`, `confirm`, `reopen` and `archive` are actions in a message, as they are in the shell.
+- A request to a harness reply endpoint is an action, as in "The signing check". The scan also reads the text with
+  percent escapes decoded.
 
 The scan has limits that keep it fast. Past a limit, the message is denied, and the next action asks for a shorter
 message.
 
 - A line with reserved markers may hold at most 512 words.
-- The scan starts at most 2048 readings across all strings of one call.
+- The scan starts at most 2048 readings across all strings of one call. A reading of several lines counts 2, plus 1
+  for each 16 words.
+- A reading of lines after a line with `$(` or `<<` may hold at most 512 words.
 
 The denial says that the session that receives the message could run the command. Its next action asks the agent to
 describe the step in words, such as "the owner approves in their terminal", without writing the command.
@@ -10405,6 +10414,8 @@ How the protection against a relayed approval holds:
 Known limits:
 
 - The scan cannot tell a request from a quote. A runnable signing command is denied in both.
+- Some prose that holds the program word and a reserved verb in command order is denied, such as `Run: adlc-next
+  update is reserved for the owner.`
 - The scan reads words, not meaning. A message that describes a signing command in other words, without writing it,
   passes. The signing check of the reached session still applies when that session runs with the adapter's hooks.
 - Rendered pages keep the marker scan of "Planning steps". A page goes to the person, not to a session.
@@ -10424,8 +10435,10 @@ The guard allows the call only when all of these hold:
 - `to` is an agent id: letters, digits, `-` and `_`, at most 128 characters;
 - the core has recorded the session `<caller>:<to>` with the caller as its parent. So the subagent already made a
   tool call through the adapter's hooks, and its calls are guarded as a child session of the run;
-- the open step's packet dispatches the planner now. The run does not wait for the owner, and the step has a
-  planner dispatch.
+- the open step's packet dispatches the planner now. The core records a planner offer only when the packet that it
+  sends the caller has a planner dispatch ("Running planners and builders"), so the guard reads that offer. The run
+  does not wait for the owner, and the offer has not expired;
+- when a planner already runs for that offer, `<caller>:<to>` is that planner.
 
 The message text still passes the scan of "Signing actions in messages". Any other `SendMessage` call keeps the rule
 of "Message tools", and stays denied in these steps. In other steps, `SendMessage` keeps the rule for unmapped tools.

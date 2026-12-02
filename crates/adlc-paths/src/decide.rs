@@ -344,10 +344,8 @@ pub(crate) fn decide_guarded(
     let mut args = args.clone();
     if let Some(folder) = parts.first().and_then(|part| crate::shell::cd_target(part))
         && same_folder(&folder, &ctx.root)
-        && command
-            .trim_start()
-            .strip_prefix(parts[0].as_str())
-            .is_some_and(|rest| rest.trim_start().starts_with("&&"))
+        // If the `cd` fails, no later part may run in the old folder.
+        && crate::shell::and_list(command)
     {
         parts.remove(0);
         args["workdir"] = Value::String(ctx.root.clone());
