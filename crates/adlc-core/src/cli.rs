@@ -380,7 +380,9 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
-        "approve" | "stop" | "archive" | "reopen" if rest.iter().any(|arg| arg == "--remote") => {
+        "approve" | "stop" | "archive" | "reopen" | "answer"
+            if rest.iter().any(|arg| arg == "--remote") =>
+        {
             return remote_decision(&verb, &rest, run_id, explicit_session, eval.is_some());
         }
         "archive" => {
@@ -949,9 +951,9 @@ fn approve_chat() -> i32 {
     }
 }
 
-/// `approve --remote BRANCH`, `stop --remote`, `archive --remote` and `reopen --remote
-/// ITEM...`, each with `--run ID` and an optional `--key PATH` (contract §7.1, "Act on a
-/// run from another machine").
+/// `approve --remote BRANCH`, `stop --remote`, `archive --remote`, `reopen --remote
+/// ITEM...` and `answer --remote --generation G --answers N QUESTION ANSWER`, each with `--run ID` and
+/// an optional `--key PATH` (contract §7.1, "Act on a run from another machine").
 fn remote_decision(
     verb: &str,
     rest: &[String],
@@ -964,6 +966,9 @@ fn remote_decision(
         "approve" => "Use approve --remote BRANCH --run ID [--key PATH].",
         "stop" => "Use stop --remote --run ID [--key PATH].",
         "reopen" => "Use reopen --remote --run ID ITEM... [--key PATH].",
+        "answer" => {
+            "Use answer --remote --run ID --generation G --answers N QUESTION retry|stop [--key PATH]."
+        }
         _ => "Use archive --remote --run ID [--key PATH].",
     };
     if explicit_session {
@@ -973,6 +978,9 @@ fn remote_decision(
     let mut key = None;
     let mut remote = false;
     let mut items = Vec::new();
+    let mut generation = None;
+    let mut answers = None;
+    let mut words = Vec::new();
     let mut options = rest.iter();
     while let Some(flag) = options.next() {
         match flag.as_str() {
@@ -990,7 +998,15 @@ fn remote_decision(
                     options.next().ok_or_else(|| usage(form))?,
                 ))
             }
+            "--generation" if verb == "answer" && generation.is_none() => {
+                generation = Some(options.next().ok_or_else(|| usage(form))?.clone())
+            }
             item if verb == "reopen" && !item.starts_with('-') => items.push(item.to_owned()),
+            "--answers" if verb == "answer" && answers.is_none() => {
+                let count = options.next().ok_or_else(|| usage(form))?;
+                answers = Some(count.parse::<u64>().map_err(|_| usage(form))?)
+            }
+            word if verb == "answer" && !word.starts_with('-') => words.push(word.to_owned()),
             _ => return Err(usage(form)),
         }
     }
@@ -1000,10 +1016,15 @@ fn remote_decision(
     if verb == "reopen" && items.is_empty() {
         return Err(usage(form));
     }
+    // An answer names exactly one question and one answer word.
+    if verb == "answer" && (words.len() != 2 || generation.is_none() || answers.is_none()) {
+        return Err(usage(form));
+    }
     let action = match verb {
         "approve" => Action::Approve,
         "stop" => Action::Stop,
         "reopen" => Action::Reopen,
+        "answer" => Action::Answer,
         _ => Action::Archive,
     };
     let reply = if eval {
@@ -1024,6 +1045,10 @@ fn remote_decision(
             branch: branch.as_deref(),
             key: key.as_deref(),
             items: &items,
+            question: words.first().map(String::as_str),
+            generation: generation.as_deref(),
+            answers,
+            answer: words.get(1).map(String::as_str),
         };
         crate::remote_decision::create(&cwd, &request, &mut TerminalAsk)
             .unwrap_or_else(|refusal| refusal.to_json())

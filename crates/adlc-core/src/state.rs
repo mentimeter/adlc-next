@@ -778,7 +778,11 @@ pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
         }
         object.insert(crate::writer::FIELD.into(), current.json());
     }
-    save_json_atomic(dir, STATE_FILE, &value)
+    save_json_atomic(dir, STATE_FILE, &value)?;
+    // A question that closed loses its remote answer generation, so the next instance
+    // gets a new one (contract §7.2, "Remote decisions").
+    crate::remote_decision::prune(dir, state);
+    Ok(())
 }
 
 pub(crate) fn save_json_atomic(dir: &Path, name: &str, value: &impl Serialize) -> io::Result<()> {

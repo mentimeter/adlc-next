@@ -45,6 +45,7 @@ impl Engine {
             .is_some_and(|value| value.as_ref().is_ok_and(|settings| settings.notify_waiting));
         let notifications = notifier::Transition::before(&dir, &st, notify);
         let original = st.clone();
+        let was_open = original.status == state::RunStatus::Open;
         let answers_before = original.answers.len();
         let mut obj = Map::new();
         obj.insert("question".into(), json!(question));
@@ -106,6 +107,10 @@ impl Engine {
             ));
         }
         result?;
+        // A stop leaves the same decision record as a local answer's stop.
+        if was_open && st.status == state::RunStatus::Stopped {
+            crate::decision_record::after_stop(repo, &mut st);
+        }
         let holder = st.session.clone();
         Ok(json!({
             "ok": true,

@@ -1048,6 +1048,9 @@ fn remote_approvals(
             commit: None,
             round: None,
             items: None,
+            generation: None,
+            answers: None,
+            options: None,
             at: &statement.predicate.time,
         };
         if let Err((_, reason)) = remote::check(
@@ -1182,6 +1185,9 @@ fn remote_reopens(
             commit: Some(&certified),
             round: Some(round),
             items: Some(&items),
+            generation: None,
+            answers: None,
+            options: None,
             at: &statement.predicate.time,
         };
         if let Err((_, reason)) = remote::check(
