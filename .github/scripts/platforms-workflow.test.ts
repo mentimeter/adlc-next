@@ -213,6 +213,8 @@ test("the Rust jobs skip only on the plan, and the result job passes a skip only
   const plan = job(ci, "changes");
   assert.doesNotMatch(plan, /^ {4}if:/m);
   assert.match(plan, /run: node \.github\/scripts\/ci-changes\.ts/);
+  // A shallow clone has no merge base, and the three-dot diff fails.
+  assert.match(plan, /^ {10}fetch-depth: 0$/m);
 });
 
 // The release builds the CLI and its npm packages. Site and app dependencies are not part of it.
