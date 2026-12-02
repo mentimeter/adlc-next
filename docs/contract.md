@@ -1698,6 +1698,47 @@ The pinning tests are `owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_pa
 `refreeze_refuses_tests_that_pass_on_the_code_frozen_at_test_first` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
 
+#### `build`: a failed test command
+
+A test can fail under load and pass on the next run. Such a failure must not spend a try or make the agent change
+code that did not cause it. So when a selected test command fails at `build`, the core can rerun only the failed test
+files, once. A pass on that rerun is a **flaky pass**, never a plain pass.
+
+The core reruns a failed test command only when all of these hold:
+
+- The command exited with a nonzero exit code. A command that the core stopped at its time limit, or that ended by a
+  signal, gets no rerun. The tests after the stop never ran.
+- The language pack can select the failed test files from the command's output (§11.1, "Rerun of failed test files").
+- No failed test file is a test that `test-first` or `base-proof` froze, and none is a test file that the run's
+  change adds or edits. A failure of the run's own tests is always a real failure.
+
+The rerun runs the pack's rerun command under the same step budget. Its log is `output/build/<id>-rerun.log`, such as
+`output/build/test-rerun.log`.
+
+| Rerun | Result |
+|---|---|
+| Not allowed | The first failure refuses `not-ready` and counts as a try. |
+| Fails, or cannot run | A real failure. The refusal names the rerun command and shows both outputs. It counts as a try. |
+| Passes | A flaky pass. The test command counts as passed, so it spends no try. |
+
+A flaky pass is recorded, not hidden:
+
+- The core saves the record in `flaky-tests.json` in the run folder. A new `build` or `static-checks` check removes
+  the old record first.
+- The statement of the step that ran the tests carries one `flaky-test` evidence entry with schema
+  `adlc.flaky-test/1`. It holds the step, the checked tree and, for each flaky command, the command, its first exit
+  code, the failed test files, the rerun command and the end of both logs, at most 64 KiB each.
+- The `tests` reviewer's packet names it in `flakyTests` (see "`tests` reviewer: `flakyTests`").
+- The gate status comment names it (§10).
+
+Only the test commands of `build` get a rerun. The same build checks that `static-checks` runs on a moved tree get it
+too. `test-first`, `base-proof`, mutation, the quick test rerun before re-review and the done-when checks never rerun.
+
+The pinning tests are `build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files`,
+`a_test_that_fails_on_its_rerun_too_is_a_real_failure`, `a_test_command_stopped_at_its_time_limit_gets_no_rerun`,
+`a_failed_frozen_test_is_never_rerun` and `a_fail_fast_cargo_run_gets_no_rerun` in
+[`steps.rs`](../crates/adlc-packs/tests/steps.rs).
+
 #### `test-first` without a test command
 
 An older run can reach `test-first` without a test command. Then the refusal and the handover show the JSON to add,
@@ -2362,11 +2403,26 @@ The checks are `tests_reviewer_packet_lists_the_files_added_at_mutation` and
 `tests_reviewer_packet_omits_mutation_tests_without_a_mutation_pass` in
 [`harness.rs`](../crates/adlc-review/tests/harness.rs).
 
+#### `tests` reviewer: `flakyTests`
+
+The `tests` reviewer's packet lists in `flakyTests` each flaky pass that a passing `build` or `static-checks`
+statement records (see "`build`: a failed test command"). The list is in chain order and keeps the last 20 entries.
+
+- Each entry has `step`, `command`, `failed`, `rerun` and `tail`. `tail` is the end of the failed run's output, at most
+  4 KiB. The core scrubs each field like other packet text.
+- The reviewer flags a cause of the flake in the change, such as a race, a fixed sleep, a shared file or port, or a
+  timing limit. It cites the changed path.
+- The field is absent when no statement records a flaky pass, or when the core cannot read the chain or the evidence.
+
+The check is `tests_reviewer_packet_names_a_flaky_pass_at_build` in
+[`harness.rs`](../crates/adlc-review/tests/harness.rs).
+
 #### `tests` reviewer: evidence and packet hashes
 
-When `testNeighbors` or `changedTests` is present, the round records a second `review-packet` evidence entry for the
-`tests` reviewer's packet. That entry is marked `"reviewer": "tests"`. Other reviewers' packets and their recorded
-packet hash never carry `testNeighbors`, `changedTests`, `testMoveCandidates` or `mutationTests`.
+When `testNeighbors`, `changedTests` or `flakyTests` is present, the round records a second `review-packet` evidence
+entry for the `tests` reviewer's packet. That entry is marked `"reviewer": "tests"`. Other reviewers' packets and their
+recorded packet hash never carry `testNeighbors`, `changedTests`, `testMoveCandidates`, `mutationTests` or
+`flakyTests`.
 
 #### `tests` reviewer: `## Outside states`
 
@@ -6544,7 +6600,20 @@ Before the check, the core maps Claude Code tools to the tool names of "How `too
 | `AskUserQuestion` | `question` |
 
 - `file_path` and `notebook_path` become `filePath`. Other argument names stay.
-- A tool not in the table keeps its name and arguments. The guard then reads it by argument names.
+- A tool not in the table keeps its name and arguments. The guard reads it as an unmapped tool (see "How
+  `tool-before` reads a call").
+
+Claude Code runs each call from the folder in the hook's `cwd`. A `cd` in a `Bash` call stays in effect for later
+calls, so `cwd` can be a folder below the root or outside the repository. The core uses `cwd` as follows:
+
+- For `Bash`, `cwd` becomes the `workdir` of the `bash` call. The guard's workdir rules then apply, the rules for a
+  workdir outside the repository included.
+- For a tool in the table, a relative `filePath` or `path` starts at `cwd`. An absolute path stays as it is.
+- Without `cwd`, the call keeps its arguments, and relative paths start at the repository root.
+- A `cwd` that is not a string with a root, such as a number, `null`, `""` or `tests`, denies the call.
+- A `Bash` input with a `workdir` that differs from `cwd` denies the call.
+
+The [claude-code-cwd vectors](../conformance/vectors/adapter/claude-code-cwd.jsonl) pin these rules.
 
 The `session-start` hook appends these lines to the file that `CLAUDE_ENV_FILE` names. Claude Code applies them to
 later shell commands of the session.
@@ -6624,6 +6693,23 @@ carries the question's arguments and answers. The adapter replaces the tool resu
 - The core parses shell commands and patches.
 - OpenCode's `write`, `edit` and `multiedit` name their file under `filePath` or `path`. The core denies the call
   when a present key is not a string. It also denies the call when the two keys name different text.
+
+An unmapped tool is a tool that [tools.rs](../crates/adlc-paths/src/tools.rs) does not map, such as an MCP tool. The
+guard reads its path-like values as write targets and judges them by the normal rules. It fails closed:
+
+- A path key is an argument name such as `path`, `paths`, `file`, `files`, `filePath`, `filename`, `notebook_path`,
+  `to`, `dest`, `destination`, `target`, `output`, `directory`, `source` or `from`. The guard compares names in lower
+  case and without `_` and `-`. So `file_path`, `filepath` and `FILE-PATH` are the same key.
+- The guard reads path keys at any depth, in nested objects and arrays. Every nonempty string under a path key is a
+  write target.
+- Under any other key, a string is path-like when it is one line, is not a URL, and:
+  - is an absolute path, a drive path such as `C:\`, or a home path that starts with `~`;
+  - is `.` or `..`, or starts with `./` or `../`;
+  - names a file or folder that exists in the repository, or a path whose parent folder below the root exists.
+- `content`, `contents`, `old_string` and `new_string` hold file text, not paths. The guard does not read them.
+- An unmapped tool writes nothing only when its arguments hold no path-like value.
+- Arguments nested more than 8 levels deep, or with more than 1,024 strings, deny the call.
+- Tools on the read list of the map stay reads. The eval-folder check applies to every tool.
 
 #### The signing check
 
@@ -8793,6 +8879,8 @@ steps:
    - Its subject matches the pull request's change. One exception is in "Tests added during mutation" below.
    - Frozen tests were not edited after `test-first` or `base-proof` (see "Frozen files" below).
    - Each passing `test-first` after the first one carries valid `refreeze` evidence (see below).
+   - Each `flaky-test` evidence entry matches its passing `build` or `static-checks` statement (see "Flaky passes"
+     below).
    - The latest plan approval binds the Appendix checks in the head `spec.md` (see "Approved checks" below).
    - The latest plan approval records each `trust-root-change`, `sensitive-code` and `gate-policy-change` signal of
      the chain (see "Signals after approval" below).
@@ -8817,6 +8905,16 @@ A dependency-only pull request by a listed bot account skips steps 2 to 4 (see "
 - Not built yet: an inline thread for each rule finding still present on a line the pull request adds. The gate will
   resolve the thread when the finding is gone.
 - Not built yet: inline comments where a person must decide.
+
+#### Flaky passes
+
+A flaky pass at `build` (§6) does not fail the gate. The status comment names each one in its own line: the step, the
+failed test files, the test command and the rerun command. The line says that it spent no try.
+
+The gate reads the `flaky-test` evidence of each passing `build` and `static-checks` statement. Each entry must be
+present in the evidence ref, match its digest, have a valid shape, and name the statement's step and tree. Otherwise
+the gate reports a finding. The checks are `gate_comment_names_a_flaky_pass_at_build` and
+`flaky_evidence_must_match_its_statement` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
 
 #### Eval chains
 
@@ -9283,8 +9381,11 @@ The manifest:
   text appended to existing test files for these markers.
 - When a marker starts or ends with a letter, number, `_` or `$`, the text character next to that edge cannot be
   one of these. So `.skip` does not match `.skipped`, and `xit` does not match `exit`.
-- The marker match is textual. The core does not catch other spellings, such as `#[cfg_attr(test, ignore)]` or
-  `it['only']`.
+- The match ignores whitespace before and after `.`. So `it . only(` and `it. only(` match `.only`.
+- A quoted string in brackets counts as `.` and the name. So `it['only'](` matches `.only`.
+- A marker `.name` also matches `name` as a key inside `{…}`, with or without quotes. So the destructured alias in
+  `const {only} = it` matches `.only`.
+- The guard and `done` use this same match. Other spellings stay out of scope, such as `#[cfg_attr(test, ignore)]`.
 
 #### Scoped test commands
 
@@ -9337,6 +9438,29 @@ The scope evidence of the statement stays the same.
 - The wrapper runs from the test command's working folder. It inherits the command environment and caller-owned isolation settings, including `CARGO_TARGET_DIR`. The core captures its output and applies the same timeout.
 - The core removes `ADLC_NEXT_CARGO_TEST_WRAPPER` from the child environment. Set the variable in the process that starts the core.
 - The wrapper is an explicit trust choice. It runs with the same access as the core and can run other programs.
+
+#### Rerun of failed test files
+
+At `build`, the core reruns only the failed test files of a failed test command once, when the pack can select them
+(§6, "`build`: a failed test command"). The Rust pack selects them only when all of these hold:
+
+- The command is `cargo test` with `--no-fail-fast`, and with only package, feature, profile, job and network options.
+  It has no target, test name filter or `--` argument. Without `--no-fail-fast`, Cargo stops at the first failed
+  target, so later targets never ran.
+- The output ends with Cargo's `error: <n> target failed:` or `error: <n> targets failed:` list. Only blank lines follow
+  it. The list has exactly `<n>` entries.
+- Each entry is `--test <name>`, with an optional `-p <package>` before it. The name has only ASCII letters, digits,
+  `_` and `-`. A failed library, binary or doc test target is not a test file, so the command gets no rerun.
+
+The rerun command is the configured command with one `--test <name>` for each failed target, in name order. The core
+matches the run's own tests by target name: `<crate>/tests/<name>.rs` and `<crate>/tests/<name>/main.rs` are target
+`<name>`. A failed target with the name of such a frozen or changed test file gets no rerun.
+
+Other packs select no failed test files, so their failed test commands get no rerun.
+
+The checks are `cargo_failed_targets_reads_the_complete_no_fail_fast_list` and
+`cargo_failed_targets_refuses_what_it_cannot_select` in
+[`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs).
 
 #### Quick test rerun before re-review
 
@@ -10527,6 +10651,14 @@ request can end it.
 
 - Each command that a check starts runs in its own process group. On Linux, the command also gets `SIGKILL` when
   the core thread that started it ends.
+- On Unix, a watchdog joins each group. The watchdog is a `/bin/sh` that reads a pipe from the core.
+  - When the command ends under the core's control, the core writes one line and the watchdog exits. It ends no
+    process.
+  - When the pipe reaches end of file first, the core has ended. The watchdog sends `SIGKILL` to the whole group,
+    itself included.
+  - If the watchdog cannot start, the core ends the command's group and the command fails to start.
+  - While the watchdog lives, no other process can take the group id.
+- A process that calls `setsid` or `setpgid` leaves the group. No watchdog, record or later request ends it.
 - During a `done`, the core writes one record for each started group to `check-groups/<pid>.json` in the run's
   state folder. The record holds `pgid`, `token`, `started` (Unix milliseconds), `core` (the core's process id) and
   `coreStart` (the core's start time, or null where the core cannot read it).

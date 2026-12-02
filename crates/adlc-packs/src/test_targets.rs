@@ -92,6 +92,101 @@ pub fn cargo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<S
     Some(narrowed)
 }
 
+/// The failed integration test targets of a `cargo test --no-fail-fast` run, or
+/// `None` when the pack cannot select them (contract §11.1).
+///
+/// Every condition must hold:
+/// - the command is `cargo test` with `--no-fail-fast` and only package, feature,
+///   profile, job and network options, so every target ran and none is filtered;
+/// - the output ends with Cargo's `error: <n> target(s) failed:` list, and nothing
+///   but blank lines follows it;
+/// - the list has exactly `<n>` entries, and each one is `--test <name>`, with an
+///   optional `-p <package>` before it. A failed library, binary or doc test target
+///   gives `None`.
+pub fn cargo_failed_targets(command: &str, output: &str) -> Option<Vec<String>> {
+    let words = crate::command::words(command);
+    let (program, args) = words.split_first()?;
+    let name = Path::new(program).file_name()?.to_str()?;
+    if !matches!(name, "cargo" | "cargo.exe") {
+        return None;
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let args = match args.as_slice() {
+        [toolchain, "test", rest @ ..] if toolchain.starts_with('+') => rest,
+        ["test", rest @ ..] => rest,
+        _ => return None,
+    };
+    if !args.contains(&"--no-fail-fast") {
+        return None;
+    }
+    packages(args)?;
+    let lines: Vec<String> = output
+        .lines()
+        .map(crate::mutation::test_report::strip_csi)
+        .collect();
+    let end = lines.iter().rposition(|line| !line.trim().is_empty())?;
+    let mut targets = Vec::new();
+    let mut index = end;
+    loop {
+        let line = &lines[index];
+        if let Some(entry) = line
+            .strip_prefix("    `")
+            .and_then(|rest| rest.strip_suffix('`'))
+        {
+            targets.push(failed_target(entry)?);
+            index = index.checked_sub(1)?;
+            continue;
+        }
+        let count = line
+            .strip_prefix("error: ")?
+            .strip_suffix(" targets failed:")
+            .or_else(|| {
+                line.strip_prefix("error: ")?
+                    .strip_suffix(" target failed:")
+            })?
+            .parse::<usize>()
+            .ok()?;
+        if count == 0 || count != targets.len() {
+            return None;
+        }
+        break;
+    }
+    targets.sort();
+    targets.dedup();
+    Some(targets)
+}
+
+/// The target name of one entry of Cargo's failed-target list.
+fn failed_target(entry: &str) -> Option<String> {
+    let words: Vec<&str> = entry.split(' ').collect();
+    let name = match words.as_slice() {
+        ["--test", name] | ["-p", _, "--test", name] => *name,
+        _ => return None,
+    };
+    let valid = !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    valid.then(|| name.to_string())
+}
+
+/// The command that reruns only `targets`: the configured command with one
+/// `--test <name>` per target. [`cargo_failed_targets`] proved it has no `--`.
+pub fn cargo_rerun(command: &str, targets: &[String]) -> String {
+    let mut rerun = command.trim_end().to_string();
+    for target in targets {
+        rerun.push_str(" --test ");
+        rerun.push_str(target);
+    }
+    rerun
+}
+
+/// The Cargo test target that an integration test file builds, such as `api` for
+/// `crates/web/tests/api.rs`, or `None` for any other file.
+pub fn cargo_target_of(file: &str) -> Option<String> {
+    target_of(file).map(|(_, target)| target)
+}
+
 enum Selection<'a> {
     Packages(Vec<&'a str>),
     Workspace,
@@ -350,5 +445,91 @@ mod tests {
         };
         let kept = for_test_first(&top, &full, &["crates/core/tests/support/mod.rs".into()]);
         assert_eq!(kept.command, full.command);
+    }
+
+    const FAILED_TWO: &str = "test result: FAILED. 0 passed; 1 failed\n\nerror: test failed, to rerun pass `-p demo --test slow`\nerror: 2 targets failed:\n    `-p demo --test slow`\n    `--test api`\n";
+
+    #[test]
+    fn cargo_failed_targets_reads_the_complete_no_fail_fast_list() {
+        let command = "cargo test --workspace --no-fail-fast";
+        assert_eq!(
+            cargo_failed_targets(command, FAILED_TWO),
+            Some(vec!["api".to_string(), "slow".to_string()])
+        );
+        assert_eq!(
+            cargo_failed_targets(
+                command,
+                "\u{1b}[1m\u{1b}[91merror\u{1b}[0m: 1 target failed:\n    `--test api`\n\n"
+            ),
+            Some(vec!["api".to_string()])
+        );
+        assert_eq!(
+            cargo_rerun(command, &["api".into(), "slow".into()]),
+            "cargo test --workspace --no-fail-fast --test api --test slow"
+        );
+    }
+
+    #[test]
+    fn cargo_failed_targets_refuses_what_it_cannot_select() {
+        let one = "error: 1 target failed:\n    `--test api`\n";
+        for (command, output) in [
+            // Fail-fast Cargo stops at the first failed target: later targets never ran.
+            (
+                "cargo test --workspace",
+                "error: test failed, to rerun pass `--test api`\n",
+            ),
+            ("cargo test --workspace", one),
+            // A filter, a target or `--` changes what the first run covered.
+            ("cargo test --no-fail-fast slow", one),
+            ("cargo test --no-fail-fast --test api", one),
+            ("cargo test --no-fail-fast -- --nocapture", one),
+            ("npm test", one),
+            // Library, binary and doc test targets are not test files.
+            (
+                "cargo test --no-fail-fast",
+                "error: 1 target failed:\n    `--lib`\n",
+            ),
+            (
+                "cargo test --no-fail-fast",
+                "error: 1 target failed:\n    `-p demo --doc`\n",
+            ),
+            // A cut or padded list, text after it, or a missing header.
+            (
+                "cargo test --no-fail-fast",
+                "error: 2 targets failed:\n    `--test api`\n",
+            ),
+            ("cargo test --no-fail-fast", "    `--test api`\n"),
+            (
+                "cargo test --no-fail-fast",
+                "error: 1 target failed:\n    `--test api`\nmore output\n",
+            ),
+            ("cargo test --no-fail-fast", "error: 0 targets failed:\n"),
+            (
+                "cargo test --no-fail-fast",
+                "error: 1 target failed:\n    `--test a b`\n",
+            ),
+            (
+                "cargo test --no-fail-fast",
+                "error: 1 target failed:\n    `--test ../x`\n",
+            ),
+            ("cargo test --no-fail-fast", ""),
+        ] {
+            assert_eq!(
+                cargo_failed_targets(command, output),
+                None,
+                "{command} with {output:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cargo_target_of_names_integration_test_files_only() {
+        assert_eq!(cargo_target_of("tests/api.rs").as_deref(), Some("api"));
+        assert_eq!(
+            cargo_target_of("crates/web/tests/slow/main.rs").as_deref(),
+            Some("slow")
+        );
+        assert_eq!(cargo_target_of("src/lib.rs"), None);
+        assert_eq!(cargo_target_of("tests/support/mod.rs"), None);
     }
 }

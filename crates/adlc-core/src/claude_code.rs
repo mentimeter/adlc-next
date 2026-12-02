@@ -368,40 +368,104 @@ pub fn hook(
     }
 }
 
+/// The guard's tool name and arguments for a `PreToolUse` hook input, or the reason and
+/// next action of a denial. Claude Code runs a call from the folder in `cwd`, and a `cd`
+/// in an earlier `Bash` call moves that folder. So `cwd` becomes the shell `workdir`, and
+/// relative paths of the mapped tools start at it.
+pub fn guard_call(input: &Value) -> Result<(String, Value), (String, String)> {
+    let Some(tool) = input["tool_name"].as_str().filter(|t| !t.is_empty()) else {
+        return Err((
+            "The hook input has no `tool_name`.".into(),
+            "Update Claude Code, then retry.".into(),
+        ));
+    };
+    let cwd = match input.get("cwd") {
+        None => None,
+        Some(Value::String(cwd)) if Path::new(cwd).has_root() => Some(cwd.as_str()),
+        Some(_) => {
+            return Err((
+                "The hook input has a `cwd` that is not an absolute folder path, so the guard cannot tell where the call runs.".into(),
+                "Update Claude Code, then retry.".into(),
+            ));
+        }
+    };
+    let empty = json!({});
+    let tool_input = input.get("tool_input").unwrap_or(&empty);
+    // The shell form of an agent verb is the agent's tool call, as `adlc_next` is in OpenCode.
+    let (session, parent) = sessions(input).unwrap_or_default();
+    let subagent = parent.is_some();
+    if tool == "Bash"
+        && let Some(command) = tool_input["command"].as_str()
+    {
+        if let Some(verb) = agent_verb(command, &session, subagent) {
+            return Ok(("adlc_next".to_string(), json!({"action": verb})));
+        }
+        if subagent && let Some(verb) = names_agent_verb(command) {
+            // Without its own id, the verb would run as the parent, which holds the run.
+            return Err((
+                format!(
+                    "A subagent runs adlc-next verbs as its own session `{session}`, not as the session that started it."
+                ),
+                format!(
+                    "Run `adlc-next --session {} {verb}` instead.",
+                    shell_quote(&session)
+                ),
+            ));
+        }
+    }
+    let (name, mut args) = tool_call(tool, tool_input);
+    let (Some(cwd), Some(object)) = (cwd, args.as_object_mut()) else {
+        return Ok((name, args));
+    };
+    if name == "bash" {
+        match object.get("workdir") {
+            None | Some(Value::Null) => {
+                object.insert("workdir".into(), json!(cwd));
+            }
+            Some(Value::String(workdir)) if workdir == cwd => {}
+            Some(_) => {
+                return Err((
+                    "The `Bash` call names a `workdir` that differs from the hook `cwd`, so the guard cannot tell where it runs.".into(),
+                    "Run the command without a `workdir` argument.".into(),
+                ));
+            }
+        }
+    } else if name != tool {
+        // A mapped tool reads a relative path from the current folder. Unmapped tools keep
+        // their arguments, so the guard reads them from the repository root.
+        for key in ["filePath", "path"] {
+            if let Some(Value::String(path)) = object.get(key)
+                && !path.is_empty()
+                && !Path::new(path).has_root()
+            {
+                let joined = join(cwd, path);
+                object.insert(key.into(), json!(joined));
+            }
+        }
+    }
+    Ok((name, args))
+}
+
+/// `path` under the folder `cwd`, with the separator that `cwd` uses.
+fn join(cwd: &str, path: &str) -> String {
+    if cwd.ends_with(['/', '\\']) {
+        format!("{cwd}{path}")
+    } else if cwd.contains('/') {
+        format!("{cwd}/{path}")
+    } else {
+        format!("{cwd}\\{path}")
+    }
+}
+
 fn pre_tool_use(
     input: &Value,
     session: String,
     parent: Option<String>,
     handle: &mut dyn FnMut(&Value) -> Value,
 ) -> HookOutput {
-    let Some(tool) = input["tool_name"].as_str().filter(|t| !t.is_empty()) else {
-        return HookOutput::deny(
-            "The hook input has no `tool_name`.",
-            "Update Claude Code, then retry.",
-        );
-    };
-    let empty = json!({});
-    let tool_input = input.get("tool_input").unwrap_or(&empty);
-    // The shell form of an agent verb is the agent's tool call, as `adlc_next` is in OpenCode.
-    let subagent = parent.is_some();
-    let (tool, args) = match tool_input["command"].as_str() {
-        Some(command) if tool == "Bash" => match agent_verb(command, &session, subagent) {
-            Some(verb) => ("adlc_next".to_string(), json!({"action": verb})),
-            None if subagent && let Some(verb) = names_agent_verb(command) => {
-                // Without its own id, the verb would run as the parent, which holds the run.
-                return HookOutput::deny(
-                    &format!(
-                        "A subagent runs adlc-next verbs as its own session `{session}`, not as the session that started it."
-                    ),
-                    &format!(
-                        "Run `adlc-next --session {} {verb}` instead.",
-                        shell_quote(&session)
-                    ),
-                );
-            }
-            None => tool_call(tool, tool_input),
-        },
-        _ => tool_call(tool, tool_input),
+    let (tool, args) = match guard_call(input) {
+        Ok(call) => call,
+        Err((reason, next)) => return HookOutput::deny(&reason, &next),
     };
     let reply = handle(&json!({
         "op": "tool-before",
@@ -706,6 +770,148 @@ mod tests {
         ];
         for (tool, input, name, args) in cases {
             assert_eq!(tool_call(tool, &input), (name.to_string(), args), "{tool}");
+        }
+    }
+
+    fn pre_tool_use_with(tool: &str, input: Value, cwd: Option<Value>) -> (HookOutput, Vec<Value>) {
+        let mut hook = json!({"session_id":"s-1","tool_name":tool,"tool_input":input});
+        if let Some(cwd) = cwd {
+            hook["cwd"] = cwd;
+        }
+        run("pre-tool-use", hook, json!({"ok":true,"decision":"allow"}))
+    }
+
+    #[test]
+    fn the_hook_cwd_is_the_bash_workdir_and_the_start_of_relative_paths() {
+        let (_, sent) = pre_tool_use_with(
+            "Bash",
+            json!({"command":"rm fee_test.rs"}),
+            Some(json!("/work/repo/tests")),
+        );
+        assert_eq!(
+            sent[0]["args"],
+            json!({"command":"rm fee_test.rs","workdir":"/work/repo/tests"})
+        );
+        for (tool, input, key) in [
+            (
+                "Write",
+                json!({"file_path":"fee_test.rs","content":"x"}),
+                "filePath",
+            ),
+            (
+                "Edit",
+                json!({"file_path":"fee_test.rs","old_string":"a","new_string":"b"}),
+                "filePath",
+            ),
+            ("Read", json!({"file_path":"fee_test.rs"}), "filePath"),
+            (
+                "NotebookEdit",
+                json!({"notebook_path":"fee_test.rs","new_source":"x"}),
+                "filePath",
+            ),
+            (
+                "Grep",
+                json!({"pattern":"fee","path":"fee_test.rs"}),
+                "path",
+            ),
+        ] {
+            let (_, sent) = pre_tool_use_with(tool, input, Some(json!("/work/repo/tests/")));
+            assert_eq!(
+                sent[0]["args"][key], "/work/repo/tests/fee_test.rs",
+                "{tool}"
+            );
+        }
+        let (_, sent) = pre_tool_use_with(
+            "Write",
+            json!({"file_path":"/work/repo/src/lib.rs","content":"x"}),
+            Some(json!("/work/repo/tests")),
+        );
+        assert_eq!(sent[0]["args"]["filePath"], "/work/repo/src/lib.rs");
+        // A tool without a mapping keeps its arguments.
+        let (_, sent) = pre_tool_use_with(
+            "mcp__x__write_file",
+            json!({"path":"a"}),
+            Some(json!("/work/repo/tests")),
+        );
+        assert_eq!(sent[0]["args"], json!({"path":"a"}));
+        // An agent verb stays the agent tool.
+        let (_, sent) = pre_tool_use_with(
+            "Bash",
+            json!({"command":"adlc-next next"}),
+            Some(json!("/work/repo/tests")),
+        );
+        assert_eq!(sent[0]["tool"], "adlc_next");
+    }
+
+    #[test]
+    fn a_hook_without_cwd_keeps_paths_from_the_repository_root() {
+        let (_, sent) = pre_tool_use_with("Bash", json!({"command":"rm fee_test.rs"}), None);
+        assert_eq!(sent[0]["args"], json!({"command":"rm fee_test.rs"}));
+        let (_, sent) = pre_tool_use_with("Write", json!({"file_path":"a.rs","content":"x"}), None);
+        assert_eq!(sent[0]["args"]["filePath"], "a.rs");
+    }
+
+    #[test]
+    fn a_cwd_that_is_not_an_absolute_folder_or_a_second_workdir_denies_the_call() {
+        for cwd in [json!(7), json!(null), json!({}), json!(""), json!("tests")] {
+            for tool in ["Bash", "Read"] {
+                let (output, sent) = pre_tool_use_with(
+                    tool,
+                    json!({"command":"ls","file_path":"README.md"}),
+                    Some(cwd.clone()),
+                );
+                assert!(sent.is_empty(), "{tool} {cwd}");
+                let out = stdout(&output);
+                assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+                assert!(
+                    out["hookSpecificOutput"]["permissionDecisionReason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("`cwd`"),
+                    "{out}"
+                );
+            }
+        }
+        let (output, sent) = pre_tool_use_with(
+            "Bash",
+            json!({"command":"ls","workdir":"/work/repo"}),
+            Some(json!("/work/repo/tests")),
+        );
+        assert!(sent.is_empty());
+        assert_eq!(
+            stdout(&output)["hookSpecificOutput"]["permissionDecision"],
+            "deny"
+        );
+        let (_, sent) = pre_tool_use_with(
+            "Bash",
+            json!({"command":"ls","workdir":"/work/repo/tests"}),
+            Some(json!("/work/repo/tests")),
+        );
+        assert_eq!(sent[0]["args"]["workdir"], "/work/repo/tests");
+    }
+
+    #[test]
+    fn the_cwd_vectors_hold_without_the_binary() {
+        let vectors = include_str!("../../../conformance/vectors/adapter/claude-code-cwd.jsonl");
+        let mut input = String::new();
+        let mut expected = Vec::new();
+        for line in vectors.lines().filter(|line| !line.trim().is_empty()) {
+            let mut case: Value = serde_json::from_str(line).unwrap();
+            expected.push((case["id"].clone(), case["expect"]["decision"].clone()));
+            case.as_object_mut().unwrap().remove("expect");
+            input.push_str(&format!("{case}\n"));
+        }
+        let mut output = Vec::new();
+        crate::conformance::run("tool-before", input.as_bytes(), &mut output).unwrap();
+        let replies: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), expected.len());
+        for ((id, decision), reply) in expected.iter().zip(&replies) {
+            assert_eq!(&reply["id"], id);
+            assert_eq!(&reply["decision"], decision, "{reply}");
         }
     }
 

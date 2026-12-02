@@ -190,6 +190,10 @@ and the empty output. Unit tests in `crates/adlc-core/src/signals.rs` cover the 
 | `context.existingTests` | Optional `{ "files", "reason", "next" }`. Each file is `{ "path", "markers", "text" }`; `text` is optional and stands for the file on disk. `{paths}` in `reason` and `next` stands for the denied file. |
 | `fixture` | Optional scratch folder: `dirs` and `files` (lists of names) and `symlinks` (`{ "path", "target" }`). |
 
+The [claude-code-cwd vectors](vectors/adapter/claude-code-cwd.jsonl) use the `tool-before` area. Each holds a Claude
+Code `PreToolUse` hook input under `hook` in place of `request`. The core maps it as the `pre-tool-use` hook does, then
+decides the call. A `hook` whose `cwd` the core refuses gets a `deny` decision.
+
 Fixture rules:
 
 - Names are relative to a fresh scratch folder. Files start empty.
