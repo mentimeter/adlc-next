@@ -23,6 +23,31 @@ const FILE: &str = "remote.json";
 /// that a remote answer can answer.
 const QUESTIONS_FILE: &str = "remote-questions.json";
 
+/// The file in the run folder that holds the signed issue time of the last update-core
+/// that the run applied.
+const UPDATE_FILE: &str = "remote-update.json";
+
+/// The `issued` of the last update-core that the run applied. An unreadable file is an
+/// error, so a damaged record never lets an older decision act.
+fn last_update(dir: &Path) -> Result<Option<String>, String> {
+    let path = dir.join(UPDATE_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(format!(
+                "Cannot read {UPDATE_FILE}: {error}. Check the run folder."
+            ));
+        }
+    };
+    serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|value| value["issued"].as_str().map(str::to_owned))
+        .filter(|issued| remote::seconds(issued).is_some())
+        .map(Some)
+        .ok_or_else(|| format!("{UPDATE_FILE} is not readable. Check the run folder."))
+}
+
 /// How long a new decision holds.
 const LIFETIME_SECONDS: u64 = 24 * 60 * 60;
 
@@ -654,6 +679,30 @@ fn apply(
             // Parse holds both for an update-core; an empty value never matches a release.
             let tag = decision.tag.as_deref().unwrap_or_default();
             let binary = decision.binary.as_deref().unwrap_or_default();
+            // Only an update-core signed after the last one that this run applied acts. So the
+            // owner's latest install wins, whatever order the refs come in, and a lost seen
+            // record cannot bring back an earlier install. The mark is written before the
+            // install, and an unreadable mark refuses.
+            let last = last_update(&dir).map_err(|reason| (Refused::Used.as_str(), reason))?;
+            if last
+                .as_deref()
+                .is_some_and(|last| decision.issued.as_str() <= last)
+            {
+                return refused(
+                    Refused::Used,
+                    format!(
+                        "The run already applied an update-core signed at {}, not before this one. Sign a new decision.",
+                        last.unwrap_or_default()
+                    ),
+                );
+            }
+            state::save_json_atomic(&dir, UPDATE_FILE, &json!({"issued": decision.issued}))
+                .map_err(|error| {
+                    (
+                        Refused::Used.as_str(),
+                        format!("Cannot record the update-core in {UPDATE_FILE}: {error}. The installed core did not change."),
+                    )
+                })?;
             let installed = crate::core_update::remote_install(tag, binary)?;
             INSTALL.with(|install| *install.borrow_mut() = Some(installed));
             Ok((Action::UpdateCore, false))
@@ -1107,6 +1156,12 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
             // The owner's own machine reads the release and its checksum files, and hashes the
             // executable itself. The agent's machine never supplies this value.
             let release = crate::update::release_by_tag(tag).map_err(failed)?;
+            if release.tag != tag {
+                return Err(usage(
+                    format!("GitHub returned release {} for {tag}.", release.tag),
+                    "Retry later.",
+                ));
+            }
             let folder = crate::update::TempFolder::new().map_err(failed)?;
             let fetched =
                 crate::update::fetch_release_for(&release, &folder.0, target).map_err(failed)?;

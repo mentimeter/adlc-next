@@ -504,6 +504,17 @@ pub(crate) fn remote_install(tag: &str, binary: &str) -> Result<Value, (&'static
             "Retry later.",
         )));
     }
+    // As on the page, an older release needs the owner's terminal: the agent hands the owner the
+    // command, so it could name a release with a known gap.
+    if update::compare_versions(&release.version, crate::version()) == Some(Ordering::Less) {
+        return Err((
+            "update-older",
+            format!(
+                "{tag} is older than the running adlc-next {}. The installed core did not change. To go back to an older release, the owner runs adlc-next update {tag} in a terminal on this machine, or starts a new session with it.",
+                crate::version()
+            ),
+        ));
+    }
     let folder = TempFolder::new().map_err(failed)?;
     let fetched = update::fetch_release(&release, &folder.0, &mut |_| {}).map_err(failed)?;
     if fetched.binary_sha256 != expected {

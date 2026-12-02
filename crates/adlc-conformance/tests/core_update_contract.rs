@@ -47,6 +47,8 @@ fn the_contract_states_the_remote_core_install() {
         "It replaces the running executable as §7.1 says, from one read of the new file. That read must have the SHA-256 `binary`. So a file that changes after a check is never installed.",
         "The install does not trust them: only the signed SHA-256 decides what is installed.",
         "#### Status field: `updateElsewhere`",
+        "So the owner's latest install wins, whatever order the refs come in.",
+        "A release older than the running core refuses `update-older`, as on the page.",
         "or with a signed remote decision from another machine (§7.2, \"Remote decisions\").",
     ] {
         assert!(contract.contains(rule), "the contract must state: {rule}");

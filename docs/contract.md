@@ -5814,9 +5814,9 @@ run.
   No one can know a generation before its question opens.
 - An answer to the question adds one to the number of answers. The decision signs that number, so a decision never
   matches a later instance, even when its generation does.
-- `remote-questions.json` and `remote.json` are core-owned run state, next to `state.json`. The guard denies agent
-  writes there, as for all of the git folder (§8). The `tool-before.remote-questions-*` and
-  `tool-before.remote-seen-*` vectors pin it.
+- `remote-questions.json`, `remote.json` and `remote-update.json` are core-owned run state, next to `state.json`. The
+  guard denies agent writes there, as for all of the git folder (§8). The `tool-before.remote-questions-*`,
+  `tool-before.remote-seen-*` and `tool-before.remote-update-*` vectors pin it.
 
 A reopen checks its items after the signature and these bindings, when it reads the pull request's feedback: each
 picked item must be in the current listing, or the reopen refuses `remote-item`. So an unsigned or wrongly bound
@@ -5845,15 +5845,21 @@ decision never makes the core read GitHub.
   `retry` and `stop` then act as in "Rules for `done`: tries and handover". A `stop` leaves the records of a local
   stop answer: the `stopped` entry, the answer and the decision record (§7.2, "The decision record").
 - `update-core` installs the release's executable as the running core, in this order:
-  1. A core from npm refuses `update-npm`. It takes the install lock of §7.1. A held lock refuses `update-failed`.
-  2. When the running executable already has the SHA-256 `binary`, nothing changes, and the entry says so.
-  3. It downloads the release's download for this machine and checks it against the checksum files, as
+  1. The decision's `issued` must be later than the `issued` in `remote-update.json`, the last update-core that the
+     run applied. Otherwise it refuses `remote-used`. So the owner's latest install wins, whatever order the refs come
+     in. The core writes the new `issued` there before the install. An unreadable file, or a failed write, refuses
+     `remote-used`, and nothing is installed.
+  2. A core from npm refuses `update-npm`. It takes the install lock of §7.1. A held lock refuses `update-failed`.
+  3. When the running executable already has the SHA-256 `binary`, nothing changes, and the entry says so.
+  4. A release older than the running core refuses `update-older`, as on the page. The owner's terminal on that
+     machine, or a new session, installs an older release.
+  5. It downloads the release's download for this machine and checks it against the checksum files, as
      `adlc-next update` does. A failure refuses `update-failed`.
-  4. The unpacked executable must have the SHA-256 `binary`. Otherwise the decision refuses `remote-binary`.
-  5. The new executable must report the release's version.
-  6. It replaces the running executable as §7.1 says, from one read of the new file. That read must have the SHA-256
+  6. The unpacked executable must have the SHA-256 `binary`. Otherwise the decision refuses `remote-binary`.
+  7. The new executable must report the release's version.
+  8. It replaces the running executable as §7.1 says, from one read of the new file. That read must have the SHA-256
      `binary`. So a file that changes after a check is never installed.
-  7. It runs the new executable's `doctor`, which stops after 60 seconds.
+  9. It runs the new executable's `doctor`, which stops after 60 seconds.
 
   The download goes through this machine's `gh` and `tar`. The install does not trust them: only the signed SHA-256
   decides what is installed. The decision's entry in `remoteDecisions` gets `install`: `installed`, `executable`,
@@ -5897,6 +5903,8 @@ Known limits:
   terminal, the `update-core` page or a new session.
 - An agent that runs as the same user can still replace the core's file by other means (§8, "Updating the core").
   The update-core route adds no such way: it installs only the executable that the owner's machine hashed.
+- The core replaces the executable that runs the call. An agent can run a copy of the core, so that the decision
+  replaces the copy and is used up. The entry's `executable` names the replaced path.
 - A signer in the agent's machine that the host accepts as a person can write any person approval, with or without a
   remote decision. A base that sets `humanGates.remoteApproval` to `required` closes that route for plan approvals
   (§10, "Remote approvals").
@@ -14278,6 +14286,8 @@ config (§7.5). No repository strength or effort override applies to it.
   "Remote decisions").
 - `remote-questions.json` in the same folder holds the generation of each open handover question that a remote
   answer can answer (§7.2, "Remote decisions").
+- `remote-update.json` in the same folder holds the `issued` time of the last update-core decision that the run
+  applied (§7.2, "Remote decisions").
 - The log holds every request and its answer.
   - This includes a request that the core refuses after it finds the run and before it saves the state. The core
     logs that refusal and does not save the state.

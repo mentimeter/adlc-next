@@ -1153,10 +1153,23 @@ esac
     }
 
     fn fresh_update(run: &str, target: &str, binary: &str, nonce: &str, lifetime: u64) -> Value {
+        signed_ago(run, target, binary, nonce, lifetime, 60)
+    }
+
+    /// An update-core decision issued `age` seconds ago.
+    fn signed_ago(
+        run: &str,
+        target: &str,
+        binary: &str,
+        nonce: &str,
+        lifetime: u64,
+        age: u64,
+    ) -> Value {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_secs();
+            .as_secs()
+            - (age - 60);
         json!({"schema":"adlc.remote/1","repository":"acme/app","run":run,"action":"update-core",
             "question":"update-core","tag":format!("v{VERSION}"),"target":target,"binary":binary,
             "nonce":nonce,"issued":adlc_evidence::timestamp_at(now - 60),
@@ -1252,6 +1265,26 @@ esac
         );
         let replay = model.one(Call::send("status"));
         assert_eq!(outcomes(&replay), ["remote-used"], "{replay}");
+
+        // A decision signed before the applied one never acts, whatever its ref name says: the
+        // owner's latest install wins.
+        let earlier = signed_ago(
+            &run,
+            platform(),
+            &bed.binary,
+            "66666666666666666666666666666666",
+            3600,
+            600,
+        );
+        world.push_signed(&run, &world.owner_key, &earlier, "20991231T000000Z");
+        let older = model.one(Call::send("status"));
+        assert_eq!(outcomes(&older), ["remote-used"], "{older}");
+        assert!(
+            older["remoteDecisions"][0]["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("already applied an update-core")),
+            "{older}"
+        );
     }
 
     #[test]
