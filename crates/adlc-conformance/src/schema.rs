@@ -979,6 +979,8 @@ pub const SPECS: &[Spec] = &[
                         req("category", Ty::NonEmptyStr),
                         req("path", Ty::NonEmptyStr),
                         req("check", Ty::Null),
+                        // Folders that hold a package manifest.
+                        opt("packages", Ty::StrList),
                     ],
                     "fingerprint",
                 )?;

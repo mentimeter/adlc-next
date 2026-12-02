@@ -16,7 +16,15 @@ fn findings_vectors_pass() {
         let v = &case.value;
         if let Some(input) = v.get("fingerprint") {
             let kind: learn::Kind = serde_json::from_value(input["kind"].clone()).unwrap();
-            let bucket = learn::bucket(input["path"].as_str().unwrap());
+            let packages = input["packages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| p.as_str().unwrap().to_string())
+                .collect::<Vec<_>>();
+            let bucket = learn::package_bucket(input["path"].as_str().unwrap(), |folder| {
+                packages.iter().any(|p| p == folder)
+            });
             assert_eq!(
                 bucket.as_deref(),
                 v["expectBucket"].as_str(),
@@ -337,7 +345,10 @@ fn collect_reads_verdicts_and_survivors_without_text() {
         .to_string(),
     )
     .unwrap();
-    let record = learn::collect(dir).unwrap();
+    // `src` is a package root, so a finding deeper in it takes the package as its bucket.
+    std::fs::create_dir_all(dir.join("tree/src")).unwrap();
+    std::fs::write(dir.join("tree/src/Cargo.toml"), "[package]\n").unwrap();
+    let record = learn::collect(&dir.join("tree"), dir).unwrap();
     assert_eq!(record.problem(), None);
     let id = |kind, category, bucket| learn::fingerprint_id(kind, category, bucket, None);
     assert_eq!(
@@ -345,8 +356,8 @@ fn collect_reads_verdicts_and_survivors_without_text() {
         json!({"schema":"adlc.findings/1","fingerprints":[
             {"id":id(learn::Kind::Review,"correctness","."),"kind":"review","category":"correctness",
                 "bucket":".","check":null,"outcome":"refuted","severity":"medium","count":1},
-            {"id":id(learn::Kind::Review,"security","src/auth"),"kind":"review","category":"security",
-                "bucket":"src/auth","check":null,"outcome":"confirmed","severity":"high","count":2},
+            {"id":id(learn::Kind::Review,"security","src"),"kind":"review","category":"security",
+                "bucket":"src","check":null,"outcome":"confirmed","severity":"high","count":2},
             {"id":id(learn::Kind::MutationSurvivor,"arith-swap","src"),"kind":"mutation-survivor",
                 "category":"arith-swap","bucket":"src","check":null,"outcome":"survived","count":1},
         ]})

@@ -9160,7 +9160,7 @@ The entry's JSON is `{"schema": "adlc.findings/1", "fingerprints": [...]}`. Each
 | `id` | `fp:` and the first 16 hex digits of the SHA-256 of `kind`, `category`, `bucket` and `check`, joined by NUL bytes. A null `check` is an empty field |
 | `kind` | `review` or `mutation-survivor` |
 | `category` | For `review`, the reviewer id. For `mutation-survivor`, the mutation rule id |
-| `bucket` | The parent folder of the finding's or mutant's path, with `/` separators. `.` for a file at the root |
+| `bucket` | The nearest folder above the path, below the repository root, that holds `Cargo.toml` or `package.json` in the certified tree. Without one, the path's parent folder. `/` separators, `.` for a file at the root |
 | `check` | Null |
 | `outcome` | `confirmed` or `refuted` for `review`, from the verifier verdict. `survived` for `mutation-survivor` |
 | `severity` | The highest severity of the counted findings. Only `review` has it |

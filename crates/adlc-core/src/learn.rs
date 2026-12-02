@@ -130,7 +130,34 @@ fn field_ok(text: &str) -> bool {
     !text.is_empty() && text.len() <= MAX_FIELD_BYTES && !text.chars().any(char::is_control)
 }
 
-/// The path bucket of a repository path: its parent folder, or `.` at the root.
+/// The manifest files that mark a package root.
+pub const PACKAGE_MANIFESTS: &[&str] = &["Cargo.toml", "package.json"];
+
+/// The path bucket of a repository path: its nearest package root below the repository root,
+/// or else its parent folder (`.` at the root). `is_package` says whether a folder, with `/`
+/// separators, holds a package manifest. `None` when the path cannot name a bucket.
+pub fn package_bucket(path: &str, is_package: impl Fn(&str) -> bool) -> Option<String> {
+    let parent = bucket(path)?;
+    let mut folder = parent.as_str();
+    while folder != "." {
+        if is_package(folder) {
+            return Some(folder.to_string());
+        }
+        folder = folder.rsplit_once('/').map_or(".", |(up, _)| up);
+    }
+    Some(parent)
+}
+
+/// The bucket of a path in the working tree at `top`.
+fn tree_bucket(top: &Path, path: &str) -> Option<String> {
+    package_bucket(path, |folder| {
+        PACKAGE_MANIFESTS
+            .iter()
+            .any(|name| top.join(folder).join(name).is_file())
+    })
+}
+
+/// The parent folder of a repository path, or `.` at the root.
 /// `None` when the path cannot name a bucket.
 pub fn bucket(path: &str) -> Option<String> {
     let path = path.replace('\\', "/");
@@ -205,8 +232,9 @@ fn unreadable(name: &str) -> Refusal {
 }
 
 /// The fingerprints of one run folder: verdicts of `review` and `second-opinion`, and the
-/// mutants that survived. Low findings without a verdict are not fingerprinted.
-pub fn collect(dir: &Path) -> Result<Record, Refusal> {
+/// mutants that survived. Low findings without a verdict are not fingerprinted. `top` is the
+/// certified working tree, where package manifests name the buckets.
+pub fn collect(top: &Path, dir: &Path) -> Result<Record, Refusal> {
     let mut seen = Vec::new();
     for kind in [ReviewKind::Review, ReviewKind::SecondOpinion] {
         let Some(review) = adlc_review::state::load_kind(dir, kind)
@@ -229,7 +257,7 @@ pub fn collect(dir: &Path) -> Result<Record, Refusal> {
             if !judged.insert(decision.id.as_str()) || !field_ok(&finding.reviewer) {
                 continue;
             }
-            let Some(bucket) = bucket(&finding.path) else {
+            let Some(bucket) = tree_bucket(top, &finding.path) else {
                 continue;
             };
             seen.push(Seen {
@@ -257,7 +285,7 @@ pub fn collect(dir: &Path) -> Result<Record, Refusal> {
                 else {
                     continue;
                 };
-                let Some(bucket) = bucket(file).filter(|_| field_ok(rule)) else {
+                let Some(bucket) = tree_bucket(top, file).filter(|_| field_ok(rule)) else {
                     continue;
                 };
                 seen.push(Seen {
@@ -281,7 +309,7 @@ pub(crate) fn evidence(repo: &Repo, st: &RunState) -> Result<Vec<EvidenceRef>, R
     if st.eval {
         return Ok(vec![]);
     }
-    let record = collect(&state::run_dir(&repo.common_dir, &st.run))?;
+    let record = collect(&repo.top, &state::run_dir(&repo.common_dir, &st.run))?;
     if record.fingerprints.is_empty() {
         return Ok(vec![]);
     }
@@ -638,6 +666,93 @@ mod tests {
         assert_eq!(bucket(""), None);
         assert_eq!(bucket("../outside/a.rs"), None);
         assert_eq!(bucket("src/\u{7}/a.rs"), None);
+    }
+
+    #[test]
+    fn package_buckets_take_the_nearest_package_below_the_root() {
+        let packages = |folder: &str| ["crates/core", "web", "."].contains(&folder);
+        let at = |path| package_bucket(path, packages);
+        assert_eq!(
+            at("crates/core/src/deep/a.rs").as_deref(),
+            Some("crates/core")
+        );
+        assert_eq!(at("web/src/app.ts").as_deref(), Some("web"));
+        assert_eq!(at("docs/guide/a.md").as_deref(), Some("docs/guide"));
+        assert_eq!(at("README.md").as_deref(), Some("."));
+        assert_eq!(at("../a.rs"), None);
+    }
+
+    #[test]
+    fn the_record_schema_admits_no_free_text() {
+        let fp = json!({"id":fingerprint_id(Kind::Review, "security", "src", None),
+            "kind":"review","category":"security","bucket":"src","check":null,
+            "outcome":"confirmed","severity":"high","count":1});
+        let parse = |fp: &Value, top: Option<(&str, Value)>| {
+            let mut record = json!({"schema": SCHEMA, "fingerprints": [fp]});
+            if let Some((key, value)) = top {
+                record[key] = value;
+            }
+            serde_json::from_value::<Record>(record)
+                .ok()
+                .is_some_and(|record| record.problem().is_none())
+        };
+        assert!(parse(&fp, None));
+        // Only the listed fields: any other field, at either level, is refused.
+        for extra in [
+            "text",
+            "line",
+            "findingId",
+            "reason",
+            "message",
+            "path",
+            "model",
+        ] {
+            let mut with = fp.clone();
+            with[extra] = json!("Synthetic text");
+            assert!(!parse(&with, None), "{extra}");
+            assert!(
+                !parse(&fp, Some((extra, json!("Synthetic text")))),
+                "{extra}"
+            );
+        }
+        // Kind, outcome and severity take enumerated values only.
+        for (field, value) in [
+            ("kind", "free text"),
+            ("outcome", "free text"),
+            ("severity", "free text"),
+            ("kind", "lint"),
+            ("outcome", "accepted"),
+        ] {
+            let mut with = fp.clone();
+            with[field] = json!(value);
+            assert!(!parse(&with, None), "{field}={value}");
+        }
+        // The string fields cannot carry a sentence that hides behind a matching id.
+        let mut long = fp.clone();
+        long["category"] = json!("x".repeat(MAX_FIELD_BYTES + 1));
+        long["id"] = json!(fingerprint_id(
+            Kind::Review,
+            long["category"].as_str().unwrap(),
+            "src",
+            None
+        ));
+        assert!(!parse(&long, None));
+        // The listed fields of a fingerprint, and nothing else, as serialized.
+        let record: Record =
+            serde_json::from_value(json!({"schema": SCHEMA, "fingerprints": [fp]})).unwrap();
+        let written = serde_json::to_value(&record).unwrap();
+        let keys: Vec<_> = written["fingerprints"][0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "bucket", "category", "check", "count", "id", "kind", "outcome", "severity"
+            ]
+        );
     }
 
     #[test]
