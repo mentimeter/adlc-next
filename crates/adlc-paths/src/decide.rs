@@ -378,7 +378,7 @@ fn decide_line(
             return signing_denial(denial, &ctx.harness);
         }
         if let Some(denial) = crate::shell::core_update_denial(command) {
-            return core_update_denial(denial);
+            return core_update_denial(denial, &ctx.harness);
         }
     }
     // A page or a message can carry signing text to a person or another session, so
@@ -1008,7 +1008,7 @@ fn signing_denial(denial: shell::SigningDenial, harness: &str) -> Decision {
         shell::SigningDenial::TooDeep => deny("This command is nested too deeply to read.".into(), "Flatten the command: remove nested shells and wrappers, or run the commands separately.".into()),
         shell::SigningDenial::GitEnvironment => git_environment_denial(),
         shell::SigningDenial::Stop => deny("Stopping a run is reserved for the person.".into(), "Ask the owner to use the `confirm` action with kind `stop` to stop the run.".into()),
-        shell::SigningDenial::Update => core_update_denial(shell::CoreUpdateDenial::Update),
+        shell::SigningDenial::Update => core_update_denial(shell::CoreUpdateDenial::Update, harness),
         shell::SigningDenial::Completion => deny("`adlc-next __complete` is for shell completion, not for the agent.".into(), "Use adlc-next status or next to read the run.".into()),
         shell::SigningDenial::HookCommand => deny("`adlc-next hook` is the command that Claude Code's hooks run, not an agent command.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next. The owner answers prompts in Claude Code itself.".into()),
         shell::SigningDenial::HookCopy => deny("This command passes a Claude Code hook event to a script or a renamed program, as Claude Code's hooks do. Only Claude Code runs the adapter's hook.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next. The owner answers prompts in Claude Code itself.".into()),
@@ -1024,20 +1024,36 @@ fn signing_denial(denial: shell::SigningDenial, harness: &str) -> Decision {
     }
 }
 
-/// The next action for any denied core update.
+/// The next action for any denied core update, under a harness whose tool has the `confirm` action.
 pub const CORE_UPDATE_NEXT: &str = "Ask the owner to confirm it on the core's page: use the `confirm` action with kind `update-core` and params target `release` (with an optional tag) or `main`. The owner can also run `adlc-next update` in their terminal. Without a page, the `updateElsewhere` field of `adlc-next status` gives the owner's command to sign a release install from another machine.";
 
+/// The next action for any denied core update under Claude Code. Its `adlc_next` tool has no
+/// `confirm` action, so the text names only routes that exist there. Claude Code's own question
+/// prompt is not a route: a process that the guard does not see could forge its hooks, and an
+/// install runs code on this machine.
+pub const CORE_UPDATE_NEXT_CLAUDE_CODE: &str = "The adlc_next tool has no confirm action, and the agent cannot update the core. Ask the owner for one of these routes. In a local session, the owner runs `adlc-next update` in their own terminal. For a release build in a run, the owner runs the `adlc-next update --remote` command from the `updateElsewhere` field of `adlc-next status` on their own machine. Otherwise, the owner starts a new session in an environment that builds from main.";
+
+/// The next action for a denied core update under `harness`.
+pub fn core_update_next(harness: &str) -> &'static str {
+    if harness == "claude-code" {
+        CORE_UPDATE_NEXT_CLAUDE_CODE
+    } else {
+        CORE_UPDATE_NEXT
+    }
+}
+
 /// The denial for an agent command that updates the installed core, or may update it.
-pub fn core_update_denial(denial: shell::CoreUpdateDenial) -> Decision {
+pub fn core_update_denial(denial: shell::CoreUpdateDenial, harness: &str) -> Decision {
+    let next = core_update_next(harness);
     match denial {
         shell::CoreUpdateDenial::Update => deny(
             "Updating adlc-next is reserved for the owner.".into(),
-            CORE_UPDATE_NEXT.into(),
+            next.into(),
         ),
         shell::CoreUpdateDenial::Unreadable => deny(
             "Cannot establish that this command does not update adlc-next.".into(),
             format!(
-                "Write the adlc-next verb literally, without $(…), backticks or hidden code. {CORE_UPDATE_NEXT}"
+                "Write the adlc-next verb literally, without $(…), backticks or hidden code. {next}"
             ),
         ),
     }

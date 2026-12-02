@@ -1509,6 +1509,8 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
             }
             Err(error) => writeln!(out, "static-check: warning: {error}")?,
         }
+        let claude_code =
+            harness_in_use(|name| std::env::var(name).ok()) == HarnessInUse::ClaudeCode;
         match crate::settings::human_gate_table(&repo.top) {
             Ok(Some(table)) => {
                 for line in table.lines() {
@@ -1516,11 +1518,18 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
                 }
             }
             Ok(None) => {}
-            Err(error) => writeln!(
-                out,
-                "human-gates: missing: {} Fix: {}",
-                error.message, error.next
-            )?,
+            Err(error) => {
+                // A key that this core does not know most often comes from a newer adlc-next.
+                let error = crate::stale_core::explain(error, &repo.top, claude_code);
+                writeln!(
+                    out,
+                    "human-gates: missing: {} Fix: {}",
+                    error.message, error.next
+                )?
+            }
+        }
+        if let Some(line) = crate::stale_core::doctor_line(&repo.top, claude_code) {
+            writeln!(out, "{line}")?;
         }
         if let Some(line) = crate::grant::standing_line(&repo.top) {
             writeln!(out, "{line}")?;

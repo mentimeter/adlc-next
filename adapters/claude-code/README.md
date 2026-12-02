@@ -41,7 +41,7 @@ session and ask the agent to run `adlc-next doctor`. Four lines are about Claude
 
 ## Cloud sessions
 
-A cloud session runs in a new container, and you cannot restart it. A `SessionStart` hook that you add while it runs
+A cloud session runs in a container that you cannot restart. A `SessionStart` hook that you add while it runs
 does not run in it. So that session has no session-start record, no `ADLC_NEXT_*` variables and no `adlc_next` tool.
 
 Doctor's `claude-code-session` line then says `missing`. `start` says why the harness is unknown, in
@@ -63,6 +63,19 @@ runs in each new container, before the session starts.
    [getting started](../../docs/getting-started.md#1-install-the-binary).
 3. Start a new session in that environment. The session that is already running stays without the hooks.
 4. In the new session, ask the agent to run `adlc-next doctor`. Check that `claude-code-session` says `ok`.
+
+### A reused container and the setup script
+
+A cloud environment can reuse a container. The setup script then does not run again for a new session, so the
+installed core can be older than the fresh clone of the repository. Doctor and `start` then say that this core is older
+than the repository, or may be older. See [a core older than the repository](../../docs/contract.md#a-core-older-than-the-repository).
+
+- To force a fresh build, change the setup script, for example with a comment line that holds the date. The next
+  session then gets a new container, and the setup script runs again.
+- A setup script cannot fetch a private repository: it runs without the session's GitHub access. So
+  `git fetch --unshallow` of a private repository fails in the setup script. Run it in the session, where Claude
+  Code's GitHub access applies, or leave the clone shallow. The same holds for `cargo install --git` of a private
+  repository.
 
 ### The `adlc_next` tool in a cloud session
 
@@ -132,6 +145,10 @@ the setup script.
    exactly that executable. The decision holds for one hour. See
    [the contract](../../docs/contract.md#remote-decisions).
 
+The agent cannot update the core, and Claude Code's question prompt does not offer an update. The `adlc_next` tool
+has no `confirm` action, so the `update-core` page is not a route either. The guard's denial names only the routes
+in this section.
+
 **A branch build** needs a new session. The owner's machine cannot check a build of a commit on another machine. Build
 the branch in the setup script, then start a new session in that environment:
 
@@ -140,7 +157,9 @@ cargo install --locked --git https://github.com/mentimeter/adlc-next --branch <b
 adlc-next enable --only claude-code
 ```
 
-The running session keeps its old core.
+Use `main` as the branch to get the newest reviewed core. If the environment reuses a container, change the setup
+script so that the new session builds again. See [a reused container](#a-reused-container-and-the-setup-script). The
+running session keeps its old core.
 
 ## What the hooks do
 

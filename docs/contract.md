@@ -3604,6 +3604,51 @@ new core and plugin.
 - On a terminal, the short commit links to the commit page. When stdout is not a terminal, the commit URL follows on
   the same line.
 
+#### A core older than the repository
+
+A repository can use a config key that a newer adlc-next added. An older core does not know the key, so it reads
+the key as an error. `doctor` and `start` then say that the core is older than the repository, or may be older, and
+they name the update routes.
+
+The core compares itself with the checkout at the repository root:
+
+| Core and checkout | Order |
+|---|---|
+| The core's build commit is `HEAD`, or `HEAD` is an ancestor of it | Not older |
+| The core's build commit is a strict ancestor of `HEAD` | Older |
+| No build commit decides, and the checkout is the adlc-next source tree, with a higher workspace version | Older |
+| No build commit decides, and the checkout is the adlc-next source tree, with a lower workspace version | Not older |
+| Anything else | Unknown |
+
+- Only a branch build has a build commit (§7.1, "Update the core"). A release build, and a build of
+  `cargo install --git` without `adlc-next update`, has none.
+- A build commit that the checkout does not hold, as in a shallow clone, decides nothing.
+- The checkout is the adlc-next source tree when `crates/adlc-core/Cargo.toml` names the package `adlc-core`. The
+  version is `version` under `[workspace.package]` in the root `Cargo.toml`, in semantic-version order.
+
+A `config` refusal whose message names an unknown key changes by the order:
+
+| Order | Message | Next action |
+|---|---|---|
+| Older | "This core is older than the repository: <core>, <why>. The config uses unknown key <key>, which a newer core knows." | "Do not remove the key." and the update routes |
+| Unknown | The original message, then "This core may be older than the repository: <core> does not know <key>, and a newer adlc-next may. If so, do not remove the key." | The original next action, then the update routes |
+| Not older | Unchanged | Unchanged: the key is a typo |
+
+- `<core>` is `adlc-next <version> (build commit <short commit>)`, or `adlc-next <version> (no build commit)`.
+- The code stays `config`.
+- Under Claude Code, the update routes name only routes that exist there: the owner's terminal in a local session,
+  `adlc-next update --remote` for a release build in a run, and otherwise a new session in an environment that
+  builds from main. They add that a cloud environment can reuse a container, so a changed setup script forces a fresh
+  build. Under another harness, they name the owner's terminal, the `confirm` kind `update-core` and
+  `updateElsewhere`.
+- Doctor's `human-gates` line carries the changed message. When the order is older, doctor also prints
+  `core: older than the repository: <core>, <why>. Fix: <routes>` after the `human-gates` lines.
+- `start` reads the run base's gate policy. When it names a key that this core does not know, and the order is not
+  "not older", `start` adds the message and the next action to its reply's `notice`. The run still starts.
+- Only an order of older says that the core is older. An unknown order keeps the original message, because the key
+  can be a typo.
+- The harness only picks the route text. Nothing here installs a core or widens what the agent may run.
+
 #### Report a problem: `adlc-next report`
 
 `adlc-next report [--run ID]` shows the run of this branch, or the named run. It shows:
@@ -9995,6 +10040,13 @@ Rules for the denials:
 - The denial says "Updating adlc-next is reserved for the owner." Its next action names the `confirm` kind
   `update-core`, the owner's `adlc-next update`, and the `updateElsewhere` field of `status` for a run without a
   page.
+- Under Claude Code, the `adlc_next` tool has no `confirm` action, so the next action names no page. It says "The
+  adlc_next tool has no confirm action, and the agent cannot update the core." It names the owner's
+  `adlc-next update` in their own terminal for a local session, and the `adlc-next update --remote` command from
+  `updateElsewhere` for a release build in a run. Otherwise, the owner starts a new session in an environment that
+  builds from main. `adlc-next update` without a terminal gives the same next action when it runs under Claude Code.
+- Claude Code's question prompt does not offer a core update. A process that the guard does not see could forge
+  its hooks (§8, "Plan approval through the prompt"), and an install runs code on the machine.
 - An unreadable form says "Cannot establish that this command does not update adlc-next."
 - `adlc-next update --help` and `adlc-next help update` stay allowed. So does `update` as an argument of another verb,
   such as `answer handover-build update`.
