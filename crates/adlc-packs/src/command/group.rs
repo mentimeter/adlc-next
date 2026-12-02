@@ -253,12 +253,17 @@ impl<'a> Parsed<'a> {
 /// A recorded core that still runs, or a process that reuses its id: in both
 /// cases the group stays.
 fn core_lives(record: &Parsed) -> bool {
-    if record.core == std::process::id() {
-        return true;
-    }
+    record.core == std::process::id() || process_lives(record.core, record.core_start)
+}
+
+/// Whether the process `pid` still runs. With a recorded `start` time (see
+/// [`process_start`]), a process that only reuses the id counts as gone. On
+/// Linux, a process with no recorded start time counts as alive: the check
+/// fails safe, so a live process is never taken for a dead one.
+pub fn process_lives(pid: u32, start: Option<u64>) -> bool {
     #[cfg(target_os = "linux")]
     {
-        match (process_start(record.core), record.core_start) {
+        match (process_start(pid), start) {
             (None, _) => false,
             (Some(now), Some(then)) => now == then,
             (Some(_), None) => true,
@@ -266,19 +271,15 @@ fn core_lives(record: &Parsed) -> bool {
     }
     #[cfg(all(unix, not(target_os = "linux")))]
     {
-        quiet(Command::new("/bin/kill").args(["-0", &record.core.to_string()]))
+        let _ = start;
+        quiet(Command::new("/bin/kill").args(["-0", &pid.to_string()]))
     }
     #[cfg(windows)]
     {
+        let _ = start;
         // A found process prints a quoted CSV row; none prints a plain notice.
         Command::new("tasklist")
-            .args([
-                "/NH",
-                "/FO",
-                "CSV",
-                "/FI",
-                &format!("PID eq {}", record.core),
-            ])
+            .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
@@ -387,7 +388,7 @@ fn stat_fields(pid: u32) -> Option<Vec<String>> {
 
 /// The process start time in clock ticks since boot. With the process id it
 /// names one process, even after the id is used again.
-fn process_start(pid: u32) -> Option<u64> {
+pub fn process_start(pid: u32) -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
         stat_fields(pid)?.get(19)?.parse().ok()
