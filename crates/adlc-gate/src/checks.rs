@@ -90,6 +90,36 @@ fn approved_before(statement: &Statement, since: &str) -> bool {
         && statement.predicate.time.as_str() < since
 }
 
+/// The signals that the gate computes from the diff alone, without a model call.
+pub(crate) fn diff_signals(
+    view: &git::View,
+    diff: &adlc_signals::Diff,
+    policy: &BasePolicy,
+    is_test: &dyn Fn(&str) -> bool,
+) -> SignalSet {
+    let top = view.path.as_path();
+    let rules = adlc_signals::diff_rules(diff, &policy.rules);
+    let mut signals = SignalSet::default();
+    signals.merge(rules.raised);
+    let manifests = git::text(top, &["merge-base", &view.base, &view.head])
+        .ok()
+        .and_then(|merge| adlc_signals::manifests(top, &merge, diff));
+    signals.merge(adlc_signals::wide_change(
+        diff,
+        &policy.rules,
+        is_test,
+        manifests.as_ref(),
+    ));
+    for unsure in rules.undecided {
+        signals.merge([Signal {
+            id: unsure.id,
+            from: Source::Diff,
+            reason: "Uncertain diff: added without a model call".into(),
+        }]);
+    }
+    signals
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check(
     view: &git::View,
@@ -130,27 +160,9 @@ pub(crate) fn check(
             "Use supported statement kinds and regenerate the certificate, then retry verify.",
         ));
     }
-    let rules = adlc_signals::diff_rules(diff, &policy.rules);
-    let mut signals = SignalSet::default();
-    signals.merge(rules.raised);
     let packs = adlc_packs::manifest::builtin().map_err(|e| error(e.message, e.next))?;
     let is_test = |path: &str| packs.iter().any(|pack| pack.is_test(path));
-    let manifests = git::text(top, &["merge-base", base, head])
-        .ok()
-        .and_then(|merge| adlc_signals::manifests(top, &merge, diff));
-    signals.merge(adlc_signals::wide_change(
-        diff,
-        &policy.rules,
-        &is_test,
-        manifests.as_ref(),
-    ));
-    for unsure in rules.undecided {
-        signals.merge([Signal {
-            id: unsure.id,
-            from: Source::Diff,
-            reason: "Uncertain diff: added without a model call".into(),
-        }]);
-    }
+    let mut signals = diff_signals(view, diff, policy, &is_test);
     let recorded = ticket["signals"]
         .as_array()
         .into_iter()

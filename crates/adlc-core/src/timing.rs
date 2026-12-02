@@ -11,6 +11,8 @@ use std::{cell::RefCell, collections::BTreeMap, time::Instant};
 struct Timing {
     started: Instant,
     phases: BTreeMap<&'static str, u64>,
+    /// Milliseconds spent waiting for the machine-wide lock so far.
+    waited: u64,
     step: Option<String>,
 }
 
@@ -29,6 +31,7 @@ pub(crate) fn scope<T>(f: impl FnOnce() -> T) -> T {
         active.replace(Some(Timing {
             started: Instant::now(),
             phases: BTreeMap::new(),
+            waited: 0,
             step: None,
         }))
     }));
@@ -43,12 +46,35 @@ pub(crate) fn step(step: Option<&str>) {
     });
 }
 
-pub(crate) fn phase<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
+/// The phase that holds the wait for the machine-wide lock.
+pub(crate) const MACHINE_WAIT: &str = "machine-wait";
+
+fn waited() -> u64 {
+    ACTIVE.with(|active| active.borrow().as_ref().map_or(0, |timing| timing.waited))
+}
+
+/// Runs `f` as the `machine-wait` phase. An enclosing phase does not count this time.
+pub(crate) fn machine_wait<T>(f: impl FnOnce() -> T) -> T {
     let start = Instant::now();
     let result = f();
     ACTIVE.with(|active| {
         if let Some(timing) = active.borrow_mut().as_mut() {
             let elapsed = millis(start);
+            timing.waited = timing.waited.saturating_add(elapsed);
+            let total = timing.phases.entry(MACHINE_WAIT).or_default();
+            *total = total.saturating_add(elapsed);
+        }
+    });
+    result
+}
+
+pub(crate) fn phase<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let waited_before = waited();
+    let result = f();
+    ACTIVE.with(|active| {
+        if let Some(timing) = active.borrow_mut().as_mut() {
+            let elapsed = millis(start).saturating_sub(timing.waited.saturating_sub(waited_before));
             let total = timing.phases.entry(name).or_default();
             *total = total.saturating_add(elapsed);
         }
@@ -110,6 +136,8 @@ struct StepTiming {
     until: Option<Option<u64>>,
     core: u64,
     core_unknown: bool,
+    machine_wait: u64,
+    machine_wait_unknown: bool,
     done: u64,
     refused: u64,
     causes: BTreeMap<String, u64>,
@@ -136,12 +164,18 @@ fn step_timings(entries: &[Value]) -> BTreeMap<String, StepTiming> {
         let step = current.as_deref().or(accepted_step);
         if let Some(step) = step {
             let timing = steps.entry(step.into()).or_default();
+            let wait = entry["phases"][MACHINE_WAIT].as_u64().unwrap_or(0);
             match entry["ms"].as_u64() {
-                Some(ms) => timing.core = timing.core.saturating_add(ms),
+                Some(ms) => timing.core = timing.core.saturating_add(ms.saturating_sub(wait)),
                 None => timing.core_unknown = true,
             }
             if op == "done" {
                 timing.done += 1;
+                if entry["phases"].is_object() {
+                    timing.machine_wait = timing.machine_wait.saturating_add(wait);
+                } else {
+                    timing.machine_wait_unknown = true;
+                }
                 if let Some(commands) = entry["commands"].as_array() {
                     for command in commands {
                         if let Some(kind) = command["kind"].as_str() {
@@ -259,6 +293,7 @@ pub(crate) fn summary(entries: &[Value], now: u64) -> Value {
         (step, json!({
             "wallMs": wall,
             "coreMs": if timing.core_unknown { None } else { Some(timing.core) },
+            "machineWaitMs": if timing.machine_wait_unknown { None } else { Some(timing.machine_wait) },
             "done": timing.done, "refused": timing.refused,
             "causes": if timing.causes_unknown { Value::Null } else { json!(timing.causes) },
             "commands": if timing.commands_unknown { Value::Null } else { json!(timing.commands) },
@@ -269,6 +304,38 @@ pub(crate) fn summary(entries: &[Value], now: u64) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_machine_lock_wait_is_not_core_time() {
+        let entries = vec![
+            json!({"ts":10,"request":{"op":"start"},"reply":{"ok":true,"step":"build"},"ms":2}),
+            json!({"ts":20,"request":{"op":"done"},"reply":{"ok":true,"step":"build"},"ms":1500,"phases":{"check":400,"machine-wait":1000},"commands":[]}),
+        ];
+        let build = &summary(&entries, 30)["build"];
+        assert_eq!(build["coreMs"], 502);
+        assert_eq!(build["machineWaitMs"], 1000);
+        let old = vec![
+            json!({"ts":10,"request":{"op":"start"},"reply":{"ok":true,"step":"build"},"ms":2}),
+            json!({"ts":20,"request":{"op":"done"},"reply":{"ok":true,"step":"build"},"ms":9}),
+        ];
+        assert!(summary(&old, 30)["build"]["machineWaitMs"].is_null());
+    }
+
+    #[test]
+    fn a_wait_inside_a_phase_is_not_counted_in_that_phase() {
+        scope(|| {
+            phase("check", || {
+                machine_wait(|| std::thread::sleep(std::time::Duration::from_millis(60)))
+            });
+            let fields = log_fields(&json!({"op":"done"}), &json!({"ok":true}));
+            let wait = fields["phases"][MACHINE_WAIT].as_u64().unwrap();
+            assert!(wait >= 60, "{fields:?}");
+            assert!(
+                fields["phases"]["check"].as_u64().unwrap() < wait,
+                "{fields:?}"
+            );
+        });
+    }
 
     #[test]
     fn step_summary_keeps_the_first_packet_anchor_and_attributes_done_to_its_open_step() {
@@ -284,9 +351,9 @@ mod tests {
         assert_eq!(
             summary(&entries, 100),
             json!({
-                "build":{"wallMs":30,"coreMs":15,"done":2,"refused":1,
+                "build":{"wallMs":30,"coreMs":15,"machineWaitMs":null,"done":2,"refused":1,
                     "causes":{"test-failed":1,"check-failed":1},"commands":{"test":1,"check":1}},
-                "review":{"wallMs":10,"coreMs":6,"done":1,"refused":0,"causes":{},"commands":{}}
+                "review":{"wallMs":10,"coreMs":6,"machineWaitMs":null,"done":1,"refused":0,"causes":{},"commands":{}}
             })
         );
     }
