@@ -25,6 +25,15 @@ pub fn check(bytes: &[u8]) -> Result<(), Problem> {
     })
 }
 
+/// The first object key that repeats in `bytes`, at any depth. `None` when no key repeats
+/// or the bytes are not JSON.
+pub fn duplicate_key(bytes: &[u8]) -> Option<String> {
+    let mut duplicate = None;
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let _ = Keys(&mut duplicate).deserialize(&mut deserializer);
+    duplicate
+}
+
 struct Keys<'a>(&'a mut Option<String>);
 
 impl<'de> DeserializeSeed<'de> for Keys<'_> {
