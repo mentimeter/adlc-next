@@ -739,3 +739,27 @@ fn start_refuses_a_publication_setting_it_does_not_know() {
         "{reply}"
     );
 }
+
+#[test]
+fn start_refuses_a_run_branch_inside_the_branch_mirror() {
+    let repo = signal_start_repo();
+    git(&repo.0, &["checkout", "-q", "-b", "adlc/work"]);
+    let remote = repo.bare();
+    git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
+    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let reply = call(&engine, "start");
+    assert_eq!(reply["refusal"]["code"], "publication-refused", "{reply}");
+    assert!(
+        reply["refusal"]["message"].as_str().unwrap().starts_with(
+            "The run branch `adlc/work` is inside the branch mirror refs/heads/adlc/*"
+        ),
+        "{reply}"
+    );
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .starts_with("Rename the branch outside adlc/"),
+        "{reply}"
+    );
+}

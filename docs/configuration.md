@@ -133,7 +133,7 @@ the alias prefix in `models.virtualFamilies`. Each alias under it is then its ow
 | `review.rounds` | How many review rounds a run gets, from 1 to 5. The default is 2. |
 | `review.reviewers` | Extra paths for the `contract` and `accessibility` reviewers, and lower limits for `spec-diff`. |
 | `pullRequest.skipTokens` | Extra CI-skip markers that a pull request title or description must not contain. |
-| `publication.branchMirror` | `false` stops a run from publishing to the [branch mirror](contract.md#the-branch-mirror) when origin refuses `refs/adlc/*`. Then such a remote refuses `start`. The default allows the mirror. |
+| `publication.branchMirror` | `false` stops a run from publishing to the [branch mirror](contract.md#the-branch-mirror) when origin refuses `refs/adlc/*`. Then such a remote refuses `start`. The default allows the mirror. It steers only the core; the gate accepts either name. |
 | `planReview.team` | `true` opens each plan for team review before approval. |
 | `gate.mode` | `off`, `warn` or `enforce` for the pull request gate. It takes precedence over the `--mode` flag. |
 | `gate.botAccounts` | Host logins, such as `dependabot[bot]`. The gate passes their dependency-only pull requests without a run. See [contract §10](contract.md#10-the-pull-request-gate). |

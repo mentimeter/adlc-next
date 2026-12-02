@@ -1112,9 +1112,10 @@ pub enum PublicationProbe {
     /// Origin refused the probe push. The error names `refs/adlc/*` and the fix.
     Refused(Error),
     /// Origin refused `refs/adlc/*` but accepted a branch mirror probe under
-    /// `refs/heads/adlc/` and the probe deleted it. The error is the
-    /// `refs/adlc/*` refusal.
-    Mirror(Error),
+    /// `refs/heads/adlc/`. The error is the `refs/adlc/*` refusal. The text,
+    /// when present, says that origin kept the mirror probe ref, for example
+    /// because a ruleset blocks its deletion.
+    Mirror(Error, Option<String>),
     /// A push URL uses SSH and the caller asked to skip SSH, so nothing ran.
     SkippedSsh,
 }
@@ -1173,7 +1174,7 @@ pub fn probe_publication_with(
         PublicationProbe::Accepted
             | PublicationProbe::Left(_)
             | PublicationProbe::Refused(_)
-            | PublicationProbe::Mirror(_)
+            | PublicationProbe::Mirror(..)
     ) {
         tips.clear();
     }
@@ -1242,8 +1243,15 @@ fn probe_publication_inner(
         return Ok(PublicationProbe::Refused(refused));
     }
     let branch_probe = mirror_name(&probe);
-    match push_probe(&run, &head, &branch_probe, limit)? {
-        PublicationProbe::Accepted => Ok(PublicationProbe::Mirror(refused)),
+    // A branch push can start push-triggered workflows, which read the pushed
+    // tree. So the mirror probe pushes a commit with an empty tree, not HEAD.
+    let Ok(inert) = inert_commit(&publisher) else {
+        return Ok(PublicationProbe::Refused(refused));
+    };
+    match push_probe(&run, &inert, &branch_probe, limit)? {
+        PublicationProbe::Accepted => Ok(PublicationProbe::Mirror(refused, None)),
+        // Origin took the branch but kept it: the mirror can hold the run.
+        PublicationProbe::Left(text) => Ok(PublicationProbe::Mirror(refused, Some(text))),
         PublicationProbe::Refused(error) => Ok(PublicationProbe::Refused(Error::new(
             format!(
                 "{} Origin also refused the branch mirror probe {branch_probe}: {}",
@@ -1251,11 +1259,36 @@ fn probe_publication_inner(
             ),
             "Make origin accept pushes to refs/adlc/* or to the branch mirror refs/heads/adlc/*, for example in the server's ref rules or the git proxy, or point origin at a remote that accepts them. Then retry.",
         ))),
-        // A mirror probe that origin kept or that did not finish: report it, and
-        // keep the run off the mirror.
-        PublicationProbe::Left(text) => Ok(PublicationProbe::Left(text)),
+        // A mirror probe that did not finish keeps the run off the mirror.
         _ => Ok(PublicationProbe::Refused(refused)),
     }
+}
+
+/// A parentless commit with the empty tree. It writes no ref.
+fn inert_commit(publisher: &crate::program::Publisher) -> Result<String, Error> {
+    let limit = PUBLICATION_PROBE_LIMIT;
+    let timed_out = || Error::new("git did not finish.", "Retry the operation.");
+    let tree = publisher
+        .bounded_text(&["hash-object", "-t", "tree", "--stdin"], limit)?
+        .ok_or_else(timed_out)?;
+    publisher
+        .bounded_text(
+            &[
+                "-c",
+                "user.name=adlc-next",
+                "-c",
+                "user.email=probe@adlc-next.invalid",
+                "-c",
+                "commit.gpgSign=false",
+                "commit-tree",
+                "--no-gpg-sign",
+                "-m",
+                "adlc-next publication probe",
+                &tree,
+            ],
+            limit,
+        )?
+        .ok_or_else(timed_out)
 }
 
 /// Pushes `HEAD` to the probe ref `probe`, then deletes it.

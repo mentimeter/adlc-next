@@ -347,7 +347,7 @@ fn mirror_probe_runs_only_after_refs_adlc_is_refused_and_leaves_no_branch() {
     ));
     git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
     match probe_publication_with(&repo.0, true, true, None).unwrap().0 {
-        PublicationProbe::Mirror(error) => assert!(
+        PublicationProbe::Mirror(error, None) => assert!(
             error
                 .message
                 .starts_with("Origin refused a probe push to refs/adlc/probe/"),
@@ -465,5 +465,42 @@ fn refused_mirror_publication_names_the_mirror_family() {
             .next
             .starts_with("Make origin accept pushes to refs/heads/adlc/*"),
         "{error:?}"
+    );
+}
+
+#[test]
+fn mirror_probe_pushes_an_empty_tree_and_keeps_the_mirror_when_origin_keeps_it() {
+    let repo = Repo::new();
+    let remote = repo.bare();
+    git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
+    // Like a ruleset that blocks deletion: origin keeps the probe branch.
+    git(&remote, &["config", "receive.denyDeletes", "true"]);
+    match probe_publication_with(&repo.0, true, true, None).unwrap().0 {
+        PublicationProbe::Mirror(_, Some(text)) => assert!(
+            text.starts_with("Origin kept the probe ref refs/heads/adlc/probe/"),
+            "{text}"
+        ),
+        other => panic!("expected the branch mirror with a kept probe ref: {other:?}"),
+    }
+    let kept = remote_mirror_refs(&remote);
+    assert_eq!(kept.lines().count(), 1, "{kept}");
+    let empty_tree = git(&repo.0, &["hash-object", "-t", "tree", "/dev/null"]);
+    assert_eq!(
+        git(
+            &remote,
+            &["rev-parse", &format!("{}^{{tree}}", kept.trim())]
+        ),
+        empty_tree,
+        "the mirror probe never pushes the working tree"
+    );
+    assert_eq!(
+        git(&remote, &["rev-list", "--count", kept.trim()]),
+        "1",
+        "the mirror probe commit has no parent"
+    );
+    assert_eq!(
+        git(&repo.0, &["for-each-ref", "refs/adlc/", "refs/heads/adlc/"]),
+        "",
+        "the probe writes no local ref"
     );
 }

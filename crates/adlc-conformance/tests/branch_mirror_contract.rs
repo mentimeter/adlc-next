@@ -57,11 +57,15 @@ fn publication_probes_the_mirror_and_only_fast_forwards_it() {
             "Publication pushes each local `refs/adlc/…` ref to its name in the run's publication namespace (§9.1).",
             "The core only fast-forwards a branch mirror. It never forces one.",
             "When origin's mirror is not an ancestor of the local ref, publication pushes nothing.",
-            "the probe pushes `HEAD` to `refs/heads/adlc/probe/<nonce>` with the same pins. Then it deletes that ref.",
+            "the probe pushes a parentless commit with the empty tree to `refs/heads/adlc/probe/<nonce>`, with the same pins. Then it deletes that ref.",
+            "so the mirror probe never pushes `HEAD`.",
+            "When origin keeps the mirror probe ref, for example because a ruleset blocks its deletion, the run still uses the mirror.",
+            "A run that already published under `refs/adlc/*` never moves to the mirror. `start` refuses instead.",
+            "A run branch named `adlc` or under `adlc/` refuses with `publication-refused` when the run would use the mirror.",
             "The branch mirror is allowed unless `.adlc/config.json` in the working tree sets `publication.branchMirror` to `false` (§12).",
             "When origin accepts the mirror probe, the run's publication namespace is the branch mirror (§9.1).",
             "When origin refuses both probes, or refuses the first probe and the branch mirror is not allowed, `start` refuses with `publication-refused` for the owner.",
-            "When the mirror probe does not finish in time, or origin keeps the mirror probe ref, the run stays on `refs/adlc/*`.",
+            "When the mirror probe does not finish in time, the run stays on `refs/adlc/*`.",
         ],
     );
 }
@@ -78,7 +82,9 @@ fn protection_names_the_ruleset_on_the_mirror() {
         "§9.5",
         &[
             "A host's branch rules cannot protect that namespace.",
-            "A ruleset on `adlc/**` that blocks deletion and force push stops anyone from rewriting or removing the evidence after it is published.",
+            "A ruleset on `adlc/cert/**`, `adlc/evidence/**` and `adlc/reviewed/**` that blocks deletion and force push stops anyone from rewinding or removing a mirror after it is published.",
+            "The ruleset leaves out `adlc/probe/**`, so the probe can delete its ref.",
+            "The ruleset protects only runs that published to the mirror. The gate does not know which name a run used.",
         ],
     );
 }
@@ -90,7 +96,7 @@ fn the_gate_reads_one_chain_and_refuses_a_split() {
         &section(&contract, "## 10. The pull request gate", "#### Output"),
         "§10",
         &[
-            "never from a branch that the pull request names",
+            "It reads only two fixed names from origin's own repository, built from the ticket id:",
             "It lists `refs/adlc/cert/<ticket id>` and its branch mirror `refs/heads/adlc/cert/<ticket id>` (§9.1) in one read.",
             "When both exist and name different commits, it fails closed with `publication-split`. It reads neither chain.",
             "The `publication.*` vectors pin this choice.",
@@ -107,6 +113,7 @@ fn the_gate_reads_one_chain_and_refuses_a_split() {
         &[
             "`.adlc/config.json` may hold `{\"publication\":{\"branchMirror\":false}}`.",
             "Any other value, or another key under `publication`, refuses `start` with `config`.",
+            "The key steers only the core. It is not a security control: the gate does not read it and accepts either name (§10).",
         ],
     );
 }

@@ -84,7 +84,7 @@ fn split_error(reference: &str, canonical: &str, mirror: &str) -> Error {
             "publication-split: origin holds {reference} at {canonical} and its branch mirror {name} at {mirror}. The gate reads one chain only, so it reads neither."
         ),
         format!(
-            "Keep the ref that the run published and delete the other one on origin, for example `git push origin :{name}`. Then retry verify."
+            "Find which name the run published: its run state records `publication` (`branches` means the mirror) and `published_refs`. Delete the other name on origin, for example `git push origin :{name}`. Then retry verify."
         ),
     )
 }
@@ -600,8 +600,12 @@ impl FetchingGit {
         if !out.success() {
             return Err(fetch_failed());
         }
-        // The ref moved between the listing and the fetch: read nothing.
-        let fetched = resolve(view, &reference)?;
+        // The ref moved between the listing and the fetch: read nothing. The
+        // listing names the unpeeled object, so compare that.
+        let fetched = text(
+            view,
+            &["rev-parse", "--verify", "--end-of-options", &reference],
+        )?;
         if expected.as_deref() != Some(fetched.as_str()) {
             return Err(error(
                 format!("{source} moved on origin while verify read it."),

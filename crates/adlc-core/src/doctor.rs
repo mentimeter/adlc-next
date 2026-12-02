@@ -1351,7 +1351,12 @@ fn publication_line(
     let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     match probe {
         Ok(PublicationProbe::Accepted) => "publication: ok".into(),
-        Ok(PublicationProbe::Mirror(_)) => "publication: ok (branch mirror refs/heads/adlc/*; origin refused refs/adlc/*). Keep adlc/** out of push-triggered workflows, and protect adlc/** with a ruleset that blocks deletion and force push.".into(),
+        Ok(PublicationProbe::Mirror(_, left)) => format!(
+            "publication: ok (branch mirror refs/heads/adlc/*; origin refused refs/adlc/*). Keep adlc/** out of push-triggered workflows, and protect adlc/cert/**, adlc/evidence/** and adlc/reviewed/** with a ruleset that blocks deletion and force push.{}",
+            left.as_deref()
+                .map(|text| format!(" {}", one_line(text)))
+                .unwrap_or_default()
+        ),
         Ok(PublicationProbe::NoOrigin) => "publication: ok (no origin; runs stay local)".into(),
         Ok(PublicationProbe::NoCommit) => "publication: ok (no commit to probe yet)".into(),
         Ok(PublicationProbe::SkippedSsh) => "publication: ok (not probed)".into(),

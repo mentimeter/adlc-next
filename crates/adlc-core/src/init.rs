@@ -485,7 +485,7 @@ fn initialize(cwd: &Path) -> Result<Vec<String>, Refusal> {
     let remote = probe
         .as_ref()
         .and_then(|probe| crate::publication::cannot_hold_run_line(probe, mirror));
-    if matches!(probe, Some(adlc_evidence::PublicationProbe::Mirror(_))) {
+    if matches!(probe, Some(adlc_evidence::PublicationProbe::Mirror(..))) {
         lines.push(format!(
             "publication: branch mirror. {}",
             crate::publication::mirror_notice()

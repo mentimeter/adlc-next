@@ -2855,7 +2855,7 @@ the probe ref.
 | `publication: ok` | Origin accepted the probe ref and the probe deleted it. |
 | `publication: ok (no origin; runs stay local)` | Origin is not configured. |
 | `publication: ok (no commit to probe yet)` | `HEAD` has no commit. |
-| `publication: ok (branch mirror refs/heads/adlc/*; origin refused refs/adlc/*). …` | Origin refused `refs/adlc/*` and accepted the branch mirror (§9.1). The line asks to keep `adlc/**` out of push-triggered workflows and to protect it with a ruleset (§9.5). |
+| `publication: ok (branch mirror refs/heads/adlc/*; origin refused refs/adlc/*). …` | Origin refused `refs/adlc/*` and accepted the branch mirror (§9.1). The line asks to keep `adlc/**` out of push-triggered workflows and to protect the mirror with a ruleset (§9.5). It names a mirror probe ref that origin kept. |
 | `publication: missing: Origin refused a probe push to <ref>. … Fix: …` | Origin refused the probe push. |
 | `publication: missing: cannot read origin: … Fix: …` | Git cannot read origin, or the probe push did not finish in 30 s. |
 | `publication: warning: Origin kept the probe ref <ref>: …` | Origin accepted the probe ref but did not delete it. The line names the delete command. |
@@ -9356,8 +9356,9 @@ publication probe finds this before planning starts.
 
 `start` runs the probe at its publication point when origin is configured, also when the run has no refs yet:
 
-- When origin refuses the probe push, and the branch mirror is allowed, the probe pushes `HEAD` to
-  `refs/heads/adlc/probe/<nonce>` with the same pins. Then it deletes that ref.
+- When origin refuses the probe push, and the branch mirror is allowed, the probe pushes a parentless commit with the
+  empty tree to `refs/heads/adlc/probe/<nonce>`, with the same pins. Then it deletes that ref. A branch push can start
+  push-triggered workflows, and they read the pushed tree, so the mirror probe never pushes `HEAD`.
 - The branch mirror is allowed unless `.adlc/config.json` in the working tree sets `publication.branchMirror` to
   `false` (§12).
 - When origin accepts the mirror probe, the run's publication namespace is the branch mirror (§9.1). The `start` reply's
@@ -9366,7 +9367,12 @@ publication probe finds this before planning starts.
   `publication-refused` for the owner. The refusal names `refs/adlc/*` and the fix. When the probe tried the mirror,
   the refusal also names `refs/heads/adlc/*`. When the config turned the mirror off, the next action also names
   `publication.branchMirror`.
-- When the mirror probe does not finish in time, or origin keeps the mirror probe ref, the run stays on `refs/adlc/*`.
+- When origin keeps the mirror probe ref, for example because a ruleset blocks its deletion, the run still uses the
+  mirror. The notice names the kept ref.
+- When the mirror probe does not finish in time, the run stays on `refs/adlc/*`.
+- A run that already published under `refs/adlc/*` never moves to the mirror. `start` refuses instead.
+- A run branch named `adlc` or under `adlc/` refuses with `publication-refused` when the run would use the mirror. The
+  next action is to rename the branch.
 - When git cannot read origin, or the probe does not finish in time, `start` goes on. The first push that needs origin
   reports the error.
 - When a push URL uses SSH, `start` does not run the probe. So `start` never runs the SSH command.
@@ -9637,12 +9643,17 @@ A signature shows that a statement was not altered. It cannot show that a statem
 every statement it has verified to a place only CI can write. The gate fails when a statement it saw before is gone.
 
 Anyone who can push to origin can move or delete `refs/adlc/*`. A host's branch rules cannot protect that namespace. The
-branch mirror (§9.1) can be protected:
+branch mirror (§9.1) can be protected, within limits:
 
 - A chain only grows, so the core only fast-forwards the mirror.
-- A ruleset on `adlc/**` that blocks deletion and force push stops anyone from rewriting or removing the evidence after
-  it is published. This includes an agent that can push to origin.
-- The ruleset must let the run's pusher create and fast-forward `adlc/**` branches.
+- A ruleset on `adlc/cert/**`, `adlc/evidence/**` and `adlc/reviewed/**` that blocks deletion and force push stops
+  anyone from rewinding or removing a mirror after it is published. This includes an agent that can push to origin.
+- The ruleset leaves out `adlc/probe/**`, so the probe can delete its ref. It must let the run's pusher create and
+  fast-forward the protected branches.
+- The ruleset protects only runs that published to the mirror. The gate does not know which name a run used. An
+  agent that can push can still delete a canonical `refs/adlc/cert/<ticket id>` and create a mirror with another
+  signed chain. The other chain must still pass every check of §10.
+- Adding a canonical ref next to a protected mirror only makes the gate refuse with `publication-split`.
 
 Not built yet: this protection. The gate status comment reports it as not checked.
 
@@ -9656,8 +9667,8 @@ steps:
 1. Computes the signals from the diff.
 2. Finds the ticket in the pull request's files, or finds none. A stacked pull request has its own rule (see "Stacked
    pull requests" below).
-3. Fetches the certificate ref and verifies every signature against the allowed signers. It reads the ref from
-   origin's own repository, never from a branch that the pull request names:
+3. Fetches the certificate ref and verifies every signature against the allowed signers. It reads only two
+   fixed names from origin's own repository, built from the ticket id:
    - It lists `refs/adlc/cert/<ticket id>` and its branch mirror `refs/heads/adlc/cert/<ticket id>` (§9.1) in one
      read.
    - When only one exists, it reads that one. When both name the same commit, it reads it.
@@ -11113,6 +11124,8 @@ remote that refuses `refs/adlc/*` refuses `start`.
 - Any other value, or another key under `publication`, refuses `start` with `config`. The error names the key and its
   fix.
 - `start`, `init` and doctor read the working tree's config.
+- The key steers only the core. It is not a security control: the gate does not read it and accepts either name
+  (§10). Not built yet: a gate setting, read from the trusted base, that pins one name.
 
 #### Repository `signals`
 

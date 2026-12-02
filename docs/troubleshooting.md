@@ -103,8 +103,9 @@ A run publishes signed evidence to origin. Origin must accept pushes to `refs/ad
 - A proxy that allows only one branch, such as an agent session branch, can hold neither. Run the agent where origin
   accepts one of the two namespaces.
 - With the branch mirror, keep `adlc/**` out of workflows that run on every push: add `branches-ignore: ['adlc/**']`.
-- Protect `adlc/**` with a ruleset that blocks deletion and force push. Then nobody can remove or rewrite published
-  evidence. See [protection](contract.md#95-protection).
+- Protect `adlc/cert/**`, `adlc/evidence/**` and `adlc/reviewed/**` with a ruleset that blocks deletion and force
+  push. Leave `adlc/probe/**` out. Then nobody can rewind or remove a run's published mirror. See
+  [protection](contract.md#95-protection) for the limits.
 - When `publication.branchMirror` is `false` in `.adlc/config.json`, remove it to allow the mirror.
 
 ## Report a problem

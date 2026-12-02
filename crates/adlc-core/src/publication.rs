@@ -89,9 +89,32 @@ pub(crate) fn probe(
             };
             Err(Refusal::new("publication-refused", error.message, next).for_owner())
         }
-        (PublicationProbe::Mirror(_), tips) => {
+        (PublicationProbe::Mirror(error, left), tips) => {
+            if st.publication != adlc_evidence::Namespace::Branches && !st.published_refs.is_empty()
+            {
+                // A run never changes its namespace once it published.
+                return Err(
+                    Refusal::new("publication-refused", error.message, error.next).for_owner(),
+                );
+            }
+            if let Some(branch) = st.branch.as_deref()
+                && (branch == "adlc" || branch.starts_with("adlc/"))
+            {
+                return Err(Refusal::new(
+                    "publication-refused",
+                    format!(
+                        "The run branch `{branch}` is inside the branch mirror refs/heads/adlc/*, where this run must publish its evidence."
+                    ),
+                    "Rename the branch outside adlc/, for example with `git branch -m <new name>`, then start again.",
+                )
+                .for_owner());
+            }
             st.publication = adlc_evidence::Namespace::Branches;
-            Ok((Some(tips), Some(mirror_notice())))
+            let notice = match left {
+                Some(text) => format!("{} {text}", mirror_notice()),
+                None => mirror_notice(),
+            };
+            Ok((Some(tips), Some(notice)))
         }
         (PublicationProbe::Accepted | PublicationProbe::Left(_), tips) => Ok((Some(tips), None)),
         _ => Ok((None, None)),
@@ -101,7 +124,7 @@ pub(crate) fn probe(
 /// The `start` notice for a run that publishes to the branch mirror.
 pub(crate) fn mirror_notice() -> String {
     format!(
-        "Origin refused refs/adlc/*, so this run publishes its evidence to the branch mirror refs/heads/adlc/* on origin. Keep adlc/** out of push-triggered workflows. To refuse instead, set {BRANCH_MIRROR_KEY} to false in .adlc/config.json."
+        "Origin refused refs/adlc/*, so this run publishes its evidence to the branch mirror refs/heads/adlc/* on origin. Keep adlc/** out of push-triggered workflows. To refuse instead, set {BRANCH_MIRROR_KEY} to false in .adlc/config.json. This key steers only the core; the gate reads either name."
     )
 }
 
