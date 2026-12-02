@@ -726,6 +726,20 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_stop_sent_to_the_stop_hook_is_a_notice_and_sends_nothing() {
+        let (output, sent) = run(
+            "stop",
+            json!({"session_id":"s-1","agent_id":"a-1","hook_event_name":"SubagentStop"}),
+            json!({"ok":true,"nudge":"Call done."}),
+        );
+        assert!(sent.is_empty());
+        assert_eq!(output.code, 1);
+        assert!(output.stdout.is_none());
+        let notice = output.stderr.unwrap();
+        assert!(notice.contains("SubagentStop"), "{notice}");
+    }
+
+    #[test]
     fn the_verb_table_lists_every_hook_event() {
         let verb = crate::verbs::find("hook").unwrap();
         let names: Vec<_> = EVENTS.iter().map(|(name, _)| *name).collect();

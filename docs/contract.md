@@ -6581,6 +6581,13 @@ prints the core's output unchanged. The core holds the mapping:
 
 - The session is `session_id`. A call with `agent_id` belongs to the child session `<session_id>:<agent_id>`, with
   `session_id` as its parent. A stop with `agent_id` sends nothing.
+- The adapter has no `PostToolUse` hook. The core records no completed tool call.
+- `SubagentStop` has no hook. The `stop` hook refuses any input whose `hook_event_name` is not `Stop`. It exits 1 with
+  a message that names both events, and it sends nothing to the core.
+- The guard covers the holder's session and its child sessions. `/clear` and a second terminal start a session id
+  that has no recorded parent and no run. For that session `tool-before` finds no governing run, so the core allows
+  the call. This holds for writes that the holder's step forbids. Claude Code's own permission rules still apply.
+  The session is held to the run only after it calls `start` or `next`.
 - `allow` prints nothing, so Claude Code still applies its own permission rules.
 - On `pre-tool-use`, input that is not one JSON object, a missing session or tool name, a wrong event name and a core
   refusal all deny the call.
