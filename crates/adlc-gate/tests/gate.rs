@@ -5536,12 +5536,106 @@ fn floor_report(
     signals: &[&str],
     mode: Mode,
 ) -> Report {
-    let gates: serde_json::Map<String, serde_json::Value> = FLOOR_GATES
-        .iter()
-        .map(|gate| ((*gate).to_string(), json!("grant")))
-        .collect();
-    let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"autonomous","gates":gates,"grantKeys":[public]}}).to_string();
-    let mut f = Fixture::new(&config);
+    floor_report_in(
+        FLOOR_GATES,
+        waiver,
+        public,
+        run_grant,
+        record,
+        signals,
+        mode,
+    )
+}
+
+/// Like [`floor_report`], against a base that names each of `base_gates` at `grant`. A
+/// run with `trust-root-change` also has its second opinion.
+fn floor_report_in(
+    base_gates: &[&str],
+    waiver: Option<&str>,
+    public: &str,
+    run_grant: Option<&serde_json::Value>,
+    record: serde_json::Value,
+    signals: &[&str],
+    mode: Mode,
+) -> Report {
+    floor_report_at(
+        FloorBase::Repository(base_gates),
+        None,
+        waiver,
+        public,
+        run_grant,
+        record,
+        signals,
+        mode,
+    )
+}
+
+/// Where the base keeps its `humanGates` section.
+enum FloorBase<'a> {
+    /// In `.adlc/config.json`, naming each gate at `grant`.
+    Repository(&'a [&'a str]),
+    /// Only in the organisation policy file [`ORG_POLICY`], with these extra keys.
+    Organisation(&'a [&'a str], serde_json::Value),
+}
+
+const ORG_POLICY: &str = "policy/org.json";
+
+/// Like [`floor_report_in`], where `base` says which file holds `humanGates`, and the
+/// pull request also writes `change` (a path and its text), when given.
+#[allow(clippy::too_many_arguments)]
+fn floor_report_at(
+    base: FloorBase<'_>,
+    change: Option<(&str, &str)>,
+    waiver: Option<&str>,
+    public: &str,
+    run_grant: Option<&serde_json::Value>,
+    record: serde_json::Value,
+    signals: &[&str],
+    mode: Mode,
+) -> Report {
+    let section = |names: &[&str]| {
+        let gates: serde_json::Map<String, serde_json::Value> = names
+            .iter()
+            .map(|gate| ((*gate).to_string(), json!("grant")))
+            .collect();
+        json!({"level":"autonomous","gates":gates,"grantKeys":[public]})
+    };
+    let signing = json!({"mode":"git","emailDomain":"example.org"});
+    let (config, organisation) = match base {
+        FloorBase::Repository(names) => {
+            (json!({"signing":signing,"humanGates":section(names)}), None)
+        }
+        FloorBase::Organisation(names, extra) => {
+            let mut org = section(names);
+            for (key, value) in extra.as_object().unwrap() {
+                org[key] = value.clone();
+            }
+            (
+                json!({"signing":signing,"policy":ORG_POLICY}),
+                Some(json!({"humanGates":org})),
+            )
+        }
+    };
+    let mut f = Fixture::new(&config.to_string());
+    if let Some(organisation) = organisation {
+        // The organisation policy is part of the trusted base.
+        git(
+            &f.repo.0,
+            &["checkout", "--quiet", "-b", "synthetic-base", &f.base],
+        );
+        std::fs::create_dir_all(f.repo.0.join("policy")).unwrap();
+        let base = f.repo.commit(ORG_POLICY, &organisation.to_string());
+        git(&f.repo.0, &["checkout", "--quiet", "main"]);
+        git(&f.repo.0, &["rebase", "--quiet", "--onto", &base, &f.base]);
+        f.first = git(&f.repo.0, &["rev-parse", "HEAD^"]);
+        f.base = base;
+    }
+    if let Some((path, text)) = change {
+        if let Some(parent) = std::path::Path::new(path).parent() {
+            std::fs::create_dir_all(f.repo.0.join(parent)).unwrap();
+        }
+        f.head = f.repo.commit(path, text);
+    }
     let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
     let covered = head_covered(&f.repo.0, spec);
@@ -5564,6 +5658,9 @@ fn floor_report(
     match waiver {
         Some(_) => steps.extend(not_run_review_steps(&[WAIVER_STEP])),
         None => steps.extend_from_slice(STEPS),
+    }
+    if signals.contains(&"trust-root-change") {
+        steps.insert(steps.len() - 1, "second-opinion");
     }
     let approver = if waiver == Some("policy") {
         "policy-waiver"
@@ -5806,6 +5903,245 @@ fn review_and_refreeze_decisions_need_a_grant_then_the_model_approver() {
                     .text
                     .contains("but only a person's grant and then the model approver settle it"),
                 "{label} {mode:?}: {}",
+                report.text
+            );
+        }
+    }
+}
+
+/// The base gates of a team that opts the trust root in, with the decision gates.
+const TRUST_ROOT_GATES: &[&str] = &[
+    "waiver",
+    "waiverNotBuilt",
+    "reviewDecision",
+    "refreeze",
+    "trustRoot",
+];
+
+const TRUST_ROOT_SIGNALS: &[&str] = &["behavior-change", "unclear-request", "trust-root-change"];
+
+const TRUST_ROOT_LINE: &str = "This change touches a trust root. The base's `trustRoot` human gate and the run's grant let the policy decide after the plan.";
+
+#[test]
+fn a_trust_root_change_lets_the_policy_decide_after_the_plan_only_when_the_grant_opens_trust_root()
+{
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let opened = run_grant(
+        &key,
+        &grant_file(&["reviewDecision", "refreeze", "trustRoot"]),
+    );
+    let id = opened["id"].as_str().unwrap().to_string();
+    let decisions = |id: &str| {
+        json!([
+            {"gate":"reviewDecision","question":"handover-review","answer":"accept","approver":"model","grant":id,"reason":"Review reached its rounds limit."},
+            {"gate":"refreeze","question":"refreeze-unlock","answer":"unlock","approver":"model","grant":id,"reason":"The fixture did not run."}
+        ])
+    };
+    // The base names trustRoot and the grant names it: the policy decides, and the
+    // comment says that the trust-root change was opened.
+    for mode in [Mode::Warn, Mode::Enforce] {
+        let report = floor_report_in(
+            TRUST_ROOT_GATES,
+            None,
+            &public,
+            Some(&opened),
+            floor_record(decisions(&id)),
+            TRUST_ROOT_SIGNALS,
+            mode,
+        );
+        assert_eq!(report.verdict, Verdict::Pass, "{mode:?}: {}", report.text);
+        assert!(report.text.contains(TRUST_ROOT_LINE), "{}", report.text);
+    }
+    // The same decisions without a trust-root change carry no trust-root line.
+    let report = floor_report_in(
+        TRUST_ROOT_GATES,
+        None,
+        &public,
+        Some(&opened),
+        floor_record(decisions(&id)),
+        RUN_SIGNALS,
+        Mode::Enforce,
+    );
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    assert!(!report.text.contains(TRUST_ROOT_LINE), "{}", report.text);
+    let closed = run_grant(&key, &grant_file(&["reviewDecision", "refreeze"]));
+    let closed_id = closed["id"].as_str().unwrap().to_string();
+    for (label, base_gates, run_grant, record, signals) in [
+        // The grant does not name trustRoot.
+        (
+            "grant without trustRoot",
+            TRUST_ROOT_GATES,
+            Some(&closed),
+            floor_record(decisions(&closed_id)),
+            TRUST_ROOT_SIGNALS.to_vec(),
+        ),
+        // The base does not name trustRoot: it stays person, whatever the grant says.
+        (
+            "base without trustRoot",
+            FLOOR_GATES,
+            Some(&opened),
+            floor_record(decisions(&id)),
+            TRUST_ROOT_SIGNALS.to_vec(),
+        ),
+        // A change to the gate policy stays with a person, even with trustRoot open.
+        (
+            "policy change",
+            TRUST_ROOT_GATES,
+            Some(&opened),
+            floor_record(decisions(&id)),
+            vec![
+                "behavior-change",
+                "unclear-request",
+                "trust-root-change",
+                "gate-policy-change",
+            ],
+        ),
+        // No grant at all.
+        (
+            "no grant",
+            TRUST_ROOT_GATES,
+            None,
+            floor_record(decisions(&id)),
+            TRUST_ROOT_SIGNALS.to_vec(),
+        ),
+    ] {
+        for mode in [Mode::Warn, Mode::Enforce] {
+            let report = floor_report_in(
+                base_gates,
+                None,
+                &public,
+                run_grant,
+                record.clone(),
+                &signals,
+                mode,
+            );
+            assert_eq!(
+                report.verdict,
+                Verdict::Fail,
+                "{label} {mode:?}: {}",
+                report.text
+            );
+            assert!(
+                report
+                    .text
+                    .contains("but only a person's grant and then the model approver settle it"),
+                "{label} {mode:?}: {}",
+                report.text
+            );
+            assert!(
+                !report.text.contains(TRUST_ROOT_LINE),
+                "{label} {mode:?}: {}",
+                report.text
+            );
+        }
+    }
+}
+
+#[test]
+fn a_policy_waiver_in_a_trust_root_change_needs_the_grant_to_open_trust_root() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let opened = run_grant(&key, &grant_file(&["waiver", "trustRoot"]));
+    let id = opened["id"].as_str().unwrap().to_string();
+    let report = floor_report_in(
+        TRUST_ROOT_GATES,
+        Some("policy"),
+        &public,
+        Some(&opened),
+        floor_record(json!([waiver_decision(&id)])),
+        TRUST_ROOT_SIGNALS,
+        Mode::Enforce,
+    );
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    assert!(report.text.contains(TRUST_ROOT_LINE), "{}", report.text);
+    let closed = run_grant(&key, &grant_file(&["waiver"]));
+    let closed_id = closed["id"].as_str().unwrap().to_string();
+    for mode in [Mode::Warn, Mode::Enforce] {
+        let report = floor_report_in(
+            TRUST_ROOT_GATES,
+            Some("policy"),
+            &public,
+            Some(&closed),
+            floor_record(json!([waiver_decision(&closed_id)])),
+            TRUST_ROOT_SIGNALS,
+            mode,
+        );
+        assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
+        assert!(
+            !report.text.contains("the human gate policy (model"),
+            "{mode:?}: {}",
+            report.text
+        );
+        assert!(!report.text.contains(TRUST_ROOT_LINE), "{}", report.text);
+    }
+}
+
+#[test]
+fn the_fixed_floor_holds_when_only_the_organisation_policy_opens_trust_root() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let opened = run_grant(
+        &key,
+        &grant_file(&["reviewDecision", "refreeze", "trustRoot"]),
+    );
+    let id = opened["id"].as_str().unwrap().to_string();
+    let decisions = json!([
+        {"gate":"reviewDecision","question":"handover-review","answer":"accept","approver":"model","grant":id,"reason":"Review reached its rounds limit."}
+    ]);
+    let extra = json!({"floorPaths": [".github/workflows/gate.yml"]});
+    let base = || FloorBase::Organisation(TRUST_ROOT_GATES, extra.clone());
+    // A workflow outside the floor: the organisation's trustRoot opens the decision.
+    let report = floor_report_at(
+        base(),
+        Some((".github/workflows/ci.yml", "on: push\n")),
+        None,
+        &public,
+        Some(&opened),
+        floor_record(decisions.clone()),
+        TRUST_ROOT_SIGNALS,
+        Mode::Enforce,
+    );
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    assert!(report.text.contains(TRUST_ROOT_LINE), "{}", report.text);
+    // The repository config, the organisation policy file and the organisation's
+    // floorPaths entry each keep the decision with a person, though the signals hold
+    // only trust-root-change.
+    for path in [
+        ".adlc/config.json",
+        ORG_POLICY,
+        ".github/workflows/gate.yml",
+    ] {
+        for mode in [Mode::Warn, Mode::Enforce] {
+            let report = floor_report_at(
+                base(),
+                Some((path, "{}\n")),
+                None,
+                &public,
+                Some(&opened),
+                floor_record(decisions.clone()),
+                TRUST_ROOT_SIGNALS,
+                mode,
+            );
+            assert_eq!(
+                report.verdict,
+                Verdict::Fail,
+                "{path} {mode:?}: {}",
+                report.text
+            );
+            assert!(
+                report
+                    .text
+                    .contains("but only a person's grant and then the model approver settle it"),
+                "{path} {mode:?}: {}",
+                report.text
+            );
+            assert!(
+                !report.text.contains(TRUST_ROOT_LINE),
+                "{path} {mode:?}: {}",
                 report.text
             );
         }

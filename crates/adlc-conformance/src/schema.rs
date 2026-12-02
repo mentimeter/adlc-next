@@ -1410,6 +1410,33 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "learn/ci.jsonl",
+        id_prefix: "ci.",
+        fields: &[
+            // A learn workflow and the answer of its safety check.
+            req("workflow", Ty::NonEmptyStr),
+            req("expect", Ty::OneOf(&["pass", "reject"])),
+            opt(
+                "reason",
+                Ty::OneOf(&[
+                    "trigger",
+                    "permissions",
+                    "unpinned",
+                    "run-interpolation",
+                    "token",
+                    "credentials",
+                    "bounds",
+                ]),
+            ),
+        ],
+        check: |v| {
+            if v.get("reason").is_some() != (v["expect"] == "reject") {
+                return Err("a reject vector names its reason, and only a reject vector".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "learn/propose.jsonl",
         id_prefix: "propose.",
         fields: &[
@@ -1840,6 +1867,8 @@ pub const SPECS: &[Spec] = &[
         id_prefix: "grants.",
         fields: &[
             opt("repository", Ty::Obj),
+            opt("organisation", Ty::Obj),
+            opt("policyFile", Ty::Str),
             opt("grant", Ty::Obj),
             opt("gate", Ty::Str),
             opt("changed", Ty::StrList),

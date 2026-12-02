@@ -1397,6 +1397,7 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
             "{}",
             crate::worktree::doctor_line(&repo.common_dir, crate::worktree::now_secs())
         )?;
+        writeln!(out, "{}", crate::learn::ci::doctor_line(&repo.top))?;
     }
     if let Some(value) = crate::eval::process_env() {
         writeln!(
