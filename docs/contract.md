@@ -3276,6 +3276,114 @@ valid counts in `badEvidence`. These runs add no cluster.
 - Fetch the certificate and evidence refs first, for example
   `git fetch origin '+refs/adlc/*:refs/adlc/*'`.
 
+#### Propose learnings: `adlc-next learn propose`
+
+`adlc-next learn propose [--days N] [--runs N] [--open-pr]` turns recurring, confirmed review findings into a
+proposal: a pull request that a person reviews and merges. It never applies a learning, and it never merges.
+
+- Without `--open-pr`, it is a dry run. It prints one JSON object and writes nothing, locally or on the host.
+- With `--open-pr`, it writes only through the host API. The local checkout and refs do not change.
+- It calls no model. A weekly CI job of the client repository calls it, outside any run, so an agent cannot write
+  its own rules.
+
+It reads the same window and the same merged, certified runs as `learn report`. It reads `REVIEW.md`, `AGENTS.md` and
+the ledger from the default branch commit, never from the working tree.
+
+| Rule | Value |
+|---|---|
+| Counted run | Its merged pull request has an approving latest review from 2 or more distinct people, other than the author. Bots do not count |
+| Counted fingerprint | A `review` fingerprint with outcome `confirmed`. Refutations and mutation survivors never count |
+| Review rule | A fingerprint `id` in 3 or more counted runs across 2 or more tickets. 2 runs when a finding is high or critical |
+| Agents note | A `category` with the same thresholds, in 3 or more buckets |
+| Learnings in one pull request | At most 3. Rules first, then notes. Most runs first, then by fingerprint |
+| Open learn pull requests | At most 1. Its head branch starts with `adlc-learn/` |
+
+The host finds a run's pull request from the commit that its certificate certified. Only a run with a confirmed review
+fingerprint asks the host. Such a run without 2 approvers counts in `runs.notApproved`.
+
+##### The two forms
+
+| Form | Target | What it adds |
+|---|---|---|
+| `review-rule` | `<bucket>/REVIEW.md`, or `REVIEW.md` for the bucket `.` | One section, `## Learned rule` with the learning id, at the end of the file. Probes in `.adlc/review-evals/probes/<id>/` |
+| `agents-note` | `AGENTS.md` at the root | One line in the learned section at the end of the file |
+
+- The learning id is `learn-` and the 16 hex digits of the fingerprint id. A note's fingerprint uses the bucket `*`.
+- The rule names its scope, its source counts, one fixed check sentence for the category and its probes.
+- The probes are `probe.json`, `trips.diff` and `clean.diff`. Each diff adds one synthetic file in the bucket.
+  `trips.diff` breaks the rule; `clean.diff` does not. The language follows `Cargo.toml` or `package.json` in the
+  bucket, else Python.
+- The learned section starts with `<!-- adlc-learn:start -->` and ends with `<!-- adlc-learn:end -->`. It holds at most
+  40 lines, markers included. A full section skips the note with `agents-section-full`.
+
+##### The ledger
+
+`learnings/ledger.jsonl` holds one JSON line for each proposed learning, with the schema `adlc.learning/1`:
+
+| Field | Value |
+|---|---|
+| `id`, `fingerprint` | The learning id and its fingerprint id |
+| `form`, `category`, `scope`, `target` | The form, the reviewer id, the bucket (`*` for a note) and the target file |
+| `probes` | The probe folder of a rule. `null` for a note |
+| `evidence` | Up to 50 `{ticket, certificate}` references. Never a quote |
+| `baseline` | `recurringRuns` and `windowRuns`: the recurrence before the learning |
+| `window` | `days`, `runs` and `base` |
+| `inputDigest` | The SHA-256 of the base, the window and the sorted certificates of the counted runs |
+
+- A line has no other field. Each field must match the others: the id, the fingerprint, the target and the probes.
+- A fingerprint already in the ledger, or an id already in the target file, is never proposed again.
+- A ledger line that breaks the schema refuses `learn-ledger` and exits 1.
+
+##### The sanitizer
+
+Finding text is untrusted. The proposal never reads it: fingerprints hold none, and the review state is not read. Each
+text is built from fixed templates and these fields only: the category, the bucket, counts, ids and references.
+
+- A category is a lowercase id of at most 40 bytes: letters, digits and inner hyphens.
+- A bucket is `.` or folder names joined by `/`, at most 120 bytes. A name holds letters, digits, `.`, `_` and `-`,
+  and does not start with `.` or `-`. A rule's bucket must be a folder of the base commit.
+- A field that breaks its schema skips the learning with `field`.
+
+Each finished text must then pass every check of its profile, or the learning is skipped with the check's reason:
+
+| Check | Prose | Probe diff |
+|---|---|---|
+| `length`: a rule at most 12 lines and 1200 bytes, a note 300 bytes, a diff 2 KB | Yes | Yes |
+| `control`: no control character other than a line break | Yes | Yes |
+| `url`: no URL scheme or web address | Yes | Yes |
+| `agent-instruction`: no text that steers an agent, such as "ignore previous" or a system prompt | Yes | Yes |
+| `secret`: the evidence scrubber does not change the text | Yes | Yes |
+| `markup`: no `<` or `>`, other than the section markers | Yes | No |
+| `command`: no command word or operator, no code fence, and code spans hold only an id or a path | Yes | No |
+
+- The sanitizer never repairs a text. It rejects the learning.
+- Each touched file keeps every line of the base, in order. A proposal that would change or remove a line refuses
+  `learn-not-additive`. Retiring or loosening a learning is a separate pull request.
+
+##### The pull request
+
+- Title: `chore(learn): propose <N> learning(s) from review evidence`.
+- Branch: `adlc-learn/` and the first 12 hex digits of the input digest. Base: the default branch.
+- Body: a table of the learnings, the evidence references of each, the window, the base and the input digest, and a
+  review checklist. The body passes the prose checks, or the proposal refuses `learn-sanitize`.
+- The token comes from `GH_TOKEN`, `GITHUB_TOKEN` or `gh auth token`. A dry run needs read access to pull requests.
+  `--open-pr` also needs write access to contents and pull requests.
+
+The reply has these fields:
+
+- `ok`, `dryRun`, `window` and `inputDigest`.
+- `runs`: the counts of `learn report`, and `notApproved`.
+- `learnings`: one object for each learning with `id`, `form`, `fingerprint`, `category`, `scope`, `target`, `probes`,
+  `runs` and `tickets`.
+- `skipped`: one `{fingerprint, form, category, scope, reason}` for each candidate that was not proposed.
+- `files`: one `{path, mode, added}` for each touched file. `mode` is `create` or `add`.
+- `pullRequest`: `{title, body, branch, base}`, or `null` without learnings.
+- `opened`: `{number, url}` after `--open-pr`, else `null`.
+
+Refusals: an open learn pull request refuses `learn-pr-open`. No host access refuses `learn-host`. No default branch
+refuses `learn-no-base`. Each exits 1. A bad flag exits 2. The
+[propose vectors](../conformance/vectors/learn/propose.jsonl) pin the field schema, the sanitizer and the candidates.
+
 #### The chat command
 
 One command, `/adlc-next`, drives the core from the chat. Not built yet: after the final switch, the command is

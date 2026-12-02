@@ -216,10 +216,16 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "learn",
         aliases: &[],
-        flags: &[valued("--days", Values::Free), valued("--runs", Values::Free)],
-        args: &[Values::Fixed(&["report"])],
+        flags: &[
+            valued("--days", Values::Free),
+            valued("--runs", Values::Free),
+            flag("--open-pr"),
+        ],
+        args: &[Values::Fixed(&["report", "propose"])],
         help: "  learn report [--days N] [--runs N]
-                          count recurring finding fingerprints in merged, certified runs (read-only)",
+                          count recurring finding fingerprints in merged, certified runs (read-only)
+  learn propose [--days N] [--runs N] [--open-pr]
+                          propose review rules and agent notes from approved runs; a dry run unless --open-pr",
     },
     Verb {
         name: "verify",

@@ -1028,6 +1028,81 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "learn/propose.jsonl",
+        id_prefix: "propose.",
+        fields: &[
+            // A field of a learning and whether its schema admits it.
+            opt("field", Ty::OneOf(&["category", "bucket"])),
+            opt("value", Ty::Str),
+            opt("valid", Ty::Bool),
+            // A generated text and the sanitizer's answer.
+            opt("profile", Ty::OneOf(&["prose", "diff"])),
+            opt("text", Ty::Str),
+            opt("expect", Ty::OneOf(&["pass", "reject"])),
+            opt(
+                "reason",
+                Ty::OneOf(&[
+                    "length",
+                    "control",
+                    "url",
+                    "command",
+                    "markup",
+                    "agent-instruction",
+                    "secret",
+                ]),
+            ),
+            // The candidates of a window of approved runs, as `form:category:scope`.
+            opt("runs", Ty::List),
+            opt("candidates", Ty::StrList),
+        ],
+        check: |v| {
+            let has = |names: &[&str]| names.iter().all(|name| v.get(*name).is_some());
+            let none = |names: &[&str]| names.iter().all(|name| v.get(*name).is_none());
+            let field = ["field", "value", "valid"];
+            let text = ["profile", "text", "expect"];
+            let runs = ["runs", "candidates"];
+            let shapes = [
+                has(&field) && none(&text) && none(&runs),
+                has(&text) && none(&field) && none(&runs),
+                has(&runs) && none(&field) && none(&text),
+            ];
+            if shapes.iter().filter(|shape| **shape).count() != 1 {
+                return Err("a vector has exactly one of: field with value and valid; profile with text and expect; runs with candidates".into());
+            }
+            if v.get("reason").is_some() != (v["expect"] == "reject") {
+                return Err("a reject vector names its reason, and only a reject vector".into());
+            }
+            for run in v["runs"].as_array().into_iter().flatten() {
+                check_fields(
+                    run,
+                    &[
+                        req("ticket", Ty::NonEmptyStr),
+                        req("issue", Ty::NonEmptyStr),
+                        req("approvers", Ty::Count),
+                        req("fingerprints", Ty::List),
+                    ],
+                    "runs[]",
+                )?;
+                for fp in run["fingerprints"].as_array().into_iter().flatten() {
+                    check_fields(
+                        fp,
+                        &[
+                            req("category", Ty::NonEmptyStr),
+                            req("bucket", Ty::NonEmptyStr),
+                            req("outcome", Ty::OneOf(&["confirmed", "refuted"])),
+                            req(
+                                "severity",
+                                Ty::OneOf(&["low", "medium", "high", "critical"]),
+                            ),
+                        ],
+                        "runs[].fingerprints[]",
+                    )?;
+                }
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "evidence/statements.jsonl",
         id_prefix: "statements.",
         fields: &[
