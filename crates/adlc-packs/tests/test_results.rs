@@ -100,6 +100,7 @@ fn frozen(path: &str, sha256: &str) -> FrozenFile {
     FrozenFile {
         path: path.into(),
         sha256: sha256.into(),
+        modules: None,
     }
 }
 
