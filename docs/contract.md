@@ -4891,7 +4891,7 @@ release of the core on the machine that holds the run. The agent's core reads it
 | `adlc-next archive --remote --run ID [--key PATH]` | An archive of the stopped or finished run |
 | `adlc-next reopen --remote --run ID ITEM... [--key PATH]` | A reopen of the finished run for a feedback round on the items `ITEM...` |
 | `adlc-next answer --remote --run ID --generation G --answers N QUESTION ANSWER [--key PATH]` | The answer `ANSWER`, `retry` or `stop`, to the handover question `QUESTION` at generation `G` and answer count `N` |
-| `adlc-next update --remote --run ID --target TARGET TAG [--key PATH]` | The install of the release `TAG` for the Rust target `TARGET`, named by the SHA-256 of its executable |
+| `adlc-next update --remote --run ID --target TARGET TAG [--downgrade] [--key PATH]` | The install of the release `TAG` for the Rust target `TARGET`, named by the SHA-256 of its executable. `--downgrade` allows a release older than the agent's core |
 
 - Each command needs a terminal: standard input and output must both be terminals. Without one, it refuses
   `person-remote-required`, and nothing is written. The shell guard also refuses an agent command that runs one (§8).
@@ -4955,7 +4955,7 @@ The plan approval question has its own command, `approve --remote`. Other owner 
    `adlc-next update` does (§7.1, "Update the core"). The download must match the checksum files. It unpacks the
    executable and computes its SHA-256. The agent's machine never supplies this value.
 3. It shows the run, the repository, the tag, the version, `stable` or `pre-release`, the target, the download and
-   its SHA-256, and the executable's SHA-256. It says that the agent's core installs only an executable with this
+   its SHA-256, the executable's SHA-256, and whether a downgrade is allowed. It says that the agent's core installs only an executable with this
    SHA-256, within one hour, and that each session that uses the core must restart to load it.
 4. It asks the owner to type `update-core`.
 
@@ -5757,6 +5757,7 @@ another machine"). An owner key signs it. The agent's core checks it against the
 | `tag` | For `update-core` only, required: the release tag, `v`, a digit and at most 63 more letters, digits, `.`, `-` or `+` |
 | `target` | For `update-core` only, required: the Rust target of the machine that installs, one of the four targets of §7.1 |
 | `binary` | For `update-core` only, required: the SHA-256 of the release's executable for `target`, `sha256:` and 64 lowercase hex digits |
+| `downgrade` | For `update-core` only, optional: `true` when the owner allowed a release older than the agent's core. The file never holds `false` |
 | `nonce` | 32 lowercase hex digits |
 | `issued`, `expires` | UTC times `YYYY-MM-DDTHH:MM:SSZ`. The decision holds from `issued` until before `expires`. `expires` is after `issued` and at most seven days later, and at most one hour later for `update-core` |
 
@@ -5851,8 +5852,8 @@ decision never makes the core read GitHub.
      `remote-used`, and nothing is installed.
   2. A core from npm refuses `update-npm`. It takes the install lock of §7.1. A held lock refuses `update-failed`.
   3. When the running executable already has the SHA-256 `binary`, nothing changes, and the entry says so.
-  4. A release older than the running core refuses `update-older`, as on the page. The owner's terminal on that
-     machine, or a new session, installs an older release.
+  4. A release older than the running core refuses `update-older`, unless the decision holds `downgrade: true`. The
+     agent writes the command that the owner runs, so it could name an older release with a known gap.
   5. It downloads the release's download for this machine and checks it against the checksum files, as
      `adlc-next update` does. A failure refuses `update-failed`.
   6. The unpacked executable must have the SHA-256 `binary`. Otherwise the decision refuses `remote-binary`.

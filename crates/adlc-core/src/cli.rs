@@ -971,7 +971,9 @@ fn remote_decision(
         "answer" => {
             "Use answer --remote --run ID --generation G --answers N QUESTION retry|stop [--key PATH]."
         }
-        "update" => "Use update --remote --run ID --target TARGET v<version> [--key PATH].",
+        "update" => {
+            "Use update --remote --run ID --target TARGET v<version> [--downgrade] [--key PATH]."
+        }
         _ => "Use archive --remote --run ID [--key PATH].",
     };
     if explicit_session {
@@ -984,6 +986,7 @@ fn remote_decision(
     let mut generation = None;
     let mut answers = None;
     let mut target = None;
+    let mut downgrade = false;
     let mut words = Vec::new();
     let mut options = rest.iter();
     while let Some(flag) = options.next() {
@@ -1010,6 +1013,7 @@ fn remote_decision(
                 let count = options.next().ok_or_else(|| usage(form))?;
                 answers = Some(count.parse::<u64>().map_err(|_| usage(form))?)
             }
+            "--downgrade" if verb == "update" && !downgrade => downgrade = true,
             "--target" if verb == "update" && target.is_none() => {
                 target = Some(options.next().ok_or_else(|| usage(form))?.clone())
             }
@@ -1069,6 +1073,7 @@ fn remote_decision(
                 .then(|| words.first().map(String::as_str))
                 .flatten(),
             target: target.as_deref(),
+            downgrade,
         };
         crate::remote_decision::create(&cwd, &request, &mut TerminalAsk)
             .unwrap_or_else(|refusal| refusal.to_json())

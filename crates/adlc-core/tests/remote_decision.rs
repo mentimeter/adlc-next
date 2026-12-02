@@ -1026,6 +1026,12 @@ mod update_core {
     use sha2::{Digest, Sha256};
 
     const VERSION: &str = "9.9.9";
+    /// A release older than any core under test.
+    const OLD: &str = "0.0.1";
+
+    fn old_binary() -> String {
+        NEW_BINARY.replace(VERSION, OLD)
+    }
 
     const GH: &str = r#"#!/bin/sh
 F="$UPDATE_FIXTURES"
@@ -1088,31 +1094,34 @@ esac
             // The install renames a new file over this path and never writes it in place.
             adlc_conformance::fixture::link_or_copy(Path::new(support::BIN), &installed).unwrap();
             support::write_executable_in_checkout(&root.join("stubs/gh"), GH, 0o755);
-            support::write_executable_in_checkout(&root.join("pack/adlc-next"), NEW_BINARY, 0o755);
-            let name = format!("adlc-next-{VERSION}-{}.tar.gz", platform());
-            let archive = root.join("fixtures/assets").join(&name);
-            let status = std::process::Command::new("tar")
-                .arg("-czf")
-                .arg(&archive)
-                .arg("-C")
-                .arg(root.join("pack"))
-                .arg("adlc-next")
-                .status()
+            // Two releases share one checksum file: the new one and one older than any core.
+            let mut sums = String::new();
+            for (version, script) in [(VERSION, NEW_BINARY.to_owned()), (OLD, old_binary())] {
+                let pack = root.join(format!("pack-{version}"));
+                std::fs::create_dir_all(&pack).unwrap();
+                support::write_executable_in_checkout(&pack.join("adlc-next"), &script, 0o755);
+                let name = format!("adlc-next-{version}-{}.tar.gz", platform());
+                let archive = root.join("fixtures/assets").join(&name);
+                let status = std::process::Command::new("tar")
+                    .arg("-czf")
+                    .arg(&archive)
+                    .arg("-C")
+                    .arg(&pack)
+                    .arg("adlc-next")
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+                let sum = sha256(&std::fs::read(&archive).unwrap());
+                sums.push_str(&format!("{sum}  {name}\n"));
+                std::fs::write(
+                    root.join(format!("fixtures/tag-v{version}.json")),
+                    format!(
+                        r#"{{"tag_name":"v{version}","draft":false,"prerelease":false,"published_at":"2026-11-22T04:07:50Z","assets":[{{"name":"{name}"}},{{"name":"SHA256SUMS"}}]}}"#
+                    ),
+                )
                 .unwrap();
-            assert!(status.success());
-            let sum = sha256(&std::fs::read(&archive).unwrap());
-            std::fs::write(
-                root.join("fixtures/assets/SHA256SUMS"),
-                format!("{sum}  {name}\n"),
-            )
-            .unwrap();
-            std::fs::write(
-                root.join(format!("fixtures/tag-v{VERSION}.json")),
-                format!(
-                    r#"{{"tag_name":"v{VERSION}","draft":false,"prerelease":false,"published_at":"2026-11-22T04:07:50Z","assets":[{{"name":"{name}"}},{{"name":"SHA256SUMS"}}]}}"#
-                ),
-            )
-            .unwrap();
+            }
+            std::fs::write(root.join("fixtures/assets/SHA256SUMS"), sums).unwrap();
             Self {
                 binary: format!("sha256:{}", sha256(NEW_BINARY.as_bytes())),
                 root,
@@ -1170,8 +1179,13 @@ esac
             .unwrap()
             .as_secs()
             - (age - 60);
+        let tag = if binary == format!("sha256:{}", sha256(old_binary().as_bytes())) {
+            OLD
+        } else {
+            VERSION
+        };
         json!({"schema":"adlc.remote/1","repository":"acme/app","run":run,"action":"update-core",
-            "question":"update-core","tag":format!("v{VERSION}"),"target":target,"binary":binary,
+            "question":"update-core","tag":format!("v{tag}"),"target":target,"binary":binary,
             "nonce":nonce,"issued":adlc_evidence::timestamp_at(now - 60),
             "expires":adlc_evidence::timestamp_at(now - 60 + lifetime)})
     }
@@ -1375,6 +1389,70 @@ esac
         expected.reverse();
         assert_eq!(outcomes(&reply), expected, "{reply}");
         assert_eq!(std::fs::read(&bed.installed).unwrap(), original);
+    }
+
+    #[test]
+    fn an_older_release_installs_only_when_the_owner_signed_a_downgrade() {
+        let Some(world) = World::new("remote-downgrade") else {
+            return;
+        };
+        let bed = Bed::new(&world, "downgrade");
+        let (model, run) = world.run_at_handover("remote-downgrade");
+        let mut model = bed.agent(&world, model);
+        let original = std::fs::read(&bed.installed).unwrap();
+        let old = format!("sha256:{}", sha256(old_binary().as_bytes()));
+        let plain = signed_ago(
+            &run,
+            platform(),
+            &old,
+            "77777777777777777777777777777777",
+            3600,
+            300,
+        );
+        world.push_signed(&run, &world.owner_key, &plain, "20260101T000001Z");
+        let refused = model.one(Call::send("status"));
+        assert_eq!(outcomes(&refused), ["update-older"], "{refused}");
+        assert_eq!(std::fs::read(&bed.installed).unwrap(), original);
+
+        // The owner's command shows the choice and signs `downgrade: true`.
+        let clone = world.owner_clone("remote-downgrade");
+        let tag = format!("v{OLD}");
+        let key = world.owner_key.to_str().unwrap();
+        let args = [
+            "update",
+            "--remote",
+            "--run",
+            &run,
+            "--target",
+            platform(),
+            &tag,
+            "--downgrade",
+            "--key",
+            key,
+        ];
+        let signed = world.owner_with(&clone, &args, "update-core", &bed.env());
+        assert_eq!(signed["ok"], true, "{signed}");
+        let commit = run_git(
+            &world.bare,
+            &[],
+            &["rev-parse", signed["ref"].as_str().unwrap()],
+        );
+        let bytes = run_git(
+            &world.bare,
+            &[],
+            &["show", &format!("{commit}:decision.json")],
+        );
+        assert!(bytes.contains(r#","downgrade":true,"nonce""#), "{bytes}");
+        let installed = model.one(Call::send("status"));
+        assert_eq!(outcomes(&installed), ["applied"], "{installed}");
+        assert_eq!(
+            installed["remoteDecisions"][0]["install"]["version"], "adlc-next 0.0.1",
+            "{installed}"
+        );
+        assert_eq!(
+            std::fs::read(&bed.installed).unwrap(),
+            old_binary().as_bytes()
+        );
     }
 
     #[test]

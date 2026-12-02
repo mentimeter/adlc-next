@@ -703,7 +703,8 @@ fn apply(
                         format!("Cannot record the update-core in {UPDATE_FILE}: {error}. The installed core did not change."),
                     )
                 })?;
-            let installed = crate::core_update::remote_install(tag, binary)?;
+            let installed =
+                crate::core_update::remote_install(tag, binary, decision.downgrade == Some(true))?;
             INSTALL.with(|install| *install.borrow_mut() = Some(installed));
             Ok((Action::UpdateCore, false))
         }
@@ -817,6 +818,8 @@ pub struct Request<'a> {
     /// update-core.
     pub tag: Option<&'a str>,
     pub target: Option<&'a str>,
+    /// Whether an update-core may install a release older than the running core.
+    pub downgrade: bool,
 }
 
 /// Asks the person to type a word.
@@ -1011,6 +1014,7 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         tag: None,
         target: None,
         binary: None,
+        downgrade: None,
         nonce: String::new(),
         issued: String::new(),
         expires: String::new(),
@@ -1171,10 +1175,16 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
             } else {
                 "stable"
             };
+            let downgrade = if request.downgrade {
+                "Downgrade: allowed. The agent's core installs this release even when it is older than the running core."
+            } else {
+                "Downgrade: not allowed. The agent's core refuses this release when it is older than the running core."
+            };
             let shown = format!(
-                "Run: {run}\nRepository: {repository}\nAction: install adlc-next {} ({kind}, version {}) as the core of the machine that holds the run.\nTarget: {target}\nDownload: {}, SHA-256 {} as the release's checksum files list it\nExecutable: SHA-256 {binary}\n\nThe agent's core installs only an executable with this SHA-256, at its next call for the run while the run waits for the owner, is stopped or is finished, within one hour. It refuses the decision otherwise.\nAfter the install, every session that uses this core must restart to load it.",
+                "Run: {run}\nRepository: {repository}\nAction: install adlc-next {} ({kind}, version {}) as the core of the machine that holds the run.\nTarget: {target}\nDownload: {}, SHA-256 {} as the release's checksum files list it\nExecutable: SHA-256 {binary}\n{downgrade}\n\nThe agent's core installs only an executable with this SHA-256, at its next call for the run while the run waits for the owner, is stopped or is finished, within one hour. It refuses the decision otherwise.\nAfter the install, every session that uses this core must restart to load it.",
                 release.tag, release.version, fetched.asset, fetched.sha256
             );
+            decision.downgrade = request.downgrade.then_some(true);
             decision.tag = Some(release.tag.clone());
             decision.target = Some(target.into());
             decision.binary = Some(binary);

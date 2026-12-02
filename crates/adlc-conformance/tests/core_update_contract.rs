@@ -37,7 +37,7 @@ fn the_contract_states_the_page_confirmed_core_install() {
 fn the_contract_states_the_remote_core_install() {
     let contract = contract();
     for rule in [
-        "| `adlc-next update --remote --run ID --target TARGET TAG [--key PATH]` | The install of the release `TAG` for the Rust target `TARGET`, named by the SHA-256 of its executable |",
+        "| `adlc-next update --remote --run ID --target TARGET TAG [--downgrade] [--key PATH]` | The install of the release `TAG` for the Rust target `TARGET`, named by the SHA-256 of its executable. `--downgrade` allows a release older than the agent's core |",
         "It unpacks the executable and computes its SHA-256. The agent's machine never supplies this value.",
         "A branch build has no remote form.",
         "| `binary` | For `update-core` only, required: the SHA-256 of the release's executable for `target`, `sha256:` and 64 lowercase hex digits |",
@@ -48,7 +48,8 @@ fn the_contract_states_the_remote_core_install() {
         "The install does not trust them: only the signed SHA-256 decides what is installed.",
         "#### Status field: `updateElsewhere`",
         "So the owner's latest install wins, whatever order the refs come in.",
-        "A release older than the running core refuses `update-older`, as on the page.",
+        "A release older than the running core refuses `update-older`, unless the decision holds `downgrade: true`.",
+        "| `downgrade` | For `update-core` only, optional: `true` when the owner allowed a release older than the agent's core. The file never holds `false` |",
         "or with a signed remote decision from another machine (§7.2, \"Remote decisions\").",
     ] {
         assert!(contract.contains(rule), "the contract must state: {rule}");

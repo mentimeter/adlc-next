@@ -105,6 +105,9 @@ pub struct Decision {
     /// The SHA-256 of the executable to install, `sha256:` and 64 lowercase hex digits.
     /// For an update-core only.
     pub binary: Option<String>,
+    /// `Some(true)` when the owner allowed a release older than the running core. For an
+    /// update-core only; the file never holds `false`.
+    pub downgrade: Option<bool>,
     /// 32 lowercase hex digits.
     pub nonce: String,
     /// UTC times `YYYY-MM-DDTHH:MM:SSZ`. The decision holds from `issued` until before
@@ -393,6 +396,7 @@ impl Decision {
                     | "tag"
                     | "target"
                     | "binary"
+                    | "downgrade"
                     | "nonce"
                     | "issued"
                     | "expires"
@@ -525,10 +529,16 @@ impl Decision {
         };
         let reopen_fields = commit.is_some() || round.is_some() || items.is_some();
         let answer_fields = generation.is_some() || answers.is_some() || answer.is_some();
-        let update_fields = tag.is_some() || target.is_some() || binary.is_some();
+        let downgrade = match value.get("downgrade") {
+            None => None,
+            Some(Value::Bool(true)) => Some(true),
+            Some(_) => return Err(invalid("downgrade is not true")),
+        };
+        let update_fields =
+            tag.is_some() || target.is_some() || binary.is_some() || downgrade.is_some();
         if update_fields && action != Action::UpdateCore {
             return Err(invalid(
-                "decision that is not an update-core names a tag, target or binary",
+                "decision that is not an update-core names a tag, target, binary or downgrade",
             ));
         }
         if answer_fields && action != Action::Answer {
@@ -639,6 +649,7 @@ impl Decision {
             tag,
             target,
             binary,
+            downgrade,
             nonce: nonce_text.into(),
             issued: issued.into(),
             expires: expires.into(),
@@ -676,6 +687,9 @@ impl Decision {
             fields.push(("tag", quote(tag)));
             fields.push(("target", quote(target)));
             fields.push(("binary", quote(binary)));
+            if self.downgrade == Some(true) {
+                fields.push(("downgrade", "true".into()));
+            }
         }
         fields.push(("nonce", quote(&self.nonce)));
         fields.push(("issued", quote(&self.issued)));

@@ -449,7 +449,11 @@ pub(crate) fn confirmed(pending: &Value) -> Result<Value, Refusal> {
 /// The download travels through this machine's `gh` and `tar`, which an agent may have replaced. That
 /// does not matter: the install copies only bytes whose SHA-256 is `binary`, from one read
 /// ([`update::swap_checked`]). A file that changes after any check is refused, never installed.
-pub(crate) fn remote_install(tag: &str, binary: &str) -> Result<Value, (&'static str, String)> {
+pub(crate) fn remote_install(
+    tag: &str,
+    binary: &str,
+    downgrade: bool,
+) -> Result<Value, (&'static str, String)> {
     use adlc_signals::remote::Refused;
     let failed = |failure: Failure| {
         (
@@ -504,13 +508,15 @@ pub(crate) fn remote_install(tag: &str, binary: &str) -> Result<Value, (&'static
             "Retry later.",
         )));
     }
-    // As on the page, an older release needs the owner's terminal: the agent hands the owner the
-    // command, so it could name a release with a known gap.
-    if update::compare_versions(&release.version, crate::version()) == Some(Ordering::Less) {
+    // The agent hands the owner the command, so it could name a release with a known gap. An older
+    // release installs only when the signed decision says `downgrade: true`.
+    if !downgrade
+        && update::compare_versions(&release.version, crate::version()) == Some(Ordering::Less)
+    {
         return Err((
             "update-older",
             format!(
-                "{tag} is older than the running adlc-next {}. The installed core did not change. To go back to an older release, the owner runs adlc-next update {tag} in a terminal on this machine, or starts a new session with it.",
+                "{tag} is older than the running adlc-next {}. The installed core did not change. To go back to an older release, the owner signs again with --downgrade.",
                 crate::version()
             ),
         ));
