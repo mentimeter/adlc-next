@@ -399,15 +399,18 @@ item each.
 At the same steps, with the same exemptions, a count of existing tests in the text above `---` must match
 `## Changed tests`.
 
-- A count is a number followed by `existing test` or `existing tests`. The number is in digits or a word from `zero`
-  to `twenty`. Case and the punctuation around each word do not matter.
+- A count is a number followed by `existing tests` or `existing test files`. The number is in digits or a word from
+  `zero` to `twenty`. Case and the punctuation around the phrase do not matter.
+- For one, `existing test` and `existing test file` also count, when the phrase ends there.
+- Other phrases are not counts. Examples are `no existing tests`, `two existing test fixtures` and a number that ends
+  a sentence before `Existing tests`.
 - The count must equal the number of files that `## Changed tests` lists, or zero without that section.
 - Other counts, such as a count of new tests, are not checked.
 
-The refusal names the section, the line and both numbers. It asks to make the count match the list, or to remove the
+The refusal names the section and the line, quotes the phrase that it matched, and gives both numbers. It asks to make the count match the list, or to remove the
 count, because `## Changed tests` lists the files.
-[The planning vectors](../conformance/vectors/planning/spec-readability.jsonl) pin a match, a mismatch and a count
-without the section.
+[The planning vectors](../conformance/vectors/planning/spec-readability.jsonl) pin a match, a mismatch, a count
+without the section and phrases that are not counts.
 
 #### Behavior choices and implementation choices
 

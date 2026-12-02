@@ -398,16 +398,16 @@ impl Spec {
                 if fenced || fence.is_some() {
                     continue;
                 }
-                let Some(said) = existing_test_count(line) else {
+                let Some((said, phrase)) = existing_test_count(line) else {
                     continue;
                 };
                 if said != listed {
                     problems.push(problem(
                         Some(self.starts[&section] + offset),
                         format!(
-                            "## {} says {said} existing {}, but ## Changed tests lists {listed}.",
+                            "## {} says `{phrase}`, a count of {said}, but ## Changed tests lists {listed} {}.",
                             section.name(),
-                            if said == 1 { "test" } else { "tests" },
+                            if listed == 1 { "file" } else { "files" },
                         ),
                         "Make the count match the files under ## Changed tests, or remove the count, because ## Changed tests lists the files. Update spec.md, then call done.".into(),
                     ));
@@ -444,27 +444,47 @@ const NUMBER_WORDS: [&str; 21] = [
     "twenty",
 ];
 
-/// The count in the first "<N> existing test(s)" or "<N> existing test file(s)" phrase of a
-/// line. `<N>` is a number in digits or a number word up to twenty, in any case.
-pub(crate) fn existing_test_count(line: &str) -> Option<usize> {
-    let words: Vec<String> = line
-        .split_whitespace()
-        .map(|word| {
-            word.trim_matches(|c: char| !c.is_alphanumeric())
-                .to_lowercase()
-        })
-        .collect();
-    words.windows(3).find_map(|window| {
-        let [number, existing, test] = window else {
-            return None;
-        };
-        if existing != "existing" || !matches!(test.as_str(), "test" | "tests") {
+/// The count and the exact words of the first count of existing tests in a line, or
+/// `None`. A count is `<N> existing tests` or `<N> existing test files`, or, for one,
+/// `<N> existing test` or `<N> existing test file` at the end of a phrase. `<N>` is a
+/// number in digits or a number word up to twenty, in any case. So "two existing test
+/// fixtures" and "no existing tests" are not counts.
+pub(crate) fn existing_test_count(line: &str) -> Option<(usize, String)> {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let bare = |token: &str| {
+        token
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    // Whether a token ends a phrase: punctuation follows its last letter.
+    let ends = |token: &str| token.ends_with(|c: char| !c.is_alphanumeric());
+    (0..tokens.len().saturating_sub(2)).find_map(|at| {
+        let number = bare(tokens[at]);
+        let count = number
+            .parse::<usize>()
+            .ok()
+            .filter(|count| *count <= 1000)
+            .or_else(|| NUMBER_WORDS.iter().position(|word| *word == number))?;
+        if bare(tokens[at + 1]) != "existing" || ends(tokens[at]) || ends(tokens[at + 1]) {
             return None;
         }
-        number
-            .parse()
-            .ok()
-            .or_else(|| NUMBER_WORDS.iter().position(|word| word == number))
+        let test = tokens[at + 2];
+        let next = tokens.get(at + 3).map(|token| bare(token));
+        let last = match (bare(test).as_str(), next.as_deref()) {
+            ("tests", Some("files")) if !ends(test) => at + 3,
+            ("tests", _) => at + 2,
+            ("test", Some("files")) if !ends(test) => at + 3,
+            ("test", Some("file")) if !ends(test) && count == 1 => at + 3,
+            ("test", _) if count == 1 && (ends(test) || next.is_none()) => at + 2,
+            _ => return None,
+        };
+        let phrase = tokens[at..=last].join(" ");
+        Some((
+            count,
+            phrase
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_string(),
+        ))
     })
 }
 
@@ -474,18 +494,47 @@ mod tests {
 
     #[test]
     fn a_count_of_existing_tests_is_read_in_digits_or_words() {
-        for (line, count) in [
-            ("- Two existing tests change.", Some(2)),
-            ("Rows keep 1 existing test green.", Some(1)),
-            ("(three existing tests)", Some(3)),
-            ("TWENTY existing tests move.", Some(20)),
-            ("Zero existing tests change.", Some(0)),
+        for (line, found) in [
+            (
+                "- Two existing tests change.",
+                Some((2, "Two existing tests")),
+            ),
+            ("Rows keep 1 existing test.", Some((1, "1 existing test"))),
+            ("(three existing tests)", Some((3, "three existing tests"))),
+            (
+                "TWENTY existing tests move.",
+                Some((20, "TWENTY existing tests")),
+            ),
+            (
+                "Zero existing tests change.",
+                Some((0, "Zero existing tests")),
+            ),
+            (
+                "Two existing test files change.",
+                Some((2, "Two existing test files")),
+            ),
+            (
+                "One existing test file changes.",
+                Some((1, "One existing test file")),
+            ),
+            // Near misses: other words, other senses and other numbers.
             ("Two new tests cover it.", None),
             ("No existing tests change.", None),
             ("Two existing helpers change.", None),
             ("Existing tests stay.", None),
+            ("Two existing test fixtures change.", None),
+            ("One existing test helper changes.", None),
+            ("Step two. Existing tests stay.", None),
+            ("Twenty-one existing tests change.", None),
+            ("version 2, existing tests pass.", None),
         ] {
-            assert_eq!(existing_test_count(line), count, "{line}");
+            let got = existing_test_count(line);
+            assert_eq!(
+                got.as_ref()
+                    .map(|(count, phrase)| (*count, phrase.as_str())),
+                found,
+                "{line}"
+            );
         }
     }
 

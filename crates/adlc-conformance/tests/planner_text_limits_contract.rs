@@ -47,10 +47,11 @@ fn contract_says_a_count_of_existing_tests_matches_changed_tests() {
     );
     for text in [
         "a count of existing tests in the text above `---` must match `## Changed tests`.",
-        "A count is a number followed by `existing test` or `existing tests`. The number is in digits or a word from `zero` to `twenty`.",
+        "A count is a number followed by `existing tests` or `existing test files`. The number is in digits or a word from `zero` to `twenty`.",
+        "Other phrases are not counts. Examples are `no existing tests`, `two existing test fixtures`",
         "The count must equal the number of files that `## Changed tests` lists, or zero without that section.",
         "Other counts, such as a count of new tests, are not checked.",
-        "The refusal names the section, the line and both numbers.",
+        "The refusal names the section and the line, quotes the phrase that it matched, and gives both numbers.",
     ] {
         assert!(rule.contains(text), "§4 must say {text}");
     }
@@ -65,6 +66,10 @@ fn contract_says_a_count_of_existing_tests_matches_changed_tests() {
         "spec-readability.changed-tests-count-digits",
         "spec-readability.changed-tests-count-without-section",
         "spec-readability.changed-tests-count-new-tests",
+        "spec-readability.changed-tests-count-near-miss-no",
+        "spec-readability.changed-tests-count-near-miss-fixtures",
+        "spec-readability.changed-tests-count-near-miss-helpers",
+        "spec-readability.changed-tests-count-near-miss-sentence-break",
     ] {
         assert!(ids.iter().any(|known| known == id), "missing vector {id}");
     }
