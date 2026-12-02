@@ -3782,6 +3782,8 @@ The safety check reads the workflow text. `init` writes a file that passes it, a
 | `unpinned` | Each `uses:` names `owner/repo@` and a full commit SHA |
 | `run-interpolation` | No `${{` expression in a `run:` script. Values reach a script through `env:` |
 | `token` | No secret other than `GITHUB_TOKEN` |
+| `credentials` | Each `actions/checkout` sets `persist-credentials: false`. An auth header goes to one git command with `git -c`, never into the git config, and no credential helper is stored |
+| `bounds` | Top-level `concurrency` with `cancel-in-progress: false`, and `timeout-minutes` on each job |
 
 - The job asks for `contents: write`, `pull-requests: write` and `issues: write`, which `--open-pr` needs.
 - The repository setting that allows GitHub Actions to create pull requests must be on.

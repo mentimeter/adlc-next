@@ -1393,6 +1393,8 @@ pub const SPECS: &[Spec] = &[
                     "unpinned",
                     "run-interpolation",
                     "token",
+                    "credentials",
+                    "bounds",
                 ]),
             ),
         ],

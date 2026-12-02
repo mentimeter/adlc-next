@@ -91,6 +91,11 @@ pub enum Problem {
     RunInterpolation,
     /// A secret other than the repository's `GITHUB_TOKEN`.
     Token,
+    /// A credential that outlives one command: a checkout that keeps its token, or an auth
+    /// header written into the git config.
+    Credentials,
+    /// No `concurrency` with `cancel-in-progress: false`, or a job without `timeout-minutes`.
+    Bounds,
 }
 
 impl Problem {
@@ -101,6 +106,8 @@ impl Problem {
             Self::Unpinned => "unpinned",
             Self::RunInterpolation => "run-interpolation",
             Self::Token => "token",
+            Self::Credentials => "credentials",
+            Self::Bounds => "bounds",
         }
     }
 
@@ -113,6 +120,12 @@ impl Problem {
             Self::Unpinned => "an action is not pinned to a full commit SHA",
             Self::RunInterpolation => "a run script holds a ${{ }} expression",
             Self::Token => "it reads a secret other than GITHUB_TOKEN",
+            Self::Credentials => {
+                "a credential outlives one command: a checkout keeps its token, or git config holds an auth header"
+            }
+            Self::Bounds => {
+                "it lacks concurrency with cancel-in-progress: false, or a job lacks timeout-minutes"
+            }
         }
     }
 }
@@ -183,8 +196,19 @@ pub fn check(text: &str) -> Result<(), Problem> {
         }
         rest = &rest[at + 1..];
     }
+    // An auth header goes to one git command with -c, never into the git config.
+    let stored_header = lines.iter().map(|line| code(line)).any(|line| {
+        let lower = line.to_ascii_lowercase();
+        (lower.contains("extraheader") && !lower.contains("git -c "))
+            || (lower.contains("git config") && lower.contains("credential"))
+    });
+    if stored_header {
+        return Err(Problem::Credentials);
+    }
     let mut triggers = None;
     let mut top_permissions = None;
+    let mut bounded = false;
+    let mut jobs = None;
     for (at, line) in lines.iter().enumerate() {
         let body = code(line);
         if body.trim().is_empty() {
@@ -231,6 +255,41 @@ pub fn check(text: &str) -> Result<(), Problem> {
             if !pinned {
                 return Err(Problem::Unpinned);
             }
+            if action.starts_with("actions/checkout@") {
+                // The step's own lines: those indented deeper than its `- `.
+                let step = if body.trim_start().starts_with("- ") {
+                    level
+                } else {
+                    level.saturating_sub(2)
+                };
+                let keeps_token = !lines[at + 1..]
+                    .iter()
+                    .map(|next| code(next).trim_end())
+                    .take_while(|next| next.trim().is_empty() || indent(next) > step)
+                    .any(|next| key(next) == Some("persist-credentials") && value(next) == "false");
+                if keeps_token {
+                    return Err(Problem::Credentials);
+                }
+            }
+        } else if level == 0 && name == "concurrency" {
+            bounded = block(&lines, at).iter().any(|(_, entry)| {
+                key(entry) == Some("cancel-in-progress") && value(entry) == "false"
+            });
+        } else if level == 0 && name == "jobs" {
+            let inner = block(&lines, at);
+            let job_level = inner.first().map_or(0, |(level, _)| *level);
+            let mut timed = Vec::new();
+            for (level, entry) in &inner {
+                if *level == job_level {
+                    timed.push(false);
+                } else if *level == job_level + 2
+                    && key(entry) == Some("timeout-minutes")
+                    && let Some(last) = timed.last_mut()
+                {
+                    *last = !value(entry).is_empty();
+                }
+            }
+            jobs = Some(timed);
         } else if name == "run" {
             let inline = value(body);
             if inline.contains("${{")
@@ -250,6 +309,10 @@ pub fn check(text: &str) -> Result<(), Problem> {
     }
     if top_permissions.as_deref() != Some("{}") {
         return Err(Problem::Permissions);
+    }
+    let all_timed = jobs.is_some_and(|timed| !timed.is_empty() && timed.iter().all(|t| *t));
+    if !bounded || !all_timed {
+        return Err(Problem::Bounds);
     }
     Ok(())
 }
