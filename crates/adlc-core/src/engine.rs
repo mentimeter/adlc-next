@@ -119,17 +119,27 @@ fn lock_start(
     loop {
         // A holder removes the file when it finishes. Open again when the
         // file we waited on is gone.
-        if let Some(lock) = lock_start_once(repo, announce, phased, branch, &path, &mut waited)? {
+        if let Some(lock) = lock_start_once(announce, phased, &path, &mut waited)? {
+            if waited {
+                if git::discover(&repo.top)?.branch.as_deref() != Some(branch.as_str()) {
+                    return Err(Refusal::new(
+                        "start-branch-changed",
+                        "The branch changed while another start was running.",
+                        "Check the current branch and repeat start.",
+                    ));
+                }
+                if phased {
+                    announce(ReplyBudget::Staged(Duration::from_secs(20), "git"));
+                }
+            }
             return Ok((Some(lock), waited));
         }
     }
 }
 
 fn lock_start_once(
-    repo: &Repo,
     announce: &mut dyn FnMut(ReplyBudget),
     phased: bool,
-    branch: &str,
     path: &Path,
     waited: &mut bool,
 ) -> Result<Option<StartLock>, Refusal> {
@@ -169,18 +179,7 @@ fn lock_start_once(
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
                 Err(error) => return Err(state_io(path, &error)),
             }
-            let lock = held(lock);
-            if git::discover(&repo.top)?.branch.as_deref() != Some(branch) {
-                return Err(Refusal::new(
-                    "start-branch-changed",
-                    "The branch changed while another start was running.",
-                    "Check the current branch and repeat start.",
-                ));
-            }
-            if phased {
-                announce(ReplyBudget::Staged(Duration::from_secs(20), "git"));
-            }
-            Ok(Some(lock))
+            Ok(Some(held(lock)))
         }
         Err(std::fs::TryLockError::Error(error)) => Err(state_io(path, &error)),
     }
