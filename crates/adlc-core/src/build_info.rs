@@ -1,37 +1,36 @@
 //! What `adlc-next --version` prints. `adlc-next update <branch>` passes the branch, the commit and its time to
-//! the build. A release build has none of them and prints only the version.
+//! the build. A build that knows only its commit prints the commit alone. A build without a commit prints only the
+//! version.
 
 use jiff::{Timestamp, tz::TimeZone};
 
 /// The repository that releases and branch builds come from.
 pub(crate) const REPOSITORY: &str = "mentimeter/adlc-next";
 
-/// Where a branch build came from.
+/// Where a build came from. Only the commit is required.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Build {
-    pub branch: String,
+    pub branch: Option<String>,
     pub commit: String,
     /// The commit time, in seconds since the Unix epoch.
-    pub time: i64,
+    pub time: Option<i64>,
 }
 
 impl Build {
-    /// The build values, or `None` for a release build. Unexpected values count as a release build, so they
-    /// never reach the terminal.
+    /// The build values, or `None` for a build without a valid commit. An unexpected branch or time counts as
+    /// unknown, so it never reaches the terminal.
     pub(crate) fn from_parts(
         branch: Option<&str>,
         commit: Option<&str>,
         time: Option<&str>,
     ) -> Option<Self> {
-        let (branch, commit) = (branch?, commit?);
-        let time = time?.parse::<i64>().ok()?;
-        (valid_branch(branch)
-            && commit.len() == 40
-            && commit.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| Self {
-            branch: branch.to_owned(),
+        let commit = commit?;
+        (commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit())).then(|| Self {
+            branch: branch
+                .filter(|branch| valid_branch(branch))
+                .map(str::to_owned),
             commit: commit.to_ascii_lowercase(),
-            time,
+            time: time.and_then(|time| time.parse::<i64>().ok()),
         })
     }
 
@@ -120,17 +119,19 @@ pub(crate) fn version_line(
     };
     let short = &build.commit[..8];
     let url = commit_url(&build.commit);
-    let time = local_time(build.time, zone);
+    let branch = build
+        .branch
+        .as_deref()
+        .map(|branch| format!("{branch} "))
+        .unwrap_or_default();
+    let time = build
+        .time
+        .map(|time| format!(", {}", local_time(time, zone)))
+        .unwrap_or_default();
     if links {
-        format!(
-            "adlc-next {version} ({} \x1b]8;;{url}\x1b\\{short}\x1b]8;;\x1b\\, {time})",
-            build.branch
-        )
+        format!("adlc-next {version} ({branch}\x1b]8;;{url}\x1b\\{short}\x1b]8;;\x1b\\{time})")
     } else {
-        format!(
-            "adlc-next {version} ({} {short}, {time}) {url}",
-            build.branch
-        )
+        format!("adlc-next {version} ({branch}{short}{time}) {url}")
     }
 }
 
@@ -160,32 +161,64 @@ mod tests {
     }
 
     #[test]
-    fn a_release_build_prints_only_the_version() {
+    fn a_build_without_a_commit_prints_only_the_version() {
         assert_eq!(
             version_line("1.2.3", None, &stockholm(), true),
             "adlc-next 1.2.3"
         );
-        assert_eq!(Build::from_parts(None, Some(COMMIT), Some("1")), None);
         assert_eq!(Build::from_parts(Some("main"), None, Some("1")), None);
-        assert_eq!(Build::from_parts(Some("main"), Some(COMMIT), None), None);
+        assert_eq!(Build::from_parts(None, None, None), None);
     }
 
     #[test]
-    fn unexpected_build_values_count_as_a_release_build() {
-        for (branch, commit, time) in [
-            ("main", "b8b4016f", "1"),
-            ("main", "zz8b4016f0123456789abcdef0123456789abcde", "1"),
-            ("-main", COMMIT, "1"),
-            ("main\x1b[2J", COMMIT, "1"),
-            ("a..b", COMMIT, "1"),
-            ("main", COMMIT, "noon"),
+    fn an_unexpected_commit_counts_as_no_commit() {
+        for commit in [
+            "b8b4016f",
+            "zz8b4016f0123456789abcdef0123456789abcde",
+            "b8b4016f0123456789abcdef0123456789abcdef0",
+            "b8b4016f0123456789abcdef012345678\x1b[2J",
         ] {
             assert_eq!(
-                Build::from_parts(Some(branch), Some(commit), Some(time)),
+                Build::from_parts(Some("main"), Some(commit), Some("1")),
                 None,
-                "{branch} {commit} {time}"
+                "{commit}"
             );
         }
+    }
+
+    #[test]
+    fn an_unexpected_branch_or_time_counts_as_unknown() {
+        for branch in ["-main", "main\x1b[2J", "a..b"] {
+            let build = Build::from_parts(Some(branch), Some(COMMIT), Some("1")).unwrap();
+            assert_eq!(build.branch, None, "{branch:?}");
+            assert_eq!(build.time, Some(1));
+        }
+        let build = Build::from_parts(Some("main"), Some(COMMIT), Some("noon")).unwrap();
+        assert_eq!((build.branch.as_deref(), build.time), (Some("main"), None));
+    }
+
+    #[test]
+    fn a_build_with_only_a_commit_prints_the_commit_contract() {
+        let build = Build::from_parts(None, Some(COMMIT), None).unwrap();
+        let url = format!("https://github.com/mentimeter/adlc-next/commit/{COMMIT}");
+        assert_eq!(
+            version_line("1.2.3", Some(&build), &stockholm(), false),
+            format!("adlc-next 1.2.3 (b8b4016f) {url}")
+        );
+        assert_eq!(
+            version_line("1.2.3", Some(&build), &stockholm(), true),
+            format!("adlc-next 1.2.3 (\x1b]8;;{url}\x1b\\b8b4016f\x1b]8;;\x1b\\)")
+        );
+        let branch = Build::from_parts(Some("main"), Some(COMMIT), None).unwrap();
+        assert_eq!(
+            version_line("1.2.3", Some(&branch), &stockholm(), false),
+            format!("adlc-next 1.2.3 (main b8b4016f) {url}")
+        );
+        let time = Build::from_parts(None, Some(COMMIT), Some("1795375982")).unwrap();
+        assert_eq!(
+            version_line("1.2.3", Some(&time), &stockholm(), false),
+            format!("adlc-next 1.2.3 (b8b4016f, 2026-11-22 20:33 CET) {url}")
+        );
     }
 
     #[test]
