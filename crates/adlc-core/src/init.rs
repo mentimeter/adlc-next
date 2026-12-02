@@ -227,14 +227,15 @@ pub(crate) fn test_suggestions(top: &Path) -> Vec<String> {
 }
 
 /// Run from any folder in the working tree. Never stage or commit settings.
-pub fn run(out: &mut impl Write) -> i32 {
+/// With `learn_ci`, also add the learn job workflow when it is missing.
+pub fn run(out: &mut impl Write, learn_ci: bool) -> i32 {
     let result = std::env::current_dir()
         .map_err(|e| {
             refused(format!(
                 "Cannot read the working folder: {e}. Change to the repository."
             ))
         })
-        .and_then(|cwd| initialize(&cwd));
+        .and_then(|cwd| initialize(&cwd, learn_ci));
     match result {
         Ok(lines) => {
             for line in lines {
@@ -357,7 +358,53 @@ pub(crate) fn write_test_command(top: &Path, command: &str) -> Result<(), Refusa
     )
 }
 
-fn initialize(cwd: &Path) -> Result<Vec<String>, Refusal> {
+/// Adds the learn job workflow when it is missing. It never changes a present file.
+fn learn_ci_line(top: &Path) -> Result<(String, bool), Refusal> {
+    let path = crate::learn::ci::WORKFLOW_PATH;
+    let error = |message: String| {
+        Refusal::new(
+            "init-config",
+            message,
+            format!("Fix {path} or its folder, then run adlc-next init --learn-ci again."),
+        )
+    };
+    let mut folder = top.to_path_buf();
+    for part in [".github", "workflows"] {
+        folder.push(part);
+        match fs::symlink_metadata(&folder) {
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+            Ok(_) => {
+                return Err(error(format!(
+                    "{} is a symlink or not a folder. Replace it with a regular folder.",
+                    folder.display()
+                )));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(error(format!("Cannot inspect {}: {e}.", folder.display()))),
+        }
+    }
+    let file = top.join(path);
+    match fs::symlink_metadata(&file) {
+        Ok(_) => return Ok((format!("learn-ci: kept ({path})"), false)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(error(format!("Cannot inspect {path}: {e}."))),
+    }
+    write_file(
+        &folder,
+        &file,
+        path,
+        None,
+        &crate::learn::ci::current_workflow(),
+    )?;
+    Ok((
+        format!(
+            "learn-ci: added ({path}). It runs every week. Allow GitHub Actions to create pull requests in the repository settings"
+        ),
+        true,
+    ))
+}
+
+fn initialize(cwd: &Path, learn_ci: bool) -> Result<Vec<String>, Refusal> {
     let repo = crate::git::discover(cwd)?;
     let folder = repo.top.join(".adlc");
     let path = folder.join("config.json");
@@ -545,10 +592,24 @@ fn initialize(cwd: &Path) -> Result<Vec<String>, Refusal> {
             false
         }
     };
-    let review = if ignore_changed {
-        ".adlc/config.json and .gitignore, commit them"
+    let workflow_added = if learn_ci {
+        let (line, added) = learn_ci_line(&repo.top)?;
+        lines.push(line);
+        added
     } else {
-        ".adlc/config.json, commit it"
+        false
+    };
+    let review = match (ignore_changed, workflow_added) {
+        (false, false) => ".adlc/config.json, commit it".to_string(),
+        (true, false) => ".adlc/config.json and .gitignore, commit them".to_string(),
+        (false, true) => format!(
+            ".adlc/config.json and {}, commit them",
+            crate::learn::ci::WORKFLOW_PATH
+        ),
+        (true, true) => format!(
+            ".adlc/config.json, .gitignore and {}, commit them",
+            crate::learn::ci::WORKFLOW_PATH
+        ),
     };
     // Probe like `start`: never run SSH. Only a refusal says anything here.
     let mirror = crate::publication::branch_mirror_allowed(&repo.top).unwrap_or(false);
