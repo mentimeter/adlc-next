@@ -11189,10 +11189,11 @@ At `static-checks` and during mutation `syntaxCheck`, the core checks shipped co
 of a shipped command is a missing tool, the core refuses as `setup`. The core does not preflight repository
 overrides or package scripts.
 
-- Without `packageFile`, the core looks for each tool under the repository root.
-- With `packageFile`, the shipped static checks and mutation `syntaxCheck` resolve the tools for each file, as
-  follows. `static-checks` and `test-first` run a shipped command this way. A `{files}` argument holds the paths
-  relative to the folder that the rule picks.
+- At `static-checks` and `test-first`, a shipped static check without `packageFile` looks for each tool under the
+  repository root. With `packageFile`, it resolves the tools for each changed file by the nested package rule below.
+  A `{files}` argument then holds the paths relative to the folder that the rule picks.
+- Without `packageFile`, mutation `syntaxCheck` also looks under the repository root.
+- With `packageFile`, mutation `syntaxCheck` resolves the tools for each file, as follows.
 
 **Nested packages.** The nearest package of a file is the nearest folder above it that holds `packageFile`. When no
 folder holds it, the nearest package is the repository root.
@@ -11200,7 +11201,8 @@ folder holds it, the nearest package is the repository root.
 1. The core looks at the folders from the nearest package up to the repository root, nearest first.
 2. It picks the first folder that holds every tool that the command names. A folder that resolves outside the
    repository does not count.
-3. The command runs in that folder, once for all the files that pick it. File paths are relative to that folder.
+3. `syntaxCheck` runs in that folder, once for all the files that pick it. File paths are relative to that folder.
+   A shipped static check runs the same way.
 4. When no folder holds the tools, the core refuses as `setup`. The message names the file and its nearest package.
    The next action names the nearest package as the folder for the install.
 
