@@ -13,6 +13,9 @@ use std::path::{Component, Path};
 pub struct BasePolicy {
     pub allow_eval: bool,
     pub allow_express: bool,
+    /// `gate.botAccounts`: host logins whose dependency-only pull requests need no run
+    /// (contract §10, "Bot accounts").
+    pub bot_accounts: Vec<String>,
     pub mode: Mode,
     pub signing: Settings,
     pub rules: RepoRules,
@@ -41,6 +44,35 @@ fn gate_boolean(value: &Value, key: &str) -> Result<Option<bool>, Error> {
             })
         })
         .transpose()
+}
+
+/// A GitHub login: letters, digits and hyphens, with an optional `[bot]` suffix.
+fn login(text: &str) -> bool {
+    let name = text.strip_suffix("[bot]").unwrap_or(text);
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+fn bot_accounts(value: &Value) -> Result<Option<Vec<String>>, Error> {
+    let Some(list) = value.get("gate").and_then(|g| g.get("botAccounts")) else {
+        return Ok(None);
+    };
+    let invalid = || {
+        error(
+            "Set gate.botAccounts to a list of host logins, such as \"dependabot[bot]\", in the trusted base config or policy.",
+            HISTORY_NEXT,
+        )
+    };
+    list.as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .map(|entry| {
+            entry
+                .as_str()
+                .filter(|text| login(text))
+                .map(str::to_string)
+                .ok_or_else(invalid)
+        })
+        .collect::<Result<_, _>>()
+        .map(Some)
 }
 
 pub fn allow_express(value: &Value) -> Result<Option<bool>, Error> {
@@ -107,6 +139,7 @@ impl BasePolicy {
         let mut selected = mode(&config)?.or(requested).unwrap_or(Mode::Warn);
         let mut eval = gate_boolean(&config, "allowEval")?.unwrap_or(false);
         let mut express = allow_express(&config)?.unwrap_or(false);
+        let mut bots = bot_accounts(&config)?.unwrap_or_default();
         let repository_gates = human_gates(&config, "config")?;
         let mut organisation_gates = None;
         if let Some(policy) = config.get("policy") {
@@ -136,6 +169,7 @@ impl BasePolicy {
             selected = mode(&org)?.unwrap_or(selected);
             eval = gate_boolean(&org, "allowEval")?.unwrap_or(eval);
             express = allow_express(&org)?.unwrap_or(express);
+            bots = bot_accounts(&org)?.unwrap_or(bots);
             organisation_gates = human_gates(&org, "policy")?;
             if org.get("signing").is_some() {
                 signing = signing_settings(&org.to_string())?;
@@ -155,6 +189,7 @@ impl BasePolicy {
         Ok(Self {
             allow_eval: eval,
             allow_express: express,
+            bot_accounts: bots,
             mode: selected,
             signing,
             rules,
