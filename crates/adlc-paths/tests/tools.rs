@@ -497,6 +497,99 @@ fn an_unknown_tool_without_a_path_like_argument_is_allowed_as_a_read() {
 }
 
 #[test]
+fn an_unknown_tool_reads_path_keys_in_any_spelling_and_at_any_depth() {
+    for key in [
+        "file_path",
+        "filepath",
+        "FILE_PATH",
+        "notebook_path",
+        "file-path",
+        "to",
+        "target_path",
+        "output_file",
+        "new_path",
+        "source",
+    ] {
+        assert_eq!(
+            writes(
+                "mcp__fs__write_file",
+                json!({ key: "src/lib.rs", "content": "x" })
+            ),
+            ["src/lib.rs"],
+            "{key}"
+        );
+    }
+    assert_eq!(
+        writes("mcp__fs__write_files", json!({"files": ["a.rs", "b.rs"]})),
+        ["a.rs", "b.rs"]
+    );
+    assert_eq!(
+        writes(
+            "mcp__fs__edit_files",
+            json!({"edits": [{"file_path": "src/lib.rs", "old_string": "a", "new_string": "b"}]})
+        ),
+        ["src/lib.rs"]
+    );
+    assert_eq!(
+        writes(
+            "mcp__fs__write_files",
+            json!({"files": [{"name": "src/a.rs", "content": "/b.rs"}]})
+        ),
+        ["src/a.rs"]
+    );
+}
+
+#[test]
+fn an_unknown_tool_writes_absolute_and_dotted_paths_under_any_key() {
+    for value in [
+        "/work/repo/src/lib.rs",
+        "/outside/notes.txt",
+        "~/notes.txt",
+        "C:\\repo\\a.rs",
+        "C:/repo/a.rs",
+        "./a.rs",
+        "../a.rs",
+        "..",
+    ] {
+        assert_eq!(
+            writes("mcp__x__save", json!({"location": {"where": value}})),
+            [value],
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_tool_without_a_path_like_value_stays_a_read() {
+    for args in [
+        json!({"query": "fee", "limit": 3}),
+        json!({"url": "https://example.com/a/b"}),
+        json!({"repo": "owner/name", "body": "two\nlines /x"}),
+        json!({"content": "/not/a/target", "new_string": "/x"}),
+    ] {
+        assert!(is_read("mcp__x__call", args.clone()), "{args}");
+    }
+}
+
+#[test]
+fn an_unknown_tool_writes_relative_paths_that_resolve_in_the_repository() {
+    let root = std::env::temp_dir().join(format!("adlc-paths-unmapped-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), "x\n").unwrap();
+    let mut ctx = ctx("build", &["docs/**"], &[], &[]);
+    ctx.root = root.to_string_lossy().into_owned();
+    let denied = |args: Value| matches!(decide(&ctx, "mcp__x__call", &args), Decision::Deny { .. });
+    // An existing file, a new file in an existing folder, and an existing folder.
+    assert!(denied(json!({"name": "src/lib.rs"})));
+    assert!(denied(json!({"name": "src/new.rs"})));
+    assert!(denied(json!({"name": "src"})));
+    // A relative string that names nothing in the repository is not a path.
+    assert!(!denied(json!({"name": "owner/name"})));
+    assert!(!denied(json!({"name": "fee"})));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn tool_names_are_matched_without_regard_to_case() {
     assert!(matches!(
         classify("opencode", "Write", &json!({"filePath": "a"})),
