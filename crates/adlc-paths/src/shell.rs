@@ -9174,8 +9174,8 @@ mod gh_tests {
 
     #[test]
     fn python_modules_in_a_folder_are_found() {
-        let base = std::env::temp_dir().join(format!("adlc-py-modules-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
+        let scratch = adlc_conformance::fixture::Scratch::temp("py-modules");
+        let base = scratch.path.clone();
         std::fs::create_dir_all(base.join("docs")).unwrap();
         std::fs::write(base.join("data.json"), "{}").unwrap();
         assert!(!python_modules_in(&base));
@@ -9197,7 +9197,6 @@ mod gh_tests {
             std::fs::remove_file(base.join(name)).unwrap();
         }
         assert!(python_modules_in(&base.join("missing")));
-        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
