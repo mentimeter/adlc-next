@@ -9007,20 +9007,21 @@ With or without an open run, the guard also denies these calls:
     through `$CLAUDE_ENV_FILE` or `~` count.
 - A tool outside the known mappings, such as an MCP tool, that names one of those variables in its arguments, when:
   - a command-like argument, as "The signing check" reads them, is a shell command that counts by the rule above;
-  - any other argument names one of the files below and has the shape of a write or a setting: a `>`, `tee`,
-    `export`, `env `, `set -x`, `setenv`, `unset` or an assignment such as `ADLC_NEXT_SESSION=`;
+  - any argument that is not message text names one of the files below. The tool may name a folder and a file under
+    separate keys, or its working folder under `cwd`. Message text is a string directly under `message`, `body`,
+    `title`, `subject`, `description`, `comment`, `summary`, `note`, `reply`, `prompt`, `question` or `caption`;
   - a path-like argument, or an argument of one word such as `.envrc`, is one of the files below; or
   - the guard cannot read its arguments in full.
 
 The variable check is lexical. It reads the text also without quotes, backslashes, `+` and spaces, so simple joins
-count. Other text in a call does not count. So a message to another session, or an issue comment, that names the
-variables and a file below passes.
+count. Message text does not count unless it is a path. So a message to another session, or an issue comment, that
+names the variables and a file below passes.
 
 The files are:
 
 - the file that `CLAUDE_ENV_FILE` names, in the core's environment or in the session-start record;
-- shell startup files, such as `.bashrc`, `.profile`, `.zshrc`, `.zshenv`, `config.fish`, `.envrc`, the files in
-  `profile.d` and `conf.d`, and the startup files in `/etc`;
+- shell startup files, such as `.bashrc`, `.profile`, `.zshrc`, `.zshenv`, `config.fish`, `.envrc`, PowerShell
+  profiles whose name ends in `profile.ps1`, the files in `profile.d` and `conf.d`, and the startup files in `/etc`;
 - Claude Code settings, `settings.json` and `settings.local.json` in a `.claude` folder. Their `env` key sets the launch
   environment.
 

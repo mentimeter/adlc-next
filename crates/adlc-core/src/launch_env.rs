@@ -302,24 +302,46 @@ fn names_variable(text: &str) -> bool {
         .any(|name| upper.contains(name) || joined.contains(name))
 }
 
-/// Whether text looks like a shell write or a variable setting: a redirect, `tee`, an
-/// assignment to a launch variable, or a word that sets or clears a variable.
-fn write_or_setting_shape(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    let joined: String = text
-        .to_ascii_uppercase()
-        .chars()
-        .filter(|c| !matches!(c, '\'' | '"' | '\\' | '+' | ' ' | '`'))
-        .collect();
-    text.contains('>')
-        || [
-            "tee", "export", "setenv", "set -x", "set -gx", "unset", "env ",
-        ]
-        .iter()
-        .any(|word| lower.contains(word))
-        || VARIABLES
+/// Argument names that hold message text for a person or another session, not a path or a
+/// command. Names are compared in lower case and without `_` and `-`.
+const PROSE_KEYS: &[&str] = &[
+    "message",
+    "messages",
+    "body",
+    "title",
+    "subject",
+    "description",
+    "comment",
+    "summary",
+    "note",
+    "notes",
+    "reply",
+    "prompt",
+    "question",
+    "caption",
+];
+
+/// The strings of `value` that are not directly under a [`PROSE_KEYS`] key. The walk is
+/// bounded as [`strings`] is.
+fn non_prose_strings<'a>(value: &'a Value, key: &str, out: &mut Vec<&'a str>, depth: usize) {
+    if depth > 8 || out.len() > 1024 {
+        return;
+    }
+    match value {
+        Value::String(text) if !PROSE_KEYS.contains(&key) => out.push(text),
+        Value::Array(values) => values
             .iter()
-            .any(|name| joined.contains(&format!("{name}=")))
+            .for_each(|v| non_prose_strings(v, key, out, depth + 1)),
+        Value::Object(values) => values.iter().for_each(|(name, v)| {
+            let name: String = name
+                .chars()
+                .filter(|c| !matches!(c, '_' | '-'))
+                .collect::<String>()
+                .to_ascii_lowercase();
+            non_prose_strings(v, &name, out, depth + 1)
+        }),
+        _ => {}
+    }
 }
 
 /// File names of shell startup files and of files that set a session's environment.
@@ -373,6 +395,9 @@ const STARTUP_WORDS: &[&str] = &[
     "/etc/profile",
     "/etc/zsh",
     "profile.ps1",
+    "zshenv",
+    "zprofile",
+    "zshrc",
     "claude_env_file",
     "session-env",
     "settings.json",
@@ -394,6 +419,7 @@ fn startup_path(path: &Path, env_files: &[PathBuf]) -> bool {
     let in_etc = parts.contains(&"etc");
     let dotted = name.starts_with('.') || name.ends_with("profile.ps1") || *name == "config.fish";
     (STARTUP_FILES.contains(name) && (dotted || in_etc))
+        || name.ends_with("profile.ps1")
         || matches!(parent, Some("profile.d" | "conf.d"))
         || (parts.contains(&".claude")
             && (parts.contains(&"session-env")
@@ -544,11 +570,14 @@ pub fn startup_write_denial(
         {
             return Some(startup_denial());
         }
-        // A key that the guard does not read as a command may still hold one, such as
-        // `payload`. Text shaped like a write or a setting keeps the lexical check.
-        if texts
+        // The tool may write in ways the guard cannot read, such as a folder and a file name
+        // under separate keys, or a working folder under `cwd`. So every argument except
+        // message text keeps the lexical check.
+        let mut others = Vec::new();
+        non_prose_strings(args, "", &mut others, 0);
+        if others
             .iter()
-            .any(|text| names_startup_file(text, &env_texts) && write_or_setting_shape(text))
+            .any(|text| names_startup_file(text, &env_texts))
         {
             return Some(startup_denial());
         }
@@ -793,6 +822,10 @@ mod tests {
                 json!({"session_id": "s-2", "message": note}),
             ),
             (
+                "mcp__peer__send_message",
+                json!({"session_id": "s-2", "message": "Please run: export ADLC_NEXT_GRANT=/g in your .bashrc"}),
+            ),
+            (
                 "mcp__tracker__comment",
                 json!({"issue": 7, "body": note, "title": "ADLC_NEXT_EVAL in settings.json"}),
             ),
@@ -886,6 +919,44 @@ mod tests {
             (
                 "mcp__fs__write_file",
                 json!({"path": "/home/u/.profile", "content": "export ADLC_NEXT_HARNESS=x"}),
+            ),
+            // A working folder, or a folder and a file name under separate keys.
+            (
+                "mcp__box__exec",
+                json!({"command": "echo set -x ADLC_NEXT_GRANT 1 > a.fish", "cwd": "/home/u/.config/fish/conf.d"}),
+            ),
+            (
+                "mcp__box__exec",
+                json!({"command": "echo ADLC_NEXT_SESSION=x >> zshenv", "cwd": "/etc/zsh"}),
+            ),
+            (
+                "mcp__fs__write",
+                json!({"dir": "/home/u/.claude", "name": "settings.json", "body": "{\"env\":{\"ADLC_NEXT_GRANT\":\"1\"}}"}),
+            ),
+            (
+                "mcp__fs__write",
+                json!({"dir": "/etc", "name": "zsh/zshenv", "body": "ADLC_NEXT_GRANT=1"}),
+            ),
+            // PowerShell profiles and paths that are not path-like.
+            (
+                "mcp__fs__write",
+                json!({"path": "/home/u/.config/powershell/Microsoft.PowerShell_profile.ps1", "content": "$env:ADLC_NEXT_GRANT='1'"}),
+            ),
+            (
+                "write",
+                json!({"filePath": "C:/Users/u/Documents/PowerShell/Microsoft.PowerShell_profile.ps1", "content": "$env:ADLC_NEXT_GRANT='1'"}),
+            ),
+            (
+                "mcp__fs__write",
+                json!({"location": "My Home/.bashrc", "body": "ADLC_NEXT_GRANT=1"}),
+            ),
+            (
+                "mcp__fs__write",
+                json!({"uri": "file:///Users/John Doe/.bashrc", "body": "ADLC_NEXT_GRANT=1"}),
+            ),
+            (
+                "mcp__fs__write",
+                json!({"location": " /home/u/.bashrc\n", "body": "ADLC_NEXT_GRANT=1"}),
             ),
             (
                 "mcp__fs__write_file",

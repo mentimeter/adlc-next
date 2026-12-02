@@ -40,8 +40,8 @@ fn contract_states_that_only_the_claude_code_launch_environment_grants() {
         "So `export`, `env`, unknown programs and writes through `$CLAUDE_ENV_FILE` or `~` count.",
         "a path-like argument, or an argument of one word such as `.envrc`, is one of the files below; or",
         "the guard cannot read its arguments in full.",
-        "any other argument names one of the files below and has the shape of a write or a setting",
-        "So a message to another session, or an issue comment, that names the variables and a file below passes.",
+        "any argument that is not message text names one of the files below.",
+        "Message text does not count unless it is a path. So a message to another session, or an issue comment, that names the variables and a file below passes.",
     ] {
         assert!(rule.contains(text), "§8 must say {text}");
     }
