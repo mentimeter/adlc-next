@@ -445,8 +445,15 @@ pub const SPECS: &[Spec] = &[
             req("expect", Ty::List),
             // The `sha256:` digest of the record's exact bytes, as `decisionRecord` keeps it.
             opt("sha256", Ty::NonEmptyStr),
+            // The step of the run's latest statement, or null for a run with none.
+            opt("latestStep", Ty::NonEmptyStrOrNull),
+            // Whether a stop may commit the record on the run branch. Needs `latestStep`.
+            opt("stopCommits", Ty::Bool),
         ],
         check: |v| {
+            if v.get("stopCommits").is_some() != v.get("latestStep").is_some() {
+                return Err("`stopCommits` and `latestStep` come together.".into());
+            }
             if let Some(written) = v.get("decisionRecord") {
                 check_fields(
                     written,

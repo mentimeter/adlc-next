@@ -47,6 +47,12 @@ fn decision_record_vectors_pass() {
         {
             failures.push(format!("{}: got digest {digest}", case.at()));
         }
+        if let Some(expected) = case.value.get("stopCommits") {
+            let latest = case.value["latestStep"].as_str();
+            if decision_record::stop_may_commit(latest) != expected.as_bool().unwrap() {
+                failures.push(format!("{}: stop commit rule differs", case.at()));
+            }
+        }
         // The core's own write record never enters the record.
         if case.value.get("decisionRecord").is_some() {
             let mut fresh = st.clone();

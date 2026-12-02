@@ -721,8 +721,41 @@ fn folder_on_branch(top: &Path, st: &RunState) -> bool {
     }
 }
 
+/// Whether a stop may commit the record, given the step of the run's latest statement. A run
+/// whose latest statement is its certificate is certified, and no commit may follow the
+/// certified commit. A run with no statement, or a feedback round with statements after the
+/// certificate, may commit.
+pub fn stop_may_commit(latest_step: Option<&str>) -> bool {
+    !latest_step.is_some_and(|step| ["certificate", "minimal"].contains(&step))
+}
+
+/// Why a stop must not commit the record after certification, or `None` when it may.
+/// The run is certified when its latest statement is a certificate. A feedback round adds
+/// statements after it, so its stop may commit again. An unreadable chain also blocks the
+/// commit, so a stop never adds a commit after a certificate that the core cannot see.
+pub fn certified_reason(top: &Path, run: &str) -> Option<String> {
+    let unreadable = |error: String| {
+        Some(format!(
+            "The core cannot read the run's statements ({error}), so the stop adds no commit that could follow a certificate."
+        ))
+    };
+    let chain = match adlc_evidence::read_chain(top, run) {
+        Ok(chain) => chain,
+        Err(error) => return unreadable(error.message),
+    };
+    let (commit, bytes) = chain.last()?;
+    let step = match serde_json::from_slice::<adlc_evidence::Statement>(bytes) {
+        Ok(statement) => statement.predicate.step,
+        Err(error) => return unreadable(format!("statement {commit}: {error}")),
+    };
+    (!stop_may_commit(Some(&step))).then(|| {
+        "The run is certified, so the stop adds no commit after the certified commit. Run state and the run log keep the answers given after certification.".to_owned()
+    })
+}
+
 /// Writes the record after the run stopped and saves the state again. An eval run, an eval
-/// stop, or a branch without the run folder writes nothing. A failure never undoes the stop: the run log keeps the reason.
+/// stop, a branch without the run folder, or a certified run writes nothing. A failure never
+/// undoes the stop: the run log keeps the reason.
 pub(crate) fn after_stop(repo: &crate::git::Repo, st: &mut RunState) {
     let by_eval = st
         .stopped
@@ -739,6 +772,12 @@ pub(crate) fn after_stop(repo: &crate::git::Repo, st: &mut RunState) {
         event["reason"] = json!(
             "The run branch does not hold the run folder, so the stop adds no run folder to it."
         );
+        let _ = crate::state::append_log(&dir, &event);
+        return;
+    }
+    if let Some(reason) = certified_reason(&repo.top, &st.run) {
+        event["outcome"] = json!("skipped");
+        event["reason"] = json!(reason);
         let _ = crate::state::append_log(&dir, &event);
         return;
     }

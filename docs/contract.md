@@ -6240,7 +6240,7 @@ When the core writes the record:
 | Moment | What the core does |
 |---|---|
 | The run finishes | At `done` for the closing step, after the step's check and clean-tree check and before the certificate, the core commits the record. So the certificate's subject and the pushed branch hold it. The checked statements keep the commit before it, with the same patch id. |
-| The owner or the policy stops the run | After the core saves the stopped state, it commits the record with the stop entry and saves the state again. It does this only when the run branch already holds a file in the run folder. |
+| The owner or the policy stops the run | After the core saves the stopped state, it commits the record with the stop entry and saves the state again. It does this only when the run branch already holds a file in the run folder and the run is not certified (see "Answers after certification"). |
 
 - An eval run never writes the record. A finished run with no entries writes none either.
 - A stop on a branch that does not hold the run folder writes nothing. So a stop never adds a run folder to the
@@ -6280,8 +6280,23 @@ How the core commits the record:
 - Run state `decisionRecord` keeps `commit` and `sha256`, the digest of the written bytes. Older runs and runs with no
   written record have none.
 - A run that a feedback round reopens writes the record again at its next finish.
-- Answers recorded after the finish, during the `pull-request` step, are not in the committed copy. The run state still
-  holds them.
+
+Answers after certification:
+
+The committed copy is the record at certification. Answers after certification are not in it. The core keeps them in
+run state and never commits them on the run branch.
+
+- The certificate signs the certified commit, and the `pull-request` step needs the branch and the pull request head on
+  it. A commit after it would leave the pull request head outside the certificate.
+- A run is certified when its latest statement is a `certificate` or `minimal` statement. A feedback round adds
+  statements after it, so a stop in a round that has new statements commits the record again.
+- Answers in the `pull-request` step, such as a `handover-pull-request` answer, a `pull-request-merged` answer and a
+  stop, stay in run state: `answers`, `refusedReplies`, `stopped`, `stoppedAt` and `stoppedStep`. The record built from
+  run state holds them with the same rules as the committed copy.
+- A stop of a certified run makes no record commit. The run log gets a `decision-record` event with `moment: stop`,
+  `outcome: skipped` and the reason.
+- When the core cannot read the run's statements, it cannot tell whether the run is certified. A stop then makes no
+  record commit either, and the log reason says that the statements are unreadable.
 
 Agent writes:
 
@@ -6295,7 +6310,9 @@ Agent writes:
 The shapes are in [`decision_record.rs`](../crates/adlc-core/src/decision_record.rs). The vectors in
 `conformance/vectors/run-state/decision-record.jsonl` pin the entries, the folding and the stop entry, for runs with and
 without the newer run-state fields. Their `sha256` field pins the digest of the exact bytes, and `decisionRecord` shows
-that the core's own write record never enters the record.
+that the core's own write record never enters the record. `latestStep` and `stopCommits` pin whether a stop may commit
+the record after the run's latest statement. The tests in [`stop.rs`](../crates/adlc-core/tests/stop.rs) cover a stop
+after certification, a stop in a feedback round and unreadable statements.
 
 #### Clean tree at `start`
 
