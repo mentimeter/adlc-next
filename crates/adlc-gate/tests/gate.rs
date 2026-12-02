@@ -4740,7 +4740,25 @@ fn remote_report(
     record: impl Fn(&str, &str) -> serde_json::Value,
     host: &dyn HostVerifier,
 ) -> Report {
-    let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"strict","grantKeys":[public]}}).to_string();
+    remote_report_with(approver, public, record, host, false, "2026-12-10T00:00:00Z", true)
+}
+
+/// Like [`remote_report`]. `required` sets `humanGates.remoteApproval` to `required`,
+/// `time` is the plan approval's time, and `with_record` adds the `remote-decision` entry.
+fn remote_report_with(
+    approver: &str,
+    public: &str,
+    record: impl Fn(&str, &str) -> serde_json::Value,
+    host: &dyn HostVerifier,
+    required: bool,
+    time: &str,
+    with_record: bool,
+) -> Report {
+    let mut gates = json!({"level":"strict","grantKeys":[public]});
+    if required {
+        gates["remoteApproval"] = json!("required");
+    }
+    let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":gates}).to_string();
     let mut f = Fixture::new(&config);
     let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
@@ -4760,9 +4778,11 @@ fn remote_report(
         f.chain_steps_by(&steps, true, approver, |_, st| {
             if st.predicate.step == "plan-approval" {
                 st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
-                st.predicate.time = "2026-12-10T00:00:00Z".into();
+                st.predicate.time = time.into();
                 st.predicate.evidence = plan_and_checks(plan.clone(), checks.clone());
-                st.predicate.evidence.push(remote.clone());
+                if with_record {
+                    st.predicate.evidence.push(remote.clone());
+                }
             }
         })
     });
@@ -4857,5 +4877,73 @@ fn a_forged_replayed_or_misbound_remote_approval_fails_contract() {
             "{needle}: {}",
             report.text
         );
+    }
+}
+
+#[test]
+fn a_base_that_requires_remote_approvals_refuses_other_person_approvals_contract() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let record = |plan: &str, checks: &str| remote_record(&key, ID, plan, checks);
+    let remote = remote_report_with(
+        "remote",
+        &public,
+        record,
+        &RepoHost,
+        true,
+        "2026-12-10T00:00:00Z",
+        true,
+    );
+    assert_eq!(remote.verdict, Verdict::Pass, "{}", remote.text);
+    // A person approval that a host-accepted signer wrote without a remote decision.
+    let terminal = remote_report_with(
+        "person",
+        &public,
+        record,
+        &RepoHost,
+        true,
+        "2026-12-10T00:00:00Z",
+        false,
+    );
+    assert_eq!(terminal.verdict, Verdict::Fail, "{}", terminal.text);
+    assert!(
+        terminal.text.contains("humanGates.remoteApproval"),
+        "{}",
+        terminal.text
+    );
+    // Without the requirement, the same approval is an ordinary person approval.
+    let optional = remote_report_with(
+        "person",
+        &public,
+        record,
+        &RepoHost,
+        false,
+        "2026-12-10T00:00:00Z",
+        false,
+    );
+    assert_eq!(optional.verdict, Verdict::Pass, "{}", optional.text);
+}
+
+#[test]
+fn a_remote_approval_outside_its_time_window_fails_contract() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    for (time, needle) in [
+        ("2026-12-11T00:00:00Z", "expired at 2026-12-11T00:00:00Z"),
+        ("2026-12-08T23:59:59Z", "holds from 2026-12-09T00:00:00Z"),
+    ] {
+        let report = remote_report_with(
+            "remote",
+            &public,
+            |plan, checks| remote_record(&key, ID, plan, checks),
+            &RepoHost,
+            false,
+            time,
+            true,
+        );
+        assert_eq!(report.verdict, Verdict::Fail, "{needle}: {}", report.text);
+        assert!(report.text.contains(needle), "{needle}: {}", report.text);
     }
 }

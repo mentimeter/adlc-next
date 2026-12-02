@@ -4016,6 +4016,8 @@ stopped run. The agent's core reads it from origin and acts once (§7.2, "Remote
   `person-remote-required`, and nothing is written. The shell guard also refuses an agent command that runs one (§8).
 - `--key` names the SSH key that signs. Without it, the key is `user.signingkey` when `gpg.format` is `ssh`. The
   run base must list the key's public half in `humanGates.grantKeys` (§12).
+- Every key in `humanGates.grantKeys` can sign remote decisions, which approve whole plans. List only keys of people
+  who may approve plans.
 - origin must name one GitHub repository. The decision is for that repository.
 - An eval run refuses, as for `approve`.
 
@@ -4025,7 +4027,9 @@ stopped run. The agent's core reads it from origin and acts once (§7.2, "Remote
 2. It reads `.adlc/changes/<id>/spec.md` and `ticket.json` at the fetched tip. A missing or unreadable file refuses.
    The next action asks the agent to push the run branch.
 3. It shows the covered plan text, the diff of those two files from the merge base, the list of all changed files,
-   the covered digest and the checks digest. Control, zero-width and bidirectional characters show as escapes.
+   the covered digest and the checks digest. Characters that a terminal can hide or that reorder text show as escapes:
+   controls, format and bidirectional characters, invisible fillers, variation selectors, tag characters and private
+   use characters.
 4. It asks the owner to type `approve`.
 
 `stop --remote` and `archive --remote` show the run, the repository and what the decision does. They ask the owner
@@ -4771,7 +4775,8 @@ decision were there, and the next call tries again.
 **Records.** The core records each checked ref in `remote.json`, with its name, its decision id when the file was
 readable, and the outcome: `applied` or the refusal code. The log gets a `remote-decision` event with `name`,
 `decision`, `action`, `outcome` and `reason`. A ref that `remote.json` names is never checked again. A refused decision
-does not count; the owner signs a new one.
+does not count; the owner signs a new one. The exception is `remote-not-yet`: the core does not record it, so a later
+call checks the decision again, for example after a clock on the signing machine ran ahead.
 
 The refusal codes are the codes of the
 [remote decision vectors](../conformance/vectors/signing/remote-decision.jsonl): `remote-invalid`, `remote-key`,
@@ -4790,6 +4795,11 @@ Known limits:
   request gate and the owner's merge stay the boundary.
 - The core reads decisions only while the run waits for the owner or is stopped. A run that works on a step reads them
   at its next wait.
+- The agent's machine writes the approval statement and chooses its `time`. At the gate, the decision's time window
+  is a check against that time, not a proof of when the run used the decision. The decision's other bindings hold.
+- A signer in the agent's machine that the host accepts as a person can write any person approval, with or without a
+  remote decision. A base that sets `humanGates.remoteApproval` to `required` closes that route for plan approvals
+  (§10, "Remote approvals").
 
 #### Away answers
 
@@ -10098,11 +10108,17 @@ against the trusted base. The gate checks each such approval:
 - The statement's `time` is from `issued` until before `expires`.
 - No earlier plan approval of the chain used the same decision id.
 
+When the trusted base sets `humanGates.remoteApproval` to `required` (§12), every plan approval with
+`Adlc-Actor: person` must be a remote approval that holds. A terminal or chat approval is then a violation too. Use it
+when agents run on machines that hold a signer that the host accepts as a person.
+
 An approval that does not hold is a violation. It fails the check in `warn` and in `enforce`. The finding names the
 statement and the reason, and ends with "A person must approve the plan in a new run." The statement commit's own
 signature is judged as for any statement (§9.3). The
 [gate tests](../crates/adlc-gate/tests/gate.rs) `a_remote_approval_signed_by_a_listed_key_certifies_contract` and
-`a_forged_replayed_or_misbound_remote_approval_fails_contract` cover these rules.
+`a_forged_replayed_or_misbound_remote_approval_fails_contract`,
+`a_remote_approval_outside_its_time_window_fails_contract` and
+`a_base_that_requires_remote_approvals_refuses_other_person_approvals_contract` cover these rules.
 
 #### Waived steps
 
@@ -11412,6 +11428,7 @@ optional.
 | `floorPaths` | A list of repository-relative globs | None |
 | `grantKeys` | At most 20 distinct public keys, each one line of 1 to 1000 characters. They sign run grants and remote decisions (§7.2) | None |
 | `onPersonNeeded` | `wait` or `stop`: what a run does when a human gate needs a person | `wait` |
+| `remoteApproval` | `optional` or `required`. `required` lets the gate accept a person's plan approval only from a remote decision (§10, "Remote approvals"). Either file can require it | `optional` |
 
 Values, from the most to the least supervised:
 
@@ -11562,7 +11579,7 @@ can. The repository's value wins over the organisation's.
   issue, has no gate. The reason names the gates. The log gets `policy-stop`. The reply's notice says that the run stopped and that a new run can start when
   a person can answer. Use it for unattended runs.
 
-The `gates.on-person-needed-*` vectors pin the key.
+The `gates.on-person-needed-*` vectors pin the key. The `gates.remote-approval-*` vectors pin `remoteApproval`.
 
 #### Reading the config of the run base
 

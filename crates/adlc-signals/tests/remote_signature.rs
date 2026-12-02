@@ -5,17 +5,12 @@ use std::path::{Path, PathBuf};
 
 const RUN: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "adlc-remote-signature-{name}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn scratch(name: &str) -> adlc_conformance::fixture::Scratch {
+    let dir = adlc_conformance::target_scratch!(&format!("remote-signature-{name}"));
     // The trusted ssh-keygen lookup starts in a clone.
     let made = std::process::Command::new("git")
         .args(["init", "-q"])
-        .current_dir(&dir)
+        .current_dir(&dir.path)
         .status()
         .unwrap();
     assert!(made.success());
@@ -78,7 +73,8 @@ fn expected() -> Expected<'static> {
 
 #[test]
 fn a_listed_key_signs_a_decision_and_others_do_not() {
-    let dir = scratch("keys");
+    let scratch = scratch("keys");
+    let dir = scratch.path.clone();
     let Some((owner, owner_public)) = key(&dir, "owner") else {
         return;
     };
@@ -110,12 +106,12 @@ fn a_listed_key_signs_a_decision_and_others_do_not() {
     assert_ne!(changed, decision);
     let error = check(&dir, &keys, &changed, &signed, &expected()).unwrap_err();
     assert_eq!(error.0, Refused::Key, "{}", error.1);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_signed_decision_for_another_run_is_refused() {
-    let dir = scratch("run");
+    let scratch = scratch("run");
+    let dir = scratch.path.clone();
     let Some((owner, owner_public)) = key(&dir, "owner") else {
         return;
     };
@@ -127,5 +123,4 @@ fn a_signed_decision_for_another_run_is_refused() {
     };
     let error = check(&dir, &[owner_public], &decision, &signed, &other).unwrap_err();
     assert_eq!(error.0, Refused::Run, "{}", error.1);
-    let _ = std::fs::remove_dir_all(&dir);
 }

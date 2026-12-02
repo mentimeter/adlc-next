@@ -806,7 +806,9 @@ fn run_grant(
 /// `remote-decision` evidence go together, the decision's signature verifies with a key in
 /// the trusted base's `humanGates.grantKeys`, and the decision binds to this repository,
 /// this run, the approved plan and checks, and the statement's time. Each decision counts
-/// once in the chain. Any doubt is a violation.
+/// once in the chain. When the trusted base sets `humanGates.remoteApproval` to
+/// `required`, a person plan approval without a remote decision is a violation too. Any
+/// doubt is a violation.
 #[allow(clippy::too_many_arguments)]
 fn remote_approvals(
     reader: &dyn git::GitRead,
@@ -821,6 +823,10 @@ fn remote_approvals(
 ) {
     use adlc_signals::remote::{self, Action, Expected, RECORD_SCHEMA, Record};
     let mut used: Vec<String> = Vec::new();
+    let required = policy
+        .human_gates
+        .as_ref()
+        .is_some_and(|table| table.remote_approval_required);
     for (statement, (sha, _)) in statements.iter().zip(entries) {
         if statement.predicate.step != "plan-approval" {
             continue;
@@ -834,15 +840,22 @@ fn remote_approvals(
                 .evidence
                 .iter()
                 .any(|entry| entry.name == adlc_evidence::REMOTE_DECISION_EVIDENCE);
-        if !remote_source && !remote_evidence {
-            continue;
-        }
         let fail = |reason: &str| {
             format!(
                 "The remote approval in {} does not hold: {reason} A person must approve the plan in a new run.",
                 report_name(sha)
             )
         };
+        if !remote_source && !remote_evidence {
+            // A base that requires remote approvals accepts no other person approval:
+            // a signer that the host accepts as a person may run in the agent's machine.
+            if required && adlc_evidence::actor(top, sha).is_ok_and(|actor| actor == "person") {
+                violations.push(fail(
+                    "the trusted base requires every person plan approval to come from a remote decision (humanGates.remoteApproval), and this one does not.",
+                ));
+            }
+            continue;
+        }
         let Some(evidence) = evidence.filter(|evidence| evidence.remote.is_some()) else {
             violations.push(fail(
                 "its evidence is not approved-plan, approved-checks and remote-decision.",

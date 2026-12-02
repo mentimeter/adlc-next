@@ -146,6 +146,10 @@ pub(crate) fn pickup(repo: &Repo, st: &RunState) -> bool {
             return true;
         }
         let _ = state::append_log(&dir, &event);
+        // A decision from a machine whose clock runs ahead holds later: check it again.
+        if outcome == Refused::NotYet.as_str() {
+            continue;
+        }
         if let Err(error) = Seen::add(
             &dir,
             SeenEntry {
@@ -398,15 +402,40 @@ fn escaped(text: &str) -> String {
         match c {
             '\n' => shown.push('\n'),
             '\t' => shown.push_str("\\t"),
-            c if c.is_control()
-                || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}') =>
-            {
-                shown.push_str(&format!("\\u{{{:04X}}}", u32::from(c)));
-            }
+            c if hidden(c) => shown.push_str(&format!("\\u{{{:04X}}}", u32::from(c))),
             c => shown.push(c),
         }
     }
     shown
+}
+
+/// Characters that a terminal may show as nothing, or that reorder or change other text:
+/// controls, format characters, invisible fillers, variation selectors, tag characters
+/// and private use characters.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{E000}'..='\u{F8FF}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}'
+                | '\u{F0000}'..='\u{10FFFF}'
+        )
 }
 
 fn expand_home(path: &str) -> PathBuf {
