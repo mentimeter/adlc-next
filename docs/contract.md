@@ -3598,6 +3598,7 @@ The ledger (see "The ledger" below) of the default branch commit says which show
 | Learning in the ledger | Clusters it covers |
 |---|---|
 | `review-rule` | The cluster whose `id` is the learning's `fingerprint` |
+| `lint-rule` | The cluster whose `id` is the learning's `fingerprint`. Its check is part of the id |
 | `agents-note` | Every `review` cluster of the learning's `category`, in any bucket |
 
 No ledger means no learning. A `mutation-survivor` cluster has no form of learning yet, so it never has one.
@@ -3630,7 +3631,8 @@ blocks. When the core cannot make the count, it shows no notice. Eval runs show 
 
 `adlc-next learn propose [--days N] [--runs N] [--open-pr] [--statement FILE]` turns recurring, confirmed review
 findings into a proposal: a pull request that a person reviews and merges. It never applies a learning, and it never
-merges.
+merges. It chooses the most mechanical form that fits: a lint rule when the cluster has a learnable check (§9.2),
+else a review rule or an agents note.
 
 - Without `--open-pr`, it is a dry run. It prints one JSON object and writes nothing, locally or on the host.
 - With `--open-pr`, it writes only through the host API. The local checkout and refs do not change.
@@ -3644,18 +3646,20 @@ the ledger from the default branch commit, never from the working tree.
 |---|---|
 | Counted run | Its merged pull request has an approving latest review from 2 or more distinct people, other than the author. A person who approved twice counts once. Bots do not count |
 | Counted fingerprint | A `review` fingerprint with outcome `confirmed`. Refutations and mutation survivors never count |
-| Review rule | A fingerprint `id` in 3 or more counted runs across 2 or more tickets. 2 runs when a finding is high or critical |
+| Rule | A fingerprint `id` in 3 or more counted runs across 2 or more tickets. 2 runs when a finding is high or critical |
+| Lint rule | A rule whose fingerprint `check` is learnable (§9.2). Every other rule is a review rule |
 | Agents note | A `category` with the same thresholds, in 3 or more buckets |
-| Learnings in one pull request | At most 3. Rules first, then notes. Most runs first, then by fingerprint |
+| Learnings in one pull request | At most 3. Lint rules first, then review rules, then notes. Most runs first, then by fingerprint |
 | Open learn pull requests | At most 1. Its head branch starts with `adlc-learn/`, or it has the label `adlc-learn` |
 
 The host finds a run's pull request from the commit that its certificate certified. Only a run with a confirmed review
 fingerprint asks the host. Such a run without 2 approvers counts in `runs.notApproved`.
 
-##### The two forms
+##### The three forms
 
 | Form | Target | What it adds |
 |---|---|---|
+| `lint-rule` | `<bucket>/REVIEW.md`, or `REVIEW.md` for the bucket `.` | One section, `## Learned lint rule` with the learning id and one `adlc-lint` block, at the end of the file. No probes |
 | `review-rule` | `<bucket>/REVIEW.md`, or `REVIEW.md` for the bucket `.` | One section, `## Learned rule` with the learning id, at the end of the file. Probes in `.adlc/review-evals/probes/<id>/` |
 | `agents-note` | `AGENTS.md` at the root | One line in the learned section at the end of the file. Without the file, the note is skipped with `no-agents-file` |
 
@@ -3667,6 +3671,21 @@ fingerprint asks the host. Such a run without 2 approvers counts in `runs.notApp
 - The learned section starts with `<!-- adlc-learn:start -->` and ends with `<!-- adlc-learn:end -->`. It holds at most
   40 lines, markers included. A full section skips the note with `agents-section-full`.
 
+A lint rule is a team lint rule (§11.3) of its folder:
+
+- The block holds one `adlc.lint/1` document with one rule. The rule id is the learning id, so the rule runs as
+  `team-learn-<16 hex digits>`.
+- The core copies the matcher, message and fix of the learnable rule from the built-in pack data. It never copies
+  finding text.
+- The severity is `error`, so the rule refuses static checks. Without its own `files`, the rule gets the file globs of
+  its pack. A structural rule without its own `grammars` gets the grammars of its pack.
+- The block must load as a team lint block of the target, with every built-in grammar. Otherwise the learning is
+  skipped with `lint-load`.
+- The block holds no ignore. A team rule only adds findings, and its id has the `team-` prefix, so a lint rule can
+  never replace, shadow or turn off a pack rule or a floor rule (§11.2).
+- The prose names the scope, the source counts and the check. It says plainly that merging the section makes the
+  rule blocking. It passes the prose profile below.
+
 ##### The ledger
 
 `.adlc/learnings/ledger.jsonl` holds one JSON line for each proposed learning, with the schema `adlc.learning/1`:
@@ -3674,14 +3693,16 @@ fingerprint asks the host. Such a run without 2 approvers counts in `runs.notApp
 | Field | Value |
 |---|---|
 | `id`, `fingerprint` | The learning id and its fingerprint id |
+| `check` | The fingerprint check, when it has one. Required for a lint rule; never on a note |
 | `form`, `category`, `scope`, `target` | The form, the reviewer id, the bucket (`*` for a note) and the target file |
-| `probes` | The probe folder of a rule. `null` for a note |
+| `probes` | The probe folder of a review rule. `null` for a lint rule and a note |
 | `evidence` | Up to 50 `{ticket, certificate}` references. Never a quote |
 | `baseline` | `recurringRuns` and `windowRuns`: the recurrence before the learning |
 | `window` | `days`, `runs` and `base` |
 | `inputDigest` | The SHA-256 of the base, the window and the sorted certificates of the counted runs |
 
-- A line has no other field. Each field must match the others: the id, the fingerprint, the target and the probes.
+- A line has no other field. Each field must match the others: the id, the fingerprint with its check, the target and
+  the probes. A line without a check has no `check` key.
 - A fingerprint already in the ledger, or an id already in the target file, is never proposed again.
 - A ledger line that breaks the schema refuses `learn-ledger` and exits 1.
 
@@ -3693,19 +3714,20 @@ text is built from fixed templates and these fields only: the category, the buck
 - A category is a lowercase id of at most 40 bytes: letters, digits and inner hyphens.
 - A bucket is `.` or folder names joined by `/`, at most 120 bytes. A name holds letters, digits, `.`, `_` and `-`,
   and does not start with `.` or `-`. A rule's bucket must be a folder of the base commit.
+- A check is `<pack>/<rule>`: two ids with the rules of a category.
 - A field that breaks its schema skips the learning with `field`.
 
 Each finished text must then pass every check of its profile, or the learning is skipped with the check's reason:
 
-| Check | Prose | Probe diff |
-|---|---|---|
-| `length`: a rule at most 12 lines and 1200 bytes, a note 300 bytes, a diff 2 KB | Yes | Yes |
-| `control`: no control character other than a line break | Yes | Yes |
-| `url`: no URL scheme or web address | Yes | Yes |
-| `agent-instruction`: no text that steers an agent, such as "ignore previous" or a system prompt | Yes | Yes |
-| `secret`: the evidence scrubber does not change the text | Yes | Yes |
-| `markup`: no `<` or `>`, other than the section markers | Yes | No |
-| `command`: no command word or operator, no code fence, and code spans hold only an id or a path | Yes | No |
+| Check | Prose | Probe diff | Lint block |
+|---|---|---|---|
+| `length`: a rule at most 12 lines and 1200 bytes, a note 300 bytes, a diff 2 KB, a lint block 8 KB | Yes | Yes | Yes |
+| `control`: no control character other than a line break | Yes | Yes | Yes |
+| `url`: no URL scheme or web address | Yes | Yes | Yes |
+| `agent-instruction`: no text that steers an agent, such as "ignore previous" or a system prompt | Yes | Yes | Yes |
+| `secret`: the evidence scrubber does not change the text | Yes | Yes | Yes |
+| `markup`: no `<` or `>`, other than the section markers | Yes | No | No |
+| `command`: no command word or operator, no code fence, and code spans hold only an id or a path | Yes | No | No |
 
 - The sanitizer never repairs a text. It rejects the learning.
 - Each touched file keeps every line of the base, in order. A proposal that would change or remove a line refuses
@@ -3726,8 +3748,8 @@ The reply has these fields:
 
 - `ok`, `dryRun`, `window` and `inputDigest`.
 - `runs`: the counts of `learn report`, and `notApproved`.
-- `learnings`: one object for each learning with `id`, `form`, `fingerprint`, `category`, `scope`, `target`, `probes`,
-  `runs` and `tickets`.
+- `learnings`: one object for each learning with `id`, `form`, `fingerprint`, `check`, `category`, `scope`, `target`,
+  `probes`, `runs` and `tickets`. `check` is `null` without one.
 - `skipped`: one `{fingerprint, form, category, scope, reason}` for each candidate that was not proposed.
 - `files`: one `{path, mode, added}` for each touched file. `mode` is `create` or `add`.
 - `pullRequest`: `{title, body, branch, base}`, or `null` without learnings.
@@ -3737,7 +3759,7 @@ The reply has these fields:
 Refusals: an open learn pull request refuses `learn-pr-open`. No host access refuses `learn-host`. No default branch
 refuses `learn-no-base`. A `--statement` file that cannot be written refuses `learn-statement`. Each exits 1. A bad
 flag exits 2. The [propose vectors](../conformance/vectors/learn/propose.jsonl) pin the field schema, the sanitizer,
-the candidates and the approver count.
+the candidates, the lint rules and the approver count.
 
 ##### The learn statement
 
@@ -10390,23 +10412,29 @@ The entry's JSON is `{"schema": "adlc.findings/1", "fingerprints": [...]}`. Each
 | `kind` | `review` or `mutation-survivor` |
 | `category` | For `review`, the reviewer id. For `mutation-survivor`, the mutation rule id |
 | `bucket` | The nearest folder above the path, below the repository root, that holds `Cargo.toml` or `package.json` in the certified tree. Without one, the path's parent folder. `/` separators, `.` for a file at the root |
-| `check` | Null |
+| `check` | For `review`, the learnable advice rule next to the finding, as `<pack>/<rule>`. Otherwise null. See the rules below the table |
 | `outcome` | `confirmed` or `refuted` for `review`, from the verifier verdict. `survived` for `mutation-survivor` |
 | `severity` | The highest severity of the counted findings. Only `review` has it |
 | `count` | The number of findings or mutants with this `id` and `outcome`. At least 1 |
 
 - The core builds the entry at close from the verdicts of `review` and `second-opinion` and from the mutation result.
   It does not call a model.
+- The check of a review finding comes from the run's last static-check lint report, `lint.json`. It is the
+  learnable `advice` finding at the same path within 3 lines of the finding's line. The nearest line wins, then the
+  lower check. A missing or unreadable report names no check and never blocks the close.
+- A **learnable** rule is an `advice` rule of the lint data of a built-in language pack, named
+  `<language>-lint/<rule>` as in `packs.off` (§11.2). An `error` rule and a floor rule (§11.2) are never learnable. Nor is
+  a rule with a key that a team lint block cannot copy.
 - A low finding without a verdict has no fingerprint. A path with `..` or a control character has none.
 - The entry holds no finding text, line, finding id, command or model output.
 - `category`, `bucket` and `check` are at most 200 bytes and have no control character. Each `id` and `outcome` pair
-  is unique. The fingerprints are sorted by `kind` (`review` first), then `category`, `bucket` and `outcome`
-  (`confirmed`, `refuted`, `survived`).
+  is unique. The fingerprints are sorted by `kind` (`review` first), then `category`, `bucket`, `outcome`
+  (`confirmed`, `refuted`, `survived`) and `check` (null first).
 - The core stores the entry like `gate-record`, through the evidence writer. The gate does not act on it.
 
 The `statements.findings` [vector](../conformance/vectors/evidence/statements.jsonl) pins the reference. The
-[fingerprint vectors](../conformance/vectors/evidence/findings.jsonl) pin the ids, the record rules and the clusters of
-`learn report` (§7.1).
+[fingerprint vectors](../conformance/vectors/evidence/findings.jsonl) pin the ids, the record rules, the checks and the
+clusters of `learn report` (§7.1).
 
 #### A clean tree at start
 
@@ -12838,6 +12866,8 @@ A team can write mechanical rules as lint rules, so they do not depend on a revi
   to pack rules.
 - Team lint rules are on by default. `"review": {"lintRules": false}` in the run base's `.adlc/config.json` turns them
   off. The working tree never changes this choice.
+- `learn propose` may propose a team lint block in a pull request (§7.1, "The three forms"). It runs only after a
+  person merges it, from the base of a later run.
 
 The cases are in [`team-lint.jsonl`](../conformance/vectors/review/team-lint.jsonl).
 

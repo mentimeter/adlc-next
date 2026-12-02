@@ -35,9 +35,26 @@ fn findings_vectors_pass() {
                 kind,
                 input["category"].as_str().unwrap(),
                 &bucket.unwrap(),
-                None,
+                input["check"].as_str(),
             );
             assert_eq!(id, v["expectId"].as_str().unwrap(), "{}", case.at());
+        } else if let Some(finding) = v.get("finding") {
+            let advice: Vec<_> = v["advice"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| adlc_packs::learned_lint::Advice {
+                    rule: a["rule"].as_str().unwrap().into(),
+                    path: a["path"].as_str().unwrap().into(),
+                    line: a["line"].as_u64().unwrap(),
+                })
+                .collect();
+            let check = adlc_packs::learned_lint::nearest_check(
+                finding["path"].as_str().unwrap(),
+                finding["line"].as_u64().unwrap(),
+                &advice,
+            );
+            assert_eq!(check.as_deref(), v["expectCheck"].as_str(), "{}", case.at());
         } else if let Some(record) = v.get("record") {
             let valid = serde_json::from_value::<Record>(record.clone())
                 .is_ok_and(|record| record.problem().is_none());
@@ -368,6 +385,71 @@ fn collect_reads_verdicts_and_survivors_without_text() {
 }
 
 #[test]
+fn collect_names_the_check_of_a_finding_next_to_learnable_advice() {
+    let scratch = adlc_conformance::target_scratch!("learn-collect-check");
+    let dir = &scratch.path;
+    let review = json!({
+        "schema":"adlc.review-state/1","round":1,"limit":3,"phase":"passed","from":"a","to":"b",
+        "documents_from":"a","snapshot_commit":null,"reviewers":["correctness"],
+        "may_write":[],"frozen":[],"history":[],
+        "results":[{"id":"correctness","model":"m","same_family":false,"status":"passed","error":null,
+            "findings":[
+                finding("R1-correctness-1","correctness","medium","src/auth/login.rs"),
+                finding("R1-correctness-2","correctness","medium","src/auth/token.rs"),
+            ]}],
+        "verdicts":[{"id":"R1-correctness-1","verdict":"confirmed","reason":"Read it."},
+            {"id":"R1-correctness-2","verdict":"confirmed","reason":"Read it."}],
+        "follow_ups":[],"confirmed":[],"evidence":[],"owner_reason":null
+    });
+    std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
+    let lint = |rule: &str, severity: &str, path: &str, line: u32| {
+        json!({"rule":rule,"severity":severity,"path":path,"line":line,"column":1,
+            "message":"Synthetic message.","fix":"Synthetic fix."})
+    };
+    // Both findings are at line 3. Only advice of a learnable rule within 3 lines names a check.
+    std::fs::write(
+        dir.join("lint.json"),
+        json!({"schema":"adlc.lint-report/1","ignores":[],"listed":[],"skipped":[],"findings":[
+            lint("dropped-error","advice","src/auth/login.rs",6),
+            lint("dropped-error","advice","src/auth/token.rs",7),
+            lint("sql-built-from-values","error","src/auth/token.rs",3),
+            lint("secret-named-file-maybe","advice","src/auth/token.rs",3),
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("tree")).unwrap();
+    let record = learn::collect(&dir.join("tree"), dir).unwrap();
+    assert_eq!(record.problem(), None);
+    let check = "rust-lint/dropped-error";
+    let checks: Vec<_> = record
+        .fingerprints
+        .iter()
+        .map(|fp| (fp.bucket.as_str(), fp.check.as_deref(), fp.id.clone()))
+        .collect();
+    assert_eq!(
+        checks,
+        [
+            (
+                "src/auth",
+                None,
+                learn::fingerprint_id(learn::Kind::Review, "correctness", "src/auth", None)
+            ),
+            (
+                "src/auth",
+                Some(check),
+                learn::fingerprint_id(learn::Kind::Review, "correctness", "src/auth", Some(check))
+            ),
+        ]
+    );
+    // A missing lint report names no check, and never blocks the close.
+    std::fs::remove_file(dir.join("lint.json")).unwrap();
+    let record = learn::collect(&dir.join("tree"), dir).unwrap();
+    assert!(record.fingerprints.iter().all(|fp| fp.check.is_none()));
+    assert_eq!(record.fingerprints[0].count, 2);
+}
+
+#[test]
 fn stats_vectors_pass() {
     let cases = vectors::load("run-state/stats.jsonl").unwrap();
     assert!(!cases.is_empty());
@@ -591,6 +673,7 @@ fn ledger_line(category: &str, bucket: &str, certificate: &str, base: &str) -> S
         schema: propose::LEDGER_SCHEMA.into(),
         id: id.clone(),
         fingerprint,
+        check: None,
         form: Form::ReviewRule,
         category: category.into(),
         scope: bucket.into(),
@@ -961,7 +1044,12 @@ fn learned_vectors_pass() {
                 .iter()
                 .map(|line| {
                     let parts: Vec<&str> = line.as_str().unwrap().split(':').collect();
-                    learn::fingerprint_id(learn::Kind::Review, parts[1], parts[2], None)
+                    learn::fingerprint_id(
+                        learn::Kind::Review,
+                        parts[1],
+                        parts[2],
+                        parts.get(3).copied(),
+                    )
                 })
                 .collect();
             let mut unlearned = vec![];
@@ -973,7 +1061,8 @@ fn learned_vectors_pass() {
                     cluster["bucket"].as_str().unwrap(),
                 );
                 let mut shown = cluster.clone();
-                shown["id"] = json!(learn::fingerprint_id(kind, category, bucket, None));
+                let check = cluster["check"].as_str();
+                shown["id"] = json!(learn::fingerprint_id(kind, category, bucket, check));
                 if learned::learning_of(&shown, &learned_ids).is_none() {
                     unlearned.push(format!("{category}:{bucket}"));
                     if learned::gated(&shown) {

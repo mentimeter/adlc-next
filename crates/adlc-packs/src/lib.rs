@@ -7,6 +7,7 @@ pub mod command;
 pub mod config;
 pub mod external;
 pub mod freeze;
+pub mod learned_lint;
 pub mod manifest;
 pub mod review_rerun;
 pub mod rule_packs;

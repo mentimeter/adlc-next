@@ -273,7 +273,7 @@ impl<'a> From<&'a Learning> for Tracked<'a> {
 
 fn recurs_for(tracked: &Tracked, fp: &Fingerprint) -> bool {
     match tracked.form {
-        Form::ReviewRule => fp.outcome.recurs() && fp.id == tracked.fingerprint,
+        Form::ReviewRule | Form::LintRule => fp.outcome.recurs() && fp.id == tracked.fingerprint,
         Form::AgentsNote => {
             fp.kind == Kind::Review
                 && fp.outcome == Outcome::Confirmed

@@ -42,12 +42,14 @@ fn propose_vectors_pass() {
             let value = v["value"].as_str().unwrap();
             let valid = match field.as_str().unwrap() {
                 "category" => sanitize::category_ok(value),
+                "check" => sanitize::check_ok(value),
                 _ => sanitize::bucket_ok(value),
             };
             assert_eq!(valid, v["valid"].as_bool().unwrap(), "{}", case.at());
         } else if let Some(text) = v.get("text") {
             let (profile, cap) = match v["profile"].as_str().unwrap() {
                 "prose" => (Profile::Prose, propose::MAX_RULE_BYTES),
+                "lint" => (Profile::Lint, propose::MAX_LINT_BYTES),
                 _ => (Profile::Diff, propose::MAX_PROBE_BYTES),
             };
             let got = sanitize::check(text.as_str().unwrap(), profile, cap);
@@ -77,10 +79,11 @@ fn propose_vectors_pass() {
                             .map(|fp| {
                                 let category = fp["category"].as_str().unwrap();
                                 let bucket = fp["bucket"].as_str().unwrap();
+                                let check = fp["check"].as_str();
                                 serde_json::from_value::<Fingerprint>(json!({
-                                    "id": learn::fingerprint_id(learn::Kind::Review, category, bucket, None),
+                                    "id": learn::fingerprint_id(learn::Kind::Review, category, bucket, check),
                                     "kind": "review", "category": category, "bucket": bucket,
-                                    "check": null, "outcome": fp["outcome"],
+                                    "check": check, "outcome": fp["outcome"],
                                     "severity": fp["severity"], "count": 1,
                                 }))
                                 .unwrap()
@@ -187,6 +190,17 @@ impl Repo {
     /// Certifies a merged run with these confirmed review fingerprints
     /// `(category, bucket, severity)` and this many approvers.
     fn run(&mut self, issue: &str, approvers: usize, fps: &[(&str, &str, &str)]) {
+        let checked: Vec<_> = fps.iter().map(|(c, b, s)| (*c, *b, *s, None)).collect();
+        self.run_checked(issue, approvers, &checked);
+    }
+
+    /// Like [`Repo::run`], with a fingerprint check for each fingerprint.
+    fn run_checked(
+        &mut self,
+        issue: &str,
+        approvers: usize,
+        fps: &[(&str, &str, &str, Option<&str>)],
+    ) {
         let n = self.next;
         self.next += 1;
         let dir = &self.dir;
@@ -206,9 +220,9 @@ impl Repo {
         self.host.approvals.insert(head, approvers);
         let fingerprints: Vec<_> = fps
             .iter()
-            .map(|(category, bucket, severity)| {
-                json!({"id": learn::fingerprint_id(learn::Kind::Review, category, bucket, None),
-                    "kind":"review","category":category,"bucket":bucket,"check":null,
+            .map(|(category, bucket, severity, check)| {
+                json!({"id": learn::fingerprint_id(learn::Kind::Review, category, bucket, *check),
+                    "kind":"review","category":category,"bucket":bucket,"check":check,
                     "outcome":"confirmed","severity":severity,"count":1})
             })
             .collect();
@@ -580,6 +594,153 @@ fn the_cli_checks_flags_and_needs_a_base() {
     ] {
         assert_eq!(run(args).status.code(), Some(2), "{args:?}");
     }
+}
+
+#[test]
+fn a_mechanical_cluster_proposes_a_lint_rule_that_static_checks_enforce() {
+    let mut repo = Repo::new("learn-propose-lint");
+    let check = "rust-lint/dropped-error";
+    let fps = [("correctness", "src/api", "medium", Some(check))];
+    repo.run_checked("acme/app#1", 2, &fps);
+    repo.run_checked("acme/app#1", 2, &fps);
+    repo.run_checked("acme/app#2", 2, &fps);
+    let before = repo.state();
+
+    let reply = repo.propose(false).unwrap();
+    assert_eq!(repo.state(), before, "a dry run writes nothing");
+    let learnings = reply["learnings"].as_array().unwrap();
+    assert_eq!(learnings.len(), 1, "{reply}");
+    let id = learnings[0]["id"].as_str().unwrap();
+    assert_eq!(learnings[0]["form"], "lint-rule");
+    assert_eq!(learnings[0]["check"], check);
+    assert_eq!(learnings[0]["target"], "src/api/REVIEW.md");
+    assert_eq!(learnings[0]["probes"], Value::Null);
+    let paths: Vec<_> = reply["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, [".adlc/learnings/ledger.jsonl", "src/api/REVIEW.md"]);
+    let added = |path: &str| {
+        reply["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"] == path)
+            .unwrap()["added"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let rules = added("src/api/REVIEW.md");
+    assert!(
+        rules.contains(&format!("## Learned lint rule `{id}`")),
+        "{rules}"
+    );
+    assert!(!reply.to_string().contains("deploy key"), "{reply}");
+    // The reviewer reads plainly that merging makes the rule block.
+    assert!(
+        rules.contains("Merging this section makes the rule blocking"),
+        "{rules}"
+    );
+    assert!(
+        reply["pullRequest"]["body"]
+            .as_str()
+            .unwrap()
+            .contains("Merging a lint rule makes it blocking"),
+        "{reply}"
+    );
+    let ledger: Learning =
+        serde_json::from_str(added(".adlc/learnings/ledger.jsonl").trim()).unwrap();
+    assert_eq!(ledger.problem(), None);
+    assert_eq!(ledger.check.as_deref(), Some(check));
+    assert_eq!(ledger.id, id);
+    assert!(
+        reply["pullRequest"]["body"]
+            .as_str()
+            .unwrap()
+            .contains("| lint rule |"),
+        "{reply}"
+    );
+
+    // The block is a team lint rule of the folder: it flags the advice pattern as an error,
+    // and it never reaches a file outside the folder.
+    let team = adlc_packs::team_rules::TeamRules {
+        guides: [("src/api/REVIEW.md".to_string(), rules.clone())].into(),
+        ..Default::default()
+    };
+    let examples = |path: &str, matched: bool| {
+        let cases = if matched {
+            json!({"path": path, "match": ["fn f() {\n    g().ok();\n}\n"], "noMatch": ["fn f() {\n    g()?;\n}\n"]})
+        } else {
+            json!({"path": path, "noMatch": ["fn f() {\n    g().ok();\n}\n"]})
+        };
+        adlc_packs::team_rules::TeamRules {
+            guides: [(
+                "examples.md".to_string(),
+                format!("```adlc-lint-examples\n{}\n```\n", json!({ id: cases })),
+            )]
+            .into(),
+            ..Default::default()
+        }
+    };
+    for (path, matched) in [("src/api/lib.rs", true), ("src/web/lib.rs", false)] {
+        let failures =
+            adlc_packs::team_lint::check_examples(&team, &examples(path, matched)).unwrap();
+        assert!(failures.is_empty(), "{path}: {failures:?}\n{rules}");
+    }
+
+    // With --open-pr, the pull request holds the same block, and the run is never applied.
+    let reply = repo.propose(true).unwrap();
+    assert_eq!(reply["opened"]["number"], 7, "{reply}");
+    let drafts = repo.host.opened.borrow();
+    let review = drafts[0]
+        .files
+        .iter()
+        .find(|(path, _)| path == "src/api/REVIEW.md")
+        .unwrap();
+    assert!(review.1.contains("```adlc-lint\n"), "{}", review.1);
+    assert_eq!(
+        repo.state(),
+        before,
+        "--open-pr writes only through the host"
+    );
+    // The proposal is a pull request only: nothing is applied to the checkout or the base.
+    assert_eq!(drafts.len(), 1);
+    assert!(drafts[0].branch.starts_with(propose::BRANCH_PREFIX));
+    assert!(!repo.dir.join("src/api/REVIEW.md").exists());
+    assert!(!repo.dir.join(propose::LEDGER_PATH).exists());
+    let base_tree = git(
+        &repo.dir,
+        &["ls-tree", "-r", "--name-only", "refs/remotes/origin/master"],
+    );
+    assert!(!base_tree.contains("REVIEW.md"), "{base_tree}");
+    assert!(!base_tree.contains("ledger.jsonl"), "{base_tree}");
+}
+
+#[test]
+fn a_check_that_is_not_learnable_stays_a_review_rule() {
+    let mut repo = Repo::new("learn-propose-not-lint");
+    // An error rule already fails static checks, and a floor rule is never a source.
+    for check in [
+        "rust-lint/sql-built-from-values",
+        "common/secret-named-file-maybe",
+    ] {
+        let fps = [("security", "src/api", "medium", Some(check))];
+        repo.run_checked("acme/app#1", 2, &fps);
+        repo.run_checked("acme/app#1", 2, &fps);
+        repo.run_checked("acme/app#2", 2, &fps);
+    }
+    let reply = repo.propose(false).unwrap();
+    let forms: Vec<_> = reply["learnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["form"].as_str().unwrap())
+        .collect();
+    assert_eq!(forms, ["review-rule", "review-rule"], "{reply}");
+    assert!(!reply.to_string().contains("adlc-lint"), "{reply}");
 }
 
 #[test]
