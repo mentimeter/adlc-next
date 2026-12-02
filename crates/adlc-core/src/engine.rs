@@ -1159,9 +1159,7 @@ impl Engine {
                 })
                 .collect();
             if let Some(denial) =
-                crate::launch_env::record_write_denial(repo, tool, &args).or_else(|| {
-                    crate::launch_env::startup_write_denial(&repo.top, tool, &args, &env_files)
-                })
+                crate::launch_env::startup_write_denial(&repo.top, tool, &args, &env_files)
             {
                 let mut reply = denial.to_json();
                 reply["ok"] = json!(true);
@@ -1247,7 +1245,9 @@ impl Engine {
                 return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
             }
         }
-        if let Some(denial) = crate::signals::harness_judge::guard_denial(repo, tool, args) {
+        if let Some(denial) = crate::signals::harness_judge::guard_denial(repo, tool, args)
+            .or_else(|| crate::launch_env::record_write_denial(repo, tool, args))
+        {
             let mut reply = denial.to_json();
             // The step-scope or frozen reason comes first; the decision is deny either way.
             let step = decide_for_session(&runs, session, tool, args).to_json();
