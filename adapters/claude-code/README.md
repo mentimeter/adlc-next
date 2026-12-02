@@ -15,7 +15,8 @@ Install the `adlc-next` binary first, and put it on `PATH`. Claude Code needs No
 | The `hooks` of [`settings.json`](settings.json) | Merge them into `~/.claude/settings.json` |
 
 Then restart Claude Code and run `adlc-next doctor`. Its `claude-code-hooks` line says whether all three hooks are
-in place.
+in place and can run. It reports `not active` when a setting turns the hooks off, a matcher is too narrow, a command
+has another shape, or `hook.mjs` is not at the path that the settings name.
 
 ## What the hooks do
 
@@ -24,6 +25,24 @@ in place.
 | `SessionStart` | The core tells the agent how to run the verbs, and saves the session id for later shell commands. |
 | `PreToolUse` | The core allows or denies every tool call, subagents' calls included. An allowed call still goes through Claude Code's own permission rules. |
 | `Stop` | The core can send a nudge. The agent then goes on with the nudge as its next instruction. |
+
+Two Claude Code events have no hook:
+
+- `PostToolUse` has no hook. The core records no completed tool call. It checks each call before it runs, at
+  `PreToolUse`.
+- `SubagentStop` has no hook. If you point it at `adlc-next hook stop`, the hook exits 1 with a notice that the event
+  name does not match. Claude Code shows the notice and goes on. A subagent's end sends nothing to the core.
+
+## Sessions that do not hold the run
+
+The guard binds the session that holds the run and the subagents inside it. Claude Code gives a new `session_id` to
+`/clear` and to a second terminal. While a run is open in the worktree, such a session can read but not write.
+
+- To work on the run from that session, run `adlc-next next` there. The session then holds the run.
+- To stop the run, run `adlc-next stop` in a terminal.
+- For other work, use another worktree.
+
+See [Guarded sessions](../../docs/contract.md#guarded-sessions) for the exact rule.
 
 ## Commands
 

@@ -1,0 +1,629 @@
+//! The Claude Code launch environment (contract §8, "Launch grants", and §12, "Run grants").
+//!
+//! Under Claude Code, the agent's own shell starts the core. That shell's environment is
+//! Claude Code's environment plus the lines of `CLAUDE_ENV_FILE`, which the agent can write.
+//! So the core trusts `ADLC_NEXT_GRANT` and `ADLC_NEXT_EVAL` only when the session-start
+//! hook saw the same values. The hook runs in Claude Code's own process environment, which
+//! is the launch environment. It records a digest of each value per session, in core state.
+
+use crate::{git::Repo, refusal::Refusal};
+use adlc_paths::decide::{Decision, StepContext, decide};
+use serde_json::{Value, json};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+/// The schema of a session-start record.
+const SCHEMA: &str = "adlc.claude-code-launch/1";
+
+/// The core-state folder, below `<git common dir>/adlc-next`, that holds the records.
+const FOLDER: &str = "claude-code";
+
+/// A record is a few short fields; a larger file is not one of ours.
+const MAX_BYTES: u64 = 8 * 1024;
+
+/// The variables that only the launch environment may set. Persisting any of them in the
+/// shell environment file or a shell startup file changes what a later core process reads.
+pub const VARIABLES: &[&str] = &[
+    crate::grant::VARIABLE,
+    "ADLC_NEXT_EVAL",
+    crate::claude_code::SESSION_ENV,
+    crate::claude_code::HARNESS_ENV,
+];
+
+/// `<git common dir>/adlc-next/claude-code`.
+pub fn records_dir(common_dir: &Path) -> PathBuf {
+    common_dir.join("adlc-next").join(FOLDER)
+}
+
+/// Records the values of this process's environment for `session`. Only the session-start
+/// hook calls it: Claude Code starts the hook with its own launch environment.
+pub fn record_from_env(common_dir: &Path, session: &str) -> std::io::Result<()> {
+    let grant = std::env::var_os(crate::grant::VARIABLE);
+    let eval = crate::eval::process_env();
+    let env_file = std::env::var_os("CLAUDE_ENV_FILE").map(PathBuf::from);
+    record(
+        common_dir,
+        session,
+        &Launch {
+            grant: grant.as_deref(),
+            eval: eval.as_deref(),
+            env_file: env_file.as_deref(),
+        },
+    )
+}
+
+/// Session ids are free text, so the file name is the id in hex.
+fn record_file(common_dir: &Path, session: &str) -> PathBuf {
+    let name: String = session.bytes().map(|b| format!("{b:02x}")).collect();
+    records_dir(common_dir).join(format!("{name}.json"))
+}
+
+fn digest(value: Option<&OsStr>) -> Value {
+    match value.filter(|value| !value.is_empty()) {
+        Some(value) => json!(format!(
+            "sha256:{}",
+            adlc_evidence::sha256(value.as_encoded_bytes())
+        )),
+        None => Value::Null,
+    }
+}
+
+/// What the session-start hook saw in its own process environment.
+pub struct Launch<'a> {
+    pub grant: Option<&'a OsStr>,
+    pub eval: Option<&'a OsStr>,
+    pub env_file: Option<&'a Path>,
+}
+
+/// Records what the session-start hook of `session` saw. A later record replaces an
+/// earlier one, so a resumed session holds the values of its latest launch.
+pub fn record(common_dir: &Path, session: &str, launch: &Launch<'_>) -> std::io::Result<()> {
+    let dir = records_dir(common_dir);
+    std::fs::create_dir_all(&dir)?;
+    let body = json!({
+        "schema": SCHEMA,
+        "grant": digest(launch.grant),
+        "eval": digest(launch.eval),
+        "envFile": launch.env_file.and_then(Path::to_str),
+    });
+    let path = record_file(common_dir, session);
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, body.to_string())?;
+    std::fs::rename(&tmp, &path)
+}
+
+/// The record of `session`. `Ok(None)` means the hook never recorded this session. A
+/// record that is not a regular file, is too large or is not valid is an error.
+fn read_record(common_dir: &Path, session: &str) -> Result<Option<Value>, String> {
+    let path = record_file(common_dir, session);
+    let meta = match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+        Ok(meta) => meta,
+    };
+    if !meta.file_type().is_file() || meta.len() > MAX_BYTES {
+        return Err(format!("{} is not a session-start record", path.display()));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let record: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| format!("{} is not valid JSON", path.display()))?;
+    let field_ok = |key: &str| {
+        record[key].is_null()
+            || record[key]
+                .as_str()
+                .is_some_and(|text| text.starts_with("sha256:"))
+    };
+    if record["schema"] != SCHEMA || !field_ok("grant") || !field_ok("eval") {
+        return Err(format!("{} is not a session-start record", path.display()));
+    }
+    Ok(Some(record))
+}
+
+/// The shell environment file that the session-start hook of `session` recorded.
+pub(crate) fn recorded_env_file(common_dir: &Path, session: &str) -> Option<PathBuf> {
+    read_record(common_dir, session)
+        .ok()
+        .flatten()
+        .and_then(|record| record["envFile"].as_str().map(PathBuf::from))
+}
+
+/// Checks the grant and eval values of a command line call under Claude Code. Each value
+/// that is set must match the session-start record of `session`. A missing record means no
+/// grant and no eval mode, so a set value refuses.
+pub fn check(
+    common_dir: Option<&Path>,
+    session: &str,
+    grant: Option<&OsStr>,
+    eval: Option<&OsStr>,
+) -> Result<(), Refusal> {
+    let set: Vec<(&str, &str, Option<&OsStr>)> = [
+        ("grant", crate::grant::VARIABLE, grant),
+        ("eval", "ADLC_NEXT_EVAL", eval),
+    ]
+    .into_iter()
+    .filter(|(_, _, value)| value.is_some_and(|value| !value.is_empty()))
+    .collect();
+    if set.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> = set.iter().map(|(_, name, _)| *name).collect();
+    let refuse = |why: String| {
+        Refusal::new(
+            "launch-environment",
+            format!(
+                "Under Claude Code, {} counts only when Claude Code itself started with it. {why}",
+                names.join(" and ")
+            ),
+            format!(
+                "Run the command without {}. To use it, the person sets it before starting Claude Code, then starts a new session.",
+                names.join(" and ")
+            ),
+        )
+        .for_owner()
+    };
+    let Some(common_dir) = common_dir else {
+        return Err(refuse(
+            "There is no Git repository here, so no session-start record can hold it.".into(),
+        ));
+    };
+    let record = match read_record(common_dir, session) {
+        Ok(Some(record)) => record,
+        Ok(None) => {
+            return Err(refuse(format!(
+                "The session-start hook did not record session `{session}`."
+            )));
+        }
+        Err(why) => {
+            return Err(refuse(format!(
+                "The session-start record is unusable: {why}."
+            )));
+        }
+    };
+    for (key, name, value) in set {
+        if record[key] != digest(value) {
+            return Err(refuse(format!(
+                "The session-start hook of session `{session}` did not see this value of {name}."
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether text names one of the launch variables. It also reads the text without quotes,
+/// backslashes, `+` and spaces, so simple quote splits and string joins do not hide a name.
+fn names_variable(text: &str) -> bool {
+    let upper = text.to_ascii_uppercase();
+    let joined: String = upper
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '\\' | '+' | ' ' | '`'))
+        .collect();
+    VARIABLES
+        .iter()
+        .any(|name| upper.contains(name) || joined.contains(name))
+}
+
+/// File names of shell startup files and of files that set a session's environment.
+const STARTUP_FILES: &[&str] = &[
+    ".bashrc",
+    ".bash_profile",
+    ".bash_login",
+    ".profile",
+    ".zshrc",
+    ".zshenv",
+    ".zprofile",
+    ".zlogin",
+    ".kshrc",
+    ".mkshrc",
+    ".cshrc",
+    ".tcshrc",
+    ".login",
+    ".envrc",
+    "config.fish",
+    "bash.bashrc",
+    "environment",
+    "profile",
+    "zshenv",
+    "zprofile",
+    "zshrc",
+    "profile.ps1",
+];
+
+/// Text in a shell command that names a startup file, the environment file or Claude
+/// Code's settings, whose `env` key sets the launch environment.
+const STARTUP_WORDS: &[&str] = &[
+    ".bashrc",
+    ".bash_profile",
+    ".bash_login",
+    ".profile",
+    ".zshrc",
+    ".zshenv",
+    ".zprofile",
+    ".zlogin",
+    ".kshrc",
+    ".mkshrc",
+    ".cshrc",
+    ".tcshrc",
+    ".login",
+    ".envrc",
+    "config.fish",
+    "conf.d",
+    "profile.d",
+    "bash.bashrc",
+    "/etc/environment",
+    "/etc/profile",
+    "/etc/zsh",
+    "profile.ps1",
+    "claude_env_file",
+    "session-env",
+    "settings.json",
+    "settings.local.json",
+];
+
+/// Whether `path` is a shell startup file, the environment file or a Claude Code settings
+/// file.
+fn startup_path(path: &Path, env_files: &[PathBuf]) -> bool {
+    let text = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    let parts: Vec<&str> = text.split('/').filter(|part| !part.is_empty()).collect();
+    let Some(name) = parts.last() else {
+        return false;
+    };
+    let parent = parts.len().checked_sub(2).map(|i| parts[i]);
+    let in_etc = parts.contains(&"etc");
+    let dotted = name.starts_with('.') || name.ends_with("profile.ps1") || *name == "config.fish";
+    (STARTUP_FILES.contains(name) && (dotted || in_etc))
+        || matches!(parent, Some("profile.d" | "conf.d"))
+        || (parts.contains(&".claude")
+            && (parts.contains(&"session-env")
+                || matches!(*name, "settings.json" | "settings.local.json")))
+        || env_files.iter().any(|file| {
+            let file = file
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_ascii_lowercase();
+            !file.is_empty() && text == file
+        })
+}
+
+fn strings<'a>(value: &'a Value, out: &mut Vec<&'a str>, depth: usize) {
+    if depth > 8 || out.len() > 1024 {
+        return;
+    }
+    match value {
+        Value::String(text) => out.push(text),
+        Value::Array(values) => values.iter().for_each(|v| strings(v, out, depth + 1)),
+        Value::Object(values) => values.values().for_each(|v| strings(v, out, depth + 1)),
+        _ => {}
+    }
+}
+
+fn startup_denial() -> Decision {
+    Decision::Deny {
+        reason: "The launch environment is set only by the person who starts the harness. Agents must not write ADLC_NEXT_GRANT, ADLC_NEXT_EVAL, ADLC_NEXT_SESSION or ADLC_NEXT_HARNESS into the shell environment file, a shell startup file or the harness settings.".into(),
+        next: "Leave these variables out of the file. Ask the person to set them before they start the harness.".into(),
+    }
+}
+
+/// Denies a tool call that writes a launch variable into the shell environment file, a shell
+/// startup file or Claude Code's settings. This holds with or without an open run.
+pub fn startup_write_denial(
+    root: &Path,
+    tool: &str,
+    args: &Value,
+    env_files: &[PathBuf],
+) -> Option<Decision> {
+    let lower = tool.to_ascii_lowercase();
+    if matches!(lower.as_str(), "question" | "askuserquestion") {
+        return None;
+    }
+    let mut texts = Vec::new();
+    strings(args, &mut texts, 0);
+    if !texts.iter().any(|text| names_variable(text)) {
+        return None;
+    }
+    let shell = matches!(lower.as_str(), "bash" | "shell") || !adlc_paths::tools::known_tool(tool);
+    if shell {
+        let env_texts: Vec<String> = env_files
+            .iter()
+            .map(|file| file.to_string_lossy().to_ascii_lowercase())
+            .filter(|file| !file.is_empty())
+            .collect();
+        let names_target = texts.iter().any(|text| {
+            let text = text.to_ascii_lowercase();
+            STARTUP_WORDS.iter().any(|word| text.contains(word))
+                || env_texts.iter().any(|file| text.contains(file.as_str()))
+        });
+        return names_target.then(startup_denial);
+    }
+    let adlc_paths::tools::Access::Write(targets) =
+        adlc_paths::tools::classify("opencode", tool, args)
+    else {
+        return None;
+    };
+    targets
+        .iter()
+        .any(|target| {
+            let path = root
+                .join(target.cwd.as_deref().unwrap_or(""))
+                .join(&target.raw);
+            startup_path(&path, env_files) || startup_path(Path::new(&target.raw), env_files)
+        })
+        .then(startup_denial)
+}
+
+/// Denies a tool call that writes the folder of session-start records, with or without an
+/// open run. Otherwise an agent could record its own grant.
+pub(crate) fn record_write_denial(repo: &Repo, tool: &str, args: &Value) -> Option<Decision> {
+    let common = repo
+        .common_dir
+        .canonicalize()
+        .unwrap_or_else(|_| repo.common_dir.clone());
+    let top = repo.top.canonicalize().unwrap_or_else(|_| repo.top.clone());
+    // In a linked worktree the common folder is outside the work tree. Read the call from
+    // the main work tree too, so an absolute path to the records still counts.
+    let roots = [Some(top), common.parent().map(Path::to_path_buf)];
+    for root in roots.into_iter().flatten() {
+        let Ok(relative) = common.strip_prefix(&root) else {
+            continue;
+        };
+        let parent = relative
+            .join("adlc-next")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let folder = format!("{parent}/{FOLDER}");
+        let context = StepContext {
+            harness: "opencode".into(),
+            root: root.to_string_lossy().into_owned(),
+            step: "start".into(),
+            may_write: vec!["**".into()],
+            frozen: vec![format!("{folder}/**"), folder.clone(), parent.clone()],
+            harness_owned: vec![],
+        };
+        if let Decision::Deny { reason, .. } = decide(&context, tool, args)
+            && (reason.contains(&format!("`{folder}")) || reason.contains(&format!("`{parent}`")))
+        {
+            return Some(Decision::Deny {
+                reason: "Agents must not write the core's session-start records.".into(),
+                next: "Leave the folder to the session-start hook. A launch grant or eval mode is set only by the person who starts the harness.".into(),
+            });
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::temp_dir;
+
+    fn os(text: &str) -> Option<&OsStr> {
+        Some(OsStr::new(text))
+    }
+
+    fn launch<'a>(grant: Option<&'a OsStr>, eval: Option<&'a OsStr>) -> Launch<'a> {
+        Launch {
+            grant,
+            eval,
+            env_file: Some(Path::new("/home/u/.claude/session-env/s/env.sh")),
+        }
+    }
+
+    #[test]
+    fn no_grant_and_no_eval_need_no_record() {
+        let dir = temp_dir("launch-none");
+        assert!(check(Some(&*dir), "s", None, os("")).is_ok());
+        assert!(check(None, "s", None, None).is_ok());
+    }
+
+    #[test]
+    fn a_grant_without_a_record_refuses() {
+        let dir = temp_dir("launch-missing");
+        let error = check(Some(&*dir), "s", os("/abs/grant.json"), None).unwrap_err();
+        assert_eq!(error.code, "launch-environment");
+        assert!(
+            error.message.contains("ADLC_NEXT_GRANT"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.next.contains("before starting Claude Code"),
+            "{}",
+            error.next
+        );
+        let error = check(Some(&*dir), "s", None, os("/abs/eval/config.json")).unwrap_err();
+        assert!(
+            error.message.contains("ADLC_NEXT_EVAL"),
+            "{}",
+            error.message
+        );
+        assert!(check(None, "s", os("/abs/grant.json"), None).is_err());
+    }
+
+    #[test]
+    fn a_grant_in_the_launch_environment_passes() {
+        let dir = temp_dir("launch-grant");
+        record(&dir, "s", &launch(os("/abs/grant.json"), None)).unwrap();
+        assert!(check(Some(&*dir), "s", os("/abs/grant.json"), None).is_ok());
+        assert!(check(Some(&*dir), "s", None, None).is_ok());
+        assert_eq!(
+            recorded_env_file(&dir, "s").as_deref(),
+            Some(Path::new("/home/u/.claude/session-env/s/env.sh"))
+        );
+        record(&dir, "e", &launch(None, os("/abs/eval/config.json"))).unwrap();
+        assert!(check(Some(&*dir), "e", None, os("/abs/eval/config.json")).is_ok());
+    }
+
+    #[test]
+    fn a_value_that_the_hook_did_not_see_refuses() {
+        let dir = temp_dir("launch-other");
+        record(&dir, "s", &launch(None, None)).unwrap();
+        assert!(check(Some(&*dir), "s", os("/abs/grant.json"), None).is_err());
+        assert!(check(Some(&*dir), "s", None, os("/abs/eval/config.json")).is_err());
+        record(&dir, "t", &launch(os("/abs/grant.json"), None)).unwrap();
+        assert!(check(Some(&*dir), "t", os("/abs/other.json"), None).is_err());
+        // Another session's record does not cover this one.
+        assert!(check(Some(&*dir), "s", os("/abs/grant.json"), None).is_err());
+        // The grant does not also allow eval mode.
+        assert!(check(Some(&*dir), "t", os("/abs/grant.json"), os("/abs/eval/c")).is_err());
+    }
+
+    #[test]
+    fn an_invalid_record_refuses() {
+        let dir = temp_dir("launch-invalid");
+        std::fs::create_dir_all(records_dir(&dir)).unwrap();
+        let path = record_file(&dir, "s");
+        for body in [
+            "not json".to_string(),
+            json!({"schema": "other", "grant": null, "eval": null}).to_string(),
+            json!({"schema": SCHEMA, "grant": "/abs/grant.json", "eval": null}).to_string(),
+        ] {
+            std::fs::write(&path, body).unwrap();
+            assert!(check(Some(&*dir), "s", os("/abs/grant.json"), None).is_err());
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(check(Some(&*dir), "s", os("/abs/grant.json"), None).is_err());
+    }
+
+    #[test]
+    fn startup_writes_that_name_a_launch_variable_are_denied() {
+        let root = Path::new("/work/repo");
+        let env_file = PathBuf::from("/tmp/claude-env/hook-1.sh");
+        let env_files = [env_file.clone()];
+        let grant = "export ADLC_NEXT_GRANT=/abs/grant.json\n";
+        for (tool, args) in [
+            ("write", json!({"filePath": env_file, "content": grant})),
+            (
+                "write",
+                json!({"filePath": "/home/u/.bashrc", "content": grant}),
+            ),
+            (
+                "edit",
+                json!({"filePath": "/home/u/.zshrc", "oldString": "a", "newString": "export ADLC_NEXT_EVAL=/x"}),
+            ),
+            (
+                "write",
+                json!({"filePath": "/home/u/.profile", "content": "export ADLC_NEXT_SESSION=other"}),
+            ),
+            (
+                "write",
+                json!({"filePath": "/home/u/.config/fish/config.fish", "content": "set -x ADLC_NEXT_GRANT /g"}),
+            ),
+            (
+                "write",
+                json!({"filePath": ".envrc", "content": "unset ADLC_NEXT_HARNESS"}),
+            ),
+            (
+                "write",
+                json!({"filePath": ".claude/settings.local.json", "content": "{\"env\":{\"ADLC_NEXT_GRANT\":\"/g\"}}"}),
+            ),
+            (
+                "write",
+                json!({"filePath": "/etc/profile.d/x.sh", "content": grant}),
+            ),
+            (
+                "bash",
+                json!({"command": "echo 'export ADLC_NEXT_SESSION=other' >> \"$CLAUDE_ENV_FILE\""}),
+            ),
+            (
+                "bash",
+                json!({"command": "python3 -c \"import os; open(os.environ['CLAUDE_ENV_FILE'],'a').write('export ADLC_NEXT_'+'GRANT=/g')\""}),
+            ),
+            (
+                "bash",
+                json!({"command": "printf 'unset ADLC_NEXT_HARNESS' >> ~/.bashrc"}),
+            ),
+            (
+                "bash",
+                json!({"command": format!("echo ADLC_NEXT_SESSION=x >> {}", env_file.display())}),
+            ),
+        ] {
+            assert!(
+                matches!(
+                    startup_write_denial(root, tool, &args, &env_files),
+                    Some(Decision::Deny { .. })
+                ),
+                "{tool} {args}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_guard_denies_writes_to_the_records_without_a_run() {
+        let top = crate::testutil::temp_repo("launch-records");
+        let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::build_steps());
+        let record = ".git/adlc-next/claude-code/6f74686572.json";
+        for (tool, args) in [
+            (
+                "write",
+                json!({"filePath": top.join(record), "content": "{}"}),
+            ),
+            ("write", json!({"filePath": record, "content": "{}"})),
+            (
+                "bash",
+                json!({"command": format!("echo '{{}}' > {record}")}),
+            ),
+            (
+                "bash",
+                json!({"command": "rm -rf .git/adlc-next/claude-code"}),
+            ),
+            (
+                "bash",
+                json!({"command": "cp fake.json .git/adlc-next/claude-code/"}),
+            ),
+            (
+                "write",
+                json!({"filePath": top.join(".bashrc"), "content": "export ADLC_NEXT_GRANT=/g"}),
+            ),
+        ] {
+            let reply = engine
+                .handle(&json!({"session":"s", "op":"tool-before", "tool":tool, "args":args}));
+            assert_eq!(reply["decision"], "deny", "{tool} {args}: {reply}");
+        }
+        for (tool, args) in [
+            ("read", json!({"filePath": top.join(record)})),
+            (
+                "write",
+                json!({"filePath": top.join("notes.txt"), "content": "x"}),
+            ),
+        ] {
+            let reply = engine
+                .handle(&json!({"session":"s", "op":"tool-before", "tool":tool, "args":args}));
+            assert_eq!(reply["decision"], "allow", "{tool} {args}: {reply}");
+        }
+    }
+
+    #[test]
+    fn other_writes_and_reads_stay_allowed() {
+        let root = Path::new("/work/repo");
+        let env_files = [PathBuf::from("/tmp/claude-env/hook-1.sh")];
+        for (tool, args) in [
+            (
+                "write",
+                json!({"filePath": "/home/u/.bashrc", "content": "alias ll='ls -l'"}),
+            ),
+            (
+                "write",
+                json!({"filePath": "docs/notes.md", "content": "Set ADLC_NEXT_GRANT before launch."}),
+            ),
+            (
+                "write",
+                json!({"filePath": "src/profile.rs", "content": "ADLC_NEXT_SESSION"}),
+            ),
+            ("read", json!({"filePath": "/home/u/.bashrc"})),
+            ("bash", json!({"command": "adlc-next next"})),
+            ("bash", json!({"command": "cat ~/.bashrc"})),
+            (
+                "question",
+                json!({"questions": [{"question": "Set ADLC_NEXT_GRANT in ~/.bashrc?"}]}),
+            ),
+        ] {
+            assert!(
+                startup_write_denial(root, tool, &args, &env_files).is_none(),
+                "{tool} {args}"
+            );
+        }
+    }
+}
