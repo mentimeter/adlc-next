@@ -5387,6 +5387,8 @@ name.
 - `unmapped` lists `{field, reason, next}` for each missing `model` or `agent`. When both map, `unmapped` is `null`.
 - The agent repairs the named mapping before it dispatches. The one exception is the model entry without
   `modelPerDispatch`, below.
+- Without a `harness` report, as in the plain CLI, `dispatch` also has `selfDispatch`: `No harness agents: act as the
+  <role> yourself, or start a subagent with this brief.` With a report, `selfDispatch` is absent.
 - Without `modelPerDispatch`, `gatewayModel` and `model` are `null`, with an explicit unmapped-model entry. There is
   no silent default.
   - The entry's next action is not a repair. The agent dispatches without a model, and the harness uses its own model.

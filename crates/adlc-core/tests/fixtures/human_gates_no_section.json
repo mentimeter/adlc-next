@@ -207,6 +207,7 @@
         "gatewayModel": null,
         "model": null,
         "role": "planner",
+        "selfDispatch": "No harness agents: act as the planner yourself, or start a subagent with this brief.",
         "title": "plan · planner",
         "unmapped": [
           {
