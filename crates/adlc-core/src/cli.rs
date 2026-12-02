@@ -204,10 +204,21 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         if explicit_session || run_id.is_some() {
             return Err(usage(LEARN_FORM));
         }
-        let (propose, retire, open_pr, statement, window) = learn_args(&rest)?;
-        // No eval setup, no engine, no run lock and no model. The report and a dry run of
-        // propose write nothing; --open-pr writes only through the host API.
-        let reply = if retire {
+        // `learn export` takes no flag. Every other form goes through `learn_args`.
+        let export = rest.first().is_some_and(|sub| sub == "export");
+        if export && rest.len() > 1 {
+            return Err(usage(LEARN_FORM));
+        }
+        let (propose, retire, open_pr, statement, window) = if export {
+            (false, false, false, None, learn_window())
+        } else {
+            learn_args(&rest)?
+        };
+        // No eval setup, no engine, no run lock and no model. The report, the export and a dry
+        // run of propose write nothing; --open-pr writes only through the host API.
+        let reply = if export {
+            crate::learn::export::export(&cwd).unwrap_or_else(|refusal| refusal.to_json())
+        } else if retire {
             crate::learn::propose::GitHubHost::from_env(&cwd)
                 .and_then(|host| {
                     let options = crate::learn::retire::Options {
@@ -1145,7 +1156,18 @@ impl crate::approve::Confirm for TerminalConfirm {
 }
 
 const STATS_FORM: &str = "Use adlc-next stats [--json], without --session or --run.";
-const LEARN_FORM: &str = "Use adlc-next learn report [--days N] [--runs N], adlc-next learn propose [--days N] [--runs N] [--open-pr] [--statement FILE], or adlc-next learn propose --retire [--open-pr] [--statement FILE], without --session or --run.";
+const LEARN_FORM: &str = "Use adlc-next learn report [--days N] [--runs N], adlc-next learn propose [--days N] [--runs N] [--open-pr] [--statement FILE], adlc-next learn propose --retire [--open-pr] [--statement FILE], or adlc-next learn export, without --session or --run.";
+
+/// The default window of `learn`, ending now.
+fn learn_window() -> crate::learn::Window {
+    crate::learn::Window {
+        days: crate::learn::DEFAULT_DAYS,
+        runs: crate::learn::DEFAULT_RUNS,
+        now: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |time| time.as_secs()),
+    }
+}
 
 /// The subcommand, `--retire`, `--open-pr`, `--statement` and the window of `learn`. Each flag
 /// at most once, each number a whole number above 0. Only `propose` takes `--retire`,
@@ -1164,13 +1186,7 @@ fn learn_args(
     ),
     Usage,
 > {
-    let mut window = crate::learn::Window {
-        days: crate::learn::DEFAULT_DAYS,
-        runs: crate::learn::DEFAULT_RUNS,
-        now: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |time| time.as_secs()),
-    };
+    let mut window = learn_window();
     let Some((sub, rest)) = args.split_first() else {
         return Err(usage(LEARN_FORM));
     };
