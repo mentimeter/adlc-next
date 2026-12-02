@@ -136,6 +136,56 @@ fn bound(value: &Value) -> Result<Bound<'_>, Refusal> {
     })
 }
 
+/// Runs git and returns its raw output, or why it failed.
+fn raw_git(top: &Path, args: &[&str]) -> Result<Vec<u8>, &'static str> {
+    let out = crate::git::git_input(top, args, &[]).map_err(|_| "git-unavailable")?;
+    if !out.status.success() {
+        return Err("git-failed");
+    }
+    Ok(out.stdout)
+}
+
+/// A file of the pull request head: `Ok(None)` when it is deleted. Only a regular file with
+/// mode 100644 and UTF-8 contents passes, as the learn job writes; the statement digest holds
+/// no mode, so another mode is refused.
+fn head_file(top: &Path, head: &str, path: &str) -> Result<Option<String>, &'static str> {
+    let listing = raw_git(top, &["ls-tree", "-z", head, "--", path])?;
+    let listing = String::from_utf8(listing).map_err(|_| "path-not-utf8")?;
+    let Some(entry) = listing.split('\0').find(|entry| !entry.is_empty()) else {
+        return Ok(None);
+    };
+    let (meta, name) = entry.split_once('\t').ok_or("unreadable")?;
+    if name != path {
+        return Ok(None);
+    }
+    let mut fields = meta.split(' ');
+    let (Some("100644"), Some("blob"), Some(object)) =
+        (fields.next(), fields.next(), fields.next())
+    else {
+        return Err("not-a-100644-file");
+    };
+    let bytes = raw_git(top, &["cat-file", "blob", object])?;
+    String::from_utf8(bytes).map(Some).map_err(|_| "not-utf8")
+}
+
+/// The `gh attestation verify` command that checks the signature: the learn workflow of this
+/// repository, run from the default branch on a GitHub-hosted runner.
+fn signature_check(top: &Path, statement: &Path) -> String {
+    // The same default branch that learn propose names as the pull request base.
+    let default = match adlc_evidence::default_base(top) {
+        Ok(adlc_evidence::DefaultBase::Found(reference)) => {
+            super::propose::base_branch(top, reference)
+        }
+        _ => None,
+    }
+    .unwrap_or_else(|| "DEFAULT_BRANCH".to_string());
+    format!(
+        "gh attestation verify {} --repo OWNER/REPO --signer-workflow OWNER/REPO/{} --source-ref refs/heads/{default} --deny-self-hosted-runners",
+        statement.display(),
+        ci::WORKFLOW_PATH
+    )
+}
+
 /// Checks that the statement at `statement` binds the pull request whose head is `head`.
 pub fn verify(cwd: &Path, statement: &Path, head: &str) -> Result<Value, Refusal> {
     let (stored, value) = read_statement(statement)?;
@@ -177,7 +227,8 @@ pub fn verify(cwd: &Path, statement: &Path, head: &str) -> Result<Value, Refusal
             "The ledger {LEDGER_PATH} of the base does not match the statement."
         )));
     }
-    let changed = crate::git::git(
+    // A submodule pointer counts as a change whatever the config says, and then refuses below.
+    let changed = raw_git(
         top,
         &[
             "diff",
@@ -186,17 +237,19 @@ pub fn verify(cwd: &Path, statement: &Path, head: &str) -> Result<Value, Refusal
             "--no-renames",
             "--no-ext-diff",
             "--no-textconv",
+            "--ignore-submodules=none",
             bound.base,
             &head,
             "--",
         ],
     )
-    .map_err(|_| input_refusal(format!("Cannot compare {head} with its base.")))?;
+    .and_then(|bytes| String::from_utf8(bytes).map_err(|_| "path-not-utf8"))
+    .map_err(|why| refusal(format!("Cannot list the files of {head} ({why}).")))?;
     let mut files: BTreeMap<String, Option<String>> = BTreeMap::new();
     for path in changed.split('\0').filter(|path| !path.is_empty()) {
-        let text = base_file(top, &head, path).map_err(|why| {
+        let text = head_file(top, &head, path).map_err(|why| {
             refusal(format!(
-                "{path} in the pull request is not a regular text file ({why})."
+                "{path} in the pull request is not a regular UTF-8 file with mode 100644 ({why})."
             ))
         })?;
         files.insert(path.to_string(), text);
@@ -208,7 +261,12 @@ pub fn verify(cwd: &Path, statement: &Path, head: &str) -> Result<Value, Refusal
     }
     // The owner can opt out of signing. Then the binding holds, but nothing proves where the
     // statement came from, so the pull request is not verified.
-    let workflow = base_file(top, bound.base, ci::WORKFLOW_PATH).unwrap_or(None);
+    let workflow = base_file(top, bound.base, ci::WORKFLOW_PATH).map_err(|why| {
+        refusal(format!(
+            "Cannot read {} of the base ({why}), so whether the learn job signs is unknown.",
+            ci::WORKFLOW_PATH
+        ))
+    })?;
     if workflow.as_deref().is_some_and(ci::unsigned_by_choice) {
         return Err(Refusal::new(
             "learn-unsigned",
@@ -230,11 +288,7 @@ pub fn verify(cwd: &Path, statement: &Path, head: &str) -> Result<Value, Refusal
         "tool": value["predicate"]["tool"],
         "signature": {
             "checked": false,
-            "check": format!(
-                "gh attestation verify {} --repo OWNER/REPO --signer-workflow OWNER/REPO/{}",
-                statement.display(),
-                ci::WORKFLOW_PATH
-            ),
+            "check": signature_check(top, statement),
         },
     }))
 }

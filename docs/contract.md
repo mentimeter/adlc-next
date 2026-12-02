@@ -3904,7 +3904,8 @@ The safety check reads the workflow text. `init` writes a file that passes it, a
 | `token` | No secret other than `GITHUB_TOKEN` |
 | `credentials` | Each `actions/checkout` sets `persist-credentials: false`. An auth header goes to one git command with `git -c`, never into the git config, and no credential helper is stored |
 | `bounds` | Top-level `concurrency` with `cancel-in-progress: false`, and `timeout-minutes` on each job |
-| `signing` | A signing job has no `run:` step. Its only actions are `actions/download-artifact` and `actions/attest-build-provenance` |
+| `structure` | A job has no flow mapping or flow sequence (except `needs: [...]`), explicit key, anchor, alias, tag or merge key outside scripts. No job has a job-level `uses:`, `secrets:`, `container:` or `services:` |
+| `signing` | A signing job has no `run:` step. Its only actions are `actions/download-artifact` and `actions/attest-build-provenance`. Its download sets no `run-id`, `repository` or `github-token` |
 | `unsigned` | A signing job uses `actions/attest-build-provenance`, or the file holds the unsigned mark. Not both |
 
 - The learn job asks for `contents: write`, `pull-requests: write` and `issues: write`, which `--open-pr` needs.
@@ -4083,14 +4084,17 @@ A reviewer checks a learn pull request in three steps:
 
 1. Download the artifact `adlc-next-learn` of the run that opened the pull request.
 2. Check the signature: `gh attestation verify FILE --repo OWNER/REPO --signer-workflow
-   OWNER/REPO/.github/workflows/adlc-learn.yml`. This proves that the learn workflow of this repository wrote the file.
+   OWNER/REPO/.github/workflows/adlc-learn.yml --source-ref refs/heads/<default branch> --deny-self-hosted-runners`.
+   This proves that the learn workflow of the default branch wrote the file on a GitHub-hosted runner. Without
+   `--source-ref`, a workflow that someone edited on another branch would also pass.
 3. Fetch the head, such as with `git fetch origin pull/<number>/head`, and run
    `adlc-next learn verify --statement FILE --head FETCH_HEAD`. Then compare `branch` in the reply with the branch of
    the pull request.
 
 `learn verify` does not check the signature. Step 2 does. When the workflow file of the base holds the unsigned mark,
 there is no signature to check. Then `learn verify` runs the checks below and still refuses `learn-unsigned` (exit 1):
-the binding holds, but the pull request is not verified. Each check below must hold, or the command refuses
+the binding holds, but the pull request is not verified. A workflow file of the base that cannot be read refuses
+`learn-verify`. Each check below must hold, or the command refuses
 `learn-verify` and exits 1:
 
 | Check | Rule |
@@ -4100,12 +4104,21 @@ the binding holds, but the pull request is not verified. Each check below must h
 | Proposal | `predicate.proposal` is not `null`, and its branch starts with `adlc-learn/` |
 | Base | `REV` is a commit with exactly one parent, and that parent is `predicate.base` |
 | Ledger | The SHA-256 of the ledger text of the base, or `null` without a ledger, equals `predicate.ledger` |
-| Files | Each path that changes from the base to `REV` maps to its contents at `REV`, or `null` when deleted. The SHA-256 of that JSON object equals `predicate.proposal.files` |
+| Files | Each path that changes from the base to `REV`, submodule pointers included, maps to its contents at `REV`, or `null` when deleted. Each file at `REV` is a regular file with mode `100644` and UTF-8 contents. The SHA-256 of that JSON object equals `predicate.proposal.files` |
 
 The reply has these fields:
 
 - `ok`, `statementDigest`, `base`, `head`, `branch`, `inputDigest`, `files` (the count of changed paths) and `tool`.
-- `signature`: `{checked: false, check}`. `check` is the `gh attestation verify` command of step 2.
+- `signature`: `{checked: false, check}`. `check` is the `gh attestation verify` command of step 2, with the default
+  branch filled in.
+
+What the check does not prove:
+
+- The signature proves which job wrote the statement. It does not prove that the inputs of the job were sound.
+- The statement binds a base and a head, not a pull request number. An older signed proposal on an older base still
+  verifies, so compare `base` with the default branch and `branch` with the pull request.
+- The head can change after the check. Merge with `gh pr merge --match-head-commit <head>`, so the merge refuses
+  another head.
 
 A missing flag, a repeated flag or any other argument exits 2.
 

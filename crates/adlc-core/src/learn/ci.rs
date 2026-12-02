@@ -162,6 +162,10 @@ pub enum Problem {
     /// A signing job that runs a script or an action other than the artifact download and
     /// the attestation.
     Signing,
+    /// A job holds YAML that the line-based check cannot read safely (flow style, explicit
+    /// keys, anchors, aliases, tags or merge keys), or a reusable workflow, `secrets`, a
+    /// container or services.
+    Structure,
     /// No job signs the learn statements, and the workflow lacks the unsigned mark. Or it has
     /// both the mark and a signing job.
     Unsigned,
@@ -178,6 +182,7 @@ impl Problem {
             Self::Credentials => "credentials",
             Self::Bounds => "bounds",
             Self::Signing => "signing",
+            Self::Structure => "structure",
             Self::Unsigned => "unsigned",
         }
     }
@@ -199,6 +204,9 @@ impl Problem {
             }
             Self::Signing => {
                 "the signing job runs a script or an action other than download-artifact and attest-build-provenance"
+            }
+            Self::Structure => {
+                "a job uses YAML the check cannot read, a reusable workflow, secrets, a container or services"
             }
             Self::Unsigned => {
                 "no job signs the learn statements with an artifact attestation, and the file lacks the unsigned mark, or it has both"
@@ -232,8 +240,12 @@ struct Job {
     scopes: Vec<(String, String)>,
     /// Whether a `run:` key appears anywhere in the job.
     runs: bool,
-    /// The `uses:` values of the job.
+    /// The `uses:` values of the steps.
     uses: Vec<String>,
+    /// Every key of the job outside scripts.
+    keys: Vec<String>,
+    /// A line that the line-based check cannot read safely, or a job-level key it refuses.
+    unreadable: bool,
 }
 
 impl Job {
@@ -244,33 +256,79 @@ impl Job {
     }
 }
 
+/// Job keys that run code the check does not see: a reusable workflow, its secrets, a
+/// container and service containers.
+const JOB_KEYS_REFUSED: &[&str] = &["uses", "secrets", "container", "services"];
+
+/// Whether a line of a job hides structure from the line-based check: a flow mapping or
+/// sequence, an explicit key, an anchor, an alias, a tag or a merge key.
+fn hides_structure(entry: &str) -> bool {
+    let body = entry.trim_start().trim_start_matches("- ").trim_start();
+    if body.starts_with(['{', '[', '?', ':', '&', '*', '!', '|', '>']) {
+        return true;
+    }
+    let Some(name) = key(body) else {
+        // A plain list item, such as a path under `path: |`, holds no structure.
+        return false;
+    };
+    let value = value(body);
+    name == "<<"
+        || value.starts_with(['&', '*', '!'])
+        || (value.starts_with('{') && value != "{}")
+        || (value.starts_with('[') && name != "needs")
+}
+
 /// The jobs of the `jobs:` block at `at`.
 fn jobs_of(lines: &[&str], at: usize) -> Vec<Job> {
     let inner = block(lines, at);
     let job_level = inner.first().map_or(0, |(level, _)| *level);
     let mut jobs: Vec<Job> = Vec::new();
     let mut in_permissions = false;
+    // The level of the `run:` or block scalar key whose script lines follow.
+    let mut script: Option<usize> = None;
     for (level, entry) in &inner {
+        if let Some(at) = script {
+            if *level > at {
+                continue;
+            }
+            script = None;
+        }
         if *level == job_level {
-            jobs.push(Job::default());
+            // A job name is a plain key with no value.
+            jobs.push(Job {
+                unreadable: key(entry).is_none() || !value(entry).is_empty(),
+                ..Job::default()
+            });
             in_permissions = false;
             continue;
         }
         let Some(job) = jobs.last_mut() else { continue };
-        if *level == job_level + 2 {
-            in_permissions = key(entry) == Some("permissions");
-            if key(entry) == Some("timeout-minutes") {
-                job.timed = !value(entry).is_empty();
-            }
-        } else if in_permissions && let Some(scope) = key(entry) {
-            job.scopes
-                .push((scope.to_string(), value(entry).to_string()));
+        if hides_structure(entry) {
+            job.unreadable = true;
         }
-        match key(entry) {
+        let name = key(entry);
+        let inline = value(entry);
+        // A block scalar, such as `run: |` or `path: |`, holds text, not keys.
+        if inline.starts_with(['|', '>']) {
+            script = Some(*level);
+        }
+        if *level == job_level + 2 {
+            in_permissions = name == Some("permissions");
+            if name == Some("timeout-minutes") {
+                job.timed = !inline.is_empty();
+            }
+            if name.is_some_and(|name| JOB_KEYS_REFUSED.contains(&name)) {
+                job.unreadable = true;
+            }
+        } else if in_permissions && let Some(scope) = name {
+            job.scopes.push((scope.to_string(), inline.to_string()));
+        }
+        if let Some(name) = name {
+            job.keys.push(name.to_string());
+        }
+        match name {
             Some("run") => job.runs = true,
-            Some("uses") => job
-                .uses
-                .push(value(entry).trim_matches(['\'', '"']).to_string()),
+            Some("uses") => job.uses.push(inline.trim_matches(['\'', '"']).to_string()),
             _ => {}
         }
     }
@@ -443,6 +501,9 @@ pub fn check(text: &str) -> Result<(), Problem> {
         return Err(Problem::Permissions);
     }
     let jobs = jobs.unwrap_or_default();
+    if jobs.iter().any(|job| job.unreadable) {
+        return Err(Problem::Structure);
+    }
     // Only a job with exactly the signing scopes may hold the OIDC token. So the job that runs
     // adlc-next and writes the pull request never can.
     let signing_scopes =
@@ -466,7 +527,13 @@ pub fn check(text: &str) -> Result<(), Problem> {
                 .iter()
                 .any(|prefix| action.starts_with(prefix))
         });
-        if job.runs || !allowed {
+        // The download takes no other run, repository or token, so the job signs only what
+        // this run's learn job uploaded.
+        let elsewhere = job
+            .keys
+            .iter()
+            .any(|key| ["run-id", "repository", "github-token"].contains(&key.as_str()));
+        if job.runs || !allowed || elsewhere {
             return Err(Problem::Signing);
         }
     }

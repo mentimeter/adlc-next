@@ -853,6 +853,61 @@ fn learn_verify_binds_the_statement_to_the_pull_request() {
         refused(&repo, &retire_statement, &other_head),
         "learn-verify"
     );
+    // A mode change, a submodule pointer or bytes that are not UTF-8 are not in the files
+    // digest, so each is refused.
+    let tweak = |change: &dyn Fn(&Path)| {
+        let dir = &repo.dir;
+        let base = git(dir, &["rev-parse", "HEAD"]);
+        for (path, text) in &draft.files {
+            std::fs::write(dir.join(path), text).unwrap();
+        }
+        for path in &draft.deleted {
+            std::fs::remove_file(dir.join(path)).unwrap();
+        }
+        git(dir, &["add", "-A"]);
+        change(dir);
+        git(
+            dir,
+            &["commit", "--quiet", "-m", "Tweaked learn pull request"],
+        );
+        let tweaked = git(dir, &["rev-parse", "HEAD"]);
+        git(dir, &["reset", "--quiet", "--hard", &base]);
+        tweaked
+    };
+    let ledger = propose::LEDGER_PATH;
+    let executable = tweak(&|dir| {
+        git(dir, &["update-index", "--chmod=+x", ledger]);
+    });
+    assert_eq!(
+        refused(&repo, &retire_statement, &executable),
+        "learn-verify"
+    );
+    let gitlink = tweak(&|dir| {
+        let commit = git(dir, &["rev-parse", "HEAD"]);
+        git(
+            dir,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{commit},vendor/x"),
+            ],
+        );
+    });
+    git(&repo.dir, &["config", "diff.ignoreSubmodules", "all"]);
+    assert_eq!(refused(&repo, &retire_statement, &gitlink), "learn-verify");
+    git(&repo.dir, &["config", "--unset", "diff.ignoreSubmodules"]);
+    let latin1 = tweak(&|dir| {
+        std::fs::write(dir.join("a/x.txt"), b"caf\xe9\n").unwrap();
+        git(dir, &["add", "a/x.txt"]);
+    });
+    assert_eq!(refused(&repo, &retire_statement, &latin1), "learn-verify");
+    assert!(
+        verified["signature"]["check"]
+            .as_str()
+            .unwrap()
+            .contains("--source-ref refs/heads/master --deny-self-hosted-runners")
+    );
     // And a commit that is not on the statement's base.
     let base_parent = git(&repo.dir, &["rev-parse", "HEAD~1"]);
     assert_eq!(

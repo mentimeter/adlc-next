@@ -1741,6 +1741,7 @@ pub const SPECS: &[Spec] = &[
                     "credentials",
                     "bounds",
                     "signing",
+                    "structure",
                     "unsigned",
                 ]),
             ),
