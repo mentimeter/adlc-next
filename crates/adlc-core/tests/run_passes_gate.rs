@@ -2469,6 +2469,23 @@ fn late_codeowners_change_asks_a_person_without_a_second_opinion() {
     assert_ne!(packet["step"], "second-opinion", "{packet}");
 }
 
+/// Checks that HEAD is the core's decision record commit, which changes only the record, and
+/// returns its parent: the head that the run's checks covered.
+fn record_parent(run: &Run) -> String {
+    assert_eq!(
+        git(&run.repo.0, &["log", "-1", "--format=%s", "HEAD"]),
+        adlc_core::decision_record::COMMIT_MESSAGE
+    );
+    assert_eq!(
+        git(
+            &run.repo.0,
+            &["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]
+        ),
+        adlc_core::decision_record::path(&run.id)
+    );
+    git(&run.repo.0, &["rev-parse", "HEAD^"])
+}
+
 #[test]
 fn real_run_passes_verify_in_enforce_mode() {
     if fixture::isolated("real_run_passes_verify_in_enforce_mode") {
@@ -2476,6 +2493,8 @@ fn real_run_passes_verify_in_enforce_mode() {
     }
     let run = Run::build_open();
     run.finish(false);
+    // The finish commits the decision record on top of the checked head.
+    let checked = record_parent(&run);
     let chain = run.chain();
     assert_eq!(
         chain
@@ -2508,11 +2527,17 @@ fn real_run_passes_verify_in_enforce_mode() {
         assert_eq!(st.predicate.tool.version, adlc_core::version());
         if st.predicate.step != "plan-approval" {
             assert_eq!(st.predicate.signals, ["unclear-request"]);
+            // The checked steps cover the checked head; the certificate covers the record too.
+            let head = if st.predicate.step == "certificate" {
+                "HEAD"
+            } else {
+                checked.as_str()
+            };
             assert_eq!(
                 st.subject[0].digest,
                 adlc_evidence::subject(
                     &run.repo.0,
-                    "HEAD",
+                    head,
                     Some(adlc_evidence::Change {
                         base: &run.base,
                         run: &run.id
@@ -4703,7 +4728,12 @@ fn review_reopens_on_only_the_diff_since_its_pass() {
     let state = adlc_review::state::load(&run.dir()).unwrap().unwrap();
     assert_eq!(state.round, 3);
     assert_eq!(state.from, reviewed);
-    assert_eq!(state.to, git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]));
+    // The finish commits the decision record on top of the reviewed head.
+    let checked = record_parent(&run);
+    assert_eq!(
+        state.to,
+        git(&run.repo.0, &["rev-parse", &format!("{checked}^{{tree}}")])
+    );
     assert_eq!(
         std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
         format!("{final_head}\n")
@@ -5140,6 +5170,10 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     }
     let finished = run.call(&["done"]);
     assert!(finished["step"].is_null(), "{finished}");
+    // The finish commits the decision record on top of the checked head. The certificate and
+    // the pull request hold that commit.
+    assert_eq!(record_parent(&run), certified);
+    let certified = git(&run.repo.0, &["rev-parse", "HEAD"]);
     std::fs::write(
         run.dir().join("pull-request.json"),
         json!({"schema":"adlc.pull-request/1","number":7,"url":"https://github.com/example/project/pull/7","headRef":"main","headSha":certified}).to_string(),
@@ -5520,6 +5554,10 @@ fn remote_reopen_binds_to_the_certificate_and_items_and_acts_once() {
     }
     let finished = run.call(&["done"]);
     assert!(finished["step"].is_null(), "{finished}");
+    // The finish commits the decision record on top of the checked head. The certificate and
+    // the pull request hold that commit.
+    assert_eq!(record_parent(&run), certified);
+    let certified = git(&run.repo.0, &["rev-parse", "HEAD"]);
     std::fs::write(
         run.dir().join("pull-request.json"),
         json!({"schema":"adlc.pull-request/1","number":7,"url":"https://github.com/example/project/pull/7","headRef":"change","headSha":certified}).to_string(),

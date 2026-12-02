@@ -435,10 +435,41 @@ pub const SPECS: &[Spec] = &[
             opt("stoppedAt", Ty::Count),
             // The open step when the run stopped. Older stopped runs have none.
             opt("stoppedStep", Ty::NonEmptyStr),
+            // The run state's `decisionRecord`: the record that the core last wrote.
+            opt("decisionRecord", Ty::Obj),
             // The record's `decisions` list.
             req("expect", Ty::List),
+            // The `sha256:` digest of the record's exact bytes, as `decisionRecord` keeps it.
+            opt("sha256", Ty::NonEmptyStr),
         ],
         check: |v| {
+            if let Some(written) = v.get("decisionRecord") {
+                check_fields(
+                    written,
+                    &[
+                        req("commit", Ty::NonEmptyStr),
+                        req("sha256", Ty::NonEmptyStr),
+                    ],
+                    "decisionRecord",
+                )?;
+            }
+            for digest in [
+                v.get("sha256"),
+                v.get("decisionRecord").map(|w| &w["sha256"]),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let hex = digest.as_str().and_then(|d| d.strip_prefix("sha256:"));
+                if !hex.is_some_and(|hex| {
+                    hex.len() == 64
+                        && hex
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                }) {
+                    return Err("A record digest is `sha256:` and 64 lowercase hex digits.".into());
+                }
+            }
             if v.get("stopped").is_none()
                 && (v.get("stoppedAt").is_some() || v.get("stoppedStep").is_some())
             {

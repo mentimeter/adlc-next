@@ -974,6 +974,7 @@ impl Engine {
         let recovered = matches!(op, "next" | "done" | "answer")
             && crate::test_command::recover(&repo, &mut st).map_err(logged)?;
         let original = st.clone();
+        let was_open = original.status == RunStatus::Open;
         if let Some(harness) = harness {
             st.harness_base_gateway = adapter::harness_base_gateway(&harness);
             st.harness = Some(harness.to_value());
@@ -1223,6 +1224,9 @@ impl Engine {
             self.add_session_title(&mut reply, &st, &repo, &session, settings.as_ref());
         }
         notifications.persist(&repo, &dir, &mut st, req, &mut reply, adopted)?;
+        if was_open && st.status == RunStatus::Stopped {
+            crate::decision_record::after_stop(&repo, &mut st);
+        }
         if op == "done" && reply["ok"] == false {
             self.reoffer_after_refusal(&dir, &st, &repo);
         }
@@ -2105,6 +2109,7 @@ impl Engine {
                 refused_replies: Vec::new(),
                 stopped_at: None,
                 stopped_step: None,
+                decision_record: None,
                 team_review_skip: None,
                 refreeze: None,
                 asked: BTreeMap::new(),
@@ -2370,6 +2375,35 @@ impl Engine {
 
     /// Records the process group of each check command in the run folder. A
     /// group that a killed core left behind ends before the check (§13).
+    /// Commits the decision record of a finishing run with decisions, and logs the write.
+    /// Returns the new commit, if the core made one.
+    fn write_decision_record(
+        st: &mut RunState,
+        repo: &Repo,
+        dir: &Path,
+    ) -> Result<Option<crate::decision_record::Commit>, Refusal> {
+        if st.eval || !crate::decision_record::has_entries(st) {
+            return Ok(None);
+        }
+        let made = match crate::decision_record::write(&repo.top, st) {
+            Err(refusal) if refusal.code == crate::decision_record::SKIPPED_DEFAULT_BRANCH => {
+                state::append_log(
+                    dir,
+                    &json!({"ts":now_millis(),"event":"decision-record","moment":"finish","outcome":"skipped","reason":refusal.message}),
+                )
+                .map_err(|e| state_io(dir, &e))?;
+                return Ok(None);
+            }
+            made => made?,
+        };
+        state::append_log(
+            dir,
+            &json!({"ts":now_millis(),"event":"decision-record","moment":"finish","outcome":if made.is_some() {"written"} else {"unchanged"},"commit":st.decision_record.as_ref().map(|w| &w.commit)}),
+        )
+        .map_err(|e| state_io(dir, &e))?;
+        Ok(made)
+    }
+
     fn done(
         &self,
         st: &mut RunState,
@@ -2584,7 +2618,9 @@ impl Engine {
                 refusal.next,
             ));
         }
-        if let Err(refusal) = crate::decision_record::check_unwritten(ctx.top, ctx.run) {
+        if let Err(refusal) =
+            crate::decision_record::check_unwritten(ctx.top, ctx.run, st.decision_record.as_ref())
+        {
             return Err(self.flail(
                 st,
                 repo,
@@ -3146,6 +3182,8 @@ impl Engine {
                     }
                     // The opt-in learn gate refuses before the certificate; the notice follows it.
                     let unlearned = crate::learn::learned::before_certificate(repo, st)?;
+                    // The certified commit carries the decision record (contract 7.2).
+                    let record_commit = Self::write_decision_record(st, repo, &dir)?;
                     let mut evidence = crate::statements::existing_work_evidence(repo, st)?;
                     evidence.extend(crate::statements::eval_record_evidence(
                         repo,
@@ -3180,6 +3218,18 @@ impl Engine {
                     if held && report.event == "certificate" && report.pushed {
                         // The hold ends the run here, so no pull request follows.
                         report.next = "The pull request is on hold, so the run finishes without one. Tell the owner the run is finished.".into();
+                    }
+                    // With no certificate, the record commit goes back, so that a retry
+                    // checks the same HEAD as this call.
+                    if report.commit.is_none()
+                        && let Some(made) = record_commit
+                    {
+                        crate::decision_record::undo(&repo.top, st, made)?;
+                        state::append_log(
+                            &dir,
+                            &json!({"ts":now_millis(),"event":"decision-record","moment":"finish","outcome":"undone"}),
+                        )
+                        .map_err(|e| state_io(&dir, &e))?;
                     }
                     let mut certificate = json!(report);
                     certificate["ts"] = json!(now_millis());

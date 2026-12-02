@@ -324,6 +324,14 @@ pub struct RunState {
         skip_serializing_if = "Option::is_none"
     )]
     pub stopped_step: Option<String>,
+    /// The decision record that the core last committed. Older runs and runs without a
+    /// written record have none (contract 7.2, "The decision record").
+    #[serde(
+        default,
+        rename = "decisionRecord",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub decision_record: Option<crate::decision_record::Written>,
     /// A person-approved team-review skip, bound to the covered plan digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_review_skip: Option<String>,
@@ -1090,6 +1098,7 @@ mod tests {
             refused_replies: Vec::new(),
             stopped_at: None,
             stopped_step: None,
+            decision_record: None,
             team_review_skip: None,
             refreeze: None,
             asked: BTreeMap::new(),

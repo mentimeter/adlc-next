@@ -5718,15 +5718,71 @@ Rules:
   `retries` and takes its refused replies. So each handover outcome has one entry.
 - The stop entry comes from the `stopped` record. An eval stop has none. When the last answer to `stopped.question` is
   `stop`, that answer is the stop, and no stop entry is added.
-- The bytes are the record as pretty-printed JSON with a final newline. The same state gives the same bytes.
+- The bytes are the record as JSON with sorted keys, a two-space indent and a final newline. The same state gives the
+  same bytes.
 - The name is run data (§9.2). So the record never changes the patch id, and adding it does not void a certificate.
+
+When the core writes the record:
+
+| Moment | What the core does |
+|---|---|
+| The run finishes | At `done` for the closing step, after the step's check and clean-tree check and before the certificate, the core commits the record. So the certificate's subject and the pushed branch hold it. The checked statements keep the commit before it, with the same patch id. |
+| The owner or the policy stops the run | After the core saves the stopped state, it commits the record with the stop entry and saves the state again. It does this only when the run branch already holds a file in the run folder. |
+
+- An eval run never writes the record. A finished run with no entries writes none either.
+- A stop on a branch that does not hold the run folder writes nothing. So a stop never adds a run folder to the
+  branch. The run log gets a `decision-record` event with `outcome: skipped`.
+- The core writes the record only on the run's own branch. A run with no branch, as on a detached HEAD, gets no record
+  commit. A run branch that is origin's default branch gets none either: the log gets `outcome: skipped`, and a
+  finish goes on to its certificate.
+- When the checkout's copy of the record, in the working tree or the index, differs from the branch tip and from the
+  new bytes, the core keeps it and makes no commit. A finish refuses `decision-record-forged`. A stop logs
+  `outcome: skipped`.
+- A failed write at a finish refuses `decision-record-write` and writes no certificate. The next action names the error.
+  `done` tries again.
+- When the certificate is not written after a new record commit, for example because signing failed, the core takes the
+  commit back. The branch, the checkout and `decisionRecord` return to what they were. The log gets a `decision-record`
+  event with `outcome: undone`. So the retried `done` checks the same HEAD.
+- A failed write at a stop does not undo the stop. The run log gets a `decision-record` event with `outcome: failed`
+  and the reason.
+
+How the core commits the record:
+
+- The commit has the tip of the run branch as its only parent. It changes only the record. Its message is
+  `chore(adlc): record run decisions`.
+- The core writes the commit with Git plumbing and a scratch index. It runs no hooks and leaves other staged changes as
+  they are. Git gets no input, so it cannot prompt.
+- The branch update names the old tip. When another writer moved the branch, the update fails and the core does not
+  try again. A finish refuses `decision-record-write`; a stop logs `outcome: failed`.
+- When the clone sets `commit.gpgSign`, the core signs the commit. When signing fails, a finish refuses
+  `decision-record-write`, and the next action is to make signing work without a prompt. A stop logs
+  `outcome: failed`. Otherwise the commit is not signed.
+- When a worktree of the clone has the run branch checked out, the core also writes the file and its index entry
+  there. So that tree stays clean.
+- When the branch tip already holds the same bytes, the core makes no commit. A retried `done` or a restarted core
+  makes at most one commit for the same record.
+- Each write logs a `decision-record` event with `moment` (`finish` or `stop`) and `outcome`: `written`, `unchanged`,
+  `skipped`, `failed` or `undone`. A written or unchanged record also has `commit`. A skipped or failed write has
+  `reason`.
+- Run state `decisionRecord` keeps `commit` and `sha256`, the digest of the written bytes. Older runs and runs with no
+  written record have none.
+- A run that a feedback round reopens writes the record again at its next finish.
+- Answers recorded after the finish, during the `pull-request` step, are not in the committed copy. The run state still
+  holds them.
+
+Agent writes:
+
 - Before the core writes the record, a copy in the working tree or at HEAD is an agent write. At `done` for every step,
   the core refuses it with `decision-record-forged`. The next action is to remove the file, commit the removal and call
   `done` again.
+- After the core writes the record, a copy in the working tree or at HEAD must hold the written bytes. Any other copy
+  refuses `decision-record-forged`. The next action is to restore the file from the core's commit, commit the result
+  and call `done` again. A removed copy is not refused.
 
 The shapes are in [`decision_record.rs`](../crates/adlc-core/src/decision_record.rs). The vectors in
 `conformance/vectors/run-state/decision-record.jsonl` pin the entries, the folding and the stop entry, for runs with and
-without the newer run-state fields.
+without the newer run-state fields. Their `sha256` field pins the digest of the exact bytes, and `decisionRecord` shows
+that the core's own write record never enters the record.
 
 #### Clean tree at `start`
 
@@ -13739,6 +13795,8 @@ place up to the open step differs.
   late answer.
 - `refusedReplies`, `stoppedAt` and `stoppedStep` feed the decision record (§7.2, "The decision record"). Older state
   without them stays readable.
+- `decisionRecord` names the commit and the `sha256` digest of the decision record that the core last wrote (§7.2,
+  "The decision record"). Older state without it stays readable.
 
 The log records these answer events:
 
