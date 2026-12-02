@@ -1021,7 +1021,7 @@ impl Reruns {
         let Exit::Code(exit) = ran.exit else {
             return Rerun::None;
         };
-        if !matches!(check.source, CheckSource::Test) {
+        if !matches!(check.source, CheckSource::Test { .. }) {
             return Rerun::None;
         }
         let Some(failed) = crate::test_targets::cargo_failed_targets(&check.command, &ran.tail)
@@ -1036,7 +1036,8 @@ impl Reruns {
             id: format!("{}-rerun", check.id),
             label: format!("{} (rerun of the failed test files)", check.label),
             command: command.clone(),
-            source: CheckSource::Test,
+            // The rerun covers no frozen test, so the first run's results still prove them.
+            source: CheckSource::Test { results: None },
         };
         let log = |id: &str| {
             let path = ctx
