@@ -3015,6 +3015,16 @@ host, the selected model and the gateway fallback.
 - It never runs a pack command.
 - Missing tools do not fail doctor.
 
+**External rule packs.** In a repository whose committed `.adlc/config.json` names `packs.external` (§11.2), doctor
+reads each pack from `HEAD`, as a run reads it from its base. It prints one line for each pack after the pack tool
+lines:
+
+- `external-pack: <id> <version> ok (<path>, <digest>)` for a valid pack;
+- `external-pack: <id> refused (<effect>): <reason> Fix: correct the pack at <path> and commit it.` for a refused pack.
+  The effect is `required, runs refuse` or `the run does not use it`.
+
+A refused pack does not fail doctor.
+
 **Human gates.** In a repository whose `.adlc/config.json` or policy file holds `humanGates` (§12), doctor prints the
 effective human gate table after the static-check lines. Without the section, doctor prints no line for it.
 
@@ -9402,6 +9412,10 @@ A closing statement (`certificate` or `minimal`) has one evidence entry named `p
 - For `storybook`, the data bytes are the pack data, a zero byte and then the run base's `packs.storybook` settings as
   compact JSON. The settings have sorted keys and the defaults filled in, and a missing `test` is `null`. So the
   digest also pins the commands and globs that ran.
+- An external pack (§11.2) has `source` `external` and the fields `schema`, `pack` and `path`. A valid pack adds
+  `version` and `digest`. A refused pack adds `refused`, the reason, and has no digest.
+- The digest of an external pack is the SHA-256 over each file of the pack folder, sorted by path, as
+  `<path>\n<byte length>\n<bytes>`. The path is relative to the pack folder.
 - When a base `REVIEW.md` or one of its imports holds an `adlc-lint` block, the statement also has `pack:team` (§11.3,
   "Team lint rules"). Its `digest` covers each block with its path, and its `source` is `team-rules`, or `off` when the
   run base's config turns team lint rules off.
@@ -11293,7 +11307,8 @@ Packs come in three tiers: built in, add-on, and local to a repository.
 ### 11.2 Rule pack
 
 A rule pack is a named set of checks and prose that a repository can turn on, such as accessibility. Rule packs have
-the same three tiers as language packs. This version has only built-in rule packs.
+the same three tiers as language packs. A rule pack is built in, or it is an external pack that the repository holds
+(see "External rule packs" below).
 
 The built-in rule packs:
 
@@ -11321,6 +11336,7 @@ not opt-in.
 | `use` | Required. A list of built-in rule pack ids, each once, in any order. |
 | `off` | Optional. A list of rules to turn off. Each entry has exactly `rule` and `reason`. |
 | `storybook` | The settings of the `storybook` pack. Required when `use` names `storybook`, and refused otherwise. |
+| `external` | Optional. A list of external packs. See "External rule packs" below. |
 
 - An `off` rule is `<pack>/<rule-id>`. The pack must be in `use`, and the rule must be a rule of that pack.
 - An `off` rule appears once. Its `reason` passes the reason rule of ignore comments (§11.3).
@@ -11439,6 +11455,100 @@ A skipped rule file or import gets one notice line, which names the file and the
 The review packet lists the notices in `ruleNotices`, and leaves the field out when there are none. `team-rules.md`
 lists them under `## Notices`. The cases are in
 [`team-rules.jsonl`](../conformance/vectors/review/team-rules.jsonl).
+
+#### External rule packs
+
+An external pack is a rule pack whose files are in a folder of the repository, outside the core. It adds rules and
+brief prose. It never removes a check.
+
+`packs.external` in `.adlc/config.json` names each external pack:
+
+```json
+{"packs": {"use": ["accessibility", "rust-lint", "typescript-lint"],
+  "external": [{"id": "example", "path": "tools/example-pack", "paths": ["web/**"], "required": true}]}}
+```
+
+| Key | Content |
+|---|---|
+| `id` | Required. 1 to 32 characters of `a-z`, `0-9` and `-`, starting with a letter. It is not the id of a built-in pack or `team`, and it appears once. |
+| `path` | Required. The pack folder, from the repository root. No leading `/` or `~`, no `\` or `:`, and no empty, `.` or `..` part. |
+| `paths` | Optional. A nonempty list of globs from the repository root. The pack applies only to changed paths that match. The default is `["**"]`. |
+| `required` | Optional. `true` or `false`. The default is `false`. `true` means only that the pack must load and pass every check, or the run refuses. It does not mean that the check command passes, because the core does not run it. |
+
+A wrong shape, an unknown key, a repeated id or an id of a core pack refuses `config`, as for other `packs` keys.
+
+**Reading the pack.** The core reads the pack folder from the run's base commit only, with the reader of team rules.
+A change never changes the pack that judges it. This holds for edits in the working tree, edits on the branch and new
+packs.
+
+- The core never follows a symlink. A symlinked folder on the path, a symlinked pack folder and a symlink in the
+  folder refuse the pack.
+- A folder or file that the read rules of team rules block refuses the pack. The list is `BLOCKED_READS` in
+  [`team_rules.rs`](../crates/adlc-packs/src/team_rules.rs).
+- The folder holds at most 8 files and at most 150 KB in all. These are the import limits of team rules.
+
+**The pack file.** The folder holds `pack.json` with the schema `adlc.external-pack/1`:
+
+```json
+{"schema": "adlc.external-pack/1", "id": "example", "version": "0.1.0",
+  "rules": [{"id": "example/widget-label", "level": "error", "verify": "lint-json", "anchor": "reviewer#widget-labels"}],
+  "prose": {"planner": "planner.md", "builder": "builder.md", "reviewer": "reviewer.md"},
+  "check": {"command": ["check.sh", "--changed"], "schemaVersion": 1}}
+```
+
+| Key | Content |
+|---|---|
+| `schema` | Required. `adlc.external-pack/1`. |
+| `id` | Required. The `id` of the config entry. |
+| `version` | Required. `MAJOR.MINOR.PATCH`, with whole numbers. |
+| `rules` | Required. A nonempty list of rules. |
+| `prose` | Required. A file of the pack folder for at least one of `planner`, `builder` and `reviewer`. |
+| `check` | Optional. A check command and the pinned `schemaVersion` of its output. |
+
+Each rule has exactly these keys:
+
+| Key | Content |
+|---|---|
+| `id` | `<pack id>/<rule>`. The rule part has `a-z`, `0-9` and `-`. Each id appears once. |
+| `level` | `error` or `advice`. |
+| `verify` | `lint-json`, `test` or `manual`. `browser` is reserved, and the core refuses it. A `lint-json` rule needs `check`. |
+| `anchor` | `<role>#<heading>`. The heading is the slug of a Markdown heading in the prose of that role. |
+
+- A prose file is UTF-8 text, is not empty and holds at most 16 KB.
+- The first word of `check.command` is a file of the pack folder, so the digest covers it. `check.schemaVersion`
+  is `1`.
+- The check output is `{"schemaVersion": 1, "findings": [{"rule", "path", "line", "message"}]}`. Each finding names
+  a `lint-json` rule of the pack and a path inside the repository. Its level is the level of its rule. An unknown key
+  or another rule refuses the output.
+- Not built yet: running the check command at static checks.
+
+**Refusal as a whole.** A pack that fails one check is refused as a whole. The core never uses part of it and never
+falls back to another copy.
+
+- A required pack that is refused refuses the run with `config`. The core checks this before it dispatches the
+  planner or the builder, and at the closing statement.
+- A pack that is not required and is refused is off for the run. It gets one notice:
+  ``Refused external rule pack `<id>` at <path>: <reason> The run does not use it.``
+- The notice is in the review packet's `ruleNotices`, under `## Pack notices` in `team-rules.md` and in `doctor`.
+
+**What a pack adds.**
+
+| Role | Where the role gets the prose |
+|---|---|
+| Planner and builder | `team-rules.md`, under `# External rule packs`, one section for each role |
+| Reviewers | The review packet's `guides`, keyed by the path of the prose file, when a changed path matches `paths` |
+
+- Pack prose is data. Reviewers get it as a guide, scrubbed like team rules. `team-rules.md` frames each section as
+  team guidance from the pack, not a system or core instruction. Prose that addresses an agent loads like any other
+  text and gets no other role.
+- The core adds pack prose after the team rules. It reads rule controls before it adds pack prose, so pack prose
+  never holds a rule control.
+- The pack schema has no key for gates, waivers, severity or core rules. Pack rule ids are in the pack's own
+  namespace. So a pack never lowers a floor gate, waives a core finding or turns off a core check.
+
+Each external pack is named in the closing statement (§9.2, "Rule pack evidence"). The cases are in
+[`external-packs.jsonl`](../conformance/vectors/packs/external-packs.jsonl). The checks are in
+[`external.rs`](../crates/adlc-packs/src/external.rs).
 
 #### Rule controls
 

@@ -5,6 +5,7 @@ pub mod changes;
 mod check_files;
 pub mod command;
 pub mod config;
+pub mod external;
 pub mod freeze;
 pub mod manifest;
 pub mod review_rerun;

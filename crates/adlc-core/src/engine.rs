@@ -5064,6 +5064,16 @@ fn team_rules_line(top: &Path, state_dir: &Path) -> Result<String, Refusal> {
             "Check that the run base commit is in the repository, then call next again.",
         )
     })?;
+    let base = adlc_packs::changes::base(state_dir)
+        .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+    crate::signals::check_rule_packs_at(top, &base)?;
+    adlc_review::external::append_for_roles(top, state_dir, &path).map_err(|message| {
+        Refusal::new(
+            "state-io",
+            message,
+            "Check that the run base commit is in the repository, then call next again.",
+        )
+    })?;
     Ok(crate::steps::team_rules_line(&path))
 }
 
