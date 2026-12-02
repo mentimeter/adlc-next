@@ -63,6 +63,16 @@ pub(crate) fn no_approve_action(st: &RunState) -> bool {
     st.capabilities.get(crate::native_question::CAPABILITY) == Some(&true)
 }
 
+/// The `plan-approval` instruction as the run's harness can follow it. The packet and the
+/// turn-end nudge both use it, so they never disagree about the `approve` action.
+pub(crate) fn approval_text(st: &RunState, instruction: &str) -> String {
+    if no_approve_action(st) {
+        instruction.replacen(RELAY_APPROVAL, NO_APPROVE_ACTION, 1)
+    } else {
+        instruction.to_owned()
+    }
+}
+
 /// The planner-question instruction's first sentence when no form or page applies.
 const QUESTION_SURFACE: &str = "Use any available ask tool or form, or ask in chat.";
 const WAIT_FOR_DISPATCH: &str = "If it is still running, wait for it to return, commit its file, then call done. Dispatch it again only if it ended without writing the file.";
@@ -84,8 +94,11 @@ pub struct Engine {
 
 fn record_dispatch(dir: &Path, st: &RunState, reply: &Value) -> Result<(), Refusal> {
     crate::dispatch_state::clear_for_open(dir, st.open).map_err(|e| state_io(dir, &e))?;
+    crate::dispatch_wait::clear_for_open(dir, st.open).map_err(|e| state_io(dir, &e))?;
     if let (Some(step), Some(role)) = (reply["step"].as_str(), reply["dispatch"]["role"].as_str()) {
         crate::dispatch_state::record_offer(dir, step, st.open, role, &st.session)
+            .map_err(|e| state_io(dir, &e))?;
+        crate::dispatch_wait::record_offer(dir, &st.run, step, st.open, role, &st.session)
             .map_err(|e| state_io(dir, &e))?;
     }
     Ok(())
@@ -1502,7 +1515,7 @@ impl Engine {
         let roots: Vec<&std::path::Path> = std::iter::once(repo.top.as_path())
             .chain(main_tree)
             .collect();
-        if let Some(denial) = crate::core_update::tool_denial(tool, args, &roots) {
+        if let Some(denial) = crate::core_update::tool_denial(tool, args, &roots, harness) {
             let mut reply = denial.to_json();
             reply["ok"] = json!(true);
             return Ok(reply);
@@ -1647,6 +1660,7 @@ impl Engine {
             for run in runs.governing_runs() {
                 let dir = state::run_dir(&repo.common_dir, &run.run);
                 let _ = crate::dispatch_state::record_holder_start(&dir, session, tool);
+                let _ = crate::dispatch_wait::record_issue(&dir, session, now_millis());
             }
         }
         Ok(reply)
@@ -1709,7 +1723,30 @@ impl Engine {
         })
     }
 
+    /// `start`, where a config key that this core does not know says that the core is older than
+    /// the repository (contract §7.1, "A core older than the repository").
     fn start(
+        &self,
+        repo: &Repo,
+        obj: &Map<String, Value>,
+        session: &str,
+        announce: &mut dyn FnMut(ReplyBudget),
+        phased: bool,
+        approved_work: Option<&Value>,
+    ) -> Result<Value, Refusal> {
+        self.start_checked(repo, obj, session, announce, phased, approved_work)
+            .map_err(|refusal| {
+                // Claude Code's adapter reports `nativeQuestion`; its tool has no `confirm` action.
+                let claude_code = obj
+                    .get("capabilities")
+                    .and_then(|capabilities| capabilities.get(crate::native_question::CAPABILITY))
+                    == Some(&Value::Bool(true))
+                    || crate::claude_code::inside_claude_code(&|name| std::env::var(name).ok());
+                crate::stale_core::explain(refusal, &repo.top, claude_code)
+            })
+    }
+
+    fn start_checked(
         &self,
         repo: &Repo,
         obj: &Map<String, Value>,
@@ -2314,9 +2351,22 @@ impl Engine {
             }
             let route_notice =
                 crate::remote_decision::no_route_notice(repo, &st, self.cloud_session);
-            for notice in [base_notice, issue_notice, grant_notice, route_notice]
-                .into_iter()
-                .flatten()
+            // A base key that this core does not know: the core is older than the repository.
+            let core_notice = crate::stale_core::start_notice(
+                repo,
+                &st,
+                no_approve_action(&st)
+                    || crate::claude_code::inside_claude_code(&|name| std::env::var(name).ok()),
+            );
+            for notice in [
+                base_notice,
+                issue_notice,
+                grant_notice,
+                route_notice,
+                core_notice,
+            ]
+            .into_iter()
+            .flatten()
             {
                 let combined = reply["notice"]
                     .as_str()
@@ -3502,7 +3552,7 @@ impl Engine {
         st.waits.insert(step.to_string(), count);
         (count <= WAIT_LIMIT).then(|| {
             format!(
-                "The core has not seen the {role} for {step} return. If it is still running, wait for it to return, then call done. If it has returned, act on the refusal: {next}",
+                "The {role} for {step} may still be running. If it is, wait for it to return, then call done. If it has returned, act on the refusal: {next}",
                 role = flight.role
             )
         })
@@ -4958,12 +5008,9 @@ impl Engine {
             ));
             packet["answerElsewhere"] = elsewhere;
         }
-        if step == "plan-approval" && no_approve_action(st) {
+        if step == "plan-approval" {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
-            if instruction.contains(RELAY_APPROVAL) {
-                packet["instruction"] =
-                    json!(instruction.replacen(RELAY_APPROVAL, NO_APPROVE_ACTION, 1));
-            }
+            packet["instruction"] = json!(approval_text(st, instruction));
         }
         // Claude Code's own prompt for owner questions (contract §7.2, "Packet field:
         // `nativeQuestion`"). The hook submits its answers.

@@ -989,6 +989,7 @@ impl Engine {
                             .get("turnId")
                             .and_then(Value::as_str)
                             .filter(|id| !id.trim().is_empty());
+                        let _ = crate::dispatch_wait::record_turn_end(&entry.path(), session);
                         let _ = if turn_id.is_some() {
                             crate::dispatch_state::record_turn_end_with_id(
                                 &entry.path(),
@@ -1302,7 +1303,17 @@ impl Engine {
         let held = record.as_ref().filter(|record| record.held_by(session));
         let expired_child =
             scheduled && held.is_some() && phase == Some(crate::dispatch_state::Phase::Expired);
-        if scheduled && !expired_child {
+        // #1164: a dispatch of any role that the holder issued for the open
+        // step. A planner or builder record, while it exists, keeps its own rules.
+        let wait = match self.open_step(st, repo).map(|step| step.id) {
+            Some(id) if record.is_none() && st.waiting_for == WaitingFor::Agent => {
+                crate::dispatch_wait::state(dir, &repo.top, session, st.open, id, now)
+            }
+            _ => crate::dispatch_wait::State::None,
+        };
+        // A wake past the wait limit is handled as an unscheduled turn end.
+        let expired_wait = scheduled && wait == crate::dispatch_wait::State::Expired;
+        if scheduled && !expired_child && !expired_wait {
             let mut reply = silent;
             // #569: a child's tool call can refresh the expiry after the wake
             // was set. The early wake spends nothing and sends no nudge. It only
@@ -1318,6 +1329,9 @@ impl Engine {
                 && let Some(wake) = flight.wake_after_ms(now)
             {
                 reply["wakeAfterMs"] = json!(wake);
+            }
+            if let crate::dispatch_wait::State::Outstanding { wake_after_ms, .. } = wait {
+                reply["wakeAfterMs"] = json!(wake_after_ms);
             }
             return Ok(titled_open(st, reply));
         }
@@ -1347,6 +1361,36 @@ impl Engine {
                 reply["wakeAfterMs"] = json!(wake);
             }
             return Ok(titled_open(st, reply));
+        }
+        match wait {
+            // #1164: the subagent still works. The turn end is no reminder and
+            // no try. Only the first one tells the agent to wait, so a harness
+            // that answers a nudge with a new turn does not loop.
+            crate::dispatch_wait::State::Outstanding {
+                told,
+                wake_after_ms,
+            } => {
+                let mut reply = if told {
+                    silent
+                } else {
+                    let _ = crate::dispatch_wait::mark_told(dir);
+                    json!({"ok":true,"nudge":crate::dispatch_wait::WAIT_NUDGE})
+                };
+                reply["wakeAfterMs"] = json!(wake_after_ms);
+                let mut reply = titled_open(st, reply);
+                if !told {
+                    stage_turn_reply(st, session, commit, &mut reply);
+                    persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
+                    finish_turn_reply(dir, st, session, commit)?;
+                }
+                return Ok(reply);
+            }
+            // The dispatch returned: the reminders for the step start again.
+            crate::dispatch_wait::State::Returned => {
+                st.nudges.remove(step.id);
+                let _ = crate::dispatch_wait::clear(dir);
+            }
+            crate::dispatch_wait::State::Expired | crate::dispatch_wait::State::None => {}
         }
         let mut fingerprint_changed = false;
         if st.builder.as_deref() != Some(session)
@@ -1448,6 +1492,9 @@ impl Engine {
         let count = st.nudges.entry(step.id.to_string()).or_default();
         *count += 1;
         let mut instruction = step.instruction_for(&st.run);
+        if step.id == "plan-approval" {
+            instruction = approval_text(st, &instruction);
+        }
         if step.id == "pull-request" && !st.eval {
             instruction = crate::pull_request_step::instruction(
                 dir,

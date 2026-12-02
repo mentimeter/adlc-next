@@ -187,7 +187,9 @@ fn run(target: Target) -> Result<i32, Failure> {
     if !terminal {
         return Err(Failure::new(
             "Updating adlc-next needs a person at a terminal. Nothing changed.",
-            OWNER_WAYS,
+            owner_ways(crate::claude_code::inside_claude_code(&|name| {
+                std::env::var(name).ok()
+            })),
         ));
     }
     if !started_as_core() {
@@ -239,6 +241,16 @@ fn run(target: Target) -> Result<i32, Failure> {
 
 /// The owner's ways to update when this command cannot.
 const OWNER_WAYS: &str = "Ask the owner to confirm it on the core's page (confirm kind update-core), or to run adlc-next update in their terminal. Without a page, the updateElsewhere field of adlc-next status gives the owner's command to sign a release install from another machine.";
+
+/// The owner's ways to update when this command cannot. Claude Code's tool has no `confirm`
+/// action, so under Claude Code the text names only routes that exist there.
+fn owner_ways(claude_code: bool) -> &'static str {
+    if claude_code {
+        adlc_paths::decide::CORE_UPDATE_NEXT_CLAUDE_CODE
+    } else {
+        OWNER_WAYS
+    }
+}
 
 /// Whether this program was started under the name `adlc-next`, so the command names the core.
 fn started_as_core() -> bool {

@@ -834,9 +834,20 @@ fn planner_brief_preserves_answer_and_check_instructions() {
         "options:[]: suggest free-text answer",
         "noChange:true, specSection:null",
         "Done-when line N: one Check N runnable here",
-        "don't repeat any part in checks",
+        "Core runs the test command; checks add filters.",
+        "keep steps/size/tests; append-only signals add steps (unsure:",
+        "paths only where asked; others/code/commands below",
     ] {
         assert!(brief.contains(instruction), "{instruction}: {brief}");
+    }
+    // The brief does not contradict itself: signals add steps, ## Changed tests
+    // names paths above ---, and checks may be test command filters.
+    for contradiction in [
+        "keep steps/size/tests; append-only signals (unsure:",
+        "don't repeat any part in checks",
+        "product managers; other paths",
+    ] {
+        assert!(!brief.contains(contradiction), "{contradiction}: {brief}");
     }
     assert!(brief.split_whitespace().count() <= 300, "{brief}");
 }
@@ -2351,7 +2362,7 @@ fn planner_brief_says_the_core_runs_the_test_command() {
         reply["dispatch"]["brief"]
             .as_str()
             .unwrap()
-            .contains("Core runs the test command"),
+            .contains("Core runs the test command; checks add filters."),
         "{reply}"
     );
 }
@@ -4225,4 +4236,44 @@ fn the_owner_stops_the_run_from_the_prompt_only_for_the_recorded_prompt() {
     assert!(plan_approved(&model, &run).is_empty());
     let reply = model.one(Call::send("next"));
     assert!(reply.get("nativeQuestion").is_none(), "{reply}");
+}
+
+/// The Stop hook's nudge at `plan-approval` gives the same approval sentence as the
+/// packet: under Claude Code the tool has no approve action, elsewhere it relays one.
+/// The run waits for the agent there once the owner has signed the approval.
+#[test]
+fn plan_approval_nudge_and_packet_agree_on_the_approve_action() {
+    let (mut model, _, packet) =
+        prompt_approval_model("approval-nudge-native", json!({"promptApproval":"allowed"}));
+    let nudge = signed_approval_nudge(&mut model, &packet);
+    for text in [nudge.as_str(), packet["instruction"].as_str().unwrap()] {
+        assert!(
+            text.contains("The adlc_next tool has no approve action"),
+            "{text}"
+        );
+        assert!(!text.contains("action approve"), "{text}");
+    }
+
+    let (mut model, run) = start("approval-nudge-relay");
+    let packet = approval(&mut model, &run);
+    let nudge = signed_approval_nudge(&mut model, &packet);
+    let relay = "If the owner approves in chat in any words, call adlc_next with action approve";
+    for text in [nudge.as_str(), packet["instruction"].as_str().unwrap()] {
+        assert!(text.contains(relay), "{text}");
+        assert!(!text.contains("no approve action"), "{text}");
+    }
+}
+
+/// Signs the open approval in the terminal and returns the Stop hook's next nudge.
+fn signed_approval_nudge(model: &mut Model, packet: &Value) -> String {
+    approve(model, packet);
+    let reply = model.one(Call::send("turn-ended"));
+    assert!(
+        reply["nudge"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("The open step is `plan-approval`"),
+        "{reply}"
+    );
+    reply["nudge"].as_str().unwrap().to_owned()
 }

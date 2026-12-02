@@ -312,7 +312,8 @@ pub(crate) fn parse_partial(text: &str) -> (Spec, Vec<Problem>) {
                 if has_parent {
                     continue;
                 }
-            } else if has_parent && readability::list_marker(line.trim_start()) {
+            } else if has_parent {
+                // A nested list item, or a wrapped line that continues the line above.
                 continue;
             }
             errors.push(problem(
