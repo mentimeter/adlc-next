@@ -412,7 +412,8 @@ pub const SPECS: &[Spec] = &[
                     refused,
                     &[
                         req("question", Ty::NonEmptyStr),
-                        req("reply", Ty::Str),
+                        // A string, or parts with generated text for credential-shaped input.
+                        req("reply", Ty::LintText),
                         req("code", Ty::NonEmptyStr),
                         req("at", Ty::Count),
                     ],

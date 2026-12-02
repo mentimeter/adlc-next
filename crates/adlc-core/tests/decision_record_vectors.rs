@@ -22,7 +22,7 @@ fn decision_record_vectors_pass() {
             "stopped": stopped,
             "stoppedAt": case.value.get("stoppedAt"),
             "stoppedStep": case.value.get("stoppedStep"),
-            "refusedReplies": case.value.get("refusedReplies").cloned().unwrap_or(json!([])),
+            "refusedReplies": refused_replies(case.value.get("refusedReplies"), case.at()),
             "flail": {},
             "waiting_for": "agent",
             "questions": [],
@@ -41,4 +41,39 @@ fn decision_record_vectors_pass() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Joins a reply given as parts. A `{"gen": n}` part adds `n` letters and digits, so a
+/// credential-shaped input is built at run time and no committed file holds one.
+fn refused_replies(value: Option<&Value>, at: String) -> Value {
+    let mut replies = value.cloned().unwrap_or(json!([]));
+    for refused in replies.as_array_mut().unwrap() {
+        let Some(parts) = refused["reply"].as_array() else {
+            continue;
+        };
+        let mut state = at.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |state, byte| {
+            (state ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+        let alphabet: Vec<char> = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+            .chars()
+            .collect();
+        let mut text = String::new();
+        for part in parts {
+            if let Some(literal) = part.as_str() {
+                text.push_str(literal);
+                continue;
+            }
+            let length = part["gen"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{at}: bad part"));
+            for _ in 0..length {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                text.push(alphabet[((state >> 32) % alphabet.len() as u64) as usize]);
+            }
+        }
+        refused["reply"] = json!(text);
+    }
+    replies
 }

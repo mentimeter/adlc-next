@@ -27,6 +27,22 @@ fn kind(st: &RunState, id: &str) -> &'static str {
     }
 }
 
+/// The most characters of a refused reply that run state and the record keep, with the marker.
+pub const REFUSED_REPLY_CHARS: usize = 2000;
+
+/// A refused reply is untrusted text: redact known values and common secret forms, then cut it
+/// to [`REFUSED_REPLY_CHARS`] characters, ending a cut reply with `…`.
+pub fn clean_reply(text: &str, known: &[&str]) -> String {
+    let scrubbed = adlc_evidence::scrub(text, known);
+    let mut chars = scrubbed.chars();
+    let mut kept: String = chars.by_ref().take(REFUSED_REPLY_CHARS).collect();
+    if chars.next().is_some() {
+        kept.pop();
+        kept.push('…');
+    }
+    kept
+}
+
 fn is_retry(answer: &Answer) -> bool {
     answer.question.starts_with("handover-") && answer.text.trim().eq_ignore_ascii_case("retry")
 }
@@ -44,7 +60,9 @@ fn refused(st: &RunState, id: &str, after: Option<u64>, until: u64) -> Vec<Value
                 && after.is_none_or(|after| refused.at > after)
                 && refused.at <= until
         })
-        .map(|refused| json!({"reply": refused.reply, "code": refused.code, "at": refused.at}))
+        .map(|refused| {
+            json!({"reply": clean_reply(&refused.reply, &[]), "code": refused.code, "at": refused.at})
+        })
         .collect()
 }
 
@@ -433,6 +451,43 @@ mod tests {
         st.stopped = Some(json!({"by":"owner","moment":"build","policy":"stop","question":null}));
         st.status = RunStatus::Open;
         assert_eq!(build(&st)["decisions"], json!([]));
+    }
+
+    /// A credential-shaped string, built at run time so that no committed file holds one.
+    fn token() -> String {
+        format!(
+            "{}{}",
+            ["gh", "p_"].concat(),
+            "a1B2c3D4e5".repeat(4).get(..36).unwrap()
+        )
+    }
+
+    #[test]
+    fn refused_replies_are_scrubbed_and_cut() {
+        let secret = token();
+        let cleaned = clean_reply(&format!("use {secret} please"), &[]);
+        assert!(!cleaned.contains(&secret), "{cleaned}");
+        assert!(
+            cleaned.starts_with("use ") && cleaned.ends_with(" please"),
+            "{cleaned}"
+        );
+        let known = format!("value-{}", "x".repeat(12));
+        let cleaned = clean_reply(&format!("is {known}"), &[known.as_str()]);
+        assert!(!cleaned.contains(&known), "{cleaned}");
+
+        let long = "a".repeat(REFUSED_REPLY_CHARS + 5);
+        let cut = clean_reply(&long, &[]);
+        assert_eq!(cut.chars().count(), REFUSED_REPLY_CHARS);
+        assert!(cut.ends_with('…'));
+        let exact = "b".repeat(REFUSED_REPLY_CHARS);
+        assert_eq!(clean_reply(&exact, &[]), exact);
+
+        // The record scrubs again, so a state written before scrubbing cannot leak.
+        let mut st = state();
+        st.refuse_reply("D1", &format!("token {secret}"), "not-an-answer", 15);
+        st.answers = vec![answer("D1", "Keep", None, AnswerBy::Owner, 20)];
+        let record = build(&st).to_string();
+        assert!(!record.contains(&secret), "{record}");
     }
 
     #[test]

@@ -5238,6 +5238,9 @@ Run state keeps what the record folds in:
 
 - `refusedReplies` lists the typed replies that `answer` refused for an open question. Each item has `question`, `reply`,
   `code` and `at`. `reply` is the owner's words, or the submitted text when the agent sent none.
+- A refused reply is untrusted text. The core redacts it with the evidence scrubber (known credential values and common
+  secret forms) and keeps at most 2000 characters. A cut reply ends with `…`. The record applies the same cleaning
+  again.
 - Run state keeps the newest 20 refused replies for each question.
 - When the owner or the policy stops the run, the core sets `stoppedAt`. It also sets `stoppedStep` when it knows the
   open step. An eval stop and an older stopped run have neither.

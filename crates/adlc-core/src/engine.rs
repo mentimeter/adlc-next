@@ -3569,7 +3569,11 @@ impl Engine {
         let chosen = match checked {
             Ok(chosen) => chosen,
             Err(refusal) => {
-                st.refuse_reply(id, owner_words.unwrap_or(text), refusal.code, now_millis());
+                let known = adlc_evidence::known_from_env();
+                let known: Vec<_> = known.iter().map(String::as_str).collect();
+                let words =
+                    crate::decision_record::clean_reply(owner_words.unwrap_or(text), &known);
+                st.refuse_reply(id, &words, refusal.code, now_millis());
                 return Err(refusal);
             }
         };
