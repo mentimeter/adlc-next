@@ -148,10 +148,6 @@ pub struct HumanGates {
     /// `promptApproval: "allowed"` or `"off"`: whether a person may approve a plan through
     /// the harness's native question prompt (contract §10, "Prompt approvals").
     pub prompt_approval: Option<bool>,
-    /// `promptSigners`: exact committer emails whose signature the gate accepts for a plan
-    /// approval from the prompt, in place of `signing.emailDomain` (contract §10, "Prompt
-    /// approvals").
-    pub prompt_signers: Vec<String>,
 }
 
 /// What a run does when a human gate needs a person: wait for the person's answer, or
@@ -232,7 +228,7 @@ impl HumanGates {
         let fields = section.as_object().ok_or_else(|| {
             fix(
                 "",
-                "an object with level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, promptApproval and promptSigners",
+                "an object with level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval and promptApproval",
             )
         })?;
         let names = gate_names();
@@ -306,36 +302,6 @@ impl HumanGates {
                         _ => return Err(fix("promptApproval", "off or allowed")),
                     })
                 }
-                "promptSigners" => {
-                    let invalid = || {
-                        fix(
-                            "promptSigners",
-                            "a list of at most 20 distinct email addresses, each one line of 3 to 254 characters with one @",
-                        )
-                    };
-                    let emails = value
-                        .as_array()
-                        .filter(|list| list.len() <= MAX_GRANT_KEYS)
-                        .ok_or_else(invalid)?;
-                    for email in emails {
-                        let email = email
-                            .as_str()
-                            .map(str::trim)
-                            .filter(|email| {
-                                (3..=254).contains(&email.len())
-                                    && email.matches('@').count() == 1
-                                    && !email.starts_with('@')
-                                    && !email.ends_with('@')
-                                    && !email.chars().any(|c| c.is_control() || c.is_whitespace())
-                            })
-                            .map(str::to_ascii_lowercase)
-                            .ok_or_else(invalid)?;
-                        if gates.prompt_signers.contains(&email) {
-                            return Err(invalid());
-                        }
-                        gates.prompt_signers.push(email);
-                    }
-                }
                 "grantKeys" => {
                     let invalid = || {
                         fix(
@@ -365,7 +331,7 @@ impl HumanGates {
                 other => {
                     return Err(ConfigError {
                         message: format!(
-                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, promptApproval and promptSigners."
+                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval and promptApproval."
                         ),
                     });
                 }
@@ -672,10 +638,6 @@ pub struct Effective {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub prompt_approval_allowed: bool,
-    /// The `promptSigners` of both files, in lower case. The gate uses them only for a plan
-    /// approval from the prompt, and only while prompt approvals are allowed.
-    #[serde(rename = "promptSigners", skip_serializing_if = "Vec::is_empty")]
-    pub prompt_signers: Vec<String>,
     /// The organisation policy file that the base's `.adlc/config.json` names, as
     /// written. A change to it keeps every decision after the plan with a person. Set by
     /// the reader of the base policy; `effective` leaves it empty.
@@ -765,15 +727,6 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
             .flat_map(|g| g.floor_paths.clone())
             .collect(),
         grant_keys: sections.clone().map(|g| g.grant_keys.len()).sum(),
-        prompt_signers: sections
-            .clone()
-            .flat_map(|g| g.prompt_signers.clone())
-            .fold(Vec::new(), |mut all, email| {
-                if !all.contains(&email) {
-                    all.push(email);
-                }
-                all
-            }),
         grant_key_values: sections.flat_map(|g| g.grant_keys.clone()).collect(),
         on_person_needed: repository
             .and_then(|g| g.on_person_needed)
@@ -996,12 +949,6 @@ impl Effective {
         }
         if self.prompt_approval_allowed {
             lines.push("human-gates promptApproval: allowed".into());
-        }
-        if !self.prompt_signers.is_empty() {
-            lines.push(format!(
-                "human-gates promptSigners: {}",
-                self.prompt_signers.join(", ")
-            ));
         }
         lines
     }
