@@ -315,10 +315,52 @@ pub(crate) fn decide_guarded(
     {
         return decision;
     }
-    let Some(parts) = crate::shell::top_level_parts(command) else {
+    // An agent verb, as the Claude Code adapter maps it, optionally piped into `head`
+    // or `tail` (contract section 8, "Agent verbs in a command list").
+    let agent_verb = |text: &str| {
+        (ctx.harness == "claude-code")
+            .then(|| crate::shell::agent_verb_pipeline(text))
+            .flatten()
+    };
+    let agent_tool = |verb: &str| {
+        decide_line(
+            ctx,
+            listed,
+            "adlc_next",
+            &serde_json::json!({ "action": verb }),
+            number,
+            test_config_repair,
+            hooks_confirmed,
+        )
+    };
+    if let Some(verb) = agent_verb(command) {
+        return agent_tool(verb);
+    }
+    let Some(mut parts) = crate::shell::top_level_parts(command) else {
         return decision;
     };
-    let every_part_passes = parts.iter().all(|part| {
+    // A leading `cd` to the repository root, joined by `&&`, moves the later parts to the
+    // root (contract section 8, "Command lists").
+    let mut args = args.clone();
+    if let Some(folder) = parts.first().and_then(|part| crate::shell::cd_target(part))
+        && same_folder(&folder, &ctx.root)
+        && command
+            .trim_start()
+            .strip_prefix(parts[0].as_str())
+            .is_some_and(|rest| rest.trim_start().starts_with("&&"))
+    {
+        parts.remove(0);
+        args["workdir"] = Value::String(ctx.root.clone());
+    }
+    let last = parts.len().saturating_sub(1);
+    let every_part_passes = parts.iter().enumerate().all(|(index, part)| {
+        // The verb changes the run's step, which an earlier part's decision reads. So it
+        // comes last, and only once.
+        if index == last
+            && let Some(verb) = agent_verb(part)
+        {
+            return agent_tool(verb) == Decision::Allow;
+        }
         let mut part_args = args.clone();
         part_args["command"] = Value::String(part.clone());
         // A read part writes nothing, not even through a redirect: a written file could
@@ -344,6 +386,19 @@ pub(crate) fn decide_guarded(
     } else {
         decision
     }
+}
+
+/// Whether two absolute folder names name the same folder, ignoring trailing separators.
+fn same_folder(a: &str, b: &str) -> bool {
+    let trim = |text: &str| {
+        let trimmed = text.trim_end_matches(['/', '\\']);
+        if trimmed.is_empty() {
+            text.to_string()
+        } else {
+            trimmed.to_string()
+        }
+    };
+    !b.is_empty() && trim(a) == trim(b)
 }
 
 /// `python3 -m json.tool` without `-I`, alone on the line, in a step that waits for the
@@ -383,48 +438,16 @@ fn decide_line(
     }
     // A page or a message can carry signing text to a person or another session, so
     // every string of its arguments passes the signing scan.
-    if crate::tools::is_render_tool(tool)
-        || crate::tools::is_message_tool(&ctx.harness, tool)
-        || crate::tools::has_message_ids(&ctx.harness, tool)
+    // A page or a message can carry signing text to a person or another session, so
+    // every string of its arguments passes the signing scan. A message is read for
+    // signing actions, not for words that only name them (contract section 8,
+    // "Message tools").
+    let message = crate::tools::is_message_tool(&ctx.harness, tool)
+        || crate::tools::has_message_ids(&ctx.harness, tool);
+    if (crate::tools::is_render_tool(tool) || message)
+        && let Some(denial) = signing_scan(ctx, args, message)
     {
-        fn scan(value: &Value, depth: usize, count: &mut usize) -> Result<bool, ()> {
-            *count += 1;
-            if depth > 8 || *count > 1024 {
-                return Err(());
-            }
-            match value {
-                Value::String(text) => {
-                    Ok(shell::signing_markers(text) || shell::reserved_signing(text))
-                }
-                Value::Array(values) => {
-                    for value in values {
-                        if scan(value, depth + 1, count)? {
-                            return Ok(true);
-                        }
-                    }
-                    Ok(false)
-                }
-                Value::Object(values) => {
-                    for value in values.values() {
-                        if scan(value, depth + 1, count)? {
-                            return Ok(true);
-                        }
-                    }
-                    Ok(false)
-                }
-                _ => Ok(false),
-            }
-        }
-        match scan(args, 0, &mut 0) {
-            Ok(true) => return signing_denial(shell::SigningDenial::Command, &ctx.harness),
-            Err(()) => {
-                return deny(
-                    "Cannot read this page's arguments.".into(),
-                    "Send a smaller, shallower page.".into(),
-                );
-            }
-            Ok(false) => {}
-        }
+        return denial;
     }
     if !crate::tools::supported_harness(&ctx.harness) {
         return deny(
@@ -994,6 +1017,120 @@ fn git_environment_denial() -> Decision {
         "Git environment assignments can change which repository or worktree this command writes."
             .into(),
         "Run git without GIT_WORK_TREE or GIT_DIR.".into(),
+    )
+}
+
+/// The signing scan of every string of a page's or a message's arguments.
+fn signing_scan(ctx: &StepContext, args: &Value, message: bool) -> Option<Decision> {
+    struct Scan {
+        count: usize,
+        starts: usize,
+        message: bool,
+    }
+    fn scan(value: &Value, depth: usize, state: &mut Scan) -> Result<shell::MessageSigning, ()> {
+        state.count += 1;
+        if depth > 8 || state.count > 1024 {
+            return Err(());
+        }
+        let values: Vec<&Value> = match value {
+            Value::String(text) if state.message => {
+                return Ok(shell::message_signing(text, &mut state.starts));
+            }
+            Value::String(text) => {
+                return Ok(
+                    if shell::signing_markers(text) || shell::reserved_signing(text) {
+                        shell::MessageSigning::Action
+                    } else {
+                        shell::MessageSigning::None
+                    },
+                );
+            }
+            Value::Array(values) => values.iter().collect(),
+            Value::Object(values) => values.values().collect(),
+            _ => return Ok(shell::MessageSigning::None),
+        };
+        for value in values {
+            let found = scan(value, depth + 1, state)?;
+            if found != shell::MessageSigning::None {
+                return Ok(found);
+            }
+        }
+        Ok(shell::MessageSigning::None)
+    }
+    let mut state = Scan {
+        count: 0,
+        starts: 0,
+        message,
+    };
+    match scan(args, 0, &mut state) {
+        Ok(shell::MessageSigning::None) => None,
+        Ok(shell::MessageSigning::Action) if message => Some(message_signing_denial()),
+        Ok(shell::MessageSigning::Action) => Some(signing_denial(
+            shell::SigningDenial::Command,
+            &ctx.harness,
+        )),
+        Ok(shell::MessageSigning::TooLong) => Some(deny(
+            "Cannot read this message: it names adlc-next, git or a program that runs another program too often, or one line of it is too long.".into(),
+            "Send a shorter message, or break it into shorter lines.".into(),
+        )),
+        Err(()) if message => Some(deny(
+            "Cannot read this message's arguments.".into(),
+            "Send a smaller, shallower message.".into(),
+        )),
+        Err(()) => Some(deny(
+            "Cannot read this page's arguments.".into(),
+            "Send a smaller, shallower page.".into(),
+        )),
+    }
+}
+
+/// The harness and tool that resume a subagent by its id.
+const RESUME_TOOL: (&str, &str) = ("claude-code", "SendMessage");
+
+/// Claude Code's `SendMessage` in `questions` or `plan-approval`, when it resumes the
+/// caller's own subagent (contract 8, "Resuming the run's subagent"). `own` says whether
+/// an agent id names such a subagent in a step whose packet dispatches it now. `None`
+/// leaves the call to the other rules, which deny it in these steps.
+pub fn own_agent_resume(
+    ctx: &StepContext,
+    tool: &str,
+    args: &Value,
+    own: impl Fn(&str) -> bool,
+) -> Option<Decision> {
+    if (ctx.harness.as_str(), tool) != RESUME_TOOL
+        || !matches!(ctx.step.as_str(), "questions" | "plan-approval")
+    {
+        return None;
+    }
+    let object = args.as_object()?;
+    if !object.iter().all(|(key, value)| {
+        matches!(key.as_str(), "to" | "message" | "summary") && value.is_string()
+    }) || !object.contains_key("message")
+    {
+        return None;
+    }
+    let agent = object.get("to")?.as_str()?;
+    if !own_agent_id(agent) || !own(agent) {
+        return None;
+    }
+    Some(signing_scan(ctx, args, true).unwrap_or(Decision::Allow))
+}
+
+/// An agent id as Claude Code reports it: letters, digits, `-` and `_`, at most 128.
+pub fn own_agent_id(agent: &str) -> bool {
+    !agent.is_empty()
+        && agent.len() <= 128
+        && agent
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// The denial for a message that holds a signing action. The session that receives the
+/// message could run it, and that session may hold the owner's signing key.
+fn message_signing_denial() -> Decision {
+    deny(
+        "This message holds a command that signs an approval, writes certificate refs or takes an action reserved for the owner. The session that receives it could run it.".into(),
+        "Do not send such commands to another session or agent. Describe the step in words instead, such as \"the owner approves in their terminal\" or \"the approveElsewhere command in the packet\", without writing the command itself. Naming a ref, a verb or a folder is fine.".into(),
     )
 }
 
@@ -2221,6 +2358,13 @@ pub trait RunLookup {
         None
     }
 
+    /// Whether `session` may resume its own subagent `agent` with Claude Code's
+    /// `SendMessage` in this run's open step (contract 8, "Resuming the run's subagent").
+    /// The default finds none.
+    fn resumes_own_agent(&self, _run: &str, _session: &str, _agent: &str) -> bool {
+        false
+    }
+
     /// The exact command the owner confirmed to run with git hooks in `minimal`,
     /// while the hooks still match the confirmation.
     fn confirmed_hook_command(&self, _run: &str, _session: &str) -> Option<String> {
@@ -2294,6 +2438,11 @@ pub fn decide_for_session(
             });
         // The pending review restore is an exact line; existing-test checks still apply.
         let decision = crate::restore::check(&context, restore.as_ref(), tool, args)
+            .or_else(|| {
+                own_agent_resume(&context, tool, args, |agent| {
+                    runs.resumes_own_agent(&run, session, agent)
+                })
+            })
             .unwrap_or_else(|| {
                 decide_guarded(
                     &context,

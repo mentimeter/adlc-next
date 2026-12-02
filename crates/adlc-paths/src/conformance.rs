@@ -2,7 +2,8 @@
 //! tool-before`. The binary calls these once per input line.
 
 use crate::decide::{
-    Decision, StepContext, TestConfigRepair, decide_guarded, eval_boundary_at, eval_question_denial,
+    Decision, StepContext, TestConfigRepair, decide_guarded, eval_boundary_at,
+    eval_question_denial, own_agent_resume,
 };
 use crate::existing_tests::{ExistingTest, ExistingTests};
 use crate::glob;
@@ -147,6 +148,7 @@ pub fn tool_before_reply(input: &Value) -> Value {
         TestConfigRepair,
         ExistingTests,
         Option<PendingRestore>,
+        Vec<String>,
         String,
         Value,
     );
@@ -159,6 +161,12 @@ pub fn tool_before_reply(input: &Value) -> Value {
         };
         let restore = pending_restore(context)?;
         let tests = existing_tests(context)?;
+        // The agent ids of the caller's own subagents that the open step's packet
+        // dispatches now (contract 8, "Resuming the run's subagent").
+        let own_agents = match context.get("ownAgents") {
+            None => Vec::new(),
+            Some(_) => list_field(context, "ownAgents", "context.")?,
+        };
         let request = object_field(object, "request")?;
         let place = "context.";
         let step = StepContext {
@@ -174,10 +182,10 @@ pub fn tool_before_reply(input: &Value) -> Value {
             .get("args")
             .cloned()
             .ok_or_else(|| "missing field `request.args`".to_string())?;
-        Ok((step, repair, tests, restore, tool, args))
+        Ok((step, repair, tests, restore, own_agents, tool, args))
     };
     match read() {
-        Ok((step, repair, tests, restore, tool, args)) => {
+        Ok((step, repair, tests, restore, own_agents, tool, args)) => {
             let folders: Vec<std::path::PathBuf> = input["evalFolders"]
                 .as_array()
                 .into_iter()
@@ -197,6 +205,11 @@ pub fn tool_before_reply(input: &Value) -> Value {
                     .unwrap_or_else(|| {
                         // The same order as the session guard.
                         let decision = crate::restore::check(&step, restore.as_ref(), &tool, &args)
+                            .or_else(|| {
+                                own_agent_resume(&step, &tool, &args, |agent| {
+                                    own_agents.iter().any(|own| own == agent)
+                                })
+                            })
                             .unwrap_or_else(|| {
                                 decide_guarded(&step, &[], &tool, &args, None, repair, false)
                             });

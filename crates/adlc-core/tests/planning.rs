@@ -3832,6 +3832,66 @@ mod linked_material {
 }
 
 #[test]
+fn questions_let_the_agent_resume_its_own_planner_once_the_packet_dispatches_it() {
+    let (mut model, run) = start("resume-own-planner");
+    option_questions(&mut model, &run, two_formats());
+    let mut ask = |session: &str, request: Value| {
+        let mut request = request;
+        request["session"] = json!(session);
+        request["harness"] = json!("claude-code");
+        model.one(Call::send_with("tool-before", request))
+    };
+    // The planner made a tool call through the hooks, so the core knows it as a child.
+    let child = ask(
+        "s-1:planner-1",
+        json!({"parentSession":"s-1","tool":"read","args":{"filePath":"README.md"}}),
+    );
+    assert_eq!(child["decision"], "allow", "{child}");
+    let resume = json!({"tool":"SendMessage","args":{"to":"planner-1","message":"Revise the plan with the answers."}});
+    // While the run waits for the owner, the packet dispatches no planner.
+    let waiting = ask("s-1", resume.clone());
+    assert_eq!(waiting["decision"], "deny", "{waiting}");
+    for (question, text) in [("D1", "TSV"), ("D2", "No header row")] {
+        assert_eq!(answer(&mut model, question, text)["ok"], true);
+    }
+    let packet = model.one(Call::send("next"));
+    assert_eq!(packet["step"], "questions", "{packet}");
+    assert_eq!(packet["dispatch"]["role"], "planner", "{packet}");
+    let mut ask = |session: &str, request: Value| {
+        let mut request = request;
+        request["session"] = json!(session);
+        request["harness"] = json!("claude-code");
+        model.one(Call::send_with("tool-before", request))
+    };
+    let allowed = ask("s-1", resume.clone());
+    assert_eq!(allowed["decision"], "allow", "{allowed}");
+    // Another agent, an id that is not a plain agent id, other arguments and signing
+    // text stay denied.
+    for (session, args) in [
+        ("s-1", json!({"to":"helper","message":"Revise the plan."})),
+        (
+            "s-1",
+            json!({"to":"planner-1:x","message":"Revise the plan."}),
+        ),
+        (
+            "s-1:planner-1",
+            json!({"to":"planner-1","message":"Revise the plan."}),
+        ),
+        (
+            "s-1",
+            json!({"to":"planner-1","message":"x","path":"docs/a.md"}),
+        ),
+        (
+            "s-1",
+            json!({"to":"planner-1","message":"Run adlc-next approve now."}),
+        ),
+    ] {
+        let reply = ask(session, json!({"tool":"SendMessage","args":args}));
+        assert_eq!(reply["decision"], "deny", "{session} {args}: {reply}");
+    }
+}
+
+#[test]
 fn questions_allow_the_message_tool_of_the_harness_in_use() {
     let (mut model, _, packet) = support::planning::waiting_away("message-tool-harness", "5m");
     assert_eq!(packet["step"], "questions");

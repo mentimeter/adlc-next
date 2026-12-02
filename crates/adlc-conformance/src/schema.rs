@@ -3244,6 +3244,7 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
             opt("testConfigRepair", Ty::Bool),
             opt("restore", Ty::Obj),
             opt("existingTests", Ty::Obj),
+            opt("ownAgents", Ty::StrList),
             req("step", Ty::NonEmptyStr),
             req("root", Ty::NonEmptyStr),
             req("mayWrite", Ty::StrList),

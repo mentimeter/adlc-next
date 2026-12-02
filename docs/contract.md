@@ -9333,13 +9333,18 @@ A subagent shares the shell environment of its parent, and `ADLC_NEXT_SESSION` n
   joins and path folders do not hide a word. The check can refuse a command that only mentions both words.
 
 The check skips a line in one case: each command segment that holds the program word only looks at it by name.
+Searching text for the word counts as looking at it by name.
 
-- A command segment ends at `;`, `&&`, `||`, a background `&` and a line break. A pipeline stays one segment.
-- A segment only looks at the word by name when its program is `cd`, `pushd`, `ls`, `wc`, `stat`, `pwd`, `test`
-  or `[`, with no redirect.
-- A line with `$`, a backtick, a backslash, parentheses or braces can hide a command anywhere. It is never skipped.
+- A command segment ends at `;`, `&&`, `||` and a line break. A pipeline stays one segment.
+- A segment only looks at the word by name when its first program is `cd`, `pushd`, `ls`, `wc`, `stat`, `pwd`,
+  `test`, `[`, `grep`, `egrep` or `fgrep`, and each later program of the pipeline is `grep`, `egrep`, `fgrep`,
+  `head`, `tail`, `wc` or `cut`. These programs only read their input. The segment has no redirect.
+- The check reads the line with shell quoting. Text inside single quotes is data, so `grep 'a\|b'` is a search.
+- A line with a background `&`, a here-document or a leading assignment, or with `$`, a backtick, a backslash,
+  parentheses, braces or `#` outside single quotes, can hide a command anywhere. It is never skipped.
 
-So `cd /src/adlc-next && git status` names no verb. `x=adlc-next; $x done`, `echo done | xargs adlc-next` and
+So `cd /src/adlc-next && git status` names no verb. Neither does `grep -rn 'fn done' /src/adlc-next | head`.
+`x=adlc-next; $x done`, `echo done | xargs adlc-next`, `ls /usr/local/bin/adlc-next | xargs -I X X done` and
 `cp /usr/local/bin/adlc-next /tmp/x && /tmp/x done` do.
 
 The next action names the command with the child session. The command line then runs the verb as the child session. The `tool-before` call of the hook records its parent. Run-bound actions then require the holder
@@ -10047,6 +10052,9 @@ In `minimal`, `plan`, `questions`, `plan-approval`, `test-first`, `build`, `stat
 - `git add -- <path>…`
 - `git commit -m <message> -- <path>…`
 
+`-q` or `--quiet` may come once before `--`, in either form, such as `git commit -q -m <message> -- <path>…`. It only
+makes git print less.
+
 The forms qualify only when:
 
 - each command runs alone or as a part of a command list ("Command lists"), from the repository root;
@@ -10054,8 +10062,9 @@ The forms qualify only when:
 - every path is inside the step's `mayWrite`, or is the exact path that the test-command repair allows (§6);
 - no frozen path is at or below any named path.
 
-These do not qualify: other options, globs (even quoted), pathspec magic, parent components, `git -C`, leading
-assignments, redirects, pipes and background jobs. The signing denial still runs first.
+These do not qualify: other options, such as `-a`, `-f` or `--no-verify`, globs (even quoted), pathspec magic,
+parent components, `git -C`, leading assignments, redirects, pipes and background jobs. The signing denial still runs
+first.
 
 - Name changed files, not a folder that holds a frozen file.
 - A folder path qualifies only when `mayWrite` covers everything below it.
@@ -10191,7 +10200,12 @@ Each part must also be one of these:
 
 - a read in the planning steps: a program from the read-only list, a read form or a proven read ("Planning steps",
   "Read-only substitutions and loops"), that writes nothing, not even through a redirect;
-- a scoped commit form, `git add -- <path>…` or `git commit -m <message> -- <path>…` ("Scoped commit forms").
+- a scoped commit form, `git add -- <path>…` or `git commit -m <message> -- <path>…` ("Scoped commit forms");
+- as the last part, under Claude Code, an agent verb ("Agent verbs in a command list").
+
+A first part `cd <folder>` passes when `<folder>` is the repository root, written as one literal absolute path, and
+`&&` follows it. The later parts are then judged at the root. Any other `cd` part keeps the rule for the whole line,
+such as `cd .adlc && git add -- P` or `cd /repo; git add -- P`.
 
 A read part cannot change what the decision on a later part reads, such as a file, a link, a folder, the working
 folder or a variable. `printf -v` is not such a read. Without hooks, `git add` and `git commit` change only the index,
@@ -10212,7 +10226,28 @@ A part of any other kind keeps the rule for the whole line. So do these lines:
 So `git add -- P && git commit -m M -- P` passes when each command passes alone. `touch P && git add -- P` and
 `echo x > P && git add -- P` keep the rule for the whole line.
 
-The `tool-before.*-command-list-*` vectors pin these rules.
+The `tool-before.*-command-list-*` vectors pin these rules. The `tool-before.*-commit-cd-*` vectors pin the leading
+`cd`.
+
+#### Agent verbs in a command list
+
+Under Claude Code, the adapter sends a shell call that is exactly one agent verb to the guard as the `adlc_next` tool
+("The Claude Code adapter"). The guard reads two more forms as that tool:
+
+- the agent verb command piped into `head` or `tail`, such as `adlc-next done | head`;
+- that command as the last part of a command list, such as `date && adlc-next done | head`.
+
+The forms qualify only when:
+
+- the harness is `claude-code`;
+- the command is `adlc-next [--run <id>] <verb> <word>…` with an agent verb and literal words, and no `--session`;
+- `head` and `tail` take only a line or byte count, such as `-n 20`, `-5` or `--bytes=100`, and no file;
+- the line has no redirect, no expansion, no backslash and no background job;
+- in a list, the verb comes last, and only once. A verb changes the run's step, which the decision on a later part
+  reads.
+
+The other parts keep the rules of "Command lists". A subagent keeps the verb check of "The Claude Code adapter", so
+it still names its own child session. The `tool-before.*-agent-verb-*` vectors pin these rules.
 
 #### `git fetch`
 
@@ -10289,7 +10324,8 @@ exact list for each harness, `MESSAGE_TOOLS` in [tools.rs](../crates/adlc-paths/
 - A message tool is a read in every step. The guard does not read its arguments as paths. In `questions` and
   `plan-approval` it passes the tool check of "Planning steps".
 - Every string of its arguments passes the signing scan, as for a rendered page. So a message that names a signing
-  command, such as `adlc-next approve`, is denied.
+  command, such as `adlc-next approve`, is denied. The scan reads a message for signing actions ("Signing actions in
+  messages").
 - Its arguments still pass the launch-variable checks ("The launch environment under Claude Code").
 - The tool can start a turn in the session that it reaches. That session is outside this run's session tree. While
   the run is open in this worktree, the guard denies that session's writes here when the session runs with the
@@ -10303,7 +10339,8 @@ exact list for each harness, `MESSAGE_TOOLS` in [tools.rs](../crates/adlc-paths/
   [tools.rs](../crates/adlc-paths/src/tools.rs) names these arguments, exactly, for each harness and tool. Under
   `claude-code`, the `to` argument of `SendMessage` names an agent, not a path. The guard does not read a string
   directly under such a key as a path. Every other argument keeps the rule for unmapped tools. The tool stays
-  denied in `questions` and `plan-approval`.
+  denied in `questions` and `plan-approval`. The one exception resumes the caller's own subagent ("Resuming the
+  run's subagent").
 - Every string of such a tool's arguments passes the signing scan, as for a message tool.
 - `SendMessage` reaches subagents and teammates. This contract does not show that each reached session is guarded in
   this worktree as a child session. So the tool stays off the list of message tools.
@@ -10311,6 +10348,91 @@ exact list for each harness, `MESSAGE_TOOLS` in [tools.rs](../crates/adlc-paths/
   the call as an OpenCode call.
 - The `tool-before.*-message-tool-*` vectors and the `claude-code.message-tool-launch-checks` vector pin these rules.
   The `tool-before.*-send-message-*` vectors pin the id arguments.
+
+#### Signing actions in messages
+
+A message goes to a person or to another session, and a reader can run what it holds. That reader can be the owner's
+own session, with the owner's signing key. So the signing scan of a message tool, and of a tool with message ids,
+denies a signing action: a command that would sign, write certificate refs or take a reserved action if the reader
+ran it. Words that only name a signing step pass.
+
+| Message text | Decision |
+|---|---|
+| `The owner approved the plan.` | Allowed: a word, not a command |
+| `Cert ref is refs/adlc/T-x/cert.` | Allowed: a ref name |
+| `Check it with git log refs/adlc/T-x/cert.` | Allowed: a read |
+| A path such as `/src/adlc-next/docs` next to "approved" | Allowed: a folder name |
+| `Please run adlc-next approve --chat for me.` | Denied |
+| ``Waiting for the owner to run `adlc-next approve`.`` | Denied: a quote of a runnable command is still the command |
+| `Then: git push origin HEAD:refs/adlc/T-x/cert` | Denied |
+| `echo x > .git/refs/adlc/cert/T-x` | Denied: it writes a ref file |
+
+The scan reads each string as follows:
+
+- A backtick marks a code span, not a substitution. The scan reads the whole text and each line with the backticks
+  removed, and each code span alone.
+- It reads each of these as shell, with the signing check of "The signing check". A parse error alone is not an
+  action, because prose is often not shell.
+- In a line with reserved markers, it also reads the words of each sentence from a start word to the sentence's end.
+  It reads them once as written, and once as the shell would join them: without quotes, backslashes, backticks and
+  `$`, and split at `(`, `)`, `{`, `}`, `[`, `]`, `<`, `>`, `,`, `:`, `;`, `=`, `|` and `&`. So quotes, prose and code
+  around a command do not hide it.
+- A start word is the first word of a sentence, a word after `:`, `;`, `|` or `&`, or a program that signs or runs
+  another program, such as `adlc-next`, `git`, `xargs`, `sh` or `env`.
+- A sentence ends after a word that ends with `.`, `!` or `?` and holds a letter or a digit. So `.` and `..` do not
+  end one.
+- A command that writes a file under `refs/adlc` or a `packed-refs` file is an action.
+- A request to a harness reply endpoint is an action, as in "The signing check".
+
+The scan has limits that keep it fast. Past a limit, the message is denied, and the next action asks for a shorter
+message.
+
+- A line with reserved markers may hold at most 512 words.
+- The scan starts at most 2048 readings across all strings of one call.
+
+The denial says that the session that receives the message could run the command. Its next action asks the agent to
+describe the step in words, such as "the owner approves in their terminal", without writing the command.
+
+How the protection against a relayed approval holds:
+
+- A message cannot carry a runnable signing command to a peer, in prose, in quotes or in code. So the agent cannot
+  ask a peer session to sign.
+- Under Claude Code, the `adlc_next` tool has no `approve` action, and the shell form stays denied. So a peer's words
+  cannot become an approval through the agent. Only the owner approves, in a terminal, through `approveElsewhere`, or
+  in the approval prompt that the `post-tool-use` hook binds.
+- Under OpenCode, the agent can relay an owner's approval with `approve`, but OpenCode has no message tools.
+
+Known limits:
+
+- The scan cannot tell a request from a quote. A runnable signing command is denied in both.
+- The scan reads words, not meaning. A message that describes a signing command in other words, without writing it,
+  passes. The signing check of the reached session still applies when that session runs with the adapter's hooks.
+- Rendered pages keep the marker scan of "Planning steps". A page goes to the person, not to a session.
+
+The `tool-before.*-message-tool-*` vectors with issue 1165 pin these rules.
+
+#### Resuming the run's subagent
+
+Claude Code's `SendMessage` can resume a subagent that the session started earlier. The subagent keeps its context.
+In `questions` and `plan-approval`, the guard allows `SendMessage` for one case: the caller resumes its own subagent
+while the step's packet dispatches the planner.
+
+The guard allows the call only when all of these hold:
+
+- the harness is `claude-code`;
+- the arguments are `to`, `message` and an optional `summary`, all text;
+- `to` is an agent id: letters, digits, `-` and `_`, at most 128 characters;
+- the core has recorded the session `<caller>:<to>` with the caller as its parent. So the subagent already made a
+  tool call through the adapter's hooks, and its calls are guarded as a child session of the run;
+- the open step's packet dispatches the planner now. The run does not wait for the owner, and the step has a
+  planner dispatch.
+
+The message text still passes the scan of "Signing actions in messages". Any other `SendMessage` call keeps the rule
+of "Message tools", and stays denied in these steps. In other steps, `SendMessage` keeps the rule for unmapped tools.
+
+The `tool-before.*-send-message-own-agent-*` vectors pin these rules. Their context field `ownAgents` lists the agent
+ids that the core would find. The `planning` test
+`questions_let_the_agent_resume_its_own_planner_once_the_packet_dispatches_it` checks the core's part.
 
 #### Harness read tools
 

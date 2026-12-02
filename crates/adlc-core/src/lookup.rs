@@ -312,6 +312,41 @@ impl RunLookup for StoreLookup<'_> {
         crate::team_review::stored(&dir)?.pull_request_number()
     }
 
+    /// The caller resumes its own subagent while the packet of the open planning step
+    /// dispatches the planner (contract 8, "Resuming the run's subagent"). The core has
+    /// recorded the subagent's child session, so its tool calls reach this guard.
+    fn resumes_own_agent(&self, run: &str, session: &str, agent: &str) -> bool {
+        if session != self.session || !adlc_paths::decide::own_agent_id(agent) {
+            return false;
+        }
+        let Some(state) = self.governing_runs().iter().find(|state| state.run == run) else {
+            return false;
+        };
+        if state.waiting_for == state::WaitingFor::Owner {
+            return false;
+        }
+        let dir = state::run_dir(&self.repo.common_dir, run);
+        let Some(step) = crate::signals::step_at(&dir, self.table, state.open) else {
+            return false;
+        };
+        let ctx = crate::steps::CheckCtx {
+            eval: None,
+            top: &self.repo.top,
+            run: &state.run,
+            state_dir: &dir,
+            answers: &state.answers,
+            on_done: false,
+        };
+        let dispatches_planner = matches!(step.id, "questions" | "plan-approval")
+            && step
+                .dispatch
+                .and_then(|hook| hook(&ctx))
+                .is_some_and(|dispatch| dispatch.role == "planner");
+        dispatches_planner
+            && state::parent_of(&self.repo.common_dir, &format!("{session}:{agent}")).as_deref()
+                == Some(session)
+    }
+
     fn listed_commands(&self, run: &str) -> Vec<Listed> {
         let open = self
             .governing_runs()

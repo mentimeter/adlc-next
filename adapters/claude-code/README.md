@@ -108,6 +108,11 @@ In `questions` and `plan-approval`, the run waits for the owner. In these steps:
 
 - The agent can send a message to the person who coordinates it with `mcp__claude-code-remote__send_message`. The
   guard allows this tool by its exact name. See [message tools](../../docs/contract.md#message-tools).
+- A message may name a signing step, a ref or a verb. It may not hold a command that signs, quoted or not. See
+  [signing actions in messages](../../docs/contract.md#signing-actions-in-messages).
+- When the packet dispatches the planner again, the agent can resume the planner it started earlier with
+  `SendMessage`. Other `SendMessage` calls stay denied. See
+  [resuming the run's subagent](../../docs/contract.md#resuming-the-runs-subagent).
 - The agent can load a deferred tool with `ToolSearch` and read queued messages with `ReadNotifications`. See
   [harness read tools](../../docs/contract.md#harness-read-tools).
 - The agent does not push. The guard denies `git push` and says that pushing waits until a later step. The core

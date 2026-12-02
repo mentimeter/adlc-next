@@ -176,6 +176,388 @@ pub fn reserved_signing(command: &str) -> bool {
     signing_denial_as(command, false).is_some()
 }
 
+/// The agent verbs: the `adlc-next` commands that the agent runs for itself (contract 8,
+/// "The Claude Code adapter").
+pub const AGENT_VERBS: &[&str] = &["start", "next", "done", "answer", "status", "why", "rebase"];
+
+/// The agent verb of `command` when it is one literal agent verb command, optionally piped
+/// into `head` or `tail` with only line or byte counts: `adlc-next [--run <id>] <verb>
+/// <word>… [| head -n 20]`. It has no `--session`, no redirect, no expansion and no other
+/// separator (contract 8, "Agent verbs in a command list").
+pub(crate) fn agent_verb_pipeline(command: &str) -> Option<&'static str> {
+    if command.contains(['`', '\\', '\0', '\r']) {
+        return None;
+    }
+    let commands = tokenise(command).and_then(split_commands).ok()?;
+    let (first, filters) = commands.split_first()?;
+    if first.before.is_some()
+        || commands.iter().any(|cmd| !cmd.redirects.is_empty())
+        || filters.iter().any(|cmd| cmd.before != Some(Sep::Pipe))
+        || commands
+            .last()?
+            .after
+            .is_some_and(|sep| !matches!(sep, Sep::Semi | Sep::Newline))
+        || commands
+            .iter()
+            .flat_map(|cmd| &cmd.words)
+            .any(|word| word.literal().is_err() || word.assignment || word.backslash)
+    {
+        return None;
+    }
+    let words: Vec<&str> = first.words.iter().map(|word| word.text.as_str()).collect();
+    if words.first() != Some(&"adlc-next")
+        || words
+            .iter()
+            .any(|word| *word == "--session" || word.starts_with("--session="))
+    {
+        return None;
+    }
+    let mut rest = &words[1..];
+    while let ["--run", _, more @ ..] = rest {
+        rest = more;
+    }
+    let verb = AGENT_VERBS
+        .iter()
+        .copied()
+        .find(|verb| rest.first() == Some(verb))?;
+    filters
+        .iter()
+        .all(|cmd| output_filter(&cmd.words))
+        .then_some(verb)
+}
+
+/// `head` or `tail` with only a line or byte count, so it reads no file.
+fn output_filter(words: &[Word]) -> bool {
+    let count = |text: &str| {
+        let digits = text.strip_prefix('+').unwrap_or(text);
+        !digits.is_empty() && digits.len() <= 9 && digits.bytes().all(|b| b.is_ascii_digit())
+    };
+    let Some((program, args)) = words.split_first() else {
+        return false;
+    };
+    if !matches!(program.text.as_str(), "head" | "tail") {
+        return false;
+    }
+    let mut args = args.iter().map(|word| word.text.as_str());
+    while let Some(arg) = args.next() {
+        let ok = match arg {
+            "-n" | "-c" | "--lines" | "--bytes" => args.next().is_some_and(count),
+            _ => ["-n", "-c", "--lines=", "--bytes=", "-"]
+                .iter()
+                .any(|prefix| arg.strip_prefix(prefix).is_some_and(count)),
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+/// A command of [`plain_pipelines`]: its quote-removed words, and whether it has a redirect.
+pub type PlainCommand = (Vec<String>, bool);
+
+/// The pipelines of a plain command line. `None` when the line can hide a command: a `$`,
+/// a backtick, a backslash, parentheses, braces or `#` outside single quotes, a
+/// here-document, a background job, a leading assignment, or text the reader cannot read.
+/// Text inside single quotes is data.
+pub fn plain_pipelines(command: &str) -> Option<Vec<Vec<PlainCommand>>> {
+    let mut quote: Option<char> = None;
+    for c in command.chars() {
+        match (quote, c) {
+            (_, '\0' | '\r') => return None,
+            (Some('\''), '\'') => quote = None,
+            (Some('\''), _) => {}
+            (Some(_), '$' | '`' | '\\') => return None,
+            (Some(_), '"') => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '$' | '`' | '\\' | '(' | ')' | '{' | '}' | '#') => return None,
+            (None, _) => {}
+        }
+    }
+    if quote.is_some() || command.contains("<<") {
+        return None;
+    }
+    let commands = tokenise(command).and_then(split_commands).ok()?;
+    let mut pipelines: Vec<Vec<PlainCommand>> = Vec::new();
+    for cmd in commands {
+        if cmd.after == Some(Sep::Background) || cmd.words.iter().any(|word| word.assignment) {
+            return None;
+        }
+        let redirect = !cmd.redirects.is_empty();
+        let words = cmd.words.into_iter().map(|word| word.text).collect();
+        match pipelines.last_mut() {
+            Some(pipeline) if cmd.before == Some(Sep::Pipe) => pipeline.push((words, redirect)),
+            _ => pipelines.push(vec![(words, redirect)]),
+        }
+    }
+    Some(pipelines)
+}
+
+/// The folder of a leading `cd <folder>` part, when the part is exactly `cd` and one
+/// literal absolute folder, with no option, redirect or expansion. An absolute folder
+/// does not read `CDPATH`.
+pub(crate) fn cd_target(part: &str) -> Option<String> {
+    if part.contains(['`', '\\']) {
+        return None;
+    }
+    let commands = tokenise(part).and_then(split_commands).ok()?;
+    let [command] = commands.as_slice() else {
+        return None;
+    };
+    let [program, folder] = command.words.as_slice() else {
+        return None;
+    };
+    (command.redirects.is_empty()
+        && program.plain
+        && program.text == "cd"
+        && !folder.assignment
+        && !folder.ansi_escape
+        && folder
+            .literal()
+            .is_ok_and(|text| text.starts_with('/') || has_drive(text)))
+    .then(|| folder.text.clone())
+}
+
+/// What the signing scan of a message finds (contract §8, "Message tools").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MessageSigning {
+    /// No signing action.
+    None,
+    /// A command that would sign, write certificate refs or take a reserved action if a
+    /// reader ran it.
+    Action,
+    /// A line too long to read.
+    TooLong,
+}
+
+/// The most words of one message line with reserved markers that the scan reads.
+const MESSAGE_LINE_WORDS: usize = 512;
+
+/// The most places in the strings of one call where the message scan starts a reading.
+pub(crate) const MESSAGE_STARTS: usize = 2048;
+
+/// Programs that run the program after them, or code. A reading of message words also
+/// starts at each of them, so a command such as `echo approve | xargs adlc-next` is read
+/// with its wrapper.
+const MESSAGE_START_PROGRAMS: &[&str] = &[
+    "adlc-next",
+    "git",
+    "env",
+    "command",
+    "exec",
+    "sudo",
+    "doas",
+    "nice",
+    "timeout",
+    "nohup",
+    "setsid",
+    "xargs",
+    "parallel",
+    "script",
+    "ssh",
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "ksh",
+    "fish",
+    "eval",
+    "watch",
+    "flock",
+    "su",
+    "runuser",
+    "sg",
+    "capsh",
+    "chroot",
+    "unshare",
+    "nsenter",
+    "pkexec",
+    "chpst",
+    "setpriv",
+    "stdbuf",
+    "npx",
+    "bunx",
+    "busybox",
+    "time",
+    "builtin",
+    "coproc",
+    "echo",
+    "printf",
+    "cat",
+    "curl",
+    "wget",
+    "node",
+    "python",
+    "python3",
+    "perl",
+    "ruby",
+    "pwsh",
+    "powershell",
+    "cmd",
+    "cargo",
+    "find",
+    "alias",
+];
+
+/// Whether a reading of message words starts at `word`: a program that signs or writes
+/// refs, or one that runs another program.
+fn message_start(word: &str) -> bool {
+    let name = word
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(word)
+        .trim_end_matches(['.', ' '])
+        .to_ascii_lowercase();
+    let name = [".exe", ".cmd", ".bat", ".com", ".ps1"]
+        .iter()
+        .find_map(|extension| name.strip_suffix(extension))
+        .unwrap_or(&name);
+    name.starts_with("git-") || MESSAGE_START_PROGRAMS.contains(&name)
+}
+
+/// The signing scan of message text. It looks for signing *actions*: commands that would
+/// run if the person or session that receives the message ran them (contract §8, "Message
+/// tools"). Words that only name a signing step, such as "approved", a ref name or a
+/// folder named `adlc-next`, pass.
+///
+/// A backtick in a message marks a code span, not a substitution. The reader reads:
+///
+/// - the whole text, and each line, with backticks removed;
+/// - each code span alone;
+/// - in a line with reserved markers, the words of each sentence from every word to the
+///   sentence's end: once as written, and once with quotes, backslashes, `$` and edge
+///   punctuation removed, as the shell joins words. So a command inside prose or quotes
+///   is still found.
+///
+/// A parse error alone is not an action, since prose is often not shell. A command that
+/// writes a file under `refs/adlc` or `packed-refs` is one. A request to a harness reply
+/// endpoint keeps its marker rule.
+///
+/// A reading of words starts at the first word of each sentence, after `:`, `;`, `|` or
+/// `&`, and at each program of [`MESSAGE_START_PROGRAMS`]. `starts` counts the readings
+/// across all strings of one call; past [`MESSAGE_STARTS`], the text is too long to read.
+pub(crate) fn message_signing(text: &str, starts: &mut usize) -> MessageSigning {
+    if reply_markers(&text.to_ascii_lowercase()) || message_action(&text.replace('`', " ")) {
+        return MessageSigning::Action;
+    }
+    for line in text.split(['\n', '\r']) {
+        let flat = line.replace('`', " ");
+        for piece in line.split('`').chain([flat.as_str()]) {
+            let piece = message_line(piece);
+            if !piece.is_empty() && message_action(piece) {
+                return MessageSigning::Action;
+            }
+        }
+        let flat = message_line(&flat);
+        if !signing_markers(flat)
+            && !update_markers(flat)
+            && !flat.to_ascii_lowercase().contains("packed-refs")
+        {
+            continue;
+        }
+        if flat.split_whitespace().count() > MESSAGE_LINE_WORDS {
+            return MessageSigning::TooLong;
+        }
+        // A word that the shell would expand is not a program name here.
+        let literal = |word: &str| !word.contains(['$', '*', '?', '[']);
+        for (written, joined) in message_sentences(flat) {
+            for words in [&joined, &written] {
+                for (start, (word, separated)) in words.iter().enumerate() {
+                    if !(*separated || message_start(word)) || !literal(word) {
+                        continue;
+                    }
+                    *starts += 1;
+                    if *starts > MESSAGE_STARTS {
+                        return MessageSigning::TooLong;
+                    }
+                    let rest: Vec<&str> = words[start..].iter().map(|(w, _)| w.as_str()).collect();
+                    if message_action(&rest.join(" ")) {
+                        return MessageSigning::Action;
+                    }
+                }
+            }
+        }
+    }
+    MessageSigning::None
+}
+
+/// Whether the reader finds a signing action in one candidate of [`message_signing`].
+fn message_action(text: &str) -> bool {
+    signing_denial_as(text, false)
+        .is_some_and(|denial| !matches!(denial, SigningDenial::ParseError))
+        || match targets(text, None) {
+            ShellTargets::Known(targets) => targets.iter().any(|target| {
+                let path = target.raw.to_ascii_lowercase().replace('\\', "/");
+                path.contains("refs/adlc") || path.ends_with("packed-refs")
+            }),
+            ShellTargets::Unknown { .. } => false,
+        }
+}
+
+/// A message line without the leading marks of a list, a quote, a heading or a prompt.
+fn message_line(line: &str) -> &str {
+    let mut line = line.trim();
+    loop {
+        let before = line.len();
+        line = line
+            .trim_start_matches(['>', '-', '*', '+', '#', '$', '%', '•'])
+            .trim_start();
+        let digits = line.trim_start_matches(|c: char| c.is_ascii_digit());
+        if digits.len() < line.len()
+            && let Some(rest) = digits.strip_prefix(['.', ')'])
+        {
+            line = rest.trim_start();
+        }
+        if line.len() == before {
+            return line;
+        }
+    }
+}
+
+/// The words of a message word as the shell would join them: without quotes,
+/// backslashes, backticks and `$`, and split at the punctuation of prose and code around a
+/// command, such as `(`, `,`, `:` and `=`.
+fn message_words(word: &str) -> impl Iterator<Item = String> + '_ {
+    word.split(|c: char| "(){}[]<>,:;=|&".contains(c))
+        .map(|part| {
+            part.chars()
+                .filter(|c| !matches!(c, '\'' | '"' | '\\' | '`' | '$'))
+                .collect::<String>()
+                .trim_start_matches(['*', '_'])
+                .trim_end_matches(['.', '!', '?', '*', '_'])
+                .to_string()
+        })
+        .filter(|part| !part.is_empty())
+}
+
+/// A word of a message sentence, and whether a reading starts at it because a sentence
+/// start or a separator comes before it.
+type MessageWord = (String, bool);
+
+/// The sentences of a message line: each as its words as written, and as
+/// [`message_words`] joins them. A sentence ends after a word that ends with `.`, `!` or
+/// `?` and holds a letter or a digit, so `.` and `..` as folder names do not end one.
+fn message_sentences(line: &str) -> Vec<(Vec<MessageWord>, Vec<MessageWord>)> {
+    let mut sentences = vec![(Vec::new(), Vec::new())];
+    let mut separated = true;
+    for raw in line.split_whitespace() {
+        let (written, joined) = sentences.last_mut().expect("never empty");
+        written.push((raw.to_string(), separated));
+        for (index, word) in message_words(raw).enumerate() {
+            joined.push((word, separated || index > 0));
+        }
+        separated = raw.ends_with([':', ';', '|', '&']);
+        let end = raw.trim_end_matches(['\'', '"', ')', ']', '}', '*', '_', '`']);
+        if end.ends_with(['.', '!', '?']) && end.chars().any(char::is_alphanumeric) {
+            sentences.push((Vec::new(), Vec::new()));
+            separated = true;
+        }
+    }
+    sentences.retain(|(written, _)| !written.is_empty());
+    sentences
+}
+
 /// The words of a single literal command, without shell quoting or operators.
 pub fn literal_words(command: &str) -> Option<Vec<String>> {
     simple_runner(command).map(|runner| runner.words)
@@ -4065,19 +4447,30 @@ pub(crate) fn planning_commit(command: &str) -> Option<(Vec<String>, bool)> {
         return None;
     }
     let (args, hooks_off) = commit_hooks_prefix(args);
-    let paths = match args {
-        [add, end, paths @ ..] if add.text == "add" && end.text == "--" => paths,
-        [commit, message_flag, message, end, paths @ ..]
-            if commit.text == "commit"
-                && message_flag.text == "-m"
-                && message.literal().is_ok_and(|text| !text.is_empty())
-                && end.text == "--" =>
-        {
-            paths
+    let (sub, args) = args.split_first()?;
+    // `-q` and `--quiet` only make git print less (contract 8, "Scoped commit forms").
+    let quiet = |word: &Word| word.plain && matches!(word.text.as_str(), "-q" | "--quiet");
+    let end = args.iter().position(|word| word.text == "--")?;
+    let (options, paths) = (&args[..end], &args[end + 1..]);
+    let options_ok = match sub.text.as_str() {
+        "add" => options.len() <= 1 && options.iter().all(quiet),
+        "commit" => {
+            let message = options.iter().position(|word| word.text == "-m");
+            message.is_some_and(|at| {
+                options
+                    .get(at + 1)
+                    .is_some_and(|message| message.literal().is_ok_and(|text| !text.is_empty()))
+                    && options
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, _)| *index != at && *index != at + 1)
+                        .all(|(_, word)| quiet(word))
+                    && options.len() <= 3
+            })
         }
-        _ => return None,
+        _ => false,
     };
-    if paths.is_empty() {
+    if !options_ok || paths.is_empty() {
         return None;
     }
     Some((literal_commit_paths(paths)?, hooks_off))
@@ -11414,5 +11807,120 @@ fn sort(args: &[Word]) -> Result<Vec<String>, String> {
         Err("sort with an output file".into())
     } else {
         Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod message_and_list_tests {
+    use super::{
+        MESSAGE_STARTS, MessageSigning, agent_verb_pipeline, cd_target, message_signing,
+        plain_pipelines,
+    };
+
+    fn read(text: &str) -> MessageSigning {
+        message_signing(text, &mut 0)
+    }
+
+    #[test]
+    fn a_message_is_read_for_actions_not_names() {
+        for text in [
+            "The owner approved the plan in adlc-next.",
+            "Cert ref: `refs/adlc/T-x/cert`.",
+            "See /src/adlc-next/docs. The plan was approved.",
+            "The approve verb and update-ref are reserved.",
+        ] {
+            assert_eq!(read(text), MessageSigning::None, "{text}");
+        }
+        for text in [
+            "Please run adlc-next approve.",
+            "Owner: `adlc-next --run T-x approve`",
+            "Run adlc-'next' app\"rove\" now",
+            "x({cmd:'adlc-next approve'})",
+            "git update-ref refs/adlc/T-x/cert HEAD",
+            "echo x | tee .git/refs/adlc/cert/T-x",
+        ] {
+            assert_eq!(read(text), MessageSigning::Action, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_message_scan_has_a_budget_across_strings() {
+        let line = "Then git log refs/adlc/x.";
+        let mut starts = 0;
+        let mut found = MessageSigning::None;
+        for _ in 0..=MESSAGE_STARTS {
+            found = message_signing(line, &mut starts);
+            if found != MessageSigning::None {
+                break;
+            }
+        }
+        assert_eq!(found, MessageSigning::TooLong);
+        let long = ["adlc-next approved refs/adlc/x"; 200].join(" ");
+        assert_eq!(read(&long), MessageSigning::TooLong);
+    }
+
+    #[test]
+    fn agent_verb_pipelines_are_literal_and_read_no_file() {
+        for (command, verb) in [
+            ("adlc-next done", "done"),
+            ("adlc-next done | head", "done"),
+            ("adlc-next --run T-1 status | tail -n 5", "status"),
+            ("adlc-next next | head -20 | tail --lines=+3", "next"),
+        ] {
+            assert_eq!(agent_verb_pipeline(command), Some(verb), "{command}");
+        }
+        for command in [
+            "adlc-next --session s done",
+            "adlc-next done --session=s",
+            "adlc-next approve",
+            "adlc-next done | head x.txt",
+            "adlc-next done | sort",
+            "adlc-next done > x",
+            "adlc-next done &",
+            "adlc-next done && true",
+            "adlc-next answer \"$X\"",
+            "adlc-next answer *",
+            "A=1 adlc-next done",
+            "date | adlc-next done",
+            "adlc-next done | head -n x",
+        ] {
+            assert_eq!(agent_verb_pipeline(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_cd_target_is_one_literal_absolute_folder() {
+        assert_eq!(cd_target("cd /repo").as_deref(), Some("/repo"));
+        assert_eq!(cd_target("cd 'C:\\repo'"), None);
+        for part in [
+            "cd",
+            "cd .",
+            "cd -P /repo",
+            "cd /repo /x",
+            "cd $HOME",
+            "cd ~",
+            "cd /re*",
+            "cd /repo > x",
+        ] {
+            assert_eq!(cd_target(part), None, "{part}");
+        }
+    }
+
+    #[test]
+    fn plain_pipelines_keep_single_quoted_text_as_data() {
+        let pipelines = plain_pipelines("grep -n 'a\\|b' x | head; ls 2>&1").unwrap();
+        assert_eq!(pipelines.len(), 2);
+        assert_eq!(pipelines[0][0].0, ["grep", "-n", "a\\|b", "x"]);
+        assert_eq!(pipelines[0][1].0, ["head"]);
+        assert!(pipelines[1][0].1, "the redirect is reported");
+        for command in [
+            "grep \"$X\" y",
+            "grep x y &",
+            "a=1 grep x",
+            "grep x # y",
+            "cat <<E\nx\nE",
+        ] {
+            assert!(plain_pipelines(command).is_none(), "{command}");
+        }
     }
 }
