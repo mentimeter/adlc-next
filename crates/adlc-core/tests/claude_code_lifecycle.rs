@@ -249,3 +249,28 @@ fn a_change_keeps_the_settings_permissions_and_a_symlinked_file() {
         0o600
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn enable_project_refuses_a_symlinked_repository_settings_file() {
+    let bed = Bed::new("claude-code-project-link");
+    let outside = bed.home.join("outside.json");
+    fs::write(&outside, "{}").unwrap();
+    fs::create_dir_all(bed.repo.join(".claude")).unwrap();
+    std::os::unix::fs::symlink(&outside, bed.repo.join(".claude/settings.json")).unwrap();
+    let output = bed.run(&["enable", "--project"]);
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "{}");
+}
+
+#[cfg(unix)]
+#[test]
+fn enable_project_refuses_a_symlinked_repository_claude_folder() {
+    let bed = Bed::new("claude-code-project-folder-link");
+    let outside = bed.home.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, bed.repo.join(".claude")).unwrap();
+    let output = bed.run(&["enable", "--project"]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!outside.join("settings.json").exists());
+}

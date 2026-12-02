@@ -250,14 +250,22 @@ fn write_atomic(
 }
 
 /// Reads the settings file at `path`, applies `edit`, and writes it back only when it changed.
-/// A symlink is followed, so the link stays. Before a change, the old text goes to a backup
+/// With `follow_link`, a symlink is followed, so the link stays; without it, a symlink is refused. Before a change, the old text goes to a backup
 /// next to the file, with the same permissions. Without `create`, an absent file stays absent.
 pub fn update_file(
     path: &Path,
     create: bool,
+    follow_link: bool,
     edit: impl FnOnce(&mut Value) -> Result<bool, String>,
 ) -> io::Result<FileChange> {
     let path = match std::fs::symlink_metadata(path) {
+        // A repository's file is not the user's: a planted link must not lead outside it.
+        Ok(meta) if meta.file_type().is_symlink() && !follow_link => {
+            return Err(io::Error::other(format!(
+                "{} is a symlink. Replace it with a regular file, then retry",
+                path.display()
+            )));
+        }
         Ok(meta) if meta.file_type().is_symlink() => std::fs::canonicalize(path).map_err(|e| {
             io::Error::other(format!(
                 "{} is a symlink that cannot be followed: {e}. Fix or remove the link, then retry",
@@ -376,12 +384,20 @@ fn report(out: &mut impl Write, label: &str, path: &Path, change: &FileChange) -
     }
 }
 
-/// The project settings files that can hold the adapter's hooks.
-fn project_files(project: &Path) -> [PathBuf; 2] {
-    [
-        project.join(".claude/settings.json"),
-        project.join(".claude/settings.local.json"),
-    ]
+/// The project settings files that can hold the adapter's hooks. Refuses a symlinked
+/// `.claude` folder, so that no write leaves the repository.
+fn project_files(project: &Path) -> io::Result<[PathBuf; 2]> {
+    let folder = project.join(".claude");
+    if std::fs::symlink_metadata(&folder).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(io::Error::other(format!(
+            "{} is a symlink. Replace it with a folder, then retry",
+            folder.display()
+        )));
+    }
+    Ok([
+        folder.join("settings.json"),
+        folder.join("settings.local.json"),
+    ])
 }
 
 /// `adlc-next enable`: installs the adapter files and merges the hooks into the user's
@@ -423,15 +439,15 @@ pub fn enable(target: &Target, project: Option<&Path>, out: &mut impl Write) -> 
     let groups = adapter_groups(&target.command_dir);
     let mut files = vec![target.dir.join("settings.json")];
     if let Some(project) = project {
-        let path = project_files(project)[0].clone();
+        let path = project_files(project)?[0].clone();
         if !files.contains(&path) {
             files.push(path);
         }
     }
-    for path in files {
-        let change = update_file(&path, true, |settings| merge(settings, &groups))?;
+    for (index, path) in files.iter().enumerate() {
+        let change = update_file(path, true, index == 0, |settings| merge(settings, &groups))?;
         changed |= change != FileChange::Unchanged;
-        report(out, "claude-code-hooks", &path, &change)?;
+        report(out, "claude-code-hooks", path, &change)?;
     }
     Ok(changed)
 }
@@ -448,15 +464,17 @@ pub fn remove_all(
     let commands = adapter_commands(&target.command_dir);
     let mut files = vec![target.dir.join("settings.json")];
     if let Some(project) = project {
-        for path in project_files(project) {
+        for path in project_files(project)? {
             if !files.contains(&path) {
                 files.push(path);
             }
         }
     }
     let mut changed = false;
-    for path in files {
-        let change = update_file(&path, false, |settings| Ok(remove(settings, &commands)))?;
+    for (index, path) in files.iter().enumerate() {
+        let change = update_file(path, false, index == 0, |settings| {
+            Ok(remove(settings, &commands))
+        })?;
         if let FileChange::Changed { backup } = change {
             changed = true;
             writeln!(

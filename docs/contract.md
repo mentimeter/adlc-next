@@ -2879,8 +2879,8 @@ place of `$HOME/.claude`. The rules for a settings file:
   enable changes nothing.
 - Removal also removes a group, an event list or `hooks` that becomes empty because of it.
 - A file that is not valid JSON, or whose `hooks` has a shape that cannot merge, is refused and stays as it is.
-- A change writes a new file and renames it over the old one, with the old permissions. A symlink stays, and its
-  target changes.
+- A change writes a new file and renames it over the old one, with the old permissions. A symlinked user file
+  stays a link, and its target changes. A symlinked repository file or `.claude` folder is refused.
 - Before a change, the old text goes to `<file>.adlc-next.bak` next to the file, with the same permissions.
 - When the file changes while the command runs, the command refuses and the file keeps the newer text.
 
