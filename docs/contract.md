@@ -10093,6 +10093,10 @@ Two always-on common rules report a changed file by its name alone, at line 1:
 - The secret value rules still scan the text of both files and report what they match as errors.
 - The exact globs are in the [common rules](../crates/adlc-lint/rules/common.json).
 
+The fix text of `secret-assigned-value` names two routes for a synthetic test value: an `adlc-lint-ignore` comment with
+a reason, or a question to the owner. A static-check refusal that holds a `secret-` finding tells the agent never to
+rewrite a value only to avoid a scan.
+
 #### Rule format
 
 The `adlc.lint/1` format is data, never executable code. The

@@ -707,6 +707,7 @@ pub const SPECS: &[Spec] = &[
             req("expect", Ty::List),
             opt("config", Ty::Obj),
             opt("refused", Ty::Bool),
+            opt("fixContains", Ty::StrList),
         ],
         check: check_lint,
     },
@@ -2217,6 +2218,15 @@ mod tests {
         let mut bad_config = base;
         bad_config["config"] = serde_json::json!("not an object");
         assert!(super::check_vector(file, &bad_config).is_err());
+    }
+
+    #[test]
+    fn lint_vectors_accept_a_fix_text_list_only() {
+        let file = "lint/synthetic.jsonl";
+        let mut vector = serde_json::json!({"id":"lint.fix","section":"11.3","issue":182,"for":"sample-call","file":"src/x.txt","text":"BAD","changed":null,"expect":[{"rule":"sample-call","line":1}],"fixContains":["Use checked input."]});
+        super::check_vector(file, &vector).unwrap();
+        vector["fixContains"] = serde_json::json!("Use checked input.");
+        assert!(super::check_vector(file, &vector).is_err());
     }
 
     #[test]
