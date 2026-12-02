@@ -1,3 +1,8 @@
 # The pnpm workspace. The root package holds the repository scripts; apps/ holds the website.
 packages:
   - apps/*
+
+# The site uses no image processing (see image in apps/site/astro.config.mjs), so it does not install
+# Astro's optional image library. That library bundles a native LGPL component.
+overrides:
+  sharp: "-"
