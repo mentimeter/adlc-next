@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { brokenLinks, type Site } from "./check-links.ts";
+import { brokenLinks, inside, type Site } from "./check-links.ts";
 import { buildPages, code, fence, readRuleSources, rewriteLinks, sitePath, splitTitle } from "./generate.ts";
 
 const noDirs = () => false;
@@ -152,4 +152,10 @@ test("the link check finds missing pages and anchors", () => {
     "/index.html: /a/#missing",
     "/index.html: /b/",
   ]);
+});
+
+test("the link check never reads outside the build output", () => {
+  assert.equal(inside("/site/dist", "/a/index.html"), "/site/dist/a/index.html");
+  assert.equal(inside("/site/dist", "/../../etc/passwd"), undefined);
+  assert.equal(inside("/site/dist", "a/../../dist2/x"), undefined);
 });
