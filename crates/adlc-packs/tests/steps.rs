@@ -1341,6 +1341,42 @@ fn test_first_removes_a_declared_output_that_a_check_creates() {
     let s = output_scenario("declared-output", "printf 'lock\\n' > Cargo.lock");
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     assert!(!s.top.join("Cargo.lock").exists());
+    let record = std::fs::read_to_string(s.state.join(steps::CHECK_OUTPUTS_FILE)).unwrap();
+    let lines: Vec<Value> = record
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    // The format check removes first. Clippy, which runs next, can create its own lock file.
+    assert!(
+        !lines.is_empty() && lines.iter().all(|line| line["path"] == "Cargo.lock"),
+        "{record}"
+    );
+    // SHA-256 of "lock\n".
+    assert_eq!(
+        lines[0]["sha256"], "d8c9f2728aa278ebcd33ccedf3ad309a866870ad5fb93a03526b4b7655c9e911",
+        "{record}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_first_refuses_a_link_or_folder_at_a_declared_output_path() {
+    for body in [
+        "ln -s check Cargo.lock",
+        "mkdir -p Cargo.lock && touch Cargo.lock/x",
+    ] {
+        let s = output_scenario("declared-output-kind", body);
+        let message = refusal(
+            steps::test_first(&s.ctx()),
+            "A format check changed the code",
+        );
+        assert!(message.contains("Cargo.lock"), "{body}: {message}");
+        assert!(
+            std::fs::symlink_metadata(s.top.join("Cargo.lock")).is_ok(),
+            "{body}"
+        );
+        assert!(!s.state.join(steps::CHECK_OUTPUTS_FILE).exists(), "{body}");
+    }
 }
 
 #[cfg(unix)]

@@ -1259,6 +1259,7 @@ pub(crate) fn without_check_outputs(
             kept.push(path);
             continue;
         }
+        record_check_output(top, run_dir, &path)?;
         std::fs::remove_file(top.join(&path)).map_err(|e| {
             PackError::new(
                 format!("A check created `{path}`, and the core cannot remove it: {e}."),
@@ -1270,6 +1271,32 @@ pub(crate) fn without_check_outputs(
         })?;
     }
     Ok(kept)
+}
+
+/// The run state file that lists each check output the core removed.
+pub const CHECK_OUTPUTS_FILE: &str = "check-outputs.jsonl";
+
+/// Append one removed check output, with the SHA-256 of its bytes, before the removal.
+fn record_check_output(top: &Path, run_dir: &Path, path: &str) -> Result<(), PackError> {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    let fail = |e: std::io::Error| {
+        PackError::new(
+            format!("Cannot record the check output `{path}` before the core removes it: {e}."),
+            format!("Make the run folder writable, or remove `{path}`, then call done again."),
+        )
+    };
+    let bytes = std::fs::read(top.join(path)).map_err(fail)?;
+    let line = serde_json::json!({
+        "path": path,
+        "sha256": adlc_evidence::lower_hex(&Sha256::digest(bytes)),
+    });
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(run_dir.join(CHECK_OUTPUTS_FILE))
+        .and_then(|mut file| writeln!(file, "{line}"))
+        .map_err(fail)
 }
 
 /// Run `f`, then remove the declared check outputs that it created in the checkout.

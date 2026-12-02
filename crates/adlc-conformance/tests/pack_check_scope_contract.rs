@@ -33,6 +33,8 @@ fn rust_pack_nearest_clippy_and_check_outputs_match_the_contract() {
         "The Rust pack declares `Cargo.lock`.",
         "The core removes each check output after the check, and the check does not count it as a change.",
         "Any other new or changed path still refuses the check, as before.",
+        "appends one JSON line with `path` and `sha256` to `check-outputs.jsonl`",
+        "A symbolic link or a folder at a declared path is not a check output.",
         "doctor prints `cargo-target: warning:",
     ] {
         assert!(contract.contains(text), "{text}");

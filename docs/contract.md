@@ -9358,12 +9358,15 @@ output when all of these hold:
 - Before the check, the path was not a change from the run's base, and it was not in the base.
 - After the check, it is a regular file.
 
-The core removes each check output after the check, and the check does not count it as a change. This holds for the
+The core removes each check output after the check, and the check does not count it as a change. Before it removes
+the file, it appends one JSON line with `path` and `sha256` to `check-outputs.jsonl` in the run's state folder (§13).
+A symbolic link or a folder at a declared path is not a check output. This holds for the
 test command and static checks at `test-first`, for `build` checks, for `static-checks` and for `mutation`. Any other
 new or changed path still refuses the check, as before. A declared path that existed before the check also refuses.
 The conformance checks are `test_first_removes_a_declared_output_that_a_check_creates`,
 `test_first_refuses_an_undeclared_file_that_a_check_creates`,
-`test_first_refuses_a_check_that_changes_an_existing_declared_output` and
+`test_first_refuses_a_check_that_changes_an_existing_declared_output`,
+`test_first_refuses_a_link_or_folder_at_a_declared_output_path` and
 `build_removes_a_lock_file_that_the_test_command_creates` in [`steps.rs`](../crates/adlc-packs/tests/steps.rs).
 
 #### Static checks in `test-first`
@@ -10858,6 +10861,9 @@ A confirmed terminal stop appends this line, with the stop reply from §7.1:
 
 - Dropping a frozen path or replacing its hash refuses the check.
 - Replacing a build cache cannot skip build checks for a different tree.
+
+`check-outputs.jsonl` lists the check outputs that the core removed (§11.1, "Check outputs"). It is a record for
+people, not statement evidence, and no check reads it.
 
 Local run files and the local statement chain are not authentication. Check code can forge them together. Only the
 gate decides.
