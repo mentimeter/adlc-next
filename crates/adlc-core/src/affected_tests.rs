@@ -8,14 +8,15 @@
 //! same commit and spec.
 
 use crate::refusal::Refusal;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// The most names that one search looks for. Later names are left out.
 pub(crate) const MAX_TERMS: usize = 32;
-/// The most test files that one refusal names.
-pub(crate) const MAX_HINTS: usize = 20;
+/// A name that more test files than this hold is too common to point at a test.
+pub(crate) const MAX_TERM_FILES: usize = 10;
 /// The shortest name that the search looks for.
-const MIN_TERM_CHARS: usize = 4;
+const MIN_TERM_CHARS: usize = 5;
 /// File stems that name no single module.
 const GENERIC_STEMS: [&str; 10] = [
     "index", "main", "init", "__init__", "test", "tests", "spec", "util", "utils", "README",
@@ -23,18 +24,67 @@ const GENERIC_STEMS: [&str; 10] = [
 
 /// Common words that spec text uses as flags, file names and verbs. A name on this list
 /// is not searched, so a test file that holds only these words is not a hint.
-const STOP_WORDS: [&str; 7] = [
-    "json", "session", "schema", "contract", "test", "run", "step",
+const STOP_WORDS: [&str; 24] = [
+    "json", "session", "schema", "contract", "test", "run", "step", "state", "status", "config",
+    "error", "errors", "result", "output", "input", "value", "types", "model", "models", "setup",
+    "build", "package", "helpers", "common",
 ];
 
-/// The test files that hold a searched name, and whether the search stopped early.
+/// Names from standard libraries and common crates. Many tests use them, so a test
+/// file that holds one is not a hint.
+const STD_NAMES: [&str; 40] = [
+    "serde",
+    "serde_json",
+    "symlink_metadata",
+    "read_to_string",
+    "read_dir",
+    "create_dir_all",
+    "remove_file",
+    "remove_dir_all",
+    "to_string",
+    "to_owned",
+    "as_str",
+    "is_empty",
+    "unwrap_or",
+    "unwrap_or_default",
+    "unwrap_or_else",
+    "into_iter",
+    "iter_mut",
+    "from_str",
+    "split_once",
+    "starts_with",
+    "ends_with",
+    "trim_start",
+    "trim_end",
+    "to_vec",
+    "HashMap",
+    "HashSet",
+    "BTreeMap",
+    "BTreeSet",
+    "PathBuf",
+    "String",
+    "Option",
+    "Result",
+    "Default",
+    "Display",
+    "Command",
+    "process",
+    "tempfile",
+    "assert_eq",
+    "assert_ne",
+    "println",
+];
+
+/// Path roots of standard libraries. A name under one of them is not searched.
+const STD_ROOTS: [&str; 3] = ["std::", "core::", "alloc::"];
+
+/// The test files that hold a searched name, and the names that are too common.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Hints {
-    /// Each test file, with the first searched name that it holds.
-    pub files: Vec<(String, String)>,
-    /// True when the spec names more than [`MAX_TERMS`] names or more than
-    /// [`MAX_HINTS`] test files hold one.
-    pub truncated: bool,
+    /// Each test file, with the searched names that it holds, in spec order.
+    pub files: BTreeMap<String, Vec<String>>,
+    /// Names that more than [`MAX_TERM_FILES`] test files hold. They make no hint.
+    pub common: Vec<String>,
 }
 
 /// The names to search for, in the order the spec first names them.
@@ -47,7 +97,8 @@ pub(crate) struct Hints {
 ///
 /// A name must have at least [`MIN_TERM_CHARS`] characters and look like code: it holds
 /// `_`, `-` or a digit, has a capital letter after its first character, or comes from a
-/// path or a flag. A name on the [`STOP_WORDS`] list is left out, in any letter case.
+/// path or a flag. A name on the [`STOP_WORDS`] or [`STD_NAMES`] list is left out, in any
+/// letter case. A span under a [`STD_ROOTS`] path gives no name.
 pub(crate) fn terms(spec: &str, is_test: &dyn Fn(&str) -> bool) -> (Vec<String>, bool) {
     let mut terms: Vec<String> = Vec::new();
     let mut truncated = false;
@@ -97,7 +148,10 @@ fn is_check_line(line: &str) -> bool {
 
 fn term(span: &str, is_test: &dyn Fn(&str) -> bool) -> Option<String> {
     let span = span.trim();
-    if span.is_empty() || span.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if span.is_empty()
+        || span.chars().any(|c| c.is_whitespace() || c.is_control())
+        || STD_ROOTS.iter().any(|root| span.starts_with(root))
+    {
         return None;
     }
     let (name, plain_ok) = if span.contains('/') || file_name(span) {
@@ -126,6 +180,7 @@ fn term(span: &str, is_test: &dyn Fn(&str) -> bool) -> Option<String> {
     }
     if STOP_WORDS
         .iter()
+        .chain(&STD_NAMES)
         .any(|word| name.eq_ignore_ascii_case(word))
     {
         return None;
@@ -156,10 +211,26 @@ pub(crate) fn search(
     is_test: &dyn Fn(&str) -> bool,
 ) -> Result<Hints, Refusal> {
     let mut hints = Hints::default();
-    if terms.is_empty() {
-        return Ok(hints);
+    for term in terms {
+        let files = files_with(top, term, is_test)?;
+        if files.len() > MAX_TERM_FILES {
+            hints.common.push(term.clone());
+            continue;
+        }
+        for file in files {
+            hints.files.entry(file).or_default().push(term.clone());
+        }
     }
-    let mut args = vec![
+    Ok(hints)
+}
+
+/// The test files committed at `HEAD` that hold `term`.
+fn files_with(
+    top: &Path,
+    term: &str,
+    is_test: &dyn Fn(&str) -> bool,
+) -> Result<Vec<String>, Refusal> {
+    let args = [
         "-c",
         "core.quotePath=false",
         "grep",
@@ -169,46 +240,31 @@ pub(crate) fn search(
         "-F",
         "--no-color",
         "--no-textconv",
+        "-e",
+        term,
+        "HEAD",
+        "--",
+        ".",
+        ":(exclude).adlc",
     ];
-    for term in terms {
-        args.push("-e");
-        args.push(term);
-    }
-    args.extend(["HEAD", "--", ".", ":(exclude).adlc"]);
     let output = crate::git::git_input(top, &args, &[])?;
     // Exit 1 means no match; any other failure, such as no commit yet, finds nothing.
     if !output.status.success() {
-        return Ok(hints);
+        return Ok(Vec::new());
     }
-    let paths = output
+    Ok(output
         .stdout
         .split(|byte| *byte == 0)
         .filter_map(|entry| std::str::from_utf8(entry).ok())
         .filter_map(|entry| entry.strip_prefix("HEAD:"))
-        .filter(|path| !path.is_empty() && is_test(path));
-    for path in paths {
-        if hints.files.len() == MAX_HINTS {
-            hints.truncated = true;
-            break;
-        }
-        let term = first_term(top, path, terms).unwrap_or_else(|| terms[0].clone());
-        hints.files.push((path.to_string(), term));
-    }
-    Ok(hints)
-}
-
-/// The first term that the committed file holds, for the refusal text.
-fn first_term(top: &Path, path: &str, terms: &[String]) -> Option<String> {
-    let spec = format!("HEAD:{path}");
-    let output = crate::git::git_input(top, &["cat-file", "blob", &spec], &[]).ok()?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    terms
-        .iter()
-        .find(|term| text.contains(term.as_str()))
-        .cloned()
+        .filter(|path| !path.is_empty() && is_test(path))
+        .map(str::to_string)
+        .collect())
 }
 
 /// Refuse a plan that neither lists nor keeps each test file that the search finds.
+///
+/// The refusal names every such file, one line each, with each name that it holds.
 pub(crate) fn check(top: &Path, run: &str) -> Result<(), Refusal> {
     let plan = crate::planning::checked_plan(top, run)?;
     let text = std::fs::read_to_string(top.join(format!(".adlc/changes/{run}/spec.md")))
@@ -226,26 +282,65 @@ pub(crate) fn check(top: &Path, run: &str) -> Result<(), Refusal> {
     if missing.is_empty() {
         return Ok(());
     }
-    let named = missing
-        .iter()
-        .map(|(path, term)| format!("`{path}` (holds `{term}`)"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut next = String::from(
-        "Read each file. If the plan changes what it expects, list it under ## Changed tests with a reason. Otherwise, add Unchanged: `<test file>`: <reason> under ### Test plan. Then call done.",
+    adlc_packs::trace::cause(HINT_CAUSE);
+    Err(refusal(
+        &missing,
+        &hints.common,
+        many_terms,
+        &plan.spec.unread_unchanged_lines(),
+    ))
+}
+
+/// The trace cause of a hint refusal. The engine counts no try for a hint refusal that
+/// names a new file (contract section 6, tries).
+pub(crate) const HINT_CAUSE: &str = "existing-tests-hint";
+
+fn refusal(
+    missing: &[(&String, &Vec<String>)],
+    common: &[String],
+    many_terms: bool,
+    unread: &[(usize, &str)],
+) -> Refusal {
+    let mut message = String::from(
+        "Existing tests use names that the spec names. The search is a hint, not proof.",
     );
-    if hints.truncated || many_terms {
+    for (path, names) in missing {
+        let names = names
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        message.push_str(&format!("\n`{path}` holds {names}."));
+    }
+    let mut next = String::from(
+        "Read each file. If the plan changes what it expects, list it under ## Changed tests with a reason. Otherwise, add Unchanged: `<test file>`: <reason> under ### Test plan. One line may keep several files: Unchanged: `<a>`, `<b>`: <reason>. Then call done.",
+    );
+    if !unread.is_empty() {
+        let lines = unread
+            .iter()
+            .map(|(line, _)| line.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        next.push_str(&format!(
+            " The Unchanged: lines at spec.md lines {lines} keep no file. Put each file in backticks and end with a colon and a reason."
+        ));
+    }
+    if many_terms {
         next.push_str(
-            " The search stopped early, so also read the other tests that use these names.",
+            " The spec names more names than the search uses, so also read the other tests that use these names.",
         );
     }
-    Err(Refusal::new(
-        "not-ready",
-        format!(
-            "Existing tests use names that the spec names: {named}. The search is a hint, not proof."
-        ),
-        next,
-    ))
+    if !common.is_empty() {
+        let names = common
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        next.push_str(&format!(
+            " Too many tests hold {names} for a hint. If the plan changes what one of these names does, list the affected tests too."
+        ));
+    }
+    Refusal::new("not-ready", message, next)
 }
 
 #[cfg(test)]
@@ -279,6 +374,12 @@ mod tests {
     fn common_words_are_not_searched_but_identifiers_are() {
         let spec = "Add `--json`, `--session`, `schema.rs`, `docs/contract.md`, `run` and `Step`.\nKeep `json_out`, `session_id` and `schema_v2.rs`.";
         assert_eq!(names(spec), ["json_out", "session_id", "schema_v2"]);
+    }
+
+    #[test]
+    fn std_common_and_short_names_are_not_searched() {
+        let spec = "Use `serde_json`, `std::fs::symlink_metadata`, `fs::symlink_metadata()`, `HashMap`, `src/state.rs`, `--config`, `rows` and `--kept-flag`.";
+        assert_eq!(names(spec), ["kept-flag"]);
     }
 
     #[test]

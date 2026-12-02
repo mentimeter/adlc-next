@@ -553,15 +553,24 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
   - A file path gives its file stem. A path that is a test file gives no name.
   - A flag such as `--legacy-rows` gives the name without its dashes.
   - Other names must look like code: they hold `_`, `-`, a digit, or a capital letter after the first character.
-  - A name has at least 4 characters. The search uses the first 32 names.
-  - A name from the stop list is not searched: `json`, `session`, `schema`, `contract`, `test`, `run` and `step`, in
-    any letter case. A test file that holds only such words is not a hint. A longer name such as `json_out` is
-    still searched.
+  - A name has at least 5 characters. The search uses the first 32 names.
+  - A name from the stop list is not searched, in any letter case. The stop list holds common words, such as `json`,
+    `session`, `schema`, `contract`, `state` and `config`. It also holds standard-library and common crate names,
+    such as `serde_json`, `symlink_metadata` and `HashMap`.
+    [`affected_tests.rs`](../crates/adlc-core/src/affected_tests.rs) holds the full lists. A longer name such as `json_out` is still searched.
+  - A span that starts with `std::`, `core::` or `alloc::` gives no name.
 - The core searches the test files committed at `HEAD` for each name as literal text. It skips `.adlc/`.
-- It refuses the step when a found file is neither listed under `## Changed tests` nor kept under `### Test plan` as
-  ``Unchanged: `<test file>`: <reason>``. A kept line needs a reason.
-- The refusal names at most 20 files, each with one name that it uses. When the search stops early, the next
-  action says so and asks the planner to read the other tests too.
+- A name that more than 10 test files hold is too common to be a hint. It finds no file. When the step is refused,
+  the next action names each such name.
+- It refuses the step when a found file is neither listed under `## Changed tests` nor kept under `### Test plan`.
+  - A kept file has the form ``Unchanged: `<test file>`: <reason>``. A kept line needs a reason.
+  - One line can keep several files: ``Unchanged: `<a>`, `<b>` and `<c>`: <reason>``. Commas, `and` or spaces
+    separate the files.
+- The refusal names every such file, one line each, with each name that it holds.
+- The next action names the `Unchanged:` lines of `### Test plan` that keep no file, with the expected form.
+- When the spec names more than 32 names, the next action asks the planner to read the other tests too.
+- A hint refusal adds no try when it names a test file that no earlier hint refusal at this step named. See the tries
+  rules in §6.
 
 The check of changed tests before each checked step (§6) is the safety net. A listed change needs no new question. An
 unlisted change stops the run.
@@ -592,7 +601,8 @@ the packs in use and says that new tests go only there.
 
 - Under `### Test plan`, the planner names each new test file as ``Test: `<path>` ``.
 - At `plan`, `questions` and `plan-approval`, the core refuses each such path that matches no pack's `testFiles`
-  globs. The refusal's next action names the allowed globs.
+  globs. The refusal's next action names the allowed globs. It also says that an existing file with unit tests, such
+  as a `#[cfg(test)]` module, goes under `## Changed tests` with a reason instead.
 - The core does not add a refused path to the run's scope. The planner moves the test to an allowed file.
 
 For example, a Rust crate with inline tests in `src/lib.rs` puts new tests in a `src/tests.rs` child module.
@@ -6756,6 +6766,11 @@ A plan-rules refusal can add no try. A **plan-rules refusal** is a `not-ready` r
 - At most 3 such refusals for each step add no try. Later ones count as usual.
 - A refusal that adds no try still starts a new nudge count and is saved for the turn-end rule below.
 - `retry` and a passed step clear the fingerprints and the free count.
+
+An existing-tests hint refusal (§4, "Changed tests") adds no try when it names a test file that no earlier hint
+refusal at this step named since the last `retry`. It has no limit of 3. A hint refusal that names only files seen
+before counts as usual, so a planner that ignores the hint still reaches the handover. The pinning test is
+`affected_tests_contract` in [`affected_tests_contract.rs`](../crates/adlc-conformance/tests/affected_tests_contract.rs).
 
 The question text for a handover is for the owner. It holds no instructions for the agent and no word counts:
 
