@@ -4941,6 +4941,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `start --grant <id> <request>` | Begin a run that holds the person's terminal grant `<id>` (§12, "Run grants"). Over the adapter, the `grant` field names it. |
 | `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. |
 | `next` | Return the open step again. Safe to call at any time. |
+| `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. |
 | `answer <question id> <text>` | Submit an owner's answer. Over the adapter, an optional `reply` keeps the owner's own words. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
@@ -5294,6 +5295,69 @@ The core deletes a ref only if both hold:
 
 The core never deletes refs on origin. If origin is configured, the refusal names the refs that a push may have left
 there.
+
+#### Move a run onto a newer base: `rebase`
+
+The **run base** is the commit that a run measures its change against. `start` takes it from origin's default branch
+(§9.3, "A stale default branch at `start`"). The default branch can move on after `start`. `rebase` moves an open run
+onto the newest commit of that branch.
+
+- The agent calls `rebase` with no arguments, over the adapter or as `adlc-next rebase`.
+- The core does the fetch and the move. The agent never runs `git fetch` or `git rebase` for this.
+- The run keeps its id, its open step, its answers and its uncommitted files in `.adlc/changes/<run>/`.
+
+The core refuses before it fetches, in this order:
+
+| Refusal | Cause |
+|---|---|
+| `run-closed` | The run is not open. |
+| `rebase-not-holder` | The calling session does not hold the run. |
+| `rebase-existing-work` | The run is an existing-work run. Its commits are measured against their recorded merge-base. |
+| `rebase-too-late` | The open step is not `plan`, `questions` or `plan-approval`. |
+| `rebase-branch` | The checkout is not on the run's branch. |
+| `rebase-approved` | The run's chain holds a statement whose result is not `not-run`, for example a signed `plan-approval`. The chain only grows, so that statement cannot move to a different base. |
+| `rebase-has-commits` | HEAD, the run base, the starting commit and `<run dir>/base` are not all the same commit. So the branch has a commit past its base. |
+| `rebase-no-default` | The run has no origin, or its base does not come from origin's default branch. |
+| `uncommitted-changes` | A path outside `.adlc/changes/<run>/` has changes. The clean check is the one of §9.2, with the run's ignore baseline. |
+
+Then the core moves the run:
+
+1. It fetches origin's default branch into its tracking ref, for example `refs/heads/main` into
+   `refs/remotes/origin/main`. The fetch does not force the ref and writes no tags. A failed fetch refuses
+   `rebase-fetch`.
+2. When the new tip is the run base, nothing moves. The reply has `"moved":false`.
+3. The new tip must contain the run base. Otherwise the core refuses `rebase-not-forward`.
+4. No path under a `.adlc` folder may differ between the two bases, except the folders of other runs under
+   `.adlc/changes/`. The run's config, rule packs and signals come from its base. Otherwise the core refuses
+   `rebase-rules-changed` and lists the paths.
+5. It runs `git reset --keep <new tip>` on the run's branch. A failure refuses `rebase-move`.
+6. It records the new base as the run base and the starting commit: in `<run dir>/base`, in the run state's
+   `signal_base` and in `signals.json`.
+
+The fetch and the reset use trusted git with hooks turned off (§9.3, "Trusted git for publication"). When a step
+after the reset fails, the core resets the branch to the old base.
+
+Each refusal before step 5 leaves the branch and the run state as they were. Refusals at steps 1 to 4 can leave the
+tracking ref at origin's newer tip. A `rebase-move` refusal can leave changes that git names. Every refusal names the
+next action. A run that cannot move ends with a stop and a new `start`.
+
+A move never carries a plan approval to a different base:
+
+- A signed approval refuses the move (`rebase-approved`), as above.
+- The move removes open `approval-*` questions and the team-review skip. The core asks for approval again on the
+  new base.
+
+The record of a move:
+
+- Run state `rebases` lists each move in order, with `from`, `to`, `step` and `at` (Unix milliseconds).
+- The run log gets a `rebase` event with `from`, `to` and `step`.
+- The decision record gets a `rebase` entry for each move (see "The decision record").
+
+The reply is `{"ok":true,"run":"T-…","step":"plan","from":"<old base>","to":"<new base>","moved":true,"text":"…"}`.
+The text tells the agent to call `next`.
+
+The tests are in [`rebase.rs`](../crates/adlc-core/tests/rebase.rs). The `decision-record.rebase-*` and
+`decision-record.two-rebases-*` vectors pin the record entries.
 
 #### `confirm`
 
@@ -6015,18 +6079,20 @@ writes it, from the answers in run state.
 - `decisions.json` in the run's state folder holds section-hash baselines. It is a different file.
 
 The record is a JSON object `{"run":"<run>","decisions":[…]}`. It has one entry for each recorded answer, in the order
-the core recorded them. A replaced away answer keeps both entries. A stopped run ends with one stop entry. Each entry
+the core recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
+answer recorded after it. A stopped run ends with one stop entry. Each entry
 has these fields:
 
 | Field | Value |
 |---|---|
 | `id` | The question id, or `stop` for the stop entry |
-| `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for the stop entry, else `core` |
-| `source` | `owner`, `away`, `express` or `policy`: who gave the answer (`by` in run state) |
+| `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for the stop entry, `rebase` for a move onto a newer base, else `core` |
+| `source` | `owner`, `away`, `express` or `policy`: who gave the answer (`by` in run state). `agent` for a `rebase` entry |
 | `question` | The planner's question text. Only for `planning` |
 | `options` | The planner's options. Only for `planning` with options |
-| `step` | The open step when the run stopped. Only for `stop`, when run state has `stoppedStep` |
-| `answer` | The recorded answer text. For `stop`: `undo` for an undo stop, else `stop` |
+| `step` | The open step when the run stopped. Only for `stop`, when run state has `stoppedStep`. For `rebase`, the open step at the move |
+| `from`, `to` | The run base before and after the move. Only for `rebase` |
+| `answer` | The recorded answer text. For `stop`: `undo` for an undo stop, else `stop`. For `rebase`: `rebase` |
 | `reply` | The owner's own words, when they differ from `answer` |
 | `reason` | The reason in the `stopped` record. Only for `stop` |
 | `refused` | The refused typed replies that came before this answer: `reply`, `code` and `at`, in order |
@@ -6419,7 +6485,7 @@ Before plan approval, every intermediate commit after `H` may touch only this ru
 `questions.json`. The exception is the config changes of the test-command question (§6).
 
 A code edit followed by a revert still refuses `existing-work-moved`. After rewriting history or changing the base,
-stop the run and start again.
+stop the run and start again. `rebase` refuses an existing-work run (§7.2, "Move a run onto a newer base").
 
 #### Owner read: repository and API
 
@@ -8568,7 +8634,7 @@ The `harness` object is `{"modelNaming":"gateway","agents":["general-purpose"],"
 with `sessionModel` from `ADLC_NEXT_HARNESS_MODEL` when it is set.
 
 The agent calls the agent verbs through the `adlc_next` MCP tool (see "The `adlc_next` MCP tool" below). The
-**agent verbs** are `start`, `next`, `done`, `answer`, `status` and `why`. As a fallback, the agent runs them in the
+**agent verbs** are `start`, `next`, `done`, `answer`, `status`, `why` and `rebase`. As a fallback, the agent runs them in the
 shell, and the context says so. The core sends such a `Bash` call to the guard as the `adlc_next` tool, with
 `{"action": <verb>}`, only when:
 
@@ -10958,6 +11024,8 @@ be behind origin when the clone did not fetch. The run base would then count mer
   `stale-base`. The refusal names the local ref and both commits. Its next action is `git fetch origin`, then
   `start` again.
 - `start` never moves the run base to origin's tip by itself.
+- An open run with no commits past its base moves to origin's tip with `rebase` (§7.2, "Move a run onto a newer
+  base").
 - When the probe does not read origin, for example for an SSH push URL, `start` keeps the local base. The reply's
   `notice` says that the base may be stale and names `git fetch origin`.
 - When the run base does not come from a ref of origin, `start` does not check it.

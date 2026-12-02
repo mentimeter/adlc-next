@@ -105,6 +105,20 @@ pub struct SignalBase {
     pub start_head: Option<String>,
 }
 
+/// One move of an open run onto a newer commit of origin's default branch
+/// (contract 7.2, "Move a run onto a newer base: `rebase`").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rebase {
+    /// The run base before the move.
+    pub from: String,
+    /// The run base after the move.
+    pub to: String,
+    /// The open step at the move.
+    pub step: String,
+    /// The move time, in Unix milliseconds.
+    pub at: u64,
+}
+
 /// Remembers planning dirt and test-first or mutation out-of-scope refusals.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanningDirty {
@@ -335,6 +349,9 @@ pub struct RunState {
     /// A person-approved team-review skip, bound to the covered plan digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_review_skip: Option<String>,
+    /// Moves of the run onto a newer base, in order. Older runs and runs that never moved have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rebases: Vec<Rebase>,
     /// The owner's confirmed change to frozen tests at build, until the core freezes them again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refreeze: Option<crate::refreeze::Refreeze>,
@@ -1100,6 +1117,7 @@ mod tests {
             stopped_step: None,
             decision_record: None,
             team_review_skip: None,
+            rebases: Vec::new(),
             refreeze: None,
             asked: BTreeMap::new(),
             planning_questions: BTreeMap::new(),

@@ -438,6 +438,45 @@ pub fn require_clean_under(
     )
 }
 
+/// The tree must be clean outside the folder `prefix`. Changes under `prefix` stay as they are.
+pub(crate) fn require_clean_outside(
+    repo: &Repo,
+    step: &str,
+    prefix: &str,
+    next: &str,
+) -> Result<(), Refusal> {
+    let baseline = crate::ignore_baseline::for_step(repo, step)?;
+    let mut hidden = Vec::new();
+    let mut changed = Vec::new();
+    collect(
+        &repo.top,
+        "",
+        0,
+        step,
+        baseline.as_ref(),
+        &mut hidden,
+        &mut changed,
+    )?;
+    let outside = |path: &String| {
+        path != prefix
+            && !path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
+    hidden.retain(outside);
+    changed.retain(outside);
+    let hidden_next = format!(
+        "Run git update-index --no-skip-worktree / --no-assume-unchanged on the listed paths. {next}"
+    );
+    clean_paths(
+        step,
+        hidden,
+        changed,
+        (next, &hidden_next),
+        baseline.as_ref(),
+    )
+}
+
 /// A listed path, with a note when only a clone-local source hides it.
 fn explain(baseline: Option<&crate::ignore_baseline::Baseline>, path: &str) -> String {
     baseline.map_or_else(|| path.to_owned(), |baseline| baseline.explain(path))
@@ -450,10 +489,10 @@ fn clean_paths(
     (next, hidden_next): (&str, &str),
     baseline: Option<&crate::ignore_baseline::Baseline>,
 ) -> Result<(), Refusal> {
-    let action = if step == "start" {
-        "start".to_owned()
-    } else {
-        format!("record {step}")
+    let action = match step {
+        "start" => "start".to_owned(),
+        "rebase" => "move the run onto a newer base".to_owned(),
+        _ => format!("record {step}"),
     };
     if !hidden.is_empty() {
         return Err(Refusal::new(

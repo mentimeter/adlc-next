@@ -123,6 +123,13 @@ pub const VERBS: &[Verb] = &[
         help: "  status [--json]         where the run is and who is waiting",
     },
     Verb {
+        name: "rebase",
+        aliases: &[],
+        flags: &[],
+        args: &[],
+        help: "  rebase                  move a run with no commits onto the newest default branch",
+    },
+    Verb {
         name: "dashboard",
         aliases: &["dash"],
         flags: &[

@@ -1129,6 +1129,32 @@ pub(crate) fn check_rule_packs_at(top: &Path, base: &str) -> Result<(), Refusal>
     required_packs_loaded(&choice.external)
 }
 
+/// The run's signals, checked against run state and the saved digest.
+pub(crate) fn checked(top: &Path, dir: &Path, st: &RunState) -> Result<RunSignals, Refusal> {
+    verified(top, dir, st, &[])
+}
+
+/// Moves the run's recorded base and starting commit to `to`: the base file, the
+/// signal baseline in run state and signals.json (contract 7.2, "Move a run onto a
+/// newer base"). The caller has checked that the run has no commit past its base.
+pub(crate) fn move_base(
+    top: &Path,
+    dir: &Path,
+    st: &mut RunState,
+    to: &str,
+) -> Result<(), Refusal> {
+    let mut run = verified(top, dir, st, &[])?;
+    run.base = Some(to.to_owned());
+    run.start_head = Some(to.to_owned());
+    adlc_packs::changes::record_base_at(top, dir, to)
+        .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+    st.signal_base = Some(SignalBase {
+        base: Some(to.to_owned()),
+        start_head: Some(to.to_owned()),
+    });
+    save(dir, &run, st)
+}
+
 pub(crate) fn trusted_run_base(repo: &Repo, st: &RunState) -> Result<Option<String>, Refusal> {
     recorded_run_base(
         &repo.top,
@@ -1821,7 +1847,10 @@ pub(crate) fn start(
 /// Names the local tracking ref of origin's default branch that `base_ref`
 /// reads, and origin's own name for that branch. `None` when the run base
 /// does not come from such a ref.
-fn default_branch(top: &Path, base_ref: &str) -> Result<Option<(String, String)>, Refusal> {
+pub(crate) fn default_branch(
+    top: &Path,
+    base_ref: &str,
+) -> Result<Option<(String, String)>, Refusal> {
     let tracking = if base_ref == "refs/remotes/origin/HEAD" {
         let out = adlc_evidence::git_output(
             reader(top)?.args(["symbolic-ref", "--quiet", base_ref]),

@@ -71,7 +71,7 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   judgeDispatch: ctx.options?.judgeDispatch !== false }; const s=()=>({type:"string"}); await ctx.tool.transform(e=>e.add({name:"adlc_next",
  options:{codemode:false},description:"Use only for owner /adlc-next requests or runs already open in this session. "+
  "Follow the core's step packet. Relay owner questions/refusals verbatim; fix agent ones privately.",input:{type:"object",properties:{action:{...s(),enum:[
- "start","next","done","answer","approve","status","why","confirm"]},request:s(),run:s(),step:s(),question:s(),text:s(),reply:s(),params:{type:"object"},
+ "start","next","done","answer","approve","status","why","rebase","confirm"]},request:s(),run:s(),step:s(),question:s(),text:s(),reply:s(),params:{type:"object"},
  judgeReplies:{type:"object",additionalProperties:s()},
  kind:s(),reason:s()},required:["action"],additionalProperties:false},execute:async ({action,...args},context)=>{const {sessionID}=context;
  const req=action==="start"?requests.get(sessionID):undefined;if(req)args.request=req.text;if(action==="done"){const key=scope(context),until=Date.now()+120000;
