@@ -57,7 +57,7 @@ fn publication_probes_the_mirror_and_only_fast_forwards_it() {
             "Publication pushes each local `refs/adlc/…` ref to its name in the run's publication namespace (§9.1).",
             "The core only fast-forwards a branch mirror. It never forces one.",
             "When origin's mirror is not an ancestor of the local ref, publication pushes nothing.",
-            "the probe pushes a parentless commit with the empty tree to `refs/heads/adlc/probe/<nonce>`, with the same pins. Then it deletes that ref.",
+            "the probe pushes a parentless commit with the empty tree to `refs/heads/adlc/probe/<key>`, with the same pins and a force-with-lease. Then it deletes that ref.",
             "so the mirror probe never pushes `HEAD`.",
             "When origin keeps the mirror probe ref, for example because a ruleset blocks its deletion, the run still uses the mirror.",
             "A run that already published under `refs/adlc/*` never moves to the mirror. `start` refuses instead.",
@@ -114,6 +114,40 @@ fn the_gate_reads_one_chain_and_refuses_a_split() {
             "`.adlc/config.json` may hold `{\"publication\":{\"branchMirror\":false}}`.",
             "Any other value, or another key under `publication`, refuses `start` with `config`.",
             "The key steers only the core. It is not a security control: the gate does not read it and accepts either name (§10).",
+        ],
+    );
+}
+
+#[test]
+fn the_probe_uses_one_ref_per_remote_and_start_reuses_a_fresh_result() {
+    let contract = contract();
+    says(
+        &section(&contract, "### 9.1 Refs", "### 9.2 A statement"),
+        "§9.1",
+        &[
+            "The mirror probe uses one ref per remote, `refs/heads/adlc/probe/<key>` (§9.3). It never adds a second one.",
+        ],
+    );
+    says(
+        &section(
+            &contract,
+            "#### The publication probe",
+            "#### A stale default branch at `start`",
+        ),
+        "§9.3",
+        &[
+            "`<key>` is the first 16 hex digits of the SHA-256 of origin's push URLs, one per line. A remote has one probe ref, so probes never pile up.",
+            "It pushes `HEAD` to `refs/adlc/probe/<key>` with the publication pins and a force-with-lease.",
+            "When the push URLs of origin hold different objects there, the probe forces its own ref.",
+            "The next probe of that remote updates the kept ref and adds no second one.",
+            "`<git common dir>/adlc-next/publication-probe.json`",
+            "A refused, unreachable or kept-ref result is never kept.",
+            "`start` reuses that result for 10 minutes when `<key>` matches.",
+            "It still reads origin with `ls-remote`, so the stale-base check keeps its data, but it pushes nothing.",
+            "A missing, unreadable, older or non-matching result means `start` runs the full probe.",
+            "A changed push URL changes `<key>`, so it invalidates the result.",
+            "A kept mirror result does not apply when the config turned the mirror off.",
+            "`init` and doctor never reuse the result. They probe in full and replace it.",
         ],
     );
 }

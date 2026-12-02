@@ -538,3 +538,214 @@ fn refused_probe_still_tries_one_delete_of_its_ref() {
     assert_eq!(name(lines[0]), name(lines[1]), "{seen}");
     assert_eq!(remote_adlc_refs(&remote), "");
 }
+
+fn cache_file(repo: &std::path::Path) -> std::path::PathBuf {
+    repo.join(".git/adlc-next/publication-probe.json")
+}
+
+fn cached(repo: &std::path::Path, mirror: bool) -> PublicationProbe {
+    probe_publication_cache(repo, true, mirror, None, true)
+        .unwrap()
+        .0
+}
+
+#[cfg(unix)]
+#[test]
+fn a_kept_probe_ref_is_updated_by_the_next_probe_and_never_doubled() {
+    let repo = Repo::new();
+    let remote = repo.bare();
+    let Some(daemon) = Daemon::start(
+        "a_kept_probe_ref_is_updated_by_the_next_probe_and_never_doubled",
+        &repo,
+        &remote,
+    ) else {
+        return;
+    };
+    // Like a proxy that refuses deletes: origin takes the ref and keeps it.
+    write_executable(
+        &remote.join("hooks/pre-receive"),
+        "#!/bin/sh\nwhile read old new name; do\n  case \"$new\" in\n    0*) echo \"synthetic policy: no deletes\" >&2; exit 1 ;;\n  esac\ndone\n",
+        0o755,
+    );
+    for round in 0..3 {
+        if round > 0 {
+            repo.commit(&format!("round-{round}.txt"), "more\n");
+        }
+        let probe = probe_publication(&repo.0, true).unwrap();
+        assert!(matches!(probe, PublicationProbe::Left(_)), "{probe:?}");
+        let kept = remote_adlc_refs(&remote);
+        assert_eq!(kept.lines().count(), 1, "round {round}: {kept}");
+        assert!(kept.starts_with("refs/adlc/probe/"), "{kept}");
+        assert_eq!(
+            git(&remote, &["rev-parse", kept.trim()]),
+            git(&repo.0, &["rev-parse", "HEAD"]),
+            "the kept ref follows HEAD"
+        );
+    }
+    drop(daemon);
+}
+
+#[test]
+fn a_kept_mirror_probe_ref_is_updated_by_the_next_probe_and_never_doubled() {
+    let repo = Repo::new();
+    let remote = repo.bare();
+    git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
+    git(&remote, &["config", "receive.denyDeletes", "true"]);
+    for _ in 0..3 {
+        assert!(matches!(
+            probe_publication_with(&repo.0, true, true, None).unwrap().0,
+            PublicationProbe::Mirror(_, Some(_))
+        ));
+        assert_eq!(remote_mirror_refs(&remote).lines().count(), 1);
+    }
+}
+
+#[test]
+fn the_probe_ref_is_named_by_the_push_urls_of_origin() {
+    let repo = Repo::new();
+    let remote = repo.bare();
+    let other = repo.0.join(".git/other.git");
+    git(
+        &repo.0,
+        &["init", "--quiet", "--bare", other.to_str().unwrap()],
+    );
+    let mut names = Vec::new();
+    for bare in [&remote, &other, &remote] {
+        git(bare, &["config", "receive.hideRefs", "refs/adlc/"]);
+        git(bare, &["config", "receive.denyDeletes", "true"]);
+        git(
+            &repo.0,
+            &["remote", "set-url", "origin", bare.to_str().unwrap()],
+        );
+        let _ = probe_publication_with(&repo.0, true, true, None).unwrap();
+        names.push(remote_mirror_refs(bare));
+    }
+    assert_ne!(names[0], names[1], "another URL, another ref");
+    assert_eq!(names[0], names[2], "the same URL, the same ref");
+}
+
+#[test]
+fn a_fresh_accepted_probe_is_reused_without_a_push() {
+    let repo = Repo::new();
+    let remote = repo.bare();
+    assert!(matches!(
+        probe_publication_cache(&repo.0, true, false, None, true)
+            .unwrap()
+            .0,
+        PublicationProbe::Accepted
+    ));
+    assert!(cache_file(&repo.0).exists());
+    // Origin now refuses. A full probe sees it; a cache hit does not push.
+    git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
+    assert!(matches!(cached(&repo.0, false), PublicationProbe::Accepted));
+    assert!(matches!(
+        probe_publication_with(&repo.0, true, false, None)
+            .unwrap()
+            .0,
+        PublicationProbe::Refused(_)
+    ));
+}
+
+#[test]
+fn a_cache_hit_still_reads_origin() {
+    let repo = Repo::new();
+    let remote = repo.bare();
+    let _ = cached(&repo.0, false);
+    let missing = repo.0.join(".git/gone.git");
+    std::fs::rename(&remote, &missing).unwrap();
+    assert!(
+        matches!(cached(&repo.0, false), PublicationProbe::Unreachable(_)),
+        "an unreadable origin is never assumed fine"
+    );
+}
+
+#[test]
+fn a_missing_stale_or_unreadable_cache_means_a_full_probe() {
+    let repo = Repo::new();
+    let remote = repo.bare();
+    let _ = cached(&repo.0, false);
+    git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
+    let path = cache_file(&repo.0);
+    let good = std::fs::read_to_string(&path).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&good).unwrap();
+    let broken = [
+        // Older than the TTL.
+        {
+            value["at"] = serde_json::json!(1);
+            value.to_string()
+        },
+        // From the future.
+        {
+            value["at"] = serde_json::json!(u64::MAX / 2);
+            value.to_string()
+        },
+        "not json".to_owned(),
+        "{}".to_owned(),
+    ];
+    for text in broken {
+        std::fs::write(&path, &text).unwrap();
+        assert!(
+            matches!(cached(&repo.0, false), PublicationProbe::Refused(_)),
+            "{text}"
+        );
+    }
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(
+        cached(&repo.0, false),
+        PublicationProbe::Refused(_)
+    ));
+}
+
+#[test]
+fn a_changed_push_url_invalidates_the_cache() {
+    let repo = Repo::new();
+    let _ = repo.bare();
+    let _ = cached(&repo.0, false);
+    let other = repo.0.join(".git/other.git");
+    git(
+        &repo.0,
+        &["init", "--quiet", "--bare", other.to_str().unwrap()],
+    );
+    git(&other, &["config", "receive.hideRefs", "refs/adlc/"]);
+    git(
+        &repo.0,
+        &["remote", "set-url", "origin", other.to_str().unwrap()],
+    );
+    assert!(matches!(
+        cached(&repo.0, false),
+        PublicationProbe::Refused(_)
+    ));
+}
+
+#[test]
+fn a_refusal_is_never_cached() {
+    let repo = Repo::new();
+    let remote = repo.bare();
+    git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
+    assert!(matches!(
+        cached(&repo.0, false),
+        PublicationProbe::Refused(_)
+    ));
+    assert!(!cache_file(&repo.0).exists());
+    git(&remote, &["config", "--unset", "receive.hideRefs"]);
+    assert!(matches!(cached(&repo.0, false), PublicationProbe::Accepted));
+}
+
+#[test]
+fn a_cached_mirror_result_does_not_apply_when_the_mirror_is_off() {
+    let repo = Repo::new();
+    let remote = repo.bare();
+    git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
+    assert!(matches!(
+        cached(&repo.0, true),
+        PublicationProbe::Mirror(..)
+    ));
+    assert!(matches!(
+        cached(&repo.0, true),
+        PublicationProbe::Mirror(..)
+    ));
+    assert!(matches!(
+        cached(&repo.0, false),
+        PublicationProbe::Refused(_)
+    ));
+}

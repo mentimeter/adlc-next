@@ -75,6 +75,13 @@ fn grant_vectors_pass() {
     );
 }
 #[test]
+fn remote_decision_vectors_pass() {
+    check(
+        include_str!("../../../conformance/vectors/signing/remote-decision.jsonl"),
+        adlc_signals::conformance::remote_decision_reply,
+    );
+}
+#[test]
 fn human_gate_vectors_pass() {
     check(
         include_str!("../../../conformance/vectors/signals/gates.jsonl"),

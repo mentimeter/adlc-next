@@ -861,7 +861,7 @@ fn tracking_default(repo: &Path) -> Result<Option<String>, Error> {
     )
 }
 
-fn remote_default(
+pub(crate) fn remote_default(
     publisher: &crate::program::Publisher,
     destination: &str,
 ) -> Result<Option<String>, Error> {
@@ -874,7 +874,7 @@ fn remote_default(
         .map(str::to_owned))
 }
 
-fn ls_remote(
+pub(crate) fn ls_remote(
     publisher: &crate::program::Publisher,
     destination: &str,
     mode: &str,
@@ -975,7 +975,7 @@ pub(crate) fn push_grant(
     push_specs(publisher, "origin", &[format!("{reference}:{reference}")])
 }
 
-fn push_specs(
+pub(crate) fn push_specs(
     publisher: &crate::program::Publisher,
     remote: &str,
     specs: &[String],
@@ -1167,8 +1167,22 @@ pub fn probe_publication_with(
     mirror: bool,
     branch: Option<&str>,
 ) -> Result<(PublicationProbe, Vec<String>), Error> {
+    probe_publication_cache(repo, ssh, mirror, branch, false)
+}
+
+/// Runs [`probe_publication_with`], and with `cached` reuses a fresh result
+/// for the same push URLs of origin: the probe still reads origin with
+/// `ls-remote`, but pushes nothing. A missing, stale or unreadable cache means
+/// the probe runs in full. Only an accepted probe or a mirror probe is cached.
+pub fn probe_publication_cache(
+    repo: &Path,
+    ssh: bool,
+    mirror: bool,
+    branch: Option<&str>,
+    cached: bool,
+) -> Result<(PublicationProbe, Vec<String>), Error> {
     let mut tips = Vec::new();
-    let probe = probe_publication_inner(repo, ssh, mirror, branch, &mut tips)?;
+    let probe = probe_publication_inner(repo, ssh, mirror, branch, cached, &mut tips)?;
     if !matches!(
         probe,
         PublicationProbe::Accepted
@@ -1186,6 +1200,7 @@ fn probe_publication_inner(
     ssh: bool,
     mirror: bool,
     branch: Option<&str>,
+    cached: bool,
     tips: &mut Vec<String>,
 ) -> Result<PublicationProbe, Error> {
     let publisher = crate::program::Publisher::new(repo)?;
@@ -1195,10 +1210,6 @@ fn probe_publication_inner(
     let Some(head) = git::resolve(repo, "HEAD")? else {
         return Ok(PublicationProbe::NoCommit);
     };
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |time| time.as_nanos());
-    let probe = format!("refs/adlc/probe/{}-{nonce:x}", std::process::id());
     let limit = PUBLICATION_PROBE_LIMIT.as_secs();
     // Push only where git can read: an origin that git cannot reach at all is
     // not a ref rule, and publication reports it when it first pushes.
@@ -1206,6 +1217,11 @@ fn probe_publication_inner(
     if !ssh && destinations.lines().any(ssh_url) {
         return Ok(PublicationProbe::SkippedSsh);
     }
+    // One fixed probe ref per set of push URLs, so probes never pile up.
+    let key = probe_key(&destinations);
+    let probe = format!("refs/adlc/probe/{key}");
+    let branch_probe = mirror_name(&probe);
+    let mut seen: Vec<ProbeSeen> = Vec::new();
     for destination in destinations.lines() {
         let mut args = vec!["ls-remote".to_owned()];
         if crate::program::local_url(destination) {
@@ -1214,14 +1230,27 @@ fn probe_publication_inner(
                 publisher.pack("upload-pack", destination)?
             ));
         }
-        args.extend(["--refs", "--", destination, &probe].map(String::from));
+        args.extend(["--refs", "--", destination, &probe, &branch_probe].map(String::from));
         args.extend(branch.map(String::from));
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         match publisher.bounded_text(&args, PUBLICATION_PROBE_LIMIT) {
-            Ok(Some(text)) => tips.extend(text.lines().filter_map(|line| {
-                let (oid, name) = line.split_once('\t')?;
-                (Some(name) == branch && crate::memo::full_oid(oid)).then(|| oid.to_owned())
-            })),
+            Ok(Some(text)) => {
+                let mut here = (None, None);
+                for (oid, name) in text.lines().filter_map(|line| line.split_once('\t')) {
+                    if !crate::memo::full_oid(oid) {
+                        continue;
+                    }
+                    if Some(name) == branch {
+                        tips.push(oid.to_owned());
+                    }
+                    if name == probe {
+                        here.0 = Some(oid.to_owned());
+                    } else if name == branch_probe {
+                        here.1 = Some(oid.to_owned());
+                    }
+                }
+                seen.push(here);
+            }
             Ok(None) => {
                 return Ok(PublicationProbe::Unreachable(format!(
                     "Reading origin did not finish within {limit} s."
@@ -1230,26 +1259,60 @@ fn probe_publication_inner(
             Err(error) => return Ok(PublicationProbe::Unreachable(error.message)),
         }
     }
-    let run = |spec: String| -> Result<Option<String>, Error> {
-        let args = push_args(&publisher, "origin", &[spec])?;
+    let cache = probe_cache_path(&publisher, &key);
+    if cached
+        && let Some(path) = &cache
+        && let Some(hit) = read_probe_cache(path, &key, mirror)
+    {
+        return Ok(hit);
+    }
+    // The lease names what origin holds now. Push URLs that disagree give no
+    // single value, so the probe then forces its own ref.
+    let lease_of = |pick: fn(&ProbeSeen) -> Option<String>| -> Lease {
+        let first = pick(seen.first()?);
+        seen.iter().all(|one| pick(one) == first).then_some(first)
+    };
+    let probe_lease = lease_of(|one| one.0.clone());
+    let branch_lease = lease_of(|one| one.1.clone());
+    let run = |spec: String, lease: Lease| -> Result<Option<String>, Error> {
+        let mut args = push_args(&publisher, "origin", std::slice::from_ref(&spec))?;
+        // `spec` is `<commit>:<ref>`, or `:<ref>` for a delete.
+        let target = spec.split_once(':').map_or("", |(_, target)| target);
+        if let Some(expect) = lease.filter(|_| !spec.starts_with(':'))
+            && let Some(at) = args.iter().position(|arg| arg == "--")
+        {
+            args.insert(
+                at,
+                format!("--force-with-lease={target}:{}", expect.unwrap_or_default()),
+            );
+        }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         publisher.bounded_text(&args, PUBLICATION_PROBE_LIMIT)
     };
-    let result = push_probe(&run, &head, &probe, limit)?;
+    let remember = |result: PublicationProbe| {
+        if let Some(path) = &cache {
+            write_probe_cache(path, &key, &result);
+        }
+        result
+    };
+    let result = push_probe(&run, &head, &probe, probe_lease, limit)?;
     let PublicationProbe::Refused(refused) = result else {
-        return Ok(result);
+        return Ok(if matches!(result, PublicationProbe::Accepted) {
+            remember(result)
+        } else {
+            result
+        });
     };
     if !mirror {
         return Ok(PublicationProbe::Refused(refused));
     }
-    let branch_probe = mirror_name(&probe);
     // A branch push can start push-triggered workflows, which read the pushed
     // tree. So the mirror probe pushes a commit with an empty tree, not HEAD.
     let Ok(inert) = inert_commit(&publisher) else {
         return Ok(PublicationProbe::Refused(refused));
     };
-    match push_probe(&run, &inert, &branch_probe, limit)? {
-        PublicationProbe::Accepted => Ok(PublicationProbe::Mirror(refused, None)),
+    match push_probe(&run, &inert, &branch_probe, branch_lease, limit)? {
+        PublicationProbe::Accepted => Ok(remember(PublicationProbe::Mirror(refused, None))),
         // Origin took the branch but kept it: the mirror can hold the run.
         PublicationProbe::Left(text) => Ok(PublicationProbe::Mirror(refused, Some(text))),
         PublicationProbe::Refused(error) => Ok(PublicationProbe::Refused(Error::new(
@@ -1261,6 +1324,92 @@ fn probe_publication_inner(
         ))),
         // A mirror probe that did not finish keeps the run off the mirror.
         _ => Ok(PublicationProbe::Refused(refused)),
+    }
+}
+
+/// What the probe expects origin to hold at its ref: `None` for no lease,
+/// `Some(None)` for a ref that must not exist, `Some(Some(oid))` for that value.
+type Lease = Option<Option<String>>;
+
+/// What one push URL holds at the two probe refs.
+type ProbeSeen = (Option<String>, Option<String>);
+
+/// How long `start` trusts an accepted probe.
+pub const PUBLICATION_PROBE_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The name of the fixed probe ref for a set of push URLs: 16 hex digits of
+/// the SHA-256 of the URLs.
+fn probe_key(destinations: &str) -> String {
+    crate::sha::hex(destinations.as_bytes())[..16].to_owned()
+}
+
+/// `<git common dir>/adlc-next/publication-probe.json`.
+fn probe_cache_path(
+    publisher: &crate::program::Publisher,
+    _key: &str,
+) -> Option<std::path::PathBuf> {
+    let dir = publisher
+        .text(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .ok()?;
+    Some(
+        Path::new(dir.trim())
+            .join("adlc-next")
+            .join("publication-probe.json"),
+    )
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs())
+}
+
+/// A cached result, when it is for the same `key`, younger than the TTL and
+/// usable under the current `mirror` setting. Any doubt gives `None`.
+fn read_probe_cache(path: &Path, key: &str, mirror: bool) -> Option<PublicationProbe> {
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    if value.get("key")?.as_str()? != key {
+        return None;
+    }
+    let at = value.get("at")?.as_u64()?;
+    let now = now_secs();
+    if at > now || now - at >= PUBLICATION_PROBE_TTL.as_secs() {
+        return None;
+    }
+    match value.get("result")?.as_str()? {
+        "accepted" => Some(PublicationProbe::Accepted),
+        "mirror" if mirror => {
+            let refusal = value.get("refusal")?.as_object()?;
+            let error = Error::new(
+                refusal.get("message")?.as_str()?,
+                refusal.get("next")?.as_str()?,
+            );
+            let left = value.get("left").and_then(|left| left.as_str());
+            Some(PublicationProbe::Mirror(error, left.map(str::to_owned)))
+        }
+        _ => None,
+    }
+}
+
+/// Writes the cache. A write that fails costs only the next probe.
+fn write_probe_cache(path: &Path, key: &str, result: &PublicationProbe) {
+    let value = match result {
+        PublicationProbe::Accepted => {
+            serde_json::json!({"key": key, "at": now_secs(), "result": "accepted"})
+        }
+        PublicationProbe::Mirror(error, left) => serde_json::json!({
+            "key": key, "at": now_secs(), "result": "mirror",
+            "refusal": {"message": error.message, "next": error.next}, "left": left,
+        }),
+        _ => return,
+    };
+    let Some(dir) = path.parent() else { return };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    if std::fs::write(&temp, value.to_string()).is_ok() && std::fs::rename(&temp, path).is_err() {
+        let _ = std::fs::remove_file(&temp);
     }
 }
 
@@ -1293,9 +1442,10 @@ fn inert_commit(publisher: &crate::program::Publisher) -> Result<String, Error> 
 
 /// Pushes `HEAD` to the probe ref `probe`, then deletes it.
 fn push_probe(
-    run: &dyn Fn(String) -> Result<Option<String>, Error>,
+    run: &dyn Fn(String, Lease) -> Result<Option<String>, Error>,
     head: &str,
     probe: &str,
+    lease: Lease,
     limit: u64,
 ) -> Result<PublicationProbe, Error> {
     let family = if probe.starts_with("refs/heads/adlc/") {
@@ -1303,11 +1453,11 @@ fn push_probe(
     } else {
         "refs/adlc/*"
     };
-    match run(format!("{head}:{probe}")) {
+    match run(format!("{head}:{probe}"), lease) {
         Ok(Some(_)) => {}
         Ok(None) => {
             // The ref may have arrived. Try one delete and report once.
-            let gone = matches!(run(format!(":{probe}")), Ok(Some(_)));
+            let gone = matches!(run(format!(":{probe}"), None), Ok(Some(_)));
             let advice = if gone {
                 String::new()
             } else {
@@ -1321,7 +1471,7 @@ fn push_probe(
             // A refused push normally leaves no ref. Try one delete in case a
             // hook refused after origin took the ref. A failure here is
             // expected, so it is not reported.
-            let _ = run(format!(":{probe}"));
+            let _ = run(format!(":{probe}"), None);
             return Ok(PublicationProbe::Refused(Error::new(
                 format!(
                     "Origin refused a probe push to {probe}. Publication pushes the run's evidence under {family}, so a run cannot publish. {}",
@@ -1332,7 +1482,7 @@ fn push_probe(
         }
     }
     // One delete attempt. A failure is reported once, never retried.
-    let left = match run(format!(":{probe}")) {
+    let left = match run(format!(":{probe}"), None) {
         Ok(Some(_)) => return Ok(PublicationProbe::Accepted),
         Ok(None) => format!("the delete did not finish within {limit} s"),
         // Raw git output is noise here. One clean line says what to do.

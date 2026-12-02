@@ -314,3 +314,29 @@ fn a_control_lowers_a_correctness_finding_to_a_follow_up_and_records_it() {
         )]
     );
 }
+
+#[test]
+fn team_lint_advice_and_block_notices_reach_the_packet() {
+    let repo = Repo::default();
+    repo.write(
+        "REVIEW.md",
+        "Base rules only.\n```adlc-lint\n{\"schema\":\"adlc.lint/1\",\"rules\":[{\"id\":\"no-todo\",\"severity\":\"advice\",\"message\":\"No TODO notes.\",\"fix\":\"Open an issue.\",\"pattern\":\"TODO\"}]}\n```\n```adlc-lint\n{not json\n```\n",
+    );
+    commit(&repo, "Team lint");
+    let base = git(&repo.top, &["rev-parse", "HEAD"]);
+    repo.write("src/a.rs", "// TODO: remove\n");
+    let packet = Packet::build(&repo.top, &base, &base, RUN, 1).unwrap();
+    assert_eq!(
+        packet.rule_notices,
+        ["Kept the adlc-lint block 2 in REVIEW.md as prose: it is not valid JSON."]
+    );
+    assert!(
+        packet
+            .lint
+            .advice
+            .iter()
+            .any(|a| a["rule"] == "team-no-todo" && a["path"] == "src/a.rs"),
+        "{:?}",
+        packet.lint.advice
+    );
+}

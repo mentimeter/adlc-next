@@ -1,0 +1,746 @@
+//! Remote decisions (contract §7.1, "Act on a run from another machine", and §7.2,
+//! "Remote decisions"). The owner signs a decision on their own machine with a key that
+//! the run base lists in `humanGates.grantKeys`, and pushes it to origin. The agent's core
+//! fetches it at `next`, `done` and `status`, checks it and acts once.
+use crate::{
+    git::Repo,
+    refusal::Refusal,
+    state::{self, RunState, RunStatus},
+};
+use adlc_signals::remote::{self, Action, Decision, Expected, Record, Refused};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+
+/// The file in the run folder that lists every decision ref the core checked.
+const FILE: &str = "remote.json";
+
+/// How long a new decision holds.
+const LIFETIME_SECONDS: u64 = 24 * 60 * 60;
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Seen {
+    entries: Vec<SeenEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeenEntry {
+    /// The last part of the decision's ref name.
+    name: String,
+    /// The decision id, when the ref held a readable decision file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    /// `applied`, or the refusal code.
+    outcome: String,
+}
+
+impl Seen {
+    fn load(dir: &Path) -> Self {
+        std::fs::read(dir.join(FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn has_name(&self, name: &str) -> bool {
+        self.entries.iter().any(|entry| entry.name == name)
+    }
+
+    fn has_id(&self, id: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.id.as_deref() == Some(id))
+    }
+
+    fn add(dir: &Path, entry: SeenEntry) -> Result<(), Refusal> {
+        let mut seen = Self::load(dir);
+        seen.entries.push(entry);
+        let bytes = serde_json::to_vec(&seen).expect("remote decisions");
+        let temp = dir.join(format!("{FILE}.tmp"));
+        std::fs::write(&temp, bytes)
+            .and_then(|()| std::fs::rename(&temp, dir.join(FILE)))
+            .map_err(|_| {
+                Refusal::new(
+                    "state-io",
+                    "Cannot record the checked remote decision.",
+                    "Make the run folder writable, then call next.",
+                )
+            })
+    }
+}
+
+thread_local! {
+    static NOTICES: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The outcomes of the decisions that this request checked, for its reply.
+pub(crate) fn take_notices() -> Vec<Value> {
+    NOTICES.with(|notices| std::mem::take(&mut *notices.borrow_mut()))
+}
+
+fn notice(value: Value) {
+    NOTICES.with(|notices| notices.borrow_mut().push(value));
+}
+
+/// Fetches the run's unseen decisions from origin, checks each against the run base's
+/// keys and the run, and acts on those that hold. Returns true when a decision archived
+/// the run. Network and read failures add a notice and change nothing.
+pub(crate) fn pickup(repo: &Repo, st: &RunState) -> bool {
+    let waits = match st.status {
+        RunStatus::Open => st.waiting_for == state::WaitingFor::Owner,
+        RunStatus::Stopped => true,
+        _ => false,
+    };
+    if st.eval
+        || !waits
+        || chat_approval(st)
+        || !crate::publication::has_origin(repo).unwrap_or(false)
+    {
+        return false;
+    }
+    let listed = match adlc_evidence::list_remote_decisions(&repo.top, &st.run) {
+        Ok(Some(listed)) => listed,
+        // Origin is out of reach: the run goes on, and the next call tries again.
+        Ok(None) | Err(_) => return false,
+    };
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let seen = Seen::load(&dir);
+    let mut unseen: Vec<_> = listed
+        .into_iter()
+        .filter(|decision| !seen.has_name(&decision.name))
+        .collect();
+    // Newest first by name; a name sorts by its time. Both namespaces may list one name.
+    unseen.sort_by(|a, b| b.name.cmp(&a.name));
+    unseen.dedup_by(|a, b| a.name == b.name);
+    unseen.truncate(remote::MAX_UNSEEN);
+    if unseen.is_empty() {
+        return false;
+    }
+    match adlc_evidence::fetch_remote_decisions(&repo.top, &st.run, &unseen) {
+        Ok(true) => {}
+        Ok(false) | Err(_) => return false,
+    }
+    for listed in unseen {
+        let (id, result) = check_one(repo, &st.run, &listed);
+        let (action, outcome, reason, archived) = match &result {
+            Ok((action, archived)) => (Some(*action), "applied", None, *archived),
+            Err((code, reason)) => (None, *code, Some(reason.clone()), false),
+        };
+        let event = json!({
+            "ts": crate::engine::now_millis(),
+            "event": "remote-decision",
+            "name": listed.name,
+            "decision": id,
+            "action": action.map(Action::as_str),
+            "outcome": outcome,
+            "reason": reason,
+        });
+        notice(
+            json!({"decision": id, "ref": listed.remote_ref, "action": action.map(Action::as_str), "outcome": outcome, "reason": reason}),
+        );
+        if archived {
+            // The run folder moved; the archive log holds the decision.
+            return true;
+        }
+        let _ = state::append_log(&dir, &event);
+        // A decision from a machine whose clock runs ahead holds later: check it again.
+        if outcome == Refused::NotYet.as_str() {
+            continue;
+        }
+        if let Err(error) = Seen::add(
+            &dir,
+            SeenEntry {
+                name: listed.name.clone(),
+                id: id.clone(),
+                outcome: outcome.into(),
+            },
+        ) {
+            notice(
+                json!({"outcome":"unrecorded","reason":format!("{} {}", error.message, error.next)}),
+            );
+        }
+    }
+    false
+}
+
+/// Whether the run's harness lets the owner approve in the chat. Such a run does not
+/// read remote decisions.
+pub(crate) fn chat_approval(st: &RunState) -> bool {
+    ["approvalPage", "approvalPrompt"]
+        .iter()
+        .any(|name| st.capabilities.get(*name) == Some(&true))
+}
+
+type Checked = Result<(Action, bool), (&'static str, String)>;
+
+/// Checks one fetched decision and acts on it. Returns its id when the ref held a
+/// readable decision file.
+fn check_one(
+    repo: &Repo,
+    run: &str,
+    listed: &adlc_evidence::ListedDecision,
+) -> (Option<String>, Checked) {
+    let invalid = |reason: String| Err((Refused::Invalid.as_str(), reason));
+    if !adlc_evidence::valid_remote_decision_name(&listed.name) {
+        return (
+            None,
+            invalid(
+                "The decision ref name is not <time>-remote-<12 hex>. Sign the decision again with adlc-next and --remote."
+                    .into(),
+            ),
+        );
+    }
+    let local = match adlc_evidence::remote_decision_ref(run, &listed.name)
+        .and_then(|reference| adlc_evidence::resolve_ref(&repo.top, &reference))
+    {
+        Ok(Some(commit)) => commit,
+        _ => return (None, invalid("The decision was not fetched.".into())),
+    };
+    let (bytes, signature) = match adlc_evidence::read_remote_decision(&repo.top, &local) {
+        Ok(files) => files,
+        Err(reason) => return (None, invalid(reason)),
+    };
+    let id = remote::id(&bytes);
+    let dir = state::run_dir(&repo.common_dir, run);
+    if Seen::load(&dir).has_id(&id) {
+        return (
+            Some(id),
+            Err((
+                Refused::Used.as_str(),
+                "The run already checked this decision. Sign a new decision.".into(),
+            )),
+        );
+    }
+    let name_id = listed.name.rsplit_once("-remote-").map(|(_, hex)| hex);
+    if name_id != id.strip_prefix("remote-") {
+        return (
+            Some(id),
+            invalid(
+                "The decision ref name does not name its decision. Sign the decision again.".into(),
+            ),
+        );
+    }
+    let result = apply(repo, run, &id, &bytes, &signature);
+    (Some(id), result)
+}
+
+fn apply(repo: &Repo, run: &str, id: &str, bytes: &[u8], signature: &[u8]) -> Checked {
+    let refused = |why: Refused, reason: String| Err((why.as_str(), reason));
+    let decision = match Decision::parse(bytes) {
+        Ok(decision) => decision,
+        Err(reason) => return refused(Refused::Invalid, reason),
+    };
+    let st = match state::load(&repo.common_dir, run) {
+        Ok(st) => st,
+        Err(error) => return Err((error.code, format!("{} {}", error.message, error.next))),
+    };
+    let table = match crate::grant::base_table(repo, &st) {
+        Ok(table) => table,
+        Err(reason) => return refused(Refused::Key, reason),
+    };
+    let repository = crate::grant::repository(repo);
+    let at = adlc_evidence::timestamp();
+    let mut expected = Expected {
+        repository: repository.as_deref(),
+        run,
+        action: decision.action,
+        question: None,
+        plan: None,
+        checks: None,
+        at: &at,
+    };
+    let (open, plan, checks);
+    if decision.action == Action::Approve {
+        open = st
+            .questions
+            .iter()
+            .find(|question| question.id.starts_with("approval-"))
+            .map_or_else(|| "(no open plan approval)".to_string(), |q| q.id.clone());
+        let plan_files = crate::planning::checked_plan(&repo.top, run);
+        (plan, checks) = match plan_files {
+            Ok(files) => (
+                adlc_ticket::approval::covered_ticket(&files.spec, &files.ticket).hash(),
+                adlc_ticket::approval::checks_hash(&files.spec),
+            ),
+            Err(error) => {
+                return refused(Refused::Plan, format!("{} {}", error.message, error.next));
+            }
+        };
+        expected.question = Some(&open);
+        expected.plan = Some(&plan);
+        expected.checks = Some(&checks);
+    }
+    if let Err((why, reason)) = remote::check(
+        &repo.top,
+        &table.grant_key_values,
+        bytes,
+        signature,
+        &expected,
+    ) {
+        return refused(why, reason);
+    }
+    match decision.action {
+        Action::Approve => {
+            let record = Record {
+                schema: remote::RECORD_SCHEMA.into(),
+                id: id.into(),
+                decision: String::from_utf8_lossy(bytes).into_owned(),
+                signature: match String::from_utf8(signature.to_vec()) {
+                    Ok(text) => text,
+                    Err(_) => {
+                        return refused(
+                            Refused::Invalid,
+                            "The decision's signature is not text. Sign the decision again.".into(),
+                        );
+                    }
+                },
+            };
+            let record = serde_json::to_vec(&record).expect("remote record");
+            struct Accept;
+            impl crate::approve::Confirm for Accept {
+                fn confirm(&mut self, _text: &str, _digest: &str) -> bool {
+                    true
+                }
+            }
+            crate::approve::approve_from(
+                repo,
+                run,
+                crate::approve::Source::Remote {
+                    id,
+                    checks: decision.checks.as_deref().unwrap_or_default(),
+                    record: &record,
+                },
+                &mut Accept,
+            )
+            .map(|_| (Action::Approve, false))
+            .map_err(|error| (error.code, format!("{} {}", error.message, error.next)))
+        }
+        Action::Stop => {
+            if st.status != RunStatus::Open {
+                return refused(
+                    Refused::Action,
+                    "The run is not open, so there is nothing to stop.".into(),
+                );
+            }
+            let dir = state::run_dir(&repo.common_dir, run);
+            crate::stop::stop_confirmed(
+                repo,
+                &dir,
+                run,
+                None,
+                crate::stop::StopSource::Signed { decision: id },
+            )
+            .map(|_| (Action::Stop, false))
+            .map_err(|error| (error.code, format!("{} {}", error.message, error.next)))
+        }
+        Action::Archive => {
+            if st.status == RunStatus::Open {
+                return refused(
+                    Refused::Action,
+                    "An open run cannot be archived. Sign a stop first, then an archive.".into(),
+                );
+            }
+            crate::confirm::archive_remote(repo, run, id)
+                .map(|_| (Action::Archive, true))
+                .map_err(|error| (error.code, format!("{} {}", error.message, error.next)))
+        }
+    }
+}
+
+/// The `approveElsewhere` field of a CLI plan-approval packet: the exact commands that
+/// the owner runs on their own machine. The core first pushes the run branch to the plan
+/// commit, fast-forward only, so the owner can read the plan. `None` without origin.
+pub(crate) fn approve_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
+    if !crate::publication::has_origin(repo).unwrap_or(false) {
+        return None;
+    }
+    let branch = st.branch.as_deref()?;
+    let run = &st.run;
+    let pushed = crate::statements::head(repo)
+        .and_then(|head| crate::publication::publish_plan(repo, st, &head));
+    let approve = format!("adlc-next approve --remote {branch} --run {run}");
+    let stop = format!("adlc-next stop --remote --run {run}");
+    let mut text = format!(
+        "If the owner cannot approve at this machine, give them this command word for word, for their own clone of this repository: `{approve}`. To stop the run instead: `{stop}`. Each needs an SSH key in humanGates.grantKeys (pass --key <path> when it is not the git signing key). After the owner signs, call next."
+    );
+    if let Err(error) = &pushed {
+        text.push_str(&format!(
+            " The core could not push the run branch for the owner to read: {} Push the branch, then give the command.",
+            error.message
+        ));
+    }
+    Some(json!({"approve": approve, "stop": stop, "branchPushed": pushed.is_ok(), "text": text}))
+}
+
+/// What the owner asks for on their machine.
+pub struct Request<'a> {
+    pub action: Action,
+    pub run: &'a str,
+    /// The run's branch on origin. Required for an approval.
+    pub branch: Option<&'a str>,
+    /// The SSH key that signs. Without it, `user.signingkey` when `gpg.format` is `ssh`.
+    pub key: Option<&'a Path>,
+}
+
+/// Asks the person to type a word.
+pub trait Ask {
+    fn ask(&mut self, text: &str, word: &str) -> bool;
+}
+
+fn usage(message: impl Into<String>, next: impl Into<String>) -> Refusal {
+    Refusal::new("remote-decision", message, next).for_owner()
+}
+
+/// Shows agent-written text safely: control, zero-width and bidirectional characters
+/// become escapes. Line breaks stay.
+fn escaped(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' => shown.push('\n'),
+            '\t' => shown.push_str("\\t"),
+            c if hidden(c) => shown.push_str(&format!("\\u{{{:04X}}}", u32::from(c))),
+            c => shown.push(c),
+        }
+    }
+    shown
+}
+
+/// Characters that a terminal may show as nothing, or that reorder or change other text:
+/// controls, format characters, invisible fillers, variation selectors, tag characters
+/// and private use characters.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{E000}'..='\u{F8FF}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}'
+                | '\u{F0000}'..='\u{10FFFF}'
+        )
+}
+
+fn expand_home(path: &str) -> PathBuf {
+    match path.strip_prefix("~/") {
+        Some(rest) => std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join(rest))
+            .unwrap_or_else(|| PathBuf::from(path)),
+        None => PathBuf::from(path),
+    }
+}
+
+/// The key that signs: `--key`, or `user.signingkey` when `gpg.format` is `ssh`.
+fn signing_key(top: &Path, key: Option<&Path>) -> Option<PathBuf> {
+    if let Some(key) = key {
+        return Some(key.to_path_buf());
+    }
+    let config = |name: &str| {
+        crate::git::git(top, &["config", "--get", name])
+            .ok()
+            .map(|value| value.trim().to_string())
+    };
+    if config("gpg.format").as_deref() != Some("ssh") {
+        return None;
+    }
+    config("user.signingkey")
+        .filter(|value| !value.is_empty() && !value.starts_with("key::"))
+        .map(|value| expand_home(&value))
+}
+
+/// The `<type> <base64>` of the key's public half, read from `<key>.pub` or the key
+/// itself when it is a public key file.
+fn public_key(key: &Path) -> Option<String> {
+    let path = if key.extension().is_some_and(|ext| ext == "pub") {
+        key.to_path_buf()
+    } else {
+        let mut name = key.as_os_str().to_os_string();
+        name.push(".pub");
+        PathBuf::from(name)
+    };
+    let text = std::fs::read_to_string(path).ok()?;
+    let fields: Vec<&str> = text.split_whitespace().take(2).collect();
+    (fields.len() == 2).then(|| fields.join(" "))
+}
+
+/// Whether `public` is in the grantKeys of the config at `commit`.
+fn listed_at(top: &Path, commit: &str, public: &str) -> Result<bool, String> {
+    let policy = adlc_gate::policy::BasePolicy::read(top, commit, None)
+        .map_err(|error| format!("{} {}", error.message, error.next))?;
+    Ok(policy.human_gates.is_some_and(|table| {
+        table
+            .grant_key_values
+            .iter()
+            .any(|key| key.split_whitespace().take(2).collect::<Vec<_>>().join(" ") == public)
+    }))
+}
+
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// `adlc-next approve|stop|archive --remote`: signs a decision for a run on another
+/// machine and pushes it to origin. The person types the action's word first.
+pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Value, Refusal> {
+    let repo = crate::git::discover(cwd)?;
+    let top = &repo.top;
+    let run = request.run;
+    if !crate::ids::is_ticket_id(run) {
+        return Err(usage(
+            "The run id is not a run id.",
+            "Pass the run id that the agent's packet or adlc-next runs shows, with --run.",
+        ));
+    }
+    let repository = crate::grant::repository(&repo).ok_or_else(|| {
+        usage(
+            "origin does not name one GitHub repository, so a decision cannot bind to it.",
+            "Run this in a clone whose origin is the run's GitHub repository.",
+        )
+    })?;
+    let key = signing_key(top, request.key).ok_or_else(|| {
+        usage(
+            "No SSH key to sign with.",
+            "Pass --key <path to your SSH key>, whose public key is in humanGates.grantKeys on the default branch.",
+        )
+    })?;
+    let evidence = |error: adlc_evidence::Error| usage(error.message, error.next);
+    // An approval needs origin's default branch for the plan's history. A stop or an
+    // archive reads it only to check the key, and goes on without it.
+    let origin_default = adlc_evidence::origin_default_branch(top)
+        .map_err(evidence)
+        .and_then(|default| {
+            default.ok_or_else(|| {
+                usage(
+                    "Cannot read origin's default branch.",
+                    "Check the connection to origin, then retry.",
+                )
+            })
+        })
+        .and_then(|default| {
+            let tip = adlc_evidence::fetch_origin_branch(top, &default).map_err(evidence)?;
+            Ok((default, tip))
+        });
+    let mut decision = Decision {
+        repository: repository.clone(),
+        run: run.into(),
+        action: request.action,
+        question: request.action.as_str().into(),
+        plan: None,
+        checks: None,
+        nonce: String::new(),
+        issued: String::new(),
+        expires: String::new(),
+    };
+    let text = match request.action {
+        Action::Approve => {
+            let branch = request.branch.ok_or_else(|| {
+                usage(
+                    "approve --remote needs the run's branch.",
+                    "Pass the branch name: adlc-next approve --remote <branch> --run <id>.",
+                )
+            })?;
+            let (default, default_tip) = origin_default.as_ref().map_err(Refusal::clone)?;
+            let tip = adlc_evidence::fetch_origin_branch(top, branch).map_err(evidence)?;
+            let base = crate::git::git(
+                top,
+                &["merge-base", "--end-of-options", &tip, default_tip],
+            )
+            .map(|text| text.trim().to_string())
+            .ok()
+            .filter(|base| !base.is_empty())
+            .ok_or_else(|| {
+                usage(
+                    format!("{branch} shares no history with origin's {default}."),
+                    "Ask the agent to start the run from the default branch, then approve again.",
+                )
+            })?;
+            let folder = format!(".adlc/changes/{run}");
+            let show = |file: &str| {
+                crate::git::git(top, &["show", &format!("{tip}:{folder}/{file}")]).map_err(|_| {
+                    usage(
+                        format!("{branch} has no {folder}/{file}."),
+                        "Ask the agent to commit the plan and push the run branch, then approve again.",
+                    )
+                })
+            };
+            let spec_text = show("spec.md")?;
+            let ticket_text = show("ticket.json")?;
+            let spec = adlc_ticket::spec::parse(&spec_text).map_err(|_| {
+                usage(
+                    format!("The spec on {branch} does not parse."),
+                    "Ask the agent to fix the plan and push the branch, then approve again.",
+                )
+            })?;
+            let ticket: Value = serde_json::from_str(&ticket_text).map_err(|_| {
+                usage(
+                    format!("The ticket on {branch} is not JSON."),
+                    "Ask the agent to fix the plan and push the branch, then approve again.",
+                )
+            })?;
+            let covered = adlc_ticket::approval::covered_ticket(&spec, &ticket);
+            let plan = covered.hash();
+            let checks = adlc_ticket::approval::checks_hash(&spec);
+            decision.question = remote::approval_question(&plan).expect("sha256 digest");
+            let diff = crate::git::git(
+                top,
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-color",
+                    &base,
+                    &tip,
+                    "--",
+                    &format!("{folder}/spec.md"),
+                    &format!("{folder}/ticket.json"),
+                ],
+            )
+            .unwrap_or_default();
+            let stat = crate::git::git(top, &["diff", "--no-color", "--stat", &base, &tip])
+                .unwrap_or_default();
+            let shown = format!(
+                "Run: {run}\nRepository: {repository}\nBranch: {branch} at {tip}\nBase: {base} on {default}\n\n{}\n\nPlan files changed on the branch:\n{}\nAll changed files:\n{}\nCovered digest: {plan}\nChecks digest: {checks}",
+                crate::approve::covered_text(&covered),
+                diff,
+                stat
+            );
+            decision.plan = Some(plan);
+            decision.checks = Some(checks);
+            escaped(&shown)
+        }
+        Action::Stop => format!(
+            "Run: {run}\nRepository: {repository}\nAction: stop the run.\nThe agent's core stops the run at its next call for it. A stop does not end an agent that is already running."
+        ),
+        Action::Archive => format!(
+            "Run: {run}\nRepository: {repository}\nAction: archive the stopped or finished run.\nThe agent's core moves the run folder to its archive at its next call for it. It deletes no files and does not change the branch."
+        ),
+    };
+    if !ask.ask(&text, request.action.as_str()) {
+        return Err(usage(
+            "Nothing was signed.",
+            format!(
+                "Run the command again and type {} to sign.",
+                request.action.as_str()
+            ),
+        ));
+    }
+    let now = now_seconds();
+    decision.issued = adlc_evidence::timestamp_at(now);
+    decision.expires = adlc_evidence::timestamp_at(now + LIFETIME_SECONDS);
+    let random = crate::forward::random().map_err(|_| {
+        usage(
+            "Cannot read random bytes for the decision's nonce.",
+            "Retry on a system with a working random source.",
+        )
+    })?;
+    decision.nonce = random[..16].iter().map(|b| format!("{b:02x}")).collect();
+    let bytes = decision.to_bytes();
+    let signature = adlc_evidence::sign_remote_decision(top, &key, &bytes).map_err(evidence)?;
+    let id = remote::id(&bytes);
+    let stamp: String = decision
+        .issued
+        .chars()
+        .filter(|c| *c != '-' && *c != ':')
+        .collect();
+    let name = format!("{stamp}-{id}");
+    let reference = adlc_evidence::remote_decision_ref(run, &name).map_err(evidence)?;
+    let commit = adlc_evidence::write_remote_decision(top, &reference, &bytes, &signature)
+        .map_err(evidence)?;
+    let pushed = adlc_evidence::push_remote_decision(top, &reference).map_err(evidence)?;
+    let mut reply = json!({
+        "ok": true,
+        "decision": id,
+        "action": request.action.as_str(),
+        "run": run,
+        "ref": pushed,
+        "commit": commit,
+        "expires": decision.expires,
+        "next": format!("Tell the agent to call adlc_next with action next for run {run}. Its core reads this decision from origin."),
+    });
+    let listed = match &origin_default {
+        Ok((default, tip)) => public_key(&key)
+            .map(|public| listed_at(top, tip, &public).map(|listed| (listed, default.as_str()))),
+        Err(error) => Some(Err(format!("{} {}", error.message, error.next))),
+    };
+    match listed {
+        Some(Ok((true, _))) => {}
+        Some(Ok((false, default))) => {
+            reply["notice"] = json!(format!(
+                "This key is not in humanGates.grantKeys on origin's {default}, so the run will refuse the decision. Add its public key there, or sign with a listed key."
+            ));
+        }
+        Some(Err(reason)) => reply["notice"] = json!(reason),
+        None => {
+            reply["notice"] = json!(
+                "Cannot read the key's public half, so this command did not check that the run base lists it."
+            );
+        }
+    }
+    Ok(reply)
+}
+
+/// The `doctor` line for the key that `--remote` signs with by default. `None` when
+/// there is no such key.
+pub(crate) fn doctor_line(top: &Path) -> Option<String> {
+    let key = signing_key(top, None)?;
+    let Some(public) = public_key(&key) else {
+        return Some(format!(
+            "remote-key: warning: cannot read the public half of {}; pass --key to approve, stop or archive with --remote.",
+            key.display()
+        ));
+    };
+    let adlc_evidence::DefaultBase::Found(reference) = adlc_evidence::default_base(top).ok()?
+    else {
+        return None;
+    };
+    let commit = crate::git::git(
+        top,
+        &["rev-parse", "--verify", "--end-of-options", reference],
+    )
+    .ok()?
+    .trim()
+    .to_string();
+    Some(match listed_at(top, &commit, &public) {
+        Ok(true) => format!(
+            "remote-key: ok ({} is in humanGates.grantKeys on {reference})",
+            key.display()
+        ),
+        Ok(false) => format!(
+            "remote-key: warning: {} is not in humanGates.grantKeys on {reference}; runs refuse decisions that it signs. Add its public key there, or pass --key with a listed key.",
+            key.display()
+        ),
+        Err(reason) => format!("remote-key: warning: {reason}"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escaped;
+
+    #[test]
+    fn agent_text_shows_controls_as_escapes() {
+        assert_eq!(
+            escaped("a\u{202E}b\tc\nd\u{1b}"),
+            "a\\u{202E}b\\tc\nd\\u{001B}"
+        );
+    }
+}

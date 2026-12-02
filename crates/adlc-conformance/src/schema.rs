@@ -794,6 +794,29 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "review/team-lint.jsonl",
+        id_prefix: "team-lint.",
+        fields: &[
+            req("guides", Ty::Obj),
+            opt("governedBy", Ty::Obj),
+            req("path", Ty::NonEmptyStr),
+            req("text", Ty::Str),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for key in ["guides", "governedBy"] {
+                for text in v[key].as_object().into_iter().flatten() {
+                    check_type(text.1, Ty::Str)?;
+                }
+            }
+            check_fields(
+                &v["expect"],
+                &[req("findings", Ty::StrList), req("notices", Ty::StrList)],
+                "expect",
+            )
+        },
+    },
+    Spec {
         file: "review/rule-controls.jsonl",
         id_prefix: "rule-controls.",
         fields: &[
@@ -1073,6 +1096,108 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "learn/propose.jsonl",
+        id_prefix: "propose.",
+        fields: &[
+            // A field of a learning and whether its schema admits it.
+            opt("field", Ty::OneOf(&["category", "bucket"])),
+            opt("value", Ty::Str),
+            opt("valid", Ty::Bool),
+            // A generated text and the sanitizer's answer.
+            opt("profile", Ty::OneOf(&["prose", "diff"])),
+            opt("text", Ty::Str),
+            opt("expect", Ty::OneOf(&["pass", "reject"])),
+            opt(
+                "reason",
+                Ty::OneOf(&[
+                    "length",
+                    "control",
+                    "url",
+                    "command",
+                    "markup",
+                    "agent-instruction",
+                    "secret",
+                ]),
+            ),
+            // The candidates of a window of approved runs, as `form:category:scope`.
+            opt("runs", Ty::List),
+            opt("candidates", Ty::StrList), // The approvers that the host counts from a pull request's reviews.
+            opt("author", Ty::NonEmptyStr),
+            opt("reviews", Ty::List),
+            opt("expectApprovers", Ty::Count),
+        ],
+        check: |v| {
+            let has = |names: &[&str]| names.iter().all(|name| v.get(*name).is_some());
+            let none = |names: &[&str]| names.iter().all(|name| v.get(*name).is_none());
+            let field = ["field", "value", "valid"];
+            let text = ["profile", "text", "expect"];
+            let runs = ["runs", "candidates"];
+            let approvals = ["author", "reviews", "expectApprovers"];
+            let groups = [&field[..], &text[..], &runs[..], &approvals[..]];
+            let shapes = groups.iter().enumerate().filter(|(at, group)| {
+                has(group)
+                    && groups
+                        .iter()
+                        .enumerate()
+                        .all(|(other, names)| other == *at || none(names))
+            });
+            if shapes.count() != 1 {
+                return Err("a vector has exactly one of: field with value and valid; profile with text and expect; runs with candidates; author with reviews and expectApprovers".into());
+            }
+            for review in v["reviews"].as_array().into_iter().flatten() {
+                check_fields(
+                    review,
+                    &[
+                        req("login", Ty::NonEmptyStr),
+                        req("type", Ty::OneOf(&["User", "Bot", "Organization"])),
+                        req(
+                            "state",
+                            Ty::OneOf(&[
+                                "APPROVED",
+                                "CHANGES_REQUESTED",
+                                "DISMISSED",
+                                "COMMENTED",
+                                "PENDING",
+                            ]),
+                        ),
+                    ],
+                    "reviews[]",
+                )?;
+            }
+            if v.get("reason").is_some() != (v["expect"] == "reject") {
+                return Err("a reject vector names its reason, and only a reject vector".into());
+            }
+            for run in v["runs"].as_array().into_iter().flatten() {
+                check_fields(
+                    run,
+                    &[
+                        req("ticket", Ty::NonEmptyStr),
+                        req("issue", Ty::NonEmptyStr),
+                        req("approvers", Ty::Count),
+                        req("fingerprints", Ty::List),
+                    ],
+                    "runs[]",
+                )?;
+                for fp in run["fingerprints"].as_array().into_iter().flatten() {
+                    check_fields(
+                        fp,
+                        &[
+                            req("category", Ty::NonEmptyStr),
+                            req("bucket", Ty::NonEmptyStr),
+                            req("outcome", Ty::OneOf(&["confirmed", "refuted"])),
+                            req(
+                                "severity",
+                                Ty::OneOf(&["low", "medium", "high", "critical"]),
+                            ),
+                        ],
+                        "runs[].fingerprints[]",
+                    )?;
+                }
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "evidence/statements.jsonl",
         id_prefix: "statements.",
         fields: &[
@@ -1176,6 +1301,59 @@ pub const SPECS: &[Spec] = &[
                     &[req("name", Ty::NonEmptyStr), req("digest", Ty::NonEmptyStr)],
                     "evidence[]",
                 )?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "signing/remote-decision.jsonl",
+        id_prefix: "signing.remote-decision.",
+        fields: &[
+            req("decision", Ty::Obj),
+            req("expected", Ty::Obj),
+            opt("seen", Ty::StrList),
+            opt("signature", Ty::Str),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expected"],
+                &[
+                    opt("repository", Ty::Str),
+                    req("run", Ty::NonEmptyStr),
+                    req("action", Ty::OneOf(&["approve", "stop", "archive"])),
+                    opt("question", Ty::Str),
+                    opt("plan", Ty::Str),
+                    opt("checks", Ty::Str),
+                    req("at", Ty::NonEmptyStr),
+                ],
+                "expected",
+            )?;
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("bound", Ty::Bool),
+                    opt(
+                        "error",
+                        Ty::OneOf(&[
+                            "remote-invalid",
+                            "remote-key",
+                            "remote-repository",
+                            "remote-run",
+                            "remote-action",
+                            "remote-question",
+                            "remote-plan",
+                            "remote-checks",
+                            "remote-expired",
+                            "remote-not-yet",
+                            "remote-used",
+                        ]),
+                    ),
+                ],
+                "expect",
+            )?;
+            if v["expect"].get("bound").is_some() == v["expect"].get("error").is_some() {
+                return Err("expect exactly one of bound or error".into());
             }
             Ok(())
         },
