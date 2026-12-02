@@ -875,31 +875,28 @@ fn hidden(c: char) -> bool {
         )
 }
 
-fn expand_home(path: &str) -> PathBuf {
-    match path.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME")
-            .map(|home| PathBuf::from(home).join(rest))
-            .unwrap_or_else(|| PathBuf::from(path)),
-        None => PathBuf::from(path),
-    }
-}
-
 /// The key that signs: `--key`, or `user.signingkey` when `gpg.format` is `ssh`.
+///
+/// Git expands the path (`--type=path`), so `~` resolves as git resolves it, from `$HOME`. A
+/// path that git cannot expand gives no key, so doctor and `--remote` name no key they cannot read.
 fn signing_key(top: &Path, key: Option<&Path>) -> Option<PathBuf> {
     if let Some(key) = key {
         return Some(key.to_path_buf());
     }
-    let config = |name: &str| {
-        crate::git::git(top, &["config", "--get", name])
+    let config = |args: &[&str]| {
+        crate::git::git(top, args)
             .ok()
             .map(|value| value.trim().to_string())
     };
-    if config("gpg.format").as_deref() != Some("ssh") {
+    if config(&["config", "--get", "gpg.format"]).as_deref() != Some("ssh") {
         return None;
     }
-    config("user.signingkey")
-        .filter(|value| !value.is_empty() && !value.starts_with("key::"))
-        .map(|value| expand_home(&value))
+    // A literal `key::` value names no file.
+    config(&["config", "--get", "user.signingkey"])
+        .filter(|value| !value.is_empty() && !value.starts_with("key::"))?;
+    config(&["config", "--type=path", "--get", "user.signingkey"])
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 /// The `<type> <base64>` of the key's public half, read from `<key>.pub` or the key

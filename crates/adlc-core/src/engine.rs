@@ -3473,8 +3473,8 @@ impl Engine {
         st.waits.insert(step.to_string(), count);
         (count <= WAIT_LIMIT).then(|| {
             format!(
-                "A {} is still running for {step}. Wait for it to return, then call done. {next}",
-                flight.role
+                "The core has not seen the {role} for {step} return. If it is still running, wait for it to return, then call done. If it has returned, act on the refusal: {next}",
+                role = flight.role
             )
         })
     }

@@ -107,8 +107,9 @@ pub const VERBS: &[Verb] = &[
         aliases: &[],
         flags: &[valued("--grant", Values::Free)],
         args: &[Values::Free],
-        help: "  start [--grant ID] <request…>
-                          begin a run on this branch, with a person's grant",
+        help: "  start [--grant ID] [<request…>]
+                          begin a run on this branch, with a person's grant;
+                          with no request, for the branch's existing commits",
     },
     Verb {
         name: "next",
@@ -129,6 +130,7 @@ pub const VERBS: &[Verb] = &[
         aliases: &[],
         // The remote form is the owner's, in their own clone.
         flags: &[
+            valued("--reply", Values::Free),
             owner(flag("--remote")),
             owner(valued("--run", Values::Free)),
             owner(valued("--generation", Values::Free)),
@@ -136,7 +138,8 @@ pub const VERBS: &[Verb] = &[
             owner(valued("--key", Values::Free)),
         ],
         args: &[Values::Questions, Values::QuestionOptions],
-        help: "  answer <qid> <text…>    submit the owner's answer, word for word
+        help: "  answer <qid> [--reply WORDS] [<text…>]
+                          submit the owner's answer; --reply keeps their own words exactly
   answer --remote --run ID --generation G --answers N QID retry|stop [--key PATH]
                           sign an answer to a handover on another machine, in a person's terminal",
     },

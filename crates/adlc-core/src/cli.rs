@@ -1,6 +1,6 @@
 //! The command line of `adlc-next`:
-//! `adlc-next [--session S] [--run ID] start <request…> | next | done [--step ID]
-//! | answer <qid> <text…> | status | rebase | runs | why [signal | step | reviewer.<id>] | report [--run ID] | feedback [--run ID]
+//! `adlc-next [--session S] [--run ID] start [<request…>] | next | done [--step ID]
+//! | answer <qid> [--reply WORDS] [<text…>] | status | rebase | runs | why [signal | step | reviewer.<id>] | report [--run ID] | feedback [--run ID]
 //! | reopen [--run ID] ITEM…
 //! | serve | conformance <area>
 //! | update [v<version> | <branch>]`.
@@ -821,10 +821,11 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 }
                 text => text,
             };
-            if text.is_empty() {
-                return Err(usage("start needs the request text."));
+            // No text is `start` with no request: the core checks the branch's
+            // existing work, or refuses when there is none (contract §7.2).
+            if !text.is_empty() {
+                request["request"] = json!(text.join(" "));
             }
-            request["request"] = json!(text.join(" "));
         }
         "next" | "status" | "rebase" => no_more(&rest, &verb)?,
         "done" => match rest.as_slice() {
@@ -833,14 +834,14 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             _ => return Err(usage("done takes only `--step ID`.")),
         },
         "answer" => {
-            let [question, text @ ..] = rest.as_slice() else {
-                return Err(usage("answer needs a question id and the answer text."));
-            };
-            if text.is_empty() {
-                return Err(usage("answer needs the answer text after the question id."));
-            }
+            let (question, text, reply) = answer_args(&rest).map_err(|text| usage(&text))?;
             request["question"] = json!(question);
-            request["text"] = json!(text.join(" "));
+            if let Some(text) = text {
+                request["text"] = json!(text);
+            }
+            if let Some(reply) = reply {
+                request["reply"] = json!(reply);
+            }
         }
         "why" => match rest.as_slice() {
             [] => {}
@@ -1747,9 +1748,83 @@ fn serve_stdio(
     }
 }
 
+/// The question id, the answer text and the owner's own words of a local `answer`:
+/// `answer <qid> [--reply WORDS] [<text…>]`. The text words are joined with spaces. The
+/// `--reply` value is one argument and stays byte for byte, as the adapter's `reply` does.
+/// Without text, the core uses the reply as the text (contract §7.2).
+fn answer_args(rest: &[String]) -> Result<(&str, Option<String>, Option<&str>), String> {
+    let [question, text @ ..] = rest else {
+        return Err("answer needs a question id and the answer text.".into());
+    };
+    if question.starts_with('-') {
+        return Err(
+            "answer takes the question id first: adlc-next answer <qid> [--reply WORDS] [<text…>]."
+                .into(),
+        );
+    }
+    let (reply, text) = match text {
+        [flag, words, text @ ..] if flag == "--reply" => (Some(words.as_str()), text),
+        [flag] if flag == "--reply" => {
+            return Err("answer --reply needs the owner's words as one quoted argument.".into());
+        }
+        text => (None, text),
+    };
+    if text.iter().any(|word| word == "--reply") {
+        return Err(
+            "answer takes --reply once, right after the question id: adlc-next answer <qid> --reply WORDS [<text…>]."
+                .into(),
+        );
+    }
+    if text.is_empty() && reply.is_none() {
+        return Err(
+            "answer needs the answer text after the question id, or --reply with the owner's words."
+                .into(),
+        );
+    }
+    let text = (!text.is_empty()).then(|| text.join(" "));
+    Ok((question, text, reply))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn args(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| word.to_string()).collect()
+    }
+
+    #[test]
+    fn answer_reply_keeps_the_owner_words_byte_for_byte() {
+        let words = "Keep \"rows\" as they are,\n  and don't touch it's  spacing. $HOME `x`";
+        let rest = args(&["Q1", "--reply", words, "keep", "rows"]);
+        let (question, text, reply) = answer_args(&rest).unwrap();
+        assert_eq!(question, "Q1");
+        assert_eq!(text.as_deref(), Some("keep rows"));
+        assert_eq!(reply, Some(words));
+        // Without text, only the reply travels; the core uses it as the text.
+        let rest = args(&["Q1", "--reply", words]);
+        assert_eq!(answer_args(&rest).unwrap(), ("Q1", None, Some(words)));
+        // The plain form is unchanged.
+        let rest = args(&["Q1", "keep", "rows"]);
+        assert_eq!(
+            answer_args(&rest).unwrap(),
+            ("Q1", Some("keep rows".to_string()), None)
+        );
+    }
+
+    #[test]
+    fn answer_reply_misuse_is_a_usage_error() {
+        for words in [
+            &["Q1"][..],
+            &["Q1", "--reply"],
+            &["--reply", "words", "Q1"],
+            &["Q1", "text", "--reply", "words"],
+            &["Q1", "--reply", "a", "--reply", "b"],
+        ] {
+            let error = answer_args(&args(words)).unwrap_err();
+            assert!(error.contains("answer"), "{words:?}: {error}");
+        }
+    }
     use std::ffi::OsStr;
 
     #[test]

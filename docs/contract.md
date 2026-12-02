@@ -555,8 +555,8 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
   - Other names must look like code: they hold `_`, `-`, a digit, or a capital letter after the first character.
   - A name has at least 5 characters. The search uses the first 32 names.
   - A name from the stop list is not searched, in any letter case. The stop list holds common words, such as `json`,
-    `session`, `schema`, `contract`, `state` and `config`. It also holds standard-library and common crate names,
-    such as `serde_json`, `symlink_metadata` and `HashMap`.
+    `session`, `schema`, `contract`, `state`, `config` and `verbs`. It also holds standard-library and common crate
+    names, such as `serde_json`, `symlink_metadata`, `HashMap` and `to_json`.
     [`affected_tests.rs`](../crates/adlc-core/src/affected_tests.rs) holds the full lists. A longer name such as `json_out` is still searched.
   - A span that starts with `std::`, `core::` or `alloc::` gives no name.
 - The core searches the test files committed at `HEAD` for each name as literal text. It skips `.adlc/`.
@@ -567,6 +567,8 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
   - A kept file has the form ``Unchanged: `<test file>`: <reason>``. A kept line needs a reason.
   - One line can keep several files: ``Unchanged: `<a>`, `<b>` and `<c>`: <reason>``. Commas, `and` or spaces
     separate the files.
+  - A file can have one short note in parentheses after it: ``Unchanged: `<test file>` (<note>): <reason>``. A note
+    holds no backtick, colon or parenthesis, so it never names a file.
 - The refusal names every such file, one line each, with each name that it holds.
 - The next action names the `Unchanged:` lines of `### Test plan` that keep no file, with the expected form.
 - When the spec names more than 32 names, the next action asks the planner to read the other tests too.
@@ -5160,6 +5162,10 @@ branch, or the command cannot read the key's public half, `notice` says so.
 
 `doctor` prints a `remote-key` line for the key that `--key` defaults to. It says whether `humanGates.grantKeys` on
 the local default branch ref lists it. Without such a key, doctor prints no line.
+
+- That key is git's `user.signingkey` when `gpg.format` is `ssh`. A literal `key::` value names no key.
+- Git expands the path, as `git config --type=path` does. So `~` is the `HOME` of the process.
+- A path that git cannot expand names no key.
 ### 7.2 For the agent
 
 #### Agent verbs
@@ -5173,11 +5179,11 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 |---|---|
 | `start <request>` | Begin a run. See the existing-work rules below for how the core picks the kind of run. |
 | `start --grant <id> <request>` | Begin a run that holds the person's terminal grant `<id>` (§12, "Run grants"). Over the adapter, the `grant` field names it. |
-| `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. |
+| `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. On the command line, `adlc-next start` with no request text, or with only `--grant <id>`, sends it. |
 | `next` | Return the open step again. Safe to call at any time. |
 | `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. |
-| `answer <question id> <text>` | Submit an owner's answer. Over the adapter, an optional `reply` keeps the owner's own words. If `text` is absent, the core uses `reply` as `text`. |
+| `answer <question id> [--reply <words>] [<text>]` | Submit an owner's answer. An optional `reply` keeps the owner's own words: the `reply` field over the adapter, or one `--reply` argument right after the question id on the command line. The core keeps that argument byte for byte. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
 | `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, change to frozen tests, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
 
@@ -7496,7 +7502,9 @@ running. The core does not dispatch on its own. It never starts a second child f
 For the holder's `done`, a `not-ready` or refused step-check result adds no try for the first 10 in a row. The limit is
 `WAIT_LIMIT`, the same limit as for verifier waits below.
 
-- The next action starts with "A <role> is still running for <step>. Wait for it to return, then call done."
+- The next action starts with "The core has not seen the <role> for <step> return. If it is still running, wait for
+  it to return, then call done. If it has returned, act on the refusal:". The step's own next action follows. Some
+  harnesses report no child turn end, so the core does not claim that the child still runs.
 - Further results count.
 
 These count as before:
@@ -7599,8 +7607,9 @@ These clear the saved dirty message:
 
 Refusals that leave run state unchanged do not clear it. An example is unreadable signals.
 
-The next action names `git add -- .adlc/changes/<run>` and `git commit -m "Plan files" -- .adlc/changes/<run>`. The
-agent runs them separately from the repository root, then calls `done` again. When the ticket is frozen at approval,
+The next action names `git add -- .adlc/changes/<run>` and
+`git commit -m "chore(plan): update plan files" -- .adlc/changes/<run>`. The commit message follows Conventional
+Commits. The agent runs them separately from the repository root, then calls `done` again. When the ticket is frozen at approval,
 the next action instead asks the owner to commit only `spec.md` and restore any other changed files.
 
 Ticket bytes:

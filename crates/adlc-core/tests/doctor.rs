@@ -1910,3 +1910,61 @@ fn doctor_says_a_cloud_session_does_not_load_the_users_mcp_server() {
     assert!(line.ends_with(".mcp.json)"), "{line}");
     assert!(!line.contains(".claude.json"), "{line}");
 }
+
+/// The `remote-key` line resolves git's `user.signingkey` as git does: `~` is the `HOME` of the process.
+/// Unix only: git for Windows prints the expanded path with forward slashes.
+#[cfg(unix)]
+#[test]
+fn doctor_remote_key_reads_the_git_signing_key_under_home() {
+    let root = scratch_repo("doctor-remote-key-home");
+    let home = root.join("owner-home");
+    std::fs::create_dir_all(home.join("keys")).unwrap();
+    for (key, value) in [("gpg.format", "ssh"), ("user.signingkey", "~/keys/owner")] {
+        let status = std::process::Command::new("git")
+            .args(["config", "--local", key, value])
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git config {key}");
+    }
+    let mut paths = vec![binary_dir().to_path_buf()];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let path = std::env::join_paths(paths).unwrap();
+    let run = || {
+        let output = support::command()
+            .arg("doctor")
+            .current_dir(&root)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env_remove("USERPROFILE")
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .env_remove("GH_CONFIG_DIR")
+            .env_remove("OPENCODE_CONFIG_DIR")
+            .env_remove("AI_GATEWAY_API_KEY")
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    // No public half under HOME: the line names the expanded path, not a fixed one.
+    let text = run();
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("remote-key:"))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(
+        line,
+        format!(
+            "remote-key: warning: cannot read the public half of {}; pass --key to approve, stop, archive, reopen or answer with --remote.",
+            home.join("keys/owner").display()
+        )
+    );
+    // With the public half under HOME, doctor reads it. This repository has no default
+    // branch to check against, so it prints no line rather than a warning.
+    let public = format!("ssh-ed25519 {} owner", "A".repeat(68));
+    std::fs::write(home.join("keys/owner.pub"), public).unwrap();
+    let text = run();
+    assert!(!text.contains("remote-key:"), "{text}");
+}
