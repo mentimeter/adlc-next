@@ -11050,8 +11050,10 @@ branch. If that branch is also the run branch, the run base is the run's own tip
 
 - When the local ref that gives the run base names the run branch, and `remote.origin.fetch` has no pattern with `*`,
   `start` refuses with `base-is-run-branch`. The clone does not know origin's default branch.
-- Its next action is `git remote set-branches origin '*'`, `git fetch origin` and `git remote set-head origin --auto`,
-  then `start` again. In a shallow clone, the fetch is `git fetch --unshallow origin`.
+- Its next action reads origin's default branch with `git ls-remote --symref origin HEAD`. Then it runs
+  `git remote set-branches --add origin <default>`, `git fetch origin <default>` and
+  `git remote set-head origin --auto`, then `start` again. In a shallow clone, the fetch adds `--unshallow`. To track
+  every branch instead, it names `git remote set-branches origin '*'`.
 - A clone that tracks every branch is not refused, because origin's default branch can be the run branch.
 - `git fetch --unshallow origin` alone does not fix this refusal. The clone must also track the default branch.
 

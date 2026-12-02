@@ -816,7 +816,11 @@ fn start_refuses_a_base_that_is_the_run_branch_in_a_single_branch_shallow_clone(
     assert_eq!(reply["refusal"]["code"], "base-is-run-branch", "{reply}");
     let next = reply["refusal"]["next"].as_str().unwrap();
     assert!(
-        next.starts_with("Run `git remote set-branches origin '*'`, `git fetch origin`"),
+        next.starts_with("Read origin's default branch with `git ls-remote --symref origin HEAD`."),
+        "{reply}"
+    );
+    assert!(
+        next.contains("`git remote set-branches --add origin <default>`"),
         "{reply}"
     );
     assert!(reply.get("step").is_none(), "{reply}");

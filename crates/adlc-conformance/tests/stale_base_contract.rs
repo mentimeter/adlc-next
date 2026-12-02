@@ -40,9 +40,11 @@ fn publication_contract_states_the_run_branch_base_refusal_at_start() {
         .join(" ");
     for text in [
         "`start` refuses with `base-is-run-branch`.",
-        "`git remote set-branches origin '*'`, `git fetch origin` and `git remote set-head origin --auto`, then `start` again.",
+        "reads origin's default branch with `git ls-remote --symref origin HEAD`.",
+        "`git remote set-branches --add origin <default>`, `git fetch origin <default>` and `git remote set-head origin --auto`, then `start` again.",
+        "it names `git remote set-branches origin '*'`.",
         "A clone that tracks every branch is not refused",
-        "In a shallow clone, the fetch is `git fetch --unshallow origin`.",
+        "In a shallow clone, the fetch adds `--unshallow`.",
         "`git fetch --unshallow origin` alone does not fix this refusal.",
     ] {
         assert!(section.contains(text), "the subsection must say {text}");

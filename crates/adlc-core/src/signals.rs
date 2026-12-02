@@ -982,7 +982,7 @@ fn refuse_run_branch_base(top: &Path, reference: &str) -> Result<(), Refusal> {
         format!(
             "The run base {reference} names the run branch `{current}` itself, and this clone tracks only that branch, so the clone does not know origin's default branch. The run would see no change."
         ),
-        "Run `git remote set-branches origin '*'`, `git fetch origin` and `git remote set-head origin --auto`, then call start again. In a shallow clone, run `git fetch --unshallow origin` instead of the plain fetch.",
+        "Read origin's default branch with `git ls-remote --symref origin HEAD`. Then run `git remote set-branches --add origin <default>`, `git fetch origin <default>` and `git remote set-head origin --auto`, then call start again. In a shallow clone, add `--unshallow` to the fetch. To track every branch instead, use `git remote set-branches origin '*'`.",
     ))
 }
 /// The run whose ticket the branch already carries between the run base and the
