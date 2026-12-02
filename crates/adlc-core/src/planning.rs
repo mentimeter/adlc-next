@@ -41,7 +41,7 @@ pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow:
     let guidance = match level {
         QuestionsLevel::Default => return brief.into(),
         QuestionsLevel::CloseCalls => {
-            "Ask only when there is no clear recommended answer; record other choices in the spec."
+            "Ask only with no clear recommended answer; record other choices in the spec."
         }
         QuestionsLevel::EveryChoice => "Ask about each choice the spec makes.",
     };
@@ -58,14 +58,14 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
     // Make room in the signal-specific brief without changing the default one.
     let threshold = match level {
         QuestionsLevel::Default => "Ask about each concern.",
-        QuestionsLevel::CloseCalls => "Ask only about close calls; record other choices.",
+        QuestionsLevel::CloseCalls => "Ask only on close calls; record others.",
         QuestionsLevel::EveryChoice => "Ask about each choice.",
     };
     let brief = brief
         .replacen(
             request_check_plan!(),
             // Not format!: the test edit text holds the `{testFiles}` placeholder.
-            &concat!("Check requirements vs code/tests/docs: conflicts, relied-on behavior, safety, hidden scope. {threshold} Name file/behavior; offer 2–3 choices; recommend one verbatim (existing behavior unless explicitly changed, never unsafe) with one-line reason; options:[]: suggest free-text answer.", predict_test_edits!()).replacen("{threshold}", threshold, 1),
+            &concat!("Check requirements vs code/tests/docs: conflicts, relied-on behavior, safety, hidden scope. {threshold} Name file/behavior; offer 2–3 choices; recommend one verbatim (existing behavior unless explicitly changed, never unsafe) with one-line reason; options:[]: suggest free text.", predict_test_edits!()).replacen("{threshold}", threshold, 1),
             1,
         )
         .replacen(
@@ -74,7 +74,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
             1,
         );
     format!(
-        "{brief}\nOutside dependency reached? List reachable states under ## Outside states above ---: behavior, then Test: file or Cannot happen: reason; otherwise omit the section."
+        "{brief}\nOutside dependency reached? List reachable states under ## Outside states above ---: behavior, Test: file or Cannot happen: reason; otherwise omit the section."
     )
 }
 
