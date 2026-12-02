@@ -27,6 +27,13 @@
         "properties": {"id": {"type": "string", "minLength": 1}, "from": {"enum": ["request", "diff", "repo-config", "ci", "chain", "branch"]}, "reason": {"type": "string", "minLength": 1}}
       }
     },
+    "judge": {"const": "unavailable"},
+    "retractions": {
+      "type": "array", "maxItems": 2, "items": {
+        "type": "object", "additionalProperties": false, "required": ["id", "reason"],
+        "properties": {"id": {"enum": ["unclear-request", "outside-dependency"]}, "reason": {"type": "string", "minLength": 1, "maxLength": 300}}
+      }
+    },
     "steps": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
     "size": {"enum": ["small", "standard", "deep"]},
     "decisions": {"type": "array", "items": {"$ref": "#/$defs/decision"}},

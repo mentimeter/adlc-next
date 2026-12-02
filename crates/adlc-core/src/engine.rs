@@ -2983,6 +2983,8 @@ impl Engine {
                 {
                     // Even fixed review-only tables must use the same writer.
                     // record() refuses a Pass without a terminal review payload.
+                    // A planner retraction must land before the statement records the signals.
+                    crate::signals::retract_before_record(repo, st, &self.table, open.id)?;
                     timing::phase("statement", || {
                         crate::statements::record(
                             repo,

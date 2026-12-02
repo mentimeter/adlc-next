@@ -466,6 +466,7 @@ fn signals_rules_and_steps() {
         "signals/rules.jsonl",
         "signals/steps.jsonl",
         "signals/why.jsonl",
+        "signals/retract.jsonl",
     ] {
         run_area(&bin, "signals", file, &["expect"], |case, reply| {
             for (key, want) in case.get("expect").as_object().unwrap() {
