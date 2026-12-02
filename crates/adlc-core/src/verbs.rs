@@ -258,6 +258,13 @@ pub const VERBS: &[Verb] = &[
                           propose review rules and agent notes from approved runs; a dry run unless --open-pr",
     },
     Verb {
+        name: "stats",
+        aliases: &[],
+        flags: &[flag("--json")],
+        args: &[],
+        help: "  stats [--json]          show cost and items raised per judgment check in this repository's runs (read-only)",
+    },
+    Verb {
         name: "verify",
         aliases: &[],
         flags: &[

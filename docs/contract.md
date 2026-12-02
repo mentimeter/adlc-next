@@ -3515,6 +3515,39 @@ Refusals: an open learn pull request refuses `learn-pr-open`. No host access ref
 refuses `learn-no-base`. Each exits 1. A bad flag exits 2. The
 [propose vectors](../conformance/vectors/learn/propose.jsonl) pin the field schema, the sanitizer, the candidates and the approver count.
 
+#### Check yield: `adlc-next stats`
+
+`adlc-next stats [--json]` shows the cost and the yield of each judgment check, such as `premortem`, in this
+repository's runs. It writes nothing, calls no model and sends nothing off the machine.
+
+It reads the spend lines (§7.4) in `spend.jsonl` of each run folder under `<git common dir>/adlc-next/runs/` and
+`<git common dir>/adlc-next/archive/`. A line with a `check` field counts for that check. Other lines count in no row.
+
+| Column | Value |
+|---|---|
+| `check` | The check id. One row for each id, sorted by id |
+| `runs` | The run folders with at least one line of the check |
+| `calls` | The lines of the check |
+| `cost_usd` | The sum of the known costs. A `+` marks a lower bound: some calls have no known cost |
+| `items` | The sum of `items` of the usable replies |
+| `acted_on` | `-`: no evidence records yet whether an item led to a change |
+
+- With no line of a check, it prints `no check has run` in place of the table.
+- After the table, it prints the counts of `learn report` with the default window: shown clusters, clusters below
+  the threshold, narrowing candidates and scanned runs. Without a default branch, it prints that the counts are not
+  available, with the refusal code.
+- `--json` prints one object: `ok`, `runsRead`, `checks` and `findings`. Each check has `check`, `runs`, `calls`,
+  `costUsd`, `costComplete`, `items`, `unusable` (calls with `items: null`) and `actedOn` (`null`). `findings` holds
+  the `runs` counts of `learn report` and the numbers of `clusters`, `belowThreshold` and `noisy`, or
+  `{unavailable: <refusal code>}`.
+
+Refusals exit 1:
+
+- A line that is not a valid spend line refuses `stats-bad-spend`. The message names the file and the line.
+- A link, or a folder or file that cannot be read, refuses `stats-unreadable` and names the path.
+
+A bad flag exits 2. The [stats vectors](../conformance/vectors/run-state/stats.jsonl) pin the rows and the refusals.
+
 #### The chat command
 
 One command, `/adlc-next`, drives the core from the chat. Not built yet: after the final switch, the command is
@@ -6941,7 +6974,7 @@ A judgment check adds two fields to each of its lines, and no others:
 | `check` | The check's id, such as `premortem` |
 | `items` | How many items the reply raised, or `null` when the reply is unusable |
 
-A spend line never holds the text of an item. The vectors in
+A spend line never holds the text of an item. `adlc-next stats` sums these lines per check (§7.1). The vectors in
 [`spend-line.jsonl`](../conformance/vectors/run-state/spend-line.jsonl) pin the fields.
 
 ### 7.5 Eval mode

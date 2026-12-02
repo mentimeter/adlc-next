@@ -69,6 +69,7 @@ mod session_title;
 pub mod settings;
 pub mod signing;
 pub mod state;
+pub mod stats;
 pub mod steps;
 pub mod stop;
 mod team_review;
