@@ -504,3 +504,158 @@ fn a_harness_judge_still_decides_unclear_request_for_a_done_when_list() {
     let unclear = reason(&signals, "unclear-request").expect("unclear-request stays");
     assert!(unclear.contains("cannot leave out"), "{unclear}");
 }
+
+/// Starts a run with no judge at all, with `files` committed in the repository first.
+fn start_without_judge(name: &str, files: &[(&str, &str)], request: &str) -> Value {
+    let repo = support::scratch_repo(name);
+    for (path, text) in files {
+        let full = repo.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    }
+    let add = std::process::Command::new("git")
+        .args(["add", "-A"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(add.status.success());
+    let stub = Stub::start(vec![]);
+    let mut serve = serve(&repo, &stub);
+    let started = start(
+        &mut serve,
+        request,
+        json!({"capabilities": {"judgeDispatch": false}}),
+    );
+    assert_eq!(started["ok"], true, "{started}");
+    assert!(stub.requests().is_empty());
+    let signals = signals(&repo, started["run"].as_str().unwrap());
+    assert_eq!(signals["judge"], "unavailable", "{signals}");
+    let behavior = reason(&signals, "behavior-change").expect("behavior-change stays");
+    assert!(behavior.contains("judge not configured"), "{behavior}");
+    signals
+}
+
+#[test]
+fn without_any_judge_local_code_in_scope_leaves_out_outside_dependency() {
+    if signing_fixture::isolated(
+        "without_any_judge_local_code_in_scope_leaves_out_outside_dependency",
+    ) {
+        return;
+    }
+    let signals = start_without_judge(
+        "no-judge-scope-local",
+        &[("src/list.rs", "pub fn rows() -> Vec<u8> {\n    vec![]\n}\n")],
+        "Sort the list in src/list.rs",
+    );
+    assert_eq!(reason(&signals, "outside-dependency"), None, "{signals}");
+    assert_eq!(
+        signals["outsideFacts"], "no judge: scope read (1 file), no outside dependency found.",
+        "{signals}"
+    );
+}
+
+#[test]
+fn without_any_judge_a_client_in_a_named_folder_raises_outside_dependency() {
+    if signing_fixture::isolated(
+        "without_any_judge_a_client_in_a_named_folder_raises_outside_dependency",
+    ) {
+        return;
+    }
+    let signals = start_without_judge(
+        "no-judge-scope-client",
+        &[
+            ("web/rows.js", "export const rows = [];\n"),
+            ("web/list.js", "export const load = () => fetch(url);\n"),
+        ],
+        "Sort the list in web/",
+    );
+    let outside = reason(&signals, "outside-dependency").expect("raised");
+    assert_eq!(
+        outside,
+        "no judge: web/list.js names an outside dependency."
+    );
+    assert!(signals.get("outsideFacts").is_none(), "{signals}");
+}
+
+#[test]
+fn without_any_judge_no_file_in_scope_fails_closed_with_the_cause() {
+    if signing_fixture::isolated("without_any_judge_no_file_in_scope_fails_closed_with_the_cause") {
+        return;
+    }
+    let signals = start_without_judge(
+        "no-judge-scope-empty",
+        &[("src/list.rs", "fn rows() {}\n")],
+        "Sort the list",
+    );
+    let outside = reason(&signals, "outside-dependency").expect("added");
+    assert!(outside.contains("no file in scope"), "{outside}");
+}
+
+#[cfg(unix)]
+#[test]
+fn without_any_judge_a_symbolic_link_in_scope_fails_closed_with_the_cause() {
+    if signing_fixture::isolated(
+        "without_any_judge_a_symbolic_link_in_scope_fails_closed_with_the_cause",
+    ) {
+        return;
+    }
+    let repo = support::scratch_repo("no-judge-scope-link");
+    std::fs::write(repo.join("rows.rs"), "fn rows() {}\n").unwrap();
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::os::unix::fs::symlink("../rows.rs", repo.join("src/list.rs")).unwrap();
+    let add = std::process::Command::new("git")
+        .args(["add", "-A"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(add.status.success());
+    let stub = Stub::start(vec![]);
+    let mut serve = serve(&repo, &stub);
+    let started = start(
+        &mut serve,
+        "Sort the list in src/list.rs",
+        json!({"capabilities": {"judgeDispatch": false}}),
+    );
+    assert_eq!(started["ok"], true, "{started}");
+    let signals = signals(&repo, started["run"].as_str().unwrap());
+    let outside = reason(&signals, "outside-dependency").expect("added");
+    assert!(
+        outside.contains("cannot read the scope (src/list.rs is a symbolic link)"),
+        "{outside}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn without_any_judge_a_path_through_a_linked_folder_outside_the_worktree_fails_closed() {
+    if signing_fixture::isolated(
+        "without_any_judge_a_path_through_a_linked_folder_outside_the_worktree_fails_closed",
+    ) {
+        return;
+    }
+    let outside = support::scratch_repo("no-judge-scope-outside-target");
+    std::fs::write(outside.join("list.rs"), "fn rows() {}\n").unwrap();
+    let repo = support::scratch_repo("no-judge-scope-outside");
+    std::os::unix::fs::symlink(&outside, repo.join("lib")).unwrap();
+    let add = std::process::Command::new("git")
+        .args(["add", "-A"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(add.status.success());
+    let stub = Stub::start(vec![]);
+    let mut serve = serve(&repo, &stub);
+    let started = start(
+        &mut serve,
+        "Sort the list in lib/list.rs",
+        json!({"capabilities": {"judgeDispatch": false}}),
+    );
+    assert_eq!(started["ok"], true, "{started}");
+    let signals = signals(&repo, started["run"].as_str().unwrap());
+    let reason = reason(&signals, "outside-dependency").expect("added");
+    assert!(
+        reason.contains("cannot read the scope (lib/list.rs resolves outside the worktree)"),
+        "{reason}"
+    );
+    assert!(signals.get("outsideFacts").is_none(), "{signals}");
+}

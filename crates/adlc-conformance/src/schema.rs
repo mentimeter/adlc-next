@@ -1977,6 +1977,8 @@ pub const SPECS: &[Spec] = &[
             opt("jevListed", Ty::Bool),
             opt("judgeRoute", Ty::OneOf(&["harness", "none"])),
             opt("harnessReply", Ty::Str),
+            opt("scopeFiles", Ty::Obj),
+            opt("scopeUnreadable", Ty::Str),
             opt("tests", Ty::StrList),
             opt("manifests", Ty::StrList),
             opt("manifestsUnreadable", Ty::Bool),
@@ -2564,6 +2566,19 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
     if v.get("harnessReply").is_some() && v["judgeRoute"] != "harness" {
         return Err("harnessReply needs judgeRoute harness".into());
     }
+    if (v.get("scopeFiles").is_some() || v.get("scopeUnreadable").is_some())
+        && v["judgeRoute"] != "none"
+    {
+        return Err("scopeFiles and scopeUnreadable need judgeRoute none".into());
+    }
+    if v.get("scopeFiles").is_some() && v.get("scopeUnreadable").is_some() {
+        return Err("scopeFiles and scopeUnreadable cannot both be set".into());
+    }
+    if let Some(files) = v.get("scopeFiles").and_then(Value::as_object)
+        && files.values().any(|text| !text.is_string())
+    {
+        return Err("scopeFiles maps each path to its text".into());
+    }
     if let Some(ids) = v.get("plannerSignals") {
         check_signal_ids(ids)?;
     }
@@ -2624,6 +2639,7 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
             req("signals", Ty::List),
             req("judgeAsked", Ty::StrList),
             opt("reasonHas", Ty::Obj),
+            opt("outsideFacts", Ty::NonEmptyStr),
             opt("judgeModel", Ty::NonEmptyStr),
             opt("judgeSource", Ty::OneOf(&["jev", "fallback", "pinned"])),
             opt("judgeCalls", Ty::Count),
