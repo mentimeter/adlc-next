@@ -929,6 +929,7 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
         )));
     }
     let candidate = String::from_utf8(candidate.stdout).map_err(start_read_failure)?;
+    refuse_run_branch_base(top, reference)?;
     let base = adlc_evidence::git_output(
         reader(top)?.args(["merge-base", candidate.trim(), head]),
         &[],
@@ -967,6 +968,63 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
         return Err(start_read_failure("git merge-base returned no commit"));
     }
     Ok((base.into(), label.into()))
+}
+/// Refuses a run base that is the run branch itself. A single-branch clone,
+/// such as `git clone --depth 1 --branch X`, points `origin/HEAD` at `X`, so
+/// the base would be the run's own tip and the run would see no change. In a
+/// clone that tracks every branch, origin's default branch can be the run
+/// branch, so that clone passes.
+fn refuse_run_branch_base(top: &Path, reference: &str) -> Result<(), Refusal> {
+    let Some((tracking, _)) = default_branch(top, reference)? else {
+        return Ok(());
+    };
+    let current = adlc_evidence::git_output(
+        reader(top)?.args(["symbolic-ref", "--short", "-q", "HEAD"]),
+        &[],
+    )
+    .map_err(start_read_failure)?;
+    // A detached HEAD has no run branch to compare.
+    if !current.status.success() {
+        return Ok(());
+    }
+    let current = String::from_utf8_lossy(&current.stdout).trim().to_owned();
+    if tracking.strip_prefix("refs/remotes/origin/") != Some(current.as_str()) {
+        return Ok(());
+    }
+    let fetch = adlc_evidence::git_output(
+        reader(top)?.args(["config", "--get-all", "remote.origin.fetch"]),
+        &[],
+    )
+    .map_err(start_read_failure)?;
+    // Exit 1 means no value. Anything else that fails is a broken read.
+    if !fetch.status.success() && fetch.status.code() != Some(1) {
+        return Err(start_read_failure(git_stderr("config", &fetch.stderr)));
+    }
+    let every_branch = String::from_utf8_lossy(&fetch.stdout)
+        .lines()
+        .any(|spec| spec.contains('*'));
+    // No `remote.origin.fetch` means no configured origin: nothing to track.
+    if every_branch || fetch.stdout.iter().all(u8::is_ascii_whitespace) {
+        return Ok(());
+    }
+    // A clone of the default branch, run on that branch, is a normal start.
+    // Anything that origin does not confirm, an unreadable origin included,
+    // refuses.
+    if adlc_evidence::origin_head_branch(top)
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some(current.as_str())
+    {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        "base-is-run-branch",
+        format!(
+            "The run base {reference} names the run branch `{current}` itself, and this clone tracks only that branch. Origin does not confirm it as its default branch, so the run could see no change."
+        ),
+        "Read origin's default branch with `git ls-remote --symref origin HEAD`. Then run `git remote set-branches --add origin <default>`, `git fetch origin <default>` and `git remote set-head origin --auto`, then call start again. In a shallow clone, add `--unshallow` to the fetch. To track every branch instead, use `git remote set-branches origin '*'`.",
+    ))
 }
 /// The run whose ticket the branch already carries between the run base and the
 /// starting commit. With tickets of several runs, the parent is the one that no

@@ -1626,7 +1626,7 @@ fn publication_line(
         Ok(PublicationProbe::NoOrigin) => "publication: ok (no origin; runs stay local)".into(),
         Ok(PublicationProbe::NoCommit) => "publication: ok (no commit to probe yet)".into(),
         Ok(PublicationProbe::SkippedSsh) => "publication: ok (not probed)".into(),
-        Ok(PublicationProbe::Left(text)) => format!("publication: warning: {}", one_line(text)),
+        Ok(PublicationProbe::Left(text)) => format!("publication: ok ({})", one_line(text)),
         Ok(PublicationProbe::Unreachable(why)) => format!(
             "publication: missing: cannot read origin: {} Fix: check origin's URL, network and credentials, then run doctor again.",
             one_line(why)

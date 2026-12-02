@@ -3183,7 +3183,7 @@ the probe ref.
 | `publication: ok (branch mirror refs/heads/adlc/*; origin refused refs/adlc/*). …` | Origin refused `refs/adlc/*` and accepted the branch mirror (§9.1). The line asks to keep `adlc/**` out of push-triggered workflows and to protect the mirror with a ruleset (§9.5). It names a mirror probe ref that origin kept. |
 | `publication: missing: Origin refused a probe push to <ref>. … Fix: …` | Origin refused the probe push. |
 | `publication: missing: cannot read origin: … Fix: …` | Git cannot read origin, or the probe push did not finish in 30 s. |
-| `publication: warning: Origin kept the probe ref <ref>: …` | Origin accepted the probe ref but did not delete it. The line names the delete command. |
+| `publication: ok (Origin kept the probe ref <ref>: …)` | Origin accepted the probe ref but refuses deletes. The line says that the ref is harmless and needs no action. |
 
 The line does not fail doctor.
 
@@ -11204,8 +11204,9 @@ publication probe finds this before planning starts.
 - Each git call has 30 s. The core kills git when the limit passes.
 - The probe writes no local ref.
 - The probe tries to delete its ref after every push, also when the push was refused or did not finish. It tries
-  once. When origin keeps the ref, the probe result names the ref once and gives the command that deletes it. The
-  next probe of that remote updates the kept ref and adds no second one.
+  once. When origin keeps the ref, the probe result names the ref once and says that it is harmless: it holds one commit
+  and no run reads it. The result asks for no action. The next probe of that remote updates the kept ref and adds no
+  second one.
 - The core keeps the result of an accepted probe, and of a mirror probe, in
   `<git common dir>/adlc-next/publication-probe.json`. The file holds `<key>` and the time. A refused, unreachable or
   kept-ref result is never kept.
@@ -11279,6 +11280,22 @@ history by itself, so it makes no network read for it.
 - A shallow clone with origin and no local ref of origin's default branch refuses in the same way.
 - A shallow clone that holds the merge base starts as a full clone does.
 - Without origin, or in a full clone, a missing local ref of origin's default branch keeps `HEAD` as the run base.
+
+#### A run base that is the run branch
+
+A single-branch clone, such as `git clone --depth 1 --branch <branch>`, sets `refs/remotes/origin/HEAD` to the cloned
+branch. If that branch is also the run branch, the run base is the run's own tip, and the run would see no change.
+
+- When the local ref that gives the run base names the run branch, and `remote.origin.fetch` has no pattern with `*`,
+  `start` reads origin's default branch with `ls-remote --symref`. It refuses with `base-is-run-branch` unless origin
+  names the run branch as its default branch. An unreadable origin, an SSH push URL and push URLs that disagree all
+  refuse. The clone does not know origin's default branch.
+- Its next action reads origin's default branch with `git ls-remote --symref origin HEAD`. Then it runs
+  `git remote set-branches --add origin <default>`, `git fetch origin <default>` and
+  `git remote set-head origin --auto`, then `start` again. In a shallow clone, the fetch adds `--unshallow`. To track
+  every branch instead, it names `git remote set-branches origin '*'`.
+- A clone that tracks every branch is not refused, because origin's default branch can be the run branch.
+- `git fetch --unshallow origin` alone does not fix this refusal. The clone must also track the default branch.
 
 #### The run branch
 
