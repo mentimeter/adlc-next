@@ -1035,3 +1035,79 @@ fn learned_vectors_pass() {
         }
     }
 }
+
+#[test]
+fn a_ledger_line_on_the_run_branch_does_not_open_the_gate() {
+    let dir = support::scratch_repo("learn-gate-run-branch");
+    let dir = &dir.path;
+    let one = cluster_repo(dir, "high", "correctness");
+    let base = git(dir, &["rev-parse", "HEAD"]);
+    std::fs::create_dir_all(dir.join(".adlc")).unwrap();
+    std::fs::write(
+        dir.join(".adlc/config.json"),
+        json!({"signing":{"mode":"unsigned"},"learn":{"gate":"high"}}).to_string(),
+    )
+    .unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "--quiet", "-m", "Config"]);
+    git(dir, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+    git(dir, &["checkout", "--quiet", "-b", "change"]);
+    let engine = one_step_engine(dir);
+    assert_eq!(ask(&engine, "start")["ok"], true);
+    // The run branch commits a ledger line that covers the cluster, and the working tree
+    // holds one too. Only the default branch's committed ledger counts.
+    let line = ledger_line("correctness", "src/api", &one, &base);
+    let path = dir.join(".adlc/learnings");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("ledger.jsonl"), format!("{line}\n")).unwrap();
+    git(dir, &["add", "-A"]);
+    git(
+        dir,
+        &[
+            "commit",
+            "--quiet",
+            "-m",
+            "Add a learning on the run branch",
+        ],
+    );
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["refusal"]["code"], "learn-gate", "{reply}");
+}
+
+#[test]
+fn the_notice_holds_counts_and_commands_only() {
+    let dir = support::scratch_repo("learn-notice-text");
+    let dir = &dir.path;
+    cluster_repo(dir, "medium", "correctness");
+    let (_, reply) = close_run(dir, json!({"signing":{"mode":"unsigned"}}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let notice = reply["notice"].as_str().unwrap();
+    let text = learn::learned::notice_text(1);
+    assert!(notice.ends_with(&text), "{notice}");
+    // The fixed text names no finding, path, category or fingerprint.
+    for word in ["correctness", "src/api", "fp:", "Synthetic"] {
+        assert!(!text.contains(word), "{word}");
+    }
+}
+
+#[test]
+fn a_nested_config_with_learn_refuses() {
+    let dir = support::scratch_repo("learn-gate-nested");
+    let dir = &dir.path;
+    cluster_repo(dir, "medium", "correctness");
+    let nested = dir.join("web/.adlc");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("config.json"), r#"{"learn":{"gate":"off"}}"#).unwrap();
+    let (_, reply) = close_run(
+        dir,
+        json!({"signing":{"mode":"unsigned"},"learn":{"gate":"high"}}),
+    );
+    assert_eq!(reply["refusal"]["code"], "config", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("web/.adlc/config.json"),
+        "{reply}"
+    );
+}

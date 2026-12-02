@@ -101,6 +101,47 @@ pub fn gate_setting(config: Option<&[u8]>) -> Result<Gate, Refusal> {
     }
 }
 
+/// The root config of a commit. `learn` is read there only.
+pub const ROOT_CONFIG: &str = ".adlc/config.json";
+
+/// Whether a nested config text holds a `learn` section. Text that is not a JSON object holds
+/// none here; the readers of nested configs judge it.
+pub fn nested_has_learn(text: &str) -> bool {
+    serde_json::from_str::<Value>(text).is_ok_and(|value| value.get("learn").is_some())
+}
+
+/// Refuses when a config below the root of `base` holds a `learn` section: the gate is set
+/// at the root only, so a folder can neither turn it on nor off. A tree that cannot be read
+/// refuses too, so the check fails closed.
+fn no_nested_gate(top: &Path, base: &str) -> Result<(), Refusal> {
+    let unreadable = || {
+        Refusal::new(
+            "base-config-unreadable",
+            "Cannot list the run base to find nested .adlc/config.json files.",
+            "Fetch the base commit's objects with `git fetch --refetch --no-filter origin`, then call done again.",
+        )
+    };
+    let listing = crate::git::git(top, &["ls-tree", "-r", "-z", "--name-only", base])
+        .map_err(|_| unreadable())?;
+    let suffix = format!("/{ROOT_CONFIG}");
+    for path in listing.split('\0').filter(|path| path.ends_with(&suffix)) {
+        let text = super::propose::base_file(top, base, path).map_err(|_| unreadable())?;
+        if text.as_deref().is_some_and(nested_has_learn) {
+            return Err(Refusal::new(
+                "config",
+                format!(
+                    "{path} holds a learn section. learn.gate is read from the root .adlc/config.json only."
+                ),
+                format!(
+                    "Remove the learn section from {path} on the base branch, set learn.gate in the root .adlc/config.json if you need it, then start a new run."
+                ),
+            )
+            .for_owner());
+        }
+    }
+    Ok(())
+}
+
 /// The shown clusters of the default window with the learning that covers each.
 pub(crate) fn report_clusters(top: &Path, window: Window) -> Result<Value, Refusal> {
     let gathered = super::gather(top, window)?;
@@ -153,6 +194,9 @@ pub(crate) fn before_certificate(repo: &Repo, st: &RunState) -> Result<Option<St
     let base = crate::signals::trusted_run_base(repo, st)?;
     let config = crate::signals::base_config(&repo.top, base.as_deref())?;
     let gate = gate_setting(config.as_deref())?;
+    if let Some(base) = base.as_deref() {
+        no_nested_gate(&repo.top, base)?;
+    }
     let clusters = match report_clusters(&repo.top, default_window()) {
         Ok(reply) => reply,
         Err(_) if gate == Gate::Off => return Ok(None),

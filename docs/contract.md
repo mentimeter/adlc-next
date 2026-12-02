@@ -3597,8 +3597,11 @@ blocks. When the core cannot make the count, it shows no notice. Eval runs show 
 - The gate fails closed. With `high`, a count that cannot be made also refuses `learn-gate`, and the message names the
   refusal code of the count, such as `learn-no-base` or `learn-ledger`.
 - Any other `learn` key or `gate` value refuses `config`. So a typing error never turns the gate off.
-- The core reads `learn.gate` from the run base, as other base settings. It reads the ledger from the default branch
-  commit. So a learning that merges during the run lets `done` pass.
+- The core reads `learn.gate` from the root `.adlc/config.json` of the run base only. A `.adlc/config.json` in a
+  folder below the root that holds a `learn` section refuses `config` at the closing step, with the gate on or off.
+- The core reads the ledger from the committed tree of the default branch commit, never from the run branch or the
+  working tree. So a learning that merges during the run lets `done` pass, and a ledger line on the run branch does not.
+- The notice and the gate message hold counts, cluster ids and commands only. They never hold finding text.
 - To finish a run without a learning, the owner turns `learn.gate` off on the default branch and starts a new run.
 - The [learned vectors](../conformance/vectors/learn/learned.jsonl) pin which clusters have a learning, which the gate
   holds, and the values of `learn.gate`.
@@ -12712,8 +12715,9 @@ run may take.
 `.adlc/config.json` may hold `{"learn":{"gate":"off" | "high"}}`. It turns on the opt-in learn gate of the certificate
 (§7.1, "Clusters without a learning").
 
-- Absent means `off`. The core reads the run base config only.
+- Absent means `off`. The core reads the root config of the run base only.
 - Any other key under `learn`, and any other value, refuses `config` for the owner.
+- A nested `.adlc/config.json` with a `learn` section refuses `config` for the owner.
 
 #### Repository `publication.branchMirror`
 

@@ -522,7 +522,11 @@ pub(crate) fn host_refusal(message: impl Into<String>) -> Refusal {
 
 /// A file of the base commit: `Ok(None)` when it is absent, an error when the path is not a
 /// regular file or cannot be read.
-fn base_file(top: &Path, base: &str, path: &str) -> Result<Option<String>, &'static str> {
+pub(crate) fn base_file(
+    top: &Path,
+    base: &str,
+    path: &str,
+) -> Result<Option<String>, &'static str> {
     let listing = crate::git::git(top, &["ls-tree", "-z", base, "--", path])
         .map_err(|_| "base-unreadable")?;
     let Some(entry) = listing.split('\0').find(|entry| !entry.is_empty()) else {
