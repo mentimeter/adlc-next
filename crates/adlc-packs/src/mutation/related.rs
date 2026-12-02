@@ -114,6 +114,16 @@ fn scoped_file<'a>(top: &Path, dir: &str, file: &'a str) -> Option<&'a str> {
 /// Reads `key = "value"` from the `[table]` section of the nearest manifest above `file`.
 /// Any form it does not know gives no name, so the mutant runs the selected command.
 fn package_name(top: &Path, file: &str, package: &manifest::PackageKey) -> Option<String> {
+    nearest_package(top, file, package).map(|(_, name)| name)
+}
+
+/// The folder of the nearest manifest above `file`, relative to `top`, and the package
+/// name in it. The folder is empty at the top. Any unclear case gives `None`.
+pub(crate) fn nearest_package(
+    top: &Path,
+    file: &str,
+    package: &manifest::PackageKey,
+) -> Option<(String, String)> {
     // Do not rely on Windows canonical paths to verify the no-symlink rule.
     if cfg!(windows) {
         return None;
@@ -127,7 +137,8 @@ fn package_name(top: &Path, file: &str, package: &manifest::PackageKey) -> Optio
                 if top.join(folder).canonicalize().ok()? != top.join(folder) {
                     return None;
                 }
-                return manifest_value(&fs::read_to_string(path).ok()?, package);
+                let name = manifest_value(&fs::read_to_string(path).ok()?, package)?;
+                return Some((folder.to_str()?.to_owned(), name));
             }
             Ok(_) => return None,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

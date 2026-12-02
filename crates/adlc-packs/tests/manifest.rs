@@ -363,6 +363,83 @@ fn mutation_package_form_uses_its_own_placeholder_and_same_build_checks() {
 }
 
 #[test]
+fn nearest_check_form_names_its_manifest_once() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    assert!(parse("rust", &value.to_string()).is_ok());
+    let nearest = "/staticChecks/1/nearest";
+    for (pointer, invalid) in [
+        ("/staticChecks/1/nearest/unknown", json!(true)),
+        (
+            "/staticChecks/1/nearest/package/manifest",
+            json!("a/Cargo.toml"),
+        ),
+        ("/staticChecks/1/nearest/package/table", json!("package]")),
+        ("/staticChecks/1/nearest/command", json!("cargo clippy")),
+        (
+            "/staticChecks/1/nearest/command",
+            json!("cargo clippy --manifest-path {manifest} {manifest}"),
+        ),
+        (
+            "/staticChecks/1/nearest/command",
+            json!("cargo clippy --manifest-path={manifest}"),
+        ),
+    ] {
+        let mut changed = value.clone();
+        if pointer.ends_with("/unknown") {
+            changed.pointer_mut(nearest).unwrap()["unknown"] = invalid;
+        } else {
+            *changed.pointer_mut(pointer).unwrap() = invalid;
+        }
+        let error = parse("rust", &changed.to_string()).unwrap_err();
+        // The schema names the index; the loader names the check id.
+        assert!(
+            error.message.contains(nearest)
+                || error.message.contains("/staticChecks/clippy/nearest"),
+            "{pointer}: {error}"
+        );
+    }
+    // Only a command check that is not a format check can run for the nearest package.
+    value["staticChecks"][0]["nearest"] = value["staticChecks"][1]["nearest"].clone();
+    let error = parse("rust", &value.to_string()).unwrap_err();
+    assert!(
+        error.message.contains("/staticChecks/format/nearest"),
+        "{error}"
+    );
+}
+
+#[test]
+fn check_outputs_are_exact_relative_paths() {
+    let rust = builtin()
+        .unwrap()
+        .iter()
+        .find(|pack| pack.id == "rust")
+        .unwrap();
+    assert_eq!(rust.check_outputs, ["Cargo.lock"]);
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    value["checkOutputs"] = json!(["Cargo.lock", "sub/out-1.lock"]);
+    assert_eq!(
+        parse("rust", &value.to_string()).unwrap().check_outputs,
+        ["Cargo.lock", "sub/out-1.lock"]
+    );
+    for invalid in [
+        "*.lock",
+        "target/",
+        "/Cargo.lock",
+        "../Cargo.lock",
+        "./Cargo.lock",
+        "a//b",
+        "a b",
+    ] {
+        value["checkOutputs"] = json!([invalid]);
+        let error = parse("rust", &value.to_string()).unwrap_err();
+        assert!(
+            error.message.contains("/checkOutputs"),
+            "{invalid}: {error}"
+        );
+    }
+}
+
+#[test]
 fn focus_and_skip_markers_match_at_identifier_boundaries() {
     let packs = builtin().unwrap();
     let ts = packs.iter().find(|pack| pack.id == "typescript").unwrap();
