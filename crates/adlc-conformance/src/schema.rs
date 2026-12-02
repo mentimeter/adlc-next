@@ -1809,6 +1809,8 @@ pub const SPECS: &[Spec] = &[
         id_prefix: "grants.",
         fields: &[
             opt("repository", Ty::Obj),
+            opt("organisation", Ty::Obj),
+            opt("policyFile", Ty::Str),
             opt("grant", Ty::Obj),
             opt("gate", Ty::Str),
             opt("changed", Ty::StrList),

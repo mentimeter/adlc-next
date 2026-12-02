@@ -5477,8 +5477,10 @@ share.
 - A decision after the plan needs a person when the run changes the gate policy or the code owners. This floor is
   fixed. It holds when any of these hold, even when the signals miss the path:
   - the signal `gate-policy-change` or `ownership-change`;
-  - a changed path under `.adlc/` outside `.adlc/changes/`, or outside the run's own folder for the core;
-  - a changed path under a `floorPaths` entry of the base's `.adlc/config.json` or of the organisation policy;
+  - a changed path under `.adlc/` outside `.adlc/changes/`, by folded case and Windows name as for the trust roots
+    (§5). The core also refuses a change in another run's folder under `.adlc/changes/`; the gate does not;
+  - a changed path that a `floorPaths` entry of the base's `.adlc/config.json` or of the organisation policy matches,
+    or that lies in a folder that the entry names;
   - a change to the organisation policy file, which holds the grant keys too;
   - a change to a CODEOWNERS file.
 - A decision after the plan in a run that changes the trust root (`trust-root-change`) needs a person, unless the

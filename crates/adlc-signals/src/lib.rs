@@ -14,7 +14,7 @@ pub mod remote;
 pub mod retract;
 pub mod reviewers;
 mod rules;
-pub use rules::is_codeowners;
+pub use rules::{floor as in_fixed_floor, is_codeowners};
 pub mod steps;
 pub mod team_rules;
 pub use adlc_paths::config::ConfigError;

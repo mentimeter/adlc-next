@@ -229,6 +229,16 @@ pub fn grants_reply(v: &Value) -> Value {
     else {
         return json!({"id": v["id"], "error": "config-invalid"});
     };
+    // The organisation policy's own section, and the path that the repository config
+    // names for that file.
+    let Ok(organisation) = v
+        .get("organisation")
+        .map(|section| gates::HumanGates::from_config(&json!({ gates::KEY: section })))
+        .transpose()
+        .map(Option::flatten)
+    else {
+        return json!({"id": v["id"], "error": "config-invalid"});
+    };
     let grant = match v.get("grant") {
         None => None,
         Some(grant) => match crate::grants::Grant::parse(grant.to_string().as_bytes()) {
@@ -236,7 +246,12 @@ pub fn grants_reply(v: &Value) -> Value {
             Err(_) => return json!({"id": v["id"], "error": "grant-invalid"}),
         },
     };
-    let table = gates::effective(repository.as_ref(), None);
+    let mut table = gates::effective(repository.as_ref(), organisation.as_ref());
+    table.policy_files = v["policyFile"]
+        .as_str()
+        .map(String::from)
+        .into_iter()
+        .collect();
     // A binding vector checks the request, the expiry and the repository of the grant.
     if let (Some(binding), Some(grant)) = (v.get("binding"), &grant) {
         let bound = grant.binds(&crate::grants::Binding {

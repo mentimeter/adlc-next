@@ -468,6 +468,16 @@ pub fn keeps_decisions(signals: &[crate::SignalId]) -> bool {
     })
 }
 
+/// Whether the `floorPaths` entry `pattern` covers `path`: the glob matches it, or the
+/// entry names a folder that holds it. The folder form fails closed for an entry
+/// written without `/**`.
+fn floor_path_covers(pattern: &str, path: &str) -> bool {
+    adlc_paths::glob::matches(pattern, path)
+        || path
+            .strip_prefix(pattern.trim_end_matches('/'))
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// The plan-approval gate of a signal that adds `plan-approval`. `gate-policy-change`
 /// maps to the fixed gate `policyChange`, and `ownership-change` to `ownershipChange`.
 pub fn approval_gate(signal: &str) -> String {
@@ -815,8 +825,7 @@ impl Effective {
                 crate::SignalId::GatePolicyChange | crate::SignalId::OwnershipChange
             )
         }) || changed.iter().any(|path| {
-            let folded = path.to_ascii_lowercase();
-            (folded.starts_with(".adlc/") && !folded.starts_with(".adlc/changes/"))
+            crate::in_fixed_floor(path)
                 || crate::is_codeowners(path)
                 || self
                     .policy_files
@@ -825,7 +834,7 @@ impl Effective {
                 || self
                     .floor_paths
                     .iter()
-                    .any(|pattern| adlc_paths::glob::matches(pattern, path))
+                    .any(|pattern| floor_path_covers(pattern, path))
         }) || (signals.contains(&crate::SignalId::TrustRootChange)
             && self.settles(TRUST_ROOT, changed, grant) != Some(Settles::Grant))
     }
@@ -1227,6 +1236,9 @@ mod tests {
         for path in [
             ".adlc/config.json",
             ".ADLC/config.json",
+            ".adlc./config.json",
+            ".adlc /config.json",
+            ".github/workflows/gate.yml/x",
             "CODEOWNERS",
             "docs/codeowners",
             ".github/workflows/gate.yml",

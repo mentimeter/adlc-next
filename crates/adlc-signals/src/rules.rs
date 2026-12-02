@@ -263,7 +263,7 @@ fn path_rules(path: &str, repo: &RepoRules, request: bool, mode_changed: bool) -
 /// The fixed floor of the human gate policy: `.adlc/**` at the repository root, except
 /// `.adlc/changes/`. The root folds case and Windows names, as the built-in trust roots do.
 /// The exemption matches only the exact spelling, as the run-data exemption does.
-fn floor(path: &str) -> bool {
+pub fn floor(path: &str) -> bool {
     if path.starts_with(".adlc/changes/") {
         return false;
     }
