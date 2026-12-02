@@ -12009,6 +12009,9 @@ not opt-in.
 
 - An `off` rule is `<pack>/<rule-id>`. The pack must be in `use`, and the rule must be a rule of that pack.
 - An `off` rule appears once. Its `reason` passes the reason rule of ignore comments (§11.3).
+- A **floor rule** is an engine rule or a common rule of adlc-lint (§11.3), such as the secret, blanket-disable and
+  ignore-reason rules. An `off` entry that names a floor rule, under any pack name, refuses `config`. The refusal
+  names the rule.
 - Unknown keys, unknown packs, repeats and a wrong shape refuse `config`. The refusal names the key and the fix.
 - A config without `packs`, or no config, uses the recommended set.
 - Not built yet: turning off one rule of `storybook` or `visual-check`. Such an `off` entry refuses `config`. The

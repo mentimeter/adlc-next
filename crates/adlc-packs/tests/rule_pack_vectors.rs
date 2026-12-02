@@ -189,3 +189,24 @@ fn rule_off_evidence_names_the_rule_and_its_reason() {
         json!({"schema": "adlc.rule-off/1", "rule": "typescript-lint/sql-all-columns", "reason": reason})
     );
 }
+
+#[test]
+fn every_floor_rule_has_a_refusal_vector() {
+    let cases = adlc_conformance::vectors::load("packs/rule-packs.jsonl").unwrap();
+    let floor = rule_packs::floor_rules().unwrap();
+    assert!(floor.contains("lint-off-blanket"));
+    assert!(floor.contains("ignore-needs-reason"));
+    assert!(floor.contains("secret-token-format"));
+    for id in floor {
+        assert!(
+            cases
+                .iter()
+                .any(|case| case.value["id"] == format!("rule-packs.floor-{id}")),
+            "add a rule-packs.floor-{id} vector"
+        );
+    }
+    // No pack rule shares an id with a floor rule, so a floor refusal never hides a pack rule.
+    for pack in rule_packs::builtin().unwrap() {
+        assert!(pack.rules.is_disjoint(floor), "{}", pack.id);
+    }
+}

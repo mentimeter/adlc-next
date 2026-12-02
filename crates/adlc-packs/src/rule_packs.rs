@@ -146,6 +146,31 @@ pub fn builtin() -> Result<&'static [RulePack], PackError> {
         .map_err(Clone::clone)
 }
 
+/// The ids of the floor rules: the engine rules and the common rules of adlc-lint. They run
+/// in every repository, so `packs.off` can never name one. They cover secrets, blanket disable
+/// comments and ignores without a reason.
+pub fn floor_rules() -> Result<&'static BTreeSet<String>, PackError> {
+    static FLOOR: OnceLock<Result<BTreeSet<String>, PackError>> = OnceLock::new();
+    FLOOR
+        .get_or_init(|| {
+            let mut ids: BTreeSet<String> = adlc_lint::ENGINE_IDS
+                .iter()
+                .map(|id| (*id).to_owned())
+                .collect();
+            let data: Value = serde_json::from_str(adlc_lint::COMMON_RULES)
+                .map_err(|e| asset_error(format!("The common lint rules are invalid: {e}.")))?;
+            for rule in data["rules"].as_array().into_iter().flatten() {
+                let id = rule["id"]
+                    .as_str()
+                    .ok_or_else(|| asset_error("A common lint rule has no id.".into()))?;
+                ids.insert(id.to_owned());
+            }
+            Ok(ids)
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 /// The ids of the recommended set. It holds every built-in pack that is not opt-in, so a
 /// repository without pack config keeps every check that the core had before packs could be
 /// chosen, and gets no opt-in check that it did not ask for.
@@ -306,6 +331,17 @@ pub fn parse(config: Option<&str>) -> Result<Choice, PackError> {
             ));
         }
         let rule = fields["rule"].as_str().unwrap_or_default();
+        let named = rule.rsplit_once('/').map_or(rule, |(_, id)| id);
+        if floor_rules()?.contains(named) {
+            return Err(config_error(
+                format!(
+                    "packs.off names `{named}`, a floor rule. Floor rules protect the core's own guarantees and are never turned off."
+                ),
+                format!(
+                    "Remove `{rule}` from packs.off. To keep one finding of `{named}`, use an adlc-lint ignore with a reason, then repeat the request."
+                ),
+            ));
+        }
         let Some((pack_id, rule_id)) = rule.split_once('/') else {
             return Err(config_error(
                 format!("packs.off rule `{rule}` must be `<pack>/<rule-id>`."),
