@@ -10,8 +10,13 @@ use std::path::Path;
 pub const EVENTS: &[(&str, &str)] = &[
     ("session-start", "SessionStart"),
     ("pre-tool-use", "PreToolUse"),
+    ("post-tool-use", "PostToolUse"),
     ("stop", "Stop"),
 ];
+
+/// The only tool whose completed calls the `post-tool-use` hook reads. Its group
+/// in the settings matches only this tool.
+pub const POST_TOOL_MATCHER: &str = crate::native_question::TOOL;
 
 /// The value of `ADLC_NEXT_HARNESS` that the `session-start` hook sets.
 pub const HARNESS: &str = "claude-code";
@@ -40,6 +45,9 @@ pub fn capabilities() -> Value {
         "confirmPrompt": false,
         "usage": false,
         "judgeDispatch": false,
+        // The packet asks owner questions through `AskUserQuestion`, and the
+        // `post-tool-use` hook submits the person's answers (contract 8).
+        "nativeQuestion": true,
     })
 }
 
@@ -488,16 +496,27 @@ pub fn hook(
     handle: &mut dyn FnMut(&Value) -> Value,
     env_file: Option<&mut dyn EnvFile>,
 ) -> HookOutput {
-    hook_with_learnings(event, stdin, handle, env_file, &mut || None)
+    hook_with_learnings(
+        event,
+        stdin,
+        handle,
+        &mut |_, _| None,
+        env_file,
+        &mut || None,
+    )
 }
 
-/// Handles one hook as [`hook`] does. A valid `session-start` also calls `learnings` once and
+/// Handles one hook as [`hook`] does. A completed `AskUserQuestion` call goes to
+/// `prompt_answers` with the session and the harness-neutral completed prompt
+/// (`tool`, `questions`, `shown`, `answers`); it returns the text for the agent.
+/// A valid `session-start` also calls `learnings` once and
 /// adds the summary it gives to the context. `None` adds nothing. The summary never changes
 /// the exit code, so it can never block the session start.
 pub fn hook_with_learnings(
     event: &str,
     stdin: &str,
     handle: &mut dyn FnMut(&Value) -> Value,
+    prompt_answers: &mut dyn FnMut(&str, &Value) -> Option<String>,
     env_file: Option<&mut dyn EnvFile>,
     learnings: &mut dyn FnMut() -> Option<String>,
 ) -> HookOutput {
@@ -559,6 +578,7 @@ pub fn hook_with_learnings(
     match event {
         "pre-tool-use" => pre_tool_use(&input, session, parent, handle),
         "stop" => stop(&input, session, handle),
+        "post-tool-use" => post_tool_use(&input, &session, prompt_answers),
         _ => session_start(&input, &session, env_file, learnings()),
     }
 }
@@ -594,6 +614,15 @@ pub fn guard_call(input: &Value) -> Result<(String, Value), (String, String)> {
     if tool == mcp_tool_name() {
         let verb = mcp_call(tool_input, &session)?;
         return Ok(("adlc_next".to_string(), json!({"action": verb})));
+    }
+    // The permission prompt fills `answers` with the person's answers, and the tool
+    // returns them. An agent that fills them itself would answer for the person.
+    if tool == crate::native_question::TOOL && tool_input.get("answers").is_some() {
+        return Err((
+            "An AskUserQuestion call cannot carry answers; only the person answers the prompt."
+                .into(),
+            "Call AskUserQuestion again without the answers field.".into(),
+        ));
     }
     if tool.starts_with(&format!("mcp__{MCP_SERVER}__")) {
         return Err((
@@ -701,6 +730,33 @@ fn refusal_text<'a>(reply: &'a Value, field: &str) -> Option<&'a str> {
     reply["refusal"][field]
         .as_str()
         .or_else(|| reply[field].as_str())
+}
+
+/// A completed `AskUserQuestion` call. The core binds the person's answers from the tool
+/// response to its open questions, or says why it recorded nothing. Other tools pass.
+fn post_tool_use(
+    input: &Value,
+    session: &str,
+    prompt_answers: &mut dyn FnMut(&str, &Value) -> Option<String>,
+) -> HookOutput {
+    if input["tool_name"].as_str() != Some(POST_TOOL_MATCHER) {
+        return HookOutput::silent();
+    }
+    // Only the core's harness-neutral fields go on. The answers come from the tool
+    // response, which Claude Code's permission prompt fills, never from the input.
+    let completed = json!({
+        "tool": POST_TOOL_MATCHER,
+        "questions": input["tool_input"]["questions"],
+        "shown": input["tool_response"]["questions"],
+        "answers": input["tool_response"]["answers"],
+    });
+    match prompt_answers(session, &completed) {
+        Some(text) => HookOutput::print(json!({"hookSpecificOutput":{
+            "hookEventName":"PostToolUse",
+            "additionalContext":text,
+        }})),
+        None => HookOutput::silent(),
+    }
 }
 
 fn stop(input: &Value, session: String, handle: &mut dyn FnMut(&Value) -> Value) -> HookOutput {
@@ -944,11 +1000,16 @@ fn check_command(
     }
 }
 
-/// True when a hook group's matcher selects every event: no matcher, an empty one or `*`.
-fn matches_all(group: &Value) -> bool {
+/// True when a hook group's matcher selects every call that the event needs: no matcher,
+/// an empty one or `*`. For `post-tool-use`, the exact [`POST_TOOL_MATCHER`] also does.
+fn matches_all(group: &Value, event: &str) -> bool {
     match &group["matcher"] {
         Value::Null => true,
-        Value::String(matcher) => matcher.is_empty() || matcher == "*",
+        Value::String(matcher) => {
+            matcher.is_empty()
+                || matcher == "*"
+                || (event == "post-tool-use" && matcher == POST_TOOL_MATCHER)
+        }
         _ => false,
     }
 }
@@ -978,7 +1039,7 @@ fn event_problem(
                 }
                 let checked = if hook["type"].as_str() != Some("command") {
                     Err(format!("hook `{command}` is not of type `command`"))
-                } else if !matches_all(group) {
+                } else if !matches_all(group, event) {
                     Err(format!(
                         "matcher {} does not match every event, so some calls pass unguarded",
                         group["matcher"]
@@ -1419,6 +1480,118 @@ mod tests {
     }
 
     #[test]
+    fn the_post_tool_use_hook_gives_only_a_completed_prompt_to_the_core() {
+        let input = json!({"session_id":"s-1","hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
+            "tool_input":{"questions":[]},"tool_response":{"questions":[],"answers":{}}});
+        let mut seen = Vec::new();
+        let output = hook_with_learnings(
+            "post-tool-use",
+            &input.to_string(),
+            &mut |_| panic!("no core op"),
+            &mut |session, hook_input| {
+                seen.push((session.to_string(), hook_input.clone()));
+                Some("Recorded.".into())
+            },
+            None,
+            &mut || None,
+        );
+        assert_eq!(
+            seen,
+            [(
+                "s-1".to_string(),
+                json!({"tool":"AskUserQuestion","questions":[],"shown":[],"answers":{}})
+            )]
+        );
+        assert_eq!(
+            stdout(&output),
+            json!({"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"Recorded."}})
+        );
+        // Another tool, or a prompt that no open run owns, passes in silence.
+        let mut other = input.clone();
+        other["tool_name"] = json!("Bash");
+        let output = hook_with_learnings(
+            "post-tool-use",
+            &other.to_string(),
+            &mut |_| panic!("no core op"),
+            &mut |_, _| panic!("not a prompt"),
+            None,
+            &mut || None,
+        );
+        assert_eq!(output, HookOutput::silent());
+        let output = hook(
+            "post-tool-use",
+            &input.to_string(),
+            &mut |_| panic!("no core op"),
+            None,
+        );
+        assert_eq!(output, HookOutput::silent());
+        // A wrong event name is a notice, never a submission.
+        let mut wrong = input.clone();
+        wrong["hook_event_name"] = json!("PreToolUse");
+        let output = hook_with_learnings(
+            "post-tool-use",
+            &wrong.to_string(),
+            &mut |_| panic!("no core op"),
+            &mut |_, _| panic!("not a prompt"),
+            None,
+            &mut || None,
+        );
+        assert_eq!(output.code, 1);
+    }
+
+    #[test]
+    fn an_ask_user_question_call_with_answers_is_denied() {
+        let call = |tool_input: Value| {
+            guard_call(
+                &json!({"session_id":"s-1","tool_name":"AskUserQuestion","tool_input":tool_input}),
+            )
+        };
+        let questions = json!([{"question":"Which?","header":"D1","options":[{"label":"a","description":"Option 1"},{"label":"b","description":"Option 2"}],"multiSelect":false}]);
+        assert_eq!(call(json!({"questions": questions})).unwrap().0, "question");
+        for answers in [json!({"Which?":"a"}), json!({}), Value::Null] {
+            let (reason, next) =
+                call(json!({"questions": questions, "answers": answers})).unwrap_err();
+            assert!(reason.contains("cannot carry answers"), "{reason}");
+            assert!(next.contains("without the answers field"), "{next}");
+        }
+    }
+
+    #[test]
+    fn doctor_accepts_the_ask_user_question_matcher_only_for_post_tool_use() {
+        let command = format!("node {HOOK_FILE} post-tool-use");
+        let narrow = |matcher: &str| {
+            with_hook(
+                "PostToolUse",
+                json!({"matcher":matcher,"hooks":[{"type":"command","command":command}]}),
+            )
+        };
+        assert!(
+            doctor_for(&narrow("AskUserQuestion"))
+                .unwrap()
+                .starts_with("claude-code-hooks: ok")
+        );
+        assert!(
+            doctor_for(&narrow("*"))
+                .unwrap()
+                .starts_with("claude-code-hooks: ok")
+        );
+        let line = doctor_for(&narrow("Bash")).unwrap();
+        assert!(
+            line.starts_with("claude-code-hooks: not active: PostToolUse: matcher"),
+            "{line}"
+        );
+        let pre = with_hook(
+            "PreToolUse",
+            json!({"matcher":"AskUserQuestion","hooks":[{"type":"command","command":format!("node {HOOK_FILE} pre-tool-use")}]}),
+        );
+        let line = doctor_for(&pre).unwrap();
+        assert!(
+            line.starts_with("claude-code-hooks: not active: PreToolUse: matcher"),
+            "{line}"
+        );
+    }
+
+    #[test]
     fn a_refused_stop_shows_the_core_refusal() {
         let (output, _) = run(
             "stop",
@@ -1638,7 +1811,7 @@ mod tests {
         let partial = json!({"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"adlc-next hook pre-tool-use"}]}]}});
         let line = doctor_for(&partial.to_string()).unwrap();
         assert!(
-            line.starts_with("claude-code-hooks: missing: SessionStart, Stop in "),
+            line.starts_with("claude-code-hooks: missing: SessionStart, PostToolUse, Stop in "),
             "{line}"
         );
     }
@@ -1806,7 +1979,9 @@ mod tests {
             "{line}"
         );
         assert!(
-            line.contains("; SessionStart: no hook runs adlc-next in "),
+            line.contains(
+                "; SessionStart: no hook runs adlc-next; PostToolUse: no hook runs adlc-next in "
+            ),
             "{line}"
         );
         assert!(!line.contains("PreToolUse"), "{line}");

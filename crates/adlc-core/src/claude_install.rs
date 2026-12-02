@@ -209,13 +209,17 @@ pub fn merge(settings: &mut Value, groups: &[(String, Value)]) -> Result<bool, S
             .filter_map(hook_command)
             .collect();
         let present = |command: &str| {
-            list.iter().filter(|g| matches_all(g)).any(|g| {
-                g["hooks"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|hook| hook_command(hook) == Some(command))
-            })
+            // A group with the adapter's own matcher counts too, such as the
+            // `AskUserQuestion` matcher of `PostToolUse`.
+            list.iter()
+                .filter(|g| matches_all(g) || g["matcher"] == group["matcher"])
+                .any(|g| {
+                    g["hooks"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|hook| hook_command(hook) == Some(command))
+                })
         };
         if wanted.iter().all(|command| present(command)) {
             continue;

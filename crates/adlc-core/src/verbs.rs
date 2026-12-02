@@ -193,8 +193,8 @@ pub const VERBS: &[Verb] = &[
         name: "hook",
         aliases: &[],
         flags: &[],
-        args: &[Values::Fixed(&["session-start", "pre-tool-use", "stop"])],
-        help: "  hook <event>            one Claude Code hook, JSON on stdin: session-start, pre-tool-use or stop",
+        args: &[Values::Fixed(&["session-start", "pre-tool-use", "post-tool-use", "stop"])],
+        help: "  hook <event>            one Claude Code hook, JSON on stdin: session-start, pre-tool-use, post-tool-use or stop",
     },
     Verb {
         name: "mcp",

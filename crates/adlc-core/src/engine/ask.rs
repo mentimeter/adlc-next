@@ -1,0 +1,151 @@
+//! Answers from a harness's native question prompt (contract §8, "Native owner
+//! questions"). Claude Code's `AskUserQuestion` is one implementation.
+//!
+//! Only a harness hook calls [`Engine::native_answers`]. No op of
+//! `handle` reaches it, so neither `serve` nor the MCP tool can submit through it.
+//! Each answer goes through the `answer` op's checks and its record path, by the
+//! owner, with `source: prompt` in the log.
+use super::{Engine, append_request_log};
+use crate::native_question as ask;
+use crate::refusal::Refusal;
+use crate::state::{self, RunState};
+use serde_json::{Value, json};
+
+/// What the agent reads after a prompt that recorded nothing.
+const ASK_AGAIN: &str = "The run keeps waiting. Call next, then ask again with the packet's nativeQuestion.args exactly.";
+
+impl Engine {
+    /// Records the person's answers from one completed native question prompt of
+    /// `session`. `completed` holds the harness-neutral fields: `tool`, `questions` as
+    /// the agent asked them, `shown` as the tool returned them, and `answers` keyed by
+    /// question text. Returns the text for the agent, or `None` when no open run with
+    /// the capability belongs to the session.
+    pub fn native_answers(&self, session: &str, completed: &Value) -> Option<String> {
+        let repo = crate::git::discover(self.cwd()).ok()?;
+        let st = state::find_open_run_of(&repo.common_dir, session)?;
+        if self.eval.is_some() || !ask::reported(&st) {
+            return None;
+        }
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        let step = state::step_id(&dir, st.open).unwrap_or_default();
+        let waiting: Vec<String> = ask::plan(&st, &step, &ask::away_off)
+            .0
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let request = json!({"op": "answer", "source": "prompt", "session": session, "tool": completed["tool"]});
+        let refuse = |reason: String| -> Option<String> {
+            // Only a run that waits on a prompt question keeps the reason for its packet.
+            if !waiting.is_empty()
+                && let Ok(_lock) = state::lock(&dir)
+            {
+                let refused = ask::Refused {
+                    reason: reason.clone(),
+                    questions: waiting.clone(),
+                };
+                let _ = ask::write_refusal(&dir, &refused);
+                let refusal = Refusal::new("prompt-mismatch", reason.clone(), ASK_AGAIN);
+                let _ = append_request_log(&dir, &request, &refusal.to_json());
+            }
+            Some(format!(
+                "adlc-next recorded nothing from this prompt: {reason} {ASK_AGAIN}"
+            ))
+        };
+        if !state::is_self_or_ancestor(&repo.common_dir, &st.session, session) {
+            return refuse("This session does not hold the run.".into());
+        }
+        let asked = &completed["questions"];
+        let answers = &completed["answers"];
+        // The tool returns the questions that it showed. Anything else is not the shown prompt.
+        if completed["shown"] != *asked {
+            return refuse("The tool response does not hold the prompt that was asked.".into());
+        }
+        if !answers.is_object() {
+            return refuse("The tool response has no answers.".into());
+        }
+        let bound = match ask::bind(&st, &step, asked, &ask::away_off) {
+            Ok(bound) => bound,
+            Err(reason) => return refuse(reason),
+        };
+        let mut recorded = Vec::new();
+        let mut failed: Vec<(String, String)> = Vec::new();
+        let mut empty = Vec::new();
+        for item in &bound {
+            let Some(answer) = ask::answer_for(item, answers) else {
+                empty.push(item.id.clone());
+                continue;
+            };
+            let Some(shown) = asked
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|entry| entry["question"].as_str() == Some(item.text.as_str()))
+                .cloned()
+            else {
+                continue;
+            };
+            let mut logged = request.clone();
+            logged["question"] = json!(item.id);
+            logged["text"] = json!(answer);
+            let common = repo.common_dir.clone();
+            // Under the run lock: the same session holds the run, and the question is
+            // still open and still rendered as the prompt showed it.
+            let mut recheck = |st: &RunState| -> Result<(), Refusal> {
+                if !state::is_self_or_ancestor(&common, &st.session, session) {
+                    return Err(Refusal::new(
+                        "prompt-mismatch",
+                        "This session no longer holds the run.",
+                        ASK_AGAIN,
+                    ));
+                }
+                let step =
+                    state::step_id(&state::run_dir(&common, &st.run), st.open).unwrap_or_default();
+                ask::bind(st, &step, &json!([shown]), &ask::away_off)
+                    .map(|_| ())
+                    .map_err(|reason| Refusal::new("prompt-mismatch", reason, ASK_AGAIN))
+            };
+            match self.remote_answer(&repo, &st.run, &item.id, answer, &mut recheck, &logged) {
+                Ok(_) => recorded.push(format!("{}: {answer}", item.id)),
+                Err(refusal) => failed.push((item.id.clone(), refusal.message)),
+            }
+        }
+        if failed.is_empty() && !recorded.is_empty() {
+            ask::clear_refusal(&dir);
+        }
+        if !failed.is_empty()
+            && let Ok(_lock) = state::lock(&dir)
+        {
+            let refused = ask::Refused {
+                reason: failed
+                    .iter()
+                    .map(|(id, message)| format!("{id}: {message}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                questions: failed.iter().map(|(id, _)| id.clone()).collect(),
+            };
+            let _ = ask::write_refusal(&dir, &refused);
+        }
+        let mut text = Vec::new();
+        if !recorded.is_empty() {
+            text.push(format!(
+                "adlc-next recorded the owner's answers from this prompt: {}. Do not call answer for them.",
+                recorded.join("; ")
+            ));
+        }
+        for (id, message) in &failed {
+            text.push(format!("adlc-next recorded nothing for {id}: {message}"));
+        }
+        if !empty.is_empty() {
+            text.push(format!(
+                "The prompt holds no answer for {}.",
+                empty.join(", ")
+            ));
+        }
+        text.push(if failed.is_empty() && empty.is_empty() {
+            "Call next.".into()
+        } else {
+            ASK_AGAIN.into()
+        });
+        Some(text.join(" "))
+    }
+}

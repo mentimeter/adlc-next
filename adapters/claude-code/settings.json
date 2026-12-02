@@ -11,6 +11,12 @@
         "hooks": [{ "type": "command", "command": "node \"$HOME/.claude/adlc-next/hook.mjs\" pre-tool-use" }]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [{ "type": "command", "command": "node \"$HOME/.claude/adlc-next/hook.mjs\" post-tool-use" }]
+      }
+    ],
     "Stop": [
       {
         "hooks": [{ "type": "command", "command": "node \"$HOME/.claude/adlc-next/hook.mjs\" stop" }]
