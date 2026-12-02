@@ -19,8 +19,14 @@ fn contract_describes_per_test_results_at_build() {
     let contract = fs::read_to_string(vectors::repo_root().join("docs/contract.md")).unwrap();
     let results = section(&contract, "#### Per-test results at `build`");
     for text in [
-        "the core sets `ADLC_NEXT_TEST_RESULTS` for each test command",
-        "`output/build/<id>.results`",
+        "The core sets `ADLC_NEXT_TEST_RESULTS` for each test command",
+        "`<id>.results` in that folder",
+        "outside the\n  working tree",
+        "The core refuses when the file exists before the command runs.",
+        "It does not follow a symlink",
+        "Empty results refuse",
+        "only when it is exactly that test's path from the repository top",
+        "A case whose paths name no\nfrozen test counts for none.",
         "A missing file adds no test cases.",
         "has no test case in the results, or when one of its cases was skipped or\n  did not pass",
         "A deleted frozen\n  test needs none.",

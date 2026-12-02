@@ -9215,12 +9215,15 @@ test ran, because a filter or a skip can leave it out. So, at `build`, the core 
 
 - A frozen test needs results when a pack whose `testFiles` match it names a `test.results` format. A deleted frozen
   test needs none.
-- When a frozen test needs results, the core sets `ADLC_NEXT_TEST_RESULTS` for each test command. The value is the
-  path of a fresh file in the run folder, `output/build/<id>.results`. The core removes an old file there first. The command
-  writes its results to that file.
-- After the test commands pass, the core reads every results file that exists. A missing file adds no test cases.
+- When a frozen test needs results, the core creates a fresh folder in the system temporary folder, outside the
+  working tree. It removes the folder after `build`.
+- The core sets `ADLC_NEXT_TEST_RESULTS` for each test command to `<id>.results` in that folder. The command writes its
+  results to that file. The core refuses when the file exists before the command runs.
+- After the test commands pass, the core reads every results file that exists. It does not follow a symlink, and it
+  refuses a results path that is a symlink or not a regular file. A missing file adds no test cases.
 - `build` refuses when a needed frozen test has no test case in the results, or when one of its cases was skipped or
-  did not pass. A filtered-out test is reported as skipped or not at all, so it refuses too.
+  did not pass. A filtered-out test is reported as skipped or not at all, so it refuses too. Empty results refuse
+  the same way.
 - `build` also refuses a results file that it cannot read, and frozen tests whose packs name different formats.
 - When a frozen test needs results, `build` does not reuse the quick test rerun, because that rerun wrote no results.
 
@@ -9234,8 +9237,9 @@ The core reads these parts of JUnit XML:
 | `file`, `filepath` or `classname` of a `testcase` | The paths of the case, nearest first |
 | `file`, `filepath` or `name` of each enclosing `testsuite` | More paths of the case, inner suite first |
 
-A path names a frozen test when it is that test's path from the repository top or from a folder inside it. An
-absolute path inside the repository counts from the top. The [test results vectors](../conformance/vectors/packs/test-results.jsonl)
+A path names a frozen test only when it is exactly that test's path from the repository top, after `\` becomes `/`
+and a leading `./` is removed. An absolute path inside the repository counts from the top. A case whose paths name no
+frozen test counts for none. The [test results vectors](../conformance/vectors/packs/test-results.jsonl)
 pin each format. The reader is in [`test_results.rs`](../crates/adlc-packs/src/test_results.rs).
 
 The shipped Rust and TypeScript packs name no format, so they set `test.results` to `null`:

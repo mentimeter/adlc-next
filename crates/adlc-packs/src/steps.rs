@@ -1046,16 +1046,8 @@ fn run_checks(ctx: &Ctx, step: &str, checks: Vec<CheckCommand>) -> Result<(), Pa
         Err(PackError::new(failures.join("\n"), next))
     }
 }
-/// The fresh per-test results file of one build test command.
-fn results_file(ctx: &Ctx, id: &str) -> PathBuf {
-    ctx.run_dir
-        .join("output")
-        .join("build")
-        .join(format!("{id}.results"))
-}
-
-/// Run a test command. With a results file, remove any old copy first and
-/// name the file to the command.
+/// Run a test command. With a results file, refuse one that already exists,
+/// then name the file to the command.
 fn run_test(
     ctx: &Ctx,
     command: &str,
@@ -1065,26 +1057,7 @@ fn run_test(
     let Some(results) = results else {
         return command::run_test(ctx.top, command, limits);
     };
-    if let Some(parent) = results.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            PackError::new(
-                format!("Cannot create the test results folder: {e}."),
-                "Check the run folder's permissions, then call done.",
-            )
-        })?;
-    }
-    match std::fs::remove_file(results) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(PackError::new(
-                format!(
-                    "Cannot remove the old test results `{}`: {e}.",
-                    results.display()
-                ),
-                "Check the run folder's permissions, then call done.",
-            ));
-        }
-        _ => {}
-    }
+    crate::test_results::prepare(results)?;
     // The command runs from its own folder, so name the file by its full path.
     let results = std::path::absolute(results).unwrap_or_else(|_| results.to_path_buf());
     command::run_test_with_env(
@@ -1181,6 +1154,12 @@ fn build_checked<'a>(
     crate::review_rerun::clear_reused(ctx.run_dir)?;
     // Frozen tests whose pack names a result format need per-test proof.
     let needed = crate::test_results::needed(manifest::builtin()?, frozen.files());
+    // The results folder lives until the results are read.
+    let folder = if needed.is_empty() {
+        None
+    } else {
+        Some(crate::test_results::Folder::create()?)
+    };
     // The last review rerun may already have run this full command on this tree.
     // A reused run left no results, so it cannot prove the frozen tests.
     let reused =
@@ -1205,7 +1184,7 @@ fn build_checked<'a>(
                 ),
                 command: command.into(),
                 source: CheckSource::Test {
-                    results: (!needed.is_empty()).then(|| results_file(ctx, &id)),
+                    results: folder.as_ref().map(|folder| folder.file(&id)),
                 },
                 id,
             }

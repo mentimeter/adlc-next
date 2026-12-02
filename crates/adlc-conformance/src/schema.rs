@@ -879,11 +879,17 @@ pub const SPECS: &[Spec] = &[
             req("frozen", Ty::StrList),
             // The lines of the results file. Absent: the command wrote no file.
             opt("results", Ty::StrList),
+            // `pre-existing`: the file exists before the command runs.
+            // `symlink`: the results path is a symlink to the results.
+            opt("setup", Ty::OneOf(&["pre-existing", "symlink"])),
             req("expect", Ty::OneOf(&["pass", "refuse"])),
             // Text that the refusal must contain.
             opt("reason", Ty::NonEmptyStr),
         ],
         check: |v| {
+            if v.get("setup").is_some() && v.get("results").is_none() {
+                return Err("a setup vector needs results".into());
+            }
             if (v["expect"] == "refuse") != v.get("reason").is_some() {
                 return Err("a refuse vector names its reason, and only a refuse vector".into());
             }

@@ -31,6 +31,14 @@ fn test_results_vectors_pass() {
         let id = case.str("id");
         let scratch = Scratch::new(id);
         let file = scratch.0.join("test.results");
+        let setup = case.value.get("setup").and_then(|v| v.as_str());
+        if cfg!(not(unix)) && setup == Some("symlink") {
+            continue;
+        }
+        // The core checks the path before the command runs.
+        let prepared = (setup != Some("pre-existing"))
+            .then(|| test_results::prepare(&file))
+            .transpose();
         if let Some(lines) = case.value.get("results") {
             let lines: Vec<&str> = lines
                 .as_array()
@@ -38,7 +46,16 @@ fn test_results_vectors_pass() {
                 .iter()
                 .map(|line| line.as_str().unwrap())
                 .collect();
-            std::fs::write(&file, lines.join("\n")).unwrap();
+            let target = if setup == Some("symlink") {
+                scratch.0.join("target.results")
+            } else {
+                file.clone()
+            };
+            std::fs::write(&target, lines.join("\n")).unwrap();
+            #[cfg(unix)]
+            if setup == Some("symlink") {
+                std::os::unix::fs::symlink(&target, &file).unwrap();
+            }
         }
         let format = case.str("format");
         let needed: Vec<(String, String)> = case.value["frozen"]
@@ -47,7 +64,11 @@ fn test_results_vectors_pass() {
             .iter()
             .map(|path| (path.as_str().unwrap().to_owned(), format.to_owned()))
             .collect();
-        let result = test_results::prove(Path::new("/repo"), &needed, &[file]);
+        let result = match prepared {
+            Err(error) => Err(error),
+            Ok(_) if setup == Some("pre-existing") => test_results::prepare(&file),
+            Ok(_) => test_results::prove(Path::new("/repo"), &needed, &[file]),
+        };
         match (case.str("expect"), result) {
             ("pass", Ok(())) => {}
             ("refuse", Err(error)) => {
@@ -59,7 +80,7 @@ fn test_results_vectors_pass() {
                         error.message
                     ));
                 }
-                if !error.next.contains(test_results::RESULTS_ENV) {
+                if setup.is_none() && !error.next.contains(test_results::RESULTS_ENV) {
                     failures.push(format!(
                         "{}: next names no results file: {}",
                         case.at(),

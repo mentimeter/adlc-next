@@ -122,11 +122,11 @@ pub fn prove(top: &Path, needed: &[(String, String)], files: &[PathBuf]) -> Resu
     }
     let mut cases = Vec::new();
     for file in files {
-        let text = match std::fs::read(file) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+        let text = match read_file(file) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => continue,
             Err(error) => {
-                problems.push(format!("Cannot read `{}`: {error}.", file.display()));
+                problems.push(error);
                 continue;
             }
         };
@@ -148,12 +148,112 @@ pub fn prove(top: &Path, needed: &[(String, String)], files: &[PathBuf]) -> Resu
     }
 }
 
+/// A fresh folder for the results files of one `build`. The core creates it
+/// outside the working tree and removes it when the folder is dropped.
+pub struct Folder {
+    dir: PathBuf,
+}
+
+impl Folder {
+    pub fn create() -> Result<Self, PackError> {
+        static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |time| time.as_nanos());
+        let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "adlc-next-test-results-{}-{nanos}-{count}",
+            std::process::id()
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        // `create`, not `create_all`: an existing folder is not fresh.
+        builder.create(&dir).map_err(|e| {
+            PackError::new(
+                format!(
+                    "Cannot create a fresh test results folder `{}`: {e}.",
+                    dir.display()
+                ),
+                "Make the system temporary folder writable, then call done.",
+            )
+        })?;
+        Ok(Self { dir })
+    }
+
+    /// The results file of one test command.
+    pub fn file(&self, id: &str) -> PathBuf {
+        self.dir.join(format!("{id}.results"))
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Refuse a results path that already exists, also as a symlink, before the
+/// command runs. Only the command may create the file.
+pub fn prepare(path: &Path) -> Result<(), PackError> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(PackError::new(
+            format!("Cannot check the test results path `{}`: {e}.", path.display()),
+            "Make the system temporary folder readable, then call done.",
+        )),
+        Ok(_) => Err(PackError::new(
+            format!(
+                "The test results file `{}` exists before the test command runs, so its results may not be from this run.",
+                path.display()
+            ),
+            "Stop any other process that writes to the system temporary folder, then call done.",
+        )
+        .with_cause("test-failed")),
+    }
+}
+
+/// Read a results file without following a symlink. `None` when it is absent.
+fn read_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let shown = path.display();
+    let before = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Cannot read `{shown}`: {e}.")),
+    };
+    if !before.file_type().is_file() {
+        return Err(format!(
+            "`{shown}` is a symlink or not a regular file, so the core does not read it."
+        ));
+    }
+    let mut file = std::fs::File::open(path).map_err(|e| format!("Cannot read `{shown}`: {e}."))?;
+    let after = file
+        .metadata()
+        .map_err(|e| format!("Cannot read `{shown}`: {e}."))?;
+    // The path must still be the same regular file that was checked.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
+            return Err(format!("`{shown}` changed while the core opened it."));
+        }
+    }
+    if !after.is_file() {
+        return Err(format!("`{shown}` is not a regular file."));
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut bytes)
+        .map_err(|e| format!("Cannot read `{shown}`: {e}."))?;
+    Ok(Some(bytes))
+}
+
 fn slashes(path: &str) -> String {
     path.replace('\\', "/")
 }
 
-/// A result path names a frozen path when it is the same path, from the
-/// repository top or from a folder inside it.
+/// A result path names a frozen path only when it is the same path from the
+/// repository top. Test commands run from the top. An absolute path inside the
+/// repository counts from the top.
 fn same(top: &str, frozen: &str, file: &str) -> bool {
     let file = slashes(file);
     let mut file = file.as_str();
@@ -163,9 +263,7 @@ fn same(top: &str, frozen: &str, file: &str) -> bool {
     while let Some(rest) = file.strip_prefix("./") {
         file = rest;
     }
-    !file.is_empty()
-        && !file.starts_with('/')
-        && (frozen == file || frozen.ends_with(&format!("/{file}")))
+    !file.is_empty() && frozen == file
 }
 
 /// Read JUnit XML: `testsuite` and `testcase` elements, with `skipped`,
@@ -426,7 +524,7 @@ mod tests {
     #[test]
     fn matches_paths_from_the_top_or_a_folder() {
         let top = "/repo";
-        assert!(same(top, "web/tests/a.test.ts", "tests/a.test.ts"));
+        assert!(!same(top, "web/tests/a.test.ts", "tests/a.test.ts"));
         assert!(same(top, "tests/a.test.ts", "/repo/tests/a.test.ts"));
         assert!(same(top, "tests/a.test.ts", r".\tests\a.test.ts"));
         assert!(!same(top, "tests/a.test.ts", "a.test.ts.bak"));
