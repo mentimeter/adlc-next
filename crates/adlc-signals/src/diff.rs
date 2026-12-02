@@ -137,6 +137,7 @@ pub fn diff_between_matching(
     }
     Ok(Diff {
         files,
+        base_rule_imports: base_rule_imports(read, base.trim())?,
         base_links: base_links(read, base.trim())?,
     })
 }
@@ -167,6 +168,63 @@ fn base_links(
         ));
     }
     Ok(links)
+}
+
+/// The most files [`base_rule_imports`] follows, so a cycle or a huge rule set
+/// stays bounded. Review reads at most 8 imports of one rule set.
+const MAX_RULE_IMPORTS: usize = 256;
+
+/// The paths that `REVIEW.md` files in the tree `base` import, directly or
+/// through other imports, whether or not the target exists. A change to one
+/// changes team rules, so it is a trust root (contract §5).
+fn base_rule_imports(
+    read: impl Fn(&[&str]) -> io::Result<Vec<u8>>,
+    base: &str,
+) -> io::Result<Vec<String>> {
+    use crate::team_rules::{RULE_FILE, imports, resolve};
+    let tree = read(&["ls-tree", "-r", "-z", base])?;
+    let mut blobs = std::collections::BTreeMap::new();
+    for entry in tree.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        let Some(tab) = entry.iter().position(|b| *b == b'\t') else {
+            return Err(io::Error::other(
+                "Invalid base tree entry; repair the clone and retry the diff.",
+            ));
+        };
+        let fields: Vec<_> = entry[..tab].split(|b| *b == b' ').collect();
+        if let [mode, b"blob", oid] = fields.as_slice()
+            && matches!(*mode, b"100644" | b"100755")
+        {
+            blobs.insert(
+                String::from_utf8_lossy(&entry[tab + 1..]).into_owned(),
+                String::from_utf8_lossy(oid).into_owned(),
+            );
+        }
+    }
+    let mut queue: std::collections::VecDeque<String> = blobs
+        .keys()
+        .filter(|path| *path == RULE_FILE || path.ends_with(&format!("/{RULE_FILE}")))
+        .cloned()
+        .collect();
+    let mut seen: std::collections::BTreeSet<String> = queue.iter().cloned().collect();
+    let mut found = vec![];
+    while let Some(from) = queue.pop_front() {
+        let Some(oid) = blobs.get(&from) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&read(&["cat-file", "blob", oid])?).into_owned();
+        for target in imports(&text) {
+            let Some(path) = resolve(&from, &target) else {
+                continue;
+            };
+            if found.len() >= MAX_RULE_IMPORTS || !seen.insert(path.clone()) {
+                continue;
+            }
+            found.push(path.clone());
+            queue.push_back(path);
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 /// Sets [`FileChange::generated`] from the base's `linguist-generated` marks. Only the
@@ -221,6 +279,7 @@ pub fn generated_paths(
 ) -> std::collections::BTreeSet<String> {
     let mut diff = Diff {
         base_links: vec![],
+        base_rule_imports: vec![],
         files: paths
             .iter()
             .map(|path| FileChange {
@@ -1086,6 +1145,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
     }
     Ok(Diff {
         files,
+        base_rule_imports: base_rule_imports(git, base)?,
         base_links: base_links(git, base)?,
     })
 }

@@ -1,0 +1,12 @@
+{
+  "schema": "adlc.external-pack/1",
+  "id": "example",
+  "version": "0.1.0",
+  "rules": [
+    {"id": "example/widget-label", "level": "error", "verify": "lint-json", "anchor": "reviewer#sample-widget-labels"},
+    {"id": "example/widget-test", "level": "advice", "verify": "test", "anchor": "builder#sample-widget-tests"},
+    {"id": "example/widget-plan", "level": "advice", "verify": "manual", "anchor": "planner#sample-widget-plans"}
+  ],
+  "prose": {"planner": "planner.md", "builder": "builder.md", "reviewer": "reviewer.md"},
+  "check": {"command": ["check.sh", "--changed"], "schemaVersion": 1}
+}

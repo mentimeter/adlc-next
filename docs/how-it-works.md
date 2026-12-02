@@ -248,6 +248,9 @@ A **pack** is a folder of data. It holds no program code. It names the commands 
   repository's story build and story tests at `static-checks`.
   The [visual-check](contract.md#visual-check-pack) pack compares screenshots of the base and the change. A stable
   difference is a finding for the reviewer and the owner; a flaky one is a warning.
+- An **external rule pack** is a rule pack in a folder of the repository. The core reads it from the run's base
+  commit, checks it as a whole and names its digest in the certificate. It only adds rules and prose. See
+  [the contract](contract.md#external-rule-packs).
 
 ## Settings
 

@@ -140,6 +140,45 @@ fn pack_tools(
     Ok(lines)
 }
 
+/// One `external-pack` line for each external rule pack in the config of `HEAD` (§11.2,
+/// "External rule packs"). A run reads its packs from its base, so doctor reads the
+/// committed state and never the working tree.
+pub fn external_pack_lines(top: &Path) -> Vec<String> {
+    use adlc_packs::external::Loaded;
+    let head = match crate::signals::head(top) {
+        Ok(Some(head)) => head,
+        Ok(None) => return vec![],
+        Err(error) => return vec![format!("external-pack: warning: {}", error.message)],
+    };
+    let packs = match adlc_review::external::base_packs(top, &head) {
+        Ok(packs) => packs,
+        Err(error) => return vec![format!("external-pack: warning: {error}")],
+    };
+    packs
+        .iter()
+        .map(|pack| match &pack.state {
+            Loaded::Active(read) => format!(
+                "external-pack: {} {} ok ({}, {})",
+                read.id, read.version, pack.config.path, read.digest
+            ),
+            _ => format!(
+                "external-pack: {} refused{}: {} Fix: correct the pack at {} and commit it.",
+                pack.config.id,
+                if pack.config.required {
+                    " (required, runs refuse)"
+                } else {
+                    " (the run does not use it)"
+                },
+                match &pack.state {
+                    Loaded::Refused(reason) => reason.as_str(),
+                    _ => "The core did not read the pack.",
+                },
+                pack.config.path
+            ),
+        })
+        .collect()
+}
+
 fn static_check_lines(top: &Path, dry_run: bool) -> Result<Vec<String>, adlc_packs::PackError> {
     use adlc_packs::static_commands::{Fallback, Resolver, Source};
     let detected = crate::init::detected_pack_ids(top, Path::is_file);
@@ -1293,6 +1332,9 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
                 }
             }
             Err(error) => writeln!(out, "pack-tools: warning: {error}")?,
+        }
+        for line in external_pack_lines(&repo.top) {
+            writeln!(out, "{line}")?;
         }
         match static_check_lines(&repo.top, run_static_checks) {
             Ok(lines) => {

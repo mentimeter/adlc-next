@@ -65,6 +65,17 @@ Write each pull request title in the [Conventional Commits](https://www.conventi
 The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `signals`, `models`, `mutator`, `packs`,
 `ticket`, `conformance`, `contract`, `cli`, `ci` or `docs`.
 
+## What CI runs
+
+[CI](.github/workflows/ci.yml) runs only the jobs that a pull request needs.
+[ci-changes.ts](.github/scripts/ci-changes.ts) decides from the changed paths.
+
+- A pull request skips the Rust jobs when it changes only Markdown files under `docs/`, Markdown files at the root, or
+  files under `apps/`. A path that a Rust file under `crates/` names still runs them.
+- A push to `main`, a merge queue run and a manual run always run every job.
+- The required checks are `rust (ubuntu-latest)` and `secret-scan`. They run on every event and always report. When
+  the Rust jobs skip, `rust (ubuntu-latest)` passes and says why.
+
 ## A red main
 
 `main` is red when CI fails on it. Then:

@@ -1473,6 +1473,7 @@ pub const SPECS: &[Spec] = &[
             opt("chainSignals", Ty::StrList),
             opt("files", Ty::List),
             opt("baseLinks", Ty::List),
+            opt("baseRuleImports", Ty::StrList),
             opt("judge", Ty::Obj),
             opt("jevListed", Ty::Bool),
             opt("judgeRoute", Ty::OneOf(&["harness", "none"])),
@@ -1588,6 +1589,77 @@ pub const SPECS: &[Spec] = &[
             }
             if has("before") && expect != "change" {
                 return Err("before belongs to expect `change` only".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "packs/external-packs.jsonl",
+        id_prefix: "external-packs.",
+        fields: &[
+            req("config", Ty::Obj),
+            req("base", Ty::Obj),
+            opt("basePadTo", Ty::Obj),
+            opt("baseSymlinks", Ty::Obj),
+            opt("branch", Ty::Obj),
+            opt("worktree", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for key in ["base", "baseSymlinks", "branch", "worktree"] {
+                for text in v[key].as_object().into_iter().flatten().map(|(_, t)| t) {
+                    check_type(text, Ty::Str)?;
+                }
+            }
+            for size in v["basePadTo"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(_, n)| n)
+            {
+                check_type(size, Ty::Count)?;
+            }
+            let expect = &v["expect"];
+            check_fields(
+                expect,
+                &[
+                    opt("packs", Ty::List),
+                    opt("evidence", Ty::List),
+                    opt("refused", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            if expect.get("refused").is_some() == expect.get("packs").is_some() {
+                return Err("expect needs either refused or packs".into());
+            }
+            for pack in expect["packs"].as_array().into_iter().flatten() {
+                check_fields(
+                    pack,
+                    &[
+                        req("id", Ty::NonEmptyStr),
+                        req("state", Ty::OneOf(&["active", "refused"])),
+                        opt("version", Ty::NonEmptyStr),
+                        opt("digest", Ty::NonEmptyStr),
+                        opt("reason", Ty::NonEmptyStr),
+                    ],
+                    "expect.packs[]",
+                )?;
+                let active = pack["state"] == "active";
+                if active != (pack.get("digest").is_some() && pack.get("version").is_some())
+                    || active == pack.get("reason").is_some()
+                {
+                    return Err(
+                        "an active pack needs version and digest; a refused pack needs reason"
+                            .into(),
+                    );
+                }
+            }
+            for record in expect["evidence"].as_array().into_iter().flatten() {
+                if record["schema"] != "adlc.rule-pack/1" || record["source"] != "external" {
+                    return Err(
+                        "evidence records need schema adlc.rule-pack/1 and source external".into(),
+                    );
+                }
             }
             Ok(())
         },

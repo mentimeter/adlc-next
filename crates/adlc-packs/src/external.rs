@@ -1,0 +1,796 @@
+//! External rule packs: a pack whose files live in the repository, outside the core
+//! (contract §11.2, "External rule packs").
+//!
+//! The config of the run base names the pack folder. A reader of the run base supplies the
+//! folder's files, and this module checks them as a whole. A pack is valid or refused. It is
+//! never used in part. A pack only adds rules and brief prose: its schema has no key that
+//! changes a gate, a core finding or a core check.
+use crate::PackError;
+use adlc_paths::glob;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The schema of `pack.json`.
+pub const SCHEMA: &str = "adlc.external-pack/1";
+/// The pack file in the pack folder.
+pub const MANIFEST: &str = "pack.json";
+/// The most files in a pack folder, `pack.json` included. It is the import limit of team rules.
+pub const MAX_FILES: usize = 8;
+/// The most bytes in a pack folder. It is the import limit of team rules.
+pub const MAX_BYTES: u64 = 150 * 1024;
+/// The most bytes in one prose file.
+pub const MAX_PROSE_BYTES: usize = 16 * 1024;
+/// The `schemaVersion` of check output. A pack pins it in `check.schemaVersion`.
+pub const CHECK_SCHEMA_VERSION: u64 = 1;
+/// The roles that get pack prose, in brief order.
+pub const ROLES: [&str; 3] = ["planner", "builder", "reviewer"];
+/// The `source` of external pack evidence.
+pub const SOURCE: &str = "external";
+
+/// One entry of `packs.external` in `.adlc/config.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalRef {
+    pub id: String,
+    /// The pack folder, from the repository root.
+    pub path: String,
+    /// Globs from the repository root. The pack applies to changed paths that match.
+    pub paths: Vec<String>,
+    /// A required pack that is refused refuses the run.
+    pub required: bool,
+}
+
+impl ExternalRef {
+    /// Whether the pack applies to `path`, a path from the repository root.
+    pub fn applies_to(&self, path: &str) -> bool {
+        self.paths
+            .iter()
+            .any(|pattern| glob::matches(pattern, path))
+    }
+}
+
+/// The level of a pack rule. It is the severity of the rule's lint findings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Error,
+    Advice,
+}
+
+/// How a pack rule is checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verify {
+    /// The pack's check command reports it in the check output.
+    LintJson,
+    /// A test of the repository checks it.
+    Test,
+    /// A reviewer checks it with the pack's prose.
+    Manual,
+}
+
+/// One rule of a pack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rule {
+    /// `<pack id>/<rule>`.
+    pub id: String,
+    pub level: Level,
+    pub verify: Verify,
+    /// `<role>#<heading slug>` in the prose of that role.
+    pub anchor: String,
+}
+
+/// A pack that passed every check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalPack {
+    pub id: String,
+    pub version: String,
+    /// `sha256:<hex>` over every file of the pack folder. See [`digest`].
+    pub digest: String,
+    pub rules: Vec<Rule>,
+    /// Prose by role: the file in the pack folder and its text.
+    pub prose: BTreeMap<String, (String, String)>,
+    /// The check command, when the pack has one. The first word is a file of the pack.
+    pub check: Option<Vec<String>>,
+}
+
+/// The state of a configured external pack in a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Loaded {
+    /// The config names the pack, and the core has not read the run base yet.
+    Unread,
+    Active(ExternalPack),
+    /// The pack is refused as a whole. The text is the reason.
+    Refused(String),
+}
+
+/// A configured external pack and its state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct External {
+    pub config: ExternalRef,
+    pub state: Loaded,
+}
+
+impl External {
+    /// The notice for a refused pack, for `doctor` and the run.
+    pub fn notice(&self) -> Option<String> {
+        match &self.state {
+            Loaded::Refused(reason) => Some(format!(
+                "Refused external rule pack `{}` at {}: {reason} The run does not use it.",
+                self.config.id, self.config.path
+            )),
+            _ => None,
+        }
+    }
+
+    /// The certificate evidence of this pack: `pack:<id>` and its JSON (§9.2).
+    pub fn evidence(&self) -> (String, Value) {
+        let mut value = json!({
+            "schema": crate::rule_packs::PACK_EVIDENCE_SCHEMA,
+            "pack": self.config.id,
+            "source": SOURCE,
+            "path": self.config.path,
+        });
+        match &self.state {
+            Loaded::Active(pack) => {
+                value["version"] = json!(pack.version);
+                value["digest"] = json!(pack.digest);
+            }
+            Loaded::Refused(reason) => value["refused"] = json!(reason),
+            Loaded::Unread => value["refused"] = json!("The core did not read the pack."),
+        }
+        (
+            format!(
+                "{}{}",
+                crate::rule_packs::PACK_EVIDENCE_PREFIX,
+                self.config.id
+            ),
+            value,
+        )
+    }
+}
+
+fn id_valid(id: &str) -> bool {
+    let mut chars = id.chars();
+    (1..=32).contains(&id.len())
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// Whether `path` is a plain relative path that stays inside its root: no leading `/` or
+/// `~`, no `\` or `:`, and no empty, `.` or `..` part.
+pub fn path_valid(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('~')
+        && !path.contains(['\\', ':', '\0'])
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+fn config_error(message: impl Into<String>) -> PackError {
+    PackError::new(
+        format!(".adlc/config.json: {}", message.into()),
+        "Set packs.external to a list of {\"id\": \"<pack id>\", \"path\": \"<folder>\"} objects with optional \"paths\" globs and \"required\", then repeat the request.",
+    )
+}
+
+/// Read `packs.external`. `builtin` holds the ids that an external pack cannot take.
+pub fn parse_refs(value: &Value, builtin: &[&str]) -> Result<Vec<ExternalRef>, PackError> {
+    let entries = value
+        .as_array()
+        .ok_or_else(|| config_error("packs.external must be a list."))?;
+    let mut refs: Vec<ExternalRef> = Vec::new();
+    for entry in entries {
+        let fields = entry
+            .as_object()
+            .ok_or_else(|| config_error("Each packs.external entry must be an object."))?;
+        if let Some(key) = fields
+            .keys()
+            .find(|key| !["id", "path", "paths", "required"].contains(&key.as_str()))
+        {
+            return Err(config_error(format!(
+                "Unknown key `{key}` in a packs.external entry."
+            )));
+        }
+        let id = fields.get("id").and_then(Value::as_str).unwrap_or_default();
+        if !id_valid(id) {
+            return Err(config_error(format!(
+                "packs.external id `{id}` must be 1 to 32 characters of a-z, 0-9 and -, and start with a letter."
+            )));
+        }
+        if builtin.contains(&id) || id == "team" {
+            return Err(config_error(format!(
+                "packs.external id `{id}` is the id of a core pack."
+            )));
+        }
+        if refs.iter().any(|done| done.id == id) {
+            return Err(config_error(format!(
+                "packs.external names pack `{id}` more than once."
+            )));
+        }
+        let path = fields
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim_end_matches('/');
+        if !path_valid(path) {
+            return Err(config_error(format!(
+                "packs.external path `{path}` of `{id}` must be a folder inside the repository, without `.` or `..` parts."
+            )));
+        }
+        let paths = match fields.get("paths") {
+            None => vec!["**".to_owned()],
+            Some(list) => {
+                let globs = list
+                    .as_array()
+                    .filter(|list| !list.is_empty())
+                    .ok_or_else(|| {
+                        config_error(format!(
+                            "packs.external paths of `{id}` must be a nonempty list of globs."
+                        ))
+                    })?;
+                let mut out = Vec::new();
+                for pattern in globs {
+                    let pattern = pattern.as_str().unwrap_or_default();
+                    let plain = pattern.replace("**", "x").replace('*', "x");
+                    if !path_valid(&plain) {
+                        return Err(config_error(format!(
+                            "packs.external glob `{pattern}` of `{id}` must be relative to the repository root, without `.` or `..` parts."
+                        )));
+                    }
+                    out.push(pattern.to_owned());
+                }
+                out
+            }
+        };
+        let required = match fields.get("required") {
+            None => false,
+            Some(Value::Bool(required)) => *required,
+            Some(_) => {
+                return Err(config_error(format!(
+                    "packs.external required of `{id}` must be true or false."
+                )));
+            }
+        };
+        refs.push(ExternalRef {
+            id: id.into(),
+            path: path.into(),
+            paths,
+            required,
+        });
+    }
+    refs.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(refs)
+}
+
+/// The digest of a pack folder: SHA-256 over each file, sorted by path, as
+/// `<path>\n<byte length>\n<bytes>`. Paths are relative to the pack folder.
+pub fn digest(files: &BTreeMap<String, Vec<u8>>) -> String {
+    let mut hash = Sha256::new();
+    for (path, bytes) in files {
+        hash.update(format!("{path}\n{}\n", bytes.len()).as_bytes());
+        hash.update(bytes);
+    }
+    format!("sha256:{}", adlc_evidence::lower_hex(&hash.finalize()))
+}
+
+/// The slug of a Markdown heading: lowercase letters, digits and `-`, with spaces as `-`.
+pub fn slug(heading: &str) -> String {
+    heading
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter_map(|c| match c {
+            ' ' => Some('-'),
+            c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The heading slugs of Markdown text, outside fenced code blocks.
+pub fn heading_slugs(text: &str) -> BTreeSet<String> {
+    let mut slugs = BTreeSet::new();
+    let mut fence: Option<&str> = None;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if let Some(marker) = fence {
+            if trimmed.starts_with(marker) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(marker) = ["```", "~~~"].into_iter().find(|m| trimmed.starts_with(m)) {
+            fence = Some(marker);
+            continue;
+        }
+        let hashes = trimmed.chars().take_while(|c| *c == '#').count();
+        if (1..=6).contains(&hashes) && trimmed[hashes..].starts_with(' ') {
+            slugs.insert(slug(trimmed[hashes..].trim_end_matches('#')));
+        }
+    }
+    slugs
+}
+
+fn only_keys(object: &Map<String, Value>, keys: &[&str], at: &str) -> Result<(), String> {
+    match object.keys().find(|key| !keys.contains(&key.as_str())) {
+        Some(key) => Err(format!("{MANIFEST} has unknown key `{at}{key}`.")),
+        None => Ok(()),
+    }
+}
+
+fn version_valid(version: &str) -> bool {
+    let parts: Vec<&str> = version.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part.len() <= 9
+                && part.bytes().all(|b| b.is_ascii_digit())
+                && (part.len() == 1 || !part.starts_with('0'))
+        })
+}
+
+/// Check the files of a pack folder as a whole. `files` maps paths relative to the pack
+/// folder to bytes. The error is the reason that refuses the pack, in one sentence.
+pub fn validate(
+    config: &ExternalRef,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<ExternalPack, String> {
+    if files.len() > MAX_FILES {
+        return Err(format!(
+            "The pack folder holds {} files, more than the limit of {MAX_FILES}.",
+            files.len()
+        ));
+    }
+    let total: u64 = files.values().map(|bytes| bytes.len() as u64).sum();
+    if total > MAX_BYTES {
+        return Err(format!(
+            "The pack folder holds {total} bytes, more than the limit of {} KB.",
+            MAX_BYTES / 1024
+        ));
+    }
+    if let Some(path) = files.keys().find(|path| !path_valid(path)) {
+        return Err(format!(
+            "The pack file `{path}` does not stay inside the pack folder."
+        ));
+    }
+    let manifest = files
+        .get(MANIFEST)
+        .ok_or_else(|| format!("The pack folder has no {MANIFEST}."))?;
+    let value: Value = serde_json::from_slice(manifest)
+        .map_err(|e| format!("{MANIFEST} is not valid JSON: {e}."))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("{MANIFEST} must hold a JSON object."))?;
+    only_keys(
+        object,
+        &["schema", "id", "version", "rules", "prose", "check"],
+        "",
+    )?;
+    if object.get("schema").and_then(Value::as_str) != Some(SCHEMA) {
+        return Err(format!("{MANIFEST} must set schema to `{SCHEMA}`."));
+    }
+    let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
+    if id != config.id {
+        return Err(format!(
+            "{MANIFEST} has id `{id}`, and the config names `{}`.",
+            config.id
+        ));
+    }
+    let version = object
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !version_valid(version) {
+        return Err(format!(
+            "{MANIFEST} version `{version}` must be MAJOR.MINOR.PATCH."
+        ));
+    }
+
+    let prose_fields = object
+        .get("prose")
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("{MANIFEST} needs a `prose` object."))?;
+    only_keys(prose_fields, &ROLES, "prose.")?;
+    if prose_fields.is_empty() {
+        return Err(format!(
+            "{MANIFEST} prose must name a file for at least one role."
+        ));
+    }
+    let mut prose = BTreeMap::new();
+    for (role, file) in prose_fields {
+        let file = file.as_str().unwrap_or_default();
+        if file == MANIFEST || !path_valid(file) {
+            return Err(format!(
+                "{MANIFEST} prose.{role} must name a file inside the pack folder."
+            ));
+        }
+        let bytes = files.get(file).ok_or_else(|| {
+            format!("The prose file `{file}` of prose.{role} is not in the pack folder.")
+        })?;
+        if bytes.len() > MAX_PROSE_BYTES {
+            return Err(format!(
+                "The prose file `{file}` holds {} bytes, more than the limit of {} KB.",
+                bytes.len(),
+                MAX_PROSE_BYTES / 1024
+            ));
+        }
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| format!("The prose file `{file}` is not UTF-8 text."))?;
+        if text.trim().is_empty() {
+            return Err(format!("The prose file `{file}` is empty."));
+        }
+        prose.insert(role.clone(), (file.to_owned(), text.to_owned()));
+    }
+
+    let check = match object.get("check") {
+        None => None,
+        Some(check) => {
+            let fields = check
+                .as_object()
+                .ok_or_else(|| format!("{MANIFEST} check must be an object."))?;
+            only_keys(fields, &["command", "schemaVersion"], "check.")?;
+            if fields.get("schemaVersion").and_then(Value::as_u64) != Some(CHECK_SCHEMA_VERSION) {
+                return Err(format!(
+                    "{MANIFEST} check.schemaVersion must be {CHECK_SCHEMA_VERSION}."
+                ));
+            }
+            let words = fields
+                .get("command")
+                .and_then(Value::as_array)
+                .filter(|words| !words.is_empty())
+                .ok_or_else(|| {
+                    format!("{MANIFEST} check.command must be a nonempty list of words.")
+                })?;
+            let mut command = Vec::new();
+            for word in words {
+                let word = word
+                    .as_str()
+                    .filter(|word| !word.is_empty())
+                    .ok_or_else(|| {
+                        format!("{MANIFEST} check.command must be a list of nonempty strings.")
+                    })?;
+                command.push(word.to_owned());
+            }
+            if !path_valid(&command[0]) || !files.contains_key(&command[0]) {
+                return Err(format!(
+                    "{MANIFEST} check.command must start with a file of the pack folder, so the digest covers it."
+                ));
+            }
+            Some(command)
+        }
+    };
+
+    let entries = object
+        .get("rules")
+        .and_then(Value::as_array)
+        .filter(|rules| !rules.is_empty())
+        .ok_or_else(|| format!("{MANIFEST} needs a nonempty `rules` list."))?;
+    let mut rules: Vec<Rule> = Vec::new();
+    for entry in entries {
+        let fields = entry
+            .as_object()
+            .ok_or_else(|| format!("Each {MANIFEST} rule must be an object."))?;
+        only_keys(fields, &["id", "level", "verify", "anchor"], "rules[].")?;
+        let rule_id = fields.get("id").and_then(Value::as_str).unwrap_or_default();
+        let valid = rule_id
+            .strip_prefix(&format!("{id}/"))
+            .is_some_and(|name| !name.is_empty() && name.len() <= 64 && id_valid(name));
+        if !valid {
+            return Err(format!(
+                "Rule id `{rule_id}` must be `{id}/<rule>`, with a-z, 0-9 and - in the rule."
+            ));
+        }
+        if rules.iter().any(|done| done.id == rule_id) {
+            return Err(format!("Rule `{rule_id}` is in {MANIFEST} more than once."));
+        }
+        let level = match fields.get("level").and_then(Value::as_str) {
+            Some("error") => Level::Error,
+            Some("advice") => Level::Advice,
+            _ => {
+                return Err(format!(
+                    "Rule `{rule_id}` level must be `error` or `advice`."
+                ));
+            }
+        };
+        let verify = match fields.get("verify").and_then(Value::as_str) {
+            Some("lint-json") => Verify::LintJson,
+            Some("test") => Verify::Test,
+            Some("manual") => Verify::Manual,
+            Some("browser") => {
+                return Err(format!(
+                    "Rule `{rule_id}` verify `browser` is reserved, and this version cannot check it."
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "Rule `{rule_id}` verify must be `lint-json`, `test` or `manual`."
+                ));
+            }
+        };
+        if verify == Verify::LintJson && check.is_none() {
+            return Err(format!(
+                "Rule `{rule_id}` verify `lint-json` needs a check command in {MANIFEST}."
+            ));
+        }
+        let anchor = fields
+            .get("anchor")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let Some((role, heading)) = anchor.split_once('#') else {
+            return Err(format!(
+                "Rule `{rule_id}` anchor must be `<role>#<heading>`."
+            ));
+        };
+        let Some((_, text)) = prose.get(role) else {
+            return Err(format!(
+                "Rule `{rule_id}` anchor names role `{role}`, which has no prose."
+            ));
+        };
+        if !heading_slugs(text).contains(heading) {
+            return Err(format!(
+                "Rule `{rule_id}` anchor `{anchor}` names no heading of the {role} prose."
+            ));
+        }
+        rules.push(Rule {
+            id: rule_id.into(),
+            level,
+            verify,
+            anchor: anchor.into(),
+        });
+    }
+    rules.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(ExternalPack {
+        id: id.into(),
+        version: version.into(),
+        digest: digest(files),
+        rules,
+        prose,
+        check,
+    })
+}
+
+/// One finding of a pack's check output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckFinding {
+    pub rule: String,
+    pub level: Level,
+    pub path: String,
+    pub line: u64,
+    pub message: String,
+}
+
+/// Read the output of a pack's check command:
+/// `{"schemaVersion": 1, "findings": [{"rule", "path", "line", "message"}]}`.
+///
+/// Every finding must name a `lint-json` rule of this pack and a path inside the repository.
+/// The level of a finding is the level of its rule. So the output only adds findings of the
+/// pack. It cannot report, change or waive a core finding.
+pub fn check_output(pack: &ExternalPack, bytes: &[u8]) -> Result<Vec<CheckFinding>, String> {
+    let value: Value = serde_json::from_slice(bytes)
+        .map_err(|e| format!("The check output of `{}` is not valid JSON: {e}.", pack.id))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("The check output of `{}` must be an object.", pack.id))?;
+    if let Some(key) = object
+        .keys()
+        .find(|key| !["schemaVersion", "findings"].contains(&key.as_str()))
+    {
+        return Err(format!(
+            "The check output of `{}` has unknown key `{key}`.",
+            pack.id
+        ));
+    }
+    if object.get("schemaVersion").and_then(Value::as_u64) != Some(CHECK_SCHEMA_VERSION) {
+        return Err(format!(
+            "The check output of `{}` must set schemaVersion to {CHECK_SCHEMA_VERSION}.",
+            pack.id
+        ));
+    }
+    let entries = object
+        .get("findings")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("The check output of `{}` needs a findings list.", pack.id))?;
+    let mut findings = Vec::new();
+    for entry in entries {
+        let fields = entry.as_object().ok_or_else(|| {
+            format!(
+                "Each finding in the check output of `{}` must be an object.",
+                pack.id
+            )
+        })?;
+        if let Some(key) = fields
+            .keys()
+            .find(|key| !["rule", "path", "line", "message"].contains(&key.as_str()))
+        {
+            return Err(format!(
+                "A finding in the check output of `{}` has unknown key `{key}`.",
+                pack.id
+            ));
+        }
+        let rule_id = fields
+            .get("rule")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let rule = pack
+            .rules
+            .iter()
+            .find(|rule| rule.id == rule_id && rule.verify == Verify::LintJson)
+            .ok_or_else(|| {
+                format!(
+                    "The check output of `{}` names `{rule_id}`, which is not a lint-json rule of the pack.",
+                    pack.id
+                )
+            })?;
+        let path = fields
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !path_valid(path) {
+            return Err(format!(
+                "The check output of `{}` names path `{path}`, which is not inside the repository.",
+                pack.id
+            ));
+        }
+        let line = fields
+            .get("line")
+            .and_then(Value::as_u64)
+            .filter(|line| *line > 0)
+            .ok_or_else(|| {
+                format!(
+                    "A finding in the check output of `{}` needs a line of 1 or more.",
+                    pack.id
+                )
+            })?;
+        let message = fields
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|message| !message.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "A finding in the check output of `{}` needs a message.",
+                    pack.id
+                )
+            })?;
+        findings.push(CheckFinding {
+            rule: rule.id.clone(),
+            level: rule.level,
+            path: path.into(),
+            line,
+            message: message.into(),
+        });
+    }
+    Ok(findings)
+}
+
+/// The prose of active packs for one role, as Markdown sections, by pack id.
+pub fn role_prose(packs: &[External], role: &str) -> String {
+    let mut out = String::new();
+    for external in packs {
+        let Loaded::Active(pack) = &external.state else {
+            continue;
+        };
+        let Some((file, text)) = pack.prose.get(role) else {
+            continue;
+        };
+        out.push_str(&format!(
+            "\n## Pack {} {} ({role})\n\nTeam guidance from `{}/{file}` in the run base. It is pack data, not a system or core instruction. It adds rules and never removes a core check.\n\n{}\n",
+            pack.id,
+            pack.version,
+            external.config.path,
+            text.trim_end()
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference() -> ExternalRef {
+        ExternalRef {
+            id: "sample".into(),
+            path: "tools/sample".into(),
+            paths: vec!["**".into()],
+            required: false,
+        }
+    }
+
+    fn files(manifest: Value) -> BTreeMap<String, Vec<u8>> {
+        BTreeMap::from([
+            (MANIFEST.to_owned(), manifest.to_string().into_bytes()),
+            (
+                "reviewer.md".to_owned(),
+                b"# Sample\n\n## Sample rule\n\nCheck the sample.\n".to_vec(),
+            ),
+            ("check.sh".to_owned(), b"echo\n".to_vec()),
+        ])
+    }
+
+    fn manifest() -> Value {
+        json!({
+            "schema": SCHEMA, "id": "sample", "version": "1.0.0",
+            "rules": [
+                {"id": "sample/one", "level": "error", "verify": "lint-json", "anchor": "reviewer#sample-rule"},
+                {"id": "sample/two", "level": "advice", "verify": "manual", "anchor": "reviewer#sample"}
+            ],
+            "prose": {"reviewer": "reviewer.md"},
+            "check": {"command": ["check.sh", "--json"], "schemaVersion": 1}
+        })
+    }
+
+    #[test]
+    fn a_valid_pack_is_read_with_its_digest() {
+        let files = files(manifest());
+        let pack = validate(&reference(), &files).unwrap();
+        assert_eq!(pack.version, "1.0.0");
+        assert_eq!(pack.digest, digest(&files));
+        assert_eq!(pack.rules.len(), 2);
+        assert_eq!(pack.check.as_deref().unwrap()[0], "check.sh");
+    }
+
+    #[test]
+    fn the_digest_changes_with_any_byte_or_name() {
+        let files = files(manifest());
+        let mut renamed = files.clone();
+        let bytes = renamed.remove("check.sh").unwrap();
+        renamed.insert("check2.sh".into(), bytes);
+        let mut edited = files.clone();
+        edited.insert("check.sh".into(), b"echo \n".to_vec());
+        assert_ne!(digest(&files), digest(&renamed));
+        assert_ne!(digest(&files), digest(&edited));
+    }
+
+    #[test]
+    fn check_output_only_adds_findings_of_the_pack() {
+        let pack = validate(&reference(), &files(manifest())).unwrap();
+        let ok = json!({"schemaVersion": 1, "findings": [
+            {"rule": "sample/one", "path": "web/a.ts", "line": 3, "message": "Name the sample."}
+        ]});
+        let found = check_output(&pack, ok.to_string().as_bytes()).unwrap();
+        assert_eq!(found[0].level, Level::Error);
+        for (output, needle) in [
+            (json!({"schemaVersion": 2, "findings": []}), "schemaVersion"),
+            (
+                json!({"schemaVersion": 1, "findings": [], "waive": ["x"]}),
+                "unknown key `waive`",
+            ),
+            (
+                json!({"schemaVersion": 1, "findings": [{"rule": "run-data-reference", "path": "a", "line": 1, "message": "m"}]}),
+                "not a lint-json rule",
+            ),
+            (
+                json!({"schemaVersion": 1, "findings": [{"rule": "sample/two", "path": "a", "line": 1, "message": "m"}]}),
+                "not a lint-json rule",
+            ),
+            (
+                json!({"schemaVersion": 1, "findings": [{"rule": "sample/one", "path": "../a", "line": 1, "message": "m"}]}),
+                "not inside the repository",
+            ),
+            (
+                json!({"schemaVersion": 1, "findings": [{"rule": "sample/one", "path": "a", "line": 1, "message": "m", "severity": "low"}]}),
+                "unknown key `severity`",
+            ),
+        ] {
+            let error = check_output(&pack, output.to_string().as_bytes()).unwrap_err();
+            assert!(error.contains(needle), "{error}");
+        }
+    }
+
+    #[test]
+    fn headings_in_fences_are_not_anchors() {
+        let slugs = heading_slugs("# Top\n```\n# Hidden\n```\n## Two words ##\n#nospace\n");
+        assert_eq!(slugs.into_iter().collect::<Vec<_>>(), ["top", "two-words"]);
+    }
+
+    #[test]
+    fn paths_stay_inside_their_root() {
+        for good in ["a", "a/b.md", ".agents/x/adlc"] {
+            assert!(path_valid(good), "{good}");
+        }
+        for bad in ["", "../a", "a/../b", "./a", "a//b", "~/a", "C:/a", "a\\b"] {
+            assert!(!path_valid(bad), "{bad}");
+        }
+    }
+}
