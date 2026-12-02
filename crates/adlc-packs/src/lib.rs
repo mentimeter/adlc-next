@@ -11,6 +11,8 @@ pub mod review_rerun;
 pub mod rule_packs;
 pub mod static_commands;
 pub mod steps;
+pub mod team_lint;
+pub mod team_rules;
 pub mod test_modules;
 pub mod test_results;
 pub mod test_targets;

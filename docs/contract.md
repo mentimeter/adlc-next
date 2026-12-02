@@ -9049,6 +9049,9 @@ A closing statement (`certificate` or `minimal`) has one evidence entry named `p
 - Its digest pins raw JSON with these fields: `schema` (`adlc.rule-pack/1`), `pack` (the id), `digest` (`sha256:`
   and the SHA-256 of the pack's data bytes) and `source`.
 - `source` is `recommended` when the run base's config has no `packs` key. It is `config` otherwise.
+- When a base `REVIEW.md` or one of its imports holds an `adlc-lint` block, the statement also has `pack:team` (§11.3,
+  "Team lint rules"). Its `digest` covers each block with its path, and its `source` is `team-rules`, or `off` when the
+  run base's config turns team lint rules off.
 - The core builds the entries from the config of the run base, never from the working tree.
 - The core stores the entries only when it writes a new closing statement. A close that fails leaves no rule pack
   evidence.
@@ -10957,7 +10960,7 @@ Imports:
 - The core never follows a symlink. It skips a symlinked `REVIEW.md`, a symlinked import and a path through a
   symlinked folder.
 - The core never imports a path that the read rules block: `.adlc/`, `.git/` and the names of the secret file name
-  rules (§11.3, "Secret file names"). The list is `BLOCKED_READS` in [`rules.rs`](../crates/adlc-review/src/rules.rs).
+  rules (§11.3, "Secret file names"). The list is `BLOCKED_READS` in [`team_rules.rs`](../crates/adlc-packs/src/team_rules.rs).
 - The core skips a file that is not UTF-8 text.
 
 A skipped rule file or import gets one notice line, which names the file and the reason. A skip never blocks a review.
@@ -11011,6 +11014,30 @@ The cases are in [`rule-controls.jsonl`](../conformance/vectors/review/rule-cont
 - If the core cannot read the rules on that branch, the notice says so. The review goes on.
 
 ### 11.3 Lint rules
+
+#### Team lint rules
+
+A team can write mechanical rules as lint rules, so they do not depend on a reviewer model noticing them.
+
+- A team lint block is a fenced code block with the info string `adlc-lint`, in a base `REVIEW.md` or one of its
+  imports (§11.2, "Team rules"). The block holds one `adlc.lint/1` document, the format of the built-in packs.
+- The core reads the blocks from the run's base commit only, with the import limits of team rules.
+- Each rule id gets the prefix `team-`. Rule `files` and `exclude` globs are relative to the folder of the governing
+  `REVIEW.md`: the file itself, or the rule file whose imports reached the block. A rule never checks a path outside
+  that folder.
+- The core loads each block alone. A block that does not load stays prose for the reviewers and gets a notice:
+  `Kept the adlc-lint block <n> in <path> as prose: <reason>`. The other blocks still run.
+- At `static-checks`, and at the static checks of `mutation`, the team rules run with the pack rules on the changed
+  lines. An `error` finding refuses the step like a pack lint finding, and the refusal names `team` under "Static
+  checks". `lint.json` lists the notices in `teamNotices`.
+- In review, `advice` findings of team rules join the packet's lint advice. Block notices join `ruleNotices`.
+- Team rules only add findings. A block cannot hold an ignore, and it never changes a pack rule, a reviewer finding or
+  the security floor of rule controls. Reasoned `adlc-lint-ignore` comments and `lint.ignore` apply to team rules as
+  to pack rules.
+- Team lint rules are on by default. `"review": {"lintRules": false}` in the run base's `.adlc/config.json` turns them
+  off. The working tree never changes this choice.
+
+The cases are in [`team-lint.jsonl`](../conformance/vectors/review/team-lint.jsonl).
 
 #### The `run-data-reference` rule
 

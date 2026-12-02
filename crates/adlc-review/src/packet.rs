@@ -147,8 +147,14 @@ impl Lint {
             && self.advice_more == 0
             && self.incomplete.is_empty()
     }
-    fn build(top: &Path, tree: &str, files: &[(String, BTreeSet<usize>)]) -> Result<Self> {
-        let report = adlc_packs::lint::for_review(top, tree, files).map_err(|e| e.to_string())?;
+    fn build(
+        top: &Path,
+        tree: &str,
+        files: &[(String, BTreeSet<usize>)],
+        team: Vec<adlc_packs::team_lint::Doc>,
+    ) -> Result<Self> {
+        let report =
+            adlc_packs::lint::for_review_with(top, tree, files, team).map_err(|e| e.to_string())?;
         let mut ignores: Vec<_> = report
             .ignores
             .into_iter()
@@ -646,7 +652,10 @@ impl Packet {
             };
             Ok(scrub(&text))
         };
-        let lint = Lint::build(top, to, &lint_files)?;
+        let team =
+            adlc_packs::team_lint::for_paths(top, base, &guide_paths).map_err(|e| e.to_string())?;
+        rules.notices.extend(team.notices);
+        let lint = Lint::build(top, to, &lint_files, team.docs)?;
         Ok(Self {
             round,
             from: from.into(),

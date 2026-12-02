@@ -1797,6 +1797,8 @@ pub fn formatter_in_use(top: &Path) -> bool {
 struct StaticCheckPlan {
     checks: Vec<CheckCommand>,
     replaced: Vec<serde_json::Value>,
+    /// Team lint blocks that stay prose, one line each.
+    team_notices: Vec<String>,
     lint: Vec<adlc_lint::Doc>,
     lint_checks: Vec<String>,
 }
@@ -1904,11 +1906,22 @@ fn static_check_plan(
             }
         }
     }
+    // Team rules from the run base only add findings, on top of the pack rules.
+    let team = if files.is_empty() {
+        crate::team_lint::TeamLint::default()
+    } else {
+        crate::team_lint::for_paths(top, base, files)?
+    };
+    if !team.docs.is_empty() {
+        lint_checks.push(crate::team_lint::PACK.into());
+    }
+    lint.extend(team.docs);
     Ok(StaticCheckPlan {
         checks,
         replaced,
         lint,
         lint_checks,
+        team_notices: team.notices,
     })
 }
 
@@ -2000,7 +2013,11 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
     let plan = static_check_plan(ctx.top, &base, &changed.paths, false)?;
     let report = crate::lint::run(ctx.top, &mut changed, plan.lint)?;
     let mut result = run_checks(ctx, "static-checks", plan.checks);
-    std::fs::write(ctx.run_dir.join("lint.json"), report.to_json().to_string()).map_err(|e| {
+    let mut lint_record = report.to_json();
+    if !plan.team_notices.is_empty() {
+        lint_record["teamNotices"] = serde_json::json!(plan.team_notices);
+    }
+    std::fs::write(ctx.run_dir.join("lint.json"), lint_record.to_string()).map_err(|e| {
         PackError::new(
             format!("Cannot write lint.json: {e}."),
             "Make the run folder writable, then call done to rerun static checks.",
