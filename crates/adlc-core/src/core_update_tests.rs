@@ -457,7 +457,7 @@ fn an_npm_install_keeps_its_refusal() {
         "core-update-npm",
         &[
             "lib",
-            "node_modules",
+            "packages",
             "@mentimeter",
             "adlc-next-linux-x64",
             "bin",
