@@ -1,0 +1,3 @@
+# The pnpm workspace. The root package holds the repository scripts; apps/ holds the website.
+packages:
+  - apps/*

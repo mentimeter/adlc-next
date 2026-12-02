@@ -1,0 +1,8 @@
+# Build output and caches.
+/dist/
+/.astro/
+/node_modules/
+
+# scripts/generate.ts writes these pages from the repository on every build. Only the home page is kept in git.
+/src/content/docs/*
+!/src/content/docs/index.mdx

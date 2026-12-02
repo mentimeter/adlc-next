@@ -21,6 +21,18 @@ test("a Rust pull request skips the site build", () => {
   assert.deepEqual(pr(["crates/adlc-core/src/lib.rs", "Cargo.lock"]), { rust: true, site: false });
 });
 
+test("a change to lint rule data, a schema or the workspace builds the site", () => {
+  for (const file of [
+    "crates/adlc-lint/rules/common.json", "packs/rust/lint.json", "crates/adlc-packs/schema/adlc.pack-1.schema.json",
+    "package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml",
+  ]) {
+    assert.equal(pr([file]).site, true, file);
+  }
+  for (const file of ["packs/rust/pack.json", "crates/adlc-lint/src/lib.rs", "crates/adlc-lint/README.md"]) {
+    assert.equal(pr([file]).site, false, file);
+  }
+});
+
 test("a docs file that a Rust file names runs the Rust jobs", () => {
   const names = (path: string) => path === "docs/contract.md";
   assert.deepEqual(pr(["docs/contract.md"], names), { rust: true, site: true });

@@ -228,3 +228,17 @@ test("the release workflow never installs workspace or app dependencies", () => 
   // The one install runs in a fresh folder outside the checkout, from the packed release tarballs.
   assert.match(release, /project=\$\(mktemp -d "\$RUNNER_TEMP\/npm-install\.XXXXXX"\)\n\s+cd "\$project"/);
 });
+
+// The site build runs on the plan, needs no registry token and is never a required check.
+test("the site job builds on the plan with a frozen lockfile and no registry token", () => {
+  const site = job(ci, "site");
+  assert.match(site, /^ {4}name: site$/m);
+  assert.match(site, /^ {4}needs: changes$/m);
+  assert.match(site, /^ {4}if: needs\.changes\.outputs\.site == 'true'$/m);
+  assert.match(site, /runs-on: ubuntu-latest/);
+  assert.match(site, /run: pnpm install --frozen-lockfile$/m);
+  assert.match(site, /run: pnpm --filter site build$/m);
+  assert.doesNotMatch(site, /secrets\.|NODE_AUTH_TOKEN|NPM_TOKEN|registry-url/);
+  // A required job may not need the site job, so a skipped site build never blocks a pull request.
+  for (const name of ["rust", "secret-scan"]) assert.doesNotMatch(job(ci, name), /^ {4}needs: .*\bsite\b/m);
+});

@@ -16,8 +16,18 @@ const SELF = [".github/workflows/ci.yml", ".github/scripts/ci-changes.ts"];
 // A path stays Rust work when a Rust file names it, as `rustNames` checks.
 const RUST_FREE = [/^apps\//, /^docs\/.+\.md$/, /^[^/]+\.md$/];
 
-// Paths that the site build reads.
-const SITE = [/^apps\//, /^docs\//, /^pnpm-workspace\.yaml$/, /^pnpm-lock\.yaml$/];
+// Paths that the site build reads: its own files, the workspace, the documents, the lint rule data and the schemas.
+// apps/site/scripts/generate.ts lists the same sources.
+const SITE = [
+  /^apps\//,
+  /^docs\//,
+  /^package\.json$/,
+  /^pnpm-workspace\.yaml$/,
+  /^pnpm-lock\.yaml$/,
+  /^crates\/adlc-lint\/rules\//,
+  /^crates\/[^/]+\/schema\//,
+  /^packs\/[^/]+\/lint\.json$/,
+];
 
 // True when a Rust file under crates/ names the path, for example in include_str! or a join.
 export type RustNames = (path: string) => boolean;
