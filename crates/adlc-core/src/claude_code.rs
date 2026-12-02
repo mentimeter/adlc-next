@@ -384,6 +384,19 @@ pub fn hook(
     handle: &mut dyn FnMut(&Value) -> Value,
     env_file: Option<&mut dyn EnvFile>,
 ) -> HookOutput {
+    hook_with_learnings(event, stdin, handle, env_file, &mut || None)
+}
+
+/// Handles one hook as [`hook`] does. A valid `session-start` also calls `learnings` once and
+/// adds the summary it gives to the context. `None` adds nothing. The summary never changes
+/// the exit code, so it can never block the session start.
+pub fn hook_with_learnings(
+    event: &str,
+    stdin: &str,
+    handle: &mut dyn FnMut(&Value) -> Value,
+    env_file: Option<&mut dyn EnvFile>,
+    learnings: &mut dyn FnMut() -> Option<String>,
+) -> HookOutput {
     let Some(&(_, claude_event)) = EVENTS.iter().find(|(name, _)| *name == event) else {
         let names: Vec<_> = EVENTS.iter().map(|(name, _)| *name).collect();
         return HookOutput {
@@ -442,7 +455,7 @@ pub fn hook(
     match event {
         "pre-tool-use" => pre_tool_use(&input, session, parent, handle),
         "stop" => stop(&input, session, handle),
-        _ => session_start(&input, &session, env_file),
+        _ => session_start(&input, &session, env_file, learnings()),
     }
 }
 
@@ -610,7 +623,12 @@ fn stop(input: &Value, session: String, handle: &mut dyn FnMut(&Value) -> Value)
     }
 }
 
-fn session_start(input: &Value, session: &str, env_file: Option<&mut dyn EnvFile>) -> HookOutput {
+fn session_start(
+    input: &Value,
+    session: &str,
+    env_file: Option<&mut dyn EnvFile>,
+    learnings: Option<String>,
+) -> HookOutput {
     let model = input["model"]
         .as_str()
         .filter(|m| !m.is_empty() && !m.chars().any(char::is_whitespace));
@@ -636,6 +654,10 @@ fn session_start(input: &Value, session: &str, env_file: Option<&mut dyn EnvFile
         "adlc-next guards this Claude Code session. Use it only when the owner asks for /adlc-next or a run is already open in this session. Call the adlc_next tool with `session` set to `{}` and the action, for example action `next`. A subagent sets `session` to its own id, which a denial names. {how} Where a packet or reply says to call adlc_next with action X, use action X, or run the verb X. Relay owner questions and refusals word for word.",
         session.replace('`', "'")
     );
+    let context = match learnings {
+        Some(learnings) => format!("{context}\n\n{learnings}"),
+        None => context,
+    };
     HookOutput::print(json!({"hookSpecificOutput":{
         "hookEventName":"SessionStart",
         "additionalContext":context,

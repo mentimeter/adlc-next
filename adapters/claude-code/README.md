@@ -35,7 +35,7 @@ is not at the path that the settings name.
 
 | Claude Code event | What happens |
 |---|---|
-| `SessionStart` | The core tells the agent how to run the verbs, and saves the session id for later shell commands. |
+| `SessionStart` | The core tells the agent how to run the verbs, and saves the session id for later shell commands. It also shows a short summary of the learnings merged on the default branch. See [merged learnings at session start](../../docs/contract.md#merged-learnings-at-session-start). |
 | `PreToolUse` | The core allows or denies every tool call, subagents' calls included. An allowed call still goes through Claude Code's own permission rules. |
 | `Stop` | The core can send a nudge. The agent then goes on with the nudge as its next instruction. |
 

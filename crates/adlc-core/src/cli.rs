@@ -1393,6 +1393,7 @@ fn hook_stdio(
         .map(std::path::PathBuf::from)
         .filter(|dir| dir.is_dir())
         .or_else(|| std::env::current_dir().ok());
+    let folder = cwd.clone();
     let engine = match (cwd, eval) {
         (None, _) => Err(crate::refusal::Refusal::new(
             "no-folder",
@@ -1417,13 +1418,20 @@ fn hook_stdio(
     }
     let env_path = std::env::var_os("CLAUDE_ENV_FILE").map(std::path::PathBuf::from);
     let mut env_file = env_path.as_deref().map(crate::claude_code::ClaudeEnvFile);
-    let output = crate::claude_code::hook(
+    // The merged learnings of the default branch, for the session-start context only.
+    let mut learnings = || {
+        folder
+            .as_deref()
+            .and_then(crate::session_learnings::at_session_start)
+    };
+    let output = crate::claude_code::hook_with_learnings(
         event,
         &input,
         &mut handle,
         env_file
             .as_mut()
             .map(|file| file as &mut dyn crate::claude_code::EnvFile),
+        &mut learnings,
     );
     if let Some(text) = output.stdout {
         println!("{text}");

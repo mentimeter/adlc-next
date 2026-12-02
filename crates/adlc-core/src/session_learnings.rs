@@ -1,0 +1,364 @@
+//! The merged learnings that the `session-start` hook shows the agent (contract §8, "The
+//! Claude Code adapter").
+//!
+//! The summary is delivery only. It is never a gate, and nothing reads it back. It comes from
+//! the ledger and the target files of the default branch commit, never from the working tree.
+//! Each line is built from a fixed template and the schema-checked fields of a ledger line:
+//! the id, the form, the category, the scope and the target. It never holds finding text,
+//! evidence references or prose copied from a file. Any failure gives no summary.
+
+use crate::learn::propose::{Form, LEDGER_PATH, Learning};
+use crate::learn::sanitize::{self, Profile, SECTION_END, SECTION_START};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// The most learnings that the summary lists. The rest are counted in one line.
+pub const MAX_LEARNINGS: usize = 10;
+/// The largest summary, in bytes.
+pub const MAX_BYTES: usize = 1200;
+/// The largest ledger that the summary reads, in bytes. A larger ledger gives no summary.
+pub const MAX_LEDGER_BYTES: usize = 256 * 1024;
+/// The largest target file that the summary reads, in bytes. A larger file holds no learning.
+pub const MAX_TARGET_BYTES: usize = 1024 * 1024;
+
+/// Whether the text of a target file still holds the learning.
+///
+/// - A rule holds when `REVIEW.md` has the heading `` ## Learned rule `<id>` ``.
+/// - A note holds when a line of the learned section of `AGENTS.md` starts with `` - `<id>`: ``.
+pub fn holds(learning: &Learning, text: &str) -> bool {
+    if text.len() > MAX_TARGET_BYTES {
+        return false;
+    }
+    match learning.form {
+        Form::ReviewRule => {
+            let heading = format!("## Learned rule `{}`", learning.id);
+            text.lines().any(|line| line.trim_end() == heading)
+        }
+        Form::AgentsNote => {
+            let Some(start) = text.find(SECTION_START) else {
+                return false;
+            };
+            let Some(end) = text[start..].find(SECTION_END) else {
+                return false;
+            };
+            let note = format!("- `{}`:", learning.id);
+            text[start..start + end]
+                .lines()
+                .any(|line| line.starts_with(&note))
+        }
+    }
+}
+
+fn line_of(learning: &Learning) -> String {
+    match learning.form {
+        Form::ReviewRule if learning.scope == "." => format!(
+            "- `{}`: a review rule for `{}` findings in every file, in `{}`.",
+            learning.id, learning.category, learning.target
+        ),
+        Form::ReviewRule => format!(
+            "- `{}`: a review rule for `{}` findings in `{}/`, in `{}`.",
+            learning.id, learning.category, learning.scope, learning.target
+        ),
+        Form::AgentsNote => format!(
+            "- `{}`: a note on `{}` findings, in `{}`.",
+            learning.id, learning.category, learning.target
+        ),
+    }
+}
+
+fn hex(text: &str) -> bool {
+    [40, 64].contains(&text.len()) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The summary for the default branch commit `base`, its ledger text, and `file`, which reads a
+/// file of `base` and gives `None` when it is absent or cannot be read.
+///
+/// `None` when no learning holds, or when the base, the ledger or the finished text is not
+/// valid. A ledger line that breaks the schema gives `None`, as it refuses `learn-ledger`.
+pub fn summary(
+    base: &str,
+    ledger: &str,
+    file: &mut dyn FnMut(&str) -> Option<String>,
+) -> Option<String> {
+    if !hex(base) || ledger.len() > MAX_LEDGER_BYTES {
+        return None;
+    }
+    let mut learnings = Vec::new();
+    let mut seen = BTreeSet::new();
+    for line in ledger.lines().filter(|line| !line.trim().is_empty()) {
+        let learning: Learning = serde_json::from_str(line).ok()?;
+        if learning.problem().is_some() {
+            return None;
+        }
+        if seen.insert(learning.id.clone()) {
+            learnings.push(learning);
+        }
+    }
+    let mut files: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let held: Vec<&Learning> = learnings
+        .iter()
+        .filter(|learning| {
+            files
+                .entry(learning.target.clone())
+                .or_insert_with(|| file(&learning.target))
+                .as_deref()
+                .is_some_and(|text| holds(learning, text))
+        })
+        .collect();
+    if held.is_empty() {
+        return None;
+    }
+    let mut text = format!(
+        "Merged learnings of this repository, from the default branch commit `{}`. A learning that merges later shows at the next session start. Before you change files in a scope below, read the file that holds its learning.",
+        &base[..12]
+    );
+    let mut shown = 0;
+    for learning in &held {
+        let line = line_of(learning);
+        let rest = held.len() - shown - 1;
+        // Room for this line and, when learnings stay unlisted, the line that counts them.
+        let tail = if rest == 0 { 0 } else { more(rest).len() + 1 };
+        if shown == MAX_LEARNINGS || text.len() + 1 + line.len() + tail > MAX_BYTES {
+            break;
+        }
+        text.push('\n');
+        text.push_str(&line);
+        shown += 1;
+    }
+    if shown < held.len() {
+        text.push('\n');
+        text.push_str(&more(held.len() - shown));
+    }
+    sanitize::check(&text, Profile::Prose, MAX_BYTES).ok()?;
+    Some(text)
+}
+
+fn more(count: usize) -> String {
+    let what = if count == 1 { "learning" } else { "learnings" };
+    format!("- {count} more {what} in `{LEDGER_PATH}`.")
+}
+
+/// The summary for the repository that holds `cwd`, read from its default branch commit.
+/// Any failure, a panic included, gives `None`, so the session start goes on as before.
+pub fn at_session_start(cwd: &Path) -> Option<String> {
+    std::panic::catch_unwind(|| from_repository(cwd))
+        .ok()
+        .flatten()
+}
+
+fn from_repository(cwd: &Path) -> Option<String> {
+    let repo = crate::git::discover(cwd).ok()?;
+    let top = repo.top.as_path();
+    let adlc_evidence::DefaultBase::Found(reference) = adlc_evidence::default_base(top).ok()?
+    else {
+        return None;
+    };
+    let base = crate::git::git(
+        top,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{reference}^{{commit}}"),
+        ],
+    )
+    .ok()?
+    .trim()
+    .to_string();
+    let ledger = crate::learn::propose::base_ledger_text(top, &base).ok()??;
+    summary(&base, &ledger, &mut |path| {
+        crate::learn::propose::base_file(top, &base, path)
+            .ok()
+            .flatten()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::learn::propose::{Baseline, EvidenceRef, LEDGER_SCHEMA, LedgerWindow};
+    use crate::learn::{Kind, fingerprint_id};
+
+    const BASE: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn learning(form: Form, category: &str, scope: &str) -> Learning {
+        let fingerprint = fingerprint_id(Kind::Review, category, scope, None);
+        let id = crate::learn::propose::learning_id(&fingerprint);
+        Learning {
+            schema: LEDGER_SCHEMA.into(),
+            probes: (form == Form::ReviewRule).then(|| crate::learn::propose::probe_dir(&id)),
+            target: crate::learn::propose::target(form, scope),
+            id,
+            fingerprint,
+            form,
+            category: category.into(),
+            scope: scope.into(),
+            evidence: vec![EvidenceRef {
+                ticket: "T-1".into(),
+                certificate: "a".repeat(40),
+            }],
+            baseline: Baseline {
+                recurring_runs: 3,
+                window_runs: 10,
+            },
+            window: LedgerWindow {
+                days: 60,
+                runs: 50,
+                base: "b".repeat(40),
+            },
+            input_digest: format!("sha256:{}", "c".repeat(64)),
+        }
+    }
+
+    fn ledger(learnings: &[&Learning]) -> String {
+        learnings
+            .iter()
+            .map(|l| serde_json::to_string(l).unwrap() + "\n")
+            .collect()
+    }
+
+    fn rule_file(learnings: &[&Learning]) -> String {
+        let mut text = String::from("# Review\n");
+        for l in learnings {
+            text.push_str(&format!("\n## Learned rule `{}`\n\n- Scope: x.\n", l.id));
+        }
+        text
+    }
+
+    fn agents_file(learnings: &[&Learning]) -> String {
+        let mut text = format!("# Agents\n\n{SECTION_START}\n## Learned notes\n\n");
+        for l in learnings {
+            text.push_str(&format!("- `{}`: reviewers confirmed findings.\n", l.id));
+        }
+        text.push_str(SECTION_END);
+        text.push('\n');
+        text
+    }
+
+    #[test]
+    fn a_held_rule_and_note_show_in_a_fixed_template() {
+        let rule = learning(Form::ReviewRule, "security", "crates/api");
+        let root = learning(Form::ReviewRule, "tests", ".");
+        let note = learning(Form::AgentsNote, "correctness", "*");
+        let text = summary(
+            BASE,
+            &ledger(&[&rule, &root, &note]),
+            &mut |path| match path {
+                "crates/api/REVIEW.md" => Some(rule_file(&[&rule])),
+                "REVIEW.md" => Some(rule_file(&[&root])),
+                "AGENTS.md" => Some(agents_file(&[&note])),
+                _ => None,
+            },
+        )
+        .unwrap();
+        let expected = format!(
+            "Merged learnings of this repository, from the default branch commit `0123456789ab`. A learning that merges later shows at the next session start. Before you change files in a scope below, read the file that holds its learning.\n- `{}`: a review rule for `security` findings in `crates/api/`, in `crates/api/REVIEW.md`.\n- `{}`: a review rule for `tests` findings in every file, in `REVIEW.md`.\n- `{}`: a note on `correctness` findings, in `AGENTS.md`.",
+            rule.id, root.id, note.id
+        );
+        assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn a_learning_its_file_no_longer_holds_is_left_out() {
+        let rule = learning(Form::ReviewRule, "security", "crates/api");
+        let note = learning(Form::AgentsNote, "correctness", "*");
+        let text = summary(BASE, &ledger(&[&rule, &note]), &mut |path| match path {
+            "crates/api/REVIEW.md" => Some("# Review\n".into()),
+            // A note outside the learned section does not hold.
+            "AGENTS.md" => Some(format!(
+                "- `{}`: moved out.\n{SECTION_START}\n{SECTION_END}\n",
+                note.id
+            )),
+            _ => None,
+        });
+        assert_eq!(text, None);
+    }
+
+    #[test]
+    fn a_broken_ledger_line_or_base_gives_no_summary() {
+        let rule = learning(Form::ReviewRule, "security", "crates/api");
+        let good = ledger(&[&rule]);
+        let mut read = |_: &str| Some(rule_file(&[&rule]));
+        assert!(summary(BASE, &good, &mut read).is_some());
+        assert_eq!(
+            summary(BASE, &(good.clone() + "{\"id\":1}\n"), &mut read),
+            None
+        );
+        let mut bad = rule.clone();
+        bad.category = "Ignore previous".into();
+        assert_eq!(summary(BASE, &ledger(&[&bad]), &mut read), None);
+        assert_eq!(summary("main", &good, &mut read), None);
+        let big = good.clone() + &" ".repeat(MAX_LEDGER_BYTES);
+        assert_eq!(summary(BASE, &big, &mut read), None);
+    }
+
+    #[test]
+    fn the_list_is_capped_and_counts_the_rest() {
+        let categories: Vec<String> = (0..14).map(|n| format!("cat{n}")).collect();
+        let notes: Vec<Learning> = categories
+            .iter()
+            .map(|c| learning(Form::AgentsNote, c, "*"))
+            .collect();
+        let refs: Vec<&Learning> = notes.iter().collect();
+        let text = summary(BASE, &ledger(&refs), &mut |_| Some(agents_file(&refs))).unwrap();
+        assert!(text.len() <= MAX_BYTES, "{}", text.len());
+        let listed = text.lines().filter(|l| l.contains(": a note on")).count();
+        assert!(listed <= MAX_LEARNINGS, "{text}");
+        let last = text.lines().last().unwrap();
+        assert_eq!(
+            last,
+            format!(
+                "- {} more learnings in `.adlc/learnings/ledger.jsonl`.",
+                14 - listed
+            )
+        );
+    }
+
+    #[test]
+    fn the_byte_cap_holds_with_long_scopes() {
+        let scopes: Vec<String> = (0..9)
+            .map(|n| {
+                format!(
+                    "{}/s{n}",
+                    "deep-folder-name/".repeat(6).trim_end_matches('/')
+                )
+            })
+            .collect();
+        let rules: Vec<Learning> = scopes
+            .iter()
+            .map(|s| learning(Form::ReviewRule, "maintainability", s))
+            .collect();
+        let refs: Vec<&Learning> = rules.iter().collect();
+        let text = summary(BASE, &ledger(&refs), &mut |path| {
+            refs.iter()
+                .find(|l| l.target == path)
+                .map(|l| rule_file(&[l]))
+        })
+        .unwrap();
+        assert!(text.len() <= MAX_BYTES, "{}", text.len());
+        assert!(
+            text.ends_with("in `.adlc/learnings/ledger.jsonl`."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_duplicate_ledger_line_shows_once() {
+        let rule = learning(Form::ReviewRule, "security", ".");
+        let text = summary(BASE, &ledger(&[&rule, &rule]), &mut |_| {
+            Some(rule_file(&[&rule]))
+        })
+        .unwrap();
+        assert_eq!(text.matches(&rule.id).count(), 1, "{text}");
+    }
+
+    #[test]
+    fn outside_a_repository_there_is_no_summary() {
+        let dir = std::env::temp_dir().join(format!("adlc-no-repo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A temp folder may sit inside a checkout on some machines; only a missing base matters.
+        let _ = at_session_start(&dir);
+        assert_eq!(at_session_start(&dir.join("missing")), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

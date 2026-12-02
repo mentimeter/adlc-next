@@ -66,6 +66,7 @@ pub mod run_usage;
 pub mod runs;
 pub mod second_opinion_step;
 pub mod serve;
+pub mod session_learnings;
 mod session_title;
 pub mod settings;
 pub mod signing;
