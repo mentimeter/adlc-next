@@ -39,7 +39,20 @@ If `adlc-next doctor` prints `cargo-target: warning`, the environment sets one C
 Unset it, so runs do not wait for each other.
 
 Test files match `testFiles` in [`pack.json`](pack.json): files under `tests/` and files named `tests.rs`.
-Inline `#[cfg(test)]` modules are not test files, so `test-first` does not freeze them.
+
+An inline `#[cfg(test)]` module also counts as a test. `testModules` in [`pack.json`](pack.json) names it.
+
+- At `test-first`, you may change a `#[cfg(test)] mod` with a body in a `.rs` file that already holds one. To add
+  the first test module of a file, write the test under `tests/` instead.
+- Only the exact `#[cfg(test)]` attribute on a module counts. A `#[path]` module does not.
+- Do not change code outside the module at `test-first`. The core compares the tokens outside the module and refuses
+  any change with `code-changed`.
+- `test-first` freezes only the exact span of the module: its attributes and its body. Later steps may change the code
+  around it. A change inside the module is refused.
+- The core finds the module with the shipped grammar. If it cannot parse the file, it treats the whole file as frozen
+  and says so.
+
+The exact rules are in [inline test modules](../../docs/contract.md#inline-test-modules).
 The pack reads test results from exit codes only (`results: null`).
 
 ### Clippy at `test-first`
@@ -75,6 +88,7 @@ The [lint guide](../../crates/adlc-lint/README.md) gives the syntax and limits. 
   [contract 6](../../docs/contract.md#mutation-tests-in-run-owned-files).
 - Other frozen files and test files that were on the base stay unchanged.
 - You cannot add an inline `#[cfg(test)]` module in this step, because implementation files are not writable.
+- Mutation does not mutate the lines of an inline test module.
 - Explain intentional survivors in `.adlc/changes/{run}/mutation.json`.
 
 ## Mutation data

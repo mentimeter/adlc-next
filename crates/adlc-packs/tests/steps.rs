@@ -1443,6 +1443,95 @@ fn unreadable_new_tests_ask_for_read_access_not_a_run_restart() {
     assert!(!s.state.join("output/test-first").exists());
 }
 
+const INLINE_MODULE: &str = "\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn missing() {\n        panic!(\"missing behaviour\");\n    }\n}\n";
+
+/// A scenario whose failing test is an inline `#[cfg(test)]` module in `src/lib.rs`.
+fn inline_module_scenario(label: &str) -> (Scenario, String) {
+    let s = Scenario::new(label, true, &support::file_check("missing-full-command"));
+    let lib = s.top.join("src/lib.rs");
+    let mut text = std::fs::read_to_string(&lib).unwrap();
+    text.push_str(INLINE_MODULE);
+    std::fs::write(&lib, &text).unwrap();
+    (s, text)
+}
+
+#[test]
+fn test_first_freezes_only_the_inline_test_module() {
+    let (s, text) = inline_module_scenario("inline-module-freeze");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let frozen = adlc_packs::freeze::Frozen::load(&s.state).unwrap().unwrap();
+    let entry = frozen
+        .files
+        .iter()
+        .find(|file| file.path == "src/lib.rs")
+        .expect("the file with the inline module is a frozen test");
+    assert!(entry.modules.is_some(), "{entry:?}");
+    // The guard leaves the file writable: only the module is frozen.
+    assert!(
+        !adlc_packs::freeze::whole_frozen_paths(&s.state)
+            .unwrap()
+            .contains(&"src/lib.rs".to_string())
+    );
+
+    // An edit outside the module stays allowed.
+    let code = text.replace("return 9900;", "return 9901;");
+    assert_ne!(code, text);
+    std::fs::write(s.top.join("src/lib.rs"), &code).unwrap();
+    assert!(adlc_packs::freeze::drift(&s.top, &frozen).is_empty());
+    steps::verify_frozen(&s.ctx()).unwrap();
+
+    // An edit inside the module is refused.
+    let test = code.replace("missing behaviour", "other behaviour");
+    std::fs::write(s.top.join("src/lib.rs"), &test).unwrap();
+    assert_eq!(adlc_packs::freeze::drift(&s.top, &frozen), ["src/lib.rs"]);
+    let error = steps::verify_frozen(&s.ctx()).unwrap_err();
+    assert_eq!(error.cause, Some("frozen-changed"), "{error:?}");
+    assert!(error.message.contains("`src/lib.rs`"), "{}", error.message);
+}
+
+#[test]
+fn a_frozen_module_file_that_cannot_be_parsed_is_frozen_whole() {
+    let (s, text) = inline_module_scenario("inline-module-unparsed");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let broken = text.replace("return 9900;", "return 9900; fn broken( {");
+    std::fs::write(s.top.join("src/lib.rs"), broken).unwrap();
+    let error = steps::verify_frozen(&s.ctx()).unwrap_err();
+    assert_eq!(error.cause, Some("frozen-changed"), "{error:?}");
+    assert!(
+        error.message.contains(
+            "The core cannot parse `src/lib.rs` (the file has a syntax error), so it cannot find the test module and treats the whole file as frozen."
+        ),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn test_first_refuses_code_changes_outside_inline_test_modules() {
+    let (s, text) = inline_module_scenario("inline-module-code");
+    std::fs::write(
+        s.top.join("src/lib.rs"),
+        text.replace("return 9900;", "return 9901;"),
+    )
+    .unwrap();
+    refusal(
+        steps::test_first(&s.ctx()),
+        "test-first changed code outside the #[cfg(test)] modules of `src/lib.rs`.",
+    );
+    assert!(!s.state.join("frozen.json").exists());
+}
+
+#[test]
+fn test_first_refuses_an_inline_module_file_that_cannot_be_parsed() {
+    let (s, text) = inline_module_scenario("inline-module-syntax");
+    std::fs::write(s.top.join("src/lib.rs"), format!("{text}fn broken( {{\n")).unwrap();
+    refusal(
+        steps::test_first(&s.ctx()),
+        "The core cannot parse `src/lib.rs` (the file has a syntax error), so it cannot find the #[cfg(test)] module. It treats the whole file as frozen",
+    );
+    assert!(!s.state.join("frozen.json").exists());
+}
+
 /// A fake `cargo` for the rerun scenarios. Its first run in build prints Cargo's
 /// failed-target list for `target`. `rerun` is what a run with `--test <target>` does.
 #[cfg(unix)]

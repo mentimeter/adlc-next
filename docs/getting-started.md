@@ -101,13 +101,21 @@ install -m 755 target/release/adlc-next ~/.local/bin/adlc-next
 </details>
 
 **Update later.** Run `adlc-next update` in a terminal and pick one of the newest releases. It checks the download,
-replaces the binary and runs doctor. `adlc-next update v0.1.0-alpha.6` installs a named release.
+replaces the binary and runs doctor. `adlc-next update v0.1.0-alpha.6` asks, then installs a named release. Update
+works only in a terminal.
 
 To try a branch before it is released, type its name in the picker's `Build from a branch:` field, or run
 `adlc-next update main` with another branch name. It asks before it builds, and it needs Rust. The version line of a
 branch build names the branch, the commit and the commit time.
 
 An npm install updates through npm: run `npm install -g @mentimeter/adlc-next` again, then `adlc-next doctor`.
+
+From chat, ask the agent to update the core. The core then shows a confirmation page with the executable, the
+release or the main-branch commit, and its checksum. Only your click on that page installs it. Agents cannot run
+`adlc-next update` themselves.
+
+After any update, restart every OpenCode instance that uses this adlc-next. Until then, a running instance keeps the
+old core and plugin.
 
 ## 2. Set up signing and keys
 

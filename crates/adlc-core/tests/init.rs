@@ -1042,3 +1042,58 @@ fn guide_mismatches(guide: &str, help: &str) -> Vec<String> {
     }
     mismatches
 }
+
+#[test]
+fn origin_that_refuses_refs_adlc_is_the_first_line_and_the_next_action() {
+    let r = Repo::new();
+    r.put("base.txt", "base\n");
+    r.git(&["add", "base.txt"]);
+    r.git(&[
+        "-c",
+        "user.name=Fixture",
+        "commit",
+        "--quiet",
+        "--no-gpg-sign",
+        "-m",
+        "base",
+    ]);
+    let remote = r.0.join(".git/remote.git");
+    let remote = remote.to_str().unwrap();
+    r.git(&["init", "--quiet", "--bare", remote]);
+    r.git(&["remote", "add", "origin", remote]);
+    r.git(&["-C", remote, "config", "receive.hideRefs", "refs/adlc/"]);
+
+    let text = r.success();
+    let first = text.lines().next().unwrap_or_default();
+    assert!(
+        first.starts_with(
+            "remote: missing: this remote cannot hold a run. Origin refused a probe push to refs/adlc/probe/"
+        ),
+        "{text}"
+    );
+    assert!(
+        first.contains("So adlc-next start refuses here with publication-refused. Fix: Make origin accept pushes to refs/adlc/*"),
+        "{first}"
+    );
+    assert!(
+        text.lines().any(|line| line.starts_with(
+            "next: make origin accept pushes to refs/adlc/* (see the remote line), then review .adlc/config.json"
+        )),
+        "{text}"
+    );
+
+    r.git(&["-C", remote, "config", "--unset", "receive.hideRefs"]);
+    let text = r.success();
+    assert!(!text.contains("remote:"), "{text}");
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("next: review .adlc/config.json")),
+        "{text}"
+    );
+    let left = r
+        .command("git")
+        .args(["-C", remote, "for-each-ref", "refs/adlc/"])
+        .output()
+        .unwrap();
+    assert!(left.stdout.is_empty(), "the probe leaves no ref on origin");
+}

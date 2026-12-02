@@ -1072,3 +1072,76 @@ fn reserved_signing_reads_more_wrappers_function_bodies_and_aliases() {
         assert!(!adlc_paths::shell::reserved_signing(command), "{command}");
     }
 }
+
+#[test]
+fn rsync_writes_its_destination_and_named_places() {
+    assert_eq!(raws("rsync -a --delete empty/ tests"), ["tests"]);
+    assert_eq!(raws("rsync -r --delete-after empty/ ./"), ["./"]);
+    assert_eq!(raws("rsync x tests/fee_test.rs"), ["tests/fee_test.rs"]);
+    assert_eq!(
+        raws("rsync --remove-source-files tests/ src/a.rs out/"),
+        ["out/", "tests/", "src/a.rs"]
+    );
+    assert_eq!(
+        raws("rsync -aT tmp --backup-dir=/work/repo/old --log-file log.txt src/ out"),
+        ["log.txt", "out", "out/tmp", "/work/repo/old"]
+    );
+    assert_eq!(
+        raws("rsync -a --exclude target --no-perms src/ out"),
+        ["out"]
+    );
+    none("rsync tests");
+    none("rsync --exclude '.git*'");
+}
+
+#[test]
+fn rsync_with_a_remote_place_a_program_or_an_unknown_option_is_unknown() {
+    for command in [
+        "rsync -a src/ host:out",
+        "rsync -a host::module/ out",
+        "rsync -a rsync://host/module/ out",
+        "rsync -e ssh src/ out",
+        "rsync -ae ssh src/ out",
+        "rsync --rsh=ssh src/ out",
+        "rsync --rsync-path 'sudo rsync' src/ out",
+        "rsync --read-batch=batch out",
+        "rsync --unknown-option src/ out",
+        "rsync -Z src/ out",
+        "rsync --delete=yes src/ out",
+        "rsync src/ $DEST",
+    ] {
+        unknown(command);
+    }
+}
+
+#[test]
+fn dd_writes_its_output_file() {
+    assert_eq!(
+        raws("dd if=/dev/null of=tests/fee_test.rs"),
+        ["tests/fee_test.rs"]
+    );
+    assert_eq!(raws("dd if=a.bin of=b.bin bs=4k conv=notrunc"), ["b.bin"]);
+    none("dd if=a.bin bs=1 count=4");
+    for command in [
+        "dd if=a.bin of=$OUT",
+        "dd if=a.bin -o b.bin",
+        "dd if=a.bin w=b.bin",
+    ] {
+        unknown(command);
+    }
+}
+
+#[test]
+fn setfacl_writes_each_file() {
+    assert_eq!(raws("setfacl -R -m u:nobody:--- tests"), ["tests"]);
+    assert_eq!(raws("setfacl -bn tests src/a.rs"), ["tests", "src/a.rs"]);
+    assert_eq!(raws("setfacl --set=u::r -- -a"), ["-a"]);
+    assert_eq!(raws("setfacl -Mrules.acl tests"), ["tests"]);
+    for command in [
+        "setfacl --restore=acl.txt",
+        "setfacl -Z tests",
+        "setfacl -m u::r $FILE",
+    ] {
+        unknown(command);
+    }
+}

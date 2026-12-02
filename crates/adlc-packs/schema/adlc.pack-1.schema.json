@@ -9,6 +9,18 @@
     "id": { "type": "string", "minLength": 1 },
     "files": { "$ref": "#/$defs/globs" },
     "testFiles": { "$ref": "#/$defs/globs" },
+    "testModules": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["files", "item", "attributeItem", "attribute"],
+      "properties": {
+        "files": { "$ref": "#/$defs/globs" },
+        "item": { "type": "string", "minLength": 1 },
+        "attributeItem": { "type": "string", "minLength": 1 },
+        "attribute": { "type": "string", "minLength": 1 },
+        "excludeAttributes": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    },
     "testFocusSkipMarkers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "mutation": {
       "type": "object",
