@@ -1799,7 +1799,7 @@ A deadline cut returns one of two results:
   The core returns a counted `not-ready` refusal that names the test. It asks the builder to split or simplify the test.
 - **Progress.** In every other case, the cut returns progress and asks the builder to call done again.
 
-The run remembers each clean file by the digest of its bytes, the lint assets and the binary version. The core checks a
+The run remembers each clean file by the digest of its bytes, the lint assets and the build identity. The core checks a
 file again when the file is edited or the key changes.
 
 Lint checks the deadline before each file, document, rule, linter preparation and lint file read. A call can record at
@@ -1958,7 +1958,9 @@ that limit.
 `result.json` saves `baselineMs` under the same cache key as the outcomes, before mutants run. So later `done` calls
 reuse the unchanged passing baseline and give mutants nearly the whole budget. The cache key includes:
 
-- the binary version,
+- the build identity of the binary: its crate version with the build commit, or with a hash of the running binary when
+  the build has no commit. A release build sets the commit in `ADLC_BUILD_COMMIT`. The crate version alone is never the
+  identity,
 - the source snapshot,
 - the selected test command (§11.1),
 - the pack assets.
@@ -2109,7 +2111,7 @@ Each attempted mutant records `tests` (`related` or `selected`) and the command 
 
 When the cache key changes, a `killed` outcome from the saved result carries over only when all of these hold:
 
-- The binary version, the selected test command and the pack assets are the same.
+- The build identity, the selected test command and the pack assets are the same.
 - The snapshot of every Git-visible file is the same, with the run base and file modes. The snapshot leaves out pack
   test files and the run's `mutation.json`. So the mutated file is unchanged too.
 - Every test file in the saved snapshot still exists, with the same bytes. New test files may be added.
@@ -2203,8 +2205,12 @@ The summary, `status` (`mutation`) and the passing statement's `mutation` eviden
 | `selected` | The mutants generated |
 | `run` | The mutants attempted in this call |
 | `carriedOver` | The mutants carried over |
+| `cached` | The mutants finished by an earlier call of the same build and run, which this call reused |
 | `skipped` | The files skipped, by reason |
 | `ms` | Time spent in this step across calls, including a call that only reads a complete saved result |
+
+When no mutant is pending, `run` + `carriedOver` + `cached` = `selected`. A result saved by a different build is never
+reused or counted as `cached`: a new build starts a fresh run.
 
 Only a passing statement carries the evidence, from this call's totals. The cost rules do not change the hard deadline,
 the per-mutant limit or the `not-ready` progress rules. A carried mutant counts as finished before the call, not as
