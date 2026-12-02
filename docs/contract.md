@@ -10814,8 +10814,7 @@ for other repository keys.
 
 Each active pack is named in the closing statement, with the digest of its data (§9.2, "Rule pack evidence").
 
-Team prose stays in `REVIEW.md`. It goes to the planner, the builder and the reviewers for the directories that a
-change touches.
+Team prose stays in `REVIEW.md`. The rules are in "Team rules" below.
 
 The built-in accessibility pack is prose only. The core appends it only to accessibility system instructions. Its
 reference is WCAG 2.2 AA. It covers:
@@ -10830,6 +10829,43 @@ reference is WCAG 2.2 AA. It covers:
 - heading order;
 - reduced motion;
 - target size.
+
+#### Team rules
+
+Team rules are the prose in `REVIEW.md` files and the files that they import. The core reads them from the run's base
+commit only. A change never changes the rules that plan, build or review it. This holds for edits in the working tree,
+edits on the branch and new files.
+
+| Role | Rule files | Where the role gets them |
+|---|---|---|
+| Reviewers | The `REVIEW.md` in each ancestor folder of a changed path | The review packet's `guides`, by path |
+| Planner and builder | Every `REVIEW.md` in the base | `team-rules.md` in the run's state folder |
+
+- The planner and the builder start before the changed paths are known, so they get every `REVIEW.md`.
+- The core writes `team-rules.md` from the base each time it dispatches the planner or the builder. The last line
+  of the brief names the file: ``Team rules (run base): `<path>`.``
+- The file names the base commit. It says that edits in the working tree or on the branch do not apply.
+- If the core cannot read the base, it refuses the dispatch with `state-io`. It never falls back to the working tree.
+
+Imports:
+
+- A word `@<path>.md` outside code spans and fenced code blocks imports that file. Mail addresses are not imports.
+- The path is relative to the folder of the file that holds the word.
+- An imported file can import more files. The core reads each file once.
+- The core reads each import from the base commit, like the rule files.
+- One set of rules imports at most 8 files and at most 150 KB of imported text.
+- A path must stay inside the repository. The core skips an absolute path, a `~` path and a path that goes above
+  the repository root.
+- The core never follows a symlink. It skips a symlinked `REVIEW.md`, a symlinked import and a path through a
+  symlinked folder.
+- The core never imports a path that the read rules block: `.adlc/`, `.git/` and the names of the secret file name
+  rules (§11.3, "Secret file names"). The list is `BLOCKED_READS` in [`rules.rs`](../crates/adlc-review/src/rules.rs).
+- The core skips a file that is not UTF-8 text.
+
+A skipped rule file or import gets one notice line, which names the file and the reason. A skip never blocks a review.
+The review packet lists the notices in `ruleNotices`, and leaves the field out when there are none. `team-rules.md`
+lists them under `## Notices`. The cases are in
+[`team-rules.jsonl`](../conformance/vectors/review/team-rules.jsonl).
 
 ### 11.3 Lint rules
 

@@ -20,12 +20,15 @@ pub struct Dispatch {
     pub input: Option<DispatchInput>,
 }
 
-/// The brief's template, a context line before it, and the owner's title rule.
+/// The brief's template, a context line before it, the owner's title rule and
+/// the team rules line after it.
 #[derive(Clone, Copy)]
 pub(crate) struct BriefText<'a> {
     pub template: &'a str,
     pub context: &'a str,
     pub title_rule: &'a str,
+    /// Never cut: the request makes room for it.
+    pub rules: &'a str,
 }
 
 impl Dispatch {
@@ -45,6 +48,7 @@ impl Dispatch {
             template: self.brief,
             context: "",
             title_rule: "",
+            rules: "",
         };
         self.brief_with_context(run, request, request_file, ticket_shape, text)
     }
@@ -61,6 +65,7 @@ impl Dispatch {
             template,
             context,
             title_rule,
+            rules,
         } = text;
         let (label, request, request_file) = self
             .input
@@ -80,7 +85,11 @@ impl Dispatch {
                 .map(|part| part.replace("{request}", request))
                 .collect::<Vec<_>>()
                 .join(ticket_shape);
-            format!("{context}{brief}")
+            if rules.is_empty() {
+                format!("{context}{brief}")
+            } else {
+                format!("{context}{}\n{rules}", brief.trim_end())
+            }
         };
         let full = render(request);
         let limit = MAX_BRIEF_WORDS;
@@ -111,6 +120,11 @@ impl Dispatch {
         let (request, count) = word_prefix(request, budget);
         render(&format!("{request}\n{}", marker(count))) + &suffix
     }
+}
+
+/// The brief line that names the team rules file of the run base (contract 11.2).
+pub(crate) fn team_rules_line(path: &Path) -> String {
+    format!("Team rules (run base): `{}`.", path.display())
 }
 
 /// The most words an instruction may have (contract 6).
@@ -889,6 +903,7 @@ mod tests {
                     template: &template,
                     context: "",
                     title_rule: &rule,
+                    rules: "",
                 },
             );
             assert!(word_count(&brief) <= MAX_BRIEF_WORDS, "{filler}: {brief}");

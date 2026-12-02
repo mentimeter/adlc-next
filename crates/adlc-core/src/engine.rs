@@ -4273,6 +4273,16 @@ impl Engine {
         let dispatch = dispatch.filter(|d| {
             !nothing_to_relay && !eval_approved && (!owner_waits || d.role != "planner")
         });
+        // The planner and the builder get team rules from the run base only. A
+        // builder that continues in its own session keeps the file its dispatch named.
+        let team_rules = if dispatch
+            .as_ref()
+            .is_some_and(|d| matches!(d.role.as_str(), "planner" | "builder"))
+        {
+            team_rules_line(&repo.top, &state_dir)?
+        } else {
+            String::new()
+        };
         let dispatch = if st.builder.as_deref() == Some(st.session.as_str()) {
             instruction = if st.questions.is_empty() && st.waiting_for == WaitingFor::Agent {
                 crate::build_steps::builder_packet(
@@ -4393,6 +4403,7 @@ impl Engine {
                             template: &template,
                             context: &links,
                             title_rule,
+                            rules: &team_rules,
                         },
                     )
                 } else if let Some(reference) =
@@ -4410,6 +4421,7 @@ impl Engine {
                             template: &template,
                             context: &crate::planning::eval_issue_context(&reference.label()),
                             title_rule,
+                            rules: &team_rules,
                         },
                     )
                 } else if !links.is_empty() {
@@ -4423,6 +4435,7 @@ impl Engine {
                             template: &template,
                             context: &links,
                             title_rule,
+                            rules: &team_rules,
                         },
                     )
                 } else {
@@ -4435,6 +4448,7 @@ impl Engine {
                             template: &template,
                             context: "",
                             title_rule,
+                            rules: &team_rules,
                         },
                     )
                 };
@@ -4954,6 +4968,19 @@ fn new_run_dir(common_dir: &Path) -> Result<(String, PathBuf), Refusal> {
         "Could not find a free run id after 8 tries.",
         "Repeat the request. If it fails again, tell the owner.",
     ))
+}
+
+/// Write the run base's team rules for the planner and the builder, and return
+/// the brief line that names the file. Refuses when the base cannot be read.
+fn team_rules_line(top: &Path, state_dir: &Path) -> Result<String, Refusal> {
+    let path = adlc_review::rules::write_for_roles(top, state_dir).map_err(|message| {
+        Refusal::new(
+            "state-io",
+            message,
+            "Check that the run base commit is in the repository, then call next again.",
+        )
+    })?;
+    Ok(crate::steps::team_rules_line(&path))
 }
 
 fn state_io(path: &Path, error: &io::Error) -> Refusal {
