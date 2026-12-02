@@ -1186,6 +1186,12 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "evidence/mirror-branch.jsonl",
+        id_prefix: "mirror-branch.",
+        fields: &[req("branch", Ty::NonEmptyStr), req("expect", Ty::Bool)],
+        check: |_| Ok(()),
+    },
+    Spec {
         file: "evidence/refreeze.jsonl",
         id_prefix: "refreeze.",
         fields: &[

@@ -188,7 +188,13 @@ run adds extra checks.
 
 ## 5. Ask for a change
 
-Make a new branch. Do not work on the default branch. Then, in OpenCode, type:
+Make a new branch. Do not work on the default branch.
+
+- Do not name the branch `adlc` or put it under `adlc/`. Those names belong to the
+  [branch mirror](contract.md#the-branch-mirror), so `start` can refuse on them.
+- Use a full clone. In a shallow clone, run `git fetch --unshallow origin` first.
+
+Then, in OpenCode, type:
 
 ```text
 /adlc-next <request>
