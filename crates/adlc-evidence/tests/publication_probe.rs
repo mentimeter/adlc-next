@@ -562,9 +562,10 @@ fn a_kept_probe_ref_is_updated_by_the_next_probe_and_never_doubled() {
         return;
     };
     // Like a proxy that refuses deletes: origin takes the ref and keeps it.
+    // A delete has an all-zero new id; match only that, never a real id that starts with 0.
     write_executable(
         &remote.join("hooks/pre-receive"),
-        "#!/bin/sh\nwhile read old new name; do\n  case \"$new\" in\n    0*) echo \"synthetic policy: no deletes\" >&2; exit 1 ;;\n  esac\ndone\n",
+        "#!/bin/sh\nwhile read old new name; do\n  case \"$new\" in\n    *[!0]*) ;;\n    *) echo \"synthetic policy: no deletes\" >&2; exit 1 ;;\n  esac\ndone\n",
         0o755,
     );
     for round in 0..3 {
