@@ -218,8 +218,17 @@ fn verify_scoped(
                 .grant
                 .as_deref()
                 .map_or_else(String::new, |id| format!(", grant {}", report::name(id)));
+            let reason = decision
+                .reason
+                .as_deref()
+                .map_or_else(String::new, |reason| {
+                    format!(
+                        ". Reason: {}",
+                        report::quoted(&input.secret.scrub(reason), 200)
+                    )
+                });
             text.push_str(&format!(
-                "Decided by the human gate policy ({}{under}): {} for {}: {}\n",
+                "Decided by the human gate policy ({}{under}): {} for {}: {}{reason}\n",
                 report::name(&decision.approver),
                 report::name(&decision.gate),
                 report::name(&decision.question),
@@ -231,14 +240,14 @@ fn verify_scoped(
         text.push_str("Plan approved by the express lane; no person approved the plan.\n");
     }
     for waiver in &waived {
+        let by = match &waiver.grant {
+            _ if eval_seen => "the eval policy".to_string(),
+            Some(id) => format!("the human gate policy (model, grant {})", report::name(id)),
+            None => "a person".to_string(),
+        };
         text.push_str(&format!(
-            "Step {} did not run; {} waived it. Reason: {}\n",
+            "Step {} did not run; {by} waived it. Reason: {}\n",
             report::name(&waiver.step),
-            if eval_seen {
-                "the eval policy"
-            } else {
-                "a person"
-            },
             report::quoted(&input.secret.scrub(&waiver.reason), 200)
         ));
     }
@@ -246,8 +255,30 @@ fn verify_scoped(
         text.push_str("Plan approved before approvals recorded the Appendix checks; the gate did not compare them with the approved checks.\n");
     }
     for reason in &refrozen {
+        // A re-freeze that the policy confirmed has both stages in the gate-record: the
+        // unlock with the reason that the evidence records, and an accept.
+        let by_policy = gate_record.as_ref().is_some_and(|record| {
+            let stage = |question: &str| {
+                record
+                    .decisions
+                    .iter()
+                    .any(|decision| decision.question == question)
+            };
+            record.decisions.iter().any(|decision| {
+                decision.question == adlc_signals::gates::REFREEZE_UNLOCK
+                    && decision
+                        .reason
+                        .as_deref()
+                        .is_some_and(|text| input.secret.scrub(text) == *reason)
+            }) && stage(adlc_signals::gates::REFREEZE_ACCEPT)
+        });
         text.push_str(&format!(
-            "Frozen tests changed at build with the owner's confirmation. Reason: {}\n",
+            "Frozen tests changed at build with {}. Reason: {}\n",
+            if by_policy {
+                "the human gate policy's confirmation"
+            } else {
+                "the owner's confirmation"
+            },
             report::quoted(reason, 200)
         ));
     }

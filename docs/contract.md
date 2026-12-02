@@ -1851,7 +1851,9 @@ A frozen test can be wrong, for example when it fails because its fixture did no
 fix the test at `build`, without stopping the run. This works only in a run that froze its tests at `test-first`. A run
 with `base-proof` refuses `refreeze-unavailable`; the owner stops it and starts a new one.
 
-The fix takes two owner confirmations, both with `confirm` kind `refreeze-tests` (§7.2):
+The fix takes two owner confirmations, both with `confirm` kind `refreeze-tests` (§7.2). Under a person's grant that
+opens `refreeze` (§12), the human gate policy can confirm a stage instead of the owner (§7.2, "Decisions after the
+plan"):
 
 1. **Unlock.** The request has a reason and `params.files`, the frozen test files to change. Each file must be a frozen
    test, not the config or the ticket. The page shows the files and the reason. After the owner confirms, the guard
@@ -2532,6 +2534,9 @@ At either handover, the owner can also end the wait without a stop:
 Only the owner makes these decisions, on the core's confirmation page (`confirm` kind `review-handover`, §7.2). An
 agent's `answer` of `accept` or `restart` refuses `person-answer-required`. Its next action names the page. The
 question options stay `another round` and `stop`, or `stop`, because the agent can relay only those.
+
+Under a person's grant that opens `reviewDecision` (§12), the human gate policy can also accept a review at its rounds
+limit. It never accepts a stop-only handover and never restarts a review (§7.2, "Decisions after the plan").
 
 #### Review: duplicate findings
 
@@ -3721,7 +3726,8 @@ even when the owner then cancels approval. It is not part of the statement.
 #### Waive a step that did not run
 
 `adlc-next approve [--run ID] --waive <step>`, typed in a terminal, waives a step that did not run. Only a person can
-waive a step. The shell guard denies the command to agents, as it denies `approve`.
+waive a step from the terminal. The shell guard denies the command to agents, as it denies `approve`. Under a person's
+grant, the human gate policy can also waive a step (§7.2, "Decisions after the plan").
 
 - It shows the step and the reason of its latest `not-run` statement. It asks the owner to type `waive`.
 - It then writes a `not-run-waiver` statement with `Adlc-Actor: person` and `Adlc-Approval-Source: terminal` (§9.3).
@@ -5142,14 +5148,17 @@ Settings:
 With a `humanGates` section at the run's base (§12), the human gate policy settles some owner questions by rules. It
 uses the same settlement loop as eval mode (§7.5), with `by: policy`.
 
-| Question | Human gate | What the policy does when the gate is `policy` |
+| Question | Human gate | What the rules choose when the policy settles the gate |
 |---|---|---|
-| A planner question (`D<n>`) | `questions` | Takes the recommendation. Only questions that qualify for away answers qualify |
-| A handover (`handover-<step>`) | `handover` | Answers `retry`, or `another round` at a review rounds limit. Once for each handover id |
-| Plan approval | `planApproval.<signal>` | Approves the plan (§6, "`plan-approval`: human gate policy") |
+| A planner question (`D<n>`) | `questions` | Take the recommendation. Only questions that qualify for away answers qualify |
+| A handover (`handover-<step>`) | `handover` | Answer `retry`, or `another round` at a review rounds limit. Once for each handover id |
+| Plan approval | `planApproval.<signal>` | Approve the plan (§6, "`plan-approval`: human gate policy") |
+| A step that did not run (`not-run-<step>`) | `waiver` or `waiverNotBuilt` | Answer `continue` and waive the step ("Decisions after the plan" below) |
+| A review handover (`handover-review`, `handover-second-opinion`) | `reviewDecision` | Answer `accept` at a rounds limit ("Decisions after the plan" below) |
+| A `refreeze-tests` confirmation | `refreeze` | Confirm the stage ("Decisions after the plan" below) |
 
-- Every other question stays with a person. The policy never answers `accept`, `restart` or `stop`, and never waives
-  a step.
+- Every other question stays with a person. The policy never answers `restart` or `stop`. It answers `accept` and
+  waives a step only under a person's grant.
 - A gate whose value is `grant` needs a person, unless the run holds a valid grant that names it (§12, "Run
   grants"). Then the rules settle it as a `policy` gate, and the model approver must also approve it (see "The model
   approver" below).
@@ -5171,6 +5180,31 @@ uses the same settlement loop as eval mode (§7.5), with `by: policy`.
 - The `pull-request` step tells the agent to add a "Decided without you" section to the pull request description,
   with the same list.
 
+#### Decisions after the plan
+
+The floor gates `waiver`, `waiverNotBuilt`, `reviewDecision` and `refreeze` cover decisions that come after the plan.
+Each is `person` until the run base names it (§12). Even then, only a person's grant opens it: the rules, then the
+model approver. [`settles_decision`](../crates/adlc-signals/src/gates.rs) holds the rule that the core and the gate
+share.
+
+- A decision after the plan needs a person when the run changes the trust root or the gate policy: the signals
+  `trust-root-change` or `gate-policy-change`, a `floorPaths` entry of the base, or a change under `.adlc/` outside the
+  run's own folder. An unreadable signal file also needs a person.
+- The model approver's packet holds the decision and its reason. On `approve`, the decision logs `policy-decision` with
+  `reason`, `approver: "model"` and `grant`. Its `automated` entry and its `gate-record` decision carry the same
+  `reason`.
+
+| Decision | What the rules choose | What the core writes |
+|---|---|---|
+| A waiver | `continue` to `not-run-<step>`, for a waivable step whose latest statement is `not-run` and has no waiver | A `not-run-waiver` statement with `Adlc-Actor: policy` and `Adlc-Approver: model` (§9.3). The log gets `not-run-waived` with `by: "policy"`, `approver` and `grant` |
+| A review decision | `accept` at `handover-review` or `handover-second-opinion`, only at a rounds limit that the `handover` gate no longer settles: its round is used, or it is not `policy` | The step passes as after the owner's `accept` (§6, "Review: rounds") |
+| A re-freeze | The stage of a `refreeze-tests` request that passed the core's own checks (§6, "Re-freezing at build") | The confirmed stage, with no page. The answer is `unlock` to `refreeze-unlock` or `accept` to `refreeze-accept` |
+
+- A waiver uses `waiverNotBuilt` only when this version does not build the step and the `not-run` reason is the core's
+  own text for it ([`waiver_gate`](../crates/adlc-signals/src/gates.rs)). Every other waiver uses `waiver`.
+- A stop-only review handover, such as a dismissed high finding, stays with a person.
+- A re-freeze request that the model approver does not approve gets the owner's page, as without a policy.
+
 #### The model approver
 
 The **model approver** is the packet-only `approver` role (§7.4). The rules come first. The model approver decides only
@@ -5190,6 +5224,7 @@ names who approves each human gate: `rules`, `model` or `person`.
   the model's text. An escalation is final: the core does not ask the model approver about that question again.
 - Only `done` asks the model approver, within the 120-second owner-call deadline of eval mode (§7.5). A `done` that
   the run refuses with `waiting-for-owner` still asks it. Other requests leave the question open for the next `done`.
+  The one exception is a `refreeze-tests` confirmation request, which asks it at once, within the same deadline.
   `onPersonNeeded: stop` waits only while the first open question waits for the model approver.
 - When no time is left in that deadline, the core does not call. The question waits for the next `done`.
 - In a plan approval that the model approved, each gate keeps its own approver in the decisions and the
@@ -9416,7 +9451,8 @@ it.
 The chain can also hold a statement of step `visual-check` from the opt-in pack of §11.2, "Visual-check pack". The gate
 accepts it but never requires it.
 
-A `not-run-waiver` statement records that a person waived a checked step that did not run (§7.1).
+A `not-run-waiver` statement records that a person, or the human gate policy under a person's grant, waived a checked
+step that did not run (§7.1, §7.2).
 
 - Its result is `pass`. It never makes the waived step pass.
 - Its only evidence entry is `{name: "waived:<step>", digest: <SHA-256 of the waived statement's stored bytes>}`.
@@ -9947,8 +9983,13 @@ committer email is in the organisation's email domain. The project stores no key
 A `not-run-waiver` carries `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. The owner's signer signs it, as
 for plan approval.
 
-- The core refuses to write a waiver with any other actor, except `eval` in an eval run.
-- A waiver without exactly one `person` actor is evidence only (`waiver-not-by-person`).
+- The core refuses to write a waiver with any other actor, except `eval` in an eval run and `policy` with
+  `Adlc-Approver: model`.
+- A waiver without exactly one `person` actor is evidence only (`waiver-not-by-person`), unless the verifier allows
+  policy waivers. The gate allows them only when the trusted base and the run's valid grant open `waiver` or
+  `waiverNotBuilt` (§10, "Waived steps").
+- A policy waiver (§7.2, "Decisions after the plan") carries `Adlc-Actor: policy` and `Adlc-Approver: model`, with no
+  approval source. The run's signer signs it.
 - An express or run waiver does not exist. The express lane never waives a step.
 
 A policy approval (§6) carries `Adlc-Actor: policy`, then `Adlc-Approver: rules` or `Adlc-Approver: model`, before
@@ -10531,6 +10572,9 @@ The gate checks each decision of the human gate policy (§12) against the effect
   decision of a `grant` gate must name the run's valid grant, and the grant must name the gate.
 - The approver `model` counts only for a `grant` gate that the run's valid grant opens. It never counts for a gate
   that the rules settle alone.
+- A decision on `waiver`, `waiverNotBuilt`, `reviewDecision` or `refreeze` needs the approver `model`, the run's valid
+  grant, a grant that opens the gate and an answer that the gate covers (§7.2, "Decisions after the plan"). The gate's
+  signals must hold neither `trust-root-change` nor `gate-policy-change`.
 
 A violation fails the check in `warn` and in `enforce`. The finding names the human gate and ends with "a person must
 decide in a new run", or "a person must approve the plan in a new run" for an approval. When a `paths` entry caps the
@@ -10549,7 +10593,8 @@ Decided by the human gate policy (`rules`): `planApproval.unclear-request` for `
 ```
 
 With a grant decision, the counts end with `, <n> under grant <id>`, and the decision's line names its approver and
-the grant: ``Decided by the human gate policy (`model`, grant `<id>`): …``.
+the grant: ``Decided by the human gate policy (`model`, grant `<id>`): …``. A decision with a `reason` adds
+``. Reason: `<reason>` `` to its line.
 
 #### Run grants at the gate
 
@@ -10611,6 +10656,9 @@ hold:
 - It binds the stored bytes of that latest `not-run` statement.
 - Its signature outcome is `certified` and its actor is `person`. In an eval chain that the gate accepts, its outcome is
   `eval`.
+- A policy waiver has the outcome `certified`, `Adlc-Approver: model` and a `gate-record` decision `continue` to
+  `not-run-<step>`. That decision names the step's waiver gate and passes the checks of "Human gate decisions" above.
+  A policy waiver that fails this is a violation.
 - The waiver and the waived statement name a commit in the pull request's history. The base counts, as for plan
   approval.
 
@@ -10620,6 +10668,10 @@ it. The finding names `adlc-next approve --waive <step>`. A waived step adds a l
 ```text
 Step `review` did not run; a person waived it. Reason: `…`
 ```
+
+For a policy waiver, the line names ``the human gate policy (model, grant `<id>`)`` in place of `a person`. A re-freeze
+whose two stages the policy confirmed names ``the human gate policy's confirmation`` in place of ``the owner's
+confirmation``.
 
 A later statement of the same step replaces the waived one. So a waiver never hides a later `fail`. The
 [gate tests](../crates/adlc-gate/tests/gate.rs) cover each case.
@@ -12529,7 +12581,8 @@ In a run that holds a grant, the policy settles a human gate when its value is `
 it: the rules first, as for a `policy` gate, then the model approver (§7.2, "The model approver"). The core checks the grant again before each decision, at
 the current time. A grant that no longer holds opens nothing. The run base's `max`, the organisation `max` and the
 `paths` caps apply first, so a grant never opens a gate whose value is `person`. The policy settles only questions,
-handovers and plan approvals. A grant does not waive a step or decide another floor gate in this version.
+handovers and plan approvals, and under a person's grant the decisions after the plan: waivers, review decisions and
+re-freezes (§7.2, "Decisions after the plan"). A grant does not decide `trustRoot` in this version.
 
 The `grants.*` [vectors](../conformance/vectors/signals/grants.jsonl) pin which gate a grant opens, and when a grant
 binds: the expiry, the repository, the request, the listed keys and the personal level.

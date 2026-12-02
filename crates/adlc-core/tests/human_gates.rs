@@ -700,3 +700,328 @@ fn a_mixed_plan_names_the_approver_of_each_gate() {
     assert_eq!(approver("planApproval.sensitive-code"), "model");
     assert_eq!(stub.requests().len(), 1);
 }
+
+/// Opens `question` in the run's state, as the core does when it asks the owner.
+fn open_question(model: &Model, run: &str, question: Value) {
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved["questions"] = json!([question]);
+    saved["waiting_for"] = json!("owner");
+    std::fs::write(&path, saved.to_string()).unwrap();
+    // The run's signals, as the core saves them once it computed them, with the run's
+    // steps unchanged.
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let table: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("step-table.json")).unwrap()).unwrap();
+    std::fs::write(
+        dir.join("signals.json"),
+        json!({
+            "base":null,
+            "signals":[{"id":"sensitive-code","from":"request","reason":"Synthetic signal"}],
+            "steps":table["steps"],"notRun":[],"reviewers":[],"size":"small"
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+/// Records a `not-run` statement for `mutation` and opens its question.
+fn not_run_mutation(model: &Model, run: &str) {
+    adlc_evidence::not_run(&adlc_evidence::NotRun {
+        repo: &model.repo,
+        ticket: run,
+        step: "mutation",
+        reason: "No mutants on changed lines: synthetic",
+        signals: &["sensitive-code".into()],
+        signer: &adlc_evidence::Signer::Unsigned,
+    })
+    .unwrap();
+    open_question(
+        model,
+        run,
+        json!({"id":"not-run-mutation","text":"No mutants on changed lines: synthetic. Continue without it, or stop the run?","options":["continue","stop"]}),
+    );
+}
+
+/// The actor and approver of the run's latest waiver statement, if any.
+fn waiver_actor(repo: &Path, run: &str) -> Option<(String, Option<&'static str>)> {
+    let (commit, _) = adlc_evidence::read_chain(repo, run)
+        .unwrap()
+        .into_iter()
+        .rfind(|(_, bytes)| {
+            serde_json::from_slice::<Value>(bytes).unwrap()["predicate"]["step"]
+                == adlc_evidence::WAIVER_STEP
+        })?;
+    Some((
+        adlc_evidence::actor(repo, &commit).unwrap(),
+        adlc_evidence::approver(repo, &commit)
+            .unwrap()
+            .map(|approver| approver.as_str()),
+    ))
+}
+
+#[test]
+fn rules_then_model_waive_a_step_under_a_grant_that_opens_waiver() {
+    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
+    let Some((mut model, run, _keys)) =
+        granted("approver-waiver", ALL_GATES, approver_models(), &stub)
+    else {
+        return;
+    };
+    not_run_mutation(&model, &run);
+    let reply = model.one(Call::send("done"));
+    assert!(reply["questions"].is_null(), "{reply}");
+    assert_eq!(
+        waiver_actor(&model.repo, &run),
+        Some(("policy".into(), Some("model")))
+    );
+    // One packet-only call that names the step and its not-run reason.
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 1);
+    let text = requests[0].body.clone();
+    assert!(text.contains("not-run-mutation"), "{text}");
+    assert!(text.contains("No mutants on changed lines"), "{text}");
+    let log = model.log(&run);
+    let waived = log.iter().find(|e| e["event"] == "not-run-waived").unwrap();
+    assert_eq!(waived["by"], "policy", "{waived}");
+    assert_eq!(waived["approver"], "model", "{waived}");
+    assert!(waived["grant"].is_string(), "{waived}");
+    let status = model.one(Call::send("status"));
+    let decision = status["automated"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["question"] == "not-run-mutation")
+        .unwrap_or_else(|| panic!("{status}"))
+        .clone();
+    assert_eq!(decision["gate"], "waiver", "{status}");
+    assert_eq!(decision["answer"], "continue", "{status}");
+    assert_eq!(decision["approver"], "model", "{status}");
+    assert_eq!(decision["grant"], waived["grant"], "{status}");
+    assert_eq!(
+        decision["reason"], "No mutants on changed lines: synthetic",
+        "{status}"
+    );
+}
+
+#[test]
+fn any_doubt_keeps_a_waiver_with_a_person() {
+    for (label, scope, escalate, floor_change) in [
+        // The model approver escalates: a person decides, with no waiver.
+        ("waiver-escalates", ALL_GATES.to_vec(), true, false),
+        // The grant does not name the waiver gate: no model call.
+        (
+            "waiver-out-of-scope",
+            vec!["planApproval.sensitive-code"],
+            false,
+            false,
+        ),
+        // A change under `.adlc/` outside the run's folder keeps every decision after
+        // the plan with a person: no model call.
+        ("waiver-config-change", ALL_GATES.to_vec(), false, true),
+    ] {
+        let answer = if escalate { "escalate" } else { "approve" };
+        let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":answer}))]);
+        let Some((mut model, run, _keys)) = granted(label, &scope, approver_models(), &stub) else {
+            return;
+        };
+        if floor_change {
+            std::fs::write(model.repo.join(".adlc/extra.json"), "{}\n").unwrap();
+            git(&model.repo, &["add", "--", ".adlc/extra.json"]);
+            git(
+                &model.repo,
+                &["commit", "-q", "--no-gpg-sign", "-m", "Config"],
+            );
+        }
+        not_run_mutation(&model, &run);
+        model.one(Call::send("done"));
+        let status = model.one(Call::send("status"));
+        assert_eq!(status["waitingFor"], "owner", "{label}: {status}");
+        assert_eq!(waiver_actor(&model.repo, &run), None, "{label}");
+        let log = model.log(&run);
+        assert!(
+            !log.iter().any(|e| e["event"] == "not-run-waived"),
+            "{label}"
+        );
+        if escalate {
+            let escalated = log
+                .iter()
+                .find(|e| e["event"] == "policy-escalated")
+                .unwrap_or_else(|| panic!("{label}: no escalation"));
+            assert_eq!(escalated["gates"], json!(["waiver"]), "{label}");
+            assert_eq!(escalated["question"], "not-run-mutation", "{label}");
+        } else {
+            assert!(stub.requests().is_empty(), "{label}");
+        }
+    }
+}
+
+/// A review state that waits for the owner at its rounds limit, or after a dismissed
+/// high finding when `stop_only`.
+fn review_waits(model: &Model, run: &str, stop_only: bool) {
+    let head = git(&model.repo, &["rev-parse", "HEAD"]).trim().to_string();
+    let mut review = json!({
+        "schema":"adlc.review-state/1","round":2,"limit":2,"phase":"owner","from":head,"to":head,
+        "documents_from":head,"snapshot_commit":null,"reviewers":["correctness"],"may_write":[],
+        "frozen":[],"results":[],"history":[],"verdicts":[],"follow_ups":[],"confirmed":[],
+        "evidence":[],"owner_reason":"Review reached its rounds limit with open findings."
+    });
+    if !stop_only {
+        review["rounds_limit_from"] = json!(head);
+    }
+    std::fs::write(
+        model
+            .repo
+            .join(format!(".git/adlc-next/runs/{run}/review.json")),
+        review.to_string(),
+    )
+    .unwrap();
+    let options = if stop_only {
+        json!(["stop"])
+    } else {
+        json!(["another round", "stop"])
+    };
+    // The low-risk `handover` gate already used its one round on this handover.
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved["answers"] =
+        json!([{"question":"handover-review","text":"another round","by":"policy","at":1}]);
+    std::fs::write(&path, saved.to_string()).unwrap();
+    let log = path.with_file_name("log.jsonl");
+    let mut text = std::fs::read_to_string(&log).unwrap();
+    text.push_str(&format!(
+        "{}\n",
+        json!({"ts":1,"event":"policy-decision","gate":"handover","question":"handover-review","answer":"another round","by":"policy","approver":"rules"})
+    ));
+    std::fs::write(&log, text).unwrap();
+    open_question(
+        model,
+        run,
+        json!({"id":"handover-review","text":"Review reached its rounds limit with open findings.","options":options}),
+    );
+}
+
+fn review_accepted(model: &Model, run: &str) -> bool {
+    let review: Value = serde_json::from_slice(
+        &std::fs::read(
+            model
+                .repo
+                .join(format!(".git/adlc-next/runs/{run}/review.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    review["accepted"] == true
+}
+
+#[test]
+fn rules_then_model_accept_a_review_at_its_rounds_limit_under_a_grant() {
+    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
+    let Some((mut model, run, _keys)) =
+        granted("approver-review", ALL_GATES, approver_models(), &stub)
+    else {
+        return;
+    };
+    review_waits(&model, &run, false);
+    let reply = model.one(Call::send("done"));
+    assert!(reply["questions"].is_null(), "{reply}");
+    assert!(review_accepted(&model, &run));
+    assert_eq!(stub.requests().len(), 1);
+    let status = model.one(Call::send("status"));
+    let automated = status["automated"].as_array().unwrap();
+    // The handover's earlier round keeps its own gate and approver.
+    let round = automated
+        .iter()
+        .find(|d| d["answer"] == "another round")
+        .unwrap_or_else(|| panic!("{status}"));
+    assert_eq!(round["gate"], "handover", "{status}");
+    assert_eq!(round["approver"], "rules", "{status}");
+    let decision = automated
+        .iter()
+        .find(|d| d["answer"] == "accept")
+        .unwrap_or_else(|| panic!("{status}"))
+        .clone();
+    assert_eq!(decision["question"], "handover-review", "{status}");
+    assert_eq!(decision["gate"], "reviewDecision", "{status}");
+    assert_eq!(decision["answer"], "accept", "{status}");
+    assert_eq!(decision["approver"], "model", "{status}");
+    assert!(decision["grant"].is_string(), "{status}");
+    assert!(
+        decision["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("rounds limit")),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_stop_only_review_handover_stays_with_a_person() {
+    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
+    let Some((mut model, run, _keys)) =
+        granted("approver-review-stop", ALL_GATES, approver_models(), &stub)
+    else {
+        return;
+    };
+    review_waits(&model, &run, true);
+    model.one(Call::send("done"));
+    let status = model.one(Call::send("status"));
+    assert_eq!(status["waitingFor"], "owner", "{status}");
+    assert!(!review_accepted(&model, &run));
+    assert!(stub.requests().is_empty());
+}
+
+#[test]
+fn an_escalated_review_decision_stays_with_a_person() {
+    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"escalate"}))]);
+    let Some((mut model, run, _keys)) = granted(
+        "approver-review-escalates",
+        ALL_GATES,
+        approver_models(),
+        &stub,
+    ) else {
+        return;
+    };
+    review_waits(&model, &run, false);
+    model.one(Call::send("done"));
+    let status = model.one(Call::send("status"));
+    assert_eq!(status["waitingFor"], "owner", "{status}");
+    assert!(!review_accepted(&model, &run));
+    let log = model.log(&run);
+    let escalated = log
+        .iter()
+        .find(|e| e["event"] == "policy-escalated")
+        .unwrap();
+    assert_eq!(escalated["gates"], json!(["reviewDecision"]), "{escalated}");
+    // An escalation is final for the question.
+    model.one(Call::send("done"));
+    assert_eq!(stub.requests().len(), 1);
+}
+
+#[test]
+fn a_refreeze_that_the_core_refuses_never_reaches_the_model_approver() {
+    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
+    let Some((mut model, run, _keys)) =
+        granted("approver-refreeze", ALL_GATES, approver_models(), &stub)
+    else {
+        return;
+    };
+    // The run is at `plan`, not at `build`: the core's own checks refuse both stages.
+    for request in [
+        json!({"kind":"refreeze-tests","params":{"files":["tests/expected.rs"]},"reason":"The fixture did not run."}),
+        json!({"kind":"refreeze-tests","reason":"Fixed the fixture."}),
+    ] {
+        let reply = model.one(Call::send_with("confirm", request.clone()));
+        assert_eq!(reply["ok"], false, "{request}: {reply}");
+    }
+    assert!(stub.requests().is_empty());
+    let log = model.log(&run);
+    assert!(
+        !log.iter()
+            .any(|e| e["event"] == "policy-decision" || e["event"] == "policy-escalated"),
+        "{log:?}"
+    );
+}

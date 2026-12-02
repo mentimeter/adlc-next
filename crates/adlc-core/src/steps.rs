@@ -693,6 +693,22 @@ mod tests {
     use super::*;
     use crate::testutil::temp_dir;
 
+    /// The gate takes a waiver as `waiverNotBuilt` only for a step outside
+    /// `adlc_signals::steps::BUILT`. So the binary's table never builds such a step.
+    #[test]
+    fn the_builtin_table_builds_no_step_outside_the_built_list() {
+        for step in builtin().ids() {
+            assert!(
+                !adlc_signals::steps::ORDER.contains(&step)
+                    || adlc_signals::steps::BUILT.contains(&step),
+                "{step} is built but missing from adlc_signals::steps::BUILT"
+            );
+        }
+        for step in adlc_evidence::WAIVABLE_STEPS {
+            assert!(adlc_signals::steps::BUILT.contains(step), "{step}");
+        }
+    }
+
     fn always_pass(_: &CheckCtx) -> Outcome {
         Outcome::Pass
     }

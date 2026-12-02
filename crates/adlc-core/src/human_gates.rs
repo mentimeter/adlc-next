@@ -5,7 +5,9 @@
 //! handover once and approves a plan, only where the run base's effective table lets
 //! the rules settle that gate, or the run's grant opens it (contract §12, "Run grants").
 //! Rules, then model: a decision that the grant opens also needs the model approver's
-//! `approve` ([`crate::approver`]). Every other question stays with a person.
+//! `approve` ([`crate::approver`]). Under a person's grant, the floor gates that the base
+//! config names also let the policy waive a step, accept a review at its rounds limit and
+//! confirm a re-freeze at build. Every other question stays with a person.
 use crate::{
     engine::Engine,
     git::Repo,
@@ -71,6 +73,47 @@ impl Policy {
             .allows_approval_with(gates, &self.changed, self.scope())
     }
 
+    /// Who settles a decision after the plan in this run: the policy `answer` to
+    /// `question` on the floor gate `gate`. Only the run's grant opens it, never in a run
+    /// that changes the trust root or the gate policy: its signals, the base's
+    /// `floorPaths` or a change under `.adlc/` outside the run's own folder. Any doubt,
+    /// such as an unreadable signal file, leaves it with a person.
+    pub(crate) fn settles_decision(
+        &self,
+        repo: &Repo,
+        st: &RunState,
+        gate: &str,
+        question: &str,
+        answer: &str,
+    ) -> Option<Settles> {
+        let own = format!(".adlc/changes/{}/", st.run);
+        if self.changed.iter().any(|path| {
+            (path.starts_with(".adlc/") && !path.starts_with(&own))
+                || self
+                    .table
+                    .floor_paths
+                    .iter()
+                    .any(|pattern| adlc_paths::glob::matches(pattern, path))
+        }) {
+            return None;
+        }
+        let signals = crate::signals::load(&state::run_dir(&repo.common_dir, &st.run))
+            .ok()??
+            .signals
+            .ids()
+            .iter()
+            .map(|id| adlc_signals::SignalId::parse(id))
+            .collect::<Option<Vec<_>>>()?;
+        self.table.settles_decision(
+            gate,
+            question,
+            answer,
+            &self.changed,
+            &signals,
+            self.scope(),
+        )
+    }
+
     /// The id of the grant that a decision on these gates uses, if the grant opens one.
     pub(crate) fn grant_for(&self, gates: &[String]) -> Option<&str> {
         let held = self.grant.as_ref()?;
@@ -97,11 +140,19 @@ fn is_retry(text: &str) -> bool {
 }
 
 /// The decisions the policy made in this run, in order (contract §7.2, `status`). A
-/// plan approval gives one entry for each of its gates.
+/// plan approval gives one entry for each of its gates. A decision after the plan also
+/// has `reason`: why it was needed.
 pub(crate) fn decisions(repo: &Repo, st: &RunState) -> Vec<Value> {
     let log = std::fs::read_to_string(state::run_dir(&repo.common_dir, &st.run).join("log.jsonl"))
         .unwrap_or_default();
-    type Logged = (String, String, Option<String>, Vec<&'static str>);
+    type Logged = (
+        String,
+        String,
+        Option<String>,
+        Vec<&'static str>,
+        Option<String>,
+        Option<String>,
+    );
     let gates: Vec<Logged> = log
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -112,6 +163,8 @@ pub(crate) fn decisions(repo: &Repo, st: &RunState) -> Vec<Value> {
                 event["gate"].as_str()?.to_owned(),
                 event["grant"].as_str().map(str::to_owned),
                 logged_approvers(&event),
+                event["reason"].as_str().map(str::to_owned),
+                event["answer"].as_str().map(str::to_owned),
             ))
         })
         .collect();
@@ -119,13 +172,27 @@ pub(crate) fn decisions(repo: &Repo, st: &RunState) -> Vec<Value> {
         .iter()
         .filter(|answer| answer.by == AnswerBy::Policy)
         .flat_map(|answer| {
-            let (gate, grant, approvers) = gates
+            // The latest logged decision on this question with this answer, so that a
+            // handover's `another round` and a later `accept` keep their own gates. A
+            // question such as a re-freeze stage can be decided more than once in a run.
+            let on_question = |(question, ..): &&Logged| *question == answer.question;
+            let (gate, grant, approvers, reason) = gates
                 .iter()
                 .rev()
-                .find(|(question, ..)| *question == answer.question)
-                .map_or(("unknown", None, &[][..]), |(_, gate, grant, approvers)| {
-                    (gate.as_str(), grant.as_deref(), approvers.as_slice())
-                });
+                .filter(on_question)
+                .find(|logged| logged.5.as_deref() == Some(answer.text.as_str()))
+                .or_else(|| gates.iter().rev().find(on_question))
+                .map_or(
+                    ("unknown", None, &[][..], None),
+                    |(_, gate, grant, approvers, reason, _)| {
+                        (
+                            gate.as_str(),
+                            grant.as_deref(),
+                            approvers.as_slice(),
+                            reason.as_deref(),
+                        )
+                    },
+                );
             gate.split(", ")
                 .enumerate()
                 .map(|(index, gate)| {
@@ -133,6 +200,9 @@ pub(crate) fn decisions(repo: &Repo, st: &RunState) -> Vec<Value> {
                     let mut decision = json!({"gate":gate,"question":answer.question,"answer":answer.text,"by":"policy","approver":approver,"at":answer.at});
                     if let Some(grant) = grant {
                         decision["grant"] = json!(grant);
+                    }
+                    if let Some(reason) = reason {
+                        decision["reason"] = json!(reason);
                     }
                     decision
                 })
@@ -200,6 +270,7 @@ pub(crate) fn record(repo: &Repo, st: &RunState) -> Option<adlc_signals::gates::
                 answer: decision["answer"].as_str().unwrap_or_default().into(),
                 approver: decision["approver"].as_str().unwrap_or(APPROVER).into(),
                 grant: decision["grant"].as_str().map(str::to_owned),
+                reason: decision["reason"].as_str().map(str::to_owned),
             })
             .collect(),
     })
@@ -299,6 +370,9 @@ struct PolicySettler<'a> {
     approver: adlc_evidence::Approver,
     /// The questions that wait for the model approver in a later `done`.
     pending: Vec<String>,
+    /// The floor gate and the reason of the decision after the plan that `choose`
+    /// returned, if it returned one.
+    floor: Option<(&'static str, String)>,
 }
 
 impl PolicySettler<'_> {
@@ -355,6 +429,63 @@ impl PolicySettler<'_> {
         })
     }
 
+    /// The waiver that the rules choose for `not-run-<step>`: `continue`, with a waiver of
+    /// the step's latest `not-run` statement. Only for a waivable step without a waiver,
+    /// and only when the run's grant opens the step's waiver gate. Returns the gate and
+    /// the `not-run` reason.
+    fn waiver(&self, repo: &Repo, st: &RunState, q: &Question) -> Option<(&'static str, String)> {
+        let step = q.id.strip_prefix("not-run-")?;
+        if !adlc_evidence::WAIVABLE_STEPS.contains(&step)
+            || !q.options.iter().any(|o| o == "continue")
+        {
+            return None;
+        }
+        let target = adlc_evidence::waiver_target(&repo.top, &st.run, step).ok()??;
+        if target.existing.is_some() {
+            return None;
+        }
+        let gate = adlc_signals::gates::waiver_gate(step, &target.reason);
+        (self
+            .policy
+            .settles_decision(repo, st, gate, &q.id, "continue")
+            == Some(Settles::Grant))
+        .then_some((gate, target.reason))
+    }
+
+    /// The review decision that the rules choose at a review's owner handover: `accept`,
+    /// only at a rounds limit (the options offer `another round`) that the `handover` gate
+    /// no longer settles, and only when the run's grant opens `reviewDecision`. A
+    /// stop-only handover, such as a dismissed high finding, stays with a person. The
+    /// rules never restart a review. Returns the handover's reason and its findings.
+    fn review_accept(&self, repo: &Repo, st: &RunState, q: &Question) -> Option<(String, Value)> {
+        let step = q.id.strip_prefix("handover-")?;
+        if !crate::second_opinion_step::review_like(step)
+            || !q
+                .options
+                .iter()
+                .any(|o| o == crate::second_opinion_step::ANOTHER_ROUND)
+        {
+            return None;
+        }
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        let review = crate::second_opinion_step::load(&dir, step)
+            .ok()?
+            .filter(adlc_review::state::State::waiting_owner)?;
+        (self.policy.settles_decision(
+            repo,
+            st,
+            adlc_signals::gates::REVIEW_DECISION,
+            &q.id,
+            "accept",
+        ) == Some(Settles::Grant))
+        .then(|| {
+            (
+                review.owner_reason.clone().unwrap_or_default(),
+                json!(review.confirmed),
+            )
+        })
+    }
+
     /// What the rules alone choose for a planner question or a handover.
     fn rules(&self, repo: &Repo, st: &RunState, q: &Question) -> Choice {
         match gate(&q.id) {
@@ -398,6 +529,7 @@ impl PolicySettler<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn log(
         &self,
         repo: &Repo,
@@ -406,11 +538,15 @@ impl PolicySettler<'_> {
         q: &Question,
         answer: &str,
         grant: Option<&str>,
+        reason: Option<&str>,
     ) -> Result<(), Refusal> {
         let at = st.answers.last().map_or(0, |a| a.at);
         let mut event = json!({"ts":at,"event":"policy-decision","gate":gate,"question":q.id,"answer":answer,"by":"policy","approver":self.approver.as_str()});
         if let Some(grant) = grant {
             event["grant"] = json!(grant);
+        }
+        if let Some(reason) = reason {
+            event["reason"] = json!(reason);
         }
         // Rules, then model, gate by gate: in a plan approval that the model approved,
         // a gate that the rules settle alone keeps the approver `rules`.
@@ -469,7 +605,50 @@ impl Settler for PolicySettler<'_> {
                 _ => Choice::Leave,
             };
         }
+        self.floor = None;
+        if let Some((gate, reason)) = self.waiver(repo, st, q) {
+            let gates = [gate.to_string()];
+            let step = q.id.trim_start_matches("not-run-");
+            let packet = self.packet(
+                st,
+                q,
+                &gates,
+                json!({"answer": "continue", "waive": {"step": step, "reason": reason}}),
+            );
+            let choice = Choice::Answer {
+                policy: APPROVER,
+                text: "continue".into(),
+                cause: None,
+            };
+            let choice = self.after_rules(repo, st, q, &gates, choice, || packet);
+            if matches!(choice, Choice::Answer { .. }) {
+                self.floor = Some((gate, reason));
+            }
+            return choice;
+        }
         let choice = self.rules(repo, st, q);
+        if matches!(choice, Choice::Leave)
+            && let Some((reason, findings)) = self.review_accept(repo, st, q)
+        {
+            let gate = adlc_signals::gates::REVIEW_DECISION;
+            let gates = [gate.to_string()];
+            let packet = self.packet(
+                st,
+                q,
+                &gates,
+                json!({"answer": "accept", "reason": reason, "findings": findings}),
+            );
+            let choice = Choice::Answer {
+                policy: APPROVER,
+                text: "accept".into(),
+                cause: None,
+            };
+            let choice = self.after_rules(repo, st, q, &gates, choice, || packet);
+            if matches!(choice, Choice::Answer { .. }) {
+                self.floor = Some((gate, reason));
+            }
+            return choice;
+        }
         match (&choice, gate(&q.id)) {
             (Choice::Answer { text, .. }, Some(gate)) => {
                 let gates = [gate.to_string()];
@@ -489,7 +668,7 @@ impl Settler for PolicySettler<'_> {
             self.approver,
         )?;
         let grant = self.policy.grant_for(&gates);
-        self.log(repo, st, &gates.join(", "), q, "approve", grant)?;
+        self.log(repo, st, &gates.join(", "), q, "approve", grant, None)?;
         Ok(())
     }
 
@@ -502,9 +681,35 @@ impl Settler for PolicySettler<'_> {
         text: &str,
         _cause: Option<&'static str>,
     ) -> Result<(), Refusal> {
+        if let Some((gate, reason)) = self.floor.take() {
+            // Only the model approver's `approve` reaches here for a floor gate.
+            if self.approver != adlc_evidence::Approver::Model {
+                return Err(Refusal::new(
+                    "policy-approval",
+                    "The model approver did not approve this decision.",
+                    "Ask the owner to decide.",
+                ));
+            }
+            let grant = self.policy.grant_for(&[gate.to_string()]);
+            if gate == adlc_signals::gates::REVIEW_DECISION {
+                let step = q.id.trim_start_matches(crate::engine::HANDOVER_PREFIX);
+                adlc_review::step::decide_kind(
+                    &state::run_dir(&repo.common_dir, &st.run),
+                    adlc_review::step::Kind::for_step(step),
+                    adlc_review::step::OwnerDecision::Accept,
+                )
+                .map_err(|message| {
+                    Refusal::new("state-unreadable", message, "Call next, then retry.")
+                })?;
+            } else {
+                let step = q.id.trim_start_matches("not-run-");
+                crate::waive::waive_policy(repo, st, step, grant)?;
+            }
+            return self.log(repo, st, gate, q, text, grant, Some(&reason));
+        }
         let gate = gate(&q.id).unwrap_or("unknown");
         let grant = self.policy.grant_for(&[gate.to_string()]);
-        self.log(repo, st, gate, q, text, grant)
+        self.log(repo, st, gate, q, text, grant, None)
     }
 
     fn stop(
@@ -561,6 +766,18 @@ impl Engine {
                 .collect();
             return if open.is_empty() { gates } else { open };
         }
+        if let Some(step) = q.id.strip_prefix("not-run-")
+            && adlc_evidence::WAIVABLE_STEPS.contains(&step)
+        {
+            // The waiver gate of the step's latest not-run statement.
+            return adlc_evidence::waiver_target(&repo.top, &st.run, step)
+                .ok()
+                .flatten()
+                .map(|target| {
+                    vec![adlc_signals::gates::waiver_gate(step, &target.reason).to_string()]
+                })
+                .unwrap_or_default();
+        }
         gate(&q.id)
             .map(|gate| vec![gate.to_string()])
             .unwrap_or_default()
@@ -583,11 +800,9 @@ impl Engine {
         };
         let before = st.answers.len();
         let mut pending = Vec::new();
-        if st
-            .questions
-            .iter()
-            .any(|q| q.id.starts_with("approval-") || gate(&q.id).is_some())
-        {
+        if st.questions.iter().any(|q| {
+            q.id.starts_with("approval-") || q.id.starts_with("not-run-") || gate(&q.id).is_some()
+        }) {
             let provider = deadline.and_then(|deadline| {
                 adlc_models::GatewayProvider::from_env()
                     .ok()
@@ -600,6 +815,7 @@ impl Engine {
                 provider: provider.as_ref().map(|p| p as &dyn adlc_models::Provider),
                 approver: adlc_evidence::Approver::Rules,
                 pending: Vec::new(),
+                floor: None,
             };
             self.settle(repo, st, &mut settler);
             pending = settler.pending;
@@ -621,6 +837,112 @@ impl Engine {
         }
         changed
     }
+}
+
+/// The human gate policy's answer to a `refreeze-tests` confirmation request, once its
+/// stage passed the core's own checks (the rules). Under a person's grant that opens
+/// `refreeze`, the model approver decides at once, within the owner-call deadline. On
+/// `approve` the core applies the stage as the owner's confirmation would, records a
+/// policy answer `refreeze-unlock` or `refreeze-accept` and returns the reply. `None`:
+/// the owner's page decides, as without a policy.
+pub(crate) fn refreeze(
+    repo: &Repo,
+    st: &RunState,
+    params: &Value,
+    reason: &str,
+    digest: Option<&str>,
+    detail: &str,
+) -> Result<Option<Value>, Refusal> {
+    use adlc_signals::gates::{REFREEZE, REFREEZE_ACCEPT, REFREEZE_UNLOCK};
+    let (question, answer) = if params.get("files").is_some() {
+        (REFREEZE_UNLOCK, "unlock")
+    } else {
+        (REFREEZE_ACCEPT, "accept")
+    };
+    let Some(policy) = Policy::of_run(repo, st) else {
+        return Ok(None);
+    };
+    if policy.settles_decision(repo, st, REFREEZE, question, answer) != Some(Settles::Grant)
+        || crate::approver::escalated(repo, st, question)
+    {
+        return Ok(None);
+    }
+    let gates = [REFREEZE.to_string()];
+    let deadline = std::time::Instant::now() + crate::eval::OWNER_SETTLE_LIMIT;
+    let provider = adlc_models::GatewayProvider::from_env()
+        .ok()
+        .map(|provider| provider.with_deadline(deadline));
+    let packet = json!({
+        "request": st.request,
+        "gates": gates,
+        "question": {"id": question, "text": detail, "options": [answer, "keep frozen"]},
+        "decision": {"answer": answer, "reason": reason, "files": params.get("files"), "digest": digest},
+        "changedPaths": policy.changed,
+    });
+    match crate::approver::decide(
+        repo,
+        st,
+        provider.as_ref().map(|p| p as &dyn adlc_models::Provider),
+        deadline,
+        &packet,
+    ) {
+        crate::approver::Verdict::Approve => {}
+        crate::approver::Verdict::Later => return Ok(None),
+        crate::approver::Verdict::Escalate(cause) => {
+            crate::approver::log_escalation(repo, st, question, &gates, cause);
+            return Ok(None);
+        }
+    }
+    // Apply the stage under the run lock, as the owner's confirmation does.
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let _lock = state::lock(&dir)?;
+    let mut st = state::load(&repo.common_dir, &st.run)?;
+    if st.status != RunStatus::Open
+        || Policy::of_run(repo, &st)
+            .and_then(|policy| policy.settles_decision(repo, &st, REFREEZE, question, answer))
+            != Some(Settles::Grant)
+    {
+        return Ok(None);
+    }
+    let mut params = params.clone();
+    params["reason"] = json!(reason);
+    let mut reply = crate::refreeze::confirmed(
+        repo,
+        &mut st,
+        &json!({"params": params, "planDigest": digest}),
+    )?;
+    let at = crate::engine::now_millis();
+    st.answers.push(state::Answer {
+        question: question.into(),
+        text: answer.into(),
+        reply: None,
+        by: AnswerBy::Policy,
+        at,
+    });
+    let grant = policy.grant_for(&gates);
+    let mut event = json!({"ts":at,"event":"policy-decision","gate":REFREEZE,"question":question,"answer":answer,"by":"policy","approver":crate::approver::MODEL,"reason":reason});
+    if let Some(grant) = grant {
+        event["grant"] = json!(grant);
+    }
+    state::append_log(&dir, &event).map_err(|_| {
+        Refusal::new(
+            "state-io",
+            "Cannot log the policy decision.",
+            "Make the run log writable, then retry.",
+        )
+    })?;
+    reply["notice"] = json!(format!(
+        "Decided without you by the human gate policy: {question} ({REFREEZE}, grant {}): {answer}.",
+        grant.unwrap_or("unknown")
+    ));
+    crate::engine::persist(
+        &dir,
+        &st,
+        &json!({"op":"confirm","kind":crate::refreeze::KIND,"stage":reply["refreeze"]["stage"],"by":"policy","approver":crate::approver::MODEL}),
+        &reply,
+        None,
+    )?;
+    Ok(Some(reply))
 }
 
 /// Stops the run because `q` needs a person and the base policy says `onPersonNeeded:

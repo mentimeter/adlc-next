@@ -17,6 +17,25 @@ pub const ORDER: &[&str] = &[
 ];
 pub const TAIL: &[&str] = &["pull-request"];
 
+/// The steps of [`ORDER`] that this version builds. A waiver of a step outside this list
+/// is a waiver of a step that this version lacks (contract §12, `waiverNotBuilt`). The
+/// core's own step table must never build a step outside it.
+pub const BUILT: &[&str] = &[
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "base-proof",
+    "build",
+    "static-checks",
+    "removal-check",
+    "advisory-check",
+    "mutation",
+    "review",
+    "second-opinion",
+];
+
 /// Signals that a plan approval covers only when its statement records them
 /// (contract §5 and §9.3). A later approval must record each one that the run has.
 pub const APPROVAL_RECORDED: &[SignalId] = &[
@@ -219,7 +238,8 @@ pub fn explain(
         .collect();
     Explanation { steps, reviewers }
 }
-fn not_built(step: &str) -> String {
+/// The reason of the `not-run` statement of a step that this version lacks.
+pub fn not_built(step: &str) -> String {
     format!("{step} is not built in this version of adlc-next")
 }
 pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {

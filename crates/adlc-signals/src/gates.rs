@@ -394,6 +394,73 @@ pub fn approver(settles: Option<Settles>) -> &'static str {
     }
 }
 
+/// The floor gates of the decisions that come after the plan: waivers, review decisions
+/// and re-freezes (contract §12). Each is `person` until the base config names it, and a
+/// run settles it only under a person's grant: the rules, then the model approver.
+pub const DECISION_GATES: &[&str] = &["waiver", "waiverNotBuilt", "reviewDecision", "refreeze"];
+
+/// The gate of a waiver of a step that could run.
+pub const WAIVER: &str = "waiver";
+/// The gate of a waiver of a step that this version lacks.
+pub const WAIVER_NOT_BUILT: &str = "waiverNotBuilt";
+/// The gate of accepting or restarting a review.
+pub const REVIEW_DECISION: &str = "reviewDecision";
+/// The gate of a re-freeze at build.
+pub const REFREEZE: &str = "refreeze";
+
+/// The question of a policy decision that unlocks frozen tests at build.
+pub const REFREEZE_UNLOCK: &str = "refreeze-unlock";
+/// The question of a policy decision that accepts a change to frozen tests at build.
+pub const REFREEZE_ACCEPT: &str = "refreeze-accept";
+
+/// The owner handovers of the review-like steps.
+const REVIEW_HANDOVERS: &[&str] = &["handover-review", "handover-second-opinion"];
+
+/// The gate of a waiver of `step`, whose latest `not-run` statement gives `reason`.
+/// `waiverNotBuilt` only when this version does not build the step and the reason is the
+/// core's own text for it. Every other waiver is `waiver`, so a reason alone never moves
+/// a waiver to the other gate.
+pub fn waiver_gate(step: &str, reason: &str) -> &'static str {
+    if !crate::steps::BUILT.contains(&step) && reason == crate::steps::not_built(step) {
+        WAIVER_NOT_BUILT
+    } else {
+        WAIVER
+    }
+}
+
+/// Whether the policy decision `answer` to `question` is one that the floor gate `gate`
+/// covers:
+/// - `waiver` and `waiverNotBuilt`: `continue` to `not-run-<step>` for a waivable step;
+/// - `reviewDecision`: `accept` at the owner handover of `review` or `second-opinion`;
+/// - `refreeze`: `unlock` to `refreeze-unlock` and `accept` to `refreeze-accept`.
+pub fn decision_fits(gate: &str, question: &str, answer: &str) -> bool {
+    match gate {
+        WAIVER | WAIVER_NOT_BUILT => {
+            answer == "continue"
+                && question
+                    .strip_prefix("not-run-")
+                    .is_some_and(|step| adlc_evidence::WAIVABLE_STEPS.contains(&step))
+        }
+        REVIEW_DECISION => answer == "accept" && REVIEW_HANDOVERS.contains(&question),
+        REFREEZE => {
+            (question == REFREEZE_UNLOCK && answer == "unlock")
+                || (question == REFREEZE_ACCEPT && answer == "accept")
+        }
+        _ => false,
+    }
+}
+
+/// The signals that keep every decision after the plan with a person: a change to the
+/// trust root or to the gate policy (a change under `.adlc/` or a `floorPaths` entry).
+pub fn keeps_decisions(signals: &[crate::SignalId]) -> bool {
+    signals.iter().any(|id| {
+        matches!(
+            id,
+            crate::SignalId::TrustRootChange | crate::SignalId::GatePolicyChange
+        )
+    })
+}
+
 /// The plan-approval gate of a signal that adds `plan-approval`. `gate-policy-change`
 /// maps to the fixed gate `policyChange`, and `ownership-change` to `ownershipChange`.
 pub fn approval_gate(signal: &str) -> String {
@@ -483,6 +550,11 @@ pub struct Decision {
     /// The id of the grant that opened the gate. Omitted for a `policy` gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant: Option<String>,
+    /// Why the decision was needed: the reason of a waived `not-run` statement, of a
+    /// review handover or of a re-freeze request. Omitted when there is none, so a record
+    /// without one keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// Where a value in the effective table comes from.
@@ -704,6 +776,32 @@ impl Effective {
             }
             _ => None,
         }
+    }
+
+    /// Who settles a decision after the plan without a person: the policy `answer` to
+    /// `question` on the floor gate `gate` ([`DECISION_GATES`]). Only the run's grant can
+    /// open it, and then the model approver must also approve it. `None`: a person
+    /// decides. That holds for an answer that the gate does not cover, and for a run whose
+    /// signals change the trust root or the gate policy ([`keeps_decisions`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn settles_decision(
+        &self,
+        gate: &str,
+        question: &str,
+        answer: &str,
+        changed: &[String],
+        signals: &[crate::SignalId],
+        grant: Option<&crate::grants::Grant>,
+    ) -> Option<Settles> {
+        if !DECISION_GATES.contains(&gate)
+            || !decision_fits(gate, question, answer)
+            || keeps_decisions(signals)
+        {
+            return None;
+        }
+        // A floor gate never reaches `policy`; only a person's grant opens it.
+        self.settles(gate, changed, grant)
+            .filter(|settles| *settles == Settles::Grant)
     }
 
     /// Whether the rules may approve a plan with these plan-approval gates: at least one

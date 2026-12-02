@@ -164,6 +164,52 @@ pub fn waive(
     Ok(commit)
 }
 
+/// The human gate policy's waiver after it answered `continue` to `not-run-<step>`, once
+/// a person's grant opened the step's waiver gate and the model approver approved it
+/// (contract §7.2, "Policy answers"). It carries `Adlc-Actor: policy` and
+/// `Adlc-Approver: model`, never `person`. Returns the waiver commit, or the existing
+/// waiver of the same statement.
+pub(crate) fn waive_policy(
+    repo: &Repo,
+    st: &state::RunState,
+    step: &str,
+    grant: Option<&str>,
+) -> Result<String, Refusal> {
+    if st.eval || !adlc_evidence::WAIVABLE_STEPS.contains(&step) {
+        return Err(Refusal::new(
+            "policy-approval",
+            format!("The human gate policy cannot waive {step}."),
+            "Ask the owner to decide.",
+        ));
+    }
+    let current = target(repo, &st.run, step)?;
+    if let Some(existing) = current.existing {
+        return Ok(existing);
+    }
+    let signer = signing::for_run(repo, st, None)?.signer;
+    let digest = current.evidence.digest.clone();
+    let commit = adlc_evidence::append_policy(
+        &repo.top,
+        &st.run,
+        statement(repo, &st.run, current.evidence)?,
+        &signer,
+        adlc_evidence::Approver::Model,
+    )
+    .map_err(signing::evidence_error)?;
+    let mut event = json!({"ts":crate::engine::now_millis(),"event":"not-run-waived","by":"policy","approver":adlc_evidence::Approver::Model.as_str(),"step":step,"waived":digest,"commit":commit});
+    if let Some(grant) = grant {
+        event["grant"] = json!(grant);
+    }
+    state::append_log(&state::run_dir(&repo.common_dir, &st.run), &event).map_err(|_| {
+        Refusal::new(
+            "state-io",
+            "The waiver was written but the run log could not be saved.",
+            "Make the run folder writable, then call next.",
+        )
+    })?;
+    Ok(commit)
+}
+
 /// The eval policy's waiver after it answered `continue` to `not-run-<step>`.
 /// It is eval-marked and never a person's. Returns the waiver commit, or none
 /// when the step has no not-run statement or already has a waiver.

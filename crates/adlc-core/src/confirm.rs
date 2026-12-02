@@ -768,6 +768,18 @@ pub(crate) fn request(
                 fallback = Some(short);
                 (detail, REFREEZE)
             };
+            // Under a person's grant that opens `refreeze`, the rules (the checks above)
+            // and then the model approver may confirm the stage without the owner.
+            if let Some(reply) = crate::human_gates::refreeze(
+                repo,
+                &st,
+                &params,
+                reason,
+                plan_digest.as_deref(),
+                &detail,
+            )? {
+                return Ok(reply);
+            }
             run = Some(st.run.clone());
             snapshot = Some(state_digest(&st));
             (detail, yes, KEEP_FROZEN)
