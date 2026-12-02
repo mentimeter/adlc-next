@@ -7648,9 +7648,22 @@ The dispatch is outstanding at a turn end of the holder when all of these hold:
 - the run waits for the agent, and the record is the holder's own for the open step;
 - less than 30 minutes passed since the dispatch call (`WAIT_LIMIT_MS` in
   [`dispatch_wait.rs`](../crates/adlc-core/src/dispatch_wait.rs));
-- the step's output file is not there yet. Only the `premortem` step names one: `.adlc/changes/<run>/premortem.json`;
+- the step's output file is not there yet, when the step names one (see the table below);
 - no other session reported a turn end since the dispatch call;
 - no planner or builder dispatch record exists. While one exists, the rules for a running planner or builder apply.
+
+How each step with a dispatch sees the return:
+
+| Steps | Output check |
+|---|---|
+| `premortem` | `.adlc/changes/<run>/premortem.json` exists |
+| `plan`, `questions`, `plan-approval` | None: the 30-minute limit only |
+| `test-first`, `build`, `mutation` | None: the 30-minute limit only |
+| `review`, `second-opinion` | None: the 30-minute limit only |
+
+For every step, another session's turn end and a change of open step also end the wait.
+
+`output_for` in [`dispatch_wait.rs`](../crates/adlc-core/src/dispatch_wait.rs) holds the output checks.
 
 While the dispatch is outstanding, a turn end of the holder adds no try and spends no reminder:
 
