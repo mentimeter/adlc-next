@@ -191,6 +191,41 @@ pub fn agent_verb(command: &str, session: &str, subagent: bool) -> Option<&'stat
     (named && (!subagent || !sessions.is_empty())).then_some(verb)
 }
 
+/// An agent verb that `command` may run through the `adlc-next` program, in any shell form.
+/// A word names the program when its last path part is `adlc-next`, with or without a
+/// Windows program extension. Quotes and `+` joins do not hide a word.
+fn names_agent_verb(command: &str) -> Option<&'static str> {
+    if let Some((verb, _)) = agent_command(command) {
+        return Some(verb);
+    }
+    let text: String = command
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '+'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.'))
+        .collect();
+    let program = words.iter().any(|word| {
+        matches!(
+            word.trim_end_matches('.'),
+            "adlc-next"
+                | "adlc-next.exe"
+                | "adlc-next.cmd"
+                | "adlc-next.bat"
+                | "adlc-next.com"
+                | "adlc-next.ps1"
+        )
+    });
+    if !program {
+        return None;
+    }
+    AGENT_VERBS
+        .iter()
+        .copied()
+        .find(|verb| words.contains(verb))
+}
+
 /// What a hook prints and how it exits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookOutput {
@@ -352,7 +387,7 @@ fn pre_tool_use(
     let (tool, args) = match tool_input["command"].as_str() {
         Some(command) if tool == "Bash" => match agent_verb(command, &session, subagent) {
             Some(verb) => ("adlc_next".to_string(), json!({"action": verb})),
-            None if subagent && let Some((verb, _)) = agent_command(command) => {
+            None if subagent && let Some(verb) = names_agent_verb(command) => {
                 // Without its own id, the verb would run as the parent, which holds the run.
                 return HookOutput::deny(
                     &format!(
@@ -898,11 +933,47 @@ mod tests {
         assert_eq!(sent[0]["tool"], "adlc_next");
         assert_eq!(sent[0]["session"], "s-1:a-1");
         assert_eq!(sent[0]["parentSession"], "s-1");
-        // Other shell forms keep the shell guard.
+        // Any other shell form that runs an agent verb would run it as the parent.
+        for command in [
+            "adlc-next done 2>&1",
+            "adlc-next done | cat",
+            "adlc-next --session s-1:a-1 done; true",
+            "ADLC_NEXT_SESSION=s-1 adlc-next done",
+            "/usr/local/bin/adlc-next status",
+            "\"adlc-next\" next",
+            "cargo run -q --bin adlc-next -- done",
+            "sh -c 'adlc-next answer D1 yes'",
+        ] {
+            let (output, sent) = run(
+                "pre-tool-use",
+                json!({"session_id":"s-1","agent_id":"a-1","tool_name":"Bash","tool_input":{"command":command}}),
+                json!({"ok":true,"decision":"allow"}),
+            );
+            assert!(sent.is_empty(), "{command}");
+            assert_eq!(
+                stdout(&output)["hookSpecificOutput"]["permissionDecision"],
+                "deny",
+                "{command}"
+            );
+        }
+        // Commands that name no agent verb, or no adlc-next program, keep the shell guard.
+        for command in [
+            "cargo build --bin adlc-next",
+            "git status",
+            "adlc-next --version",
+        ] {
+            let (_, sent) = run(
+                "pre-tool-use",
+                json!({"session_id":"s-1","agent_id":"a-1","tool_name":"Bash","tool_input":{"command":command}}),
+                json!({"ok":true,"decision":"allow"}),
+            );
+            assert_eq!(sent[0]["tool"], "bash", "{command}");
+        }
+        // The main session keeps today's shell forms.
         let (_, sent) = run(
             "pre-tool-use",
-            json!({"session_id":"s-1","agent_id":"a-1","tool_name":"Bash","tool_input":{"command":"adlc-next done > x"}}),
-            json!({"ok":true,"decision":"deny"}),
+            json!({"session_id":"s-1","tool_name":"Bash","tool_input":{"command":"adlc-next done > x"}}),
+            json!({"ok":true,"decision":"allow"}),
         );
         assert_eq!(sent[0]["tool"], "bash");
     }
