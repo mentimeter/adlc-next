@@ -925,3 +925,33 @@ fn start_keeps_a_default_branch_that_is_the_run_branch_in_a_full_clone() {
     let reply = call(&engine, "start");
     assert_eq!(reply["ok"], true, "{reply}");
 }
+
+#[test]
+fn start_keeps_a_shallow_clone_of_the_default_branch_that_is_the_run_branch() {
+    let source = signal_start_repo();
+    let remote = source.bare();
+    git(&source.0, &["push", "--quiet", "origin", "main"]);
+    let clone = Repo(source.0.join(".git/default-branch-clone"));
+    git(
+        &source.0,
+        &[
+            "clone",
+            "--quiet",
+            "--no-local",
+            "--depth",
+            "1",
+            "--branch",
+            "main",
+            remote.to_str().unwrap(),
+            clone.0.to_str().unwrap(),
+        ],
+    );
+    git(&clone.0, &["remote", "set-head", "origin", "main"]);
+    assert!(
+        !git(&clone.0, &["config", "--get-all", "remote.origin.fetch"]).contains('*'),
+        "a depth-1 clone tracks one branch"
+    );
+    let engine = Engine::new(clone.0.clone(), adlc_core::steps::signals_fixture());
+    let reply = call(&engine, "start");
+    assert_eq!(reply["ok"], true, "{reply}");
+}

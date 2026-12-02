@@ -39,7 +39,7 @@ fn publication_contract_states_the_run_branch_base_refusal_at_start() {
         .collect::<Vec<_>>()
         .join(" ");
     for text in [
-        "`start` refuses with `base-is-run-branch`.",
+        "`start` reads origin's default branch with `ls-remote --symref`. It refuses with `base-is-run-branch` unless origin names the run branch as its default branch.",
         "reads origin's default branch with `git ls-remote --symref origin HEAD`.",
         "`git remote set-branches --add origin <default>`, `git fetch origin <default>` and `git remote set-head origin --auto`, then `start` again.",
         "it names `git remote set-branches origin '*'`.",

@@ -1000,13 +1000,25 @@ fn refuse_run_branch_base(top: &Path, reference: &str) -> Result<(), Refusal> {
     let every_branch = String::from_utf8_lossy(&fetch.stdout)
         .lines()
         .any(|spec| spec.contains('*'));
-    if every_branch {
+    // No `remote.origin.fetch` means no configured origin: nothing to track.
+    if every_branch || fetch.stdout.iter().all(u8::is_ascii_whitespace) {
+        return Ok(());
+    }
+    // A clone of the default branch, run on that branch, is a normal start.
+    // Anything that origin does not confirm, an unreadable origin included,
+    // refuses.
+    if adlc_evidence::origin_head_branch(top)
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some(current.as_str())
+    {
         return Ok(());
     }
     Err(Refusal::new(
         "base-is-run-branch",
         format!(
-            "The run base {reference} names the run branch `{current}` itself, and this clone tracks only that branch, so the clone does not know origin's default branch. The run would see no change."
+            "The run base {reference} names the run branch `{current}` itself, and this clone tracks only that branch. Origin does not confirm it as its default branch, so the run could see no change."
         ),
         "Read origin's default branch with `git ls-remote --symref origin HEAD`. Then run `git remote set-branches --add origin <default>`, `git fetch origin <default>` and `git remote set-head origin --auto`, then call start again. In a shallow clone, add `--unshallow` to the fetch. To track every branch instead, use `git remote set-branches origin '*'`.",
     ))

@@ -11139,7 +11139,9 @@ A single-branch clone, such as `git clone --depth 1 --branch <branch>`, sets `re
 branch. If that branch is also the run branch, the run base is the run's own tip, and the run would see no change.
 
 - When the local ref that gives the run base names the run branch, and `remote.origin.fetch` has no pattern with `*`,
-  `start` refuses with `base-is-run-branch`. The clone does not know origin's default branch.
+  `start` reads origin's default branch with `ls-remote --symref`. It refuses with `base-is-run-branch` unless origin
+  names the run branch as its default branch. An unreadable origin, an SSH push URL and push URLs that disagree all
+  refuse. The clone does not know origin's default branch.
 - Its next action reads origin's default branch with `git ls-remote --symref origin HEAD`. Then it runs
   `git remote set-branches --add origin <default>`, `git fetch origin <default>` and
   `git remote set-head origin --auto`, then `start` again. In a shallow clone, the fetch adds `--unshallow`. To track

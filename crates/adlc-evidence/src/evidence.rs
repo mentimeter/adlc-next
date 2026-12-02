@@ -868,6 +868,29 @@ fn tracking_default(repo: &Path) -> Result<Option<String>, Error> {
     )
 }
 
+/// Reads the default branch of every push URL of origin with
+/// `ls-remote --symref`. `None` when a push URL cannot be read, names no
+/// default branch, or uses SSH, which this call never runs. Several push URLs
+/// that disagree give `None`.
+pub fn origin_head_branch(repo: &Path) -> Result<Option<String>, Error> {
+    let publisher = crate::program::Publisher::new(repo)?;
+    let (destinations, _) = push_destinations(&publisher, "origin")?;
+    let mut found: Option<String> = None;
+    for destination in destinations.lines() {
+        if ssh_url(destination) {
+            return Ok(None);
+        }
+        let Ok(Some(branch)) = remote_default(&publisher, destination) else {
+            return Ok(None);
+        };
+        if found.as_deref().is_some_and(|earlier| earlier != branch) {
+            return Ok(None);
+        }
+        found = Some(branch);
+    }
+    Ok(found)
+}
+
 pub(crate) fn remote_default(
     publisher: &crate::program::Publisher,
     destination: &str,
