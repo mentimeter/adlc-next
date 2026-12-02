@@ -582,7 +582,7 @@ fn running_child_turn_end_contract() {
     assert_eq!(early["refusal"]["code"], "not-ready", "{early}");
     assert!(
         early["refusal"]["next"].as_str().unwrap().starts_with(
-            "The core has not seen the planner for plan return. If it is still running, wait for it to return, then call done. If it has returned, act on the refusal: "
+            "The planner for plan may still be running. If it is, wait for it to return, then call done. If it has returned, act on the refusal: "
         ),
         "{early}"
     );

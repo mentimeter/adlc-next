@@ -606,6 +606,7 @@ pub(crate) fn tool_denial(
     tool: &str,
     args: &Value,
     roots: &[&std::path::Path],
+    harness: &str,
 ) -> Option<adlc_paths::decide::Decision> {
     if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         || !adlc_paths::tools::known_tool(tool)
@@ -615,7 +616,7 @@ pub(crate) fn tool_denial(
             .iter()
             .find_map(|command| adlc_paths::shell::core_update_denial(command));
         if let Some(denial) = denial {
-            return Some(adlc_paths::decide::core_update_denial(denial));
+            return Some(adlc_paths::decide::core_update_denial(denial, harness));
         }
     }
     let executable = crate::update::running_exe().ok()?;
@@ -643,10 +644,11 @@ pub(crate) fn tool_denial(
     {
         return Some(adlc_paths::decide::core_update_denial(
             adlc_paths::shell::CoreUpdateDenial::Update,
+            harness,
         ));
     }
     (paths.iter().any(|path| named(path)) || folder.is_some_and(named)).then(|| {
-        adlc_paths::decide::core_update_denial(adlc_paths::shell::CoreUpdateDenial::Update)
+        adlc_paths::decide::core_update_denial(adlc_paths::shell::CoreUpdateDenial::Update, harness)
     })
 }
 

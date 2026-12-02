@@ -29,7 +29,7 @@ impl Writer {
         Self {
             version: crate::version().into(),
             build: adlc_packs::binary_version().into(),
-            commit_time: crate::build_info::Build::current().map(|build| build.time),
+            commit_time: crate::build_info::Build::current().and_then(|build| build.time),
         }
     }
 

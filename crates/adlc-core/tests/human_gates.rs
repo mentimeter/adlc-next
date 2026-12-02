@@ -1248,3 +1248,41 @@ fn a_codeowners_change_keeps_decisions_with_a_person_even_with_trust_root_open()
     assert_eq!(waiver_actor(&model.repo, &run), None);
     assert!(stub.requests().is_empty());
 }
+
+/// A base config key that this core does not know gives a `start` notice that the core may be older
+/// than the repository, with the update routes (contract §7.1, "A core older than the repository").
+#[test]
+fn start_says_the_core_is_older_for_a_base_key_it_does_not_know() {
+    let mut model = Model::builtin("human-gates-core-older");
+    commit_policy(&model.repo, Some(json!({"futureKey": "allowed"})));
+    let reply = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows as text"}),
+    ));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let notice = reply["notice"].as_str().unwrap_or_default();
+    assert!(
+        notice.contains("unknown key humanGates.futureKey")
+            && notice.contains("This core may be older than the repository: adlc-next ")
+            && notice.contains("does not know humanGates.futureKey, and a newer adlc-next may. If so, do not remove the key.")
+            && notice.contains("Update the core.")
+            && notice.contains("adlc-next update --remote"),
+        "{reply}"
+    );
+
+    // A base that this core reads gives no such notice.
+    let mut current = Model::builtin("human-gates-core-current");
+    commit_policy(&current.repo, Some(json!({"level": "standard"})));
+    let reply = current.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows as text"}),
+    ));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(
+        !reply["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("older than the repository"),
+        "{reply}"
+    );
+}

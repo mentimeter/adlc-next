@@ -75,6 +75,65 @@ fn plain_text_stop_denials_name_stopping_not_approval() {
 }
 
 #[test]
+fn under_claude_code_a_core_update_denial_names_only_routes_that_exist() {
+    let ctx = StepContext {
+        harness: "claude-code".into(),
+        root: "/repo".into(),
+        step: "build".into(),
+        may_write: vec!["**".into()],
+        frozen: vec![],
+        harness_owned: vec![],
+    };
+    let mut failures = Vec::new();
+    for (command, expected_reason) in [
+        (
+            "adlc-next update",
+            "Updating adlc-next is reserved for the owner.",
+        ),
+        (
+            "adlc-next update main",
+            "Updating adlc-next is reserved for the owner.",
+        ),
+        (
+            "sh -c 'adlc-next update v1.2.3'",
+            "Updating adlc-next is reserved for the owner.",
+        ),
+        (
+            "cargo install --locked --git https://github.com/mentimeter/adlc-next adlc-core",
+            "Updating adlc-next is reserved for the owner.",
+        ),
+    ] {
+        match decide(&ctx, "bash", &json!({"command": command})) {
+            // Claude Code's tool has no `confirm` action, so the page is not a route.
+            Decision::Deny { reason, next }
+                if reason == expected_reason
+                    && next.contains("The adlc_next tool has no confirm action")
+                    && next.contains("`adlc-next update` in their own terminal")
+                    && next.contains("For a release build in a run")
+                    && next.contains("`adlc-next update --remote`")
+                    && next.contains("`updateElsewhere`")
+                    && next.contains("a new session in an environment that builds from main")
+                    && !next.contains("kind `update-core`")
+                    && !next.contains("core's page") => {}
+            other => failures.push(format!("{command}: {other:?}")),
+        }
+    }
+    // The unreadable form carries the same routes.
+    match adlc_paths::decide::core_update_denial(
+        adlc_paths::shell::CoreUpdateDenial::Unreadable,
+        "claude-code",
+    ) {
+        Decision::Deny { reason, next }
+            if reason == "Cannot establish that this command does not update adlc-next."
+                && next.contains("`adlc-next update --remote`")
+                && next.contains("a new session in an environment that builds from main")
+                && !next.contains("kind `update-core`") => {}
+        other => failures.push(format!("unreadable: {other:?}")),
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn every_agent_update_of_the_core_is_reserved_for_the_owner() {
     let ctx = StepContext {
         harness: "opencode".into(),

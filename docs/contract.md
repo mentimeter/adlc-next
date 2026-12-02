@@ -554,7 +554,9 @@ If the plan changes the expected behavior of an existing test, the planner lists
 `## Changed tests`, above `---`.
 
 - Each entry must have a test path and a reason on its first line. Indented list items below it belong to that entry.
-- A nested item without a valid entry above it is refused. A new unindented line ends the previous entry.
+- An indented line that is not a list item continues the line above it, as when an editor wraps a long line.
+- A nested item or a continued line without a valid entry above it is refused. A new unindented line ends the previous
+  entry.
 - This section requires plan approval, even if no other rule asks for it. The approval covers the nested items too.
 - The approval covers each test file named on an entry's first line, and no other test file.
 
@@ -3594,15 +3596,64 @@ new core and plugin.
 | The installed folder is not writable | Make it writable, or install in a folder you own |
 | Windows | Build from source |
 
-**Version line.** A release build prints `adlc-next <version>`, as before. A branch build prints:
+**Version line.** A build without a build commit prints `adlc-next <version>`. A branch build prints:
 
 `adlc-next <version> (<branch> <short commit>, <YYYY-MM-DD HH:MM> <zone>)`
+
+- A build that knows only its commit, from `ADLC_BUILD_COMMIT`, prints `adlc-next <version> (<short commit>)`. It adds
+  the branch and the time when the build knows them.
+- A build value that is not valid counts as unknown. A commit that is not 40 hex digits is never printed.
 
 - The build stores the commit time. `--version` shows it in the local time zone of the person who runs it.
 - The zone label is the zone's name when it has letters, such as `CET`. Otherwise it is the offset, such as `GMT+1`.
   When the time zone cannot be read, the time is in UTC and says `UTC`.
 - On a terminal, the short commit links to the commit page. When stdout is not a terminal, the commit URL follows on
   the same line.
+
+#### A core older than the repository
+
+A repository can use a config key that a newer adlc-next added. An older core does not know the key, so it reads
+the key as an error. `doctor` and `start` then say that the core is older than the repository, or may be older, and
+they name the update routes.
+
+The core compares itself with the checkout at the repository root:
+
+| Core and checkout | Order |
+|---|---|
+| The core's build commit is `HEAD`, or `HEAD` is an ancestor of it | Not older |
+| The core's build commit is a strict ancestor of `HEAD` | Older |
+| No build commit decides, and the checkout is the adlc-next source tree, with a higher workspace version | Older |
+| No build commit decides, and the checkout is the adlc-next source tree, with a lower workspace version | Not older |
+| Anything else | Unknown |
+
+- Only a branch build has a build commit (§7.1, "Update the core"). A release build, and a build of
+  `cargo install --git` without `adlc-next update`, has none.
+- A build commit that the checkout does not hold, as in a shallow clone, decides nothing.
+- The checkout is the adlc-next source tree when `crates/adlc-core/Cargo.toml` names the package `adlc-core`. The
+  version is `version` under `[workspace.package]` in the root `Cargo.toml`, in semantic-version order.
+
+A `config` refusal whose message names an unknown key changes by the order:
+
+| Order | Message | Next action |
+|---|---|---|
+| Older | "This core is older than the repository: <core>, <why>. The config uses unknown key <key>, which a newer core knows." | "Do not remove the key." and the update routes |
+| Unknown | The original message, then "This core may be older than the repository: <core> does not know <key>, and a newer adlc-next may. If so, do not remove the key." | The original next action, then the update routes |
+| Not older | Unchanged | Unchanged: the key is a typo |
+
+- `<core>` is `adlc-next <version> (build commit <short commit>)`, or `adlc-next <version> (no build commit)`.
+- The code stays `config`.
+- Under Claude Code, the update routes name only routes that exist there: the owner's terminal in a local session,
+  `adlc-next update --remote` for a release build in a run, and otherwise a new session in an environment that
+  builds from main. They add that a cloud environment can reuse a container, so a changed setup script forces a fresh
+  build. Under another harness, they name the owner's terminal, the `confirm` kind `update-core` and
+  `updateElsewhere`.
+- Doctor's `human-gates` line carries the changed message. When the order is older, doctor also prints
+  `core: older than the repository: <core>, <why>. Fix: <routes>` after the `human-gates` lines.
+- `start` reads the run base's gate policy. When it names a key that this core does not know, and the order is not
+  "not older", `start` adds the message and the next action to its reply's `notice`. The run still starts.
+- Only an order of older says that the core is older. An unknown order keeps the original message, because the key
+  can be a typo.
+- The harness only picks the route text. Nothing here installs a core or widens what the agent may run.
 
 #### Report a problem: `adlc-next report`
 
@@ -7513,7 +7564,9 @@ This happens only when all of these hold:
 - the run waits for the agent;
 - no questions are open;
 - no owner confirmation is pending;
-- no planner or builder that this session's own dispatch record names for the open step is running.
+- no planner or builder that this session's own dispatch record names for the open step is running;
+- no subagent that this session dispatched for the open step is outstanding (see "a dispatched subagent of any role"
+  below).
 
 A builder that holds the run opens it the same way. A dispatch record of another session does not hold it back.
 
@@ -7610,9 +7663,9 @@ running. The core does not dispatch on its own. It never starts a second child f
 For the holder's `done`, a `not-ready` or refused step-check result adds no try for the first 10 in a row. The limit is
 `WAIT_LIMIT`, the same limit as for verifier waits below.
 
-- The next action starts with "The core has not seen the <role> for <step> return. If it is still running, wait for
-  it to return, then call done. If it has returned, act on the refusal:". The step's own next action follows. Some
-  harnesses report no child turn end, so the core does not claim that the child still runs.
+- The next action starts with "The <role> for <step> may still be running. If it is, wait for it to return, then call
+  done. If it has returned, act on the refusal:". The step's own next action follows. Some harnesses report no child
+  turn end, so the core does not claim that the child still runs or that it has not returned.
 - Further results count.
 
 These count as before:
@@ -7629,6 +7682,59 @@ Other rules:
 
 The pinning tests are in [`dispatch_in_flight.rs`](../crates/adlc-core/tests/dispatch_in_flight.rs) and
 `running_child_turn_end_contract` in [`planning.rs`](../crates/adlc-conformance/tests/planning.rs).
+
+#### Rules for `done`: a dispatched subagent of any role
+
+A harness can run a subagent in the background, even when the agent asks it not to. The holder's turn then ends while
+the subagent works. A turn end of that kind is not a reminder.
+
+The core keeps a wait record apart from run state, in `dispatch-wait.json` in the run folder. It covers every role:
+
+- Each packet with a `dispatch` records the offer: the step, the role and the holder. The same offer keeps its record.
+- The holder's first allowed `task` or `subagent` call after the offer issues the dispatch and starts the wait.
+- A change of open step clears the record.
+
+The dispatch is outstanding at a turn end of the holder when all of these hold:
+
+- the run waits for the agent, and the record is the holder's own for the open step;
+- less than 30 minutes passed since the dispatch call (`WAIT_LIMIT_MS` in
+  [`dispatch_wait.rs`](../crates/adlc-core/src/dispatch_wait.rs));
+- the step's output file is not there yet, when the step names one (see the table below);
+- no other session reported a turn end since the dispatch call;
+- no planner or builder dispatch record exists. While one exists, the rules for a running planner or builder apply.
+
+How each step with a dispatch sees the return:
+
+| Steps | Output check |
+|---|---|
+| `premortem` | `.adlc/changes/<run>/premortem.json` exists |
+| `plan`, `questions`, `plan-approval` | None: the 30-minute limit only |
+| `test-first`, `build`, `mutation` | None: the 30-minute limit only |
+| `review`, `second-opinion` | None: the 30-minute limit only |
+
+For every step, another session's turn end and a change of open step also end the wait.
+
+`output_for` in [`dispatch_wait.rs`](../crates/adlc-core/src/dispatch_wait.rs) holds the output checks.
+
+While the dispatch is outstanding, a turn end of the holder adds no try and spends no reminder:
+
+- The first such turn end nudges with `A subagent you dispatched is still working; wait for it, then call done.`
+- Later turn ends stay silent. So a harness that answers a nudge with a new turn does not loop.
+- The reply carries `wakeAfterMs`: the time left until the 30-minute limit, plus one second. A scheduled wake before
+  the limit stays silent and sets the timer again.
+
+The dispatch returns when its output file appears, or when another session reports a turn end. The holder's next turn
+end then clears the record and starts a new reminder count for the step.
+
+A subagent that never returns still reaches the owner:
+
+- After the 30-minute limit, the holder's turn ends count again. The count does not restart at the limit.
+- A scheduled wake after the limit is handled as an unscheduled turn end.
+- After the usual three reminders, the next turn end opens `handover-<step>`.
+
+The pinning tests are in [`dispatch_wait.rs`](../crates/adlc-core/tests/dispatch_wait.rs) and the conformance vector
+`serve.turn-ended-waits-for-a-dispatched-subagent` in
+[`serve.jsonl`](../conformance/vectors/adapter/serve.jsonl).
 
 #### Rules for `done`: mutation progress
 
@@ -9256,6 +9362,8 @@ prints the core's output unchanged. The core holds the mapping:
 - An unknown event exits 1 with a message. Claude Code passes over it. Exit 2 would block a call or a stop.
 - The core reads `CLAUDE_PROJECT_DIR` as its working folder, and the current folder when it is unset.
 - A one-shot hook cannot set a timer. So the adapter ignores `wakeAfterMs`, and the next stop reports the turn.
+- Claude Code can run an `Agent` call in the background. While that dispatch is outstanding (§7.2, a dispatched
+  subagent of any role), the first stop blocks once with the wait nudge, and later stops pass.
 - When the hook input has `stop_hook_active: true`, the request carries `stopHookActive: true`. The core counts
   identical nudges for each session while that flag stays true. After 3 identical nudges (`STOP_HOOK_REPEAT_LIMIT` in
   [adapter.rs](../crates/adlc-core/src/engine/adapter.rs)), the next identical nudge becomes `nudge: null`, so the
@@ -10001,6 +10109,13 @@ Rules for the denials:
 - The denial says "Updating adlc-next is reserved for the owner." Its next action names the `confirm` kind
   `update-core`, the owner's `adlc-next update`, and the `updateElsewhere` field of `status` for a run without a
   page.
+- Under Claude Code, the `adlc_next` tool has no `confirm` action, so the next action names no page. It says "The
+  adlc_next tool has no confirm action, and the agent cannot update the core." It names the owner's
+  `adlc-next update` in their own terminal for a local session, and the `adlc-next update --remote` command from
+  `updateElsewhere` for a release build in a run. Otherwise, the owner starts a new session in an environment that
+  builds from main. `adlc-next update` without a terminal gives the same next action when it runs under Claude Code.
+- Claude Code's question prompt does not offer a core update. A process that the guard does not see could forge
+  its hooks (§8, "Plan approval through the prompt"), and an install runs code on the machine.
 - An unreadable form says "Cannot establish that this command does not update adlc-next."
 - `adlc-next update --help` and `adlc-next help update` stay allowed. So does `update` as an argument of another verb,
   such as `answer handover-build update`.
