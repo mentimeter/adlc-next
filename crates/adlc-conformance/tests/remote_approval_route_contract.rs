@@ -27,7 +27,7 @@ fn contract_states_when_only_a_remote_approval_is_left() {
     );
     for text in [
         "The run base sets `humanGates.remoteApproval` to `required` (§12).",
-        "The session is a Claude Code cloud session (§8, \"The `adlc_next` MCP tool\"), and the run's adapter reports no chat approval: neither `approvalPage` nor `approvalPrompt` (§8).",
+        "The session is a Claude Code cloud session (§8, \"The `adlc_next` MCP tool\"). The owner has no terminal on that machine. The run's adapter reports no chat approval: neither `approvalPage` nor `approvalPrompt` (§8).",
         "In either case, a run base that lists no key in `humanGates.grantKeys` leaves no route, so the run cannot pass plan approval.",
         "And the prompt cannot approve: the adapter does not report `nativeQuestion`, or the base does not allow `humanGates.promptApproval`",
         "`start` adds a notice to its reply.",
