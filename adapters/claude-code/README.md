@@ -67,8 +67,8 @@ runs in each new container, before the session starts.
 ### A reused container and the setup script
 
 A cloud environment can reuse a container. The setup script then does not run again for a new session, so the
-installed core can be older than the fresh clone of the repository. Doctor and `start` then say "this core is older
-than the repository". See [a core older than the repository](../../docs/contract.md#a-core-older-than-the-repository).
+installed core can be older than the fresh clone of the repository. Doctor and `start` then say that this core is older
+than the repository, or may be older. See [a core older than the repository](../../docs/contract.md#a-core-older-than-the-repository).
 
 - To force a fresh build, change the setup script, for example with a comment line that holds the date. The next
   session then gets a new container, and the setup script runs again.

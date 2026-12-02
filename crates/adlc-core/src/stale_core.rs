@@ -9,6 +9,9 @@ use std::path::Path;
 /// The first words of a message that says the core is older than the repository.
 const OLDER: &str = "This core is older than the repository: ";
 
+/// The sentence that a message gains when the core may be older than the repository.
+const MAY_BE_OLDER: &str = "This core may be older than the repository: ";
+
 /// The crate version of this core.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -230,12 +233,14 @@ pub(crate) fn explain_with(
             ),
             format!("Do not remove the key. {}", update_routes(claude_code)),
         ),
+        // Nothing proves an order, so the key may be a typo: the original message stays, with one
+        // more sentence.
         Order::Unknown => (
-            format!("{OLDER}the config uses unknown key {key}, which {core} does not know."),
             format!(
-                "{} Remove the key only when it is a typo.",
-                update_routes(claude_code)
+                "{} {MAY_BE_OLDER}{core} does not know {key}, and a newer adlc-next may. If so, do not remove the key.",
+                refusal.message
             ),
+            format!("{} {}", refusal.next, update_routes(claude_code)),
         ),
     };
     Refusal {
@@ -263,9 +268,7 @@ pub(crate) fn start_notice(
         &repo.top,
         claude_code,
     );
-    refusal
-        .message
-        .starts_with(OLDER)
+    (refusal.message.starts_with(OLDER) || refusal.message.contains(MAY_BE_OLDER))
         .then(|| format!("{} {}", refusal.message, refusal.next))
 }
 
@@ -332,28 +335,22 @@ mod tests {
         let original = ".adlc/config.json or the policy file: unknown key humanGates.promptApproval. Remove it; use only level.";
         let unknown = explain_with(config(original), Order::Unknown, "0.1.0", None, true);
         assert_eq!(unknown.code, "config");
-        assert!(
-            unknown
-                .message
-                .starts_with("This core is older than the repository: ")
-                && unknown
-                    .message
-                    .contains("unknown key humanGates.promptApproval")
-                && unknown
-                    .message
-                    .contains("adlc-next 0.1.0 (no build commit)")
-                && !unknown.message.contains("Remove it"),
+        assert_eq!(
+            unknown.message,
+            format!(
+                "{original} This core may be older than the repository: adlc-next 0.1.0 (no build commit) does not know humanGates.promptApproval, and a newer adlc-next may. If so, do not remove the key."
+            ),
             "{unknown:?}"
         );
         assert!(
-            unknown.next.contains("adlc-next update --remote")
+            unknown
+                .next
+                .starts_with("Fix humanGates, then retry. Update the core.")
+                && unknown.next.contains("adlc-next update --remote")
                 && unknown
                     .next
                     .contains("start a new session in an environment that builds from main")
-                && !unknown.next.contains("confirm")
-                && unknown
-                    .next
-                    .ends_with("Remove the key only when it is a typo."),
+                && !unknown.next.contains("confirm"),
             "{unknown:?}"
         );
 

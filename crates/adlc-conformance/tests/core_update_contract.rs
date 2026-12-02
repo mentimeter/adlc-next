@@ -84,7 +84,7 @@ fn the_contract_states_a_core_older_than_the_repository() {
         "| The core's build commit is a strict ancestor of `HEAD` | Older |",
         "A build commit that the checkout does not hold, as in a shallow clone, decides nothing.",
         "| Older | \"This core is older than the repository: <core>, <why>. The config uses unknown key <key>, which a newer core knows.\" | \"Do not remove the key.\" and the update routes |",
-        "| Unknown | \"This core is older than the repository: the config uses unknown key <key>, which <core> does not know.\" | The update routes, then \"Remove the key only when it is a typo.\" |",
+        "| Unknown | The original message, then \"This core may be older than the repository: <core> does not know <key>, and a newer adlc-next may. If so, do not remove the key.\" | The original next action, then the update routes |",
         "| Not older | Unchanged | Unchanged: the key is a typo |",
         "`core: older than the repository: <core>, <why>. Fix: <routes>`",
         "`start` adds the message and the next action to its reply's `notice`. The run still starts.",

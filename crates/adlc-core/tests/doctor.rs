@@ -2130,13 +2130,16 @@ fn doctor_says_the_core_is_older_than_the_repository_for_a_newer_key() {
         "{text}"
     );
 
-    // In a checkout that does not prove an order, the key may be newer or a typo.
+    // In a checkout that does not prove an order, the key may be newer or a typo: the original
+    // message stays, with one more sentence.
     std::fs::remove_file(root.join("Cargo.toml")).unwrap();
     let output = model_doctor(&root, &stub, false);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(
-        text.contains("human-gates: missing: This core is older than the repository: the config uses unknown key humanGates.futureKey")
-            && text.contains("Remove the key only when it is a typo.")
+        text.contains("human-gates: missing: .adlc/config.json or the policy file: unknown key humanGates.futureKey. Remove it;")
+            && text.contains("This core may be older than the repository: adlc-next ")
+            && text.contains("does not know humanGates.futureKey, and a newer adlc-next may. If so, do not remove the key. Fix: ")
+            && text.contains("adlc-next update --remote")
             && !text.contains("\ncore: older"),
         "{text}"
     );

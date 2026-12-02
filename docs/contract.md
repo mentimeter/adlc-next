@@ -3607,8 +3607,8 @@ new core and plugin.
 #### A core older than the repository
 
 A repository can use a config key that a newer adlc-next added. An older core does not know the key, so it reads
-the key as an error. `doctor` and `start` then say that the core is older than the repository. They name the update
-routes, and they do not ask to remove the key.
+the key as an error. `doctor` and `start` then say that the core is older than the repository, or may be older, and
+they name the update routes.
 
 The core compares itself with the checkout at the repository root:
 
@@ -3631,7 +3631,7 @@ A `config` refusal whose message names an unknown key changes by the order:
 | Order | Message | Next action |
 |---|---|---|
 | Older | "This core is older than the repository: <core>, <why>. The config uses unknown key <key>, which a newer core knows." | "Do not remove the key." and the update routes |
-| Unknown | "This core is older than the repository: the config uses unknown key <key>, which <core> does not know." | The update routes, then "Remove the key only when it is a typo." |
+| Unknown | The original message, then "This core may be older than the repository: <core> does not know <key>, and a newer adlc-next may. If so, do not remove the key." | The original next action, then the update routes |
 | Not older | Unchanged | Unchanged: the key is a typo |
 
 - `<core>` is `adlc-next <version> (build commit <short commit>)`, or `adlc-next <version> (no build commit)`.
@@ -3645,6 +3645,8 @@ A `config` refusal whose message names an unknown key changes by the order:
   `core: older than the repository: <core>, <why>. Fix: <routes>` after the `human-gates` lines.
 - `start` reads the run base's gate policy. When it names a key that this core does not know, and the order is not
   "not older", `start` adds the message and the next action to its reply's `notice`. The run still starts.
+- Only an order of older says that the core is older. An unknown order keeps the original message, because the key
+  can be a typo.
 - The harness only picks the route text. Nothing here installs a core or widens what the agent may run.
 
 #### Report a problem: `adlc-next report`
