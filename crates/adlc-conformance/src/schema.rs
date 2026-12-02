@@ -299,6 +299,8 @@ pub const SPECS: &[Spec] = &[
             req("existingWork", Ty::Bool),
             opt("checks", Ty::Count),
             opt("message", Ty::Str),
+            // The body of a `## Changed tests` section before `---`.
+            opt("changedTests", Ty::Str),
             req(
                 "expect",
                 Ty::OneOf(&[
@@ -310,6 +312,7 @@ pub const SPECS: &[Spec] = &[
                     "aim",
                     "list item",
                     "nested",
+                    "count",
                 ]),
             ),
         ],

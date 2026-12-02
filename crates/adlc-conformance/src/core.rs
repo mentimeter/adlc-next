@@ -52,6 +52,7 @@ pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
         "CLAUDE_ENV_FILE",
         "CLAUDE_PROJECT_DIR",
         "CLAUDECODE",
+        "CLAUDE_CODE_REMOTE",
         "CLAUDE_CODE_SESSION_ID",
     ] {
         command.env_remove(name);

@@ -41,7 +41,7 @@ pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow:
     let guidance = match level {
         QuestionsLevel::Default => return brief.into(),
         QuestionsLevel::CloseCalls => {
-            "Ask only when there is no clear recommended answer, and record other choices in the spec."
+            "Ask only with no clear recommended answer; record other choices in the spec."
         }
         QuestionsLevel::EveryChoice => "Ask about each choice the spec makes.",
     };
@@ -49,7 +49,7 @@ pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow:
     // chosen question threshold. Keep the checks and the question format.
     let brief = brief.replace(
         standard_questions!(),
-        "check conflicts, relied-on behavior changes, safety and hidden scope/risk; for each question name the file and behavior, offer 2-3 alternatives, and recommend one safe option verbatim with a one-line reason; for options:[] suggest a free-text answer.",
+        "check conflicts, relied-on behavior changes, safety, hidden scope/risk; per question: name file/behavior, offer 2–3 alternatives, recommend one safe option verbatim with one-line reason; options:[]: suggest free-text answer.",
     );
     format!("{brief}\n{guidance}").into()
 }
@@ -58,14 +58,14 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
     // Make room in the signal-specific brief without changing the default one.
     let threshold = match level {
         QuestionsLevel::Default => "Ask about each concern.",
-        QuestionsLevel::CloseCalls => "Ask only about close calls; record other choices.",
+        QuestionsLevel::CloseCalls => "Ask only on close calls; record others.",
         QuestionsLevel::EveryChoice => "Ask about each choice.",
     };
     let brief = brief
         .replacen(
             request_check_plan!(),
             // Not format!: the test edit text holds the `{testFiles}` placeholder.
-            &concat!("Check requirements against code/tests/docs: conflicts, relied-on behavior, safety, hidden scope. {threshold} Name file and behavior; offer 2–3 choices; recommend one verbatim (existing behavior unless explicitly changed, never unsafe work) with a one-line reason; options:[]: suggest free-text answer.", predict_test_edits!()).replacen("{threshold}", threshold, 1),
+            &concat!("Check requirements vs code/tests/docs: conflicts, relied-on behavior, safety, hidden scope. {threshold} Name file/behavior; offer 2–3 choices; recommend one verbatim (existing behavior unless explicitly changed, never unsafe) with one-line reason; options:[]: suggest free text.", predict_test_edits!()).replacen("{threshold}", threshold, 1),
             1,
         )
         .replacen(
@@ -74,7 +74,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
             1,
         );
     format!(
-        "{brief}\nIf changed code reaches an outside dependency, list each reachable state under ## Outside states above ---: behavior, then Test: file or Cannot happen: reason; otherwise omit the section."
+        "{brief}\nOutside dependency reached? List reachable states under ## Outside states above ---: behavior, Test: file or Cannot happen: reason; otherwise omit the section."
     )
 }
 
@@ -87,7 +87,7 @@ Fill <placeholders>; keep steps/size/tests; append-only signals (unsure:{"id":"u
 "#,
     request_check_plan!(),
     r#"
-Above ---, plain words for product managers; other paths/code/commands below. Intent: outcome sentence+issue link if any; 2–4 reason bullets; one boundary line. Done-when first lines read alone. Aim ≤25 words/sentence, ≤50/paragraph, ≤40/list-item. Done-when line N: one Check N runnable here. Core runs the test command; don't repeat any part in checks. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Require Intent, Done when, Out of scope, Checks; omit empty optional sections.
+Above ---, plain words for product managers; other paths/code/commands below. Intent: outcome sentence+issue link if any; 2–4 reason bullets; one boundary line. Done-when first lines read alone. {textLimits} Done-when line N: one Check N runnable here. Core runs the test command; don't repeat any part in checks. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Require Intent, Done when, Out of scope, Checks; omit empty optional sections.
 spec.md:
 # <title>
 ## Intent
@@ -118,7 +118,7 @@ Update .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserv
     request_check_plan!(),
     r#"
 Under ### Test plan, name the CI step that installs each outside tool. Skip the test when the tool is missing outside CI and fail if missing in CI. Name edge values filters must reject, such as bare `--`.
-Keep one Check N under ### Checks per Done-when line. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep commands, other paths and code below ---. Aim ≤25 words/sentence, ≤50/paragraph, ≤40/list-item.
+Keep one Check N under ### Checks per Done-when line. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep commands, other paths and code below ---. {textLimits}
 Return the files without committing or calling done; the coordinator commits the revision and calls done for approval."#
 );
 
@@ -129,7 +129,7 @@ Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answ
     request_check_plan!(),
     r#"
 ### Test plan: name the CI step that installs each outside tool; its test skips without it outside CI and fails in CI. Name edge values filters must reject, such as bare `--`.
-One runnable Check N per Done-when line under ### Checks; other paths, commands and code below ---. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument; put pipes/redirects/`;`/`&&`/`$` in a repo script. Aim ≤25 words/sentence, ≤50/paragraph, ≤40/list-item.
+One runnable Check N per Done-when line under ### Checks; other paths, commands and code below ---. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument; put pipes/redirects/`;`/`&&`/`$` in a repo script. {textLimits}
 Return the files uncommitted; don't call done. The coordinator commits and calls done."#
 );
 
@@ -1217,7 +1217,7 @@ pub(crate) mod tests {
     }
 
     /// Every planner brief states the readability targets, not the refusal limits.
-    const TARGETS: &str = "Aim ≤25 words/sentence, ≤50/paragraph, ≤40/list-item.";
+    const TARGETS: &str = "Aim ≤25 words/sentence, ≤50/paragraph, ≤40/list-item,";
 
     #[test]
     fn planner_briefs_state_readability_targets() {
@@ -1228,7 +1228,34 @@ pub(crate) mod tests {
             crate::existing_work::planner::BRIEF,
             crate::existing_work::planner::REQUEST_BRIEF,
         ] {
-            assert!(brief.contains(TARGETS), "{brief}");
+            // The brief holds the placeholder, and the core fills it from the constants
+            // that the spec checks use, so the two cannot differ.
+            assert!(brief.contains(crate::steps::TEXT_LIMITS), "{brief}");
+            let filled = crate::steps::fill(brief, RUN);
+            assert!(filled.contains(TARGETS), "{filled}");
+            assert!(
+                filled.contains(&adlc_ticket::spec::text_limits()),
+                "{filled}"
+            );
+            assert!(!filled.contains(crate::steps::TEXT_LIMITS), "{filled}");
+        }
+    }
+
+    #[test]
+    fn planner_briefs_state_each_plan_text_limit_the_checks_enforce() {
+        let limits = adlc_ticket::spec::text_limits();
+        for text in [
+            "words/sentence",
+            "/paragraph",
+            "/list-item",
+            "/Intent",
+            "/outcome,",
+            "/outcomes",
+            "/above---",
+            "choices/exclusions: no nested lists",
+            "no 3+-item parentheticals",
+        ] {
+            assert!(limits.contains(text), "{text}: {limits}");
         }
     }
 

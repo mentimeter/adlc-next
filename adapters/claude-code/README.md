@@ -88,6 +88,20 @@ to its `.mcp.json`, so each clone has them. The hooks still need the binary and 
 Do not run `adlc-next hook session-start` from the agent's shell to repair a running session. The session-start
 record must hold what Claude Code started with, not what the agent's shell holds.
 
+### Plan approval in a cloud session
+
+The owner has no terminal in a cloud session. Unless the base allows `humanGates.promptApproval`, Claude's question
+prompt cannot approve the plan either. Then the owner approves with `adlc-next approve --remote` from their own clone.
+The signing key must be in `humanGates.grantKeys` of the run base. See
+[when only a remote approval is left](../../docs/contract.md#when-only-a-remote-approval-is-left).
+
+1. Before the first run, add the owner's SSH public key to `humanGates.grantKeys` in `.adlc/config.json` on the
+   default branch.
+2. In the session, ask the agent to run `adlc-next doctor`. Check that `remote-approval` says `ok`.
+
+Without a key, `start` gives a notice. Stop that run and start a new one after the key is on the default branch. A run
+that has commits cannot move to a newer base.
+
 ### Steps that wait for the owner
 
 In `questions` and `plan-approval`, the run waits for the owner. In these steps:

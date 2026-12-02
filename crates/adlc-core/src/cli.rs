@@ -882,7 +882,10 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             request["harness"] = crate::claude_code::harness_report(claude.model.as_deref());
         }
     }
-    let engine = engine()?.with_eval(eval).with_grant(grant);
+    let engine = engine()?
+        .with_eval(eval)
+        .with_grant(grant)
+        .with_cloud_session(cloud_session());
     let mut reply: Value = engine.handle(&request);
     if claude.is_none()
         && matches!(verb.as_str(), "start" | "next")
@@ -1723,7 +1726,12 @@ fn mcp_stdio() -> i32 {
             .and_then(|eval| {
                 let grant = crate::grant::LaunchGrant::from_env()?;
                 engine_at(cwd.clone())
-                    .map(|engine| engine.with_eval(eval).with_grant(grant))
+                    .map(|engine| {
+                        engine
+                            .with_eval(eval)
+                            .with_grant(grant)
+                            .with_cloud_session(cloud_session())
+                    })
                     .map_err(|Usage(message)| {
                         crate::refusal::Refusal::new("usage", message, "Run adlc-next doctor.")
                     })
@@ -1742,6 +1750,12 @@ fn mcp_stdio() -> i32 {
             1
         }
     }
+}
+
+/// Whether this process runs in a Claude Code cloud session. Only the Claude Code paths, the
+/// command line and the MCP server, read it.
+fn cloud_session() -> bool {
+    crate::claude_code::cloud_session(&|name| std::env::var(name).ok())
 }
 
 fn serve_stdio(

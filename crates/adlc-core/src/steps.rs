@@ -127,6 +127,9 @@ pub(crate) fn team_rules_line(path: &Path) -> String {
     format!("Team rules (run base): `{}`.", path.display())
 }
 
+/// The brief placeholder for the plan text limits that the spec checks enforce.
+pub(crate) const TEXT_LIMITS: &str = "{textLimits}";
+
 /// The most words an instruction may have (contract 6).
 pub const MAX_INSTRUCTION_WORDS: usize = 300;
 // Reserve seven words for the harness mapping's role prompt.
@@ -213,7 +216,10 @@ impl Step {
 
 /// Replaces `{run}` in `template` with the run's id.
 pub fn fill(template: &str, run: &str) -> String {
-    let filled = template.replace("{run}", run);
+    let mut filled = template.replace("{run}", run);
+    if filled.contains(TEXT_LIMITS) {
+        filled = filled.replace(TEXT_LIMITS, &adlc_ticket::spec::text_limits());
+    }
     if filled.contains("{testFiles}") {
         filled.replace("{testFiles}", &crate::planning::test_file_globs())
     } else {

@@ -67,6 +67,8 @@ pub(crate) fn no_approve_action(st: &RunState) -> bool {
 const QUESTION_SURFACE: &str = "Use any available ask tool or form, or ask in chat.";
 const WAIT_FOR_DISPATCH: &str = "If it is still running, wait for it to return, commit its file, then call done. Dispatch it again only if it ended without writing the file.";
 const DISPATCH_DESCRIPTION: &str = " Pass dispatch.title as the subagent tool's description.";
+/// What the agent does when a planner dispatch ends without handing back a report.
+const PLANNER_WITHOUT_REPORT: &str = " If the planner ends without a report, call done anyway: the core checks the plan files, not the report. If done says a plan file is missing, dispatch the planner again with this brief.";
 
 pub struct Engine {
     cwd: PathBuf,
@@ -74,6 +76,8 @@ pub struct Engine {
     repo_list: Option<PathBuf>,
     eval: Option<crate::eval::EvalMode>,
     grant: Option<crate::grant::LaunchGrant>,
+    /// Whether the process runs in a Claude Code cloud session. Only a notice reads it.
+    cloud_session: bool,
     title_certificates: session_titles::CertificateMemo,
     machine_lock_dir: PathBuf,
 }
@@ -378,6 +382,7 @@ impl Engine {
             repo_list: None,
             eval: None,
             grant: None,
+            cloud_session: false,
             title_certificates: Default::default(),
             // scratch: allow: production code; the shared machine-wide lock folder.
             machine_lock_dir: std::env::temp_dir(),
@@ -443,6 +448,13 @@ impl Engine {
     /// The launch grant that the process read at start (contract §12, "Run grants").
     pub fn with_grant(mut self, grant: Option<crate::grant::LaunchGrant>) -> Self {
         self.grant = grant;
+        self
+    }
+
+    /// Whether the process runs in a Claude Code cloud session, from variables that the
+    /// agent can also set. `start` uses it only for a notice (contract §7.1).
+    pub fn with_cloud_session(mut self, cloud: bool) -> Self {
+        self.cloud_session = cloud;
         self
     }
 
@@ -2300,7 +2312,9 @@ impl Engine {
             if st.eval {
                 crate::eval::update_reply(&mut reply, &st);
             }
-            for notice in [base_notice, issue_notice, grant_notice]
+            let route_notice =
+                crate::remote_decision::no_route_notice(repo, &st, self.cloud_session);
+            for notice in [base_notice, issue_notice, grant_notice, route_notice]
                 .into_iter()
                 .flatten()
             {
@@ -5015,11 +5029,15 @@ impl Engine {
         // Existing-work build asks the holder to call done directly. It publishes a
         // builder brief for fallback without asking the holder to dispatch.
         let describe_dispatch = !existing_build && packet["dispatch"]["title"].is_string();
-        if describe_dispatch || relay {
+        let planner = packet["dispatch"]["role"] == "planner";
+        if describe_dispatch || relay || planner {
             let mut instruction = packet["instruction"]
                 .as_str()
                 .unwrap_or_default()
                 .to_owned();
+            if planner {
+                instruction.push_str(PLANNER_WITHOUT_REPORT);
+            }
             if describe_dispatch {
                 instruction.push_str(DISPATCH_DESCRIPTION);
             }

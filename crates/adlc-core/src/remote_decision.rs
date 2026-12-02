@@ -914,6 +914,134 @@ fn public_key(key: &Path) -> Option<String> {
     (fields.len() == 2).then(|| fields.join(" "))
 }
 
+/// What the owner does when the base lists no key that can sign a remote approval.
+pub(crate) const NO_GRANT_KEY_FIX: &str = "Add the owner's SSH public key to humanGates.grantKeys in .adlc/config.json on the default branch, so the owner can sign with adlc-next approve --remote from their own clone. A run cannot move to a newer base once it has commits, so stop this run and start a new one after the key is on the default branch.";
+
+/// What the base at `commit` says about remote approvals.
+struct RemoteRoute {
+    /// The number of keys in `humanGates.grantKeys`.
+    keys: usize,
+    /// Whether `humanGates.remoteApproval` is `required`.
+    required: bool,
+    /// Whether the base lets a person approve through the native question prompt. A base
+    /// that requires remote approvals accepts no prompt approval.
+    prompt: bool,
+}
+
+fn remote_route(top: &Path, commit: &str) -> Result<RemoteRoute, String> {
+    let policy = adlc_gate::policy::BasePolicy::read(top, commit, None)
+        .map_err(|error| format!("{} {}", error.message, error.next))?;
+    Ok(match policy.human_gates {
+        Some(table) => RemoteRoute {
+            keys: table.grant_key_values.len(),
+            required: table.remote_approval_required,
+            prompt: table.prompt_approval_allowed && !table.remote_approval_required,
+        },
+        None => RemoteRoute {
+            keys: 0,
+            required: false,
+            prompt: false,
+        },
+    })
+}
+
+/// Why the owner has only the remote route to approve a plan, or `None` when another route
+/// is open. `chat` is a chat approval route, and `prompt` the native prompt route that the
+/// adapter and the base both allow. `cloud` comes from variables that the agent can set, so
+/// it only adds a reason.
+fn only_remote(required: bool, chat: bool, prompt: bool, cloud: bool) -> Option<&'static str> {
+    if required {
+        Some(
+            "The run base sets humanGates.remoteApproval to required, so only adlc-next approve --remote approves a plan.",
+        )
+    } else if cloud && !chat && !prompt {
+        Some(
+            "This is a cloud session: the owner has no terminal here to type adlc-next approve, and neither the chat nor Claude's question prompt can approve the plan, so only adlc-next approve --remote approves it.",
+        )
+    } else {
+        None
+    }
+}
+
+/// The other fix in a cloud session: let the owner approve in Claude's own question prompt.
+const PROMPT_APPROVAL_FIX: &str = " Or, if the owner accepts prompt approvals, set humanGates.promptApproval to allowed on the default branch.";
+
+/// The `start` notice when the owner has no route to approve the plan (contract §7.1, "Act
+/// on a run from another machine"): only a remote approval can approve it, and the run base
+/// lists no key in `humanGates.grantKeys` that could sign one. `cloud` and the run's
+/// capabilities are values that the agent can set, so they only decide whether the notice
+/// shows. The keys and `remoteApproval` come from the run base commit.
+pub(crate) fn no_route_notice(repo: &Repo, st: &RunState, cloud: bool) -> Option<String> {
+    if st.eval {
+        return None;
+    }
+    let base = crate::signals::trusted_run_base(repo, st).ok()??;
+    let route = remote_route(&repo.top, &base).ok()?;
+    if route.keys > 0 {
+        return None;
+    }
+    let prompt = route.prompt && st.capabilities.get("nativeQuestion") == Some(&true);
+    let why = only_remote(route.required, chat_approval(st), prompt, cloud)?;
+    let other = if route.required {
+        ""
+    } else {
+        PROMPT_APPROVAL_FIX
+    };
+    Some(format!(
+        "{why} The run base lists no key in humanGates.grantKeys, so the owner cannot sign that approval, and the run cannot pass plan approval. {NO_GRANT_KEY_FIX}{other}"
+    ))
+}
+
+/// Doctor's `remote-approval` line, when the owner can approve a plan only with
+/// `approve --remote`: in a Claude Code cloud session, whose adapter gives no chat approval,
+/// or when the base requires remote approvals. It says whether `humanGates.grantKeys` on the
+/// local default branch ref lists a key. `None` otherwise.
+pub(crate) fn approval_route_line(
+    top: &Path,
+    get: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let adlc_evidence::DefaultBase::Found(reference) = adlc_evidence::default_base(top).ok()?
+    else {
+        return None;
+    };
+    let commit = crate::git::git(
+        top,
+        &["rev-parse", "--verify", "--end-of-options", reference],
+    )
+    .ok()?
+    .trim()
+    .to_string();
+    let cloud = crate::claude_code::cloud_session(get);
+    let route = match remote_route(top, &commit) {
+        Ok(route) => route,
+        Err(reason) if cloud => return Some(format!("remote-approval: warning: {reason}")),
+        Err(_) => return None,
+    };
+    let prompt = route.prompt && crate::claude_code::native_question();
+    let why = only_remote(
+        route.required,
+        crate::claude_code::chat_approval(),
+        prompt,
+        cloud,
+    )?;
+    let other = if route.required {
+        ""
+    } else {
+        PROMPT_APPROVAL_FIX
+    };
+    Some(match route.keys {
+        0 => format!(
+            "remote-approval: warning: {why} humanGates.grantKeys on {reference} lists no key, so no run can pass plan approval. Fix: {NO_GRANT_KEY_FIX}{other}"
+        ),
+        1 => format!(
+            "remote-approval: ok (1 key in humanGates.grantKeys on {reference} for adlc-next approve --remote)"
+        ),
+        keys => format!(
+            "remote-approval: ok ({keys} keys in humanGates.grantKeys on {reference} for adlc-next approve --remote)"
+        ),
+    })
+}
+
 /// Whether `public` is in the grantKeys of the config at `commit`.
 fn listed_at(top: &Path, commit: &str, public: &str) -> Result<bool, String> {
     let policy = adlc_gate::policy::BasePolicy::read(top, commit, None)
@@ -1329,7 +1457,29 @@ pub(crate) fn doctor_line(top: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Generations, current_generation, escaped, generations, prune};
+    use super::{Generations, current_generation, escaped, generations, only_remote, prune};
+
+    #[test]
+    fn only_the_remote_route_is_left_when_the_base_requires_it_or_a_cloud_session_has_no_chat_approval()
+     {
+        // (required, chat, prompt, cloud) and whether only approve --remote is left.
+        for (required, chat, prompt, cloud, left) in [
+            (true, false, false, false, true),
+            (true, true, false, false, true),
+            (true, true, true, true, true),
+            (false, false, false, true, true),
+            (false, true, false, true, false),
+            (false, false, true, true, false),
+            (false, false, false, false, false),
+            (false, true, false, false, false),
+        ] {
+            assert_eq!(
+                only_remote(required, chat, prompt, cloud).is_some(),
+                left,
+                "required {required}, chat {chat}, prompt {prompt}, cloud {cloud}"
+            );
+        }
+    }
     use crate::state::{Question, RunState};
     use serde_json::json;
 

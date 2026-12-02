@@ -352,7 +352,10 @@ The planner brief asks for:
 - one boundary line;
 - Done-when outcomes whose first line reads alone.
 
-Each planner brief states the targets of the table above, not the refusal limits. The briefs that write a new plan
+Each planner brief states the targets of this table and of "Length of the approved text", not the refusal limits.
+It also states the rules against a parenthetical of three or more items and against a nested list in
+`## Behavior choices` and `## Out of scope`. The core builds that brief text from the same values that the checks use.
+The briefs that write a new plan
 also carry the ticket shape and the Appendix part order: optional `### Changes`, `### Implementation choices` and
 `### Test plan`, then `### Checks` last. In a run for existing work, the ticket shape sets `request.source.kind` to
 `existing-work`.
@@ -390,6 +393,24 @@ empty `## Out of scope`. The refusal names the section and line, quotes the firs
 item each.
 
 [The planning vectors](../conformance/vectors/planning/spec-readability.jsonl) pin both refusals and the valid forms.
+
+#### Count of changed tests
+
+At the same steps, with the same exemptions, a count of existing tests in the text above `---` must match
+`## Changed tests`.
+
+- A count is a number followed by `existing tests` or `existing test files`. The number is in digits or a word from
+  `zero` to `twenty`. Case and the punctuation around the phrase do not matter.
+- For one, `existing test` and `existing test file` also count, when the phrase ends there.
+- Other phrases are not counts. Examples are `no existing tests`, `two existing test fixtures` and a number that ends
+  a sentence before `Existing tests`.
+- The count must equal the number of files that `## Changed tests` lists, or zero without that section.
+- Other counts, such as a count of new tests, are not checked.
+
+The refusal names the section and the line, quotes the phrase that it matched, and gives both numbers. It asks to make the count match the list, or to remove the
+count, because `## Changed tests` lists the files.
+[The planning vectors](../conformance/vectors/planning/spec-readability.jsonl) pin a match, a mismatch, a count
+without the section and phrases that are not counts.
 
 #### Behavior choices and implementation choices
 
@@ -5167,6 +5188,32 @@ the local default branch ref lists it. Without such a key, doctor prints no line
 - That key is git's `user.signingkey` when `gpg.format` is `ssh`. A literal `key::` value names no key.
 - Git expands the path, as `git config --type=path` does. So `~` is the `HOME` of the process.
 - A path that git cannot expand names no key.
+
+#### When only a remote approval is left
+
+The owner can approve a plan only with `approve --remote` in two cases:
+
+- The run base sets `humanGates.remoteApproval` to `required` (§12).
+- The session is a Claude Code cloud session (§8, "The `adlc_next` MCP tool"). The owner has no terminal on that
+  machine. The run's adapter reports no chat approval: neither `approvalPage` nor `approvalPrompt` (§8). And the
+  prompt cannot approve: the adapter does not report `nativeQuestion`, or the base does not allow
+  `humanGates.promptApproval` (§8, "Plan approval through the prompt").
+
+In either case, a run base that lists no key in `humanGates.grantKeys` leaves no route, so the run cannot pass plan
+approval. A run that has commits cannot move to a newer base, so the only fix is to add a key and start a new run.
+
+- `start` adds a notice to its reply. The notice says why only a remote approval is left and that the run base lists
+  no key. It names the fix: add the owner's SSH public key to `humanGates.grantKeys` in `.adlc/config.json` on the
+  default branch, then stop the run and start a new one. In a cloud session, it also names the other fix: allow
+  `humanGates.promptApproval` on the default branch. The command line and the `adlc_next` MCP tool check for a
+  cloud session. The JSON-lines server does not.
+- `doctor` prints a `remote-approval` line in either case, for the local default branch ref. It is `ok` with the
+  number of keys when the ref lists one or more. It is a `warning` with the same fix when the ref lists none. In other
+  cases, or without a default branch ref, doctor prints no line.
+
+The agent can set the variables that name a cloud session, and the adapter reports the capabilities. These values
+decide only whether the notice and the line show. They never approve, sign or open a gate. The keys,
+`remoteApproval` and `promptApproval` come from the run base commit or the default branch ref.
 ### 7.2 For the agent
 
 #### Agent verbs
@@ -7077,6 +7124,12 @@ The core records each planner or builder offer apart from run state. An offer al
 - After ten minutes without a tool call, the next dispatch says to make sure the earlier agent has stopped. Then the
   agent may dispatch again.
 - Tracking failures do not change the operation or the guard.
+
+A planner can end without a report to the agent. Each packet with a planner `dispatch` says what to do then:
+
+- The agent calls `done` anyway. The core checks the plan files, not the report.
+- When `ticket.json` or `spec.md` is missing, `done` refuses with `<file> is missing.` The next action says to call
+  `next`, dispatch the planner again with that brief, then call `done`.
 
 Another session may receive a builder dispatch for a step that the named builder still serves or continues into. When
 no started, live dispatch record exists:
