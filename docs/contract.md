@@ -5160,6 +5160,29 @@ branch, or the command cannot read the key's public half, `notice` says so.
 
 `doctor` prints a `remote-key` line for the key that `--key` defaults to. It says whether `humanGates.grantKeys` on
 the local default branch ref lists it. Without such a key, doctor prints no line.
+
+#### When only a remote approval is left
+
+The owner can approve a plan only with `approve --remote` in two cases:
+
+- The run base sets `humanGates.remoteApproval` to `required` (§12).
+- The session is a Claude Code cloud session (§8, "The `adlc_next` MCP tool"), and the run's adapter reports no
+  chat approval: neither `approvalPage` nor `approvalPrompt` (§8). The owner has no terminal on that machine.
+
+In either case, a run base that lists no key in `humanGates.grantKeys` leaves no route, so the run cannot pass plan
+approval. A run that has commits cannot move to a newer base, so the only fix is to add a key and start a new run.
+
+- `start` adds a notice to its reply. The notice says why only a remote approval is left and that the run base lists
+  no key. It names the fix: add the owner's SSH public key to `humanGates.grantKeys` in `.adlc/config.json` on the
+  default branch, then stop the run and start a new one. The command line and the `adlc_next` MCP tool check for a
+  cloud session. The JSON-lines server does not.
+- `doctor` prints a `remote-approval` line in either case, for the local default branch ref. It is `ok` with the
+  number of keys when the ref lists one or more. It is a `warning` with the same fix when the ref lists none. In other
+  cases, or without a default branch ref, doctor prints no line.
+
+The agent can set the variables that name a cloud session, and the adapter reports the capabilities. These values
+decide only whether the notice and the line show. They never approve, sign or open a gate. The keys and
+`remoteApproval` come from the run base commit or the default branch ref.
 ### 7.2 For the agent
 
 #### Agent verbs

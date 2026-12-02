@@ -59,6 +59,8 @@ pub struct Engine {
     repo_list: Option<PathBuf>,
     eval: Option<crate::eval::EvalMode>,
     grant: Option<crate::grant::LaunchGrant>,
+    /// Whether the process runs in a Claude Code cloud session. Only a notice reads it.
+    cloud_session: bool,
     title_certificates: session_titles::CertificateMemo,
     machine_lock_dir: PathBuf,
 }
@@ -363,6 +365,7 @@ impl Engine {
             repo_list: None,
             eval: None,
             grant: None,
+            cloud_session: false,
             title_certificates: Default::default(),
             // scratch: allow: production code; the shared machine-wide lock folder.
             machine_lock_dir: std::env::temp_dir(),
@@ -428,6 +431,13 @@ impl Engine {
     /// The launch grant that the process read at start (contract §12, "Run grants").
     pub fn with_grant(mut self, grant: Option<crate::grant::LaunchGrant>) -> Self {
         self.grant = grant;
+        self
+    }
+
+    /// Whether the process runs in a Claude Code cloud session, from variables that the
+    /// agent can also set. `start` uses it only for a notice (contract §7.1).
+    pub fn with_cloud_session(mut self, cloud: bool) -> Self {
+        self.cloud_session = cloud;
         self
     }
 
@@ -2285,7 +2295,9 @@ impl Engine {
             if st.eval {
                 crate::eval::update_reply(&mut reply, &st);
             }
-            for notice in [base_notice, issue_notice, grant_notice]
+            let route_notice =
+                crate::remote_decision::no_route_notice(repo, &st, self.cloud_session);
+            for notice in [base_notice, issue_notice, grant_notice, route_notice]
                 .into_iter()
                 .flatten()
             {

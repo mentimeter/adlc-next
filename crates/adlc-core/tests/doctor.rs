@@ -1910,3 +1910,105 @@ fn doctor_says_a_cloud_session_does_not_load_the_users_mcp_server() {
     assert!(line.ends_with(".mcp.json)"), "{line}");
     assert!(!line.contains(".claude.json"), "{line}");
 }
+
+/// A key line of the shape `humanGates.grantKeys` holds, made at run time.
+fn synthetic_grant_key() -> String {
+    format!("ssh-ed25519 {} synthetic", "A".repeat(68))
+}
+
+fn commit_config(repo: &Path, config: &str) {
+    std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+    std::fs::write(repo.join(".adlc/config.json"), config).unwrap();
+    for args in [
+        &["add", "--", ".adlc/config.json"][..],
+        &["commit", "-q", "--no-gpg-sign", "-m", "Config"][..],
+        // Doctor reads origin's default branch, as a clone has it.
+        &["update-ref", "refs/remotes/origin/master", "HEAD"][..],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+}
+
+#[test]
+fn doctor_says_when_a_cloud_session_has_no_route_to_approve_a_plan() {
+    let repo = scratch_repo("doctor-remote-approval");
+    let home = support::tool_dir("doctor-remote-approval-home");
+    commit_config(&repo, r#"{"signing":{"mode":"unsigned"}}"#);
+    let run = |cloud: bool| {
+        let mut command = support::command();
+        command
+            .arg("doctor")
+            .current_dir(&repo.path)
+            .env("HOME", &home.path)
+            .env_remove("USERPROFILE")
+            .env("XDG_CONFIG_HOME", home.path.join("config"))
+            .env("CLAUDECODE", "1");
+        if cloud {
+            command.env("CLAUDE_CODE_REMOTE", "true");
+        }
+        String::from_utf8_lossy(&command.output().unwrap().stdout).into_owned()
+    };
+    // Outside a cloud session the owner has a terminal, so doctor prints no line.
+    let text = run(false);
+    assert!(!text.contains("remote-approval:"), "{text}");
+
+    let line = line_with(&run(true), "remote-approval:").to_string();
+    assert!(
+        line.starts_with(
+            "remote-approval: warning: This is a cloud session: the owner has no terminal here"
+        ),
+        "{line}"
+    );
+    assert!(
+        line.contains("humanGates.grantKeys on refs/remotes/origin/master lists no key"),
+        "{line}"
+    );
+    assert!(line.contains("Fix: Add the owner's SSH public key to humanGates.grantKeys in .adlc/config.json on the default branch"), "{line}");
+    assert!(line.contains("stop this run and start a new one"), "{line}");
+
+    commit_config(
+        &repo,
+        &serde_json::json!({"signing":{"mode":"unsigned"},"humanGates":{"grantKeys":[synthetic_grant_key()]}})
+            .to_string(),
+    );
+    assert_eq!(
+        line_with(&run(true), "remote-approval:"),
+        "remote-approval: ok (1 key in humanGates.grantKeys on refs/remotes/origin/master for adlc-next approve --remote)"
+    );
+}
+
+#[test]
+fn doctor_says_when_a_base_requires_remote_approvals_but_lists_no_key() {
+    let repo = scratch_repo("doctor-remote-required");
+    let home = support::tool_dir("doctor-remote-required-home");
+    commit_config(
+        &repo,
+        r#"{"signing":{"mode":"unsigned"},"humanGates":{"remoteApproval":"required"}}"#,
+    );
+    // No Claude Code variables: the base alone closes every other route.
+    let output = support::command()
+        .arg("doctor")
+        .current_dir(&repo.path)
+        .env("HOME", &home.path)
+        .env_remove("USERPROFILE")
+        .env("XDG_CONFIG_HOME", home.path.join("config"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = line_with(&text, "remote-approval:");
+    assert!(
+        line.starts_with(
+            "remote-approval: warning: The run base sets humanGates.remoteApproval to required"
+        ),
+        "{line}"
+    );
+    assert!(
+        line.contains("lists no key, so no run can pass plan approval"),
+        "{line}"
+    );
+}
