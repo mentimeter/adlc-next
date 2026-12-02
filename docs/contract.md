@@ -6587,6 +6587,11 @@ prints the core's output unchanged. The core holds the mapping:
 - An unknown event exits 1 with a message. Claude Code passes over it. Exit 2 would block a call or a stop.
 - The core reads `CLAUDE_PROJECT_DIR` as its working folder, and the current folder when it is unset.
 - A one-shot hook cannot set a timer. So the adapter ignores `wakeAfterMs`, and the next stop reports the turn.
+- When the hook input has `stop_hook_active: true`, the request carries `stopHookActive: true`. The core counts
+  identical nudges for each session while that flag stays true. After 3 identical nudges (`STOP_HOOK_REPEAT_LIMIT` in
+  [adapter.rs](../crates/adlc-core/src/engine/adapter.rs)), the next identical nudge becomes `nudge: null`, so the
+  agent can end its turn. The core appends a `stop-hook-capped` entry to the run log. A different nudge, or a stop
+  without the flag, starts a new count.
 
 Before the check, the core maps Claude Code tools to the tool names of "How `tool-before` reads a call":
 

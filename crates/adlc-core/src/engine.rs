@@ -1910,6 +1910,7 @@ impl Engine {
                 ended_turns: BTreeMap::new(),
                 turn_epoch: 0,
                 turn_wakes: BTreeMap::new(),
+                stop_repeats: BTreeMap::new(),
                 pending_turns: BTreeMap::new(),
                 signal_base: None,
                 minimal_head: None,

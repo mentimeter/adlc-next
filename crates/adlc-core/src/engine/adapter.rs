@@ -234,6 +234,65 @@ fn prepare_turn_wake(st: &mut RunState, session: &str, plan: Option<&WakePlan>, 
     }
 }
 
+/// The most times a Claude Code stop hook may send the same nudge while `stop_hook_active` is set.
+pub const STOP_HOOK_REPEAT_LIMIT: u32 = 3;
+
+/// The length of the run of identical nudges after one more `nudge`.
+fn next_repeat_count(before: Option<&(String, u32)>, nudge: &str) -> u32 {
+    match before {
+        Some((last, count)) if last == nudge => count.saturating_add(1),
+        _ => 1,
+    }
+}
+
+/// A stop hook that runs while `stopHookActive` is true follows a block of the same hook. When the
+/// nudge is the same one again more than `STOP_HOOK_REPEAT_LIMIT` times, the reply goes silent so
+/// that an agent which cannot make progress can end its turn. The cap is logged to the run.
+fn cap_stop_hook_repeats(
+    dir: &Path,
+    st: &mut RunState,
+    session: &str,
+    obj: &Map<String, Value>,
+    reply: &mut Value,
+    commit: &mut WakeCommit,
+) -> Result<(), Refusal> {
+    let active = obj.get("stopHookActive").and_then(Value::as_bool) == Some(true);
+    let nudge = reply
+        .get("nudge")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let before = st.stop_repeats.get(session).cloned();
+    let (Some(nudge), true) = (nudge, active) else {
+        if before.is_some() {
+            st.stop_repeats.remove(session);
+            state::save_atomic(dir, st).map_err(|error| state_io(dir, &error))?;
+        }
+        return Ok(());
+    };
+    let count = next_repeat_count(before.as_ref(), &nudge);
+    if count <= STOP_HOOK_REPEAT_LIMIT {
+        st.stop_repeats.insert(session.to_owned(), (nudge, count));
+        state::save_atomic(dir, st).map_err(|error| state_io(dir, &error))?;
+        return Ok(());
+    }
+    // The agent got the same nudge each time and made no progress. Let it end the turn.
+    st.stop_repeats.remove(session);
+    // A staged copy of the nudge must not come back on a retry of the same turn.
+    if commit.staged
+        && let Some((id, generation)) = &commit.identity
+    {
+        remove_pending_turn(st, session, id, *generation);
+        commit.staged = false;
+    }
+    state::save_atomic(dir, st).map_err(|error| state_io(dir, &error))?;
+    let _ = state::append_log(
+        dir,
+        &json!({"event":"stop-hook-capped","session":session,"repeats":STOP_HOOK_REPEAT_LIMIT,"nudge":nudge}),
+    );
+    reply["nudge"] = Value::Null;
+    Ok(())
+}
+
 fn stage_turn_reply(st: &mut RunState, session: &str, commit: &mut WakeCommit, reply: &mut Value) {
     prepare_turn_wake(st, session, commit.plan.as_ref(), reply);
     if st.status == RunStatus::Open
@@ -1005,6 +1064,9 @@ impl Engine {
             persisted: false,
         };
         let mut result = self.turn_ended_for_run(&repo, &dir, &mut st, session, obj, &mut commit);
+        if let Ok(reply) = &mut result {
+            cap_stop_hook_repeats(&dir, &mut st, session, obj, reply, &mut commit)?;
+        }
         if let Ok(reply) = &mut result
             && !commit.persisted
             && (commit.plan.is_some() || prior_wake.is_some())
@@ -1347,5 +1409,23 @@ impl Engine {
                 json!("Eval owner-model answers are pending. Call done to settle them.");
         }
         Some(reply)
+    }
+}
+
+#[cfg(test)]
+mod stop_repeat_tests {
+    use super::*;
+
+    #[test]
+    fn the_same_nudge_extends_the_run_and_a_new_one_restarts_it() {
+        let mut last = None;
+        for expected in 1..=STOP_HOOK_REPEAT_LIMIT + 1 {
+            let count = next_repeat_count(last.as_ref(), "Call done.");
+            assert_eq!(count, expected);
+            last = Some(("Call done.".to_string(), count));
+        }
+        assert!(last.as_ref().unwrap().1 > STOP_HOOK_REPEAT_LIMIT);
+        assert_eq!(next_repeat_count(last.as_ref(), "Call next."), 1);
+        assert_eq!(next_repeat_count(None, "Call done."), 1);
     }
 }
