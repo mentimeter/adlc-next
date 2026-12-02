@@ -4728,8 +4728,8 @@ owner signs a remote stop ("Act on a run from another machine" below).
 
 When the run state lives on another machine, such as a cloud agent's container, the owner signs a **remote
 decision** in a clone of the same repository. A remote decision approves one exact plan, stops a run, archives a
-stopped run or reopens a finished run for a feedback round (§6). The agent's core reads it from origin and acts once
-(§7.2, "Remote decisions").
+stopped run, reopens a finished run for a feedback round (§6) or answers one open handover question. The agent's core
+reads it from origin and acts once (§7.2, "Remote decisions").
 
 | Command | What it signs |
 |---|---|
@@ -4737,6 +4737,7 @@ stopped run or reopens a finished run for a feedback round (§6). The agent's co
 | `adlc-next stop --remote --run ID [--key PATH]` | A stop of the run |
 | `adlc-next archive --remote --run ID [--key PATH]` | An archive of the stopped or finished run |
 | `adlc-next reopen --remote --run ID ITEM... [--key PATH]` | A reopen of the finished run for a feedback round on the items `ITEM...` |
+| `adlc-next answer --remote --run ID --generation G QUESTION ANSWER [--key PATH]` | The answer `ANSWER`, `retry` or `stop`, to the handover question `QUESTION` at generation `G` |
 
 - Each command needs a terminal: standard input and output must both be terminals. Without one, it refuses
   `person-remote-required`, and nothing is written. The shell guard also refuses an agent command that runs one (§8).
@@ -4776,6 +4777,18 @@ to type `stop` or `archive`.
 
 The command does not read GitHub. The owner reads the items on the pull request, or in the output of `feedback` on
 the agent's machine.
+
+`answer --remote` answers one open handover question (§7.2, "Rules for `done`: tries and handover"):
+
+1. `QUESTION` is a handover question id, `handover-` and the step id. `ANSWER` is `retry` or `stop`. `G` is the
+   question's **generation**: 12 lowercase hex digits that the agent's core draws when it shows the open question.
+   The agent's packet gives the exact command in `answerElsewhere` (§7.2). Any other form is a usage error, and nothing
+   is written.
+2. It shows the run, the repository, the question id, the generation, the answer and its effect. It says that the
+   command does not read the question's text, so the owner reads it in the agent's packet or chat first.
+3. It asks the owner to type the answer itself: `retry` or `stop`.
+
+The plan approval question has its own command, `approve --remote`. Other owner questions take no remote answer.
 
 After the owner types the word, the command:
 
@@ -5559,12 +5572,14 @@ another machine"). An owner key signs it. The agent's core checks it against the
 | `schema` | `adlc.remote/1` |
 | `repository` | `<owner>/<repo>`, compared without case |
 | `run` | The run id |
-| `action` | `approve`, `stop`, `archive` or `reopen` |
-| `question` | For `approve`, `approval-` and digits 8 to 19 of `plan`: the approval question of that plan. For `reopen`, `reopen-` and the first 12 hex digits of `commit`: the reopen question of that certificate. Otherwise the action |
+| `action` | `approve`, `stop`, `archive`, `reopen` or `answer` |
+| `question` | For `approve`, `approval-` and digits 8 to 19 of `plan`: the approval question of that plan. For `reopen`, `reopen-` and the first 12 hex digits of `commit`: the reopen question of that certificate. For `answer`, the handover question id: `handover-` and 1 to 64 lowercase letters, digits and hyphens. Otherwise the action |
 | `plan`, `checks` | For `approve` only, both required: the covered digest (`Covered::hash`, schema 3) and the checks digest (§9.3) |
 | `commit` | For `reopen` only, required: the certified commit, 40 or 64 lowercase hex digits |
 | `round` | For `reopen` only, required: the feedback round that the decision opens, a whole number from 1 to 20 |
 | `items` | For `reopen` only, required: 1 to 20 distinct feedback item ids (§6), such as `review-comment-61` |
+| `generation` | For `answer` only, required: the generation of the question, 12 lowercase hex digits |
+| `answer` | For `answer` only, required: `retry` or `stop` |
 | `nonce` | 32 lowercase hex digits |
 | `issued`, `expires` | UTC times `YYYY-MM-DDTHH:MM:SSZ`. The decision holds from `issued` until before `expires`. `expires` is after `issued` and at most seven days later |
 
@@ -5603,6 +5618,21 @@ decision were there, and the next call tries again.
 8. For `reopen`: `commit` is the subject of the certificate at the tip of the run's chain, `round` is the number of
    the chain's `feedback-round` statements plus one, and `question` is the reopen question of that commit. A chain
    that does not end with a certificate binds no reopen.
+9. For `answer`: the run is open, `question` is an open handover question, `generation` is the generation that the
+   core recorded for this instance of the question, and the question offers `answer`. A question that has an away,
+   eval or policy answer under its id takes no remote answer. When any of these is unknown, the answer binds to
+   nothing and the core refuses it.
+
+**Question generations.** The core records the generation of each open handover question that offers `retry` or
+`stop` in `remote-questions.json` in the run folder. It does so when it builds a packet or a `status` reply for the
+run.
+
+- An entry names the question id, the number of answers that the run holds for that id, and the generation.
+- The core draws a new generation, 12 random hex digits, for an instance that has no entry.
+- The core drops the entries of questions that are no longer open. So a question that opens again gets a new
+  generation, and no one can know a generation before its question opens.
+- An answer to the question adds one to the number of answers, so a recorded generation never matches a later
+  instance.
 
 A reopen checks its items after the signature and these bindings, when it reads the pull request's feedback: each
 picked item must be in the current listing, or the reopen refuses `remote-item`. So an unsigned or wrongly bound
@@ -5624,6 +5654,11 @@ decision never makes the core read GitHub.
   pull request whose head did not move, and the items. It does not prompt. The round record holds the
   `remote-decision` record (`schema`, `id`, `decision`, `signature`) as `remote`. The statement carries
   `Adlc-Actor: person` and `Adlc-Approval-Source: remote`. The request then returns the round's `build` packet.
+- `answer` records the answer as the `answer` op does, with `by: owner`, under the run lock. Under the lock, the core
+  checks again that the run is open, that the same instance of the question is open at the same generation, and that
+  it offers the answer. Otherwise the decision refuses `remote-generation`. The run keeps its holder. The log request
+  has `op: answer`, `source: remote-signed`, `decision`, `question`, `generation` and `holder`. `retry` and `stop`
+  then act as in "Rules for `done`: tries and handover".
 
 **Records.** The core records each checked ref in `remote.json`, with its name, its decision id when the file was
 readable, and the outcome: `applied` or the refusal code. The log gets a `remote-decision` event with `name`,
@@ -5634,7 +5669,9 @@ call checks the decision again, for example after a clock on the signing machine
 The refusal codes are the codes of the
 [remote decision vectors](../conformance/vectors/signing/remote-decision.jsonl): `remote-invalid`, `remote-key`,
 `remote-repository`, `remote-run`, `remote-action`, `remote-question`, `remote-plan`, `remote-checks`,
-`remote-commit`, `remote-round`, `remote-item`, `remote-expired`, `remote-not-yet` and `remote-used`. A failed
+`remote-commit`, `remote-round`, `remote-item`, `remote-generation`, `remote-answer`, `remote-expired`,
+`remote-not-yet` and `remote-used`. `remote-generation` means that the decision is for another instance of the
+question. `remote-answer` means that the open question does not offer the decision's answer. A failed
 approval, stop or reopen under the checks of its path keeps the refusal code of that path, such as `head-moved` or
 `pull-request-closed` (§6).
 
@@ -6713,6 +6750,20 @@ origin.
 - The instruction ends with `text`. It tells the agent to give the owner the commands word for word, to use them from
   the owner's own clone, and to call `next` after the owner signs. When the push failed, it says why and asks the agent
   to push the branch first.
+
+#### Packet field: `answerElsewhere`
+
+`answerElsewhere` is present in a real open run that has an open handover question offering `retry` or `stop`, when
+the harness reported neither `approvalPage` nor `approvalPrompt` and the clone has origin. It is absent when the core
+cannot record the question's generation.
+
+- `questions` lists each such question with `question`, `generation` (§7.2, "Remote decisions") and `commands`.
+  `commands` maps each answer that the question offers, `retry` or `stop`, to the exact `answer --remote` command of
+  §7.1 for this run, question and generation.
+- `text` asks the agent to give the owner the command for their answer word for word, for the owner's own clone. It
+  says that a command holds only for this question at this generation, and asks the agent to call `next` after the
+  owner signs. The instruction ends with `text`.
+- The `status` reply holds the same `answerElsewhere` under the same conditions.
 
 #### Refusals
 
@@ -8818,6 +8869,11 @@ remote command (§7.1) holds even when the guard does not read a command.
 The guard also refuses an agent command that runs `adlc-next reopen`. The denial says "Reopening a run for a feedback
 round is reserved for the person." The `tool-before.reopen-*` vectors pin it. The terminal check of the verb (§6)
 holds even when the guard does not read a command.
+
+The guard also refuses an agent command that runs `adlc-next answer` with a word `--remote`, or a word that starts
+with `--remote=`, anywhere after the verb. The denial says "Answering an owner question from another machine is
+reserved for the person." The `tool-before.remote-answer-*` vectors pin it. A relayed `answer` without that word
+stays allowed. The terminal check of the command (§7.1) holds even when the guard does not read a command.
 
 #### The launch environment under Claude Code
 
@@ -13905,6 +13961,8 @@ config (§7.5). No repository strength or effort override applies to it.
   `adlc-next/runs/<ticket id>/state.json` and `log.jsonl`.
 - `remote.json` in the same folder lists each remote decision ref that the core checked, with its outcome (§7.2,
   "Remote decisions").
+- `remote-questions.json` in the same folder holds the generation of each open handover question that a remote
+  answer can answer (§7.2, "Remote decisions").
 - The log holds every request and its answer.
   - This includes a request that the core refuses after it finds the run and before it saves the state. The core
     logs that refusal and does not save the state.

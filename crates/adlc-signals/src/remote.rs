@@ -1,7 +1,7 @@
 //! Remote decisions (contract §7.2, "Remote decisions"). A person signs a decision file
 //! with an owner key on another machine: an approval of one exact plan, a stop or an
-//! archive of one run, or a reopen of one certified run for a feedback round. Runs and
-//! the gate share these checks.
+//! archive of one run, a reopen of one certified run for a feedback round, or an answer
+//! to one open handover question. Runs and the gate share these checks.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
@@ -35,6 +35,8 @@ pub enum Action {
     Archive,
     /// Reopen a certified run for a feedback round on picked pull request items.
     Reopen,
+    /// Answer one open handover question, at one generation, with `retry` or `stop`.
+    Answer,
 }
 
 impl Action {
@@ -44,13 +46,20 @@ impl Action {
             Self::Stop => "stop",
             Self::Archive => "archive",
             Self::Reopen => "reopen",
+            Self::Answer => "answer",
         }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        [Self::Approve, Self::Stop, Self::Archive, Self::Reopen]
-            .into_iter()
-            .find(|action| action.as_str() == text)
+        [
+            Self::Approve,
+            Self::Stop,
+            Self::Archive,
+            Self::Reopen,
+            Self::Answer,
+        ]
+        .into_iter()
+        .find(|action| action.as_str() == text)
     }
 }
 
@@ -62,8 +71,8 @@ pub struct Decision {
     /// The run id, a ticket id.
     pub run: String,
     pub action: Action,
-    /// `approval-<12 hex>` for an approval, `reopen-<12 hex>` for a reopen; `stop` or
-    /// `archive` otherwise.
+    /// `approval-<12 hex>` for an approval, `reopen-<12 hex>` for a reopen, the handover
+    /// question id for an answer; `stop` or `archive` otherwise.
     pub question: String,
     /// The approved plan digest (`Covered::hash`), for an approval only.
     pub plan: Option<String>,
@@ -76,6 +85,11 @@ pub struct Decision {
     /// The picked pull request item ids, for a reopen only. At most [`MAX_ITEMS`], each
     /// once.
     pub items: Option<Vec<String>>,
+    /// The generation of the open question that an answer is for: 12 lowercase hex
+    /// digits that the agent's core drew when it showed the question. For an answer only.
+    pub generation: Option<String>,
+    /// The answer: one of [`ANSWERS`]. For an answer only.
+    pub answer: Option<String>,
     /// 32 lowercase hex digits.
     pub nonce: String,
     /// UTC times `YYYY-MM-DDTHH:MM:SSZ`. The decision holds from `issued` until before
@@ -120,6 +134,10 @@ pub enum Refused {
     Round,
     /// A picked item is not in the pull request's current feedback.
     Item,
+    /// The answer is for another generation of the question.
+    Generation,
+    /// The open question does not offer the answer.
+    Answer,
     /// The decision expired.
     Expired,
     /// The decision is not valid yet.
@@ -142,6 +160,8 @@ impl Refused {
             Self::Commit => "remote-commit",
             Self::Round => "remote-round",
             Self::Item => "remote-item",
+            Self::Generation => "remote-generation",
+            Self::Answer => "remote-answer",
             Self::Expired => "remote-expired",
             Self::NotYet => "remote-not-yet",
             Self::Used => "remote-used",
@@ -165,6 +185,32 @@ pub fn approval_question(plan: &str) -> Option<String> {
 /// first 12 hex digits of the commit.
 pub fn reopen_question(commit: &str) -> Option<String> {
     commit_id(commit).then(|| format!("reopen-{}", &commit[..12]))
+}
+
+/// The answers that a remote answer decision may give.
+pub const ANSWERS: [&str; 2] = ["retry", "stop"];
+
+/// The prefix of the question ids that a remote answer decision may answer.
+pub const HANDOVER_PREFIX: &str = "handover-";
+
+/// Whether `id` has the shape of a handover question id: `handover-` and 1 to 64
+/// lowercase letters, digits and hyphens.
+pub fn handover_question(id: &str) -> bool {
+    id.strip_prefix(HANDOVER_PREFIX).is_some_and(|step| {
+        !step.is_empty()
+            && step.len() <= 64
+            && step
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+}
+
+/// Whether `text` is a question generation: 12 lowercase hex digits.
+pub fn generation(text: &str) -> bool {
+    text.len() == 12
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Whether `text` is a full git object id: 40 or 64 lowercase hex digits.
@@ -266,7 +312,7 @@ pub fn seconds(time: &str) -> Option<u64> {
 
 fn invalid(what: &str) -> String {
     format!(
-        "The decision file's {what}. Sign a new decision with adlc-next approve, stop, archive or reopen and --remote."
+        "The decision file's {what}. Sign a new decision with adlc-next approve, stop, archive, reopen or answer and --remote."
     )
 }
 
@@ -294,6 +340,8 @@ impl Decision {
                     | "commit"
                     | "round"
                     | "items"
+                    | "generation"
+                    | "answer"
                     | "nonce"
                     | "issued"
                     | "expires"
@@ -313,7 +361,7 @@ impl Decision {
             .ok_or_else(|| invalid("run is not a run id"))?;
         let action = text("action")
             .and_then(Action::parse)
-            .ok_or_else(|| invalid("action is not approve, stop, archive or reopen"))?;
+            .ok_or_else(|| invalid("action is not approve, stop, archive, reopen or answer"))?;
         let question = text("question").ok_or_else(|| invalid("question is missing"))?;
         let digest = |key: &str| match value.get(key) {
             None => Ok(None),
@@ -373,8 +421,45 @@ impl Decision {
                 Some(ids)
             }
         };
+        let generation = match value.get("generation") {
+            None => None,
+            Some(text) => Some(
+                text.as_str()
+                    .filter(|text| generation(text))
+                    .ok_or_else(|| invalid("generation is not 12 lowercase hex digits"))?
+                    .to_string(),
+            ),
+        };
+        let answer = match value.get("answer") {
+            None => None,
+            Some(text) => Some(
+                text.as_str()
+                    .filter(|text| ANSWERS.contains(text))
+                    .ok_or_else(|| invalid("answer is not retry or stop"))?
+                    .to_string(),
+            ),
+        };
         let reopen_fields = commit.is_some() || round.is_some() || items.is_some();
+        let answer_fields = generation.is_some() || answer.is_some();
+        if answer_fields && action != Action::Answer {
+            return Err(invalid(
+                "decision that is not an answer names a generation or an answer",
+            ));
+        }
         match action {
+            Action::Answer => {
+                if plan.is_some() || checks.is_some() || reopen_fields {
+                    return Err(invalid(
+                        "answer names a plan, checks, commit, round or items",
+                    ));
+                }
+                if generation.is_none() || answer.is_none() {
+                    return Err(invalid("answer does not name both generation and answer"));
+                }
+                if !handover_question(question) {
+                    return Err(invalid("question is not a handover question id"));
+                }
+            }
             Action::Approve => {
                 if reopen_fields {
                     return Err(invalid("approval names a commit, round or items"));
@@ -438,6 +523,8 @@ impl Decision {
             commit,
             round,
             items,
+            generation,
+            answer,
             nonce: nonce_text.into(),
             issued: issued.into(),
             expires: expires.into(),
@@ -463,6 +550,10 @@ impl Decision {
             fields.push(("commit", quote(commit)));
             fields.push(("round", round.to_string()));
             fields.push(("items", Value::from(items.clone()).to_string()));
+        }
+        if let (Some(generation), Some(answer)) = (&self.generation, &self.answer) {
+            fields.push(("generation", quote(generation)));
+            fields.push(("answer", quote(answer)));
         }
         fields.push(("nonce", quote(&self.nonce)));
         fields.push(("issued", quote(&self.issued)));
@@ -506,6 +597,12 @@ pub struct Expected<'a> {
     /// The ids of the pull request's current feedback items, for a reopen. Every picked
     /// item must be one of them.
     pub items: Option<&'a [String]>,
+    /// The generation of the open question, for an answer. An answer binds only to a
+    /// known generation: `None` refuses it.
+    pub generation: Option<&'a str>,
+    /// The options of the open question, for an answer. An answer binds only to known
+    /// options: `None` refuses it.
+    pub options: Option<&'a [String]>,
     /// The time of the check, `YYYY-MM-DDTHH:MM:SSZ`.
     pub at: &'a str,
 }
@@ -574,6 +671,47 @@ impl Decision {
                     self.round.unwrap_or_default()
                 ),
             ));
+        }
+        // An answer binds only to a known open question and generation: a caller that
+        // leaves either unknown gets a refusal, never a skipped binding.
+        if self.action == Action::Answer {
+            let Some(question) = expected.question else {
+                return Err((
+                    Refused::Question,
+                    "The run has no open question that a remote answer can answer. Call status for the run, then sign a new answer.".into(),
+                ));
+            };
+            if self.question != question {
+                return Err((
+                    Refused::Question,
+                    format!(
+                        "The decision answers {}, but the open question is {question}. Sign an answer for the open question.",
+                        self.question
+                    ),
+                ));
+            }
+            if expected.generation.is_none() || self.generation.as_deref() != expected.generation {
+                return Err((
+                    Refused::Generation,
+                    "The decision answers an earlier or later generation of the question. Use the command from the agent's current packet and sign a new answer.".into(),
+                ));
+            }
+            let offered = self.answer.as_deref().is_some_and(|answer| {
+                expected.options.is_some_and(|options| {
+                    options
+                        .iter()
+                        .any(|option| option.trim().eq_ignore_ascii_case(answer))
+                })
+            });
+            if !offered {
+                return Err((
+                    Refused::Answer,
+                    format!(
+                        "The open question does not offer the answer {}. Sign an answer that the question offers.",
+                        self.answer.as_deref().unwrap_or_default()
+                    ),
+                ));
+            }
         }
         if let Some(question) = expected.question
             && self.question != question
@@ -770,6 +908,119 @@ mod tests {
                 "{key}"
             );
         }
+    }
+
+    fn answer() -> Value {
+        json!({"schema":DECISION_SCHEMA,"repository":"acme/app","run":RUN,"action":"answer",
+            "question":"handover-plan","generation":"0123456789ab","answer":"retry",
+            "nonce":"0123456789abcdef0123456789abcdef","issued":"2026-12-01T00:00:00Z","expires":"2026-12-02T00:00:00Z"})
+    }
+
+    fn options() -> Vec<String> {
+        vec!["retry".into(), "stop".into()]
+    }
+
+    fn expected_answer<'a>(
+        generation: Option<&'a str>,
+        options: Option<&'a [String]>,
+    ) -> Expected<'a> {
+        Expected {
+            repository: Some("acme/app"),
+            run: RUN,
+            action: Action::Answer,
+            question: Some("handover-plan"),
+            plan: None,
+            checks: None,
+            commit: None,
+            round: None,
+            items: None,
+            generation,
+            options,
+            at: "2026-12-01T12:00:00Z",
+        }
+    }
+
+    #[test]
+    fn a_valid_answer_parses_and_round_trips_in_contract_order() {
+        let decision = Decision::parse(answer().to_string().as_bytes()).unwrap();
+        assert_eq!(decision.action, Action::Answer);
+        let bytes = decision.to_bytes();
+        assert_eq!(Decision::parse(&bytes).unwrap(), decision);
+        let text = String::from_utf8(bytes).unwrap();
+        let order = ["\"question\"", "\"generation\"", "\"answer\":", "\"nonce\""];
+        let at: Vec<_> = order.iter().map(|key| text.find(key).unwrap()).collect();
+        assert!(at.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
+    }
+
+    #[test]
+    fn invalid_answers_are_refused() {
+        for (key, value) in [
+            ("generation", json!("0123456789AB")),
+            ("generation", json!("0123456789a")),
+            ("generation", json!(12)),
+            ("answer", json!("approve")),
+            ("answer", json!("Retry")),
+            ("answer", json!("accept")),
+            ("question", json!("handover-")),
+            ("question", json!("approval-aaaaaaaaaaaa")),
+            ("question", json!("D1")),
+            ("question", json!("handover-Plan")),
+            ("plan", json!(format!("sha256:{}", "a".repeat(64)))),
+            ("round", json!(2)),
+        ] {
+            let mut decision = answer();
+            decision[key] = value;
+            assert!(
+                Decision::parse(decision.to_string().as_bytes()).is_err(),
+                "{key}"
+            );
+        }
+        for key in ["generation", "answer"] {
+            let mut decision = answer();
+            decision.as_object_mut().unwrap().remove(key);
+            assert!(
+                Decision::parse(decision.to_string().as_bytes()).is_err(),
+                "{key}"
+            );
+        }
+        // Another action never carries the answer keys.
+        let mut stop = answer();
+        stop["action"] = json!("stop");
+        stop["question"] = json!("stop");
+        assert!(Decision::parse(stop.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn an_answer_binds_only_to_the_known_open_generation_and_options() {
+        let decision = Decision::parse(answer().to_string().as_bytes()).unwrap();
+        let offered = options();
+        assert_eq!(
+            decision.binds(&expected_answer(Some("0123456789ab"), Some(&offered))),
+            Ok(())
+        );
+        let code = |expected: &Expected<'_>| decision.binds(expected).unwrap_err().0;
+        assert_eq!(
+            code(&expected_answer(Some("ba9876543210"), Some(&offered))),
+            Refused::Generation
+        );
+        assert_eq!(
+            code(&expected_answer(None, Some(&offered))),
+            Refused::Generation
+        );
+        assert_eq!(
+            code(&expected_answer(Some("0123456789ab"), None)),
+            Refused::Answer
+        );
+        let stop_only = vec!["stop".to_string()];
+        assert_eq!(
+            code(&expected_answer(Some("0123456789ab"), Some(&stop_only))),
+            Refused::Answer
+        );
+        let mut other = expected_answer(Some("0123456789ab"), Some(&offered));
+        other.question = Some("handover-build");
+        assert_eq!(code(&other), Refused::Question);
+        other.question = None;
+        assert_eq!(code(&other), Refused::Question);
     }
 
     #[test]

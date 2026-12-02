@@ -2,7 +2,8 @@
 //! "Remote decisions"). The owner signs a decision on their own machine with a key that
 //! the run base lists in `humanGates.grantKeys`, and pushes it to origin. The agent's core
 //! fetches it at `next`, `done` and `status`, checks it and acts once. A decision approves
-//! a plan, stops or archives a run, or reopens a finished run for a feedback round.
+//! a plan, stops or archives a run, reopens a finished run for a feedback round, or answers
+//! one open handover question at one generation.
 use crate::{
     git::Repo,
     refusal::Refusal,
@@ -16,6 +17,10 @@ use std::path::{Path, PathBuf};
 
 /// The file in the run folder that lists every decision ref the core checked.
 const FILE: &str = "remote.json";
+
+/// The file in the run folder that holds the generation of each open handover question
+/// that a remote answer can answer.
+const QUESTIONS_FILE: &str = "remote-questions.json";
 
 /// How long a new decision holds.
 const LIFETIME_SECONDS: u64 = 24 * 60 * 60;
@@ -73,6 +78,124 @@ impl Seen {
     }
 }
 
+/// The generations of the open handover questions. An entry names one instance of a
+/// question: its id and the number of answers that the run held for that id when the
+/// question was shown. The core draws the generation at random, so no one can know it
+/// before the question opens.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Generations {
+    entries: Vec<GenerationEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GenerationEntry {
+    question: String,
+    answers: usize,
+    generation: String,
+}
+
+impl Generations {
+    fn load(dir: &Path) -> Self {
+        std::fs::read(dir.join(QUESTIONS_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, dir: &Path) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec(self).expect("remote question generations");
+        let temp = dir.join(format!("{QUESTIONS_FILE}.tmp"));
+        std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, dir.join(QUESTIONS_FILE)))
+    }
+
+    fn find(&self, question: &str, answers: usize) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|entry| entry.question == question && entry.answers == answers)
+            .map(|entry| entry.generation.as_str())
+    }
+}
+
+/// The number of answers that the run holds for `question`.
+fn answers_for(st: &RunState, question: &str) -> usize {
+    st.answers
+        .iter()
+        .filter(|answer| answer.question == question)
+        .count()
+}
+
+/// The open questions that a remote answer can answer: handovers that offer `retry` or
+/// `stop`, with no away answer for their id. An away answer would make the `answer`
+/// path replace it instead of answering the open question.
+fn answerable(st: &RunState) -> Vec<&state::Question> {
+    st.questions
+        .iter()
+        .filter(|question| {
+            remote::handover_question(&question.id)
+                && offered(question).next().is_some()
+                && !st.answers.iter().any(|answer| {
+                    answer.question == question.id && answer.by != state::AnswerBy::Owner
+                })
+        })
+        .collect()
+}
+
+/// The remote answers that `question` offers, in the order of [`remote::ANSWERS`].
+fn offered(question: &state::Question) -> impl Iterator<Item = &'static str> + '_ {
+    remote::ANSWERS.into_iter().filter(|answer| {
+        question
+            .options
+            .iter()
+            .any(|option| option.trim().eq_ignore_ascii_case(answer))
+    })
+}
+
+/// The generation of the open question `id`, as the core showed it. `None` when the
+/// question cannot take a remote answer or the core has not shown it.
+fn current_generation(dir: &Path, st: &RunState, id: &str) -> Option<String> {
+    if !answerable(st).iter().any(|question| question.id == id) {
+        return None;
+    }
+    Generations::load(dir)
+        .find(id, answers_for(st, id))
+        .map(str::to_owned)
+}
+
+/// The generation of each question that a remote answer can answer now. Draws one for
+/// a question that has none and drops the entries of questions that are not open, so a
+/// question that opens again gets a new generation. `None` when the file cannot be
+/// written or no random bytes can be read: then the packet offers no remote answer.
+fn generations(dir: &Path, st: &RunState) -> Option<Vec<(state::Question, String)>> {
+    let open: Vec<(state::Question, usize)> = answerable(st)
+        .into_iter()
+        .map(|question| (question.clone(), answers_for(st, &question.id)))
+        .collect();
+    let saved = Generations::load(dir);
+    let mut next = Generations::default();
+    let mut shown = Vec::with_capacity(open.len());
+    for (question, answers) in open {
+        let generation = match saved.find(&question.id, answers) {
+            Some(generation) => generation.to_owned(),
+            None => {
+                let random = crate::forward::random().ok()?;
+                random[..6].iter().map(|b| format!("{b:02x}")).collect()
+            }
+        };
+        next.entries.push(GenerationEntry {
+            question: question.id.clone(),
+            answers,
+            generation: generation.clone(),
+        });
+        shown.push((question, generation));
+    }
+    if next.entries != saved.entries {
+        next.save(dir).ok()?;
+    }
+    Some(shown)
+}
+
 thread_local! {
     static NOTICES: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
 }
@@ -89,15 +212,15 @@ fn notice(value: Value) {
 /// Fetches the run's unseen decisions from origin, checks each against the run base's
 /// keys and the run, and acts on those that hold. Returns true when a decision archived
 /// the run. Network and read failures add a notice and change nothing.
-pub(crate) fn pickup(repo: &Repo, st: &RunState, table: &crate::steps::StepTable) -> bool {
-    pickup_with(repo, st, table, &crate::reopen::github_snapshot)
+pub(crate) fn pickup(engine: &crate::engine::Engine, repo: &Repo, st: &RunState) -> bool {
+    pickup_with(engine, repo, st, &crate::reopen::github_snapshot)
 }
 
 /// [`pickup`], with a reopen's pull request feedback read from `snapshot`.
 pub(crate) fn pickup_with(
+    engine: &crate::engine::Engine,
     repo: &Repo,
     st: &RunState,
-    table: &crate::steps::StepTable,
     snapshot: crate::reopen::Snapshot<'_>,
 ) -> bool {
     // A finished run waits for the owner's archive or feedback round.
@@ -135,7 +258,7 @@ pub(crate) fn pickup_with(
         Ok(false) | Err(_) => return false,
     }
     for listed in unseen {
-        let (id, result) = check_one(repo, &st.run, &listed, table, snapshot);
+        let (id, result) = check_one(engine, repo, &st.run, &listed, snapshot);
         let (action, outcome, reason, archived) = match &result {
             Ok((action, archived)) => (Some(*action), "applied", None, *archived),
             Err((code, reason)) => (None, *code, Some(reason.clone()), false),
@@ -190,10 +313,10 @@ type Checked = Result<(Action, bool), (&'static str, String)>;
 /// Checks one fetched decision and acts on it. Returns its id when the ref held a
 /// readable decision file.
 fn check_one(
+    engine: &crate::engine::Engine,
     repo: &Repo,
     run: &str,
     listed: &adlc_evidence::ListedDecision,
-    table: &crate::steps::StepTable,
     snapshot: crate::reopen::Snapshot<'_>,
 ) -> (Option<String>, Checked) {
     let invalid = |reason: String| Err((Refused::Invalid.as_str(), reason));
@@ -236,7 +359,7 @@ fn check_one(
             ),
         );
     }
-    let result = apply(repo, run, &id, &bytes, &signature, table, snapshot);
+    let result = apply(engine, repo, run, &id, &bytes, &signature, snapshot);
     (Some(id), result)
 }
 
@@ -256,14 +379,15 @@ fn record(id: &str, bytes: &[u8], signature: &[u8]) -> Result<Record, (&'static 
 }
 
 fn apply(
+    engine: &crate::engine::Engine,
     repo: &Repo,
     run: &str,
     id: &str,
     bytes: &[u8],
     signature: &[u8],
-    table: &crate::steps::StepTable,
     snapshot: crate::reopen::Snapshot<'_>,
 ) -> Checked {
+    let table = &engine.table;
     let refused = |why: Refused, reason: String| Err((why.as_str(), reason));
     let decision = match Decision::parse(bytes) {
         Ok(decision) => decision,
@@ -289,9 +413,29 @@ fn apply(
         commit: None,
         round: None,
         items: None,
+        generation: None,
+        options: None,
         at: &at,
     };
-    let (open, plan, checks, certified, reopen_question);
+    let dir = state::run_dir(&repo.common_dir, run);
+    let (open, plan, checks, certified, reopen_question, generation, options);
+    if decision.action == Action::Answer {
+        // Only an open question that a remote answer can answer, at the generation that
+        // the core showed, binds. Anything else leaves the question or generation unknown,
+        // which refuses.
+        let target = (st.status == RunStatus::Open)
+            .then(|| {
+                answerable(&st)
+                    .into_iter()
+                    .find(|question| question.id == decision.question)
+            })
+            .flatten();
+        generation = target.and_then(|question| current_generation(&dir, &st, &question.id));
+        options = target.map(|question| question.options.clone());
+        expected.question = target.map(|question| question.id.as_str());
+        expected.generation = generation.as_deref();
+        expected.options = options.as_deref();
+    }
     if decision.action == Action::Reopen {
         // Without a certificate at the chain's tip, no reopen binds: the commit differs.
         certified = crate::reopen::certified(&repo.top, run)
@@ -383,6 +527,42 @@ fn apply(
                 .map(|_| (Action::Archive, true))
                 .map_err(|error| (error.code, format!("{} {}", error.message, error.next)))
         }
+        Action::Answer => {
+            let question = decision.question.as_str();
+            let generation = decision.generation.as_deref().unwrap_or_default();
+            let answer = decision.answer.as_deref().unwrap_or_default();
+            // Under the run lock, the run must still be open, and the same instance of
+            // the question must still be open and offer the answer.
+            let mut recheck = |now: &RunState| {
+                let stale = |message: &str| {
+                    Refusal::new(
+                        Refused::Generation.as_str(),
+                        message,
+                        "Call next to see what the run waits for. If it still waits for the owner, ask them to sign a new answer with the command from the packet.",
+                    )
+                    .for_owner()
+                };
+                if now.status != RunStatus::Open {
+                    return Err(stale("The run is not open any more."));
+                }
+                let still = answerable(now)
+                    .into_iter()
+                    .find(|open| open.id == question)
+                    .is_some_and(|open| offered(open).any(|offer| offer == answer));
+                if !still || current_generation(&dir, now, question).as_deref() != Some(generation)
+                {
+                    return Err(stale(
+                        "The question changed after the decision was checked.",
+                    ));
+                }
+                Ok(())
+            };
+            let request = json!({"op":"answer","run":run,"question":question,"source":"remote-signed","decision":id,"generation":generation,"holder":st.session});
+            engine
+                .remote_answer(repo, run, question, answer, &mut recheck, &request)
+                .map(|_| (Action::Answer, false))
+                .map_err(|error| (error.code, format!("{} {}", error.message, error.next)))
+        }
         Action::Reopen => {
             if st.status != RunStatus::Finished {
                 return refused(
@@ -438,6 +618,51 @@ pub(crate) fn approve_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
     Some(json!({"approve": approve, "stop": stop, "branchPushed": pushed.is_ok(), "text": text}))
 }
 
+/// The `answerElsewhere` field of a packet: for each open handover question that a
+/// remote answer can answer, its generation and the exact commands that the owner runs
+/// on their own machine. `None` for an eval, chat or closed run, without origin, or when
+/// the core cannot record the generations.
+pub(crate) fn answer_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
+    if st.eval
+        || st.status != RunStatus::Open
+        || chat_approval(st)
+        || answerable(st).is_empty()
+        || !crate::publication::has_origin(repo).unwrap_or(false)
+    {
+        return None;
+    }
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let shown = generations(&dir, st)?;
+    if shown.is_empty() {
+        return None;
+    }
+    let run = &st.run;
+    let mut text = String::from(
+        "If the owner cannot answer at this machine, give them the command for their answer word for word, for their own clone of this repository:",
+    );
+    let questions: Vec<Value> = shown
+        .iter()
+        .map(|(question, generation)| {
+            let mut commands = serde_json::Map::new();
+            for answer in offered(question) {
+                let command = format!(
+                    "adlc-next answer --remote --run {run} --generation {generation} {} {answer}",
+                    question.id
+                );
+                text.push_str(&format!(
+                    " to answer {answer} to {}: `{command}`;",
+                    question.id
+                ));
+                commands.insert(answer.into(), json!(command));
+            }
+            json!({"question": question.id, "generation": generation, "commands": commands})
+        })
+        .collect();
+    text.pop();
+    text.push_str(". Each needs an SSH key in humanGates.grantKeys (pass --key <path> when it is not the git signing key). A command holds only for this question at this generation. After the owner signs, call next.");
+    Some(json!({"questions": questions, "text": text}))
+}
+
 /// What the owner asks for on their machine.
 pub struct Request<'a> {
     pub action: Action,
@@ -448,6 +673,10 @@ pub struct Request<'a> {
     pub key: Option<&'a Path>,
     /// The pull request item ids to address. Required for a reopen.
     pub items: &'a [String],
+    /// The handover question id, its generation and the answer. Required for an answer.
+    pub question: Option<&'a str>,
+    pub generation: Option<&'a str>,
+    pub answer: Option<&'a str>,
 }
 
 /// Asks the person to type a word.
@@ -585,7 +814,7 @@ fn check_items(items: &[String]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// `adlc-next approve|stop|archive|reopen --remote`: signs a decision for a run on
+/// `adlc-next approve|stop|archive|reopen|answer --remote`: signs a decision for a run on
 /// another machine and pushes it to origin. The person types the action's word first.
 pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Value, Refusal> {
     let repo = crate::git::discover(cwd)?;
@@ -636,6 +865,8 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         commit: None,
         round: None,
         items: None,
+        generation: None,
+        answer: None,
         nonce: String::new(),
         issued: String::new(),
         expires: String::new(),
@@ -722,6 +953,33 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         Action::Archive => format!(
             "Run: {run}\nRepository: {repository}\nAction: archive the stopped or finished run.\nThe agent's core moves the run folder to its archive at its next call for it. It deletes no files and does not change the branch."
         ),
+        Action::Answer => {
+            let next = "Copy the command from the agent's packet: adlc-next answer --remote --run <id> --generation <12 hex> <handover id> retry|stop.";
+            let question = request
+                .question
+                .filter(|question| remote::handover_question(question))
+                .ok_or_else(|| usage("The question is not a handover question id.", next))?;
+            let generation = request
+                .generation
+                .filter(|generation| remote::generation(generation))
+                .ok_or_else(|| usage("The generation is not 12 lowercase hex digits.", next))?;
+            let answer = request
+                .answer
+                .filter(|answer| remote::ANSWERS.contains(answer))
+                .ok_or_else(|| usage("A remote answer is retry or stop.", next))?;
+            let effect = if answer == "retry" {
+                "The step starts again with a new count of tries. Fix what the handover names first."
+            } else {
+                "The run stops. Its commits and run folder stay. A stop does not end an agent that is already running."
+            };
+            let shown = format!(
+                "Run: {run}\nRepository: {repository}\nQuestion: {question}\nGeneration: {generation}\nAnswer: {answer}\n\nThe agent's core records this answer at its next call for the run, only while this question is open at this generation and offers {answer}. It refuses the decision otherwise.\n{effect}\nThis command does not read the question's text. Read it in the agent's packet or chat before you sign."
+            );
+            decision.question = question.into();
+            decision.generation = Some(generation.into());
+            decision.answer = Some(answer.into());
+            escaped(&shown)
+        }
         Action::Reopen => {
             check_items(request.items)?;
             let entries = adlc_evidence::fetch_origin_chain(top, run).map_err(evidence)?;
@@ -757,13 +1015,15 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
             escaped(&shown)
         }
     };
-    if !ask.ask(&text, request.action.as_str()) {
+    // For an answer, the person types the answer itself.
+    let word = decision
+        .answer
+        .clone()
+        .unwrap_or_else(|| request.action.as_str().to_string());
+    if !ask.ask(&text, &word) {
         return Err(usage(
             "Nothing was signed.",
-            format!(
-                "Run the command again and type {} to sign.",
-                request.action.as_str()
-            ),
+            format!("Run the command again and type {word} to sign."),
         ));
     }
     let now = now_seconds();
@@ -827,7 +1087,7 @@ pub(crate) fn doctor_line(top: &Path) -> Option<String> {
     let key = signing_key(top, None)?;
     let Some(public) = public_key(&key) else {
         return Some(format!(
-            "remote-key: warning: cannot read the public half of {}; pass --key to approve, stop or archive with --remote.",
+            "remote-key: warning: cannot read the public half of {}; pass --key to approve, stop, archive, reopen or answer with --remote.",
             key.display()
         ));
     };

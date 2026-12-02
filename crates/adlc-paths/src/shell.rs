@@ -208,6 +208,7 @@ pub(crate) enum SigningDenial {
     GrantVerb,
     ArchiveVerb,
     ReopenVerb,
+    RemoteAnswerVerb,
     Command,
     Stop,
     Update,
@@ -1649,6 +1650,7 @@ struct SigningRead {
     grant: bool,
     archive: bool,
     reopen: bool,
+    remote_answer: bool,
     update: bool,
     completion: bool,
     mcp: bool,
@@ -1680,6 +1682,8 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             SigningDenial::ArchiveVerb
         } else if state.reopen {
             SigningDenial::ReopenVerb
+        } else if state.remote_answer {
+            SigningDenial::RemoteAnswerVerb
         } else if state.update {
             SigningDenial::Update
         } else if state.completion {
@@ -2055,6 +2059,16 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
                 // Only a person reopens a finished run for a feedback round (contract §6).
                 if verb.first().is_some_and(|word| word.text == "reopen") {
                     state.reopen = true;
+                    return true;
+                }
+                // Only a person signs a remote answer to an owner question, in a terminal
+                // (contract §7.1). Any `--remote` word makes the CLI sign, so any denies.
+                if verb.first().is_some_and(|word| word.text == "answer")
+                    && verb[1..]
+                        .iter()
+                        .any(|word| word.text == "--remote" || word.text.starts_with("--remote="))
+                {
+                    state.remote_answer = true;
                     return true;
                 }
                 // Shell completion calls the hidden verb on Tab; it is not an agent verb.
