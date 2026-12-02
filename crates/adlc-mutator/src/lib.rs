@@ -73,6 +73,13 @@ pub struct Mutant {
         skip_serializing_if = "Option::is_none"
     )]
     pub killing_file: Option<TestFile>,
+    /// The earlier killing file that a recheck runs alone first. Set only from a unique match with an
+    /// earlier kill, so a resumed call keeps the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recheck: Option<TestFile>,
+    /// True when the mutant matched exactly one mutant of the earlier result.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub matched: bool,
     /// What the pack's `syntaxCheck` did for this mutant. Absent until the mutant finishes.
     #[serde(
         default,
@@ -131,6 +138,8 @@ pub enum RunResult {
     Failed,
     TimedOut,
     Unviable,
+    /// The call's deadline stopped the command before its full limit. The mutant stays pending.
+    Cut,
 }
 /// A test file as the test runner reports it, with the runner's project when it names one.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -179,6 +188,8 @@ impl SyntaxCheck {
 pub enum TestSelection {
     Related,
     Selected,
+    /// The earlier killing file alone killed the mutant.
+    Recheck,
 }
 pub trait Runner {
     fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError>;
@@ -195,6 +206,11 @@ pub trait Runner {
     /// The test file that the last `run_mutant` call proved killed the mutant, if any.
     /// Each call takes the value, so it never applies to a later mutant.
     fn take_killing_file(&mut self) -> Option<TestFile> {
+        None
+    }
+    /// The command and test selection that decided the last `run_mutant` call, when they differ
+    /// from `test_command`. Each call takes the value, so it never applies to a later mutant.
+    fn take_command(&mut self) -> Option<(String, TestSelection)> {
         None
     }
     /// What the pack's `syntaxCheck` did during the last `run_mutant` call, if the runner knows.

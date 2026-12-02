@@ -181,6 +181,8 @@ impl Mutator {
                     command: None,
                     carried: false,
                     killing_file: None,
+                    recheck: None,
+                    matched: false,
                     syntax_check: None,
                     start,
                     end,
