@@ -124,6 +124,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         Ok(Action::Continue) => Outcome::Continue,
         Ok(Action::Waiting(message)) => Outcome::Waiting { message },
         Ok(Action::StaleVerdict { message, next }) => Outcome::WaitingRefusal { message, next },
+        Ok(Action::Refused { message, next }) => Outcome::NotReady { message, next },
         Ok(Action::Owner(text)) => crate::second_opinion_step::handover(ctx, "review", text),
         Ok(Action::NotRun) if ctx.answers.iter().any(|a| a.question == "not-run-review" && a.text.trim().eq_ignore_ascii_case("continue")) => Outcome::Pass,
         Ok(Action::NotRun) => Outcome::Ask { questions: vec![Question { id: "not-run-review".into(), text: "Review could not run without a provider key. Continue without review, or stop and configure the provider?".into(), options: vec!["continue".into(), "stop".into()], recommended: None, reason: None }] },

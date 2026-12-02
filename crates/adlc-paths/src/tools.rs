@@ -6,6 +6,7 @@
 
 use crate::{patch, shell};
 use serde_json::Value;
+use std::path::Path;
 
 /// A path a tool call writes, as the call wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,23 +217,50 @@ pub fn command_texts(args: &Value) -> Result<Vec<String>, String> {
     Ok(texts)
 }
 
-/// Argument names that hold a path, for a tool the map does not know.
+/// Argument names that hold a path, for a tool the map does not know. Names are
+/// compared after `command_key`: in lower case, without `_` and `-`.
 const PATH_KEYS: &[&str] = &[
-    "filePath",
     "path",
+    "paths",
+    "filepath",
+    "filepaths",
     "file",
+    "files",
     "filename",
+    "filenames",
+    "notebookpath",
     "target",
+    "targets",
+    "targetpath",
     "destination",
+    "destinations",
+    "destinationpath",
     "dest",
+    "destpath",
+    "to",
     "output",
-    "outputPath",
+    "outputs",
+    "outputpath",
+    "outputfile",
+    "outfile",
     "directory",
+    "dir",
+    "folder",
+    "newpath",
+    "oldpath",
+    "source",
+    "sources",
+    "sourcepath",
+    "src",
+    "from",
 ];
+
+/// Argument names that hold file text, not a path, for a tool the map does not know.
+const CONTENT_KEYS: &[&str] = &["content", "contents", "oldstring", "newstring"];
 
 /// Classifies one tool call of `harness`.
 pub fn classify(harness: &str, tool: &str, args: &Value) -> Access {
-    classify_for_step(harness, tool, args, None)
+    classify_for_step(harness, tool, args, None, None)
 }
 
 pub(crate) fn classify_for_step(
@@ -240,6 +268,7 @@ pub(crate) fn classify_for_step(
     tool: &str,
     args: &Value,
     pull_request: Option<shell::PullRequest>,
+    root: Option<&Path>,
 ) -> Access {
     if harness != "opencode" {
         return Access::Unknown {
@@ -260,7 +289,7 @@ pub(crate) fn classify_for_step(
             None => unreadable(&name, "patchText"),
         },
         "bash" | "shell" => shell_access(&name, args, pull_request),
-        _ => guess_by_argument_names(args),
+        _ => guess_by_argument_names(args, root),
     }
 }
 
@@ -314,18 +343,92 @@ fn shell_access(tool: &str, args: &Value, pull_request: Option<shell::PullReques
     }
 }
 
-/// A tool the map does not know: every string under a path-like key is a path
-/// it may write. With no such key it is taken to write nothing.
-fn guess_by_argument_names(args: &Value) -> Access {
-    let targets: Vec<Target> = PATH_KEYS
-        .iter()
-        .filter_map(|key| text(args, key))
-        .filter(|path| !path.is_empty())
-        .map(Target::new)
-        .collect();
+/// A tool the map does not know (contract section 8). Its path-like values are
+/// write targets: every string under a path key, at any depth, and any other
+/// string that looks like a path. With no path-like value it writes nothing.
+fn guess_by_argument_names(args: &Value, root: Option<&Path>) -> Access {
+    fn walk(
+        value: &Value,
+        under_path_key: bool,
+        root: Option<&Path>,
+        depth: usize,
+        strings: &mut usize,
+        targets: &mut Vec<Target>,
+    ) -> Result<(), String> {
+        if depth > 8 {
+            return Err("arguments are nested more than 8 levels; send a shallower call".into());
+        }
+        match value {
+            Value::String(text) => {
+                *strings += 1;
+                if *strings > 1024 {
+                    return Err(
+                        "arguments hold more than 1,024 string values; send a smaller call".into(),
+                    );
+                }
+                if !text.is_empty() && (under_path_key || path_like(text, root)) {
+                    targets.push(Target::new(text.as_str()));
+                }
+            }
+            Value::Array(values) => {
+                for value in values {
+                    walk(value, under_path_key, root, depth + 1, strings, targets)?;
+                }
+            }
+            Value::Object(object) => {
+                for (key, value) in object {
+                    let key = command_key(key);
+                    if CONTENT_KEYS.contains(&key.as_str()) {
+                        continue;
+                    }
+                    let under = under_path_key || PATH_KEYS.contains(&key.as_str());
+                    walk(value, under, root, depth + 1, strings, targets)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    let mut targets = Vec::new();
+    if let Err(why) = walk(args, false, root, 0, &mut 0, &mut targets) {
+        return Access::Unreadable { why };
+    }
     if targets.is_empty() {
         Access::Read
     } else {
         Access::Write(targets)
     }
+}
+
+/// Whether a string under a key that is not a path key still names a path: an
+/// absolute or home path, a path that starts with `.` or `..`, or a path that
+/// exists in the repository, or whose parent folder below the root exists.
+fn path_like(text: &str, root: Option<&Path>) -> bool {
+    if text.contains(['\n', '\r', '\0']) || text.contains("://") {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\');
+    if drive
+        || text.starts_with(['/', '\\', '~'])
+        || text == "."
+        || text == ".."
+        || ["./", ".\\", "../", "..\\"]
+            .iter()
+            .any(|prefix| text.starts_with(prefix))
+    {
+        return true;
+    }
+    let Some(root) = root else {
+        return false;
+    };
+    let path = root.join(text);
+    path.symlink_metadata().is_ok()
+        || (text.contains(['/', '\\'])
+            && path
+                .parent()
+                .is_some_and(|parent| parent != root && parent.is_dir()))
 }

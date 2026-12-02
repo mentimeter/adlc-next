@@ -17,6 +17,7 @@ fn pack() -> Pack {
         missing: vec!["Cannot load".into()],
         fix: "Install the checker in the package.".into(),
         package_file: Some("package.json".into()),
+        dependencies: None,
     });
     pack
 }
