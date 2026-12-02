@@ -1682,7 +1682,7 @@ fn doctor_checks_the_claude_code_hooks_only_when_settings_name_adlc_next() {
     let text = run();
     assert!(
         line_with(&text, "claude-code-hooks:")
-            .starts_with("claude-code-hooks: missing: SessionStart, Stop in "),
+            .starts_with("claude-code-hooks: missing: SessionStart, PostToolUse, Stop in "),
         "{text}"
     );
     std::fs::write(

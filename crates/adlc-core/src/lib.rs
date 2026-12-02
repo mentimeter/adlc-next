@@ -43,6 +43,7 @@ mod machine_lock;
 mod models;
 mod mutant_leftover;
 mod named_issue;
+mod native_question;
 mod plan_hygiene;
 #[cfg(test)]
 mod plan_hygiene_tests;

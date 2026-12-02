@@ -214,6 +214,7 @@ pub(crate) enum SigningDenial {
     Update,
     Completion,
     McpServer,
+    HookCommand,
     VariableVerb,
     ParseError,
     GitEnvironment,
@@ -341,6 +342,32 @@ fn mcp_markers(text: &str) -> bool {
         mcp |= word == "mcp";
     }
     program && mcp
+}
+
+/// Inline code that names the `adlc-next` program and the word `hook`.
+fn hook_markers(text: &str) -> bool {
+    let joined: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '+'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let mut program = false;
+    let mut hook = false;
+    for word in
+        joined.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/' | '\\'))
+    {
+        program |= matches!(
+            word.trim_end_matches('.'),
+            "adlc-next"
+                | "adlc-next.exe"
+                | "adlc-next.cmd"
+                | "adlc-next.bat"
+                | "adlc-next.com"
+                | "adlc-next.ps1"
+        );
+        hook |= word == "hook";
+    }
+    program && hook
 }
 
 fn update_markers(text: &str) -> bool {
@@ -1656,6 +1683,7 @@ struct SigningRead {
     update: bool,
     completion: bool,
     mcp: bool,
+    hook: bool,
     variable_verb: bool,
     /// The `adlc-next` verb, or a global option value before it, is not literal.
     unknown_verb: bool,
@@ -1694,6 +1722,8 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             SigningDenial::Completion
         } else if state.mcp {
             SigningDenial::McpServer
+        } else if state.hook {
+            SigningDenial::HookCommand
         } else if state.parse_error {
             SigningDenial::ParseError
         } else if state.hidden_code {
@@ -2091,6 +2121,12 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
                 // name any session, so the verb is not an agent verb (contract §8).
                 if verb.first().is_some_and(|word| word.text == "mcp") {
                     state.mcp = true;
+                    return true;
+                }
+                // Claude Code runs the hooks. The `post-tool-use` hook submits the person's
+                // prompt answers, so an agent command must not run it (contract §8).
+                if verb.first().is_some_and(|word| word.text == "hook") {
+                    state.hook = true;
                     return true;
                 }
                 // Every update form is reserved for the owner; the help form exits above.
@@ -2595,7 +2631,9 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
         state.completion |= completion;
         let mcp = mcp_markers(&code);
         state.mcp |= mcp;
-        stop || update || completion || mcp || signing_markers(&word.text)
+        let hook = hook_markers(&code);
+        state.hook |= hook;
+        stop || update || completion || mcp || hook || signing_markers(&word.text)
     }
     let mut state = SigningRead::default();
     let reserved = reserved(command, 0, &mut state, None, false);
