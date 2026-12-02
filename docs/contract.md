@@ -3502,7 +3502,8 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
   build. The installed release asks its own question instead (below).
 - An argument that starts with `v` and a digit is a release tag. Any other argument names a branch.
 - "Newest" counts pre-releases. Drafts do not count.
-- Two arguments, an empty argument, `--session` or `--run` are usage errors. They exit two.
+- Two arguments, an empty argument, `--session` or `--run` are usage errors. They exit two. The owner's
+  `update --remote` form is the exception (§7.1, "Act on a run from another machine").
 
 **Releases.**
 
@@ -3534,7 +3535,9 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 - Without a terminal, update refuses and builds nothing.
 
 The agent's shell guard denies every form of `adlc-next update` except its help (§8). The owner can also install a
-release or a main-branch build from chat, on the core's confirmation page (`confirm` kind `update-core`, §7.2).
+release or a main-branch build from chat, on the core's confirmation page (`confirm` kind `update-core`, §7.2). From
+another machine, the owner can sign the install of a release for the machine that holds a run, with
+`adlc-next update --remote` (§7.1, "Act on a run from another machine").
 
 **One install at a time.** An install holds an exclusive lock, `.adlc-next.update.lock`, beside the installed binary.
 It holds the lock from the download or build to the end of doctor. A second install of the same binary refuses while
@@ -3856,10 +3859,14 @@ The job runs once a week and when a person starts it. It runs in the repository'
    `SHA256SUMS`.
 2. It fetches `refs/adlc/*` and the branch mirror (§9.1). The token is passed in one command's header and is not
    stored.
-3. It runs `learn report`, then `learn propose --open-pr --statement <file>`. An open learn pull request
-   (`learn-pr-open`) ends the job without an error. Any other refusal fails the job.
-4. It checks the statement file against `statementDigest`, and uploads the report, the reply and the statement as an
-   artifact of the workflow run.
+3. It runs `learn report`, then `learn propose --open-pr --statement <file>`, then
+   `learn propose --retire --open-pr --statement <file>`. For each proposal, an open learn pull request
+   (`learn-pr-open`) ends that step without an error. Any other refusal fails the job.
+4. It checks each statement file against the `statementDigest` of its reply. It uploads the report, each reply and
+   each statement as an artifact of the workflow run.
+
+Only one learn pull request is open at a time. So in a week where `learn propose` opens a pull request, the retire
+step finds it open and waits for a later week.
 
 The safety check reads the workflow text. `init` writes a file that passes it, and doctor runs it:
 
@@ -3994,6 +4001,49 @@ Refusals: an open learn pull request refuses `learn-pr-open`. No host access ref
 or a default branch that moves during the read, refuses `learn-no-base`. A bad setting refuses `config`. Each exits 1.
 The [retire vectors](../conformance/vectors/learn/retire.jsonl) pin the settings, the decay, the `retired` line and the
 template match.
+
+#### Export learnings: `adlc-next learn export`
+
+`adlc-next learn export` prints the merged learnings of the default branch as one portable JSON document. It takes no
+flag. It writes nothing, asks the host nothing and calls no model.
+
+- It reads the ledger and the target files from the default branch commit, never from the working tree.
+- It exports each active learning (see "The ledger" above) that its target file still holds. A target holds a
+  learning when the learning's section or line is there, as `learn propose --retire` finds it.
+- An active learning that its target does not hold counts in `notHeld`. A target that is not a regular file holds
+  none.
+
+The reply is `{ok, export}`. `export` has the schema `adlc.learn-export/1`:
+
+| Field | Value |
+|---|---|
+| `schema` | `adlc.learn-export/1` |
+| `base` | The default branch commit |
+| `tool` | `{version}` of adlc-next |
+| `learnings` | One object for each exported learning, by id |
+| `counts` | `byForm`, `byCategory` and `byPack`: the exported learnings counted by form, by category, and by the pack of their check. A learning without a check counts in no pack |
+| `retired` | The learnings of the ledger that a `retired` line retires |
+| `notHeld` | The active learnings that their target does not hold |
+
+Each learning has exactly these fields:
+
+| Field | Value |
+|---|---|
+| `id`, `fingerprint`, `form`, `category`, `scope`, `target` | As in the ledger line |
+| `check` | As in the ledger line, or `null` without one. The key is always present |
+| `text` | `template` when the section or line matches its template, `edited` when a person changed it |
+| `baseline` | `recurringRuns` and `windowRuns`, as in the ledger line |
+
+- The export holds ids, the fields above and counts only. It never holds finding text, prose of a target file,
+  evidence references, ticket ids, certificate commits, input digests or the repository URL.
+- Each field follows the rules of the ledger line and of the sanitizer (see "The sanitizer" above). A learning id
+  appears once.
+- The core checks the finished document against the schema before it prints it. The reply is scrubbed like the other
+  `learn` replies.
+- No default branch refuses `learn-no-base`. A ledger line that breaks the schema refuses `learn-ledger`. A document
+  that breaks the schema refuses `learn-export`. Each exits 1. Any argument after `export` exits 2.
+- The [export vectors](../conformance/vectors/learn/export.jsonl) pin which learnings are exported, the counts and the
+  schema check.
 
 #### Check yield: `adlc-next stats`
 
@@ -4907,8 +4957,9 @@ owner signs a remote stop ("Act on a run from another machine" below).
 
 When the run state lives on another machine, such as a cloud agent's container, the owner signs a **remote
 decision** in a clone of the same repository. A remote decision approves one exact plan, stops a run, archives a
-stopped run, reopens a finished run for a feedback round (§6) or answers one open handover question. The agent's core
-reads it from origin and acts once (§7.2, "Remote decisions").
+stopped run, reopens a finished run for a feedback round (§6), answers one open handover question or installs one
+release of the core on the machine that holds the run. The agent's core reads it from origin and acts once (§7.2,
+"Remote decisions").
 
 | Command | What it signs |
 |---|---|
@@ -4917,6 +4968,7 @@ reads it from origin and acts once (§7.2, "Remote decisions").
 | `adlc-next archive --remote --run ID [--key PATH]` | An archive of the stopped or finished run |
 | `adlc-next reopen --remote --run ID ITEM... [--key PATH]` | A reopen of the finished run for a feedback round on the items `ITEM...` |
 | `adlc-next answer --remote --run ID --generation G --answers N QUESTION ANSWER [--key PATH]` | The answer `ANSWER`, `retry` or `stop`, to the handover question `QUESTION` at generation `G` and answer count `N` |
+| `adlc-next update --remote --run ID --target TARGET TAG [--downgrade] [--key PATH]` | The install of the release `TAG` for the Rust target `TARGET`, named by the SHA-256 of its executable. `--downgrade` allows a release older than the agent's core |
 
 - Each command needs a terminal: standard input and output must both be terminals. Without one, it refuses
   `person-remote-required`, and nothing is written. The shell guard also refuses an agent command that runs one (§8).
@@ -4970,9 +5022,27 @@ the agent's machine.
 
 The plan approval question has its own command, `approve --remote`. Other owner questions take no remote answer.
 
+`update --remote` reads the release on the owner's machine:
+
+1. `TAG` is a release tag such as `v1.2.3`. `TARGET` is the Rust target of the agent's machine, one of
+   `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-musl` and `x86_64-unknown-linux-musl`. The
+   agent's `status` reply gives the command with the run and the target (§7.2, "Status field: `updateElsewhere`").
+   Any other form is a usage error, and nothing is written.
+2. It downloads the release's download for `TARGET` and its checksum files with the owner's `gh`, as
+   `adlc-next update` does (§7.1, "Update the core"). The download must match the checksum files. It unpacks the
+   executable and computes its SHA-256. The agent's machine never supplies this value.
+3. It shows the run, the repository, the tag, the version, `stable` or `pre-release`, the target, the download and
+   its SHA-256, the executable's SHA-256, and whether a downgrade is allowed. It says that the agent's core installs only an executable with this
+   SHA-256, within one hour, and that each session that uses the core must restart to load it.
+4. It asks the owner to type `update-core`.
+
+A branch build has no remote form. A build of a commit is not the same file on two machines, so the owner's machine
+cannot compute the SHA-256 of the agent's build.
+
 After the owner types the word, the command:
 
-- writes the decision file, with `issued` now and `expires` 24 hours later, and a new random `nonce`;
+- writes the decision file, with `issued` now and `expires` 24 hours later, or one hour later for `update-core`, and
+  a new random `nonce`;
 - signs it with `ssh-keygen -Y sign -n adlc-next-remote`;
 - writes a commit with no parent whose tree holds only `decision.json` and `decision.json.sig`;
 - names it `refs/adlc/remote/<id>/<name>`, where `<name>` is the UTC issue time `YYYYMMDDTHHMMSSZ`, `-` and the
@@ -5839,7 +5909,7 @@ another machine"). An owner key signs it. The agent's core checks it against the
 | `schema` | `adlc.remote/1` |
 | `repository` | `<owner>/<repo>`, compared without case |
 | `run` | The run id |
-| `action` | `approve`, `stop`, `archive`, `reopen` or `answer` |
+| `action` | `approve`, `stop`, `archive`, `reopen`, `answer` or `update-core` |
 | `question` | For `approve`, `approval-` and digits 8 to 19 of `plan`: the approval question of that plan. For `reopen`, `reopen-` and the first 12 hex digits of `commit`: the reopen question of that certificate. For `answer`, the handover question id: `handover-` and 1 to 64 lowercase letters, digits and hyphens. Otherwise the action |
 | `plan`, `checks` | For `approve` only, both required: the covered digest (`Covered::hash`, schema 3) and the checks digest (§9.3) |
 | `commit` | For `reopen` only, required: the certified commit, 40 or 64 lowercase hex digits |
@@ -5848,8 +5918,12 @@ another machine"). An owner key signs it. The agent's core checks it against the
 | `generation` | For `answer` only, required: the generation of the question, 12 lowercase hex digits |
 | `answers` | For `answer` only, required: the number of answers that the run held for the question id when the core showed the question, a whole number from 0 to 1000 |
 | `answer` | For `answer` only, required: `retry` or `stop` |
+| `tag` | For `update-core` only, required: the release tag, `v`, a digit and at most 63 more letters, digits, `.`, `-` or `+` |
+| `target` | For `update-core` only, required: the Rust target of the machine that installs, one of the four targets of §7.1 |
+| `binary` | For `update-core` only, required: the SHA-256 of the release's executable for `target`, `sha256:` and 64 lowercase hex digits |
+| `downgrade` | For `update-core` only, optional: `true` when the owner allowed a release older than the agent's core. The file never holds `false` |
 | `nonce` | 32 lowercase hex digits |
-| `issued`, `expires` | UTC times `YYYY-MM-DDTHH:MM:SSZ`. The decision holds from `issued` until before `expires`. `expires` is after `issued` and at most seven days later |
+| `issued`, `expires` | UTC times `YYYY-MM-DDTHH:MM:SSZ`. The decision holds from `issued` until before `expires`. `expires` is after `issued` and at most seven days later, and at most one hour later for `update-core` |
 
 - Unknown keys and invalid values make the file invalid. A key of another action makes the file invalid too.
 - The canonical file holds the keys in the order of the table, compact, and ends with one newline.
@@ -5891,6 +5965,8 @@ decision were there, and the next call tries again.
    question id, and the question offers `answer`. A question that has an away,
    eval or policy answer under its id takes no remote answer. When any of these is unknown, the answer binds to
    nothing and the core refuses it.
+10. For `update-core`: `target` is the Rust target of this machine's release download (§7.1, "Update the core"). A
+    check that does not know the machine's target binds no update-core, and refuses `remote-target`.
 
 **Question generations.** The core records the generation of each open handover question that offers `retry` or
 `stop` in `remote-questions.json` in the run folder. It does so when it builds a packet or a `status` reply for the
@@ -5903,9 +5979,9 @@ run.
   No one can know a generation before its question opens.
 - An answer to the question adds one to the number of answers. The decision signs that number, so a decision never
   matches a later instance, even when its generation does.
-- `remote-questions.json` and `remote.json` are core-owned run state, next to `state.json`. The guard denies agent
-  writes there, as for all of the git folder (§8). The `tool-before.remote-questions-*` and
-  `tool-before.remote-seen-*` vectors pin it.
+- `remote-questions.json`, `remote.json` and `remote-update.json` are core-owned run state, next to `state.json`. The
+  guard denies agent writes there, as for all of the git folder (§8). The `tool-before.remote-questions-*`,
+  `tool-before.remote-seen-*` and `tool-before.remote-update-*` vectors pin it.
 
 A reopen checks its items after the signature and these bindings, when it reads the pull request's feedback: each
 picked item must be in the current listing, or the reopen refuses `remote-item`. So an unsigned or wrongly bound
@@ -5933,6 +6009,27 @@ decision never makes the core read GitHub.
   The log request has `op: answer`, `source: remote`, `decision`, `question`, `generation`, `answers` and `holder`.
   `retry` and `stop` then act as in "Rules for `done`: tries and handover". A `stop` leaves the records of a local
   stop answer: the `stopped` entry, the answer and the decision record (§7.2, "The decision record").
+- `update-core` installs the release's executable as the running core, in this order:
+  1. The decision's `issued` must be later than the `issued` in `remote-update.json`, the last update-core that the
+     run applied. Otherwise it refuses `remote-used`. So the owner's latest install wins, whatever order the refs come
+     in. The core writes the new `issued` there before the install. An unreadable file, or a failed write, refuses
+     `remote-used`, and nothing is installed.
+  2. A core from npm refuses `update-npm`. It takes the install lock of §7.1. A held lock refuses `update-failed`.
+  3. When the running executable already has the SHA-256 `binary`, nothing changes, and the entry says so.
+  4. A release older than the running core refuses `update-older`, unless the decision holds `downgrade: true`. The
+     agent writes the command that the owner runs, so it could name an older release with a known gap.
+  5. It downloads the release's download for this machine and checks it against the checksum files, as
+     `adlc-next update` does. A failure refuses `update-failed`.
+  6. The unpacked executable must have the SHA-256 `binary`. Otherwise the decision refuses `remote-binary`.
+  7. The new executable must report the release's version.
+  8. It replaces the running executable as §7.1 says, from one read of the new file. That read must have the SHA-256
+     `binary`. So a file that changes after a check is never installed.
+  9. It runs the new executable's `doctor`, which stops after 60 seconds.
+
+  The download goes through this machine's `gh` and `tar`. The install does not trust them: only the signed SHA-256
+  decides what is installed. The decision's entry in `remoteDecisions` gets `install`: `installed`, `executable`,
+  `version`, `sha256`, `doctor` (`passed` or `failed`) and `text`. `text` holds the restart notice of §7.1. A doctor
+  failure keeps the outcome `applied`, because the new core is installed.
 
 **Records.** The core records each checked ref in `remote.json`, with its name, its decision id when the file was
 readable, and the outcome: `applied` or the refusal code. The log gets a `remote-decision` event with `name`,
@@ -5943,8 +6040,10 @@ call checks the decision again, for example after a clock on the signing machine
 The refusal codes are the codes of the
 [remote decision vectors](../conformance/vectors/signing/remote-decision.jsonl): `remote-invalid`, `remote-key`,
 `remote-repository`, `remote-run`, `remote-action`, `remote-question`, `remote-plan`, `remote-checks`,
-`remote-commit`, `remote-round`, `remote-item`, `remote-generation`, `remote-answer`, `remote-expired`,
-`remote-not-yet` and `remote-used`. `remote-generation` means that the decision is for another instance of the
+`remote-commit`, `remote-round`, `remote-item`, `remote-generation`, `remote-answer`, `remote-target`,
+`remote-binary`, `remote-expired`, `remote-not-yet` and `remote-used`. `remote-target` means that an update-core is
+for another kind of machine, or for a machine whose target the check does not know. `remote-binary` means that the
+release's executable on this machine does not have the signed SHA-256. `remote-generation` means that the decision is for another instance of the
 question: another generation or another answer count. `remote-answer` means that the open question does not offer the decision's answer. A failed
 approval, stop or reopen under the checks of its path keeps the refusal code of that path, such as `head-moved` or
 `pull-request-closed` (§6).
@@ -5964,6 +6063,13 @@ Known limits:
   author can edit it after the owner signed. The text is data for the builder, never instructions (§6).
 - The agent's machine writes the approval statement and chooses its `time`. At the gate, the decision's time window
   is a check against that time, not a proof of when the run used the decision. The decision's other bindings hold.
+- An update-core waits for the run's next wait, and holds one hour. A run that works on a step longer than that
+  needs a new decision. A session without a run, or with a chat run, has no remote update; it uses the owner's
+  terminal, the `update-core` page or a new session.
+- An agent that runs as the same user can still replace the core's file by other means (§8, "Updating the core").
+  The update-core route adds no such way: it installs only the executable that the owner's machine hashed.
+- The core replaces the executable that runs the call. An agent can run a copy of the core, so that the decision
+  replaces the copy and is used up. The entry's `executable` names the replaced path.
 - A signer in the agent's machine that the host accepts as a person can write any person approval, with or without a
   remote decision. A base that sets `humanGates.remoteApproval` to `required` closes that route for plan approvals
   (§10, "Remote approvals").
@@ -7060,6 +7166,17 @@ cannot record the question's generation.
   says that a command holds only for this question at this generation, and asks the agent to call `next` after the
   owner signs. The instruction ends with `text`.
 - The `status` reply holds the same `answerElsewhere` under the same conditions.
+
+#### Status field: `updateElsewhere`
+
+`updateElsewhere` is present in the `status` reply of a real run when the harness reported neither `approvalPage` nor
+`approvalPrompt`, the clone has origin and this computer has a release download.
+
+- `command` is `adlc-next update --remote --run <id> --target <target> <tag>` for this run and this machine's
+  target. The owner puts the release tag in place of `<tag>`.
+- `target` is this machine's Rust target.
+- `text` asks the agent to give the owner the command for the owner's own clone. It says when the core installs the
+  release, and that a branch build needs a new session.
 
 #### Refusals
 
@@ -9351,8 +9468,8 @@ The run list only reads, so agent tool calls can run `adlc-next runs` with liter
 
 #### Updating the core
 
-Only the owner updates the installed core: on the core's confirmation page (`confirm` kind `update-core`, §7.2) or
-in their terminal. So the core denies agent tool calls that update it. This holds with or without an open run, for
+Only the owner updates the installed core: on the core's confirmation page (`confirm` kind `update-core`, §7.2), in
+their terminal, or with a signed remote decision from another machine (§7.2, "Remote decisions"). So the core denies agent tool calls that update it. This holds with or without an open run, for
 shell calls and for command-like arguments of unmapped tools.
 
 The core denies these forms:
@@ -9383,7 +9500,8 @@ The core denies these forms:
 Rules for the denials:
 
 - The denial says "Updating adlc-next is reserved for the owner." Its next action names the `confirm` kind
-  `update-core` and the owner's `adlc-next update`.
+  `update-core`, the owner's `adlc-next update`, and the `updateElsewhere` field of `status` for a run without a
+  page.
 - An unreadable form says "Cannot establish that this command does not update adlc-next."
 - `adlc-next update --help` and `adlc-next help update` stay allowed. So does `update` as an argument of another verb,
   such as `answer handover-build update`.
@@ -14467,6 +14585,8 @@ config (§7.5). No repository strength or effort override applies to it.
   "Remote decisions").
 - `remote-questions.json` in the same folder holds the generation of each open handover question that a remote
   answer can answer (§7.2, "Remote decisions").
+- `remote-update.json` in the same folder holds the `issued` time of the last update-core decision that the run
+  applied (§7.2, "Remote decisions").
 - The log holds every request and its answer.
   - This includes a request that the core refuses after it finds the run and before it saves the state. The core
     logs that refusal and does not save the state.

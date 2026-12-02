@@ -361,16 +361,20 @@ pub fn remote_decision_reply(v: &Value) -> Value {
         options: options.as_deref(),
         at: e["at"].as_str().unwrap_or_default(),
     };
-    let checked = match v.get("signature") {
-        Some(signature) => crate::remote::check(
+    // An update-core decision binds only with the target of the machine that installs.
+    let target = e["target"].as_str();
+    let checked = match (v.get("signature"), target) {
+        (Some(signature), _) => crate::remote::check_with_target(
             std::path::Path::new("."),
             &[],
             bytes.as_bytes(),
             signature.as_str().unwrap_or_default().as_bytes(),
             &expected,
+            target,
         )
         .map(|_| ()),
-        None => decision.binds(&expected),
+        (None, Some(target)) => decision.binds_update(&expected, target),
+        (None, None) => decision.binds(&expected),
     };
     match checked {
         Ok(()) => json!({"id": v["id"], "bound": true}),

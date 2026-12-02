@@ -902,7 +902,7 @@ fn signing_denial(denial: shell::SigningDenial) -> Decision {
 }
 
 /// The next action for any denied core update.
-pub const CORE_UPDATE_NEXT: &str = "Ask the owner to confirm it on the core's page: use the `confirm` action with kind `update-core` and params target `release` (with an optional tag) or `main`. The owner can also run `adlc-next update` in their terminal.";
+pub const CORE_UPDATE_NEXT: &str = "Ask the owner to confirm it on the core's page: use the `confirm` action with kind `update-core` and params target `release` (with an optional tag) or `main`. The owner can also run `adlc-next update` in their terminal. Without a page, the `updateElsewhere` field of `adlc-next status` gives the owner's command to sign a release install from another machine.";
 
 /// The denial for an agent command that updates the installed core, or may update it.
 pub fn core_update_denial(denial: shell::CoreUpdateDenial) -> Decision {

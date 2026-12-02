@@ -592,7 +592,7 @@ fn no_base() -> Refusal {
 }
 
 /// The default branch commit.
-fn default_base(top: &Path) -> Result<String, Refusal> {
+pub(crate) fn default_base(top: &Path) -> Result<String, Refusal> {
     match adlc_evidence::default_base(top) {
         Ok(adlc_evidence::DefaultBase::Found(reference)) => crate::git::git(
             top,

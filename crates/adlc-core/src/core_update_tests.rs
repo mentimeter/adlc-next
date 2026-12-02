@@ -663,3 +663,33 @@ fn a_main_build_runs_away_from_the_worktree_and_user_cargo_settings() {
     let args = std::fs::read_to_string(f.fix.join("cargo.args")).unwrap();
     assert!(args.contains("--locked"), "{args}");
 }
+
+/// A remote update installs only bytes whose SHA-256 is the signed one, from one read: a file that
+/// changes after its check is refused and the installed core stays.
+#[cfg(unix)]
+#[test]
+fn a_checked_swap_installs_only_the_signed_bytes() {
+    use sha2::{Digest, Sha256};
+    let scratch = testutil::temp_repo("checked-swap");
+    let dir = scratch.to_path_buf();
+    let target = dir.join("adlc-next");
+    std::fs::write(&target, "installed").unwrap();
+    let new = dir.join("new");
+    std::fs::write(&new, "signed").unwrap();
+    let signed: String = Sha256::digest(b"signed")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    // The file changed after the hash was read: nothing is installed.
+    std::fs::write(&new, "swapped").unwrap();
+    let refused = crate::update::swap_checked(&new, &target, &signed).unwrap_err();
+    assert!(
+        refused.message.contains("changed after it was checked"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"installed");
+    std::fs::write(&new, "signed").unwrap();
+    crate::update::swap_checked(&new, &target, &signed).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"signed");
+}

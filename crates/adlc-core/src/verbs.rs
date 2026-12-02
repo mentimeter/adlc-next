@@ -299,13 +299,14 @@ pub const VERBS: &[Verb] = &[
             flag("--retire"),
             valued("--statement", Values::Free),
         ],
-        args: &[Values::Fixed(&["report", "propose"])],
+        args: &[Values::Fixed(&["report", "propose", "export"])],
         help: "  learn report [--days N] [--runs N]
                           count recurring finding fingerprints in merged, certified runs (read-only)
   learn propose [--days N] [--runs N] [--open-pr] [--statement FILE]
                           propose lint rules, review rules and agent notes from approved runs; a dry run unless --open-pr
   learn propose --retire [--open-pr] [--statement FILE]
-                          propose to retire learnings that no longer earn their keep; a dry run unless --open-pr",
+                          propose to retire learnings that no longer earn their keep; a dry run unless --open-pr
+  learn export            print the merged learnings of the default branch as portable JSON (read-only)",
     },
     Verb {
         name: "stats",
@@ -419,10 +420,19 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "update",
         aliases: &[],
-        flags: &[],
+        // The remote form is the owner's, in their own clone.
+        flags: &[
+            owner(flag("--remote")),
+            owner(valued("--run", Values::Free)),
+            owner(valued("--target", Values::Fixed(&adlc_signals::remote::TARGETS))),
+            owner(flag("--downgrade")),
+            owner(valued("--key", Values::Free)),
+        ],
         args: &[Values::Free],
         help: "  update [v<version> | <branch>]
-                          install a release, or build a branch in a person's terminal",
+                          install a release, or build a branch in a person's terminal
+  update --remote --run ID --target TARGET v<version> [--downgrade] [--key PATH]
+                          sign a release install for a run's machine elsewhere, in a person's terminal",
     },
     Verb {
         name: "completion",

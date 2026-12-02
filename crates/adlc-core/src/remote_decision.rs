@@ -2,8 +2,9 @@
 //! "Remote decisions"). The owner signs a decision on their own machine with a key that
 //! the run base lists in `humanGates.grantKeys`, and pushes it to origin. The agent's core
 //! fetches it at `next`, `done` and `status`, checks it and acts once. A decision approves
-//! a plan, stops or archives a run, reopens a finished run for a feedback round, or answers
-//! one open handover question at one generation.
+//! a plan, stops or archives a run, reopens a finished run for a feedback round, answers
+//! one open handover question at one generation, or installs one release executable, named
+//! by its SHA-256, as the core of the run's machine.
 use crate::{
     git::Repo,
     refusal::Refusal,
@@ -21,6 +22,31 @@ const FILE: &str = "remote.json";
 /// The file in the run folder that holds the generation of each open handover question
 /// that a remote answer can answer.
 const QUESTIONS_FILE: &str = "remote-questions.json";
+
+/// The file in the run folder that holds the signed issue time of the last update-core
+/// that the run applied.
+const UPDATE_FILE: &str = "remote-update.json";
+
+/// The `issued` of the last update-core that the run applied. An unreadable file is an
+/// error, so a damaged record never lets an older decision act.
+fn last_update(dir: &Path) -> Result<Option<String>, String> {
+    let path = dir.join(UPDATE_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(format!(
+                "Cannot read {UPDATE_FILE}: {error}. Check the run folder."
+            ));
+        }
+    };
+    serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|value| value["issued"].as_str().map(str::to_owned))
+        .filter(|issued| remote::seconds(issued).is_some())
+        .map(Some)
+        .ok_or_else(|| format!("{UPDATE_FILE} is not readable. Check the run folder."))
+}
 
 /// How long a new decision holds.
 const LIFETIME_SECONDS: u64 = 24 * 60 * 60;
@@ -229,6 +255,8 @@ fn generations(dir: &Path, st: &RunState) -> Option<Vec<(state::Question, String
 
 thread_local! {
     static NOTICES: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+    /// The result of the core install that the decision being applied made.
+    static INSTALL: RefCell<Option<Value>> = const { RefCell::new(None) };
 }
 
 /// The outcomes of the decisions that this request checked, for its reply.
@@ -303,9 +331,11 @@ pub(crate) fn pickup_with(
             "outcome": outcome,
             "reason": reason,
         });
-        notice(
-            json!({"decision": id, "ref": listed.remote_ref, "action": action.map(Action::as_str), "outcome": outcome, "reason": reason}),
-        );
+        let mut entry = json!({"decision": id, "ref": listed.remote_ref, "action": action.map(Action::as_str), "outcome": outcome, "reason": reason});
+        if let Some(install) = INSTALL.with(|install| install.borrow_mut().take()) {
+            entry["install"] = install;
+        }
+        notice(entry);
         if archived {
             // The run folder moved; the archive log holds the decision.
             return true;
@@ -499,13 +529,32 @@ fn apply(
         expected.plan = Some(&plan);
         expected.checks = Some(&checks);
     }
-    if let Err((why, reason)) = remote::check(
-        &repo.top,
-        &keys.grant_key_values,
-        bytes,
-        signature,
-        &expected,
-    ) {
+    let checked = if decision.action == Action::UpdateCore {
+        // An update-core binds only to the release target of this machine.
+        match crate::update::platform() {
+            Some(target) => remote::check_update(
+                &repo.top,
+                &keys.grant_key_values,
+                bytes,
+                signature,
+                &expected,
+                target,
+            ),
+            None => Err((
+                Refused::Target,
+                "No release download exists for this kind of computer, so no update-core decision holds here.".into(),
+            )),
+        }
+    } else {
+        remote::check(
+            &repo.top,
+            &keys.grant_key_values,
+            bytes,
+            signature,
+            &expected,
+        )
+    };
+    if let Err((why, reason)) = checked {
         return refused(why, reason);
     }
     match decision.action {
@@ -626,6 +675,39 @@ fn apply(
             .map(|_| (Action::Reopen, false))
             .map_err(|error| (error.code, format!("{} {}", error.message, error.next)))
         }
+        Action::UpdateCore => {
+            // Parse holds both for an update-core; an empty value never matches a release.
+            let tag = decision.tag.as_deref().unwrap_or_default();
+            let binary = decision.binary.as_deref().unwrap_or_default();
+            // Only an update-core signed after the last one that this run applied acts. So the
+            // owner's latest install wins, whatever order the refs come in, and a lost seen
+            // record cannot bring back an earlier install. The mark is written before the
+            // install, and an unreadable mark refuses.
+            let last = last_update(&dir).map_err(|reason| (Refused::Used.as_str(), reason))?;
+            if last
+                .as_deref()
+                .is_some_and(|last| decision.issued.as_str() <= last)
+            {
+                return refused(
+                    Refused::Used,
+                    format!(
+                        "The run already applied an update-core signed at {}, not before this one. Sign a new decision.",
+                        last.unwrap_or_default()
+                    ),
+                );
+            }
+            state::save_json_atomic(&dir, UPDATE_FILE, &json!({"issued": decision.issued}))
+                .map_err(|error| {
+                    (
+                        Refused::Used.as_str(),
+                        format!("Cannot record the update-core in {UPDATE_FILE}: {error}. The installed core did not change."),
+                    )
+                })?;
+            let installed =
+                crate::core_update::remote_install(tag, binary, decision.downgrade == Some(true))?;
+            INSTALL.with(|install| *install.borrow_mut() = Some(installed));
+            Ok((Action::UpdateCore, false))
+        }
     }
 }
 
@@ -700,6 +782,22 @@ pub(crate) fn answer_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
     Some(json!({"questions": questions, "text": text}))
 }
 
+/// The `updateElsewhere` field of a `status` reply: the owner's command, for their own
+/// machine, that signs the install of a release as the core of this machine. `None` for an
+/// eval or chat run, without origin, or on a computer that has no release download.
+pub(crate) fn update_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
+    if st.eval || chat_approval(st) || !crate::publication::has_origin(repo).unwrap_or(false) {
+        return None;
+    }
+    let target = crate::update::platform()?;
+    let run = &st.run;
+    let command = format!("adlc-next update --remote --run {run} --target {target} <tag>");
+    let text = format!(
+        "If the owner wants a release of adlc-next installed on this machine, give them this command for their own clone of this repository, with the release tag such as v1.2.3 in place of <tag>: `{command}`. It needs an SSH key in humanGates.grantKeys (pass --key <path> when it is not the git signing key). The core installs the release at its first next, done or status call for this run while the run waits for the owner, is stopped or is finished, within one hour of the signature. Only releases install this way; a branch build needs a new session."
+    );
+    Some(json!({"command": command, "target": target, "text": text}))
+}
+
 /// What the owner asks for on their machine.
 pub struct Request<'a> {
     pub action: Action,
@@ -716,6 +814,12 @@ pub struct Request<'a> {
     /// The number of answers that the run held for the question when it was shown.
     pub answers: Option<u64>,
     pub answer: Option<&'a str>,
+    /// The release tag and the Rust target of the agent's machine. Required for an
+    /// update-core.
+    pub tag: Option<&'a str>,
+    pub target: Option<&'a str>,
+    /// Whether an update-core may install a release older than the running core.
+    pub downgrade: bool,
 }
 
 /// Asks the person to type a word.
@@ -907,6 +1011,10 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         generation: None,
         answers: None,
         answer: None,
+        tag: None,
+        target: None,
+        binary: None,
+        downgrade: None,
         nonce: String::new(),
         issued: String::new(),
         expires: String::new(),
@@ -1033,6 +1141,55 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
             decision.answer = Some(answer.into());
             escaped(&shown)
         }
+        Action::UpdateCore => {
+            let next = "Copy the command from the agent's updateElsewhere: adlc-next update --remote --run <id> --target <target> v<version>.";
+            let tag = request
+                .tag
+                .filter(|tag| remote::release_tag(tag))
+                .ok_or_else(|| usage("The tag is not a release tag such as v1.2.3.", next))?;
+            let target = request
+                .target
+                .filter(|target| remote::TARGETS.contains(target))
+                .ok_or_else(|| {
+                    usage(
+                        format!("The target is not one of {}.", remote::TARGETS.join(", ")),
+                        next,
+                    )
+                })?;
+            let failed = |failure: crate::update::Failure| usage(failure.message, failure.next);
+            // The owner's own machine reads the release and its checksum files, and hashes the
+            // executable itself. The agent's machine never supplies this value.
+            let release = crate::update::release_by_tag(tag).map_err(failed)?;
+            if release.tag != tag {
+                return Err(usage(
+                    format!("GitHub returned release {} for {tag}.", release.tag),
+                    "Retry later.",
+                ));
+            }
+            let folder = crate::update::TempFolder::new().map_err(failed)?;
+            let fetched =
+                crate::update::fetch_release_for(&release, &folder.0, target).map_err(failed)?;
+            let binary = format!("sha256:{}", fetched.binary_sha256);
+            let kind = if release.prerelease {
+                "pre-release"
+            } else {
+                "stable"
+            };
+            let downgrade = if request.downgrade {
+                "Downgrade: allowed. The agent's core installs this release even when it is older than the running core."
+            } else {
+                "Downgrade: not allowed. The agent's core refuses this release when it is older than the running core."
+            };
+            let shown = format!(
+                "Run: {run}\nRepository: {repository}\nAction: install adlc-next {} ({kind}, version {}) as the core of the machine that holds the run.\nTarget: {target}\nDownload: {}, SHA-256 {} as the release's checksum files list it\nExecutable: SHA-256 {binary}\n{downgrade}\n\nThe agent's core installs only an executable with this SHA-256, at its next call for the run while the run waits for the owner, is stopped or is finished, within one hour. It refuses the decision otherwise.\nAfter the install, every session that uses this core must restart to load it.",
+                release.tag, release.version, fetched.asset, fetched.sha256
+            );
+            decision.downgrade = request.downgrade.then_some(true);
+            decision.tag = Some(release.tag.clone());
+            decision.target = Some(target.into());
+            decision.binary = Some(binary);
+            escaped(&shown)
+        }
         Action::Reopen => {
             check_items(request.items)?;
             let entries = adlc_evidence::fetch_origin_chain(top, run).map_err(evidence)?;
@@ -1081,7 +1238,12 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
     }
     let now = now_seconds();
     decision.issued = adlc_evidence::timestamp_at(now);
-    decision.expires = adlc_evidence::timestamp_at(now + LIFETIME_SECONDS);
+    let lifetime = if request.action == Action::UpdateCore {
+        remote::MAX_UPDATE_LIFETIME_SECONDS
+    } else {
+        LIFETIME_SECONDS
+    };
+    decision.expires = adlc_evidence::timestamp_at(now + lifetime);
     let random = crate::forward::random().map_err(|_| {
         usage(
             "Cannot read random bytes for the decision's nonce.",

@@ -1,9 +1,11 @@
 # Written by `adlc-next init --learn-ci`. Edit it freely; init never overwrites it.
 #
 # Proposes learnings from this repository's merged, certified runs. Once a week, or when a person
-# starts it, the job runs `adlc-next learn report` and `adlc-next learn propose --open-pr`. A person
-# reviews and merges the pull request; nothing applies on its own. The job uploads a statement that
-# binds what it read: the default branch commit, the ledger and the window of runs.
+# starts it, the job runs `adlc-next learn report`, `adlc-next learn propose --open-pr` and then
+# `adlc-next learn propose --retire --open-pr`. Only one learn pull request is open at a time, so
+# retiring waits while a proposal is open. A person reviews and merges each pull request; nothing
+# applies on its own. The job uploads a statement for each proposal that binds what it read: the
+# default branch commit, the ledger and the window of runs.
 #
 # The job runs outside any run, so an agent cannot write its own rules. It uses this repository's
 # GITHUB_TOKEN only. In Settings, Actions, General, allow GitHub Actions to create pull requests.
@@ -96,6 +98,30 @@ jobs:
             echo "Pull request: $(jq -r '.opened.url // "none"' "$out")"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: adlc-next learn propose --retire
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/learn-retire.json"
+          statement="$RUNNER_TEMP/learn-retire-statement.json"
+          status=0
+          adlc-next learn propose --retire --open-pr --statement "$statement" > "$out" || status=$?
+          cat "$out"
+          code=$(jq -r '.refusal.code // empty' "$out")
+          if [ "$status" -ne 0 ] && [ "$code" = learn-pr-open ]; then
+            echo "A learn pull request is open, so retiring waits for a later week." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          [ "$status" -eq 0 ] || exit "$status"
+          digest="sha256:$(sha256sum "$statement" | cut -d' ' -f1)"
+          test "$digest" = "$(jq -r '.statementDigest' "$out")"
+          {
+            echo "Retire statement: \`$digest\`"
+            echo "Retirements: $(jq '.retirements | length' "$out")"
+            echo "Retire pull request: $(jq -r '.opened.url // "none"' "$out")"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -104,5 +130,7 @@ jobs:
             ${{ runner.temp }}/learn-report.json
             ${{ runner.temp }}/learn-propose.json
             ${{ runner.temp }}/learn-statement.json
+            ${{ runner.temp }}/learn-retire.json
+            ${{ runner.temp }}/learn-retire-statement.json
           if-no-files-found: ignore
           retention-days: 90

@@ -4080,6 +4080,11 @@ impl Engine {
         if let Some(elsewhere) = crate::remote_decision::answer_elsewhere(repo, st) {
             reply["answerElsewhere"] = elsewhere;
         }
+        // The owner's command to install a release here from another machine (contract §7.2,
+        // "Status field: `updateElsewhere`").
+        if let Some(elsewhere) = crate::remote_decision::update_elsewhere(repo, st) {
+            reply["updateElsewhere"] = elsewhere;
+        }
         if let Some(approval) = crate::approve::express_status(repo, st) {
             reply["planApproval"] = approval;
         }
