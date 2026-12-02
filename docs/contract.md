@@ -554,7 +554,9 @@ If the plan changes the expected behavior of an existing test, the planner lists
 `## Changed tests`, above `---`.
 
 - Each entry must have a test path and a reason on its first line. Indented list items below it belong to that entry.
-- A nested item without a valid entry above it is refused. A new unindented line ends the previous entry.
+- An indented line that is not a list item continues the line above it, as when an editor wraps a long line.
+- A nested item or a continued line without a valid entry above it is refused. A new unindented line ends the previous
+  entry.
 - This section requires plan approval, even if no other rule asks for it. The approval covers the nested items too.
 - The approval covers each test file named on an entry's first line, and no other test file.
 
@@ -3594,9 +3596,13 @@ new core and plugin.
 | The installed folder is not writable | Make it writable, or install in a folder you own |
 | Windows | Build from source |
 
-**Version line.** A release build prints `adlc-next <version>`, as before. A branch build prints:
+**Version line.** A build without a build commit prints `adlc-next <version>`. A branch build prints:
 
 `adlc-next <version> (<branch> <short commit>, <YYYY-MM-DD HH:MM> <zone>)`
+
+- A build that knows only its commit, from `ADLC_BUILD_COMMIT`, prints `adlc-next <version> (<short commit>)`. It adds
+  the branch and the time when the build knows them.
+- A build value that is not valid counts as unknown. A commit that is not 40 hex digits is never printed.
 
 - The build stores the commit time. `--version` shows it in the local time zone of the person who runs it.
 - The zone label is the zone's name when it has letters, such as `CET`. Otherwise it is the offset, such as `GMT+1`.
@@ -7657,9 +7663,9 @@ running. The core does not dispatch on its own. It never starts a second child f
 For the holder's `done`, a `not-ready` or refused step-check result adds no try for the first 10 in a row. The limit is
 `WAIT_LIMIT`, the same limit as for verifier waits below.
 
-- The next action starts with "The core has not seen the <role> for <step> return. If it is still running, wait for
-  it to return, then call done. If it has returned, act on the refusal:". The step's own next action follows. Some
-  harnesses report no child turn end, so the core does not claim that the child still runs.
+- The next action starts with "The <role> for <step> may still be running. If it is, wait for it to return, then call
+  done. If it has returned, act on the refusal:". The step's own next action follows. Some harnesses report no child
+  turn end, so the core does not claim that the child still runs or that it has not returned.
 - Further results count.
 
 These count as before:

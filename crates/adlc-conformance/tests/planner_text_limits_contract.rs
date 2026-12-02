@@ -1,6 +1,7 @@
 //! The contract says that the planner brief states each plan text limit, that a count of
 //! existing tests must match `## Changed tests`, and what the agent does when a planner
-//! ends without a report. Vectors pin the count rule.
+//! ends without a report. Vectors pin the count rule and wrapped `## Changed tests` lines.
+//! It also pins the child-wait next action and the version line.
 use adlc_conformance::vectors;
 use std::fs;
 
@@ -88,5 +89,61 @@ fn contract_says_what_to_do_when_a_planner_ends_without_a_report() {
         "When `ticket.json` or `spec.md` is missing, `done` refuses with `<file> is missing.` The next action says to call `next`, dispatch the planner again with that brief, then call `done`.",
     ] {
         assert!(rule.contains(text), "§7.2 must say {text}");
+    }
+}
+
+#[test]
+fn contract_says_a_wrapped_changed_tests_line_continues_its_entry() {
+    let rule = section(&contract(), "#### Changed tests", "The checks in");
+    for text in [
+        "Each entry must have a test path and a reason on its first line.",
+        "An indented line that is not a list item continues the line above it, as when an editor wraps a long line.",
+        "A nested item or a continued line without a valid entry above it is refused.",
+    ] {
+        assert!(rule.contains(text), "§4 must say {text}");
+    }
+    let ids: Vec<String> = vectors::load("planning/spec-readability.jsonl")
+        .unwrap()
+        .iter()
+        .filter_map(|case| case.value["id"].as_str().map(str::to_string))
+        .collect();
+    for id in [
+        "spec-readability.changed-tests-wrapped-reason",
+        "spec-readability.changed-tests-wrapped-nested-item",
+    ] {
+        assert!(ids.iter().any(|known| known == id), "missing vector {id}");
+    }
+}
+
+#[test]
+fn contract_says_a_child_wait_does_not_claim_the_child_has_not_returned() {
+    let contract = contract();
+    let rule = section(
+        &contract,
+        "For the holder's `done`, a `not-ready` or refused step-check result",
+        "These count as before:",
+    );
+    assert!(
+        rule.contains(
+            "The next action starts with \"The <role> for <step> may still be running. If it is, wait for it to return, then call done. If it has returned, act on the refusal:\"."
+        ),
+        "{rule}"
+    );
+    assert!(!contract.contains("has not seen the"), "{rule}");
+}
+
+#[test]
+fn contract_says_a_build_with_a_commit_prints_it() {
+    let rule = section(
+        &contract(),
+        "**Version line.**",
+        "#### Report a problem: `adlc-next report`",
+    );
+    for text in [
+        "A build without a build commit prints `adlc-next <version>`.",
+        "A build that knows only its commit, from `ADLC_BUILD_COMMIT`, prints `adlc-next <version> (<short commit>)`. It adds the branch and the time when the build knows them.",
+        "A commit that is not 40 hex digits is never printed.",
+    ] {
+        assert!(rule.contains(text), "§ Version line must say {text}");
     }
 }

@@ -453,7 +453,7 @@ impl Fixture {
 
     fn running_next(&self, role: &str) -> String {
         format!(
-            "The core has not seen the {role} for {} return. If it is still running, wait for it to return, then call done. If it has returned, act on the refusal: ",
+            "The {role} for {} may still be running. If it is, wait for it to return, then call done. If it has returned, act on the refusal: ",
             self.step
         )
     }

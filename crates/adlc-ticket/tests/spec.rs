@@ -279,13 +279,23 @@ fn changed_tests_accepts_sublists_only_after_a_valid_entry() {
         adlc_ticket::approval::covered(&spec::parse(&changed).unwrap(), &[]).hash()
     );
 
-    let non_item = plan("- `tests/rows.rs`: Valid.\n  Not a list item.");
-    let problems = spec::parse(&non_item).unwrap_err();
-    assert!(
-        problems
-            .iter()
-            .any(|p| p.message == "## Changed tests needs a test path and a reason."),
-        "{problems:?}"
+    // An indented line that is not a list item continues the line above it: a
+    // wrapped reason or a wrapped nested item. The approval covers it.
+    let wrapped = plan(
+        "- `tests/rows.rs`: Rows now have a header, so the\n  expected output changes.\n  - Empty rows keep\n    no header.\n- `tests/export.rs`: Cover output.",
+    );
+    let problems = check_run_spec(&wrapped, false);
+    assert!(problems.is_empty(), "{problems:?}");
+    let covered = adlc_ticket::approval::covered(&spec::parse(&wrapped).unwrap(), &[]);
+    assert_eq!(
+        covered.changed_test_paths().collect::<Vec<_>>(),
+        ["tests/rows.rs", "tests/export.rs"]
+    );
+    assert!(covered.text().contains("  expected output changes."));
+    let rewrapped = wrapped.replace("expected output changes.", "expected output stays.");
+    assert_ne!(
+        covered.hash(),
+        adlc_ticket::approval::covered(&spec::parse(&rewrapped).unwrap(), &[]).hash()
     );
 
     for section in [
@@ -293,6 +303,9 @@ fn changed_tests_accepts_sublists_only_after_a_valid_entry() {
         "  - `tests/nested.rs`: Orphan.",
         "- `tests/rows.rs`:\n  - Orphan.",
         "- `tests/rows.rs`: Valid.\nInvalid entry.\n  - Orphan.",
+        "  Orphan. A continuation without an entry.",
+        "- `tests/rows.rs`:\n  Orphan. The reason is not on the first line.",
+        "- `tests/rows.rs`: Valid.\nOrphan. An unindented line is a new entry.",
     ] {
         let plan = plan(section);
         let problems = spec::parse(&plan).unwrap_err();

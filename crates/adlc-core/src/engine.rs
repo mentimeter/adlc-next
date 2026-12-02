@@ -63,6 +63,16 @@ pub(crate) fn no_approve_action(st: &RunState) -> bool {
     st.capabilities.get(crate::native_question::CAPABILITY) == Some(&true)
 }
 
+/// The `plan-approval` instruction as the run's harness can follow it. The packet and the
+/// turn-end nudge both use it, so they never disagree about the `approve` action.
+pub(crate) fn approval_text(st: &RunState, instruction: &str) -> String {
+    if no_approve_action(st) {
+        instruction.replacen(RELAY_APPROVAL, NO_APPROVE_ACTION, 1)
+    } else {
+        instruction.to_owned()
+    }
+}
+
 /// The planner-question instruction's first sentence when no form or page applies.
 const QUESTION_SURFACE: &str = "Use any available ask tool or form, or ask in chat.";
 const WAIT_FOR_DISPATCH: &str = "If it is still running, wait for it to return, commit its file, then call done. Dispatch it again only if it ended without writing the file.";
@@ -3542,7 +3552,7 @@ impl Engine {
         st.waits.insert(step.to_string(), count);
         (count <= WAIT_LIMIT).then(|| {
             format!(
-                "The core has not seen the {role} for {step} return. If it is still running, wait for it to return, then call done. If it has returned, act on the refusal: {next}",
+                "The {role} for {step} may still be running. If it is, wait for it to return, then call done. If it has returned, act on the refusal: {next}",
                 role = flight.role
             )
         })
@@ -4998,12 +5008,9 @@ impl Engine {
             ));
             packet["answerElsewhere"] = elsewhere;
         }
-        if step == "plan-approval" && no_approve_action(st) {
+        if step == "plan-approval" {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
-            if instruction.contains(RELAY_APPROVAL) {
-                packet["instruction"] =
-                    json!(instruction.replacen(RELAY_APPROVAL, NO_APPROVE_ACTION, 1));
-            }
+            packet["instruction"] = json!(approval_text(st, instruction));
         }
         // Claude Code's own prompt for owner questions (contract §7.2, "Packet field:
         // `nativeQuestion`"). The hook submits its answers.

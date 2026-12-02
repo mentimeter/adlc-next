@@ -1492,6 +1492,9 @@ impl Engine {
         let count = st.nudges.entry(step.id.to_string()).or_default();
         *count += 1;
         let mut instruction = step.instruction_for(&st.run);
+        if step.id == "plan-approval" {
+            instruction = approval_text(st, &instruction);
+        }
         if step.id == "pull-request" && !st.eval {
             instruction = crate::pull_request_step::instruction(
                 dir,

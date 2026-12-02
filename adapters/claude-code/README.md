@@ -161,6 +161,18 @@ Use `main` as the branch to get the newest reviewed core. If the environment reu
 script so that the new session builds again. See [a reused container](#a-reused-container-and-the-setup-script). The
 running session keeps its old core.
 
+To show which commit the new session runs, pass the commit to the build in `ADLC_BUILD_COMMIT`. Then
+`adlc-next --version` prints `adlc-next <version> (<short commit>)` and the commit URL. Pin the install to that commit,
+so that a push to the branch during the build cannot make the two differ:
+
+```sh
+commit=$(git ls-remote https://github.com/mentimeter/adlc-next refs/heads/<branch> | cut -f1)
+ADLC_BUILD_COMMIT=$commit cargo install --locked --git https://github.com/mentimeter/adlc-next --rev "$commit" adlc-core
+```
+
+For a build from a clone, use `ADLC_BUILD_COMMIT=$(git rev-parse HEAD) cargo build --release --locked -p adlc-core`.
+See the version line in [the contract](../../docs/contract.md#update-the-core-adlc-next-update).
+
 ## What the hooks do
 
 | Claude Code event | What happens |
