@@ -321,10 +321,14 @@ pub(crate) fn decide_guarded(
     let every_part_passes = parts.iter().all(|part| {
         let mut part_args = args.clone();
         part_args["command"] = Value::String(part.clone());
+        // A read part writes nothing, not even through a redirect: a written file could
+        // change what a later part's decision reads, such as a Python module at the root.
+        let writes_nothing = !crate::shell::has_write_redirect(part);
         let kind = crate::shell::planning_commit(part).is_some()
-            || crate::shell::read_only_programs(part)
-            || crate::read_only::proven_without_assignments(part)
-            || bare_json_tool_read(ctx, &part_args);
+            || (writes_nothing
+                && (crate::shell::read_only_programs(part)
+                    || crate::read_only::proven_without_assignments(part)
+                    || bare_json_tool_read(ctx, &part_args)));
         kind && decide_line(
             ctx,
             listed,

@@ -9993,20 +9993,27 @@ command list as a whole, it judges each part on its own. The line then passes wh
 Each part must also be one of these:
 
 - a read in the planning steps: a program from the read-only list, a read form or a proven read ("Planning steps",
-  "Read-only substitutions and loops");
+  "Read-only substitutions and loops"), that writes nothing, not even through a redirect;
 - a scoped commit form, `git add -- <path>…` or `git commit -m <message> -- <path>…` ("Scoped commit forms").
 
-Such parts cannot change what the decision on a later part reads, such as a link, a folder, the working folder or a
-variable. `git add` and `git commit` change only the index, objects and refs. `printf -v` is not such a read.
+A read part cannot change what the decision on a later part reads, such as a file, a link, a folder, the working
+folder or a variable. `printf -v` is not such a read. Without hooks, `git add` and `git commit` change only the index,
+objects and refs, which no later decision reads.
+
+Known gap: the guard judges every part before any part runs. A commit part can run git hooks, clean filters and
+`core.fsmonitor` ("Plain commits in `minimal`"). A later part is judged without the effects of those programs. When the
+same commands run as separate calls, each later call is judged after them. This has the reach of the known gaps of
+"Plain commits in `minimal`".
 
 A part of any other kind keeps the rule for the whole line. So do these lines:
 
 - a line with `$`, a backtick, a backslash, parentheses, braces, a comment, a here-document or a background job
   (`&`);
+- a line with more than 32 parts;
 - a line with a signing command or an update of the core anywhere in it. Its denial stays.
 
-So `git add -- P && git commit -m M -- P` passes when each command passes alone. `touch P && git add -- P` keeps the
-rule for the whole line.
+So `git add -- P && git commit -m M -- P` passes when each command passes alone. `touch P && git add -- P` and
+`echo x > P && git add -- P` keep the rule for the whole line.
 
 The `tool-before.*-command-list-*` vectors pin these rules.
 
