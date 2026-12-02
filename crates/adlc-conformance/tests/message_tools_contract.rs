@@ -21,7 +21,9 @@ fn contract_states_the_message_tools_and_the_push_rule() {
         "| `opencode` | None |",
         "A name matches only under its own harness, exactly, in the same letter case.",
         "A message tool is a read in every step.",
-        "Its arguments still pass the signing scan of unmapped tools and the launch-variable checks",
+        "Every string of its arguments passes the signing scan, as for a rendered page.",
+        "Its arguments still pass the launch-variable checks",
+        "Known limit: the tool can also reach the owner's other sessions",
         "The harness in use is the `harness` field of `tool-before`",
     ] {
         assert!(tools.contains(text), "§8 Message tools must say {text}");
@@ -59,6 +61,7 @@ fn contract_states_the_message_tools_and_the_push_rule() {
         "tool-before.questions-claude-code-builtin-message-denied",
         "tool-before.questions-claude-code-openchamber-denied",
         "tool-before.questions-message-tool-signing-command-denied",
+        "tool-before.approval-message-tool-signing-text-denied",
         "tool-before.build-message-tool-path-message-allowed",
         "tool-before.build-message-tool-other-harness-path-denied",
         "tool-before.questions-git-push-waits",

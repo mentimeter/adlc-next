@@ -9627,11 +9627,15 @@ exact list for each harness, `MESSAGE_TOOLS` in [tools.rs](../crates/adlc-paths/
   is an unmapped tool.
 - A message tool is a read in every step. The guard does not read its arguments as paths. In `questions` and
   `plan-approval` it passes the tool check of "Planning steps".
-- Its arguments still pass the signing scan of unmapped tools and the launch-variable checks ("The launch
-  environment under Claude Code").
-- The tool can start a turn in the session that it reaches. That session is outside this run's session tree. So
-  while the run is open in this worktree, the guard denies that session's writes here ("Guarded sessions"). A cloud
-  session's worktree is in its own container, so another session cannot reach it at all.
+- Every string of its arguments passes the signing scan, as for a rendered page. So a message that names a signing
+  command, such as `adlc-next approve`, is denied.
+- Its arguments still pass the launch-variable checks ("The launch environment under Claude Code").
+- The tool can start a turn in the session that it reaches. That session is outside this run's session tree. While
+  the run is open in this worktree, the guard denies that session's writes here when the session runs with the
+  adapter's hooks ("Guarded sessions").
+- Known limit: the tool can also reach the owner's other sessions, such as Remote Control sessions on the owner's
+  computer. A reached session without the hooks, in a clone that shares this worktree's files, is not guarded. The
+  owner controls which sessions run without the hooks.
 - Other session tools are not on the list. Examples are OpenChamber's `session.send` and Claude Code's
   `SendMessage`.
 - The harness in use is the `harness` field of `tool-before` ("The Claude Code adapter"). Without it, the core reads

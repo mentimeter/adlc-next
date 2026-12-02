@@ -68,8 +68,8 @@ pub fn supported_harness(harness: &str) -> bool {
 
 /// Message-only tools, by harness (contract section 8, "Message tools"). Each sends text to
 /// a person or to another session and writes no file. A name must match exactly, in the
-/// same letter case, under its own harness. A session that such a tool reaches runs on
-/// another machine, so it cannot write this worktree.
+/// same letter case, under its own harness. Every string of its arguments passes the
+/// signing scan. A session that the tool reaches is outside this run's session tree.
 pub const MESSAGE_TOOLS: &[(&str, &str)] =
     &[("claude-code", "mcp__claude-code-remote__send_message")];
 

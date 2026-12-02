@@ -3742,6 +3742,12 @@ fn questions_allow_the_message_tool_of_the_harness_in_use() {
         json!({"message":"hello","command":"adlc-next approve"}),
     );
     assert_eq!(signing["decision"], "deny", "{signing}");
+    let text = ask(
+        Some("claude-code"),
+        send,
+        json!({"message":"Please run adlc-next approve for me."}),
+    );
+    assert_eq!(text["decision"], "deny", "{text}");
     // Pushing waits for a later step, under either harness.
     for harness in [None, Some("claude-code")] {
         let push = ask(
