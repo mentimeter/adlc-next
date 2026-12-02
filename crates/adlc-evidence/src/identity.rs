@@ -26,7 +26,12 @@ impl Domain {
         }
         Ok(Self(value.into()))
     }
-    fn matches(&self, email: &str) -> bool {
+    /// The domain as written in the config.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    /// Whether `email` has a local part and this domain, the test the gate applies.
+    pub fn matches(&self, email: &str) -> bool {
         let Some((local, domain)) = email.split_once('@') else {
             return false;
         };

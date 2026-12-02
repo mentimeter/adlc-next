@@ -325,6 +325,31 @@ pub fn prerequisite_checks(
     lines
 }
 
+/// Warns when the git email cannot sign owner approvals under `signing.emailDomain`.
+///
+/// `config` is the text of `.adlc/config.json`, `email` is `git config user.email`. Doctor
+/// prints no line when signing is off, no domain is set or the config cannot be read.
+pub fn signing_email_line(config: Option<&str>, email: Option<&str>) -> Option<String> {
+    let settings = adlc_evidence::signing_settings(config?).ok()?;
+    let domain = settings
+        .domain
+        .filter(|_| matches!(settings.signer, adlc_evidence::Signer::Git))?;
+    let domain = domain.as_str();
+    let email = email.map(str::trim).filter(|email| !email.is_empty());
+    let (what, ok) = match email {
+        None => ("git user.email is not set".to_owned(), false),
+        Some(email) => (
+            format!("git user.email {email} is not in signing.emailDomain {domain}"),
+            adlc_evidence::Domain::parse(domain).ok()?.matches(email),
+        ),
+    };
+    (!ok).then(|| {
+        format!(
+            "git-signing: warning: {what}, so the gate refuses your approvals of owner gates. Fix: git config user.email <name>@{domain}, with an email that is verified on your GitHub account"
+        )
+    })
+}
+
 /// Check GitHub access with the destination, token lookup and REST transport the core uses.
 fn github_access(top: Option<&Path>) -> GitHubAccess {
     use crate::pull_request_step::{GitHubDestination, github_destination};
@@ -1206,6 +1231,13 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
         &github,
     ) {
         writeln!(out, "{line}")?;
+    }
+    if let Some(repo) = &repo {
+        let config = std::fs::read_to_string(repo.top.join(".adlc/config.json")).ok();
+        let email = prerequisite_command("git", &["config", "--get", "user.email"]);
+        if let Some(line) = signing_email_line(config.as_deref(), email.as_deref()) {
+            writeln!(out, "{line}")?;
+        }
     }
     if let Some(line) = cargo_test_wrapper_line(std::env::var_os(
         adlc_packs::command::CARGO_TEST_WRAPPER_ENV,
