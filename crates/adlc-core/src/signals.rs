@@ -1057,31 +1057,44 @@ fn rule_packs_at(
             )
         })?;
     }
-    // A required external pack that is refused refuses the run. It never falls back.
-    if let Some(pack) = choice.external.iter().find(|pack| {
-        pack.config.required && !matches!(pack.state, adlc_packs::external::Loaded::Active(_))
-    }) {
-        return Err(Refusal::new(
-            "config",
-            pack.notice().unwrap_or_else(|| {
-                format!(
-                    "The core did not read the external rule pack `{}`.",
-                    pack.config.id
-                )
-            }),
-            format!(
-                "Fix the pack at {} on the base branch, or set required to false for `{}` in .adlc/config.json, then start a new run.",
-                pack.config.path, pack.config.id
-            ),
-        ));
-    }
+    required_packs_loaded(&choice.external)?;
     Ok(choice)
 }
 
-/// Check the rule packs of the run base before the planner or the builder starts, so a
-/// required external pack that is refused stops the run early (§11.2).
+/// A required external pack that is refused refuses the run. It never falls back (§11.2).
+fn required_packs_loaded(packs: &[adlc_packs::external::External]) -> Result<(), Refusal> {
+    let Some(pack) = packs.iter().find(|pack| {
+        pack.config.required && !matches!(pack.state, adlc_packs::external::Loaded::Active(_))
+    }) else {
+        return Ok(());
+    };
+    Err(Refusal::new(
+        "config",
+        pack.notice().unwrap_or_else(|| {
+            format!(
+                "The core did not read the external rule pack `{}`.",
+                pack.config.id
+            )
+        }),
+        format!(
+            "Fix the pack at {} on the base branch, or set required to false for `{}` in .adlc/config.json, then start a new run.",
+            pack.config.path, pack.config.id
+        ),
+    ))
+}
+
+/// Check the external packs of the run base before the planner or the builder starts, so
+/// a required pack that is refused stops the run early (§11.2). The base can be the empty
+/// tree of a repository without commits, so this reads with the tree reader of team rules.
 pub(crate) fn check_rule_packs_at(top: &Path, base: &str) -> Result<(), Refusal> {
-    rule_packs_at(top, Some(base)).map(drop)
+    let packs = adlc_review::external::base_packs(top, base).map_err(|message| {
+        Refusal::new(
+            "state-io",
+            message,
+            "Check that the run base commit is in the repository, then call next again.",
+        )
+    })?;
+    required_packs_loaded(&packs)
 }
 
 pub(crate) fn trusted_run_base(repo: &Repo, st: &RunState) -> Result<Option<String>, Refusal> {
@@ -3464,7 +3477,12 @@ mod planted_tests {
         assert_eq!(error.code, "config");
         assert!(error.message.contains("unknown key `waive`"), "{error:?}");
         assert!(error.next.contains("required to false"), "{error:?}");
-        assert!(check_rule_packs_at(&repo.0, &base).is_err());
+        assert_eq!(
+            check_rule_packs_at(&repo.0, &base).unwrap_err().code,
+            "config"
+        );
+        let empty = adlc_packs::changes::empty_tree(&repo.0).unwrap();
+        assert!(check_rule_packs_at(&repo.0, &empty).is_ok());
     }
 
     #[test]
