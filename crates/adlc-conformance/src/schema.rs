@@ -1479,10 +1479,18 @@ pub const SPECS: &[Spec] = &[
             opt("ledger", Ty::List),
             opt("active", Ty::StrList),
             // A learning, the text of its target file (absent: no file) and where it stands.
-            opt("form", Ty::OneOf(&["review-rule", "agents-note"])),
+            opt(
+                "form",
+                Ty::OneOf(&["review-rule", "lint-rule", "agents-note"]),
+            ),
             opt("category", Ty::NonEmptyStr),
             opt("scope", Ty::NonEmptyStr),
+            // The check of a lint rule.
+            opt("check", Ty::NonEmptyStr),
+            // `{id}`, `{start}`, `{end}` and `{lint}` (the lint rule section) are filled in, then
+            // the first `replace` pair is swapped once.
             opt("target", Ty::Str),
+            opt("replace", Ty::StrList),
             opt("located", Ty::OneOf(&["intact", "edited", "gone"])),
         ],
         check: |v| {

@@ -617,12 +617,23 @@ fn retire_vectors_pass() {
                 assert_eq!(json!(active), v["active"], "{}", case.at());
             }
         } else {
-            let learning =
+            let mut learning =
                 vector_learning(v["form"].as_str().unwrap(), &v["category"], &v["scope"]);
+            if let Some(check) = v["check"].as_str() {
+                learning = lint_learning(&learning, check);
+            }
             let text = v["target"].as_str().map(|text| {
-                text.replace("{id}", &learning.id)
+                let mut text = text
+                    .replace("{lint}", &lint_section(&learning))
+                    .replace("{id}", &learning.id)
                     .replace("{start}", adlc_core::learn::sanitize::SECTION_START)
-                    .replace("{end}", adlc_core::learn::sanitize::SECTION_END)
+                    .replace("{end}", adlc_core::learn::sanitize::SECTION_END);
+                if let Some([from, to]) = v["replace"].as_array().map(Vec::as_slice) {
+                    let from = from.as_str().unwrap();
+                    assert!(text.contains(from), "{}", case.at());
+                    text = text.replacen(from, to.as_str().unwrap(), 1);
+                }
+                text
             });
             let got = match retire::locate(&learning, text.as_deref()) {
                 Located::Gone => "gone",
@@ -640,10 +651,12 @@ fn vector_learning(form: &str, category: &Value, scope: &Value) -> Learning {
     let scope = scope.as_str().unwrap();
     let fingerprint = learn::fingerprint_id(learn::Kind::Review, category, scope, None);
     let id = propose::learning_id(&fingerprint);
-    let form = if form == "review-rule" {
-        propose::Form::ReviewRule
-    } else {
+    // A lint rule starts as the review rule of its category and scope; `lint_learning` adds
+    // its check.
+    let form = if form == "agents-note" {
         propose::Form::AgentsNote
+    } else {
+        propose::Form::ReviewRule
     };
     serde_json::from_value(json!({
         "schema": propose::LEDGER_SCHEMA, "id": id, "fingerprint": fingerprint,
@@ -656,6 +669,40 @@ fn vector_learning(form: &str, category: &Value, scope: &Value) -> Learning {
         "inputDigest": format!("sha256:{}", "c".repeat(64)),
     }))
     .unwrap()
+}
+
+/// The lint rule of a review-rule learning's category and scope with `check`.
+fn lint_learning(of: &Learning, check: &str) -> Learning {
+    let fingerprint =
+        learn::fingerprint_id(learn::Kind::Review, &of.category, &of.scope, Some(check));
+    Learning {
+        id: propose::learning_id(&fingerprint),
+        fingerprint,
+        check: Some(check.into()),
+        form: propose::Form::LintRule,
+        probes: None,
+        ..of.clone()
+    }
+}
+
+/// The section that `learn propose` writes for a lint rule, with the counts of 3 runs.
+fn lint_section(learning: &Learning) -> String {
+    let Some(check) = &learning.check else {
+        return String::new();
+    };
+    let candidate = propose::Candidate {
+        form: learning.form,
+        fingerprint: learning.fingerprint.clone(),
+        check: Some(check.clone()),
+        category: learning.category.clone(),
+        scope: learning.scope.clone(),
+        runs: [0, 1, 2].into(),
+        tickets: 2,
+        severity: None,
+        buckets: [learning.scope.clone()].into(),
+    };
+    let (prose, block) = propose::lint_text(&candidate).unwrap();
+    format!("{prose}\n```{}\n{block}```\n", adlc_packs::team_lint::BLOCK)
 }
 
 /// One ledger line of a vector: `{learn: {form, category, scope}}` or

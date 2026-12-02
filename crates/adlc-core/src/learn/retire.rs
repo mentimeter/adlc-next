@@ -322,25 +322,27 @@ fn after_count<'a>(text: &'a str, one: &str, many: &str) -> Option<&'a str> {
     rest.strip_prefix(word)
 }
 
-/// The template of a review rule, as `rule_text` writes it, with the counts of one run.
-fn rule_template(learning: &Learning) -> String {
-    propose::rule_text(&Candidate {
-        form: Form::ReviewRule,
+/// A candidate with a learning's fields and the counts of one run, to rebuild its template.
+fn candidate_of(learning: &Learning) -> Candidate {
+    Candidate {
+        form: learning.form,
         fingerprint: learning.fingerprint.clone(),
+        check: learning.check.clone(),
         category: learning.category.clone(),
         scope: learning.scope.clone(),
         runs: [0].into(),
         tickets: 1,
         severity: None,
         buckets: [learning.scope.clone()].into(),
-    })
+    }
 }
 
-/// Whether a source line matches the template with any counts.
-fn source_matches(line: &str, category: &str) -> bool {
-    let Some(rest) = line.strip_prefix(&format!(
-        "- Source: reviewers confirmed `{category}` findings here in "
-    )) else {
+/// Whether a source line matches the template line `want` with any counts.
+fn source_matches(got: &str, want: &str) -> bool {
+    let Some(at) = want.find(" here in ") else {
+        return false;
+    };
+    let Some(rest) = got.strip_prefix(&want[..at + " here in ".len()]) else {
         return false;
     };
     after_count(rest, "merged run", "merged runs")
@@ -349,8 +351,67 @@ fn source_matches(line: &str, category: &str) -> bool {
         == Some(".")
 }
 
+/// Whether `got` matches the template lines `want`, with any counts in the source line.
+fn template_matches(got: &[&str], want: &str) -> bool {
+    let want: Vec<&str> = want.lines().collect();
+    got.len() == want.len()
+        && got.iter().zip(&want).all(|(got, want)| {
+            got == want || (want.starts_with("- Source: ") && source_matches(got, want))
+        })
+}
+
+/// Whether the lines after a lint rule's prose are one `adlc-lint` block whose only rule is the
+/// learning's error rule. The matcher is not compared: it comes from the pack data of the
+/// version that wrote it.
+fn lint_block_matches(learning: &Learning, lines: &[&str]) -> bool {
+    let fence = format!("```{}", adlc_packs::team_lint::BLOCK);
+    let [blank, open, block @ .., close] = lines else {
+        return false;
+    };
+    if !blank.is_empty() || *open != fence || *close != "```" {
+        return false;
+    }
+    let Ok(doc) = serde_json::from_str::<Value>(&block.join("\n")) else {
+        return false;
+    };
+    let rules = doc["rules"].as_array();
+    doc["schema"] == "adlc.lint/1"
+        && rules.is_some_and(|rules| rules.len() == 1)
+        && doc["rules"][0]["id"] == learning.id.as_str()
+        && doc["rules"][0]["severity"] == "error"
+}
+
+/// Whether a rule section matches its template. A lint rule whose check is no longer learnable
+/// has no template: only its block is checked, and the proposal finds it rotten.
+fn rule_matches(learning: &Learning, section: &[&str]) -> bool {
+    let candidate = candidate_of(learning);
+    match learning.form {
+        Form::ReviewRule => template_matches(section, &propose::rule_text(&candidate)),
+        Form::LintRule => {
+            let prose_lines = match propose::lint_text(&candidate) {
+                Some((prose, _)) => {
+                    let count = prose.lines().count();
+                    if section.len() < count || !template_matches(&section[..count], &prose) {
+                        return false;
+                    }
+                    count
+                }
+                None => section
+                    .iter()
+                    .position(|line| line.starts_with("```"))
+                    .map_or(section.len(), |at| at.saturating_sub(1)),
+            };
+            lint_block_matches(learning, &section[prose_lines..])
+        }
+        Form::AgentsNote => false,
+    }
+}
+
 fn locate_rule(learning: &Learning, lines: &[&str]) -> Located {
-    let header = format!("## Learned rule `{}`", learning.id);
+    let header = match learning.form {
+        Form::LintRule => format!("## Learned lint rule `{}`", learning.id),
+        _ => format!("## Learned rule `{}`", learning.id),
+    };
     let starts: Vec<usize> = lines
         .iter()
         .enumerate()
@@ -377,15 +438,7 @@ fn locate_rule(learning: &Learning, lines: &[&str]) -> Located {
     while body_end > start && lines[body_end - 1].trim().is_empty() {
         body_end -= 1;
     }
-    let section = &lines[start..body_end];
-    let template = rule_template(learning);
-    let expected: Vec<&str> = template.lines().collect();
-    let matches = section.len() == expected.len()
-        && section.iter().zip(&expected).all(|(got, want)| {
-            got == want
-                || (want.starts_with("- Source: ") && source_matches(got, &learning.category))
-        });
-    if !matches {
+    if !rule_matches(learning, &lines[start..body_end]) {
         return Located::Edited;
     }
     // At the end of the file, the blank lines before the section go too, as `append_block`
@@ -472,7 +525,7 @@ pub fn locate(learning: &Learning, text: Option<&str>) -> Located {
     };
     let lines: Vec<&str> = text.lines().collect();
     match learning.form {
-        Form::ReviewRule => locate_rule(learning, &lines),
+        Form::ReviewRule | Form::LintRule => locate_rule(learning, &lines),
         Form::AgentsNote => locate_note(learning, &lines),
     }
 }
@@ -584,6 +637,7 @@ fn held_ids(top: &Path, commit: &str) -> BTreeSet<String> {
 fn form_name(form: Form) -> &'static str {
     match form {
         Form::ReviewRule => "review rule",
+        Form::LintRule => "lint rule",
         Form::AgentsNote => "agents note",
     }
 }
@@ -694,7 +748,15 @@ pub fn retire(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, Re
             Located::Gone => Some(Reason::TargetGone),
             Located::Edited => Some(Reason::TargetEdited),
             Located::Intact { folders, more, .. } => {
-                let gone = !more && folders.iter().all(|folder| code_gone(top, &base, folder));
+                // A lint rule's source is its built-in advice rule: a check that is no longer
+                // learnable has no pattern left to copy.
+                let check_gone = learning.form == Form::LintRule
+                    && !learning
+                        .check
+                        .as_deref()
+                        .is_some_and(adlc_packs::learned_lint::learnable);
+                let gone = check_gone
+                    || (!more && folders.iter().all(|folder| code_gone(top, &base, folder)));
                 if gone {
                     Some(Reason::Rot)
                 } else if decayed(&recurred, &settings) {
@@ -995,6 +1057,7 @@ mod tests {
             schema: LEDGER_SCHEMA.into(),
             id: id.clone(),
             fingerprint,
+            check: None,
             form,
             category: category.into(),
             scope: scope.into(),
@@ -1068,6 +1131,7 @@ mod tests {
         let mut candidate = Candidate {
             form: Form::ReviewRule,
             fingerprint: rule.fingerprint.clone(),
+            check: None,
             category: rule.category.clone(),
             scope: rule.scope.clone(),
             runs: [0, 1, 2, 3].into(),
@@ -1101,11 +1165,48 @@ mod tests {
     }
 
     #[test]
+    fn a_lint_rule_section_holds_its_prose_and_one_error_block() {
+        let check = "rust-lint/dropped-error";
+        let fingerprint = fingerprint_id(Kind::Review, "correctness", "src", Some(check));
+        let id = learning_id(&fingerprint);
+        let lint = Learning {
+            id: id.clone(),
+            fingerprint,
+            check: Some(check.into()),
+            form: Form::LintRule,
+            probes: None,
+            ..learning(Form::ReviewRule, "correctness", "src")
+        };
+        assert_eq!(lint.problem(), None);
+        let mut candidate = candidate_of(&lint);
+        candidate.runs = [0, 1, 2].into();
+        candidate.tickets = 2;
+        let (prose, block) = propose::lint_text(&candidate).unwrap();
+        let section = format!("{prose}\n```{}\n{block}```\n", adlc_packs::team_lint::BLOCK);
+        let text = format!("# Rules\n\n{section}");
+        let Located::Intact { lines, .. } = locate(&lint, Some(&text)) else {
+            panic!("intact: {text}");
+        };
+        assert_eq!(without_lines(&text, lines), "# Rules\n");
+        // A block whose rule is not the learning's error rule is an edit.
+        let warn = text.replace("\"severity\": \"error\"", "\"severity\": \"advice\"");
+        assert_eq!(locate(&lint, Some(&warn)), Located::Edited);
+        let other = text.replace(&format!("\"id\": \"{id}\""), "\"id\": \"x\"");
+        assert_eq!(locate(&lint, Some(&other)), Located::Edited);
+        let prose_edit = text.replace("for this folder only", "for this folder");
+        assert_eq!(locate(&lint, Some(&prose_edit)), Located::Edited);
+        // A review rule header does not find a lint rule.
+        let renamed = text.replace("## Learned lint rule", "## Learned rule");
+        assert_eq!(locate(&lint, Some(&renamed)), Located::Edited);
+    }
+
+    #[test]
     fn a_note_is_found_in_the_learned_section() {
         let note = learning(Form::AgentsNote, "tests", ANY_SCOPE);
         let candidate = Candidate {
             form: Form::AgentsNote,
             fingerprint: note.fingerprint.clone(),
+            check: None,
             category: "tests".into(),
             scope: ANY_SCOPE.into(),
             runs: [0, 1, 2].into(),

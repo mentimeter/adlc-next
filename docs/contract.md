@@ -3842,12 +3842,16 @@ The proposal checks each active learning of the ledger in this order. The first 
 | `floor` | The category is a security-floor reviewer: `security` or `contract` (§11.2, "Rule controls") | Nothing. The learning is skipped and never retired |
 | `target-gone` | The target file is gone, or it holds no line with the learning id | Deletes the probe files that are left |
 | `target-edited` | The learning's section or line no longer matches its template, appears twice, or is outside the learned section | Keeps the text, which a person now owns. It only adds the `retired` line |
-| `rot` | The text matches its template, but the folders that it names hold no file other than a `REVIEW.md` | Removes the section or line and deletes the probe files |
+| `rot` | The text matches its template, but the folders that it names hold no file other than a `REVIEW.md`. Or the check of a lint rule is no longer learnable (§9.2) | Removes the section or line and deletes the probe files |
 | `decayed` | The newest `quietRuns` runs in a row that held the learning have no recurrence of it | Removes the section or line and deletes the probe files |
 
-- A rule names its scope folder. The root `.` never rots. A note names up to 3 folders. A note that names more
-  folders than it shows never rots.
+- A review rule and a lint rule name their scope folder. The root `.` never rots. A note names up to 3 folders. A
+  note that names more folders than it shows never rots.
 - The template match ignores the counts of the source line. Any other change is an edit.
+- A lint rule's section is its prose and one `adlc-lint` block. The block must hold one rule, with the learning id as
+  its id and the severity `error`. The matcher is not compared, because it comes from the pack data of the version
+  that wrote it. A lint rule whose check is no longer learnable is checked by its block only.
+- A learned lint rule is never a floor rule (§11.2): its id is a learning id, and a floor rule is never learnable.
 - A run held a learning when its certified commit's ledger holds it as active. A recurrence is the same as the rate
   after in `stats`: a `confirmed` or `survived` entry for a rule's fingerprint, or a `confirmed` `review` entry of a
   note's category.
