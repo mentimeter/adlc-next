@@ -6663,11 +6663,30 @@ When `hook.mjs` cannot run the core, it applies the rule of "When the core canno
 - For other events, the file prints the install message and exits 1.
 - It shows no repair notice when other tools pass. A one-shot hook cannot count notices per session.
 
-`adlc-next doctor` reads the Claude Code settings files: `settings.json` in `CLAUDE_CONFIG_DIR` or `~/.claude`, and
-`.claude/settings.json` and `.claude/settings.local.json` in the repository. When none of them names `adlc-next`, it
-prints nothing for Claude Code. Otherwise it prints one line, and the line does not fail doctor:
+`adlc-next doctor` reads the Claude Code settings files at every level:
+
+- `settings.json` in `CLAUDE_CONFIG_DIR` or `~/.claude`;
+- `.claude/settings.json` and `.claude/settings.local.json` in the repository;
+- the managed settings file of the machine: `/etc/claude-code/managed-settings.json` on Linux,
+  `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS and
+  `C:\Program Files\ClaudeCode\managed-settings.json` on Windows.
+
+When none of them names `adlc-next`, doctor prints nothing for Claude Code. Otherwise it prints one line, and the line
+does not fail doctor. A hook runs an event only when all of these are true:
+
+- No file sets `disableAllHooks` to `true`.
+- Its group has no matcher, an empty matcher or `*`.
+- Its type is `command`.
+- Its command is exactly `adlc-next hook <event>` or `node <path>/hook.mjs <event>`. Plain words, quotes, `~`,
+  `$NAME` and `${NAME}` are allowed. Any other shell form, such as a list, a pipe, a comment or a substitution, is not.
+- The `hook.mjs` path is absolute and the file exists. A binary path with a folder also exists.
+
+The line is one of:
 
 - `claude-code-hooks: ok (<files>)` when the files together run all three events.
+- `claude-code-hooks: not active: disableAllHooks is true in <file>…` when a file turns the hooks off.
+- `claude-code-hooks: not active: <Claude Code event>: <reason>; … in <files>. Fix: …` when a hook names
+  `adlc-next` for an event but cannot run it.
 - `claude-code-hooks: missing: <Claude Code events> in <files>. Fix: …` otherwise.
 
 #### Chat approval

@@ -15,7 +15,8 @@ Install the `adlc-next` binary first, and put it on `PATH`. Claude Code needs No
 | The `hooks` of [`settings.json`](settings.json) | Merge them into `~/.claude/settings.json` |
 
 Then restart Claude Code and run `adlc-next doctor`. Its `claude-code-hooks` line says whether all three hooks are
-in place.
+in place and can run. It reports `not active` when a setting turns the hooks off, a matcher is too narrow, a command
+has another shape, or `hook.mjs` is not at the path that the settings name.
 
 ## What the hooks do
 
