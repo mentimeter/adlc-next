@@ -34,6 +34,29 @@ fn the_contract_states_the_page_confirmed_core_install() {
 }
 
 #[test]
+fn the_contract_states_the_remote_core_install() {
+    let contract = contract();
+    for rule in [
+        "| `adlc-next update --remote --run ID --target TARGET TAG [--downgrade] [--key PATH]` | The install of the release `TAG` for the Rust target `TARGET`, named by the SHA-256 of its executable. `--downgrade` allows a release older than the agent's core |",
+        "It unpacks the executable and computes its SHA-256. The agent's machine never supplies this value.",
+        "A branch build has no remote form.",
+        "| `binary` | For `update-core` only, required: the SHA-256 of the release's executable for `target`, `sha256:` and 64 lowercase hex digits |",
+        "and at most one hour later for `update-core` |",
+        "A check that does not know the machine's target binds no update-core, and refuses `remote-target`.",
+        "The unpacked executable must have the SHA-256 `binary`. Otherwise the decision refuses `remote-binary`.",
+        "It replaces the running executable as §7.1 says, from one read of the new file. That read must have the SHA-256 `binary`. So a file that changes after a check is never installed.",
+        "The install does not trust them: only the signed SHA-256 decides what is installed.",
+        "#### Status field: `updateElsewhere`",
+        "So the owner's latest install wins, whatever order the refs come in.",
+        "A release older than the running core refuses `update-older`, unless the decision holds `downgrade: true`.",
+        "| `downgrade` | For `update-core` only, optional: `true` when the owner allowed a release older than the agent's core. The file never holds `false` |",
+        "or with a signed remote decision from another machine (§7.2, \"Remote decisions\").",
+    ] {
+        assert!(contract.contains(rule), "the contract must state: {rule}");
+    }
+}
+
+#[test]
 fn the_contract_reserves_every_agent_update_form() {
     let contract = contract();
     for rule in [

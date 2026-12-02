@@ -280,7 +280,8 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         }
         return Ok(if ok { 0 } else { 1 });
     }
-    if verb == "update" {
+    // The owner's remote form signs a decision for a run on another machine, below.
+    if verb == "update" && !rest.iter().any(|arg| arg == "--remote") {
         if explicit_session || run_id.is_some() {
             return Err(usage(
                 "update takes no --session or --run. Use adlc-next update [v<version> | <branch>].",
@@ -391,7 +392,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
-        "approve" | "stop" | "archive" | "reopen" | "answer"
+        "approve" | "stop" | "archive" | "reopen" | "answer" | "update"
             if rest.iter().any(|arg| arg == "--remote") =>
         {
             return remote_decision(&verb, &rest, run_id, explicit_session, eval.is_some());
@@ -963,8 +964,9 @@ fn approve_chat() -> i32 {
 }
 
 /// `approve --remote BRANCH`, `stop --remote`, `archive --remote`, `reopen --remote
-/// ITEM...` and `answer --remote --generation G --answers N QUESTION ANSWER`, each with `--run ID` and
-/// an optional `--key PATH` (contract §7.1, "Act on a run from another machine").
+/// ITEM...`, `answer --remote --generation G --answers N QUESTION ANSWER` and `update --remote
+/// --target TARGET TAG`, each with `--run ID` and an optional `--key PATH` (contract §7.1, "Act on
+/// a run from another machine").
 fn remote_decision(
     verb: &str,
     rest: &[String],
@@ -980,6 +982,9 @@ fn remote_decision(
         "answer" => {
             "Use answer --remote --run ID --generation G --answers N QUESTION retry|stop [--key PATH]."
         }
+        "update" => {
+            "Use update --remote --run ID --target TARGET v<version> [--downgrade] [--key PATH]."
+        }
         _ => "Use archive --remote --run ID [--key PATH].",
     };
     if explicit_session {
@@ -991,6 +996,8 @@ fn remote_decision(
     let mut items = Vec::new();
     let mut generation = None;
     let mut answers = None;
+    let mut target = None;
+    let mut downgrade = false;
     let mut words = Vec::new();
     let mut options = rest.iter();
     while let Some(flag) = options.next() {
@@ -1017,7 +1024,13 @@ fn remote_decision(
                 let count = options.next().ok_or_else(|| usage(form))?;
                 answers = Some(count.parse::<u64>().map_err(|_| usage(form))?)
             }
-            word if verb == "answer" && !word.starts_with('-') => words.push(word.to_owned()),
+            "--downgrade" if verb == "update" && !downgrade => downgrade = true,
+            "--target" if verb == "update" && target.is_none() => {
+                target = Some(options.next().ok_or_else(|| usage(form))?.clone())
+            }
+            word if matches!(verb, "answer" | "update") && !word.starts_with('-') => {
+                words.push(word.to_owned())
+            }
             _ => return Err(usage(form)),
         }
     }
@@ -1031,11 +1044,16 @@ fn remote_decision(
     if verb == "answer" && (words.len() != 2 || generation.is_none() || answers.is_none()) {
         return Err(usage(form));
     }
+    // An update names one release tag and the target of the agent's machine.
+    if verb == "update" && (words.len() != 1 || target.is_none()) {
+        return Err(usage(form));
+    }
     let action = match verb {
         "approve" => Action::Approve,
         "stop" => Action::Stop,
         "reopen" => Action::Reopen,
         "answer" => Action::Answer,
+        "update" => Action::UpdateCore,
         _ => Action::Archive,
     };
     let reply = if eval {
@@ -1056,10 +1074,17 @@ fn remote_decision(
             branch: branch.as_deref(),
             key: key.as_deref(),
             items: &items,
-            question: words.first().map(String::as_str),
+            question: (action == Action::Answer)
+                .then(|| words.first().map(String::as_str))
+                .flatten(),
             generation: generation.as_deref(),
             answers,
             answer: words.get(1).map(String::as_str),
+            tag: (action == Action::UpdateCore)
+                .then(|| words.first().map(String::as_str))
+                .flatten(),
+            target: target.as_deref(),
+            downgrade,
         };
         crate::remote_decision::create(&cwd, &request, &mut TerminalAsk)
             .unwrap_or_else(|refusal| refusal.to_json())

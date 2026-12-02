@@ -420,10 +420,19 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "update",
         aliases: &[],
-        flags: &[],
+        // The remote form is the owner's, in their own clone.
+        flags: &[
+            owner(flag("--remote")),
+            owner(valued("--run", Values::Free)),
+            owner(valued("--target", Values::Fixed(&adlc_signals::remote::TARGETS))),
+            owner(flag("--downgrade")),
+            owner(valued("--key", Values::Free)),
+        ],
         args: &[Values::Free],
         help: "  update [v<version> | <branch>]
-                          install a release, or build a branch in a person's terminal",
+                          install a release, or build a branch in a person's terminal
+  update --remote --run ID --target TARGET v<version> [--downgrade] [--key PATH]
+                          sign a release install for a run's machine elsewhere, in a person's terminal",
     },
     Verb {
         name: "completion",
