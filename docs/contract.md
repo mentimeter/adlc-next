@@ -1423,6 +1423,28 @@ When proof requires tests, the selected test command comes from the current conf
 The core refuses test symlinks and symlinked parents. On non-Unix hosts, it refuses a base that contains any symlink.
 Both runs share the step budget.
 
+Dependencies in each export come from the checkout. A pack names its dependency folder in `setup.dependencies` (see
+Tool setup, §11). Next to each `setup.packageFile` of the base, the core copies the checkout's installed dependency
+folder into the export, unless the base tracks that folder. In the TypeScript pack, this is `node_modules` next to each
+`package.json`.
+
+- The copy is a real copy. A write by the test command into the export's dependency folder never reaches the
+  checkout.
+- Each export gets a fresh copy. The copy from Run A does not carry over to Run B.
+- The dependencies are the ones installed in the checkout, not the ones that the base would install.
+- Relative links that stay inside the export are copied as links.
+
+The core refuses to copy, and runs no test command, when:
+
+- a dependency folder in the checkout is a symlink or has a symlinked parent,
+- a dependency link is absolute, or it or a chain of links leads out of the export,
+- a dependency is not a regular file, folder or symlink,
+- a dependency is a link on a non-Unix host.
+
+The next action is the pack's `setup.fix`, done in that package folder. When Run A fails without a recognized test
+report and a base package has no dependency folder in the checkout, the refusal names that package folder. The next
+action is the pack's `setup.fix`, done in that folder in the checkout.
+
 #### `base-proof`: Run C
 
 Run C runs after A and B only when both hold:
@@ -2000,6 +2022,21 @@ of output for this. The core reads only the current command's captured output. U
 `syntaxCheck`. `reported_assertions_skip_classification_but_build_failures_do_not` in
 [`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs) pins this.
 
+Each mutant that ran records `syntaxCheck`, so the evidence shows whether the check ran. Mutants that did not run, such
+as `invalid` ones, have no `syntaxCheck` field.
+
+| `syntaxCheck.status` | Meaning |
+|---|---|
+| `not-run` | The tests passed or reported a test failure, so the core did not need the check |
+| `pass` | The tests failed without a reported test failure, and the check passed |
+| `fail` | The check failed or timed out |
+
+A `fail` also holds `syntaxCheck.reason`. It is the first non-empty output line of the check without colour codes, cut to
+200 characters. A check that timed out has the reason `timed out`. Other statuses have no `reason`. A resumed `done` call
+keeps the saved value. `syntax_check_is_recorded_for_each_mutant_that_ran` in
+[`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs) and the
+[`syntax-check-recorded-per-mutant` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pin this.
+
 The core counts `unviable` separately, not as a fault that tests caught. Only unexplained survivors block a completed
 mutation step. The Rust [`type-error-is-unviable` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pins that
 distinction.
@@ -2450,6 +2487,10 @@ typed judgments have no harness route.
 
 A failed provider round needs its key restored. Otherwise the agent asks the owner to stop this run and start a new one.
 
+While reviewers answer, `done` refuses a tree that changes files outside the reviewer answers. The refusal names every
+such path. Its next action names the one restore line that the path guard then allows (§8, "Restores that a review
+refusal asks for"). When a path is frozen or cannot be named safely, the next action asks the owner to restore the files.
+
 The statement records the mapped gateway model from the reviewer dispatch. When no model was mapped, it records
 `unknown`, with `reviewer-other-family` missing. The core cannot prove which model the harness used.
 
@@ -2503,6 +2544,14 @@ open pull request that meets all of these. A draft counts.
 - Its head branch is the run's branch.
 - Its head commit is the certified commit.
 - Its description is not blank.
+- The first paragraph of its description is at most 600 characters. The first paragraph is the text before the first
+  blank line.
+
+The instruction asks for this shape of description:
+
+1. 2 or 3 plain sentences in one short paragraph: what changes for the user, and why.
+2. A link to `spec.md` and the follow-ups.
+3. Check details, run history and other blocks, such as "Decided without you", folded in `<details>`.
 
 HEAD and the run branch must also still name the certified commit.
 
@@ -2749,6 +2798,17 @@ effective human gate table after the static-check lines. Without the section, do
 - Then lines for `paths`, `floorPaths` and the number of `grantKeys`, when set.
 - An invalid section prints `human-gates: missing: <what> Fix: <fix>`. The line does not fail doctor.
 
+**Worktrees.** In a repository, doctor prints one `worktrees:` line after the human gate lines. It reports the managed
+worktrees of §7.1 ("New work in a worktree").
+
+| Line | When |
+|---|---|
+| `worktrees: none made by adlc-next` | No managed worktree exists. |
+| `worktrees: <n> made by adlc-next, <size> on disk; idle: <paths>. Removing them stays your action: git worktree remove <path>` | One or more exist. `<paths>` is `none` when no worktree is idle. |
+
+- The size counts the regular files under each worktree folder, without following links, in binary units.
+- Doctor never removes a worktree. The line does not fail doctor.
+
 **Static checks.** For the same detected packs, doctor prints `static-check <pack>/<id>: <command>`. The source of the
 command follows:
 
@@ -2962,7 +3022,7 @@ One command, `/adlc-next`, drives the core from the chat. Not built yet: after t
 
 | What the owner types | Effect |
 |---|---|
-| `/adlc-next <request>` | Starts a run. See the existing-work rule below. |
+| `/adlc-next <request>` | Starts a run. New work can move to its own worktree first. See "New work in a worktree" below and the existing-work rule below. |
 | `/adlc-next` | Resumes the run of this branch. See the existing-work rule below. |
 | `/adlc-next settings` | Replies with one line that names the `adlc-next-user-config` skill. Starts no flow. |
 | `/adlc-next bug-report` | Tells the agent to load and follow the `adlc-next-report-issue` skill. Starts no run. |
@@ -2974,6 +3034,72 @@ Existing work is a qualifying branch with commits that no run has checked. On su
   the agent to call `start` with no request, then follow each packet.
 
 There is no separate `/adlc-next-settings` command.
+
+#### New work in a worktree
+
+A **managed worktree** is a linked git worktree that adlc-next made. Its own git folder holds the file
+`adlc-next-worktree`. `/adlc-next <request>` can hand new work to a managed worktree instead of starting a run where
+the session is. The core decides in the adapter's `command` operation (§8).
+
+The setting `worktree.mode` chooses the behaviour. The organisation policy lock comes first, then the personal setting,
+then `worktree.mode` in `.adlc/config.json`. The default is `reuse`.
+
+| `worktree.mode` | Effect |
+|---|---|
+| `reuse` | Hand off to an idle managed worktree. When none is idle, create one. |
+| `new` | Hand off to a new managed worktree every time. |
+| `ask` | Start here. The core does not ask the question yet. |
+| `off` | Start here. |
+
+The request starts here, as without the setting, when any of these is true:
+
+- The arguments are empty or `bug-report`, or name settings.
+- The folder is not in a git checkout, or the checkout has a `.git` file. A linked worktree and a submodule have one.
+- HEAD is detached, or on a branch other than origin's default branch. The default branch comes from
+  `refs/remotes/origin/HEAD`, else from `refs/remotes/origin/main` or `refs/remotes/origin/master`.
+- There is no local ref of origin's default branch.
+- The branch has an open run.
+- The core runs in eval mode, or it cannot read the settings.
+
+A dirty working tree does not stop a hand-off. The core never changes the session's checkout.
+
+**Hand-off.** The core takes a lock in `adlc-next/worktrees.lock` in the shared git folder. Then:
+
+1. It fetches origin's default branch into its local ref, with the person's git config, no prompt and a limit of 20 s.
+   When the fetch fails, the hand-off still happens from the local ref. The text says why and names `git fetch origin`.
+2. With `reuse`, it takes the first idle managed worktree, ordered by path. It checks out that commit there, with a
+   detached HEAD.
+3. Otherwise, it runs `git worktree add --detach` at the first free `<checkout>.worktrees/<n>` folder beside the main
+   checkout. `<checkout>` is the name of the main checkout's folder and `<n>` counts from 1.
+4. It writes the hand-off time and the commit to the worktree's `adlc-next-worktree` file.
+
+Worktree writes run the person's git, so the repository's own checkout hooks run. When a step fails, the request
+starts here and the text names the failure.
+
+**Idle.** A managed worktree is idle when all of these are true:
+
+- Its folder exists, git has no lock on it, and its `adlc-next-worktree` file can be read.
+- `git status` shows no change and no untracked file. Ignored files, such as a build folder, stay.
+- No run is open on its branch.
+- Every commit of its HEAD is on a ref of origin.
+- It is not waiting for a run. A worktree waits when it was handed off less than 12 hours ago and HEAD is still
+  detached at the hand-off commit.
+
+The core never takes a worktree that is not idle, and never removes a worktree or a file.
+
+**The reply.** A hand-off `command` reply has no `request`, so the adapter clears the session's saved text. It holds:
+
+- `text`: the agent's instruction. It names the folder and the commit, and tells the agent not to call `start` here. It
+  gives the owner the command below, word for word.
+- `worktree`: an object with `path`, `reused`, `base` (the commit) and `command`.
+- `command` opens OpenCode in the folder with the request, for example
+  `cd '<path>' && opencode --prompt '/adlc-next <request>'`. Each value is single-quoted. On Windows it is a
+  PowerShell `Set-Location -LiteralPath` command.
+
+When the request holds a control character other than a newline or a tab, `command` opens OpenCode without the
+request. The text then tells the owner to send `/adlc-next` with the request there. When the folder path is not UTF-8
+or holds a control character, `command` is null and the text names the folder. For OpenChamber, the text tells the
+owner to open the folder and send the same request.
 
 #### Settings
 
@@ -3651,7 +3777,8 @@ A refusal exits one. The refusals are:
 Stopping writes no certificate. A late answer is `unknown-question`. `start` begins a new run from its first step.
 
 The owner can instead confirm a stop in the chat. The confirmation shows the run, branch, step, request and
-consequences. A confirmed stop has the same state, `sessions` and `notice` as the terminal path.
+consequences. A confirmed stop has the same state, `sessions` and `notice` as the terminal path. From a chat that
+does not hold the run, the owner uses a remote run action (§7.2, "Remote run actions").
 ### 7.2 For the agent
 
 #### Agent verbs
@@ -3669,7 +3796,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. |
 | `answer <question id> <text>` | Submit an owner's answer. Over the adapter, an optional `reply` keeps the owner's own words. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
-| `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, change to frozen tests, archive, blocked resume or review decision. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
+| `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, change to frozen tests, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
 
 When qualifying unchecked commits exist, `start <request>` checks whether the request is about those commits. A
 related request selects existing work with intent source `request`. An unrelated request is refused. When the relation
@@ -4149,6 +4276,96 @@ Commits with git hooks (kind `commit-with-hooks`, §8 "Hooks and filters in comm
   that command once while every hook, the branch and HEAD are unchanged. The allow removes the permission and appends
   `{"event":"commit-with-hooks-used"}` to the log.
 - An unused permission expires after 24 hours. A newer confirmed page replaces it.
+
+#### Remote run actions
+
+A remote run action (kind `remote-run`) lets the owner act on a run from any chat of the repository. The chat does not
+need to hold the run. The actions are a stop, an offered retry and an answer to an open planner question. Only the
+core's confirmation page confirms them.
+
+**The request.** `params` holds only these fields. Any other field refuses `bad-request`.
+
+| Field | Meaning |
+|---|---|
+| `run` | Required. The run id, as `adlc-next runs` lists it. The id selects the run, not its place in a list. |
+| `action` | Required. `stop`, `retry` or `answer`. |
+| `question` | For `answer`, required: the open planner question id. For `retry`, optional: the handover id. |
+| `answer` | For `answer`, required: the answer text, at most 2,000 characters. It passes the normal answer check. |
+| `commonDir` | Optional. When present, it must name this repository's shared git folder. Otherwise the request refuses `remote-repository`. |
+
+**What qualifies.**
+
+- `answer` covers an open planner question (`D<n>`) that has no away, eval or policy answer.
+- `retry` covers an open handover question (`handover-<step>`) that offers `retry`. Without `question`, exactly one
+  such handover must be open.
+- `stop` has the effect of a terminal stop.
+- Plan approval, review decisions, `not-run-*`, the test-command question, the named-issue question and any other
+  question refuse `remote-question-unsupported`. A `stop` through a handover answer is not a remote answer; use the
+  `stop` action.
+- An eval run refuses, as for `stop` (§7.5). A finished or stopped run refuses `run-finished` or `run-stopped`.
+
+**Who.**
+
+- The requesting chat must be a top-level session: the adapter reported no parent for it. A child session or a session
+  of unknown ancestry refuses `confirmation-session`.
+- Only the requesting chat can answer the page. The holder and its ancestors cannot answer it.
+- The request does not need the holder or an ancestor. The ancestry rules of the other kinds do not change.
+
+**The worktree.** The core finds the worktree that has the run's branch checked out, with `git worktree list`. That
+worktree must belong to the same shared git folder and have the same branch.
+
+- More than one such worktree refuses `remote-worktree-ambiguous`. A worktree that does not match refuses
+  `remote-worktree-changed`.
+- `answer` and `retry` need the worktree. Without one, they refuse `remote-worktree-missing`.
+- `stop` does not need it. A leftover mutant follows "Mutation: restoring the source", as for a terminal stop.
+
+**The page** shows the reason first. Then, under the fixed header "What the click does", it shows the action, the run,
+the saved issue, the shared git folder, the branch, the worktree, the open step, `waitingFor`, the request, the holder
+chat, the question with its options, the answer as it will be recorded and the consequences. A stop says that it does
+not end an agent that is already running.
+
+- Text that an agent can write stays on one line. These are the reason, the issue, the request, the holder, the
+  question, its options and the answer. Line breaks, tabs, other control characters, zero-width characters and
+  bidirectional controls show as escapes such as `\n` or `\u{202E}`.
+- The page escapes HTML.
+
+| Action | Buttons |
+|---|---|
+| `stop` | `Yes, stop this run`, `Keep the run going` |
+| `answer` | `Yes, send this answer`, `Do not answer` |
+| `retry` | `Yes, retry this step`, `Do not retry` |
+
+**The click.** The page follows the rules of `confirm` above: one current page for each session, a forwarded nonce,
+single use and expiry. The relay path does not accept this kind. A question form, a synthetic message or a page note
+confirms nothing. Away answers must be off at the request and at the click.
+
+Under the run lock, the core checks again that the run, the question, the answer, the branch, the worktree and the
+holder are as the page showed. It also looks for the worktree again. Any difference refuses `confirmation-stale` and changes nothing. Then it acts once:
+
+- `stop` saves the stop as a terminal stop does, with the same reply. The log request has `source: remote-page` and
+  the clicking session.
+- `answer` and `retry` record the answer with `by: owner`. They use the state checks and the answer path of the
+  `answer` action. The run keeps its holder: the clicking chat does not adopt the run.
+- Away answers are off, so none are taken. Test-command recovery and the harness report wait for the holder's next
+  call.
+- The log request is
+  `{"op":"answer","session":…,"holder":…,"run":…,"source":"remote-page","kind":"remote-run","question":…}`. A stop
+  logs `holder` too. `session` is the clicking chat.
+- When the state is saved but the log write fails, the refusal is `confirmation-log` and says what was saved. Any other
+  failed save says whether the answer is recorded.
+- An eval process refuses the click, as well as the request.
+- The reply is a summary, not a step packet. It has `run`, `action`, `question`, `answer`, `status`, `waitingFor`,
+  `openQuestions` and `holder`: `{session, scheduledWake}`.
+
+**The holder continues.** The core cannot send a message to another chat. `scheduledWake` is true when the holder
+chat has a wake that its adapter set. The holder may continue at that wake; the core does not promise it. The reply text tells the owner to send any message in the holder chat. It tells
+the agent not to call `next` for the run in the clicking chat, because that would move the run there.
+
+Known limits:
+
+- `git worktree list` is not locked. A worktree change after the check under the run lock and before a stop restores
+  a leftover mutant is not caught.
+- The trust limits of the page path apply: "Not a security boundary" in §8.
 
 #### Away answers
 
@@ -5421,6 +5638,9 @@ chain.
 - It prints a JSON signature report on stdout first. The local usage check (below) runs after the report.
 - In warn mode, it exits 0 unless the local usage check fails.
 - In enforce mode, it also exits 1 unless every statement is certified.
+- The chain must end with a closing statement, `certificate` or `minimal`. Otherwise the report's summary is
+  `incomplete`, and stderr says so. An empty chain is also `incomplete`.
+- In enforce mode, an `incomplete` summary exits 1, also for an eval chain with `--allow-eval`.
 - An error that prevents a report exits 1 in both modes and names the next action. Examples are bad settings, a
   missing token and a host error. It never turns a failed verification request into a certified report.
 
@@ -5434,6 +5654,11 @@ The local usage check compares each `usage` entry in the verified chain with the
 - When the local evidence ref is present, it must name a commit whose tree holds only a `sha256` tree. That tree must
   hold only regular blobs, each named by 64 lowercase hexadecimal characters.
 - An invalid ref or tree, or a missing or mismatched usage blob, exits 1 in both modes and names the next action.
+- A usage blob is a blob whose JSON has the schema `adlc.usage/1`. A usage blob on the ref that no `usage` entry
+  names is unreferenced. A removed closing statement leaves its usage blob behind.
+- Each unreferenced usage blob is reported on stderr. It exits 1 in enforce mode. In warn mode the exit code is
+  unchanged, because a failed close can also leave one.
+- The check reads blobs up to 1 MiB only. A larger blob is not a usage blob.
 - The check never fetches or writes evidence. The gate does not check usage blobs.
 - The signature report on stdout does not change.
 
@@ -5444,6 +5669,7 @@ The usage check reports one of these results:
 | The local evidence ref is absent | `usage: not checked (no local evidence ref)`, on stderr | Unchanged |
 | All usage blobs match | `usage: checked` | Unchanged |
 | The chain has no usage entries | `usage: no entries` | Unchanged |
+| A usage blob is unreferenced | `usage: unreferenced blob sha256:<hex>`, one line for each | 1 in enforce mode |
 
 #### Trusted programs
 
@@ -5876,6 +6102,8 @@ Only the process that starts the core can enable eval mode. That process sets
 - An unusable config exits 2 before the core accepts a request. The core never falls back to a real run.
 - No verb, serve op, request field or setting enables eval mode.
 - The core ignores the `eval` field of a `start` request.
+- Under Claude Code, the value must also be in Claude Code's launch environment (§8, "The launch environment under
+  Claude Code").
 
 #### The config
 
@@ -6210,8 +6438,9 @@ start" below. The adapter has these duties:
 - With empty or whitespace-only arguments, the text depends on the branch. When the branch has no run and qualifies
   as existing work (§7.1), the text tells the agent to call `start` with no request. Otherwise it tells the agent to
   call `next` to resume.
-- A `command` reply includes `request` only when its arguments start a run. It leaves `request` out for empty or
-  whitespace-only arguments, for `bug-report`, and for settings.
+- A `command` reply includes `request` only when its arguments start a run here. It leaves `request` out for empty or
+  whitespace-only arguments, for `bug-report`, for settings, and for a hand-off to a managed worktree (§7.1, "New work
+  in a worktree").
 - `request` keeps the arguments word for word. The core does not trim them.
 - The adapter saves `request` per session, with a new request id for each `command` reply. It puts that text in the
   next `start` request, even when the agent omits the field.
@@ -6581,12 +6810,19 @@ prints the core's output unchanged. The core holds the mapping:
 
 | Hook event | Claude Code event | Request to the core | Hook output |
 |---|---|---|---|
-| `session-start` | `SessionStart` | None | Context for the agent, and lines in `CLAUDE_ENV_FILE` |
+| `session-start` | `SessionStart` | None | Context for the agent, lines in `CLAUDE_ENV_FILE`, and the session-start record |
 | `pre-tool-use` | `PreToolUse` | `tool-before` | Nothing for `allow`; a `deny` decision with the reason and the next action |
 | `stop` | `Stop` | `turn-ended` | Nothing, or a `block` decision whose reason is the nudge |
 
 - The session is `session_id`. A call with `agent_id` belongs to the child session `<session_id>:<agent_id>`, with
   `session_id` as its parent. A stop with `agent_id` sends nothing.
+- The adapter has no `PostToolUse` hook. The core records no completed tool call.
+- `SubagentStop` has no hook. The `stop` hook refuses any input whose `hook_event_name` is not `Stop`. It exits 1 with
+  a message that names both events, and it sends nothing to the core.
+- The guard covers the holder's session and its child sessions. `/clear` and a second terminal start a session id
+  that has no recorded parent and no run. For that session `tool-before` finds no governing run, so the core allows
+  the call. This holds for writes that the holder's step forbids. Claude Code's own permission rules still apply.
+  The session is held to the run only after it calls `start` or `next`.
 - `allow` prints nothing, so Claude Code still applies its own permission rules.
 - On `pre-tool-use`, input that is not one JSON object, a missing session or tool name, a wrong event name and a core
   refusal all deny the call.
@@ -6660,11 +6896,30 @@ When `hook.mjs` cannot run the core, it applies the rule of "When the core canno
 - For other events, the file prints the install message and exits 1.
 - It shows no repair notice when other tools pass. A one-shot hook cannot count notices per session.
 
-`adlc-next doctor` reads the Claude Code settings files: `settings.json` in `CLAUDE_CONFIG_DIR` or `~/.claude`, and
-`.claude/settings.json` and `.claude/settings.local.json` in the repository. When none of them names `adlc-next`, it
-prints nothing for Claude Code. Otherwise it prints one line, and the line does not fail doctor:
+`adlc-next doctor` reads the Claude Code settings files at every level:
+
+- `settings.json` in `CLAUDE_CONFIG_DIR` or `~/.claude`;
+- `.claude/settings.json` and `.claude/settings.local.json` in the repository;
+- the managed settings file of the machine: `/etc/claude-code/managed-settings.json` on Linux,
+  `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS and
+  `C:\Program Files\ClaudeCode\managed-settings.json` on Windows.
+
+When none of them names `adlc-next`, doctor prints nothing for Claude Code. Otherwise it prints one line, and the line
+does not fail doctor. A hook runs an event only when all of these are true:
+
+- No file sets `disableAllHooks` to `true`.
+- Its group has no matcher, an empty matcher or `*`.
+- Its type is `command`.
+- Its command is exactly `adlc-next hook <event>` or `node <path>/hook.mjs <event>`. Plain words, quotes, `~`,
+  `$NAME` and `${NAME}` are allowed. Any other shell form, such as a list, a pipe, a comment or a substitution, is not.
+- The `hook.mjs` path is absolute and the file exists. A binary path with a folder also exists.
+
+The line is one of:
 
 - `claude-code-hooks: ok (<files>)` when the files together run all three events.
+- `claude-code-hooks: not active: disableAllHooks is true in <file>…` when a file turns the hooks off.
+- `claude-code-hooks: not active: <Claude Code event>: <reason>; … in <files>. Fix: …` when a hook names
+  `adlc-next` for an event but cannot run it.
 - `claude-code-hooks: missing: <Claude Code events> in <files>. Fix: …` otherwise.
 
 #### Chat approval
@@ -6904,6 +7159,49 @@ Other guard rules may deny such commands on their own. The `tool-before.eval-*` 
 The guard refuses command text that names `ADLC_NEXT_GRANT` (§12, "Run grants"), as it does for `ADLC_NEXT_EVAL`. The
 same forms and limits apply. The denial says "A launch grant is set only by the process that starts the core." The
 `tool-before.grant-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin it.
+
+#### The launch environment under Claude Code
+
+Under Claude Code, the agent's own shell starts the core. That shell gets Claude Code's environment and the lines of
+`CLAUDE_ENV_FILE`. The agent can write that file, so its environment is not the launch environment.
+
+The session-start hook runs in Claude Code's own process environment. It writes a **session-start record** for its
+session to `<git common dir>/adlc-next/claude-code/`. The record holds:
+
+- the SHA-256 of the `ADLC_NEXT_GRANT` value, or null when the variable is unset or empty;
+- the SHA-256 of the `ADLC_NEXT_EVAL` value, or null;
+- the path that `CLAUDE_ENV_FILE` names.
+
+A later session-start of the same session replaces the record. With `ADLC_NEXT_HARNESS=claude-code`, the command line
+checks the record before it reads a grant or an eval config:
+
+- It reads the record of the call's session, from `--session` or `ADLC_NEXT_SESSION`.
+- Each of `ADLC_NEXT_GRANT` and `ADLC_NEXT_EVAL` that is set must have the digest that the record holds.
+- A missing, unreadable or invalid record holds no grant and no eval mode. No Git repository holds no record.
+- A failed check prints a `launch-environment` refusal for the owner and exits 2. No verb runs.
+
+To use a grant or eval mode under Claude Code, the person sets the variable before starting Claude Code.
+
+With or without an open run, the guard also denies these calls:
+
+- A write to the session-start record folder, by any tool. The denial says "Agents must not write the core's
+  session-start records."
+- A file write that names `ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION` or `ADLC_NEXT_HARNESS` in its
+  arguments, when its target is one of the files below.
+- A shell command, or a tool outside the known mappings, that names one of those variables and one of the files below.
+  This check is lexical. It reads the text also without quotes, backslashes, `+` and spaces, so simple joins count.
+
+The files are:
+
+- the file that `CLAUDE_ENV_FILE` names, in the core's environment or in the session-start record;
+- shell startup files, such as `.bashrc`, `.profile`, `.zshrc`, `.zshenv`, `config.fish`, `.envrc`, the files in
+  `profile.d` and `conf.d`, and the startup files in `/etc`;
+- Claude Code settings, `settings.json` and `settings.local.json` in a `.claude` folder. Their `env` key sets the launch
+  environment.
+
+The denial says "The launch environment is set only by the person who starts the harness." Other writes to these
+files stay allowed. The `claude-code.launch-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) pin these
+rules.
 
 #### Stopping a run and the dashboard
 
@@ -7605,6 +7903,40 @@ A hard link to a frozen file is a known gap. `{files}` can still match the link.
 - A command that does not split is not listed.
 - A listed command is only as safe as the config, scripts and other files it reads.
 - The verifier runs it through the harness shell, not through the core's isolated run.
+
+#### Restores that a review refusal asks for
+
+In `review` and `second-opinion`, a pending answer refusal (§6, "Review: routes for reviewers") lets the agent run one
+exact command line. The core builds it from these parts:
+
+| Part | Meaning |
+|---|---|
+| `source` | The reviewed tree, as a full lowercase object id. |
+| `paths` | The changed paths outside the reviewer answers, in the refusal's order. |
+| `add` | The listed paths that only the working tree holds. `git restore` cannot name them until they are staged. |
+| `commit` | The listed paths in `HEAD` or in `source`. `git commit` can name only these. |
+
+The line joins these commands with ` && `, in this order. A command with an empty path list is left out.
+
+1. `git add -- <add>`
+2. `git restore --source=<source> --staged --worktree -- <paths>`
+3. `git commit -m "Restore files outside the reviewer answers" -- <commit>`
+
+The guard allows the call only when:
+
+- the refusal is still pending: the review waits for reviewer answers, in the same round, on the same reviewed tree;
+- the call is a shell call whose command equals the line exactly, from the repository root;
+- every path is a plain relative path: letters, digits, `.`, `_`, `-` and `/`, with no `.` or `..` segment, no leading
+  `-` and nothing under `.git`;
+- the line names at most 64 paths, without duplicates;
+- no listed path is frozen, and no frozen path is below a listed path.
+
+Then:
+
+- A frozen listed path denies the call, and the next action asks the owner.
+- Any other call gets the normal decision.
+- The restore does not widen `mayWrite`: file tools and other commands still may not write the listed paths.
+- The "Existing tests" check still runs after the restore line is allowed.
 
 #### `pushd` and `popd`
 
@@ -8859,6 +9191,8 @@ every statement it has verified to a place only CI can write. The gate fails whe
 
 Not built yet: this protection. The gate status comment reports it as not checked.
 
+`verify --chain` covers one case without it. A chain whose tip is not a closing statement is `incomplete` (§7.3).
+
 ## 10. The pull request gate
 
 `adlc-next verify` runs in CI from the trusted base branch. It never runs code from the pull request. It does these
@@ -9353,7 +9687,7 @@ The manifest:
   "files": ["**/*.ts", "**/*.tsx"],
   "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.js", "**/*.spec.js", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs", "**/__tests__/**"],
   "testFocusSkipMarkers": [".only", ".skip", ".fixme", ".skipIf", ".runIf", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
-  "test": { "command": null, "results": "junit" },
+  "test": { "command": null, "results": null },
   "staticChecks": [
     { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit", "scripts": ["typecheck:affected"] },
     { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
@@ -9369,7 +9703,9 @@ The manifest:
 
 #### Test files and results
 
-- `test.command` is `null` in the shipped pack. The repository sets it. The core reads results as JUnit XML or TAP.
+- `test.command` is `null` in the shipped pack. The repository sets it.
+- `test.results` names the per-test result format: `junit`, `tap` or `null`. The core reads JUnit XML. It cannot
+  read TAP yet, so a frozen test whose pack names `tap` refuses `build`.
 - `testFiles` also names JavaScript tests, so they count for `test-first`. The pack's `files` stay TypeScript. A
   JavaScript-only project therefore runs no TypeScript checks at `static-checks`.
 - `testFocusSkipMarkers` is an optional list of nonempty literal strings. It is empty by default. The core checks
@@ -9381,6 +9717,51 @@ The manifest:
 - A marker `.name` also matches `name` as a key inside `{…}`, with or without quotes. So the destructured alias in
   `const {only} = it` matches `.only`.
 - The guard and `done` use this same match. Other spellings stay out of scope, such as `#[cfg_attr(test, ignore)]`.
+
+#### Per-test results at `build`
+
+A **frozen test** is a test file that `test-first` or `base-proof` froze. Exit codes alone cannot show that a frozen
+test ran, because a filter or a skip can leave it out. So, at `build`, the core reads per-test results.
+
+- A frozen test needs results when a pack whose `testFiles` match it names a `test.results` format. A deleted frozen
+  test needs none.
+- When a frozen test needs results, the core creates a fresh folder in the system temporary folder, outside the
+  working tree. It removes the folder after `build`.
+- The core sets `ADLC_NEXT_TEST_RESULTS` for each test command to `<id>.results` in that folder. The command writes its
+  results to that file. The core refuses when the file exists before the command runs.
+- After the test commands pass, the core reads every results file that exists. It does not follow a symlink, and it
+  refuses a results path that is a symlink or not a regular file. A missing file adds no test cases.
+- `build` refuses when a needed frozen test has no test case in the results, or when one of its cases was skipped or
+  did not pass. A filtered-out test is reported as skipped or not at all, so it refuses too. Empty results refuse
+  the same way.
+- `build` also refuses a results file that it cannot read, and frozen tests whose packs name different formats.
+- When a frozen test needs results, `build` does not reuse the quick test rerun, because that rerun wrote no results.
+
+The core reads these parts of JUnit XML:
+
+| Part | Meaning |
+| --- | --- |
+| `testcase` | One test case |
+| `skipped` child of a `testcase` | The case was skipped |
+| `failure` or `error` child of a `testcase` | The case did not pass |
+| `file`, `filepath` or `classname` of a `testcase` | The paths of the case, nearest first |
+| `file`, `filepath` or `name` of each enclosing `testsuite` | More paths of the case, inner suite first |
+
+A path names a frozen test only when it is exactly that test's path from the repository top, after `\` becomes `/`
+and a leading `./` is removed. An absolute path inside the repository counts from the top. A case whose paths name no
+frozen test counts for none. The [test results vectors](../conformance/vectors/packs/test-results.jsonl)
+pin each format. The reader is in [`test_results.rs`](../crates/adlc-packs/src/test_results.rs).
+
+The shipped Rust and TypeScript packs name no format, so they set `test.results` to `null`:
+
+- Stable `cargo test` writes no per-test results file. Its JSON output needs an unstable flag and does not name the
+  source file of a test.
+- A TypeScript test command can write JUnit XML, but each repository chooses its runner and reporter. A shipped format
+  would refuse every repository whose command does not write that file.
+
+With no format, `build` proves the frozen tests only from the test command's exit code. A filter or a skip in the
+command can then leave a frozen test out without a refusal. The `test-first` focus and skip markers still catch
+markers that a change adds to an existing test file.
 
 #### Scoped test commands
 
@@ -9483,6 +9864,7 @@ Build after review reuses the last quick test rerun only when all of these are t
 - The command did not change the tree while it ran.
 - The final `HEAD` tree is the tree the rerun ran on.
 - `.adlc/config.json` and `ADLC_NEXT_CARGO_TEST_WRAPPER` are the same as for the rerun.
+- No frozen test needs per-test results. See "Per-test results at `build`".
 
 Otherwise build runs `test.command` as usual. Each new quick rerun replaces the last one, so a later scoped or failed
 rerun leaves nothing to reuse. Build still runs every done-when check.
@@ -9585,7 +9967,7 @@ cover replacements for `test.command` or mutation commands.
 
 #### Tool setup
 
-A pack may supply `setup: {tools, missing, fix, packageFile}`:
+A pack may supply `setup: {tools, missing, fix, packageFile}`, and also `setup.dependencies`:
 
 | Field | Meaning |
 |---|---|
@@ -9593,6 +9975,7 @@ A pack may supply `setup: {tools, missing, fix, packageFile}`:
 | `missing` | Literal error strings. |
 | `fix` | How the reader installs the tools. |
 | `packageFile` | Optional. The file name that marks a package folder, such as `package.json`. |
+| `dependencies` | Optional; needs `packageFile`. The folder name next to `packageFile` that holds the installed dependencies, such as `node_modules`. `base-proof` copies it into each base export (§6). |
 
 At `static-checks` and during mutation `syntaxCheck`, the core checks shipped commands before they run. When a word
 of a shipped command is a missing tool, the core refuses as `setup`. The core does not preflight repository
@@ -9787,6 +10170,10 @@ Two always-on common rules report a changed file by its name alone, at line 1:
   advises a check of the file.
 - The secret value rules still scan the text of both files and report what they match as errors.
 - The exact globs are in the [common rules](../crates/adlc-lint/rules/common.json).
+
+The fix text of `secret-assigned-value` names two routes for a synthetic test value: an `adlc-lint-ignore` comment with
+a reason, or a question to the owner. A static-check refusal that holds a `secret-` finding tells the agent never to
+rewrite a value only to avoid a scan.
 
 #### Rule format
 
@@ -10273,6 +10660,8 @@ A **launch grant** is a grant that the process that starts the core names:
 - From then on, `status` has `grant`: `{id, scope, expires}`. So the owner sees that the run holds a grant before it
   closes. A run without a grant has no `grant` field.
 - A grant set after the process started does not reach the run. The agent cannot set it (§8, "Launch grants").
+- Under Claude Code, the grant must also be in Claude Code's launch environment (§8, "The launch environment under
+  Claude Code").
 
 In a run that holds a grant, the policy settles a human gate when its value is `grant` and the grant's scope names
 it, as it settles a `policy` gate (§7.2, "Policy answers"). The core checks the grant again before each decision, at
@@ -10623,6 +11012,9 @@ config (§7.5). No repository strength or effort override applies to it.
 - A new session resumes a run with `/adlc-next` and no other text.
 - Heavy steps take a machine-wide lock. Heavy steps are the core checks of `test-first`, `base-proof`, `build` and
   `mutation`: builds, test suites and mutation. The lock is a file in the system temporary folder.
+  - The lock is per user. The file names carry the user id, so users of one host do not share a lock. The core opens
+    the lock file and the holder note without following a link, creates them with mode 0600, and refuses a file that
+    another user owns.
   - A `done` tries the lock once before the step's check starts. A free lock is held for the whole check.
   - With a busy lock, the check runs with command starts closed. A check that starts no command answers without a
     wait.
@@ -10636,7 +11028,7 @@ config (§7.5). No repository strength or effort override applies to it.
   - A wait stops after 30 minutes. The `done` then refuses `machine-busy`. The refusal does not count as a try.
     Its next action is to let the other run's step finish and call `done` again.
   - The lock is best effort. When the core cannot open or take the lock file, it prints a warning and runs the
-    check without the lock.
+    check without the lock. `doctor` prints a `machine-lock: warning` line when it cannot open the lock files.
   - The lock is released when the check ends, before a judge reads the diff.
 
 #### Check command groups

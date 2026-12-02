@@ -16,6 +16,15 @@ pub fn closing(step: &str) -> bool {
     matches!(step, "minimal" | "certificate")
 }
 
+/// Whether the last statement closes the chain. An empty chain or an
+/// unreadable tip is not closed, so a moved-back tip fails closed.
+pub fn closed_tip<B: AsRef<[u8]>>(statements: &[B]) -> bool {
+    statements.last().is_some_and(|bytes| {
+        serde_json::from_slice::<Statement>(bytes.as_ref())
+            .is_ok_and(|st| closing(&st.predicate.step))
+    })
+}
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static CHAIN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
