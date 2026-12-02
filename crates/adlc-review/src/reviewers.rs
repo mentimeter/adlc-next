@@ -37,6 +37,7 @@ pub(crate) struct TestsData {
     pub changed_tests: bool,
     pub move_candidates: bool,
     pub mutation_tests: bool,
+    pub flaky_tests: bool,
 }
 impl TestsData {
     pub(crate) const ALL: Self = Self {
@@ -44,6 +45,7 @@ impl TestsData {
         changed_tests: true,
         move_candidates: true,
         mutation_tests: true,
+        flaky_tests: true,
     };
 }
 /// The instructions for a packet without tests data or lint ignores.
@@ -64,6 +66,7 @@ pub(crate) fn instructions_for(spec: &ReviewerSpec, data: TestsData, lint_ignore
             .filter(|line| {
                 data.mutation_tests || !line.starts_with("- Each file in `mutationTests` ")
             })
+            .filter(|line| data.flaky_tests || !line.starts_with("- Each entry in `flakyTests` "))
             .collect()
     } else {
         prompt(spec).to_string()
