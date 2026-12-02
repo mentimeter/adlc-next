@@ -872,6 +872,25 @@ pub const SPECS: &[Spec] = &[
         check: |_| Ok(()),
     },
     Spec {
+        file: "packs/test-results.jsonl",
+        id_prefix: "test-results.",
+        fields: &[
+            req("format", Ty::OneOf(&["junit", "tap"])),
+            req("frozen", Ty::StrList),
+            // The lines of the results file. Absent: the command wrote no file.
+            opt("results", Ty::StrList),
+            req("expect", Ty::OneOf(&["pass", "refuse"])),
+            // Text that the refusal must contain.
+            opt("reason", Ty::NonEmptyStr),
+        ],
+        check: |v| {
+            if (v["expect"] == "refuse") != v.get("reason").is_some() {
+                return Err("a refuse vector names its reason, and only a refuse vector".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "evidence/scrub.jsonl",
         id_prefix: "scrub.",
         fields: &[

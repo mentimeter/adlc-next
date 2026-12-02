@@ -1,0 +1,437 @@
+//! Per-test results: proof that each frozen test ran and passed.
+//!
+//! A pack names its result format in `test.results`. At `build`, the core gives
+//! each test command a fresh file path in [`RESULTS_ENV`]. The command writes its
+//! results there, and the core reads them with this module. The core reads JUnit
+//! XML. It refuses the other formats until it can read them.
+use crate::{PackError, freeze::FrozenFile, manifest::Pack};
+use std::path::{Path, PathBuf};
+
+/// The process setting that names the results file of one test command.
+pub const RESULTS_ENV: &str = "ADLC_NEXT_TEST_RESULTS";
+
+/// What the results say about one test case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Passed,
+    Skipped,
+    Failed,
+}
+
+/// One test case from a results file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Case {
+    pub name: String,
+    /// The paths that the results give for this case, nearest first.
+    pub files: Vec<String>,
+    pub status: Status,
+}
+
+/// Read results in the named format.
+pub fn read(format: &str, text: &str) -> Result<Vec<Case>, String> {
+    match format {
+        "junit" => read_junit(text),
+        other => Err(format!("The core cannot read `{other}` test results.")),
+    }
+}
+
+/// Whether the core can read this result format.
+pub fn readable(format: &str) -> bool {
+    format == "junit"
+}
+
+/// Check that every frozen test file has at least one case, and that each of its
+/// cases passed. Returns one line for each problem, in frozen path order.
+pub fn check(top: &Path, frozen: &[String], cases: &[Case]) -> Vec<String> {
+    let top = slashes(&top.to_string_lossy());
+    let mut problems = Vec::new();
+    for path in frozen {
+        let own: Vec<&Case> = cases
+            .iter()
+            .filter(|case| case.files.iter().any(|file| same(&top, path, file)))
+            .collect();
+        if own.is_empty() {
+            problems.push(format!(
+                "`{path}`: no test case in the results names this file, so its tests did not run."
+            ));
+        }
+        for case in own {
+            match case.status {
+                Status::Passed => {}
+                Status::Skipped => problems.push(format!(
+                    "`{path}`: test `{}` was skipped or filtered out.",
+                    case.name
+                )),
+                Status::Failed => {
+                    problems.push(format!("`{path}`: test `{}` did not pass.", case.name));
+                }
+            }
+        }
+    }
+    problems
+}
+
+/// The frozen test files whose pack names a result format, each with that
+/// format. A deleted frozen test has nothing to run, so it needs no result.
+pub fn needed(packs: &[Pack], frozen: &[FrozenFile]) -> Vec<(String, String)> {
+    frozen
+        .iter()
+        .filter(|file| file.sha256 != "deleted")
+        .filter_map(|file| {
+            packs
+                .iter()
+                .filter(|pack| pack.is_test(&file.path))
+                .find_map(|pack| pack.test.results.clone())
+                .map(|format| (file.path.clone(), format))
+        })
+        .collect()
+}
+
+/// Prove from the results files of the test commands that each needed frozen
+/// test ran and passed. A missing results file adds no cases.
+pub fn prove(top: &Path, needed: &[(String, String)], files: &[PathBuf]) -> Result<(), PackError> {
+    let Some((_, format)) = needed.first() else {
+        return Ok(());
+    };
+    let next = format!(
+        "Make the test command run every frozen test, with no filter or skip, and write {format} results to the file that {RESULTS_ENV} names. Then call done."
+    );
+    let refuse = |problems: Vec<String>| {
+        PackError::new(
+            format!(
+                "The test results do not prove that every frozen test ran and passed:\n- {}",
+                problems.join("\n- ")
+            ),
+            next.clone(),
+        )
+        .with_cause("test-failed")
+    };
+    let mut problems: Vec<String> = needed
+        .iter()
+        .filter(|(_, own)| !readable(own) || own != format)
+        .map(|(path, own)| {
+            if readable(own) {
+                format!("`{path}`: its pack names `{own}` results, but another frozen test names `{format}`. Each results file holds one format.")
+            } else {
+                format!("`{path}`: its pack names `{own}` results, which the core cannot read.")
+            }
+        })
+        .collect();
+    if !problems.is_empty() {
+        return Err(refuse(problems));
+    }
+    let mut cases = Vec::new();
+    for file in files {
+        let text = match std::fs::read(file) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                problems.push(format!("Cannot read `{}`: {error}.", file.display()));
+                continue;
+            }
+        };
+        let Ok(text) = String::from_utf8(text) else {
+            problems.push(format!("`{}` is not UTF-8.", file.display()));
+            continue;
+        };
+        match read(format, &text) {
+            Ok(found) => cases.extend(found),
+            Err(error) => problems.push(format!("`{}`: {error}", file.display())),
+        }
+    }
+    let frozen: Vec<String> = needed.iter().map(|(path, _)| path.clone()).collect();
+    problems.extend(check(top, &frozen, &cases));
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(refuse(problems))
+    }
+}
+
+fn slashes(path: &str) -> String {
+    path.replace('\\', "/")
+}
+
+/// A result path names a frozen path when it is the same path, from the
+/// repository top or from a folder inside it.
+fn same(top: &str, frozen: &str, file: &str) -> bool {
+    let file = slashes(file);
+    let mut file = file.as_str();
+    if let Some(rest) = file.strip_prefix(top).and_then(|r| r.strip_prefix('/')) {
+        file = rest;
+    }
+    while let Some(rest) = file.strip_prefix("./") {
+        file = rest;
+    }
+    !file.is_empty()
+        && !file.starts_with('/')
+        && (frozen == file || frozen.ends_with(&format!("/{file}")))
+}
+
+/// Read JUnit XML: `testsuite` and `testcase` elements, with `skipped`,
+/// `failure` and `error` children.
+pub fn read_junit(text: &str) -> Result<Vec<Case>, String> {
+    let mut cases = Vec::new();
+    let mut open: Vec<String> = Vec::new();
+    let mut suites: Vec<Vec<String>> = Vec::new();
+    let mut case: Option<(Case, usize)> = None;
+    let mut root = false;
+    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
+    loop {
+        let Some(at) = rest.find('<') else {
+            if !rest.trim().is_empty() && open.is_empty() {
+                return Err("The results have text after the XML document.".into());
+            }
+            break;
+        };
+        if open.is_empty() && !rest[..at].trim().is_empty() {
+            return Err("The results have text outside the XML document.".into());
+        }
+        rest = &rest[at..];
+        if let Some(body) = rest.strip_prefix("<!--") {
+            rest = after(body, "-->")?;
+        } else if let Some(body) = rest.strip_prefix("<![CDATA[") {
+            rest = after(body, "]]>")?;
+        } else if let Some(body) = rest.strip_prefix("<?") {
+            rest = after(body, "?>")?;
+        } else if rest.starts_with("<!") {
+            return Err(
+                "The results have a document type declaration, which the core does not read."
+                    .into(),
+            );
+        } else if let Some(body) = rest.strip_prefix("</") {
+            let end = body.find('>').ok_or("The results end inside a tag.")?;
+            let name = body[..end].trim();
+            if open.pop().as_deref() != Some(name) {
+                return Err(format!("The results close `{name}` where it is not open."));
+            }
+            match name {
+                "testsuite" => {
+                    suites.pop();
+                }
+                "testcase" => {
+                    if let Some((done, _)) = case.take() {
+                        cases.push(done);
+                    }
+                }
+                _ => {}
+            }
+            rest = &body[end + 1..];
+        } else {
+            let (name, attributes, closed, tail) = tag(&rest[1..])?;
+            rest = tail;
+            if open.is_empty() {
+                if root {
+                    return Err("The results have more than one root element.".into());
+                }
+                if !matches!(name.as_str(), "testsuites" | "testsuite") {
+                    return Err(format!(
+                        "The results start with `{name}`, not `testsuites` or `testsuite`, so they are not JUnit XML."
+                    ));
+                }
+                root = true;
+            }
+            let get = |key: &str| {
+                attributes
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+            };
+            match name.as_str() {
+                "testsuite" => {
+                    let files = [get("file"), get("filepath"), get("name")]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    if !closed {
+                        suites.push(files);
+                    }
+                }
+                "testcase" => {
+                    if case.is_some() {
+                        return Err("The results put a `testcase` inside another.".into());
+                    }
+                    let mut files: Vec<String> = [get("file"), get("filepath"), get("classname")]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    for suite in suites.iter().rev() {
+                        files.extend(suite.iter().cloned());
+                    }
+                    let found = Case {
+                        name: get("name").unwrap_or_default(),
+                        files,
+                        status: Status::Passed,
+                    };
+                    if closed {
+                        cases.push(found);
+                    } else {
+                        case = Some((found, open.len()));
+                    }
+                }
+                "skipped" | "failure" | "error" => {
+                    // Only a direct child of a test case sets its status.
+                    if let Some((found, _)) = case.as_mut().filter(|(_, d)| *d + 1 == open.len()) {
+                        found.status = match (found.status, name.as_str()) {
+                            (Status::Failed, _) | (_, "failure" | "error") => Status::Failed,
+                            _ => Status::Skipped,
+                        };
+                    }
+                }
+                _ => {}
+            }
+            if !closed {
+                open.push(name);
+            }
+        }
+    }
+    if let Some(name) = open.last() {
+        return Err(format!("The results end before `{name}` closes."));
+    }
+    if !root {
+        return Err("The results hold no XML element.".into());
+    }
+    Ok(cases)
+}
+
+fn after<'a>(text: &'a str, end: &str) -> Result<&'a str, String> {
+    text.find(end)
+        .map(|at| &text[at + end.len()..])
+        .ok_or_else(|| format!("The results end before `{end}`."))
+}
+
+type Tag<'a> = (String, Vec<(String, String)>, bool, &'a str);
+
+/// Read a start tag after its `<`: the name, attributes, whether it closes
+/// itself, and the text after it.
+fn tag(text: &str) -> Result<Tag<'_>, String> {
+    let name_end = text
+        .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+        .ok_or("The results end inside a tag.")?;
+    let name = &text[..name_end];
+    if name.is_empty() {
+        return Err("The results have a tag with no name.".into());
+    }
+    let mut rest = &text[name_end..];
+    let mut attributes = Vec::new();
+    loop {
+        rest = rest.trim_start();
+        if let Some(tail) = rest.strip_prefix("/>") {
+            return Ok((name.into(), attributes, true, tail));
+        }
+        if let Some(tail) = rest.strip_prefix('>') {
+            return Ok((name.into(), attributes, false, tail));
+        }
+        let eq = rest
+            .find('=')
+            .ok_or_else(|| format!("The results have a broken attribute in `{name}`."))?;
+        let key = rest[..eq].trim();
+        if key.is_empty() || key.contains(|c: char| c.is_whitespace() || c == '>' || c == '<') {
+            return Err(format!("The results have a broken attribute in `{name}`."));
+        }
+        let value = rest[eq + 1..].trim_start();
+        let quote = value
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '"' | '\''))
+            .ok_or_else(|| format!("The results have an unquoted attribute in `{name}`."))?;
+        let value = &value[1..];
+        let end = value
+            .find(quote)
+            .ok_or("The results end inside an attribute.")?;
+        attributes.push((key.into(), unescape(&value[..end])?));
+        rest = &value[end + 1..];
+    }
+}
+
+fn unescape(text: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        let end = rest[at..]
+            .find(';')
+            .ok_or("The results have a broken character reference.")?;
+        let entity = &rest[at + 1..at + end];
+        let ch = match entity {
+            "lt" => '<',
+            "gt" => '>',
+            "amp" => '&',
+            "quot" => '"',
+            "apos" => '\'',
+            _ => entity
+                .strip_prefix("#x")
+                .or_else(|| entity.strip_prefix("#X"))
+                .map(|hex| u32::from_str_radix(hex, 16))
+                .or_else(|| entity.strip_prefix('#').map(str::parse::<u32>))
+                .and_then(Result::ok)
+                .and_then(char::from_u32)
+                .ok_or_else(|| format!("The results have an unknown reference `&{entity};`."))?,
+        };
+        out.push(ch);
+        rest = &rest[at + end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_statuses_and_paths() {
+        let cases = read_junit(
+            r#"<?xml version="1.0"?>
+<!-- a comment -->
+<testsuites name="vitest">
+  <testsuite name="tests/a.test.ts">
+    <testcase classname="tests/a.test.ts" name="adds &amp; keeps"/>
+    <testcase classname="tests/a.test.ts" name="skips"><skipped/></testcase>
+    <testcase classname="tests/a.test.ts" name="fails"><failure message="x"><![CDATA[<boom>]]></failure></testcase>
+    <testcase name="errs" file="./tests/b.test.ts"><system-out>ok</system-out><error/></testcase>
+  </testsuite>
+</testsuites>"#,
+        )
+        .unwrap();
+        let statuses: Vec<_> = cases.iter().map(|c| (c.name.as_str(), c.status)).collect();
+        assert_eq!(
+            statuses,
+            [
+                ("adds & keeps", Status::Passed),
+                ("skips", Status::Skipped),
+                ("fails", Status::Failed),
+                ("errs", Status::Failed),
+            ]
+        );
+        assert_eq!(cases[3].files, ["./tests/b.test.ts", "tests/a.test.ts"]);
+    }
+
+    #[test]
+    fn refuses_text_that_is_not_junit() {
+        for text in [
+            "",
+            "running 1 test",
+            "<html></html>",
+            "<testsuites><testsuite></testsuites>",
+            "<testsuites>",
+            "<testsuite/><testsuite/>",
+            "<!DOCTYPE x><testsuites/>",
+            "<testsuites a=b/>",
+        ] {
+            assert!(read_junit(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn matches_paths_from_the_top_or_a_folder() {
+        let top = "/repo";
+        assert!(same(top, "web/tests/a.test.ts", "tests/a.test.ts"));
+        assert!(same(top, "tests/a.test.ts", "/repo/tests/a.test.ts"));
+        assert!(same(top, "tests/a.test.ts", r".\tests\a.test.ts"));
+        assert!(!same(top, "tests/a.test.ts", "a.test.ts.bak"));
+        assert!(!same(top, "tests/aa.test.ts", "a.test.ts"));
+        assert!(!same(top, "tests/a.test.ts", "/elsewhere/tests/a.test.ts"));
+        assert!(!same(top, "tests/a.test.ts", ""));
+    }
+}

@@ -9180,7 +9180,7 @@ The manifest:
   "files": ["**/*.ts", "**/*.tsx"],
   "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.js", "**/*.spec.js", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs", "**/__tests__/**"],
   "testFocusSkipMarkers": [".only", ".skip", ".fixme", ".skipIf", ".runIf", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
-  "test": { "command": null, "results": "junit" },
+  "test": { "command": null, "results": null },
   "staticChecks": [
     { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit", "scripts": ["typecheck:affected"] },
     { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
@@ -9196,7 +9196,9 @@ The manifest:
 
 #### Test files and results
 
-- `test.command` is `null` in the shipped pack. The repository sets it. The core reads results as JUnit XML or TAP.
+- `test.command` is `null` in the shipped pack. The repository sets it.
+- `test.results` names the per-test result format: `junit`, `tap` or `null`. The core reads JUnit XML. It cannot
+  read TAP yet, so a frozen test whose pack names `tap` refuses `build`.
 - `testFiles` also names JavaScript tests, so they count for `test-first`. The pack's `files` stay TypeScript. A
   JavaScript-only project therefore runs no TypeScript checks at `static-checks`.
 - `testFocusSkipMarkers` is an optional list of nonempty literal strings. It is empty by default. The core checks
@@ -9205,6 +9207,47 @@ The manifest:
   one of these. So `.skip` does not match `.skipped`, and `xit` does not match `exit`.
 - The marker match is textual. The core does not catch other spellings, such as `#[cfg_attr(test, ignore)]` or
   `it['only']`.
+
+#### Per-test results at `build`
+
+A **frozen test** is a test file that `test-first` or `base-proof` froze. Exit codes alone cannot show that a frozen
+test ran, because a filter or a skip can leave it out. So, at `build`, the core reads per-test results.
+
+- A frozen test needs results when a pack whose `testFiles` match it names a `test.results` format. A deleted frozen
+  test needs none.
+- When a frozen test needs results, the core sets `ADLC_NEXT_TEST_RESULTS` for each test command. The value is the
+  path of a fresh file in the run folder, `output/build/<id>.results`. The core removes an old file there first. The command
+  writes its results to that file.
+- After the test commands pass, the core reads every results file that exists. A missing file adds no test cases.
+- `build` refuses when a needed frozen test has no test case in the results, or when one of its cases was skipped or
+  did not pass. A filtered-out test is reported as skipped or not at all, so it refuses too.
+- `build` also refuses a results file that it cannot read, and frozen tests whose packs name different formats.
+- When a frozen test needs results, `build` does not reuse the quick test rerun, because that rerun wrote no results.
+
+The core reads these parts of JUnit XML:
+
+| Part | Meaning |
+| --- | --- |
+| `testcase` | One test case |
+| `skipped` child of a `testcase` | The case was skipped |
+| `failure` or `error` child of a `testcase` | The case did not pass |
+| `file`, `filepath` or `classname` of a `testcase` | The paths of the case, nearest first |
+| `file`, `filepath` or `name` of each enclosing `testsuite` | More paths of the case, inner suite first |
+
+A path names a frozen test when it is that test's path from the repository top or from a folder inside it. An
+absolute path inside the repository counts from the top. The [test results vectors](../conformance/vectors/packs/test-results.jsonl)
+pin each format. The reader is in [`test_results.rs`](../crates/adlc-packs/src/test_results.rs).
+
+The shipped Rust and TypeScript packs name no format, so they set `test.results` to `null`:
+
+- Stable `cargo test` writes no per-test results file. Its JSON output needs an unstable flag and does not name the
+  source file of a test.
+- A TypeScript test command can write JUnit XML, but each repository chooses its runner and reporter. A shipped format
+  would refuse every repository whose command does not write that file.
+
+With no format, `build` proves the frozen tests only from the test command's exit code. A filter or a skip in the
+command can then leave a frozen test out without a refusal. The `test-first` focus and skip markers still catch
+markers that a change adds to an existing test file.
 
 #### Scoped test commands
 
@@ -9284,6 +9327,7 @@ Build after review reuses the last quick test rerun only when all of these are t
 - The command did not change the tree while it ran.
 - The final `HEAD` tree is the tree the rerun ran on.
 - `.adlc/config.json` and `ADLC_NEXT_CARGO_TEST_WRAPPER` are the same as for the rerun.
+- No frozen test needs per-test results. See "Per-test results at `build`".
 
 Otherwise build runs `test.command` as usual. Each new quick rerun replaces the last one, so a later scoped or failed
 rerun leaves nothing to reuse. Build still runs every done-when check.
