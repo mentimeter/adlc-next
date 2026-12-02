@@ -1403,6 +1403,21 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "signals/retract.jsonl",
+        id_prefix: "retract.",
+        fields: &[
+            req("kind", Ty::OneOf(&["retract"])),
+            opt("step", Ty::NonEmptyStr),
+            req("signals", Ty::List),
+            req("retractions", Ty::List),
+            opt("earlier", Ty::List),
+            opt("raised", Ty::StrList),
+            opt("chainSignals", Ty::StrList),
+            req("expect", Ty::Obj),
+        ],
+        check: check_retractions,
+    },
+    Spec {
         file: "signals/why.jsonl",
         id_prefix: "why.",
         fields: &[
@@ -1978,6 +1993,68 @@ fn check_rule_pack_result(value: &Value, what: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Planner retractions of judgment signals (contract §5, "Retracting a judgment signal").
+fn check_retractions(v: &Value) -> Result<(), String> {
+    const SOURCES: &[&str] = &["request", "diff", "repo-config", "ci", "chain", "branch"];
+    for signal in v["signals"].as_array().unwrap() {
+        check_fields(
+            signal,
+            &[
+                req("id", Ty::OneOf(SIGNAL_IDS)),
+                req("from", Ty::OneOf(SOURCES)),
+                req("reason", Ty::NonEmptyStr),
+            ],
+            "signals[]",
+        )?;
+    }
+    for entry in v["retractions"].as_array().unwrap() {
+        check_fields(
+            entry,
+            &[req("id", Ty::OneOf(SIGNAL_IDS)), req("reason", Ty::Str)],
+            "retractions[]",
+        )?;
+    }
+    for entry in v["earlier"].as_array().into_iter().flatten() {
+        check_fields(
+            entry,
+            &[
+                req("id", Ty::OneOf(SIGNAL_IDS)),
+                req("reason", Ty::NonEmptyStr),
+                req("was", Ty::NonEmptyStr),
+            ],
+            "earlier[]",
+        )?;
+    }
+    for key in ["raised", "chainSignals"] {
+        if let Some(ids) = v.get(key) {
+            check_signal_ids(ids)?;
+        }
+    }
+    check_fields(
+        &v["expect"],
+        &[
+            req("signals", Ty::List),
+            req("retracted", Ty::StrList),
+            opt("error", Ty::OneOf(&["retraction-refused"])),
+        ],
+        "expect",
+    )?;
+    check_signal_ids(&v["expect"]["retracted"])?;
+    for signal in v["expect"]["signals"].as_array().unwrap() {
+        check_fields(
+            signal,
+            &[
+                req("id", Ty::OneOf(SIGNAL_IDS)),
+                req("from", Ty::OneOf(SOURCES)),
+            ],
+            "signal",
+        )?;
+    }
+    if v["expect"].get("error").is_some() && v["expect"]["retracted"] != serde_json::json!([]) {
+        return Err("a refused retraction retracts nothing".into());
+    }
+    Ok(())
+}
 fn check_signal_ids(value: &Value) -> Result<(), String> {
     let ids = value.as_array().ok_or("signal ids must be a list")?;
     if ids

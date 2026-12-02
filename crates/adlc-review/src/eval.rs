@@ -27,6 +27,8 @@ pub const DEFAULT_MAX_COST_USD: f64 = 2.0;
 /// A finding this many lines from the expected line still counts.
 pub const LINE_SLACK: u32 = 3;
 /// The instruction that lets probes see which rule a finding breaks.
+/// The evidence name of a review eval report on a review statement.
+pub const EVIDENCE: &str = "review-eval";
 pub const CITE_RULE: &str = "When a finding breaks a team rule marked [rule:<id>] in guides, put that marker in the finding text.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,6 +257,13 @@ impl Report {
         out
     }
 
+    pub fn outcome_name(&self) -> String {
+        serde_json::to_value(self.outcome)
+            .ok()
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_default()
+    }
+
     pub fn exit_code(&self) -> i32 {
         match self.outcome {
             Outcome::Skip | Outcome::Pass | Outcome::Warn => 0,
@@ -335,6 +344,45 @@ pub fn commit(top: &Path, rev: &str) -> Result<String> {
     )
     .map(|id| id.trim().to_string())
     .map_err(|_| format!("Cannot find commit {rev}. Fetch it, then retry review-eval."))
+}
+
+/// The models config of the base with every reviewer on the cheap strength.
+/// The head never picks the eval's models.
+pub fn cheap_config(base_config: Option<&str>) -> Result<ModelsConfig> {
+    let mut root: Value = match base_config {
+        Some(text) => serde_json::from_str(text)
+            .map_err(|_| "The base .adlc/config.json is not JSON. Fix it on the base branch.")?,
+        None => serde_json::json!({}),
+    };
+    let models = root
+        .as_object_mut()
+        .ok_or("The base .adlc/config.json is not an object. Fix it on the base branch.")?
+        .entry("models")
+        .or_insert_with(|| serde_json::json!({}));
+    let roles = models
+        .as_object_mut()
+        .ok_or("The base models setting is not an object. Fix it on the base branch.")?
+        .entry("roles")
+        .or_insert_with(|| serde_json::json!({}));
+    let roles = roles
+        .as_object_mut()
+        .ok_or("The base models.roles setting is not an object. Fix it on the base branch.")?;
+    roles.retain(|name, _| !name.starts_with("reviewer"));
+    roles.insert("reviewer".into(), Value::String("cheap".into()));
+    ModelsConfig::from_config_json(Some(&root.to_string()))
+        .map_err(|e| format!("{e} Fix models in the base .adlc/config.json."))
+}
+
+/// The cost cap: the highest `review.evalMaxCost` in `configs`, or
+/// [`DEFAULT_MAX_COST_USD`]. A missing or invalid value counts as the default.
+pub fn max_cost(configs: &[Option<&str>]) -> f64 {
+    configs
+        .iter()
+        .flatten()
+        .filter_map(|text| serde_json::from_str::<Value>(text).ok())
+        .filter_map(|value| value["review"]["evalMaxCost"].as_f64())
+        .filter(|cost| cost.is_finite() && *cost >= 0.0)
+        .fold(DEFAULT_MAX_COST_USD, f64::max)
 }
 
 /// Paths that differ between `base` and `head`.
@@ -600,6 +648,20 @@ mod tests {
             &clean,
             &[finding("src/a.rs", 1, Severity::Medium, "x")]
         ));
+    }
+
+    #[test]
+    fn the_cost_cap_is_the_highest_configured_value() {
+        assert_eq!(max_cost(&[None]), DEFAULT_MAX_COST_USD);
+        assert_eq!(
+            max_cost(&[Some(r#"{"review":{"evalMaxCost":5}}"#), Some("{}")]),
+            5.0
+        );
+        assert_eq!(
+            max_cost(&[Some(r#"{"review":{"evalMaxCost":0.5}}"#)]),
+            DEFAULT_MAX_COST_USD
+        );
+        assert_eq!(max_cost(&[Some("not json")]), DEFAULT_MAX_COST_USD);
     }
 
     #[test]

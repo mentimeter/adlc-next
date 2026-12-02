@@ -26,6 +26,9 @@ pub struct Covered {
     /// The ticket's `tests` field: whether a failing test is required, and why
     /// not. `None` only when the covered plan was read without a ticket.
     pub tests: Option<Tests>,
+    /// The planner's retractions of judgment signals, as (signal id, reason) pairs. Only a
+    /// non-empty list enters the digest, so other approval digests stay unchanged.
+    pub retractions: Vec<(String, String)>,
 }
 
 /// The ticket's `tests.required` and `tests.skipReason`, as the owner approves them.
@@ -56,6 +59,9 @@ impl Tests {
         )
     }
 }
+
+/// The heading of the retractions in an approval request.
+pub const RETRACTED: &str = "Retracted signals";
 
 /// The approval schema that `Covered::hash` writes. Version 3 adds the
 /// ticket's `tests` field to the digest.
@@ -295,8 +301,24 @@ pub fn covered(spec: &Spec, decisions: &[Decision]) -> Covered {
             .collect(),
         existing_work: None,
         tests: None,
+        retractions: Vec::new(),
     }
     .normalized()
+}
+
+/// The ticket's `retractions` as (signal id, reason) pairs.
+pub fn retractions(ticket: &Value) -> Vec<(String, String)> {
+    ticket["retractions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            (
+                entry["id"].as_str().unwrap_or_default().to_string(),
+                entry["reason"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
 }
 
 /// Includes the core-owned existing-work binding when the ticket has one.
@@ -304,6 +326,7 @@ pub fn covered_ticket(spec: &Spec, ticket: &Value) -> Covered {
     let mut result = covered(spec, &ticket::decisions(ticket));
     result.existing_work = ticket.get("existingWork").cloned();
     result.tests = Tests::from_ticket(ticket);
+    result.retractions = retractions(ticket);
     result
 }
 
@@ -329,7 +352,25 @@ impl Covered {
                 required: tests.required,
                 skip_reason: tests.skip_reason.as_deref().map(canonical),
             }),
+            retractions: {
+                let mut retractions: Vec<_> = self
+                    .retractions
+                    .iter()
+                    .map(|(id, reason)| (id.clone(), canonical(reason)))
+                    .collect();
+                retractions.sort();
+                retractions
+            },
         }
+    }
+    /// The retractions as the owner reads them, one per line.
+    pub fn retractions_text(&self) -> String {
+        self.normalized()
+            .retractions
+            .iter()
+            .map(|(id, reason)| format!("- `{id}`: {reason}"))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
     /// The human sections in spec order, with their headings.
     pub fn sections(&self) -> [(&'static str, &str); 7] {
@@ -388,6 +429,9 @@ impl Covered {
         }
         if let Some(tests) = &now.tests {
             text.push_str(&format!("## Tests\n{}\n\n", tests.text()));
+        }
+        if !now.retractions.is_empty() {
+            text.push_str(&format!("## {RETRACTED}\n{}\n\n", now.retractions_text()));
         }
         let existing = now.existing_work_text();
         if !existing.is_empty() {
@@ -473,6 +517,15 @@ impl Covered {
                 None => field("no-skip-reason"),
             }
         }
+        // Only a run with retractions adds this part (contract §5, "Retracting a judgment signal").
+        if schema != SCHEMA_V2 && !normalized.retractions.is_empty() {
+            field("retractions");
+            field(&normalized.retractions.len().to_string());
+            for (id, reason) in &normalized.retractions {
+                field(id);
+                field(reason);
+            }
+        }
         format!("sha256:{}", adlc_evidence::lower_hex(&hash.finalize()))
     }
     fn json(&self) -> Value {
@@ -491,6 +544,9 @@ impl Covered {
         }
         if let Some(tests) = &self.tests {
             value["tests"] = json!({"required":tests.required,"skipReason":tests.skip_reason});
+        }
+        if !self.retractions.is_empty() {
+            value["retractions"] = json!(self.retractions);
         }
         value
     }
@@ -543,6 +599,24 @@ impl Covered {
                         reason => Some(reason.as_str().ok_or_else(invalid)?.into()),
                     },
                 }),
+            },
+            retractions: match value.get("retractions") {
+                None => Vec::new(),
+                Some(list) => list
+                    .as_array()
+                    .ok_or_else(invalid)?
+                    .iter()
+                    .map(|entry| {
+                        let pair = entry
+                            .as_array()
+                            .filter(|p| p.len() == 2)
+                            .ok_or_else(invalid)?;
+                        Ok((
+                            pair[0].as_str().ok_or_else(invalid)?.into(),
+                            pair[1].as_str().ok_or_else(invalid)?.into(),
+                        ))
+                    })
+                    .collect::<io::Result<_>>()?,
             },
         })
     }

@@ -69,6 +69,10 @@ published JSON Schema.
   - `from` is `request`, `diff`, `repo-config`, `ci`, `chain` or `branch`.
   - `branch` records the core's `existing-work` signal.
 - `steps` lists the steps that the signals switched on.
+- `judge` is `unavailable` when `start` needed a judgment and no judge existed (§5). The core writes it once. A
+  planner cannot set it or remove it.
+- `retractions` lists the judgment signals that the planner retracted, each with its reason (§5, "Retracting a
+  judgment signal"). The planner writes it.
 - `size` is an internal summary for metrics: `small`, `standard` or `deep`. The core shows people the steps and the
   reasons, not the size.
 - `decisions` holds each owner question with the recorded answer, word for word.
@@ -407,7 +411,11 @@ An approval covers:
 
 - the text of every section above the line, including `Known gaps` for existing work;
 - the answers in the ticket's `decisions`;
-- the ticket's `tests.required` and `tests.skipReason`.
+- the ticket's `tests.required` and `tests.skipReason`;
+- the ticket's `retractions`, each id with its reason (§5, "Retracting a judgment signal").
+
+Only a non-empty `retractions` list adds its part to the digest. Other approval digests stay unchanged. A change to a
+retraction after approval voids the approval.
 
 Rules for the approval:
 
@@ -687,7 +695,8 @@ General rules:
 
 - An unreadable or invalid current signal config adds `sensitive-code` from `repo-config`.
 - An unreadable base or base config can refuse `base-config-unreadable` at `plan` and `questions`.
-- During a run, a signal can be added, never dropped.
+- During a run, a signal can be added, never dropped. The one exception is a planner retraction (see "Retracting a
+  judgment signal" below).
 - A plan approval covers `trust-root-change`, `ownership-change`, `sensitive-code` and `gate-policy-change` only when
   its statement records them (§9.3).
 - When the run has such a signal that the latest passing plan approval does not record, the core reopens
@@ -765,6 +774,8 @@ Records:
 
 - `signals.json` records `startJudge`: `model` when a provider answered the `start` judgment, `harness` when a
   subagent did. It is absent when no judge answered or no judgment was needed.
+- `signals.json` records `judge: "unavailable"` when `start` needed a judgment and had no provider route and no
+  harness judge. The ticket records the same `judge` field once (§3).
 - `log.jsonl` gets a `judge` event with `source: "harness"` for each harness judgment, at `start` and at `done`.
 - A signal that a harness verdict added has a reason that starts `harness judge:`.
 
@@ -813,6 +824,49 @@ Limits of this rule:
 - The planner can still raise `unclear-request` with open questions or its own hint.
 
 The vectors in `conformance/vectors/signals/rules.jsonl` with `judgeRoute: "none"` pin this rule.
+
+#### Retracting a judgment signal
+
+A judgment that is not available adds its signals conservatively. The planner reads the code, so it can retract two
+of them with a reason:
+
+| Signal | Planner can retract it |
+|---|---|
+| `unclear-request` | Yes |
+| `outside-dependency` | Yes |
+| `behavior-change` | No: it stays the conservative default |
+| Every other signal | No |
+
+The planner writes each retraction in the ticket's `retractions` list, as `{"id": "<signal>", "reason": "<why>"}`.
+The reason has 1 to 300 characters.
+
+Only the `plan` step can retract. The core applies the list at `done` of `plan`, before the plan statement records the
+run's signals. At `done` of a later step, each entry must repeat an applied retraction with the same reason. A new or
+changed entry refuses `retraction`.
+
+At `plan`, the core refuses `retraction`, and changes nothing, when an entry breaks one of these rules:
+
+- The run holds the signal, and the signal came from the request judgment. Its `from` is `request` and its reason
+  starts `judge` or `harness judge:`, or it is the harness reason for a gated signal.
+- No rule, planner hint or open question raises the signal again at this `done`.
+- No statement in the checked chain records the signal.
+- The list names each signal once.
+
+So a rule-raised signal always stays. A signal raised by a path, a request word, the diff, a planner hint, open
+questions or the statement chain cannot be retracted.
+
+Records:
+
+- `signals.json` lists each applied retraction under `retracted`, with the planner's reason and the reason that the
+  judgment recorded.
+- The ticket keeps the planner's `retractions`. The review packet holds the ticket, so each reviewer sees them.
+- The plan approval covers each retraction: the approval digest holds them (§4, "What the approval covers"). The run
+  keeps `plan-approval` when it holds a retraction, and the approval request lists the retractions under
+  `Retracted signals`.
+- The ticket rewrite drops the retracted signal and the steps that only it added, such as `questions`.
+
+A rule that raises the signal later adds it again, as for any signal. The vectors in
+`conformance/vectors/signals/retract.jsonl` pin these rules.
 
 #### `existing-work`
 
@@ -1105,13 +1159,13 @@ The run-data exemption:
 Built-in trust roots are `.github/workflows/**`, `.github/actions/**`, `.gitlab-ci.yml`, `.circleci/**`,
 `.buildkite/**`, `azure-pipelines.yml`, `Jenkinsfile`, `.adlc/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
 `docs/CODEOWNERS`, `.gitlab/CODEOWNERS`, `**/action.yml`, `**/action.yaml`, `**/Jenkinsfile`, `.gitlab/ci/**`,
-`**/install*.sh`, `**/install*.ps1`, `**/AGENTS.md`, `**/AGENT.md`, `**/CLAUDE.md`, `**/GEMINI.md`, `.claude/**`,
-`.cursor/**`, `.cursorrules`, `.windsurfrules`, `.windsurf/rules/**`, `.clinerules/**`, `.codex/**`, `.opencode/**`,
-`opencode.json`, `opencode.jsonc`, `.mcp.json`, `.gemini/**`, `.github/copilot-instructions.md`,
-`.github/instructions/**`, `.github/agents/**`, `.github/prompts/**`, `.husky/**`, `.githooks/**`, `.pre-commit-config.yaml`,
-`lefthook.yml`, `lefthook.yaml`, `.lefthook.yml`, `.lefthook.yaml`, `**/.gitattributes`, `.gitmodules`,
-`**/.cargo/config`, `**/.cargo/config.toml`, `.github/dependabot.yml`, `.github/dependabot.yaml`, `**/setup*.sh` and
-`**/setup*.ps1`.
+`**/install*.sh`, `**/install*.ps1`, `**/AGENTS.md`, `**/AGENT.md`, `**/CLAUDE.md`, `**/GEMINI.md`, `**/REVIEW.md`,
+`.claude/**`, `.cursor/**`, `.cursorrules`, `.windsurfrules`, `.windsurf/rules/**`, `.clinerules/**`, `.codex/**`,
+`.opencode/**`, `opencode.json`, `opencode.jsonc`, `.mcp.json`, `.gemini/**`, `.github/copilot-instructions.md`,
+`.github/instructions/**`, `.github/agents/**`, `.github/prompts/**`, `.husky/**`, `.githooks/**`,
+`.pre-commit-config.yaml`, `lefthook.yml`, `lefthook.yaml`, `.lefthook.yml`, `.lefthook.yaml`, `**/.gitattributes`,
+`.gitmodules`, `**/.cargo/config`, `**/.cargo/config.toml`, `.github/dependabot.yml`, `.github/dependabot.yaml`,
+`**/setup*.sh` and `**/setup*.ps1`.
 
 Matching rules for trust roots:
 
@@ -1207,7 +1261,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the tests are frozen | `behavior-change` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged, unless the owner confirmed a re-freeze | Any signal |
-| `static-checks` | Nothing | The language packs' static checks and adlc-lint | Always |
+| `static-checks` | Nothing | The language packs' static checks, adlc-lint and the checks of the active `storybook` pack (§11.2) | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs |
@@ -3270,8 +3324,8 @@ It scrubs the whole bundle like evidence. It writes nothing.
 #### Review eval: `adlc-next review-eval`
 
 `adlc-next review-eval --base REV [--head REV] [--trials N] [--max-cost USD] [--json]` shows whether a change to team
-rules weakens review. `--head` defaults to `HEAD`, `--trials` to 3 (1 to 10) and `--max-cost` to 2.00 US dollars. The
-rules are in §11.2, "Review eval".
+rules weakens review. `--head` defaults to `HEAD` and `--trials` to 3 (1 to 10). `--max-cost` defaults to
+`review.evalMaxCost` in the base config, and to 2.00 US dollars without it. The rules are in §11.2, "Review eval".
 
 - It prints a Markdown report, or with `--json` one `adlc.review-eval/1` object.
 - It exits 0 for `skip`, `pass` and `warn`, and 1 for `block`, `needs-owner`, `partial` or an error. A usage error
@@ -9376,6 +9430,9 @@ A closing statement (`certificate` or `minimal`) has one evidence entry named `p
 - Its digest pins raw JSON with these fields: `schema` (`adlc.rule-pack/1`), `pack` (the id), `digest` (`sha256:`
   and the SHA-256 of the pack's data bytes) and `source`.
 - `source` is `recommended` when the run base's config has no `packs` key. It is `config` otherwise.
+- For `storybook`, the data bytes are the pack data, a zero byte and then the run base's `packs.storybook` settings as
+  compact JSON. The settings have sorted keys and the defaults filled in, and a missing `test` is `null`. So the
+  digest also pins the commands and globs that ran.
 - When a base `REVIEW.md` or one of its imports holds an `adlc-lint` block, the statement also has `pack:team` (§11.3,
   "Team lint rules"). Its `digest` covers each block with its path, and its `source` is `team-rules`, or `off` when the
   run base's config turns team lint rules off.
@@ -10197,6 +10254,20 @@ A dependency-only pull request by a listed bot account skips steps 2 to 4 (see "
 - Not built yet: an inline thread for each rule finding still present on a line the pull request adds. The gate will
   resolve the thread when the finding is gone.
 - Not built yet: inline comments where a person must decide.
+
+#### Team rule changes
+
+When the team rule text differs between the base and head of the pull request, the gate needs a passing `review` or
+`second-opinion` statement whose `review-eval` evidence passed (§11.2, "Review eval in a run").
+
+- The evidence must be exactly one `adlc.review-eval/1` report in the evidence ref. Its `head` is the statement's tree,
+  and its `outcome` is `pass` or `warn`.
+- Without one, the gate reports a `review-eval-missing` finding. Under `warn` it is a warning in the comment; under
+  `enforce` the check fails.
+- When a `REVIEW.md` changed and the chain has no passing `review` or `second-opinion` statement, the gate reports that
+  too.
+- Not built yet: an edit to an imported rule file alone raises no signal. Its run may have no review step, and the
+  gate then reports no finding.
 
 #### Flaky passes
 
@@ -11244,9 +11315,11 @@ The built-in rule packs:
 |---|---|
 | `accessibility` | The accessibility review prose below. |
 | `rust-lint` | The lint rules of the Rust language pack. |
+| `storybook` | Opt-in. The story checks of "Storybook pack" below. |
 | `typescript-lint` | The lint rules of the TypeScript language pack. |
 
-The **recommended set** holds every built-in rule pack.
+An **opt-in** pack is off unless `packs.use` names it. The **recommended set** holds every built-in rule pack that is
+not opt-in.
 
 #### Choosing rule packs
 
@@ -11261,14 +11334,15 @@ The **recommended set** holds every built-in rule pack.
 |---|---|
 | `use` | Required. A list of built-in rule pack ids, each once, in any order. |
 | `off` | Optional. A list of rules to turn off. Each entry has exactly `rule` and `reason`. |
+| `storybook` | The settings of the `storybook` pack. Required when `use` names `storybook`, and refused otherwise. |
 
 - An `off` rule is `<pack>/<rule-id>`. The pack must be in `use`, and the rule must be a rule of that pack.
 - An `off` rule appears once. Its `reason` passes the reason rule of ignore comments (§11.3).
 - Unknown keys, unknown packs, repeats and a wrong shape refuse `config`. The refusal names the key and the fix.
 - A config without `packs`, or no config, uses the recommended set.
 - Not built yet: turning off a built-in pack, and turning off one rule. The core refuses a `use` list without every
-  built-in pack, and a nonempty `off` list. The refusal names the pack or the rule to restore. So a run never drops a
-  check that it had before packs could be chosen.
+  pack of the recommended set, and a nonempty `off` list. The refusal names the pack or the rule to restore. So a run
+  never drops a check that it had before packs could be chosen.
 
 The core reads the choice from the config of the run base (§12, "Reading the config of the run base"). The working
 tree never changes the packs of its own run. `start` and `done` also check the `packs` key of the working tree, as
@@ -11291,6 +11365,57 @@ reference is WCAG 2.2 AA. It covers:
 - heading order;
 - reduced motion;
 - target size.
+
+#### Storybook pack
+
+The `storybook` pack checks the stories of a repository that uses Storybook. It is opt-in. The repository sets its
+commands in `packs.storybook`:
+
+```json
+{"packs": {"use": ["accessibility", "rust-lint", "storybook", "typescript-lint"],
+  "storybook": {"build": "npm run build-storybook", "test": "npm run test-storybook"}}}
+```
+
+| Key | Content |
+|---|---|
+| `build` | Required. The command that builds every story. It fails when a story does not build. |
+| `test` | Optional. The command that runs the story tests. |
+| `components` | Optional. Globs of the component files that need a story. |
+| `exclude` | Optional. Globs of files that `components` matches but that need no story. It can be empty. |
+| `stories` | Optional. Globs of the story files. |
+
+- The defaults of the three glob lists are in the pack data,
+  [`storybook.json`](../crates/adlc-review/rule-packs/storybook.json).
+- A glob is relative to the repository root, with `/` separators. A command is one line. Commands run without a shell
+  and split their words as checks do (§4).
+- Unknown keys, an empty `components` or `stories` list and a wrong shape refuse `config`.
+- The core reads the settings from the config of the run base, with the rest of `packs`. Settings that only the
+  branch or the working tree holds never apply.
+
+At `static-checks`, with the pack active, the core reads the changed files as for the other static checks. It adds
+these checks:
+
+| Check | Rule |
+|---|---|
+| `storybook/missing-story` | Each changed component that still exists needs a story. The core refuses and names each component without one. |
+| `storybook/build` | Runs `build` from the repository root. A failure refuses like a failed static check. |
+| `storybook/test` | Runs `test` after `build`, when it is set. A failure refuses like a failed static check. |
+
+- A **component** is a file that `components` matches, that `exclude` and `stories` do not match, and that is not a
+  test file of a language pack.
+- The **story** of a component is a regular file in the same folder that `stories` matches. Its name is the name of
+  the component without its last extension, then `.stories.`, then any text. So `Button.stories.tsx` is the story of
+  `Button.tsx`.
+- `build` and `test` run only when a changed path, deleted paths included, matches `components` or `stories`, or is
+  under `.storybook/`. A change that touches no story runs neither command.
+- The commands must not change tracked files. Keep their output, such as `storybook-static/`, in a folder that Git
+  ignores. Otherwise `static-checks` refuses as for any check that changes files.
+- The pack runs only at the final `static-checks`, also after review. It does not run at `test-first` or in the
+  static checks of `mutation`.
+- Visual comparison of screenshots is not part of this pack.
+
+The pack scenarios are in [`storybook_step.rs`](../crates/adlc-packs/tests/support/storybook_step.rs). The config
+cases are in [`rule-packs.jsonl`](../conformance/vectors/packs/rule-packs.jsonl).
 
 #### Team rules
 
@@ -11416,6 +11541,21 @@ The report line reads `security catches a/b → c/d · planted bugs a/b → c/d 
 n/m`. The `review-eval` workflow runs the eval on pull requests that change Markdown files or examples. It builds the
 core from the base, posts the report on the pull request and skips with a notice when the `AI_GATEWAY_API_KEY`
 repository secret is not set.
+
+#### Review eval in a run
+
+- A `REVIEW.md` is a trust root (§5). So a run that edits one gets plan approval and a `second-opinion` step.
+- When a `review` or `second-opinion` step would pass, the core runs the review eval with the run base as base and the
+  reviewed tree as head. Without a team rule change, it skips and records nothing.
+- Otherwise the step's statement carries one `review-eval` evidence entry: the `adlc.review-eval/1` report. The
+  person who signs the run signs that statement, so the eval needs no other signer.
+- An eval of the same reviewed tree runs once. A newer eval replaces the older entry.
+- `block` and `needs-owner` hand the step to the owner, with the report line and reasons. An owner who accepts it
+  passes the step as `needs-attention`, and the gate still reports the eval.
+- `partial` refuses the step and records nothing. The next action names the cap and the provider key. Cached trials
+  keep their results, so a retry pays only for the rest.
+- The cost cap is the highest `review.evalMaxCost` (US dollars) in the base config and the working tree config, and
+  at least 2.00. The cap only limits spend, so the working tree may raise it.
 
 ### 11.3 Lint rules
 

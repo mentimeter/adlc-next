@@ -322,8 +322,48 @@ pub fn steps_reply(v: &Value) -> Value {
     reply["id"] = v["id"].clone();
     reply
 }
+/// A planner retraction against the run's signals (contract §5, "Retracting a judgment signal").
+pub fn retract_reply(v: &Value) -> Value {
+    let mut signals = SignalSet::default();
+    let given: Vec<Signal> = serde_json::from_value(v["signals"].clone()).unwrap_or_default();
+    signals.merge(given);
+    let raised: Vec<Signal> = strings(&v["raised"])
+        .iter()
+        .filter_map(|id| SignalId::parse(id))
+        .map(|id| Signal {
+            id,
+            from: Source::Request,
+            reason: "raised by a rule".into(),
+        })
+        .collect();
+    let earlier: Vec<retract::Retraction> =
+        serde_json::from_value(v["earlier"].clone()).unwrap_or_default();
+    let at_plan = v["step"].as_str().is_none_or(|step| step == "plan");
+    match retract::retract(
+        &mut signals,
+        &v["retractions"],
+        &raised,
+        &strings(&v["chainSignals"]),
+        &earlier,
+        at_plan,
+    ) {
+        Ok(applied) => json!({
+            "id": v["id"],
+            "signals": signals,
+            "retracted": applied.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        }),
+        Err(_) => json!({
+            "id": v["id"],
+            "signals": signals,
+            "retracted": [],
+            "error": "retraction-refused",
+        }),
+    }
+}
 pub fn reply(v: &Value) -> Value {
-    if v["kind"] == "why" {
+    if v["kind"] == "retract" {
+        retract_reply(v)
+    } else if v["kind"] == "why" {
         let id =
             SignalId::parse(v["signal"].as_str().unwrap_or("")).unwrap_or(SignalId::BehaviorChange);
         let not_run: Vec<steps::NotRun> =

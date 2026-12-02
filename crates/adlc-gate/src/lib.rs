@@ -11,6 +11,7 @@ mod mode;
 pub mod policy;
 mod refreeze;
 mod report;
+mod review_eval;
 pub mod stack;
 mod ticket;
 pub use comment::{Comment, Comments, GitHubComments};

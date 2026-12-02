@@ -32,6 +32,13 @@ pub struct RunSignals {
     /// Who answered the start judgment: `model` (a provider) or `harness` (an agent the run controls).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_judge: Option<String>,
+    /// `unavailable` when the start needed a judgment and no judge existed: no provider route and
+    /// no harness judge. The ticket records it once as `judge` (§3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judge: Option<String>,
+    /// The judgment signals that the planner retracted, with its reasons (§5).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retracted: Vec<adlc_signals::retract::Retraction>,
     /// The run whose ticket the branch carried at `start` (§3, "The stack parent").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stack_parent: Option<String>,
@@ -1362,11 +1369,116 @@ fn run_fields(run: &RunSignals, st: &RunState, baseline: Option<&Value>) -> Valu
             "skipReason": if tests { Value::Null } else { json!("No behavior-change signal") }
         }
     });
+    if run.judge.as_deref() == Some(UNAVAILABLE_JUDGE) {
+        fields["judge"] = json!(UNAVAILABLE_JUDGE);
+    }
     if let Some(work) = &st.existing_work {
         fields["existingWork"] = crate::existing_work::ticket::for_ticket(work);
     }
     fields
 }
+
+/// Applies the planner's retractions at `plan`, before the plan statement records the run's signals
+/// (§5, "Retracting a judgment signal"). A signal that a rule, a planner hint, open questions or the
+/// checked chain raises stays, and the core refuses the retraction. A later step refuses a new or
+/// changed retraction.
+pub(crate) fn retract_before_record(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+    step: &str,
+) -> Result<(), Refusal> {
+    if !table.signal_driven() {
+        return Ok(());
+    }
+    let changes = repo.top.join(format!(".adlc/changes/{}", st.run));
+    let read = |name: &str| -> Value {
+        std::fs::read(changes.join(name))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(Value::Null)
+    };
+    let ticket = read("ticket.json");
+    if ticket["retractions"]
+        .as_array()
+        .is_none_or(|entries| entries.is_empty())
+    {
+        return Ok(());
+    }
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    if step != "plan" {
+        let Some(mut run) = load(&dir)? else {
+            return Ok(());
+        };
+        let earlier = run.retracted.clone();
+        adlc_signals::retract::retract(
+            &mut run.signals,
+            &ticket["retractions"],
+            &[],
+            &[],
+            &earlier,
+            false,
+        )
+        .map_err(|refused| Refusal::new("retraction", refused.message, refused.next))?;
+        return Ok(());
+    }
+    let mut run = verified(&repo.top, &dir, st, &table.ids())?;
+    let questions: Vec<String> = read("questions.json")
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|q| q["id"].as_str().map(String::from))
+        .collect();
+    let mut raised = adlc_signals::planner_signals(
+        &adlc_signals::retract::fresh_hints(&ticket["signals"], &run.signals, &run.retracted),
+        &run.signals,
+    );
+    raised.extend(adlc_signals::plan_rules(&questions, &[]));
+    let chain = adlc_evidence::chain_signals(&repo.top, &st.run)
+        .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
+    let applied = adlc_signals::retract::retract(
+        &mut run.signals,
+        &ticket["retractions"],
+        &raised,
+        &chain,
+        &run.retracted,
+        true,
+    )
+    .map_err(|refused| Refusal::new("retraction", refused.message, refused.next))?;
+    if applied.is_empty() {
+        return Ok(());
+    }
+    run.retracted.extend(applied);
+    save(&dir, &run, st)
+}
+
+/// True when the run holds a retraction whose signal is still out of the run.
+fn retracted_now(run: &RunSignals) -> bool {
+    run.retracted.iter().any(|r| !run.signals.contains(r.id))
+}
+
+/// Lets the ticket rewrite drop a retracted signal and the steps that only it added. The baseline is
+/// the core's own record, so this is the only way a signal leaves the ticket.
+fn allow_retracted(baseline: &mut Value, run: &RunSignals, steps: &[String]) {
+    for retraction in run.retracted.iter().filter(|r| !run.signals.contains(r.id)) {
+        if let Some(signals) = baseline["signals"].as_array_mut() {
+            signals.retain(|signal| signal["id"] != retraction.id.as_str());
+        }
+        for step in adlc_signals::steps::added_by(retraction.id) {
+            if steps.iter().any(|s| s == step) {
+                continue;
+            }
+            if let Some(list) = baseline["steps"].as_array_mut()
+                && let Some(at) = list.iter().position(|s| s == step)
+            {
+                list.remove(at);
+            }
+        }
+    }
+}
+
+/// The `judge` value in `signals.json` and in the ticket when no judge answered the start judgment.
+pub(crate) const UNAVAILABLE_JUDGE: &str = "unavailable";
 
 pub(crate) fn ticket_shape(dir: &Path, st: &RunState) -> Result<String, Refusal> {
     let mut ticket = json!({
@@ -1381,7 +1493,17 @@ pub(crate) fn ticket_shape(dir: &Path, st: &RunState) -> Result<String, Refusal>
         "tests": {"required": true, "skipReason": null},
         "links": {"issue": null, "stack": {"parent": null}}
     });
+    let mut retractable = Vec::new();
     if let Some(run) = load(dir)? {
+        retractable = run
+            .signals
+            .iter()
+            .filter(|signal| {
+                adlc_signals::retract::RETRACTABLE.contains(&signal.id)
+                    && adlc_signals::retract::from_judgment(signal)
+            })
+            .map(|signal| signal.id.as_str())
+            .collect();
         if let Some(parent) = &run.stack_parent {
             ticket["links"]["stack"]["parent"] = json!(parent);
         }
@@ -1402,10 +1524,16 @@ pub(crate) fn ticket_shape(dir: &Path, st: &RunState) -> Result<String, Refusal>
     }
     // Keep schema first so the inline shape is easy to find.
     let compact = ticket.to_string();
-    Ok(readable_shape(&format!(
-        r#"{{"schema":"adlc.ticket/1",{}"#,
-        &compact[1..]
-    )))
+    let shape = readable_shape(&format!(r#"{{"schema":"adlc.ticket/1",{}"#, &compact[1..]));
+    Ok(if retractable.is_empty() {
+        shape
+    } else {
+        // Name only the signals that this run can retract (§5, "Retracting a judgment signal").
+        format!(
+            "{shape}\nRetractable if code disproves: {}. Then drop from signals; add \"retractions\":[{{\"id\":\"<signal>\",\"reason\":\"<why>\"}}].",
+            retractable.join(", ")
+        )
+    })
 }
 
 /// The shape's own placeholder text, which keeps plain spaces.
@@ -1576,7 +1704,10 @@ pub(crate) fn start(
         start_head,
         signals,
         derived,
+        judge: ((judge_request || judge_diff) && route.is_none() && harness.is_none())
+            .then(|| UNAVAILABLE_JUDGE.to_string()),
         start_judge,
+        retracted: vec![],
         stack_parent,
     };
     crate::engine::check_start_git_deadline(adlc_evidence::git_deadline().is_some())?;
@@ -2340,8 +2471,9 @@ pub(crate) fn after_with_eval(
         .ok()
         .and_then(|s| serde_json::from_slice(&s).ok())
         .unwrap_or(Value::Null);
+    // The ticket echoes the run's own signals back. Only an entry that differs is a planner hint.
     added.extend(adlc_signals::planner_signals(
-        &ticket["signals"],
+        &adlc_signals::retract::fresh_hints(&ticket["signals"], &run.signals, &run.retracted),
         &run.signals,
     ));
     added.extend(adlc_signals::plan_rules(&question_ids, &[]));
@@ -2365,8 +2497,9 @@ pub(crate) fn after_with_eval(
             .iter()
             .position(|id| matches!(id.as_str(), "premortem" | "test-first" | "build"))
         && table.index_of("plan-approval").is_some()
-        && crate::planning::covered_plan(&repo.top, &st.run)
-            .is_ok_and(|plan| plan.changed_tests.is_some() || plan.outside_states.is_some())
+        && (retracted_now(&run)
+            || crate::planning::covered_plan(&repo.top, &st.run)
+                .is_ok_and(|plan| plan.changed_tests.is_some() || plan.outside_states.is_some()))
     {
         derived.steps.insert(at, "plan-approval".into());
     }
@@ -2438,6 +2571,7 @@ pub(crate) fn after_with_eval(
         let fields = run_fields(&run, st, Some(&baseline));
         let steps: Vec<String> =
             serde_json::from_value(fields["steps"].clone()).map_err(failure)?;
+        allow_retracted(&mut baseline, &run, &steps);
         let written = adlc_ticket::set_run_fields(
             &repo
                 .top

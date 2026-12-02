@@ -197,7 +197,7 @@ fn contract_states_the_review_eval() {
         assert!(eval.contains(text), "Review eval must say {text}");
     }
     let verb = section(&contract, "#### Review eval: `adlc-next review-eval`");
-    assert!(verb.contains("`--max-cost` to 2.00 US dollars"));
+    assert!(verb.contains("to 2.00 US dollars without it"));
     for (path, test) in [
         (
             "crates/adlc-review/tests/review_eval.rs",
@@ -214,6 +214,53 @@ fn contract_states_the_review_eval() {
         (
             ".github/workflows/review-eval.yml",
             "secrets.AI_GATEWAY_API_KEY",
+        ),
+    ] {
+        let text = fs::read_to_string(root.join(path)).unwrap();
+        assert!(text.contains(test), "{path} must keep {test}");
+    }
+}
+
+#[test]
+fn contract_states_the_review_eval_in_runs_and_the_gate() {
+    let root = vectors::repo_root();
+    let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
+    let run = section(&contract, "#### Review eval in a run");
+    for text in [
+        "A `REVIEW.md` is a trust root (§5).",
+        "one `review-eval` evidence entry",
+        "`block` and `needs-owner` hand the step to the owner",
+        "`partial` refuses the step and records nothing.",
+        "`review.evalMaxCost`",
+    ] {
+        assert!(run.contains(text), "Review eval in a run must say {text}");
+    }
+    let gate = section(&contract, "#### Team rule changes");
+    for text in [
+        "`review-eval` evidence passed",
+        "its `outcome` is `pass` or `warn`",
+    ] {
+        assert!(gate.contains(text), "Team rule changes must say {text}");
+    }
+    assert!(contract.contains("`**/REVIEW.md`"));
+    let vectors = fs::read_to_string(root.join("conformance/vectors/signals/rules.jsonl")).unwrap();
+    assert!(vectors.contains("\"id\":\"signals.tr.review-rules\""));
+    for (path, test) in [
+        (
+            "crates/adlc-gate/tests/gate.rs",
+            "fn a_change_to_team_rules_needs_a_passing_review_eval_on_its_review()",
+        ),
+        (
+            "crates/adlc-review/tests/review_eval.rs",
+            "fn a_blocked_eval_in_a_run_goes_to_the_owner()",
+        ),
+        (
+            "crates/adlc-review/tests/review_eval.rs",
+            "fn a_run_review_records_the_eval_of_a_rule_change()",
+        ),
+        (
+            "crates/adlc-review/tests/review_eval.rs",
+            "fn a_capped_eval_in_a_run_refuses_and_names_the_cap_setting()",
         ),
     ] {
         let text = fs::read_to_string(root.join(path)).unwrap();
