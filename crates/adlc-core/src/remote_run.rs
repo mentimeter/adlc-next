@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 pub(crate) const KIND: &str = "remote-run";
+const BOUND: &str = "What the click does (checked again before it acts):";
 const PARAMS: [&str; 5] = ["run", "action", "question", "answer", "commonDir"];
 const ANSWER_LIMIT: usize = 2000;
 
@@ -52,6 +53,25 @@ impl Action {
             Self::Retry => "retry",
         }
     }
+}
+
+/// Shows text on one line: line breaks and other control characters become escapes.
+fn one_line(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' => shown.push_str("\\n"),
+            '\r' => shown.push_str("\\r"),
+            '\t' => shown.push_str("\\t"),
+            c if c.is_control()
+                || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}') =>
+            {
+                shown.push_str(&format!("\\u{{{:04X}}}", u32::from(c)));
+            }
+            c => shown.push(c),
+        }
+    }
+    shown
 }
 
 fn refused(code: &'static str, message: impl Into<String>, next: impl Into<String>) -> Refusal {
@@ -344,23 +364,38 @@ pub(crate) fn request(
         || "(no worktree has this branch)".to_string(),
         |target| target.top.display().to_string(),
     );
+    // Agent-written text (reason, request, question, options, answer) stays on one
+    // line each, so it cannot draw a fake field. The reason comes first; the
+    // bound facts follow under a fixed header.
     let mut detail = format!(
-        "Run: {}\nRepository: {}\nBranch: {branch}\nWorktree: {folder}\nStep: {step}\nWaiting for: {}\nRequest: {}\nHolder chat: {}\n",
+        "Reason: {}\n\n{BOUND}\nAction: {}\nRun: {}\nIssue: {}\nRepository: {}\nBranch: {branch}\nWorktree: {folder}\nStep: {step}\nWaiting for: {}\nRequest: {}\nHolder chat: {}\n",
+        one_line(reason),
+        parsed.action.as_str(),
         st.run,
+        one_line(
+            st.named_issue
+                .as_ref()
+                .map_or("(none saved)", |issue| issue.reference.as_str())
+        ),
         repo.common_dir.display(),
         waiting.as_str().unwrap_or("(unknown)"),
-        st.request,
-        st.session,
+        one_line(&st.request),
+        one_line(&st.session),
     );
     if let Some(question) = question {
         detail.push_str(&format!(
             "Question {}: {}\nOptions: {}\n",
             question.id,
-            question.text,
+            one_line(&question.text),
             if question.options.is_empty() {
                 "(free text)".to_string()
             } else {
-                question.options.join(" | ")
+                question
+                    .options
+                    .iter()
+                    .map(|option| one_line(option))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
             }
         ));
     }
@@ -375,7 +410,7 @@ pub(crate) fn request(
             "Do not answer",
             format!(
                 "Answer: {}\nThe core records this answer as yours. The holder chat continues the run.",
-                answer.as_deref().unwrap_or_default()
+                one_line(answer.as_deref().unwrap_or_default())
             ),
         ),
         Action::Retry => (
@@ -386,7 +421,7 @@ pub(crate) fn request(
         ),
     };
     detail.push_str(&format!(
-        "Reason: {reason}\n{effect}\nThis page acts once, only for this chat. It does not move the run to this chat."
+        "{effect}\nThis page acts once, only for this chat. It does not move the run to this chat."
     ));
     let mut canonical = json!({"run": st.run, "action": parsed.action.as_str()});
     if let Some(question) = question {
@@ -441,18 +476,29 @@ fn recheck(
     {
         return Err(stale());
     }
+    // Look for the worktree again under the lock: a worktree added, moved or
+    // removed since the page was answered makes the page stale.
+    let current = worktree(repo, st).map_err(|_| stale())?;
+    if current.as_ref().map(|w| &w.top) != target.map(|w| &w.top) {
+        return Err(stale());
+    }
     crate::confirm::check_generation(repo, pending)
 }
 
 /// Acts on a confirmed page, once. The confirmation record is already removed.
 pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusal> {
+    // The serving process refuses confirm in eval mode; check here too, so the
+    // action does not depend on how the page answer arrived.
+    if crate::eval::process_env().is_some() {
+        return Err(crate::approve::eval_refusal());
+    }
     let parsed = parse(&pending["params"]).map_err(|_| stale())?;
     let st = state::load(&repo.common_dir, parsed.run)?;
     let target = worktree(repo, &st).map_err(|_| stale())?;
     let dir = state::run_dir(&repo.common_dir, parsed.run);
+    // The snapshot binds the holder, so the logged holder is the one the action keeps.
     let request = |op: &str| {
-        let mut request =
-            json!({"op":op,"session":answerer,"run":parsed.run,"source":"remote-page","kind":KIND});
+        let mut request = json!({"op":op,"session":answerer,"holder":st.session,"run":parsed.run,"source":"remote-page","kind":KIND});
         if let Some(question) = parsed.question {
             request["question"] = json!(question);
         }
@@ -504,7 +550,7 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
             parsed.run
         ),
         _ if scheduled => format!(
-            "The owner's {} is recorded in run {}. The holder chat {holder} has a scheduled wake and continues then. To continue sooner, send any message in that chat. Do not call next for this run here: it would move the run to this chat.",
+            "The owner's {} is recorded in run {}. A wake is scheduled for the holder chat {holder}; it may continue then. To continue now, send any message in that chat. Do not call next for this run here: it would move the run to this chat.",
             parsed.action.as_str(),
             parsed.run
         ),

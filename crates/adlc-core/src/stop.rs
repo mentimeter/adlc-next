@@ -208,6 +208,9 @@ pub(crate) fn stop_confirmed(
         reply["restoredMutant"] = json!(file);
     }
     let mut request = json!({"op":"stop","session":session,"run":st.run,"source":source});
+    if source == "remote-page" {
+        request["holder"] = json!(st.session);
+    }
     if let Some(words) = words {
         request["words"] = json!(words);
     }

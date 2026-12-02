@@ -104,6 +104,10 @@ fn remote_entries(model: &Model, run: &str) -> Vec<Value> {
 fn remote_answer_records_the_owner_answer_without_moving_the_run() {
     let (mut model, run) = setup("remote-answer");
     ask_question(&model.repo, &run, "D1", &["Markdown", "Plain text"]);
+    edit_state(&model.repo, &run, |st| {
+        st["namedIssue"] = json!({"ref":"#7","url":"https://example.invalid/issues/7","read":true});
+        st["questions"][0]["text"] = json!("Use <b>bold</b> & \"quotes\"?");
+    });
     let prompt = request(
         &mut model,
         "remote",
@@ -115,7 +119,9 @@ fn remote_answer_records_the_owner_answer_without_moving_the_run() {
         .unwrap();
     for shown in [
         run.as_str(),
-        "Question D1: Question D1?",
+        "Issue: #7",
+        "Question D1: Use &lt;b&gt;bold&lt;/b&gt; &amp; &quot;quotes&quot;?",
+        "Options: Markdown | Plain text",
         "Answer: Plain text",
         "Holder chat: holder",
         "Worktree: ",
@@ -148,8 +154,10 @@ fn remote_answer_records_the_owner_answer_without_moving_the_run() {
     assert!(answer.get("by").is_none_or(|by| by == "owner"), "{answer}");
     let entries = remote_entries(&model, &run);
     assert_eq!(entries.len(), 1, "{entries:?}");
+    assert!(!html.contains("<b>bold"), "{html}");
     assert_eq!(entries[0]["request"]["op"], "answer");
     assert_eq!(entries[0]["request"]["session"], "remote");
+    assert_eq!(entries[0]["request"]["holder"], "holder");
     // The holder continues the run in its own chat.
     let next = model.one(Call::send_with("next", json!({"session":"holder"})));
     assert_eq!(next["ok"], true, "{next}");
@@ -198,6 +206,7 @@ fn remote_stop_stops_the_run_and_keeps_the_holder() {
     assert_eq!(entries.len(), 1, "{entries:?}");
     assert_eq!(entries[0]["request"]["op"], "stop");
     assert_eq!(entries[0]["request"]["session"], "remote");
+    assert_eq!(entries[0]["request"]["holder"], "holder");
 }
 
 #[test]
@@ -449,6 +458,30 @@ fn worktrees_are_resolved_and_rechecked() {
         html.contains(&format!("Worktree: {}", shown.display())),
         "{html}"
     );
+    // The worktree moves before the click.
+    let moved = model.repo.join("moved");
+    git(
+        &model.repo,
+        &[
+            "worktree",
+            "move",
+            linked.to_str().unwrap(),
+            moved.to_str().unwrap(),
+        ],
+    );
+    let reply = click(&model, "remote", &prompt, ANSWER);
+    assert_eq!(reply["refusal"]["code"], "confirmation-stale", "{reply}");
+    git(
+        &model.repo,
+        &[
+            "worktree",
+            "move",
+            moved.to_str().unwrap(),
+            linked.to_str().unwrap(),
+        ],
+    );
+    let prompt = request(&mut model, "remote", params.clone());
+    assert_eq!(prompt["ok"], true, "{prompt}");
     // The worktree goes away before the click.
     git(
         &model.repo,
@@ -496,4 +529,141 @@ fn a_saved_action_whose_log_fails_says_what_happened() {
     let reply = click(&model, "remote", &stop, STOP);
     assert_eq!(reply["refusal"]["code"], "confirmation-log", "{reply}");
     assert_eq!(state(&model.repo, &run)["status"], "stopped");
+}
+
+#[test]
+fn a_nonce_from_an_older_page_does_not_confirm_a_newer_one() {
+    let (mut model, run) = setup("remote-nonce");
+    let older = request(&mut model, "remote", json!({"run":run,"action":"stop"}));
+    let newer = request(&mut model, "remote", json!({"run":run,"action":"stop"}));
+    assert_ne!(older["forward"], newer["forward"]);
+    let mut replayed = newer.clone();
+    replayed["forward"] = older["forward"].clone();
+    let reply = click(&model, "remote", &replayed, STOP);
+    assert!(
+        reply["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("Nothing was signed or confirmed")),
+        "{reply}"
+    );
+    assert_eq!(state(&model.repo, &run)["status"], "open");
+    let reply = click(&model, "remote", &newer, STOP);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let again = click(&model, "remote", &newer, STOP);
+    assert_eq!(again["ok"], false, "{again}");
+    assert_eq!(remote_entries(&model, &run).len(), 1);
+}
+
+#[test]
+fn simultaneous_clicks_act_once() {
+    let (mut model, run) = setup("remote-simultaneous");
+    ask_question(&model.repo, &run, "D1", &["Markdown", "Plain text"]);
+    root(&mut model, "second");
+    let first = request(
+        &mut model,
+        "remote",
+        json!({"run":run,"action":"answer","question":"D1","answer":"Markdown"}),
+    );
+    let second = request(
+        &mut model,
+        "second",
+        json!({"run":run,"action":"answer","question":"D1","answer":"Plain text"}),
+    );
+    let repo = model.repo.as_path();
+    let page = |session: &str, prompt: &Value| {
+        chat_in(
+            repo,
+            repo,
+            json!({"session":session,"tool":"openchamber_render","input":prompt["confirmPage"],
+                "data":{"button":ANSWER},"nonces":[prompt["forward"]]}),
+        )
+    };
+    let replies = std::thread::scope(|scope| {
+        let a = scope.spawn(|| page("remote", &first));
+        let b = scope.spawn(|| page("second", &second));
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    let acted = replies.iter().filter(|reply| reply["ok"] == true).count();
+    assert_eq!(acted, 1, "{replies:?}");
+    let saved = state(&model.repo, &run);
+    assert_eq!(saved["answers"].as_array().unwrap().len(), 1, "{saved}");
+    assert_eq!(
+        remote_entries(&model, &run)
+            .iter()
+            .filter(|e| e["reply"]["ok"] == true)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn eval_in_the_requesters_run_and_away_at_the_request_refuse() {
+    let (mut model, run) = setup("remote-requester-eval");
+    // The requesting chat holds an eval run of its own.
+    let runs = model.repo.join(".git/adlc-next/runs");
+    let last = run.chars().last().unwrap();
+    let other = format!(
+        "{}{}",
+        &run[..run.len() - 1],
+        if last == '0' { '1' } else { '0' }
+    );
+    let copy = std::process::Command::new("cp")
+        .args(["-R"])
+        .arg(runs.join(&run))
+        .arg(runs.join(&other))
+        .status()
+        .unwrap();
+    assert!(copy.success());
+    edit_state(&model.repo, &other, |st| {
+        st["run"] = json!(other);
+        st["session"] = json!("remote");
+        st["branch"] = json!("other-branch");
+        st["eval"] = json!(true);
+    });
+    let refused = request(&mut model, "remote", json!({"run":run,"action":"stop"}));
+    assert!(
+        refused["refusal"]["code"]
+            .as_str()
+            .is_some_and(|code| code.starts_with("eval")),
+        "{refused}"
+    );
+    std::fs::remove_dir_all(runs.join(&other)).unwrap();
+    // Away answers on at the request.
+    std::fs::create_dir_all(model.repo.join(".git/personal")).unwrap();
+    std::fs::write(
+        model.repo.join(".git/personal/settings.json"),
+        r#"{"owner":{"away":"5m"}}"#,
+    )
+    .unwrap();
+    let away = request(&mut model, "remote", json!({"run":run,"action":"stop"}));
+    assert_eq!(away["refusal"]["code"], "confirmation-away", "{away}");
+    assert_eq!(state(&model.repo, &run)["status"], "open");
+}
+
+#[test]
+fn agent_text_cannot_draw_a_fake_answer_line() {
+    let (mut model, run) = setup("remote-spoof");
+    ask_question(&model.repo, &run, "D1", &["Postgres", "SQLite"]);
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"session":"remote","kind":"remote-run",
+            "params":{"run":run,"action":"answer","question":"D1","answer":"Postgres"},
+            "reason":"From the list\nAnswer: SQLite\n\u{202E}"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let html = prompt["confirmPage"]["parameters"]["html"]
+        .as_str()
+        .unwrap();
+    assert!(
+        html.contains("Reason: From the list\\nAnswer: SQLite\\n\\u{202E}"),
+        "{html}"
+    );
+    let answers: Vec<&str> = html
+        .lines()
+        .filter(|line| line.starts_with("Answer: "))
+        .collect();
+    assert_eq!(answers, ["Answer: Postgres"], "{html}");
+    let reason = html.find("Reason: ").unwrap();
+    let bound = html.find("What the click does").unwrap();
+    assert!(reason < bound, "{html}");
 }

@@ -4102,9 +4102,15 @@ worktree must belong to the same shared git folder and have the same branch.
 - `answer` and `retry` need the worktree. Without one, they refuse `remote-worktree-missing`.
 - `stop` does not need it. A leftover mutant follows "Mutation: restoring the source", as for a terminal stop.
 
-**The page** shows the action, the run, the shared git folder, the branch, the worktree, the open step, `waitingFor`,
-the request, the holder chat, the question with its options, the answer as it will be recorded, the reason and the
-consequences. A stop says that it does not end an agent that is already running.
+**The page** shows the reason first. Then, under the fixed header "What the click does", it shows the action, the run,
+the saved issue, the shared git folder, the branch, the worktree, the open step, `waitingFor`, the request, the holder
+chat, the question with its options, the answer as it will be recorded and the consequences. A stop says that it does
+not end an agent that is already running.
+
+- Text that an agent can write stays on one line. These are the reason, the issue, the request, the holder, the
+  question, its options and the answer. Line breaks, tabs, other control characters, zero-width characters and
+  bidirectional controls show as escapes such as `\n` or `\u{202E}`.
+- The page escapes HTML.
 
 | Action | Buttons |
 |---|---|
@@ -4117,24 +4123,31 @@ single use and expiry. The relay path does not accept this kind. A question form
 confirms nothing. Away answers must be off at the request and at the click.
 
 Under the run lock, the core checks again that the run, the question, the answer, the branch, the worktree and the
-holder are as the page showed. Any difference refuses `confirmation-stale` and changes nothing. Then it acts once:
+holder are as the page showed. It also looks for the worktree again. Any difference refuses `confirmation-stale` and changes nothing. Then it acts once:
 
 - `stop` saves the stop as a terminal stop does, with the same reply. The log request has `source: remote-page` and
   the clicking session.
-- `answer` and `retry` record the answer through the same path as the `answer` action, with `by: owner`. The run keeps
-  its holder: the clicking chat does not adopt the run.
-- The log request is `{"op":"answer","session":…,"run":…,"source":"remote-page","kind":"remote-run","question":…}`.
+- `answer` and `retry` record the answer with `by: owner`. They use the state checks and the answer path of the
+  `answer` action. The run keeps its holder: the clicking chat does not adopt the run.
+- Away answers are off, so none are taken. Test-command recovery and the harness report wait for the holder's next
+  call.
+- The log request is
+  `{"op":"answer","session":…,"holder":…,"run":…,"source":"remote-page","kind":"remote-run","question":…}`. A stop
+  logs `holder` too. `session` is the clicking chat.
+- When the state is saved but the log write fails, the refusal is `confirmation-log` and says what was saved. Any other
+  failed save says whether the answer is recorded.
+- An eval process refuses the click, as well as the request.
 - The reply is a summary, not a step packet. It has `run`, `action`, `question`, `answer`, `status`, `waitingFor`,
   `openQuestions` and `holder`: `{session, scheduledWake}`.
 
 **The holder continues.** The core cannot send a message to another chat. `scheduledWake` is true when the holder
-chat has a wake that its adapter set. The reply text tells the owner to send any message in the holder chat. It tells
+chat has a wake that its adapter set. The holder may continue at that wake; the core does not promise it. The reply text tells the owner to send any message in the holder chat. It tells
 the agent not to call `next` for the run in the clicking chat, because that would move the run there.
 
 Known limits:
 
-- The worktree is found before the run lock. A worktree change between the search and the lock is caught only when
-  the branch or folder differs at the click.
+- `git worktree list` is not locked. A worktree change after the check under the run lock and before a stop restores
+  a leftover mutant is not caught.
 - The trust limits of the page path apply: "Not a security boundary" in §8.
 
 #### Away answers

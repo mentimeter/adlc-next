@@ -1,8 +1,10 @@
 //! A confirmed remote answer or retry (contract §7.2, "Remote run actions").
 //!
 //! The owner clicked the core's page in a chat that may not hold the run. The
-//! answer goes through the same checks and the same `record_answer` path as the
-//! `answer` op, but the run keeps its holder: nothing here adopts the run.
+//! answer goes through the `answer` op's state checks and its `record_answer`
+//! path, but the run keeps its holder: nothing here adopts the run. Away answers
+//! are off (checked by the caller), so none are taken here. Test-command
+//! recovery and the harness report stay with the holder's next call.
 use super::{Engine, log_refused_before_save, notifier};
 use crate::git::Repo;
 use crate::refusal::Refusal;
@@ -92,7 +94,16 @@ impl Engine {
                     "Inspect the run state and log before taking further action.",
                 ));
             }
-            return Err(error);
+            let saved = state::load(&repo.common_dir, run).is_ok_and(|saved| saved_answer(&saved));
+            return Err(Refusal::new(
+                error.code,
+                format!(
+                    "{} The answer is {}.",
+                    error.message,
+                    if saved { "recorded" } else { "not recorded" }
+                ),
+                error.next,
+            ));
         }
         result?;
         let holder = st.session.clone();
