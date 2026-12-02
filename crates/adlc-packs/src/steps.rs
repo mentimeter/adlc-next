@@ -1441,6 +1441,7 @@ fn build_checked<'a>(
     let changed = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
     let selected = selected_test(ctx.top, if full { &[] } else { &changed.paths })?;
     crate::review_rerun::clear_reused(ctx.run_dir)?;
+    crate::static_overlap::clear(ctx.run_dir)?;
     // Frozen tests whose pack names a result format need per-test proof.
     let packs = manifest::builtin()?;
     let chosen = crate::config::test_results(ctx.top, packs)?;
@@ -1524,7 +1525,26 @@ fn build_checked<'a>(
     // too, so removing a Check cannot turn a broken Appendix into a pass.
     let before = changed.snapshot()?;
     let mut reruns = Reruns::new(ctx, &changed.paths)?;
-    let result = run_checks_with(ctx, "build", checks, Some(&mut reruns));
+    // Only build overlaps. A static-checks rerun of build runs its own checks next.
+    let overlap = if step == "build" {
+        overlap_checks(ctx, &changed.paths)
+    } else {
+        Vec::new()
+    };
+    let (result, passed) = std::thread::scope(|scope| {
+        let side = (!overlap.is_empty())
+            .then(|| scope.spawn(move || crate::trace::recording(|| run_overlap(ctx, overlap))));
+        let result = run_checks_with(ctx, "build", checks, Some(&mut reruns));
+        // Wait for the static commands too, so none outlives this check.
+        let passed = side.map_or_else(Vec::new, |side| match side.join() {
+            Ok((passed, trace)) => {
+                crate::trace::absorb_commands(trace);
+                passed
+            }
+            Err(_) => Vec::new(),
+        });
+        (result, passed)
+    });
     frozen.verify_at(ctx)?;
     if issues.is_empty() {
         let result = match result {
@@ -1553,6 +1573,7 @@ fn build_checked<'a>(
             crate::review_rerun::save_reused(ctx.run_dir, reused)?;
         }
         save_flaky(ctx, step, reruns.flaky)?;
+        crate::static_overlap::save(ctx.top, ctx.run_dir, &before, &passed)?;
         // Only the fresh post-command read may feed the following static checks.
         Ok((before, after))
     } else {
@@ -1564,6 +1585,72 @@ fn build_checked<'a>(
         Err(error)
     }
 }
+/// The shipped static commands for `paths` that their pack marks `besideTests`, with their
+/// check keys. Build runs them beside its tests (contract §11.1, "Static checks beside
+/// build's tests"). Such a command runs no project code and writes nothing. Any other
+/// command, such as one that compiles the project or one from config or a package script,
+/// waits for `static-checks`. A closed command gate is per thread, so a busy machine lock
+/// gives none. A plan that cannot be read gives none; `static-checks` reports it.
+fn overlap_checks(ctx: &Ctx, paths: &[String]) -> Vec<(CheckCommand, String)> {
+    if !command::commands_open() {
+        return Vec::new();
+    }
+    let Ok(base) = changes::base(ctx.run_dir) else {
+        return Vec::new();
+    };
+    let Ok(plan) = static_check_plan(ctx.top, &base, paths, false) else {
+        return Vec::new();
+    };
+    plan.checks
+        .into_iter()
+        .filter_map(|check| {
+            let CheckSource::Static {
+                pack,
+                shipped: true,
+                ..
+            } = &check.source
+            else {
+                return None;
+            };
+            let name = check.id.strip_prefix(&format!("{}-", pack.id))?;
+            let beside = pack
+                .static_checks
+                .iter()
+                .any(|shipped| shipped.id == name && shipped.beside_tests);
+            let key = format!("{}/{name}", pack.id);
+            beside.then_some((check, key))
+        })
+        .collect()
+}
+
+/// Run each overlapping static command once, as `static-checks` would, and keep the passes.
+/// A failure is not kept: `static-checks` runs that command again and reports it.
+fn run_overlap(
+    ctx: &Ctx,
+    checks: Vec<(CheckCommand, String)>,
+) -> Vec<crate::static_overlap::Passed> {
+    let mut passed = Vec::new();
+    for (check, key) in checks {
+        let Ok(ran) = check.run(ctx, "static-checks") else {
+            continue;
+        };
+        if !ran.passed() {
+            continue;
+        }
+        let CheckSource::Static { files, .. } = check.source else {
+            continue;
+        };
+        passed.push(crate::static_overlap::Passed {
+            check: key,
+            id: check.id,
+            command: check.command,
+            files,
+            ms: u64::try_from(ran.took.as_millis()).unwrap_or(u64::MAX),
+        });
+    }
+    passed
+}
+
 /// Remove the files that a check created at a pack's declared `checkOutputs` paths, and
 /// return the other changed paths. A declared path counts only when it was absent from
 /// `before` and from the base, and is now a regular file. Every other path still counts.
@@ -1991,6 +2078,7 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
         }
     }
     clear_flaky(ctx.run_dir)?;
+    crate::static_overlap::clear_reused(ctx.run_dir)?;
     let record_path = ctx.run_dir.join("static-checks.json");
     match std::fs::remove_file(&record_path) {
         Ok(()) => {}
@@ -2018,6 +2106,27 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
         (changed.snapshot()?, changed)
     };
     let mut plan = static_check_plan(ctx.top, &base, &changed.paths, false)?;
+    // A shipped command that passed beside build's tests on these files runs no second time.
+    let kept = crate::static_overlap::reusable(ctx.top, ctx.run_dir, &built)?;
+    let mut reused = Vec::new();
+    plan.checks.retain(|check| {
+        let CheckSource::Static {
+            shipped: true,
+            files,
+            ..
+        } = &check.source
+        else {
+            return true;
+        };
+        let Some(pass) = kept
+            .iter()
+            .find(|p| p.id == check.id && p.command == check.command && &p.files == files)
+        else {
+            return true;
+        };
+        reused.push(pass.clone());
+        false
+    });
     // The opt-in storybook pack runs only here, with the settings of the run base (§11.2).
     let stories = crate::storybook::at_base(ctx.top, &base)?.and_then(|settings| {
         let stories = crate::storybook::plan(ctx.top, &settings, &changed.paths);
@@ -2097,6 +2206,12 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
         return Err(code_changed("A static check", &paths));
     }
     result?;
+    if !reused.is_empty() {
+        let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+            .map_err(|e| PackError::new(e.message, e.next))?
+            .git_tree;
+        crate::static_overlap::save_reused(ctx.top, ctx.run_dir, &tree, &reused)?;
+    }
     let bytes = serde_json::to_vec(&plan.replaced).map_err(|e| {
         PackError::new(
             format!("Cannot encode static-checks.json: {e}."),

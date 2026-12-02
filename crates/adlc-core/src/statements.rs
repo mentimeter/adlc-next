@@ -929,6 +929,50 @@ fn record_reused_rerun(
     Ok(())
 }
 
+/// Name the static commands that `static-checks` reused from build's run beside its tests,
+/// with each one's time. The record counts only for the tree it names.
+fn record_reused_static(
+    repo: &Repo,
+    st: &RunState,
+    tree: &str,
+    evidence: &mut Vec<adlc_evidence::EvidenceRef>,
+    notices: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    let Some(reused) =
+        adlc_packs::static_overlap::reused(&state::run_dir(&repo.common_dir, &st.run))
+            .map_err(|e| Refusal::new("evidence", e.message, e.next))?
+    else {
+        return Ok(());
+    };
+    if reused["tree"] != tree {
+        return Ok(());
+    }
+    let bytes = serde_json::to_vec(&reused).map_err(|e| {
+        Refusal::new(
+            "evidence",
+            format!("Cannot encode the reused static checks: {e}."),
+            "Call done to rerun static checks.",
+        )
+    })?;
+    evidence.push(structured_evidence(
+        &repo.top,
+        &st.run,
+        adlc_packs::static_overlap::EVIDENCE,
+        &bytes,
+    )?);
+    let checks: Vec<String> = reused["checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|check| Some(format!("`{}`", check["check"].as_str()?)))
+        .collect();
+    notices.push(format!(
+        "Step `static-checks` reused the passing {} that ran beside build's tests on the same tree.",
+        checks.join(", ")
+    ));
+    Ok(())
+}
+
 /// Record the checked commit before advancing. A retry reuses the local statement
 /// after a failed push only while its subject and result are unchanged.
 pub(crate) fn record(
@@ -1121,6 +1165,7 @@ pub(crate) fn record(
     );
     if step == "static-checks" {
         record_replaced_checks(repo, st, &mut evidence, &mut notices)?;
+        record_reused_static(repo, st, &digest.git_tree, &mut evidence, &mut notices)?;
     }
     let full_after_review = matches!(step, "build" | "static-checks")
         && crate::signals::load(&state::run_dir(&repo.common_dir, &st.run))?.is_some_and(

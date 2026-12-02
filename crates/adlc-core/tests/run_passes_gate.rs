@@ -1659,6 +1659,76 @@ fn assert_replacement_evidence(run: &Run, expected: Value) {
 }
 
 #[test]
+fn static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time() {
+    if fixture::isolated(
+        "static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time",
+    ) {
+        return;
+    }
+    // `rust/format` stays shipped, so build runs it beside the test command.
+    let run = replacement_run(json!({"rust/clippy":"git --version"}));
+    let built = run.call(&["done"]);
+    assert_eq!(built["step"], "static-checks", "{built}");
+    let folder = run.repo.0.join(format!(".git/adlc-next/runs/{}", run.id));
+    let log = folder.join("output/static-checks/rust-format.log");
+    assert!(log.exists(), "build ran the shipped format check");
+    std::fs::remove_file(&log).unwrap();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(
+        !log.exists(),
+        "static-checks reused the pass and did not run the check again"
+    );
+    assert!(
+        reply["notice"].as_str().unwrap().contains(
+            "Step `static-checks` reused the passing `rust/format` that ran beside build's tests on the same tree."
+        ),
+        "{reply}"
+    );
+    let chain = run.chain();
+    let statement = &chain
+        .iter()
+        .find(|(_, st)| st.predicate.step == "static-checks")
+        .expect("passing static-checks statement")
+        .1;
+    assert_eq!(statement.predicate.result, StepResult::Pass);
+    let entry = statement
+        .predicate
+        .evidence
+        .iter()
+        .find(|entry| entry.name == "reused-static-checks")
+        .expect("reused-static-checks evidence");
+    let digest = entry.digest.strip_prefix("sha256:").unwrap();
+    let raw = git(
+        &run.repo.0,
+        &[
+            "show",
+            &format!(
+                "refs/adlc/evidence/{}/{}:sha256/{digest}",
+                adlc_evidence::shard(&run.id),
+                run.id
+            ),
+        ],
+    );
+    let stored: Value = serde_json::from_str(&raw).unwrap();
+    let tree = git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]);
+    assert_eq!(stored["schema"], "adlc.static-overlap/1");
+    assert_eq!(stored["step"], "build");
+    assert_eq!(stored["tree"], tree.trim());
+    assert!(
+        stored["configDigest"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
+    let checks = stored["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 1, "{stored}");
+    assert_eq!(checks[0]["check"], "rust/format");
+    assert_eq!(checks[0]["command"], "cargo fmt --check");
+    assert!(checks[0]["ms"].is_u64(), "{stored}");
+}
+
+#[test]
 fn replacement_identical_to_shipped_command_is_named() {
     if fixture::isolated("replacement_identical_to_shipped_command_is_named") {
         return;

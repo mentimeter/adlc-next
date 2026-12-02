@@ -16,6 +16,9 @@ pub struct StaticCheck {
     pub scripts: Vec<String>,
     pub lint: Option<String>,
     pub format: bool,
+    /// The shipped command runs no project code and writes nothing, so build may run it
+    /// beside its tests (contract §11.1, "Static checks beside build's tests").
+    pub beside_tests: bool,
     pub test_first: Option<TestFirstCheck>,
     pub(crate) nearest: Option<Nearest>,
 }
@@ -356,6 +359,12 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         }
         let test_first = check.get("testFirst");
         let format = check["kind"] == "format";
+        let beside_tests = check["besideTests"] == true;
+        if lint.is_some() && beside_tests {
+            return Err(error(format!(
+                "/staticChecks/{id}/besideTests: the core runs a lint check itself. Remove besideTests or use a command check."
+            )));
+        }
         if format && test_first.is_some() {
             return Err(error(format!(
                 "/staticChecks/{id}/testFirst: format checks already run at test-first. Remove testFirst."
@@ -405,6 +414,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             scripts: check.get("scripts").map(strings).unwrap_or_default(),
             lint: lint.map(String::from),
             format,
+            beside_tests,
             test_first: test_first.map(|opt| TestFirstCheck {
                 allow: opt.get("allow").map(strings).unwrap_or_default(),
                 refuse: opt.get("refuse").map(strings).unwrap_or_default(),

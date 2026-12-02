@@ -100,6 +100,7 @@
             "items": { "type": "string", "pattern": "^[A-Za-z0-9_.:][-A-Za-z0-9_.:]*$" }
           },
           "kind": { "enum": ["format"] },
+          "besideTests": { "const": true },
           "lint": { "type": "string", "minLength": 1 },
           "nearest": {
             "type": "object",

@@ -1265,7 +1265,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the tests are frozen | `behavior-change` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged, unless the owner confirmed a re-freeze | Any signal |
-| `static-checks` | Nothing | The language packs' static checks, adlc-lint and the checks of the active `storybook` pack (§11.2); after a pass, the active `visual-check` pack records its statement | Always |
+| `static-checks` | Nothing | The language packs' static checks, adlc-lint and the checks of the active `storybook` pack (§11.2); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs |
@@ -11122,7 +11122,7 @@ The manifest:
   "testFocusSkipMarkers": [".only", ".skip", ".fixme", ".skipIf", ".runIf", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
   "test": { "command": null, "results": null },
   "staticChecks": [
-    { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit", "scripts": ["typecheck:affected"] },
+    { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit", "scripts": ["typecheck:affected"], "besideTests": true },
     { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
   ],
   "syntaxCheck": "…",
@@ -11444,6 +11444,7 @@ evidence entry with these fields:
 
 - A static check names exactly one of `command` and `lint`.
 - A command check may set `"kind": "format"`. A lint check cannot.
+- A command check may set `"besideTests": true`. See "Static checks beside build's tests". A lint check cannot.
 - The core runs a `lint` check itself, with the pack's embedded rule data and grammars. A repository can replace it
   like any check. Its command label is `adlc-lint <file>`.
 - Static commands run without a shell. They split their words as checks do (§4).
@@ -11472,6 +11473,59 @@ Otherwise the core runs `command` from the root.
 
 The final `static-checks` step always runs `command`. A change in one package can break another package that uses
 it, and only the whole project shows that.
+
+#### Static checks beside build's tests
+
+The core runs some shipped static commands during `build`, at the same time as the test command and the done-when
+checks. Then `static-checks` does not run a command that passed again.
+
+- A pack marks such a check with `"besideTests": true`. The check must run no project code and write nothing. The
+  Rust pack marks `format`. The TypeScript pack marks `typecheck`.
+- Clippy is not marked. It compiles the project and runs its build scripts, which can change files, and it shares
+  cargo's build folder with the test command.
+- Only the shipped command runs beside the tests. A `.adlc/config.json` override and a package script can change
+  files, so they run only in `static-checks`, as usual. Lint checks and rule-pack checks also run only there.
+- Only the `build` step runs them. When `static-checks` runs build's checks again because the tree moved, it then runs
+  its own checks in sequence.
+- When another run holds the machine-wide lock, command starts are closed (§13). Then no static command runs beside
+  the tests.
+- The core waits for every static command before `build` replies. A failed static command does not refuse `build`.
+- The static commands use the time budget of `build`. Each one keeps its normal command limit.
+
+When `build` passes, the core keeps each static command that passed in `static-overlap.json` in the run's state folder.
+The file holds the check, its command, the changed files that it covered and its time. Each new `build` check removes
+the file first. A failed static command is not kept.
+
+`static-checks` reuses a kept pass only when all of these are true:
+
+- The changed files and their contents are the same as when `build` passed.
+- `.adlc/config.json` is the same.
+- The check runs the same command for the same files.
+
+Otherwise `static-checks` runs the command as usual. It always runs the other checks, the lint checks and the tree
+check.
+
+When `static-checks` reuses a pass, its statement carries one `reused-static-checks` evidence entry with these fields:
+
+| Field | Value |
+| --- | --- |
+| `schema` | `adlc.static-overlap/1` |
+| `step` | `build`, the step that ran the commands |
+| `tree` | The tree the commands ran on |
+| `configDigest` | The SHA-256 digest of `.adlc/config.json`, or `none` |
+| `checks` | For each reused check: `check`, `command` and `ms`, its time in milliseconds |
+
+A `static-checks` statement that reuses no pass has no entry, so its bytes stay the same. The `build` log line lists
+each static command in `commands` with kind `static` (§13, "Timing in the log").
+These tests pin the rules:
+
+- [`static_overlap.rs`](../crates/adlc-packs/tests/static_overlap.rs) pins the overlap and the reuse.
+- `only_checks_that_run_no_project_code_run_beside_tests` in [`manifest.rs`](../crates/adlc-packs/tests/manifest.rs)
+  pins the marked checks.
+- `static_checks_retest_code_changed_by_a_static_command` in [`steps.rs`](../crates/adlc-packs/tests/steps.rs) pins
+  that a build script that Clippy runs is still reported by `static-checks`.
+- `static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time` in
+  [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs) pins the evidence entry.
 
 #### Check outputs
 
@@ -13528,6 +13582,8 @@ A confirmed terminal stop appends this line, with the stop reply from §7.1:
 
 - Dropping a frozen path or replacing its hash refuses the check.
 - Replacing a build cache cannot skip build checks for a different tree.
+- `static-overlap.json` is a cache of the same kind. A kept pass can skip a static command only for the same files
+  and config (§11.1, "Static checks beside build's tests").
 
 `check-outputs.jsonl` lists the check outputs that the core removed (§11.1, "Check outputs"). It is a record for
 people, not statement evidence, and no check reads it.
