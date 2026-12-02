@@ -439,8 +439,8 @@ fn a_forged_or_wrong_run_decision_is_refused_and_the_owner_approves_from_another
         Some(adlc_evidence::ApprovalSource::Remote)
     );
     let evidence = statement["predicate"]["evidence"].as_array().unwrap();
-    assert_eq!(evidence.len(), 3, "{statement}");
-    assert_eq!(evidence[2]["name"], "remote-decision");
+    assert_eq!(evidence.len(), 4, "{statement}");
+    assert_eq!(evidence[3]["name"], "remote-decision");
     assert!(
         model
             .log(&run)
