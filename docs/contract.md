@@ -8731,6 +8731,10 @@ the harness is unknown. This happens when the session-start hook did not run in 
 - The `agent` entry of `dispatch.unmapped`, when there is one, takes the same `reason` and `next`.
 - A refusal, and a reply outside Claude Code, have no `harnessUnknown`.
 
+The `harness:` line, the `claude-code-session:` line and `harnessUnknown` only inform. The agent's shell can set
+`CLAUDECODE`, `OPENCODE`, `OPENCHAMBER_RUNTIME` and `CLAUDE_CODE_SESSION_ID`. So no gate, guard, grant, eval check or
+step decision reads these variables, and none of them changes what the core allows.
+
 #### Chat approval
 
 `approvalPrompt` means that the adapter gives every completed `question` call to `adlc-next approve --chat`. The call

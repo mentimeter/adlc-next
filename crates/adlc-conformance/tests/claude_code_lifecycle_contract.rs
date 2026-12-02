@@ -60,6 +60,8 @@ fn contract_states_the_harness_and_session_lines_of_doctor() {
         "doctor never writes a record.",
         "An `ok` reply gets `harnessUnknown`, an object with `reason` and `next`.",
         "The `agent` entry of `dispatch.unmapped`, when there is one, takes the same `reason` and `next`.",
+        "`harnessUnknown` only inform.",
+        "So no gate, guard, grant, eval check or\nstep decision reads these variables",
     ] {
         assert!(
             section.contains(text),
