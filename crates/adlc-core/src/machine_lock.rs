@@ -217,7 +217,7 @@ impl Slot {
             let result = crate::timing::machine_wait(|| {
                 acquire(&self.dir, &self.holder, cap, &mut |text| {
                     if let Some(note) = note {
-                        write_note(note, text);
+                        write_wait_note(note, text);
                     }
                 })
             });
@@ -252,7 +252,7 @@ impl Slot {
 
 const WAIT_NOTE: &str = "machine-wait.json";
 
-fn write_note(path: &Path, text: &str) {
+fn write_wait_note(path: &Path, text: &str) {
     let note = serde_json::json!({"since": crate::engine::now_millis(), "holder": text});
     let _ = std::fs::write(path, note.to_string());
 }
