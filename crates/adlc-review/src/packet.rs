@@ -96,6 +96,9 @@ pub struct Packet {
     pub spec: String,
     pub ticket: String,
     pub guides: BTreeMap<String, String>,
+    /// Rule files and imports that were skipped, one line each.
+    #[serde(default, rename = "ruleNotices", skip_serializing_if = "Vec::is_empty")]
+    pub rule_notices: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub review_findings: Vec<crate::findings::Finding>,
     #[serde(default, skip_serializing_if = "Lint::is_empty")]
@@ -567,7 +570,7 @@ impl Packet {
     ) -> Result<Self> {
         let mut files = vec![];
         let mut lint_files = vec![];
-        let mut guide_paths = BTreeSet::new();
+        let mut guide_paths = vec![];
         let paths = snapshot::paths(top, from, to)?;
         let generated = adlc_signals::generated_paths(top, base, &paths);
         for path in paths {
@@ -612,22 +615,9 @@ impl Packet {
                 changed_lines: lines,
                 diff: scrub(&diff),
             });
-            for parent in Path::new(&path).ancestors().skip(1) {
-                guide_paths.insert(
-                    parent
-                        .join("REVIEW.md")
-                        .to_string_lossy()
-                        .replace('\\', "/"),
-                );
-            }
+            guide_paths.push(path);
         }
-        let mut guides = BTreeMap::new();
-        for path in guide_paths {
-            check_path(&path)?;
-            if let Some(text) = base_text(top, base, &path)? {
-                guides.insert(path, scrub(&text));
-            }
-        }
+        let rules = crate::rules::read(top, base, &crate::rules::governing(&guide_paths))?;
         let document = |name| -> Result<String> {
             let path = format!(".adlc/changes/{run}/{name}");
             let text = match base_text(top, base, &path)? {
@@ -655,7 +645,8 @@ impl Packet {
             flaky_tests: vec![],
             spec: document("spec.md")?,
             ticket: document("ticket.json")?,
-            guides,
+            guides: rules.guides,
+            rule_notices: rules.notices,
             review_findings: vec![],
             lint,
         })

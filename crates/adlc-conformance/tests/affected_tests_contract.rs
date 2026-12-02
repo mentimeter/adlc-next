@@ -21,6 +21,7 @@ const SPEC: &str = "# Remove the legacy rows flag
 
 ## Intent
 Remove the `--legacy-rows` flag. Rows always use the new layout.
+Keep the `--session` flag and `--json` output, as set in `schema.rs` and `contract.md`.
 
 ## Done when
 The tool refuses the `--legacy-rows` flag.
@@ -59,7 +60,7 @@ fn start(bin: &Path) -> (fixture::Repo, Serve, String, Stub) {
     );
     repo.commit(
         "tests/other.rs",
-        "#[test]\nfn other() {\n    assert!(!rows::legacy(&[]));\n}\n",
+        "#[test]\nfn other() {\n    let session = \"json schema contract\";\n    assert!(!rows::legacy(&[]));\n}\n",
     );
     repo.commit(
         ".adlc/config.json",
@@ -149,6 +150,7 @@ pub fn run_affected_tests_contract(bin: &Path) {
         "{refused}"
     );
     assert!(message.contains("hint, not proof"), "{refused}");
+    // `tests/other.rs` holds only common words that the spec uses as flags and file names.
     assert!(!message.contains("tests/other.rs"), "{refused}");
     let next = refused["refusal"]["next"].as_str().unwrap();
     assert!(next.contains("## Changed tests"), "{refused}");

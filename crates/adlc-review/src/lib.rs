@@ -5,6 +5,7 @@ pub mod findings;
 pub mod fix;
 pub mod packet;
 pub mod reviewers;
+pub mod rules;
 pub mod run;
 pub mod scrub;
 pub mod snapshot;

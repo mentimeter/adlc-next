@@ -175,6 +175,7 @@ mod tests {
                             template: &template,
                             context: "",
                             title_rule,
+                            rules: "",
                         },
                     );
                     if !source_template.contains("{request}") {

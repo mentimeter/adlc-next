@@ -793,6 +793,34 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "review/team-rules.jsonl",
+        id_prefix: "team-rules.",
+        fields: &[
+            req("base", Ty::Obj),
+            opt("baseSymlinks", Ty::Obj),
+            opt("branch", Ty::Obj),
+            opt("worktree", Ty::Obj),
+            req("changed", Ty::StrList),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for key in ["base", "baseSymlinks", "branch", "worktree"] {
+                for text in v[key].as_object().into_iter().flatten().map(|(_, t)| t) {
+                    check_type(text, Ty::Str)?;
+                }
+            }
+            check_fields(
+                &v["expect"],
+                &[req("guides", Ty::Obj), req("notices", Ty::StrList)],
+                "expect",
+            )?;
+            for text in v["expect"]["guides"].as_object().into_iter().flatten() {
+                check_type(text.1, Ty::Str)?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "review/reviewers.jsonl",
         id_prefix: "reviewers.",
         fields: &[

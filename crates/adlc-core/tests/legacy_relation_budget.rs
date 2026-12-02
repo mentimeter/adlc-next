@@ -213,7 +213,7 @@ impl IssueTools {
         }
         support::write_executable(
             &dir.join("gh"),
-            "#!/bin/sh\nprintf '%s\\n' '{\"number\":123,\"title\":\"Synthetic issue\",\"url\":\"https://github.com/example/project/issues/123\",\"body\":\"A note\",\"comments\":[]}'\n",
+            "#!/bin/sh\nif [ \"$1\" != api ]; then exit 1; fi\ncase \"$2\" in\n*/comments*) printf '%s\\n' '[]' ;;\n*) printf '%s\\n' '{\"number\":123,\"title\":\"Synthetic issue\",\"html_url\":\"https://github.com/example/project/issues/123\",\"body\":\"A note\"}' ;;\nesac\n",
             0o755,
         );
         Self(dir)
