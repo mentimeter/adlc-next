@@ -2020,6 +2020,21 @@ of output for this. The core reads only the current command's captured output. U
 `syntaxCheck`. `reported_assertions_skip_classification_but_build_failures_do_not` in
 [`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs) pins this.
 
+Each mutant that ran records `syntaxCheck`, so the evidence shows whether the check ran. Mutants that did not run, such
+as `invalid` ones, have no `syntaxCheck` field.
+
+| `syntaxCheck.status` | Meaning |
+|---|---|
+| `not-run` | The tests passed or reported a test failure, so the core did not need the check |
+| `pass` | The tests failed without a reported test failure, and the check passed |
+| `fail` | The check failed or timed out |
+
+A `fail` also holds `syntaxCheck.reason`. It is the first non-empty output line of the check without colour codes, cut to
+200 characters. A check that timed out has the reason `timed out`. Other statuses have no `reason`. A resumed `done` call
+keeps the saved value. `syntax_check_is_recorded_for_each_mutant_that_ran` in
+[`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs) and the
+[`syntax-check-recorded-per-mutant` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pin this.
+
 The core counts `unviable` separately, not as a fault that tests caught. Only unexplained survivors block a completed
 mutation step. The Rust [`type-error-is-unviable` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pins that
 distinction.

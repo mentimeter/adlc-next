@@ -1,6 +1,6 @@
 mod support;
 use adlc_conformance::fixture::Scratch;
-use adlc_mutator::{MutatorError, RunResult, Runner, TestFile};
+use adlc_mutator::{MutatorError, RunResult, Runner, SyntaxCheck, TestFile};
 use std::{
     path::PathBuf,
     time::{Duration, Instant, SystemTime},
@@ -15,8 +15,12 @@ struct Fake {
     timeouts: Vec<Duration>,
     exhaust_deadline: Option<Instant>,
     killing_file: Option<TestFile>,
+    syntax_check: Option<SyntaxCheck>,
 }
 impl Runner for Fake {
+    fn take_syntax_check(&mut self) -> Option<SyntaxCheck> {
+        self.syntax_check.clone()
+    }
     fn take_killing_file(&mut self) -> Option<TestFile> {
         self.killing_file.clone()
     }
@@ -69,6 +73,7 @@ fn setup(label: &str) -> (Scratch, Vec<adlc_mutator::Mutant>, Vec<u8>, Fake) {
         timeouts: Vec::new(),
         exhaust_deadline: None,
         killing_file: None,
+        syntax_check: None,
     };
     (scratch, mutants, source, runner)
 }
@@ -725,4 +730,47 @@ fn pending_classifies_a_journal_without_changing_any_file() {
             .leftover,
         Leftover::BadBackup
     );
+}
+
+#[test]
+fn syntax_check_is_recorded_for_each_mutant_that_ran() {
+    for (result, outcome, check, expected) in [
+        (
+            RunResult::Passed,
+            "survived",
+            None,
+            serde_json::json!({"status":"not-run"}),
+        ),
+        (
+            RunResult::Failed,
+            "killed",
+            Some(SyntaxCheck::pass()),
+            serde_json::json!({"status":"pass"}),
+        ),
+        (
+            RunResult::Unviable,
+            "unviable",
+            Some(SyntaxCheck::fail("error: expected `;`")),
+            serde_json::json!({"status":"fail","reason":"error: expected `;`"}),
+        ),
+    ] {
+        let (s, mut mutants, _, mut runner) = setup(&format!("syntax-check-{outcome}"));
+        mutants.truncate(1);
+        runner.result = result;
+        runner.syntax_check = check;
+        adlc_mutator::run(
+            &s.path,
+            &s.path.join("state"),
+            &mut mutants,
+            Instant::now() + Duration::from_secs(3600),
+            Duration::from_secs(1),
+            &mut runner,
+        )
+        .unwrap();
+        assert_eq!(mutants[0].outcome, outcome);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(s.path.join("state/result.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved["mutants"][0]["syntaxCheck"], expected, "{outcome}");
+    }
 }

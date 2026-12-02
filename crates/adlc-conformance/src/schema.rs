@@ -1954,6 +1954,7 @@ fn check_test_repo(v: &Value) -> Result<(), String> {
                     opt("survivorsMin", Ty::Count),
                     opt("survivorsMax", Ty::Count),
                     opt("unviableMin", Ty::Count),
+                    opt("syntaxCheckRecorded", Ty::Bool),
                     opt("killedMin", Ty::Count),
                     opt("invalidBelowPercent", Ty::Count),
                     opt("linesWithinChanged", Ty::Bool),
