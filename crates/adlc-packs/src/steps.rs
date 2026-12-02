@@ -1050,10 +1050,11 @@ impl CheckCommand {
                 files,
             } => {
                 if *shipped {
-                    setup::preflight(ctx.top, pack, label, command, true, &limits)?;
+                    setup::run_planned(ctx.top, pack, label, command, files, true, &limits)
+                } else {
+                    command::run_args(ctx.top, command, files, &limits)
+                        .map_err(|error| setup::program(error, Some(pack), label, true))
                 }
-                command::run_args(ctx.top, command, files, &limits)
-                    .map_err(|error| setup::program(error, Some(pack), label, true))
             }
             CheckSource::RulePack => command::run(ctx.top, command, &limits)
                 .map_err(|error| setup::program(error, None, label, true)),
@@ -2148,19 +2149,61 @@ pub enum DryRun {
     NotRun(String),
 }
 
+/// How many files doctor's dry run passes to a command that uses `{files}`.
+const DRY_RUN_FILES: usize = 3;
+
+/// The first tracked files of `pack` that exist, sorted, for a dry run of a `{files}` command.
+fn dry_run_files(top: &Path, pack: &manifest::Pack) -> Vec<String> {
+    let Ok(output) = std::process::Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(top)
+        .output()
+    else {
+        return Vec::new();
+    };
+    let mut files: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .split('\0')
+        .filter(|file| !file.is_empty() && pack.owns(file) && top.join(file).is_file())
+        .map(String::from)
+        .collect();
+    files.sort();
+    files.truncate(DRY_RUN_FILES);
+    files
+}
+
 /// Run one static check command once in `top`, as doctor's dry run, and say how test-first
-/// would read its output. It adds no file arguments, so a command with `{files}` does not run.
-pub fn dry_run_static_check(top: &Path, check: &manifest::StaticCheck, command: &str) -> DryRun {
-    if command::words(command).iter().any(|word| word == "{files}") {
-        return DryRun::NotRun("it uses {files}, and doctor does not choose files".into());
-    }
+/// would read its output. A command with `{files}` gets the first tracked files of the pack,
+/// so the dry run shows whether the command starts. Any other command gets no file arguments.
+pub fn dry_run_static_check(
+    top: &Path,
+    pack: &manifest::Pack,
+    check: &manifest::StaticCheck,
+    command: &str,
+) -> DryRun {
+    let uses_files = command::words(command).iter().any(|word| word == "{files}");
+    let files = if uses_files {
+        let files = dry_run_files(top, pack);
+        if files.is_empty() {
+            return DryRun::NotRun(format!(
+                "it uses {{files}}, and git tracks no file of the `{}` pack to pass",
+                pack.id
+            ));
+        }
+        files
+    } else {
+        Vec::new()
+    };
     let limits = Limits {
         id: "doctor-static-check".into(),
         kind: Kind::Static,
         tail_bytes: command::LOG_BYTES,
         ..Limits::default()
     };
-    let ran = match command::run(top, command, &limits) {
+    let ran = match if uses_files {
+        command::run_args(top, command, &files, &limits)
+    } else {
+        command::run(top, command, &limits)
+    } {
         Ok(ran) => ran,
         Err(error) => return DryRun::NotRun(error.message),
     };

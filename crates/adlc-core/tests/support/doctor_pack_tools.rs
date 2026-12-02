@@ -154,3 +154,70 @@ fn doctor_pack_tools_checks_only_detected_packs_and_never_runs_commands() {
     assert_eq!(lines.len(), 1);
     assert!(lines[0].starts_with("pack-tools rust: missing: cargo on PATH. Fix: "));
 }
+
+#[test]
+fn doctor_pack_tools_accepts_a_nested_package_and_names_it_when_missing() {
+    let top = crate::testutil::temp_dir("doctor-nested-tools");
+    let write = |path: &str, text: &str| {
+        let path = top.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let dependency = r#"{"devDependencies":{"typescript":"*"}}"#;
+    write("package.json", r#"{"private":true}"#);
+    write("pkg/package.json", dependency);
+    let lines = pack_tools(&top, std::path::Path::is_file, |_| true).unwrap();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("pack-tools typescript: missing: "),
+        "{lines:?}"
+    );
+    assert!(lines[0].contains("`pkg`"), "{lines:?}");
+    assert!(lines[0].contains("not at the root"), "{lines:?}");
+    write("pkg/node_modules/typescript/bin/tsc", "");
+    assert_eq!(
+        pack_tools(&top, std::path::Path::is_file, |_| true).unwrap(),
+        ["pack-tools typescript: ok"]
+    );
+}
+
+#[test]
+fn doctor_run_static_checks_dry_runs_a_files_command_with_tracked_files() {
+    let top = crate::testutil::temp_dir("doctor-static-files");
+    let write = |path: &str, text: &str| {
+        let path = top.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&top)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    git(&["init", "-q"]);
+    write("package.json", "{}");
+    std::fs::create_dir(top.join(".adlc")).unwrap();
+    write(
+        ".adlc/config.json",
+        r#"{"staticChecks":{"typescript/typecheck":"git ls-files --error-unmatch {files}"}}"#,
+    );
+    let run = |lines: Vec<String>| {
+        lines
+            .into_iter()
+            .find(|line| line.starts_with("static-check-run typescript/typecheck:"))
+            .unwrap()
+    };
+    let line = run(super::static_check_lines(&top, true).unwrap());
+    assert!(line.contains("not run: it uses {files}"), "{line}");
+    assert!(line.contains("tracks no file"), "{line}");
+    write("src/a.ts", "export const a = 1;\n");
+    git(&["add", "src/a.ts"]);
+    // The dry run passes tracked files, so `git ls-files --error-unmatch` finds them.
+    assert_eq!(
+        run(super::static_check_lines(&top, true).unwrap()),
+        "static-check-run typescript/typecheck: ok"
+    );
+}

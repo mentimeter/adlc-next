@@ -96,15 +96,40 @@ fn pack_tools(
         let mut missing = Vec::new();
         let mut fixes = Vec::new();
         if let Some(setup) = &pack.setup {
+            // With a package file, a tool in any package folder counts, as the
+            // nearest-package rule finds it for a file in that package.
+            let mut folders = vec![String::new()];
+            if let Some(file) = &setup.package_file {
+                folders.extend(adlc_packs::nested_package_folders(
+                    top,
+                    file,
+                    setup.dependencies.as_deref(),
+                ));
+            }
+            let holds = |folder: &str, tool: &String| is_file(&top.join(folder).join(tool));
             missing.extend(
                 setup
                     .tools
                     .iter()
-                    .filter(|tool| !is_file(&top.join(tool)))
+                    .filter(|tool| !folders.iter().any(|folder| holds(folder, tool)))
                     .cloned(),
             );
             if !missing.is_empty() {
-                fixes.push(setup.fix.clone());
+                let all = crate::init::dependency_homes(top, &pack.id);
+                let homes: Vec<String> = all
+                    .iter()
+                    .filter(|folder| !folder.is_empty())
+                    .map(|folder| format!("`{folder}`"))
+                    .collect();
+                if homes.is_empty() || all[0].is_empty() {
+                    fixes.push(setup.fix.clone());
+                } else {
+                    fixes.push(format!(
+                        "{} The package that declares the dependency is in {}; install there, not at the root.",
+                        setup.fix,
+                        homes.join(", ")
+                    ));
+                }
             }
         }
         let programs: std::collections::BTreeSet<_> = pack
@@ -169,7 +194,7 @@ fn static_check_lines(top: &Path, dry_run: bool) -> Result<Vec<String>, adlc_pac
             lines.push(format!("static-check {key}: {command} ({origin})"));
             if dry_run && resolved.source != Source::Pack {
                 let outcome =
-                    adlc_packs::steps::dry_run_static_check(top, check, &resolved.command);
+                    adlc_packs::steps::dry_run_static_check(top, pack, check, &resolved.command);
                 runs.push(dry_run_line(&key, &command, resolved.source, outcome));
             }
         }
