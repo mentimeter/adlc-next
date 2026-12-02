@@ -88,6 +88,9 @@ pub struct Decision {
     /// The generation of the open question that an answer is for: 12 lowercase hex
     /// digits that the agent's core drew when it showed the question. For an answer only.
     pub generation: Option<String>,
+    /// The number of answers that the run held for the question id when the core
+    /// showed it, from 0 to [`MAX_ANSWERS`]. For an answer only.
+    pub answers: Option<u64>,
     /// The answer: one of [`ANSWERS`]. For an answer only.
     pub answer: Option<String>,
     /// 32 lowercase hex digits.
@@ -189,6 +192,9 @@ pub fn reopen_question(commit: &str) -> Option<String> {
 
 /// The answers that a remote answer decision may give.
 pub const ANSWERS: [&str; 2] = ["retry", "stop"];
+
+/// The highest answer count that an answer decision may name.
+pub const MAX_ANSWERS: u64 = 1000;
 
 /// The prefix of the question ids that a remote answer decision may answer.
 pub const HANDOVER_PREFIX: &str = "handover-";
@@ -341,6 +347,7 @@ impl Decision {
                     | "round"
                     | "items"
                     | "generation"
+                    | "answers"
                     | "answer"
                     | "nonce"
                     | "issued"
@@ -430,6 +437,19 @@ impl Decision {
                     .to_string(),
             ),
         };
+        let answers = match value.get("answers") {
+            None => None,
+            Some(count) => Some(
+                count
+                    .as_u64()
+                    .filter(|count| *count <= MAX_ANSWERS)
+                    .ok_or_else(|| {
+                        invalid(&format!(
+                            "answers is not a whole number from 0 to {MAX_ANSWERS}"
+                        ))
+                    })?,
+            ),
+        };
         let answer = match value.get("answer") {
             None => None,
             Some(text) => Some(
@@ -440,10 +460,10 @@ impl Decision {
             ),
         };
         let reopen_fields = commit.is_some() || round.is_some() || items.is_some();
-        let answer_fields = generation.is_some() || answer.is_some();
+        let answer_fields = generation.is_some() || answers.is_some() || answer.is_some();
         if answer_fields && action != Action::Answer {
             return Err(invalid(
-                "decision that is not an answer names a generation or an answer",
+                "decision that is not an answer names a generation, answers or an answer",
             ));
         }
         match action {
@@ -453,8 +473,10 @@ impl Decision {
                         "answer names a plan, checks, commit, round or items",
                     ));
                 }
-                if generation.is_none() || answer.is_none() {
-                    return Err(invalid("answer does not name both generation and answer"));
+                if generation.is_none() || answers.is_none() || answer.is_none() {
+                    return Err(invalid(
+                        "answer does not name generation, answers and answer",
+                    ));
                 }
                 if !handover_question(question) {
                     return Err(invalid("question is not a handover question id"));
@@ -524,6 +546,7 @@ impl Decision {
             round,
             items,
             generation,
+            answers,
             answer,
             nonce: nonce_text.into(),
             issued: issued.into(),
@@ -551,8 +574,11 @@ impl Decision {
             fields.push(("round", round.to_string()));
             fields.push(("items", Value::from(items.clone()).to_string()));
         }
-        if let (Some(generation), Some(answer)) = (&self.generation, &self.answer) {
+        if let (Some(generation), Some(answers), Some(answer)) =
+            (&self.generation, self.answers, &self.answer)
+        {
             fields.push(("generation", quote(generation)));
+            fields.push(("answers", answers.to_string()));
             fields.push(("answer", quote(answer)));
         }
         fields.push(("nonce", quote(&self.nonce)));
@@ -600,6 +626,9 @@ pub struct Expected<'a> {
     /// The generation of the open question, for an answer. An answer binds only to a
     /// known generation: `None` refuses it.
     pub generation: Option<&'a str>,
+    /// The number of answers that the run holds for the open question's id, for an
+    /// answer. An answer binds only to a known count: `None` refuses it.
+    pub answers: Option<u64>,
     /// The options of the open question, for an answer. An answer binds only to known
     /// options: `None` refuses it.
     pub options: Option<&'a [String]>,
@@ -690,7 +719,11 @@ impl Decision {
                     ),
                 ));
             }
-            if expected.generation.is_none() || self.generation.as_deref() != expected.generation {
+            if expected.generation.is_none()
+                || self.generation.as_deref() != expected.generation
+                || expected.answers.is_none()
+                || self.answers != expected.answers
+            {
                 return Err((
                     Refused::Generation,
                     "The decision answers an earlier or later generation of the question. Use the command from the agent's current packet and sign a new answer.".into(),
@@ -912,7 +945,7 @@ mod tests {
 
     fn answer() -> Value {
         json!({"schema":DECISION_SCHEMA,"repository":"acme/app","run":RUN,"action":"answer",
-            "question":"handover-plan","generation":"0123456789ab","answer":"retry",
+            "question":"handover-plan","generation":"0123456789ab","answers":0,"answer":"retry",
             "nonce":"0123456789abcdef0123456789abcdef","issued":"2026-12-01T00:00:00Z","expires":"2026-12-02T00:00:00Z"})
     }
 
@@ -935,6 +968,7 @@ mod tests {
             round: None,
             items: None,
             generation,
+            answers: Some(0),
             options,
             at: "2026-12-01T12:00:00Z",
         }
@@ -947,7 +981,13 @@ mod tests {
         let bytes = decision.to_bytes();
         assert_eq!(Decision::parse(&bytes).unwrap(), decision);
         let text = String::from_utf8(bytes).unwrap();
-        let order = ["\"question\"", "\"generation\"", "\"answer\":", "\"nonce\""];
+        let order = [
+            "\"question\"",
+            "\"generation\"",
+            "\"answers\":0",
+            "\"answer\":",
+            "\"nonce\"",
+        ];
         let at: Vec<_> = order.iter().map(|key| text.find(key).unwrap()).collect();
         assert!(at.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
     }
@@ -958,6 +998,9 @@ mod tests {
             ("generation", json!("0123456789AB")),
             ("generation", json!("0123456789a")),
             ("generation", json!(12)),
+            ("answers", json!(-1)),
+            ("answers", json!(1001)),
+            ("answers", json!("0")),
             ("answer", json!("approve")),
             ("answer", json!("Retry")),
             ("answer", json!("accept")),
@@ -975,7 +1018,7 @@ mod tests {
                 "{key}"
             );
         }
-        for key in ["generation", "answer"] {
+        for key in ["generation", "answers", "answer"] {
             let mut decision = answer();
             decision.as_object_mut().unwrap().remove(key);
             assert!(
@@ -1016,6 +1059,12 @@ mod tests {
             code(&expected_answer(Some("0123456789ab"), Some(&stop_only))),
             Refused::Answer
         );
+        // The same generation with another answer count is another instance.
+        let mut later = expected_answer(Some("0123456789ab"), Some(&offered));
+        later.answers = Some(1);
+        assert_eq!(code(&later), Refused::Generation);
+        later.answers = None;
+        assert_eq!(code(&later), Refused::Generation);
         let mut other = expected_answer(Some("0123456789ab"), Some(&offered));
         other.question = Some("handover-build");
         assert_eq!(code(&other), Refused::Question);

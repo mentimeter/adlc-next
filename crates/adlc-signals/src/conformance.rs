@@ -341,6 +341,7 @@ pub fn remote_decision_reply(v: &Value) -> Value {
         round: e["round"].as_u64(),
         items: items.as_deref(),
         generation: e["generation"].as_str(),
+        answers: e["answers"].as_u64(),
         options: options.as_deref(),
         at: e["at"].as_str().unwrap_or_default(),
     };

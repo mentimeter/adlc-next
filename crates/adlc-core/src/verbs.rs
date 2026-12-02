@@ -111,15 +111,12 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "answer",
         aliases: &[],
-        flags: &[
-            flag("--remote"),
-            valued("--run", Values::Free),
-            valued("--generation", Values::Free),
-            valued("--key", Values::Free),
-        ],
+        // The remote form is the owner's, in their own clone: completion, which serves the
+        // agent's run, does not offer its flags.
+        flags: &[],
         args: &[Values::Questions, Values::QuestionOptions],
         help: "  answer <qid> <text…>    submit the owner's answer, word for word
-  answer --remote --run ID --generation G QID retry|stop [--key PATH]
+  answer --remote --run ID --generation G --answers N QID retry|stop [--key PATH]
                           sign an answer to a handover on another machine, in a person's terminal",
     },
     Verb {

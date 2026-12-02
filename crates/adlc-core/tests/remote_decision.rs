@@ -356,7 +356,7 @@ fn answer_command(packet: &Value, answer: &str) -> (String, Vec<String>) {
     (generation, words[1..].to_vec())
 }
 
-fn fresh_answer(run: &str, generation: &str, answer: &str, nonce: &str) -> Value {
+fn fresh_answer(run: &str, generation: &str, answers: u64, answer: &str, nonce: &str) -> Value {
     let mut decision = fresh_stop(run);
     decision["action"] = json!("answer");
     decision["question"] = json!("handover-plan");
@@ -369,6 +369,7 @@ fn fresh_answer(run: &str, generation: &str, answer: &str, nonce: &str) -> Value
         object.remove("expires").unwrap(),
     );
     object.insert("generation".into(), json!(generation));
+    object.insert("answers".into(), json!(answers));
     object.insert("answer".into(), json!(answer));
     object.insert("nonce".into(), nonce);
     object.insert("issued".into(), issued);
@@ -667,6 +668,8 @@ fn the_owner_answers_a_handover_from_another_clone_only_at_its_generation() {
             run.as_str(),
             "--generation",
             first.as_str(),
+            "--answers",
+            "0",
             "handover-plan",
             "retry"
         ],
@@ -684,11 +687,12 @@ fn the_owner_answers_a_handover_from_another_clone_only_at_its_generation() {
 
     // An agent with push rights signs with an unlisted key. A listed key's answer names a
     // generation that the core never showed, as a guess at a later handover would.
-    let forged = fresh_answer(&run, &first, "retry", "44444444444444444444444444444444");
+    let forged = fresh_answer(&run, &first, 0, "retry", "44444444444444444444444444444444");
     world.push_signed(&run, &world.agent_key, &forged, "20260101T000004Z");
     let guessed = fresh_answer(
         &run,
         "000000000000",
+        0,
         "retry",
         "55555555555555555555555555555555",
     );
@@ -712,9 +716,10 @@ fn the_owner_answers_a_handover_from_another_clone_only_at_its_generation() {
     assert_eq!(reply["waitingFor"], "agent", "{reply}");
     assert!(reply.get("answerElsewhere").is_none(), "{reply}");
     assert!(model.log(&run).iter().any(|event| {
-        event["request"]["source"] == "remote-signed"
+        event["request"]["source"] == "remote"
             && event["request"]["decision"] == signed["decision"]
             && event["request"]["question"] == "handover-plan"
+            && event["request"]["answers"] == 0
     }));
     let common = run_git(&model.repo, &[], &["rev-parse", "--git-common-dir"]);
     let state: Value = serde_json::from_slice(
@@ -765,7 +770,7 @@ fn the_owner_answers_a_handover_from_another_clone_only_at_its_generation() {
             &commit,
         ],
     );
-    let stale = fresh_answer(&run, &first, "stop", "66666666666666666666666666666666");
+    let stale = fresh_answer(&run, &first, 0, "stop", "66666666666666666666666666666666");
     world.push_signed(&run, &world.owner_key, &stale, "20260101T000006Z");
     let reply = model.one(Call::send("next"));
     let mut seen = outcomes(&reply);
@@ -781,6 +786,110 @@ fn the_owner_answers_a_handover_from_another_clone_only_at_its_generation() {
     let reply = model.one(Call::send("status"));
     assert_eq!(outcomes(&reply), ["applied"], "{reply}");
     assert_eq!(reply["status"], "stopped", "{reply}");
+    // The stop leaves the record of a local stop: the owner's stop at the handover, the
+    // answer, the log request and the decision record.
+    assert_eq!(
+        reply["stopped"],
+        json!({"by":"owner","moment":"handover-plan","policy":"stop","question":"handover-plan",
+            "reason":"The owner chose to stop at handover-plan."}),
+        "{reply}"
+    );
+    let log = model.log(&run);
+    assert!(log.iter().any(|event| {
+        event["request"]["op"] == "answer"
+            && event["request"]["source"] == "remote"
+            && event["request"]["decision"] == signed["decision"]
+            && event["request"]["answers"] == 1
+    }));
+    assert!(
+        log.iter()
+            .any(|event| event["event"] == "decision-record" && event["moment"] == "stop"),
+        "{log:?}"
+    );
+}
+
+#[test]
+fn a_rewritten_generation_does_not_let_an_old_decision_answer_a_later_handover() {
+    let Some(world) = World::new("remote-answer-tamper") else {
+        return;
+    };
+    let (mut model, run) = world.run_at_handover("remote-answer-tamper");
+    let packet = model.one(Call::send("next"));
+    let (first, retry) = answer_command(&packet, "retry");
+    // The owner signs two retries for the first handover. The first applies; the agent
+    // hides the second from origin before the core reads it.
+    let clone = world.owner_clone("answer-tamper");
+    let key = world.owner_key.to_str().unwrap();
+    let mut args: Vec<&str> = retry.iter().map(String::as_str).collect();
+    args.extend(["--key", key]);
+    let signed = world.owner(&clone, &args, "retry");
+    assert_eq!(signed["ok"], true, "{signed}");
+    let reply = model.one(Call::send("next"));
+    assert_eq!(outcomes(&reply), ["applied"], "{reply}");
+    let hidden = fresh_answer(&run, &first, 0, "retry", "77777777777777777777777777777777");
+
+    // The handover opens again. An agent that gets past the guard rewrites the
+    // generation of the new instance to the old value.
+    open_handover(&mut model);
+    let packet = model.one(Call::send("next"));
+    assert_ne!(answer_command(&packet, "retry").0, first, "{packet}");
+    let common = run_git(&model.repo, &[], &["rev-parse", "--git-common-dir"]);
+    let file = model
+        .repo
+        .join(&common)
+        .join(format!("adlc-next/runs/{run}/remote-questions.json"));
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(saved["entries"][0]["answers"], 1, "{saved}");
+    saved["entries"][0]["generation"] = json!(first);
+    std::fs::write(&file, saved.to_string()).unwrap();
+
+    // The applied decision again, under a newer ref name: its id was used.
+    let commit = run_git(
+        &world.bare,
+        &[],
+        &[
+            "rev-parse",
+            &format!(
+                "refs/adlc/remote/{run}/{}",
+                signed["ref"].as_str().unwrap().rsplit('/').next().unwrap()
+            ),
+        ],
+    );
+    let id = signed["decision"].as_str().unwrap();
+    run_git(
+        &world.bare,
+        &[],
+        &[
+            "update-ref",
+            &format!("refs/adlc/remote/{run}/29990101T000000Z-{id}"),
+            &commit,
+        ],
+    );
+    // The hidden decision, pushed now: the generation matches the rewritten file, but it
+    // names the answer count of the first instance.
+    world.push_signed(&run, &world.owner_key, &hidden, "29990101T000001Z");
+    let reply = model.one(Call::send("next"));
+    let mut seen = outcomes(&reply);
+    seen.sort();
+    assert_eq!(seen, ["remote-generation", "remote-used"], "{reply}");
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    let state: Value = serde_json::from_slice(
+        &std::fs::read(
+            model
+                .repo
+                .join(&common)
+                .join(format!("adlc-next/runs/{run}/state.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let retries = state["answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|answer| answer["question"] == "handover-plan")
+        .count();
+    assert_eq!(retries, 1, "{state}");
 }
 
 #[test]
@@ -819,6 +928,8 @@ fn the_owner_answer_needs_a_terminal_and_one_question_and_answer() {
             OTHER_RUN,
             "--generation",
             "0123456789ab",
+            "--answers",
+            "0",
             "handover-plan",
             "retry",
         ])
@@ -836,6 +947,28 @@ fn the_owner_answer_needs_a_terminal_and_one_question_and_answer() {
             "--remote",
             "--run",
             OTHER_RUN,
+            "handover-plan",
+            "retry",
+        ],
+        vec![
+            "answer",
+            "--remote",
+            "--run",
+            OTHER_RUN,
+            "--generation",
+            "0123456789ab",
+            "handover-plan",
+            "retry",
+        ],
+        vec![
+            "answer",
+            "--remote",
+            "--run",
+            OTHER_RUN,
+            "--generation",
+            "0123456789ab",
+            "--answers",
+            "-1",
             "handover-plan",
             "retry",
         ],

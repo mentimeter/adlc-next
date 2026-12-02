@@ -473,6 +473,8 @@ pub enum CoreUpdateDenial {
 pub(crate) fn signing_markers(text: &str) -> bool {
     fn contains(text: &str) -> bool {
         (text.contains("adlc-next") && text.contains("approve"))
+            // A remote answer is the owner's, as an approval is (contract §8).
+            || (text.contains("adlc-next") && text.contains("answer") && text.contains("--remote"))
             || reply_markers(text)
             || [
                 "refs/adlc",

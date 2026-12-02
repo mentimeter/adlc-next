@@ -1730,6 +1730,7 @@ pub const SPECS: &[Spec] = &[
                     opt("round", Ty::Count),
                     opt("items", Ty::StrList),
                     opt("generation", Ty::Str),
+                    opt("answers", Ty::Count),
                     opt("options", Ty::StrList),
                     req("at", Ty::NonEmptyStr),
                 ],

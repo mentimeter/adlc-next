@@ -4737,7 +4737,7 @@ reads it from origin and acts once (§7.2, "Remote decisions").
 | `adlc-next stop --remote --run ID [--key PATH]` | A stop of the run |
 | `adlc-next archive --remote --run ID [--key PATH]` | An archive of the stopped or finished run |
 | `adlc-next reopen --remote --run ID ITEM... [--key PATH]` | A reopen of the finished run for a feedback round on the items `ITEM...` |
-| `adlc-next answer --remote --run ID --generation G QUESTION ANSWER [--key PATH]` | The answer `ANSWER`, `retry` or `stop`, to the handover question `QUESTION` at generation `G` |
+| `adlc-next answer --remote --run ID --generation G --answers N QUESTION ANSWER [--key PATH]` | The answer `ANSWER`, `retry` or `stop`, to the handover question `QUESTION` at generation `G` and answer count `N` |
 
 - Each command needs a terminal: standard input and output must both be terminals. Without one, it refuses
   `person-remote-required`, and nothing is written. The shell guard also refuses an agent command that runs one (§8).
@@ -4781,10 +4781,11 @@ the agent's machine.
 `answer --remote` answers one open handover question (§7.2, "Rules for `done`: tries and handover"):
 
 1. `QUESTION` is a handover question id, `handover-` and the step id. `ANSWER` is `retry` or `stop`. `G` is the
-   question's **generation**: 12 lowercase hex digits that the agent's core draws when it shows the open question.
-   The agent's packet gives the exact command in `answerElsewhere` (§7.2). Any other form is a usage error, and nothing
-   is written.
-2. It shows the run, the repository, the question id, the generation, the answer and its effect. It says that the
+   question's **generation**: 12 lowercase hex digits that the agent's core draws when it shows the open question. `N`
+   is the number of answers that the run held for that question id when the core showed it, from 0 to 1000. The
+   agent's packet gives the exact command in `answerElsewhere` (§7.2). Any other form is a usage error, and nothing is
+   written.
+2. It shows the run, the repository, the question id, the generation, the answer count, the answer and its effect. It says that the
    command does not read the question's text, so the owner reads it in the agent's packet or chat first.
 3. It asks the owner to type the answer itself: `retry` or `stop`.
 
@@ -5579,6 +5580,7 @@ another machine"). An owner key signs it. The agent's core checks it against the
 | `round` | For `reopen` only, required: the feedback round that the decision opens, a whole number from 1 to 20 |
 | `items` | For `reopen` only, required: 1 to 20 distinct feedback item ids (§6), such as `review-comment-61` |
 | `generation` | For `answer` only, required: the generation of the question, 12 lowercase hex digits |
+| `answers` | For `answer` only, required: the number of answers that the run held for the question id when the core showed the question, a whole number from 0 to 1000 |
 | `answer` | For `answer` only, required: `retry` or `stop` |
 | `nonce` | 32 lowercase hex digits |
 | `issued`, `expires` | UTC times `YYYY-MM-DDTHH:MM:SSZ`. The decision holds from `issued` until before `expires`. `expires` is after `issued` and at most seven days later |
@@ -5619,7 +5621,8 @@ decision were there, and the next call tries again.
    the chain's `feedback-round` statements plus one, and `question` is the reopen question of that commit. A chain
    that does not end with a certificate binds no reopen.
 9. For `answer`: the run is open, `question` is an open handover question, `generation` is the generation that the
-   core recorded for this instance of the question, and the question offers `answer`. A question that has an away,
+   core recorded for this instance of the question, `answers` is the number of answers that the run holds for the
+   question id, and the question offers `answer`. A question that has an away,
    eval or policy answer under its id takes no remote answer. When any of these is unknown, the answer binds to
    nothing and the core refuses it.
 
@@ -5629,10 +5632,14 @@ run.
 
 - An entry names the question id, the number of answers that the run holds for that id, and the generation.
 - The core draws a new generation, 12 random hex digits, for an instance that has no entry.
-- The core drops the entries of questions that are no longer open. So a question that opens again gets a new
-  generation, and no one can know a generation before its question opens.
-- An answer to the question adds one to the number of answers, so a recorded generation never matches a later
-  instance.
+- At each save of the run state, and when it builds a packet, the core drops the entries of question instances that
+  are no longer open. So a question that closes, with or without an answer, and opens again gets a new generation.
+  No one can know a generation before its question opens.
+- An answer to the question adds one to the number of answers. The decision signs that number, so a decision never
+  matches a later instance, even when its generation does.
+- `remote-questions.json` and `remote.json` are core-owned run state, next to `state.json`. The guard denies agent
+  writes there, as for all of the git folder (§8). The `tool-before.remote-questions-*` and
+  `tool-before.remote-seen-*` vectors pin it.
 
 A reopen checks its items after the signature and these bindings, when it reads the pull request's feedback: each
 picked item must be in the current listing, or the reopen refuses `remote-item`. So an unsigned or wrongly bound
@@ -5655,10 +5662,11 @@ decision never makes the core read GitHub.
   `remote-decision` record (`schema`, `id`, `decision`, `signature`) as `remote`. The statement carries
   `Adlc-Actor: person` and `Adlc-Approval-Source: remote`. The request then returns the round's `build` packet.
 - `answer` records the answer as the `answer` op does, with `by: owner`, under the run lock. Under the lock, the core
-  checks again that the run is open, that the same instance of the question is open at the same generation, and that
-  it offers the answer. Otherwise the decision refuses `remote-generation`. The run keeps its holder. The log request
-  has `op: answer`, `source: remote-signed`, `decision`, `question`, `generation` and `holder`. `retry` and `stop`
-  then act as in "Rules for `done`: tries and handover".
+  checks again that the run is open, that the same instance of the question is open at the same generation and answer
+  count, and that it offers the answer. Otherwise the decision refuses `remote-generation`. The run keeps its holder.
+  The log request has `op: answer`, `source: remote`, `decision`, `question`, `generation`, `answers` and `holder`.
+  `retry` and `stop` then act as in "Rules for `done`: tries and handover". A `stop` leaves the records of a local
+  stop answer: the `stopped` entry, the answer and the decision record (§7.2, "The decision record").
 
 **Records.** The core records each checked ref in `remote.json`, with its name, its decision id when the file was
 readable, and the outcome: `applied` or the refusal code. The log gets a `remote-decision` event with `name`,
@@ -5671,7 +5679,7 @@ The refusal codes are the codes of the
 `remote-repository`, `remote-run`, `remote-action`, `remote-question`, `remote-plan`, `remote-checks`,
 `remote-commit`, `remote-round`, `remote-item`, `remote-generation`, `remote-answer`, `remote-expired`,
 `remote-not-yet` and `remote-used`. `remote-generation` means that the decision is for another instance of the
-question. `remote-answer` means that the open question does not offer the decision's answer. A failed
+question: another generation or another answer count. `remote-answer` means that the open question does not offer the decision's answer. A failed
 approval, stop or reopen under the checks of its path keeps the refusal code of that path, such as `head-moved` or
 `pull-request-closed` (§6).
 
@@ -6757,9 +6765,9 @@ origin.
 the harness reported neither `approvalPage` nor `approvalPrompt` and the clone has origin. It is absent when the core
 cannot record the question's generation.
 
-- `questions` lists each such question with `question`, `generation` (§7.2, "Remote decisions") and `commands`.
-  `commands` maps each answer that the question offers, `retry` or `stop`, to the exact `answer --remote` command of
-  §7.1 for this run, question and generation.
+- `questions` lists each such question with `question`, `generation`, `answers` (§7.2, "Remote decisions") and
+  `commands`. `commands` maps each answer that the question offers, `retry` or `stop`, to the exact `answer --remote`
+  command of §7.1 for this run, question, generation and answer count.
 - `text` asks the agent to give the owner the command for their answer word for word, for the owner's own clone. It
   says that a command holds only for this question at this generation, and asks the agent to call `next` after the
   owner signs. The instruction ends with `text`.
@@ -8872,7 +8880,9 @@ holds even when the guard does not read a command.
 
 The guard also refuses an agent command that runs `adlc-next answer` with a word `--remote`, or a word that starts
 with `--remote=`, anywhere after the verb. The denial says "Answering an owner question from another machine is
-reserved for the person." The `tool-before.remote-answer-*` vectors pin it. A relayed `answer` without that word
+reserved for the person." Command text that names `adlc-next`, `answer` and `--remote` is also a signing marker, as
+`adlc-next` and `approve` are, so a renamed program or a wrapper does not get past the guard. The
+`tool-before.remote-answer-*` vectors pin these denials. A relayed `answer` without that word
 stays allowed. The terminal check of the command (§7.1) holds even when the guard does not read a command.
 
 #### The launch environment under Claude Code

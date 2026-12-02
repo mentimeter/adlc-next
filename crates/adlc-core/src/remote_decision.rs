@@ -105,9 +105,7 @@ impl Generations {
     }
 
     fn save(&self, dir: &Path) -> std::io::Result<()> {
-        let bytes = serde_json::to_vec(self).expect("remote question generations");
-        let temp = dir.join(format!("{QUESTIONS_FILE}.tmp"));
-        std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, dir.join(QUESTIONS_FILE)))
+        state::save_json_atomic(dir, QUESTIONS_FILE, self)
     }
 
     fn find(&self, question: &str, answers: usize) -> Option<&str> {
@@ -161,6 +159,39 @@ fn current_generation(dir: &Path, st: &RunState, id: &str) -> Option<String> {
     Generations::load(dir)
         .find(id, answers_for(st, id))
         .map(str::to_owned)
+}
+
+/// Drops the generations of question instances that are not open in `st`. Runs at each
+/// save of the run state, so a question that closes without an answer and opens again
+/// later gets a new generation. Never draws a generation.
+pub(crate) fn prune(dir: &Path, st: &RunState) {
+    let Ok(bytes) = std::fs::read(dir.join(QUESTIONS_FILE)) else {
+        return;
+    };
+    let saved: Generations = serde_json::from_slice(&bytes).unwrap_or_default();
+    let open: Vec<(String, usize)> = if st.status == RunStatus::Open {
+        answerable(st)
+            .into_iter()
+            .map(|question| (question.id.clone(), answers_for(st, &question.id)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let kept = Generations {
+        entries: saved
+            .entries
+            .iter()
+            .filter(|entry| {
+                open.iter()
+                    .any(|(id, answers)| *id == entry.question && *answers == entry.answers)
+            })
+            .cloned()
+            .collect(),
+    };
+    if kept.entries != saved.entries && kept.save(dir).is_err() {
+        // A generation that cannot be dropped must not bind: remove the file.
+        let _ = std::fs::remove_file(dir.join(QUESTIONS_FILE));
+    }
 }
 
 /// The generation of each question that a remote answer can answer now. Draws one for
@@ -414,6 +445,7 @@ fn apply(
         round: None,
         items: None,
         generation: None,
+        answers: None,
         options: None,
         at: &at,
     };
@@ -434,6 +466,7 @@ fn apply(
         options = target.map(|question| question.options.clone());
         expected.question = target.map(|question| question.id.as_str());
         expected.generation = generation.as_deref();
+        expected.answers = target.map(|question| answers_for(&st, &question.id) as u64);
         expected.options = options.as_deref();
     }
     if decision.action == Action::Reopen {
@@ -530,6 +563,7 @@ fn apply(
         Action::Answer => {
             let question = decision.question.as_str();
             let generation = decision.generation.as_deref().unwrap_or_default();
+            let count = decision.answers;
             let answer = decision.answer.as_deref().unwrap_or_default();
             // Under the run lock, the run must still be open, and the same instance of
             // the question must still be open and offer the answer.
@@ -549,7 +583,9 @@ fn apply(
                     .into_iter()
                     .find(|open| open.id == question)
                     .is_some_and(|open| offered(open).any(|offer| offer == answer));
-                if !still || current_generation(&dir, now, question).as_deref() != Some(generation)
+                if !still
+                    || count != Some(answers_for(now, question) as u64)
+                    || current_generation(&dir, now, question).as_deref() != Some(generation)
                 {
                     return Err(stale(
                         "The question changed after the decision was checked.",
@@ -557,7 +593,7 @@ fn apply(
                 }
                 Ok(())
             };
-            let request = json!({"op":"answer","run":run,"question":question,"source":"remote-signed","decision":id,"generation":generation,"holder":st.session});
+            let request = json!({"op":"answer","run":run,"question":question,"source":"remote","decision":id,"generation":generation,"answers":count,"holder":st.session});
             engine
                 .remote_answer(repo, run, question, answer, &mut recheck, &request)
                 .map(|_| (Action::Answer, false))
@@ -644,9 +680,10 @@ pub(crate) fn answer_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
         .iter()
         .map(|(question, generation)| {
             let mut commands = serde_json::Map::new();
+            let answers = answers_for(st, &question.id);
             for answer in offered(question) {
                 let command = format!(
-                    "adlc-next answer --remote --run {run} --generation {generation} {} {answer}",
+                    "adlc-next answer --remote --run {run} --generation {generation} --answers {answers} {} {answer}",
                     question.id
                 );
                 text.push_str(&format!(
@@ -655,7 +692,7 @@ pub(crate) fn answer_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
                 ));
                 commands.insert(answer.into(), json!(command));
             }
-            json!({"question": question.id, "generation": generation, "commands": commands})
+            json!({"question": question.id, "generation": generation, "answers": answers, "commands": commands})
         })
         .collect();
     text.pop();
@@ -676,6 +713,8 @@ pub struct Request<'a> {
     /// The handover question id, its generation and the answer. Required for an answer.
     pub question: Option<&'a str>,
     pub generation: Option<&'a str>,
+    /// The number of answers that the run held for the question when it was shown.
+    pub answers: Option<u64>,
     pub answer: Option<&'a str>,
 }
 
@@ -866,6 +905,7 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         round: None,
         items: None,
         generation: None,
+        answers: None,
         answer: None,
         nonce: String::new(),
         issued: String::new(),
@@ -954,7 +994,7 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
             "Run: {run}\nRepository: {repository}\nAction: archive the stopped or finished run.\nThe agent's core moves the run folder to its archive at its next call for it. It deletes no files and does not change the branch."
         ),
         Action::Answer => {
-            let next = "Copy the command from the agent's packet: adlc-next answer --remote --run <id> --generation <12 hex> <handover id> retry|stop.";
+            let next = "Copy the command from the agent's packet: adlc-next answer --remote --run <id> --generation <12 hex> --answers <count> <handover id> retry|stop.";
             let question = request
                 .question
                 .filter(|question| remote::handover_question(question))
@@ -963,6 +1003,18 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
                 .generation
                 .filter(|generation| remote::generation(generation))
                 .ok_or_else(|| usage("The generation is not 12 lowercase hex digits.", next))?;
+            let answers = request
+                .answers
+                .filter(|count| *count <= remote::MAX_ANSWERS)
+                .ok_or_else(|| {
+                    usage(
+                        format!(
+                            "The answer count is not a whole number from 0 to {}.",
+                            remote::MAX_ANSWERS
+                        ),
+                        next,
+                    )
+                })?;
             let answer = request
                 .answer
                 .filter(|answer| remote::ANSWERS.contains(answer))
@@ -973,10 +1025,11 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
                 "The run stops. Its commits and run folder stay. A stop does not end an agent that is already running."
             };
             let shown = format!(
-                "Run: {run}\nRepository: {repository}\nQuestion: {question}\nGeneration: {generation}\nAnswer: {answer}\n\nThe agent's core records this answer at its next call for the run, only while this question is open at this generation and offers {answer}. It refuses the decision otherwise.\n{effect}\nThis command does not read the question's text. Read it in the agent's packet or chat before you sign."
+                "Run: {run}\nRepository: {repository}\nQuestion: {question}\nGeneration: {generation}\nEarlier answers to this question: {answers}\nAnswer: {answer}\n\nThe agent's core records this answer at its next call for the run, only while this question is open at this generation and offers {answer}. It refuses the decision otherwise.\n{effect}\nThis command does not read the question's text. Read it in the agent's packet or chat before you sign."
             );
             decision.question = question.into();
             decision.generation = Some(generation.into());
+            decision.answers = Some(answers);
             decision.answer = Some(answer.into());
             escaped(&shown)
         }
@@ -1117,7 +1170,60 @@ pub(crate) fn doctor_line(top: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::escaped;
+    use super::{Generations, current_generation, escaped, generations, prune};
+    use crate::state::{Question, RunState};
+    use serde_json::json;
+
+    fn handover_state() -> RunState {
+        let mut st: RunState = serde_json::from_value(json!({
+            "run": "T-1",
+            "request": "Synthetic request",
+            "session": "s-1",
+            "open": 0,
+            "status": "open",
+            "flail": {},
+            "waiting_for": "owner",
+            "questions": [],
+            "answers": [],
+        }))
+        .unwrap();
+        st.questions.push(Question {
+            id: "handover-plan".into(),
+            text: "Synthetic handover.".into(),
+            options: vec!["retry".into(), "stop".into()],
+            recommended: None,
+            reason: None,
+        });
+        st
+    }
+
+    #[test]
+    fn a_question_that_closes_without_an_answer_gets_a_new_generation() {
+        let dir = std::env::temp_dir().join(format!(
+            "adlc-remote-generations-{}-{}",
+            std::process::id(),
+            crate::engine::now_millis()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let open = handover_state();
+        let first = generations(&dir, &open).unwrap()[0].1.clone();
+        // The same instance keeps its generation.
+        assert_eq!(generations(&dir, &open).unwrap()[0].1, first);
+        assert_eq!(
+            current_generation(&dir, &open, "handover-plan").as_deref(),
+            Some(first.as_str())
+        );
+        // A save while the question is closed drops it, with no answer recorded.
+        let mut closed = open.clone();
+        closed.questions.clear();
+        prune(&dir, &closed);
+        assert!(Generations::load(&dir).entries.is_empty());
+        assert_eq!(current_generation(&dir, &open, "handover-plan"), None);
+        // The same question at the same answer count opens again with a new generation.
+        let second = generations(&dir, &open).unwrap()[0].1.clone();
+        assert_ne!(second, first);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn agent_text_shows_controls_as_escapes() {

@@ -1049,6 +1049,7 @@ fn remote_approvals(
             round: None,
             items: None,
             generation: None,
+            answers: None,
             options: None,
             at: &statement.predicate.time,
         };
@@ -1185,6 +1186,7 @@ fn remote_reopens(
             round: Some(round),
             items: Some(&items),
             generation: None,
+            answers: None,
             options: None,
             at: &statement.predicate.time,
         };
