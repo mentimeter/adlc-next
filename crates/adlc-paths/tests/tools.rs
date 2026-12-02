@@ -573,7 +573,8 @@ fn an_unknown_tool_without_a_path_like_value_stays_a_read() {
 
 #[test]
 fn an_unknown_tool_writes_relative_paths_that_resolve_in_the_repository() {
-    let root = std::env::temp_dir().join(format!("adlc-paths-unmapped-{}", std::process::id()));
+    let scratch = adlc_conformance::fixture::Scratch::temp("paths-unmapped");
+    let root = scratch.path.clone();
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src/lib.rs"), "x\n").unwrap();
     let mut ctx = ctx("build", &["docs/**"], &[], &[]);
@@ -586,7 +587,6 @@ fn an_unknown_tool_writes_relative_paths_that_resolve_in_the_repository() {
     // A relative string that names nothing in the repository is not a path.
     assert!(!denied(json!({"name": "owner/name"})));
     assert!(!denied(json!({"name": "fee"})));
-    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
