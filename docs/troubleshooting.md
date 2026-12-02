@@ -24,6 +24,8 @@ every line.
 | Line | What it means | What to do |
 |---|---|---|
 | `doctor:` | Doctor stopped. | Follow the fix it prints. |
+| `remote: missing:` | Origin refuses the run's evidence refs, so `adlc-next start` refuses here. Doctor prints it first. | See [the remote cannot hold a run](#the-remote-cannot-hold-a-run). |
+| `publication:` | Where origin holds a run's evidence. `branch mirror` means `refs/heads/adlc/*`. | On `missing`, see [the remote cannot hold a run](#the-remote-cannot-hold-a-run). |
 | `plugin:` | The folder of the OpenCode plugin. | Nothing. |
 | `skill:`, `settings-skill:` | The installed skills. | Nothing. |
 | `opencode: warning:` | OpenCode reads a different config folder. | Unset the variable it names, then run doctor again. |
@@ -91,6 +93,19 @@ child processes. Without it:
 - For GitHub Enterprise, set `GITHUB_API_URL`. The core does not pass `GH_ENTERPRISE_TOKEN` to `gh`. Set `GH_TOKEN`
   or `GITHUB_TOKEN` instead.
 - The pull request gate reads only `GITHUB_TOKEN`.
+
+## The remote cannot hold a run
+
+A run publishes signed evidence to origin. Origin must accept pushes to `refs/adlc/*`, or to the
+[branch mirror](contract.md#the-branch-mirror) `refs/heads/adlc/*`.
+
+- A git proxy that allows only branches uses the branch mirror. `start` says so in its notice.
+- A proxy that allows only one branch, such as an agent session branch, can hold neither. Run the agent where origin
+  accepts one of the two namespaces.
+- With the branch mirror, keep `adlc/**` out of workflows that run on every push: add `branches-ignore: ['adlc/**']`.
+- Protect `adlc/**` with a ruleset that blocks deletion and force push. Then nobody can remove or rewrite published
+  evidence. See [protection](contract.md#95-protection).
+- When `publication.branchMirror` is `false` in `.adlc/config.json`, remove it to allow the mirror.
 
 ## Report a problem
 

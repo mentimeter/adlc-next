@@ -1,0 +1,6 @@
+{"id":"publication.canonical-only","section":"10","issue":1020,"note":"Origin holds only refs/adlc/<kind>/<ticket>.","canonical":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expect":"canonical"}
+{"id":"publication.mirror-only","section":"10","issue":1020,"note":"Origin holds only the branch mirror refs/heads/adlc/<kind>/<ticket>.","mirror":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expect":"mirror"}
+{"id":"publication.both-same-commit","section":"10","issue":1020,"note":"Both refs name the same commit, so there is one chain.","canonical":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mirror":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expect":"canonical"}
+{"id":"publication.split","section":"10","issue":1020,"note":"Both refs exist and differ. The gate reads neither, so a second chain can never replace the first.","canonical":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mirror":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","expect":"publication-split"}
+{"id":"publication.split-reversed","section":"10","issue":1020,"note":"The order of the two commits does not matter.","canonical":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","mirror":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expect":"publication-split"}
+{"id":"publication.neither","section":"10","issue":1020,"note":"Origin holds neither ref.","expect":"missing"}

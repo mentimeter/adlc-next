@@ -328,3 +328,142 @@ fn probe_reads_one_more_ref_in_its_ls_remote() {
     assert!(tips.is_empty());
     assert_eq!(remote_adlc_refs(&remote), "");
 }
+
+fn remote_mirror_refs(remote: &std::path::Path) -> String {
+    git(
+        remote,
+        &["for-each-ref", "--format=%(refname)", "refs/heads/adlc/"],
+    )
+}
+
+#[test]
+fn mirror_probe_runs_only_after_refs_adlc_is_refused_and_leaves_no_branch() {
+    let repo = Repo::new();
+    let remote = repo.bare();
+    // Accepted refs/adlc/*: the mirror is never probed.
+    assert!(matches!(
+        probe_publication_with(&repo.0, true, true, None).unwrap().0,
+        PublicationProbe::Accepted
+    ));
+    git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
+    match probe_publication_with(&repo.0, true, true, None).unwrap().0 {
+        PublicationProbe::Mirror(error) => assert!(
+            error
+                .message
+                .starts_with("Origin refused a probe push to refs/adlc/probe/"),
+            "{error:?}"
+        ),
+        other => panic!("expected the branch mirror: {other:?}"),
+    }
+    assert_eq!(remote_mirror_refs(&remote), "");
+    assert_eq!(remote_adlc_refs(&remote), "");
+    // Without the mirror, the refusal stays.
+    assert!(matches!(
+        probe_publication_with(&repo.0, true, false, None)
+            .unwrap()
+            .0,
+        PublicationProbe::Refused(_)
+    ));
+    assert_eq!(remote_mirror_refs(&remote), "", "no mirror probe ran");
+    git(
+        &remote,
+        &["config", "--add", "receive.hideRefs", "refs/heads/adlc/"],
+    );
+    match probe_publication_with(&repo.0, true, true, None).unwrap().0 {
+        PublicationProbe::Refused(error) => {
+            assert!(
+                error
+                    .message
+                    .contains("Origin also refused the branch mirror probe refs/heads/adlc/probe/"),
+                "{error:?}"
+            );
+            assert!(
+                error.next.starts_with(
+                    "Make origin accept pushes to refs/adlc/* or to the branch mirror refs/heads/adlc/*"
+                ),
+                "{error:?}"
+            );
+        }
+        other => panic!("expected a refusal: {other:?}"),
+    }
+}
+
+#[test]
+fn branch_mirror_publication_only_fast_forwards() {
+    let repo = Repo::new();
+    append_local(
+        &repo.0,
+        TICKET,
+        statement(&repo.0, "build"),
+        &Signer::Unsigned,
+    )
+    .unwrap();
+    let remote = repo.bare();
+    git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
+    publish_to(&repo.0, TICKET, Namespace::Branches).unwrap();
+    let cert = format!("refs/adlc/cert/{TICKET}");
+    let mirror = mirror_name(&cert);
+    assert_eq!(mirror, format!("refs/heads/adlc/cert/{TICKET}"));
+    let first = git(&repo.0, &["rev-parse", &cert]);
+    assert_eq!(git(&remote, &["rev-parse", &mirror]), first);
+    assert_eq!(remote_adlc_refs(&remote), "");
+
+    // A later statement fast-forwards the mirror.
+    append_local(
+        &repo.0,
+        TICKET,
+        statement(&repo.0, "review"),
+        &Signer::Unsigned,
+    )
+    .unwrap();
+    publish_to(&repo.0, TICKET, Namespace::Branches).unwrap();
+    let second = git(&repo.0, &["rev-parse", &cert]);
+    assert_eq!(git(&remote, &["rev-parse", &mirror]), second);
+
+    // Someone rewinds the local chain: the core refuses before it pushes.
+    git(&repo.0, &["update-ref", &cert, &first]);
+    let error = publish_to(&repo.0, TICKET, Namespace::Branches).unwrap_err();
+    assert!(
+        error.message.starts_with(&format!(
+            "origin's branch mirror `{mirror}` is at `{second}`, which the local `{cert}` at `{first}` does not contain."
+        )),
+        "{error:?}"
+    );
+    assert!(error.message.contains("never forces it"), "{error:?}");
+    assert!(
+        error.next.contains(&format!("`git push origin :{mirror}`")),
+        "{error:?}"
+    );
+    assert_eq!(git(&remote, &["rev-parse", &mirror]), second);
+}
+
+#[test]
+fn refused_mirror_publication_names_the_mirror_family() {
+    let repo = Repo::new();
+    append_local(
+        &repo.0,
+        TICKET,
+        statement(&repo.0, "build"),
+        &Signer::Unsigned,
+    )
+    .unwrap();
+    let remote = repo.bare();
+    git(
+        &remote,
+        &["config", "receive.hideRefs", "refs/heads/adlc/cert/"],
+    );
+    let error = publish_to(&repo.0, TICKET, Namespace::Branches).unwrap_err();
+    let mirror = format!("refs/heads/adlc/cert/{TICKET}");
+    assert!(
+        error.message.contains(&format!(
+            "origin refused the push of {mirror} (ref family refs/heads/adlc/cert/*)."
+        )),
+        "{error:?}"
+    );
+    assert!(
+        error
+            .next
+            .starts_with("Make origin accept pushes to refs/heads/adlc/*"),
+        "{error:?}"
+    );
+}

@@ -347,6 +347,13 @@ pub struct RunState {
     /// Last successfully published local ref tips. Older runs retry any refs.
     #[serde(default)]
     pub published_refs: Vec<(String, String)>,
+    /// Where origin holds the run's refs. `start` sets it once (contract §9.3).
+    #[serde(default, skip_serializing_if = "is_adlc_namespace")]
+    pub publication: adlc_evidence::Namespace,
+}
+
+fn is_adlc_namespace(namespace: &adlc_evidence::Namespace) -> bool {
+    *namespace == adlc_evidence::Namespace::Adlc
 }
 
 impl RunState {
@@ -1017,6 +1024,7 @@ mod tests {
             signals_sha256: None,
             previous_signals_sha256: None,
             published_refs: vec![("refs/adlc/cert/synthetic".into(), "a".repeat(40))],
+            publication: adlc_evidence::Namespace::Adlc,
         }
     }
 

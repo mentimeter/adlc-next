@@ -478,9 +478,19 @@ fn initialize(cwd: &Path) -> Result<Vec<String>, Refusal> {
         ".adlc/config.json, commit it"
     };
     // Probe like `start`: never run SSH. Only a refusal says anything here.
-    let remote = adlc_evidence::probe_publication(&repo.top, false)
+    let mirror = crate::publication::branch_mirror_allowed(&repo.top).unwrap_or(false);
+    let probe = adlc_evidence::probe_publication_with(&repo.top, false, mirror, None)
         .ok()
-        .and_then(|probe| crate::publication::cannot_hold_run_line(&probe));
+        .map(|(probe, _)| probe);
+    let remote = probe
+        .as_ref()
+        .and_then(|probe| crate::publication::cannot_hold_run_line(probe, mirror));
+    if matches!(probe, Some(adlc_evidence::PublicationProbe::Mirror(_))) {
+        lines.push(format!(
+            "publication: branch mirror. {}",
+            crate::publication::mirror_notice()
+        ));
+    }
     let first = if let Some(line) = remote {
         lines.insert(0, line);
         "make origin accept pushes to refs/adlc/* (see the remote line), then "

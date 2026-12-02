@@ -8,6 +8,7 @@ Each term has one meaning in these docs.
 | **Adapter** | A small plugin that connects one harness to the core. It forwards events and holds no logic. |
 | **Main agent** | The AI session that the owner talks to. It relays questions and dispatches subagents. It writes code only on the `minimal` path. |
 | **Builder** | An AI subagent that writes tests and code. |
+| **Branch mirror** | The names `refs/heads/adlc/…` on origin that hold a run's evidence when origin refuses `refs/adlc/*`. See [the contract](contract.md#the-branch-mirror). |
 | **Certificate** | The chain of statements for one run. The pull request gate verifies it. |
 | **Core** | The `adlc-next` binary. It owns the workflow, the rules and every check. |
 | **Family** | The vendor group of a model. It is the text before the first `/` of the model id, such as `acme` in `acme/medium`. A model under a [virtual family](configuration.md#model-families) prefix is its own family. |

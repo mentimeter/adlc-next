@@ -95,6 +95,7 @@ pub fn close_run_with_packs(
         req.repo,
         req.ticket,
         req.branch.map(|b| (b, head.as_str())),
+        req.namespace,
         &publisher,
     ) {
         Ok(branch_published) => issued(
@@ -276,6 +277,7 @@ mod tests {
             branch: None,
             signals: &[],
             signer: &crate::Signer::Unsigned,
+            namespace: crate::Namespace::Adlc,
         };
         let head = git(&repo.0, &["rev-parse", "HEAD"]);
         let bad = [("usage".to_owned(), b"{}".to_vec())];
@@ -313,6 +315,7 @@ mod tests {
             branch: None,
             signals: &[],
             signer: &crate::Signer::Unsigned,
+            namespace: crate::Namespace::Adlc,
         };
         assert_eq!(close_run(&req).event, "certificate");
         let head = git(&repo.0, &["rev-parse", "HEAD"]);

@@ -1589,13 +1589,18 @@ pub(crate) fn start(
                 .map(|(tracking, remote)| (tracking, remote, head.clone())),
             _ => None,
         };
-        let tips = crate::publication::probe(
+        let (tips, mirror) = crate::publication::probe(
             repo,
+            st,
             default.as_ref().map(|(_, remote, _)| remote.as_str()),
         )?;
         if let Some((tracking, remote, head)) = default {
             notice = fresh_base(&repo.top, &tracking, &remote, &head, tips)?;
         }
+        notice = match (notice, mirror) {
+            (Some(base), Some(mirror)) => Some(format!("{base} {mirror}")),
+            (base, mirror) => base.or(mirror),
+        };
     }
     crate::publication::publish(repo, st)?;
     Ok(notice)

@@ -46,6 +46,7 @@ fn branch_publication_runs_no_hooks() {
         branch: Some("feature"),
         signals: &[],
         signer: &Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
     });
     assert!(!source_marker.exists(), "source hook ran");
     assert!(!destination_marker.exists(), "destination hook ran");
@@ -326,6 +327,7 @@ fn close_preserves_commit_and_program_key_action() {
         branch: None,
         signals: &[],
         signer: &Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
     });
     assert!(!repo.0.join("planted-program-ran").exists());
     assert_eq!(report.event, "certificate", "{report:?}");

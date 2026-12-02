@@ -1056,12 +1056,18 @@ pub fn lifecycle(verb: &str, out: &mut impl Write) -> i32 {
 
 fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
     // The probe runs first: a remote that cannot hold a run is the first line.
-    let publication = std::env::current_dir()
+    // A config that cannot be read keeps the run off the branch mirror, as `start` refuses it.
+    let probe_repo = std::env::current_dir()
         .ok()
-        .and_then(|cwd| crate::git::discover(&cwd).ok())
-        .map(|repo| adlc_evidence::probe_publication(&repo.top, true));
+        .and_then(|cwd| crate::git::discover(&cwd).ok());
+    let mirror = probe_repo
+        .as_ref()
+        .is_some_and(|repo| crate::publication::branch_mirror_allowed(&repo.top).unwrap_or(false));
+    let publication = probe_repo.map(|repo| {
+        adlc_evidence::probe_publication_with(&repo.top, true, mirror, None).map(|(probe, _)| probe)
+    });
     if let Some(Ok(probe)) = &publication
-        && let Some(line) = crate::publication::cannot_hold_run_line(probe)
+        && let Some(line) = crate::publication::cannot_hold_run_line(probe, mirror)
     {
         writeln!(out, "{line}")?;
     }
@@ -1319,6 +1325,7 @@ fn publication_line(
     let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     match probe {
         Ok(PublicationProbe::Accepted) => "publication: ok".into(),
+        Ok(PublicationProbe::Mirror(_)) => "publication: ok (branch mirror refs/heads/adlc/*; origin refused refs/adlc/*). Keep adlc/** out of push-triggered workflows, and protect adlc/** with a ruleset that blocks deletion and force push.".into(),
         Ok(PublicationProbe::NoOrigin) => "publication: ok (no origin; runs stay local)".into(),
         Ok(PublicationProbe::NoCommit) => "publication: ok (no commit to probe yet)".into(),
         Ok(PublicationProbe::SkippedSsh) => "publication: ok (not probed)".into(),
