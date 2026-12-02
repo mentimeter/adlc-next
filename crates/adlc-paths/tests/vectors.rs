@@ -281,18 +281,34 @@ fn late_dash_folder_vectors_check_the_frozen_subtree() {
     assert_eq!(matched, 11);
 }
 
-#[test]
-fn many_double_stars_answer_at_once() {
-    let pattern = format!("{}x", "**/".repeat(2_000));
-    let path = format!("{}y", "a/".repeat(9_999) + "a");
-    assert_eq!(path.len(), 20_000);
+/// Times one `glob_reply` for `stars` segments of `**/` against a path of
+/// `stars * 10` bytes that cannot match, and checks the answer.
+fn time_double_stars(stars: usize) -> Duration {
+    let pattern = format!("{}x", "**/".repeat(stars));
+    let path = format!("{}y", "a/".repeat(stars * 5 - 1) + "a");
+    assert_eq!(path.len(), stars * 10);
     let start = Instant::now();
     let reply = glob_reply(&json!({"id": "perf", "pattern": pattern, "path": path}));
+    let took = start.elapsed();
     assert_eq!(reply["match"], json!(false));
+    took
+}
+
+/// The matcher does tokens times path bytes of work. The large input is 10
+/// times the small one in both, so linear work gives a ratio near 100. Work
+/// that is quadratic in either gives a ratio near 1,000, and a backtracking
+/// matcher does not finish. Both inputs run on the same machine in the same
+/// moment, so runner load moves them together; the best of several small
+/// runs keeps a noisy baseline from hiding a slow large run.
+#[test]
+fn many_double_stars_answer_at_once() {
+    let small = (0..7).map(|_| time_double_stars(200)).min().unwrap();
+    let large = time_double_stars(2_000);
+    let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-6);
     assert!(
-        start.elapsed() < Duration::from_secs(2),
-        "took {:?}; the matcher must not backtrack",
-        start.elapsed()
+        ratio < 400.0,
+        "2,000 segments took {large:?} against {small:?} for 200 ({ratio:.0} times); \
+         the work must grow in step with the input, so the matcher must not backtrack"
     );
 }
 
