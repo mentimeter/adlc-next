@@ -73,6 +73,13 @@ pub struct Mutant {
         skip_serializing_if = "Option::is_none"
     )]
     pub killing_file: Option<TestFile>,
+    /// What the pack's `syntaxCheck` did for this mutant. Absent until the mutant finishes.
+    #[serde(
+        default,
+        rename = "syntaxCheck",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub syntax_check: Option<SyntaxCheck>,
     #[serde(skip)]
     pub start: usize,
     #[serde(skip)]
@@ -132,6 +139,41 @@ pub struct TestFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
 }
+/// The outcome of the pack's `syntaxCheck` for one mutant.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SyntaxCheck {
+    pub status: SyntaxStatus,
+    /// A short reason. Present only when `status` is `fail`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum SyntaxStatus {
+    NotRun,
+    Pass,
+    Fail,
+}
+impl SyntaxCheck {
+    pub fn not_run() -> Self {
+        Self {
+            status: SyntaxStatus::NotRun,
+            reason: None,
+        }
+    }
+    pub fn pass() -> Self {
+        Self {
+            status: SyntaxStatus::Pass,
+            reason: None,
+        }
+    }
+    pub fn fail(reason: impl Into<String>) -> Self {
+        Self {
+            status: SyntaxStatus::Fail,
+            reason: Some(reason.into()),
+        }
+    }
+}
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum TestSelection {
@@ -153,6 +195,11 @@ pub trait Runner {
     /// The test file that the last `run_mutant` call proved killed the mutant, if any.
     /// Each call takes the value, so it never applies to a later mutant.
     fn take_killing_file(&mut self) -> Option<TestFile> {
+        None
+    }
+    /// What the pack's `syntaxCheck` did during the last `run_mutant` call, if the runner knows.
+    /// Each call takes the value, so it never applies to a later mutant.
+    fn take_syntax_check(&mut self) -> Option<SyntaxCheck> {
         None
     }
     /// Time left before `deadline` for the mutant whose command starts next.

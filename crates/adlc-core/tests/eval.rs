@@ -1325,12 +1325,19 @@ fn eval_plan_approval_is_signed_as_eval() {
             command.arg("--allow-eval");
         }
         let output = command.output().unwrap();
+        // The chain ends at the plan approval, so it is incomplete (§7.3). With
+        // --allow-eval the report still prints, so the eval approval passed.
         assert_eq!(
             output.status.code(),
-            Some(if allow { 0 } else { 1 }),
+            Some(1),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        if allow {
+            assert_only_incomplete(&repo, run, &path, &output, commit);
+        } else {
+            assert!(String::from_utf8_lossy(&output.stderr).contains("--allow-eval"));
+        }
     }
 }
 
@@ -2341,13 +2348,64 @@ fn owner_model_chain_verifies_without_the_model_credential() {
             None => command.env_remove(adlc_models::ApiKey::ENV),
         };
         let output = command.output().unwrap();
+        // The chain ends at the plan approval, so enforce fails as incomplete
+        // (§7.3). The report still prints, so no model credential was needed.
         assert_eq!(
             output.status.code(),
-            Some(0),
+            Some(1),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        let chain = adlc_evidence::read_chain(&repo, run).unwrap();
+        let (approval, _) = chain
+            .iter()
+            .find(|(_, b)| {
+                serde_json::from_slice::<Value>(b).unwrap()["predicate"]["step"] == "plan-approval"
+            })
+            .expect("eval approval");
+        assert_only_incomplete(&repo, run, &path, &output, approval);
     }
+}
+
+/// An eval chain that stops at its plan approval fails `verify --chain` in
+/// enforce mode only because it is incomplete (§7.3). Everything that made it
+/// pass before still holds: the signatures verify with the eval config's
+/// verifier, the approval is accepted as an eval statement, and no approval,
+/// credential or usage error is printed.
+fn assert_only_incomplete(
+    repo: &Path,
+    run: &str,
+    config: &Path,
+    output: &std::process::Output,
+    approval: &str,
+) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("chain: incomplete"), "{stderr}");
+    assert!(
+        !stderr.lines().any(|line| line.starts_with("adlc-next:")),
+        "{stderr}"
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["summary"], "incomplete", "{report}");
+    let commits = report["commits"].as_array().unwrap();
+    assert!(
+        commits.iter().all(|commit| commit["outcome"] == "eval"),
+        "{report}"
+    );
+    let entry = commits
+        .iter()
+        .find(|commit| commit["sha"] == approval)
+        .unwrap_or_else(|| panic!("no report entry for the approval: {report}"));
+    assert_eq!(entry["outcome"], "eval", "{report}");
+    assert!(entry.get("reason").is_none(), "{report}");
+    let mode = EvalMode::load(repo, config).unwrap();
+    let direct = adlc_evidence::check_chain(repo, run, &mode.verification())
+        .unwrap_or_else(|e| panic!("eval signatures must verify: {e}"));
+    assert_eq!(
+        serde_json::to_value(&direct.signatures.commits).unwrap(),
+        report["commits"]
+    );
 }
 
 #[test]
@@ -3097,4 +3155,85 @@ fn eval_start_skips_a_named_issue_and_says_so() {
         );
         assert!(!brief.contains("issue.md"), "{brief}");
     }
+}
+
+/// A repository, a signed eval config and its key, for the signer-file tests.
+fn signed_config(name: &str) -> (Scratch, PathBuf, Scratch) {
+    let repo = support::scratch_repo(name);
+    let (_, path, eval) = config(&repo, json!({"schema":"adlc.eval/1"}));
+    let key = path.parent().unwrap().join("eval_key");
+    generate_key(&key);
+    std::fs::write(
+        &path,
+        json!({"schema":"adlc.eval/1","signing":{"key":key}}).to_string(),
+    )
+    .unwrap();
+    (repo, path, eval)
+}
+
+fn signers_files(pid: u32) -> Vec<PathBuf> {
+    let prefix = format!("adlc-eval-signers-{pid}-");
+    // scratch: allow: the test reads the folder where production writes signer files.
+    std::fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|e| e.path())
+        .collect()
+}
+
+#[test]
+fn start_removes_only_stale_signer_files() {
+    let (repo, path, _eval) = signed_config("eval-stale-signers");
+    let mut gone = Command::new("true").spawn().unwrap();
+    gone.wait().unwrap();
+    let dead = gone.id();
+    // scratch: allow: the test plants synthetic files where production writes, and removes them itself.
+    let dir = std::env::temp_dir();
+    let stale = dir.join(format!("adlc-eval-signers-{dead}-1-0"));
+    let live = dir.join(format!("adlc-eval-signers-{}-1-9", std::process::id()));
+    let other_name = dir.join(format!("adlc-eval-signers-{dead}-1-0-extra"));
+    let target = dir.join(format!("adlc-eval-signers-target-{dead}"));
+    let link = dir.join(format!("adlc-eval-signers-{dead}-2-0"));
+    for file in [&stale, &live, &other_name, &target] {
+        std::fs::write(file, "synthetic").unwrap();
+    }
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let mode = EvalMode::load(&repo, &path).unwrap();
+    let kept = [&live, &other_name, &target].map(|f| f.exists());
+    let link_kept = link.symlink_metadata().is_ok();
+    for file in [&stale, &live, &other_name, &target, &link] {
+        let _ = std::fs::remove_file(file);
+    }
+    drop(mode);
+    assert!(!stale.exists(), "a file with a dead pid must go");
+    assert_eq!(kept, [true; 3], "live pid, other name and target stay");
+    assert!(link_kept, "a symlink stays");
+}
+
+#[test]
+fn killed_serve_leaves_no_signer_file_after_the_next_start() {
+    let (repo, path, _eval) = signed_config("eval-kill-signers");
+    let mut child = support::command()
+        .current_dir(&repo)
+        .env("ADLC_NEXT_EVAL", &path)
+        .arg("serve")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let start = std::time::Instant::now();
+    while signers_files(pid).is_empty() {
+        assert!(start.elapsed().as_secs() < 30, "serve wrote no signer file");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(!signers_files(pid).is_empty(), "a kill leaves the file");
+    let mode = EvalMode::load(&repo, &path).unwrap();
+    let left = signers_files(pid);
+    drop(mode);
+    assert!(left.is_empty(), "the next start must remove {left:?}");
 }

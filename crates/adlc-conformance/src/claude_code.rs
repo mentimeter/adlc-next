@@ -38,6 +38,11 @@ pub fn run_vectors(bin: &Path, scratch_base: &Path, select: impl Fn(&Value) -> b
         } else {
             bin.to_path_buf()
         };
+        for (path, text) in case.value["files"].as_object().into_iter().flatten() {
+            let path = cwd.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text.as_str().unwrap()).unwrap();
+        }
         // Outside the work tree, so the start finds a clean tree.
         let env_file = cwd.join(".git/claude-env.sh");
         for (index, step) in case
@@ -87,6 +92,22 @@ fn includes(text: &str, expect: &Value, field: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The step's `env`, with `{scratch}` replaced by the scratch folder.
+fn step_env(step: &Value, cwd: &Path) -> Vec<(String, String)> {
+    step["env"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, value)| {
+            let value = value.as_str().unwrap();
+            (
+                name.clone(),
+                value.replace("{scratch}", &cwd.to_string_lossy()),
+            )
+        })
+        .collect()
+}
+
 fn hook_step(
     shim: &Path,
     core_bin: &Path,
@@ -102,6 +123,8 @@ fn hook_step(
         .env("ADLC_NEXT_BIN", core_bin)
         .env("CLAUDE_PROJECT_DIR", cwd)
         .env("CLAUDE_ENV_FILE", env_file)
+        // What Claude Code itself was started with.
+        .envs(step_env(step, cwd))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -154,7 +177,10 @@ fn hook_step(
 fn cli_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
     let session = step["session"].as_str().unwrap();
     let mut command = core::isolated_command(bin);
-    command.current_dir(cwd).stdin(Stdio::null());
+    command
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .envs(step_env(step, cwd));
     if step["claude"] == true {
         // What the session-start hook leaves for later shell commands.
         command

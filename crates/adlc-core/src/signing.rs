@@ -127,7 +127,7 @@ pub fn chain_report_entries(
                 Err(e) => return Err(e),
             }
         }
-        adlc_evidence::check_chain_entries_with_approvals(
+        let mut report = adlc_evidence::check_chain_entries_with_approvals(
             &repo.top,
             run,
             verify,
@@ -135,6 +135,15 @@ pub fn chain_report_entries(
             allow_express,
             allow_policy,
         )
-        .map_err(failure)
+        .map_err(failure)?;
+        // A chain without a closing tip may have lost statements (§7.3).
+        let statements: Vec<_> = entries.iter().map(|(_, bytes)| bytes).collect();
+        if !adlc_evidence::closed_tip(&statements) {
+            report.signatures.summary = INCOMPLETE.into();
+        }
+        Ok(report)
     })
 }
+
+/// The chain report summary when the last statement is not `certificate` or `minimal`.
+pub const INCOMPLETE: &str = "incomplete";
