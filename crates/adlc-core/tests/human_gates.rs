@@ -198,6 +198,67 @@ fn standard_approves_an_unclear_request_plan_by_rules() {
     assert_ne!(next["step"], "plan-approval", "{next}");
 }
 
+/// The base config of a team that lets the rules settle an ownership-only plan.
+fn ownership_policy() -> Option<Value> {
+    Some(json!({"level":"standard","gates":{"ownershipChange":"policy"}}))
+}
+
+#[test]
+fn a_named_ownership_policy_approves_an_ownership_only_plan_by_rules() {
+    let (mut model, run) = start("gates-ownership-policy", ownership_policy());
+    ask(&mut model, &run, &["unclear-request", "ownership-change"]);
+    let reply = link(&mut model, &run);
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    assert!(reply["questions"].is_null(), "{reply}");
+    assert_eq!(
+        approval_actor(&model.repo, &run),
+        ("policy".into(), Some("rules"))
+    );
+    let log = model.log(&run);
+    let approved = log.iter().find(|e| e["event"] == "plan-approved").unwrap();
+    assert_eq!(
+        approved["gates"],
+        json!(["planApproval.unclear-request", "ownershipChange"]),
+        "{approved}"
+    );
+}
+
+#[test]
+fn a_person_approves_an_ownership_change_by_default_or_when_mixed() {
+    for (label, signals, gates) in [
+        (
+            "gates-ownership-default",
+            vec!["unclear-request", "ownership-change"],
+            standard(),
+        ),
+        (
+            "gates-ownership-mixed",
+            vec!["unclear-request", "ownership-change", "trust-root-change"],
+            ownership_policy(),
+        ),
+    ] {
+        let (mut model, run) = start(label, gates);
+        ask(&mut model, &run, &signals);
+        let reply = link(&mut model, &run);
+        assert_eq!(reply["step"], "plan-approval", "{label}: {reply}");
+        assert_eq!(reply["waitingFor"], "owner", "{label}: {reply}");
+        let text = reply["questions"][0]["text"].as_str().unwrap_or_default();
+        // Only an ownership-only plan says why a person decides.
+        assert_eq!(
+            text.contains("#### Why a person decides"),
+            !signals.contains(&"trust-root-change"),
+            "{label}: {reply}"
+        );
+        assert!(
+            !model
+                .log(&run)
+                .iter()
+                .any(|e| e["event"] == "plan-approved"),
+            "{label}"
+        );
+    }
+}
+
 #[test]
 fn a_person_approves_when_any_approval_gate_is_person() {
     for (label, signals, gates) in [

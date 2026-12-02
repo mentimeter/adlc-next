@@ -68,6 +68,65 @@ pub(crate) fn detected_pack_ids(top: &Path, is_file: impl Fn(&Path) -> bool) -> 
         .collect()
 }
 
+fn declares(value: &Value, dependency: &str) -> bool {
+    ["dependencies", "devDependencies"]
+        .iter()
+        .any(|key| value[*key].get(dependency).is_some())
+}
+
+fn read_package(folder: &Path) -> Option<Value> {
+    serde_json::from_str(&fs::read_to_string(folder.join("package.json")).ok()?).ok()
+}
+
+/// The folders below the root that hold a `package.json`, outside the pack's installed dependencies.
+pub(crate) fn nested_packages(top: &Path, pack_id: &str) -> Vec<String> {
+    let skip = adlc_packs::manifest::builtin().ok().and_then(|packs| {
+        packs
+            .iter()
+            .find(|pack| pack.id == pack_id)?
+            .setup
+            .as_ref()?
+            .dependencies
+            .clone()
+    });
+    adlc_packs::nested_package_folders(top, "package.json", skip.as_deref())
+}
+
+/// The package folders of `pack_id` that declare its detection dependency, root (`""`) first.
+/// Empty when the pack names no dependency.
+pub(crate) fn dependency_homes(top: &Path, pack_id: &str) -> Vec<String> {
+    let Some(dependency) = root_packs()
+        .into_iter()
+        .find(|pack| pack.id == pack_id)
+        .and_then(|pack| pack.dependency)
+    else {
+        return Vec::new();
+    };
+    std::iter::once(String::new())
+        .chain(nested_packages(top, pack_id))
+        .filter(|folder| {
+            read_package(&top.join(folder)).is_some_and(|value| declares(&value, &dependency))
+        })
+        .collect()
+}
+
+/// The test script of a package that `init` can name as a command, or `None`.
+fn test_script(value: &Value) -> Option<&str> {
+    value["scripts"]["test"]
+        .as_str()
+        .filter(|test| !test.trim().is_empty() && !test.contains("no test specified"))
+}
+
+/// The command that runs the test script of the package in `folder`, from the repository root.
+fn nested_test_command(manager: &str, folder: &str) -> String {
+    match manager {
+        "pnpm" => format!("pnpm --dir {folder} test"),
+        "yarn" => format!("yarn --cwd {folder} test"),
+        "bun" => format!("bun --cwd {folder} run test"),
+        _ => format!("npm --prefix {folder} test"),
+    }
+}
+
 fn workspace_header(line: &str) -> bool {
     let line = line.split('#').next().unwrap_or("").trim();
     if line.starts_with("[[") {
@@ -123,25 +182,39 @@ fn detect(top: &Path) -> Result<Detection, Refusal> {
                 } else {
                     json!({})
                 };
+                let nested = nested_packages(top, &pack.id);
+                let packages: Vec<(String, Value)> = nested
+                    .into_iter()
+                    .filter_map(|folder| {
+                        let value = read_package(&top.join(&folder))?;
+                        Some((folder, value))
+                    })
+                    .collect();
                 if let Some(dependency) = pack.dependency.filter(|dependency| {
-                    !["dependencies", "devDependencies"]
-                        .iter()
-                        .any(|key| value[*key].get(dependency).is_some())
+                    !declares(&value, dependency)
+                        && !packages
+                            .iter()
+                            .any(|(_, value)| declares(value, dependency))
                 }) {
                     found.missing_dependencies.push(dependency);
                 }
-                if let Some(test) = value["scripts"]["test"]
-                    .as_str()
-                    .filter(|test| !test.trim().is_empty() && !test.contains("no test specified"))
-                {
+                let manager = adlc_packs::static_commands::package_manager(top);
+                if let Some(test) = test_script(&value) {
                     if let Some(runner) = direct_runner(test) {
                         // `npm test` matches no related-test prefix; `npx` does.
                         found.tests.push(runner.into());
                     } else {
                         // The package manager runs the script; do not copy its shell text.
-                        let manager = adlc_packs::static_commands::package_manager(top);
                         found.tests.push(format!("{manager} test"));
                     }
+                } else {
+                    // The root has no test script. Name each nested package that has one.
+                    found.tests.extend(
+                        packages
+                            .iter()
+                            .filter(|(_, value)| test_script(value).is_some())
+                            .map(|(folder, _)| nested_test_command(manager, folder)),
+                    );
                 }
             }
         }
@@ -682,6 +755,57 @@ mod tests {
             .unwrap();
             assert_eq!(detect(&root).unwrap().tests, [expected], "{script}");
         }
+    }
+    #[test]
+    fn a_root_without_dependencies_finds_the_nested_package_and_names_its_folder() {
+        let root = crate::testutil::temp_dir("init-nested");
+        let dependency = root_packs()
+            .into_iter()
+            .find_map(|pack| pack.dependency)
+            .unwrap();
+        fs::write(root.join("package.json"), r#"{"private":true}"#).unwrap();
+        fs::create_dir_all(root.join("pkg")).unwrap();
+        fs::write(
+            root.join("pkg/package.json"),
+            json!({"scripts":{"test":"vitest run"},"devDependencies":{dependency:"*"}}).to_string(),
+        )
+        .unwrap();
+        let found = detect(&root).unwrap();
+        assert!(found.missing_dependencies.is_empty(), "{found:?}");
+        assert_eq!(found.tests, ["npm --prefix pkg test"]);
+        fs::write(root.join("pnpm-lock.yaml"), "").unwrap();
+        assert_eq!(detect(&root).unwrap().tests, ["pnpm --dir pkg test"]);
+    }
+    #[test]
+    fn a_root_test_script_wins_over_nested_packages_and_two_nested_packages_stay_ambiguous() {
+        let root = crate::testutil::temp_dir("init-nested-two");
+        fs::write(root.join("package.json"), r#"{"private":true}"#).unwrap();
+        for folder in ["a", "b"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+            fs::write(
+                root.join(folder).join("package.json"),
+                r#"{"scripts":{"test":"node t.js"}}"#,
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            detect(&root).unwrap().tests,
+            ["npm --prefix a test", "npm --prefix b test"]
+        );
+        fs::write(
+            root.join("package.json"),
+            r#"{"scripts":{"test":"node t.js"}}"#,
+        )
+        .unwrap();
+        assert_eq!(detect(&root).unwrap().tests, ["npm test"]);
+    }
+    #[test]
+    fn the_dependency_warning_stays_when_no_package_declares_it() {
+        let root = crate::testutil::temp_dir("init-nested-missing");
+        fs::write(root.join("package.json"), r#"{"private":true}"#).unwrap();
+        fs::create_dir_all(root.join("pkg")).unwrap();
+        fs::write(root.join("pkg/package.json"), "{}").unwrap();
+        assert_eq!(detect(&root).unwrap().missing_dependencies.len(), 1);
     }
     #[test]
     fn text_append_handles_empty_and_inline_objects() {

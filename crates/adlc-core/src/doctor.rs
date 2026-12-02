@@ -96,15 +96,40 @@ fn pack_tools(
         let mut missing = Vec::new();
         let mut fixes = Vec::new();
         if let Some(setup) = &pack.setup {
+            // With a package file, a tool in any package folder counts, as the
+            // nearest-package rule finds it for a file in that package.
+            let mut folders = vec![String::new()];
+            if let Some(file) = &setup.package_file {
+                folders.extend(adlc_packs::nested_package_folders(
+                    top,
+                    file,
+                    setup.dependencies.as_deref(),
+                ));
+            }
+            let holds = |folder: &str, tool: &String| is_file(&top.join(folder).join(tool));
             missing.extend(
                 setup
                     .tools
                     .iter()
-                    .filter(|tool| !is_file(&top.join(tool)))
+                    .filter(|tool| !folders.iter().any(|folder| holds(folder, tool)))
                     .cloned(),
             );
             if !missing.is_empty() {
-                fixes.push(setup.fix.clone());
+                let all = crate::init::dependency_homes(top, &pack.id);
+                let homes: Vec<String> = all
+                    .iter()
+                    .filter(|folder| !folder.is_empty())
+                    .map(|folder| format!("`{folder}`"))
+                    .collect();
+                if homes.is_empty() || all[0].is_empty() {
+                    fixes.push(setup.fix.clone());
+                } else {
+                    fixes.push(format!(
+                        "{} The package that declares the dependency is in {}; install there, not at the root.",
+                        setup.fix,
+                        homes.join(", ")
+                    ));
+                }
             }
         }
         let programs: std::collections::BTreeSet<_> = pack
@@ -140,6 +165,45 @@ fn pack_tools(
     Ok(lines)
 }
 
+/// One `external-pack` line for each external rule pack in the config of `HEAD` (§11.2,
+/// "External rule packs"). A run reads its packs from its base, so doctor reads the
+/// committed state and never the working tree.
+pub fn external_pack_lines(top: &Path) -> Vec<String> {
+    use adlc_packs::external::Loaded;
+    let head = match crate::signals::head(top) {
+        Ok(Some(head)) => head,
+        Ok(None) => return vec![],
+        Err(error) => return vec![format!("external-pack: warning: {}", error.message)],
+    };
+    let packs = match adlc_review::external::base_packs(top, &head) {
+        Ok(packs) => packs,
+        Err(error) => return vec![format!("external-pack: warning: {error}")],
+    };
+    packs
+        .iter()
+        .map(|pack| match &pack.state {
+            Loaded::Active(read) => format!(
+                "external-pack: {} {} ok ({}, {})",
+                read.id, read.version, pack.config.path, read.digest
+            ),
+            _ => format!(
+                "external-pack: {} refused{}: {} Fix: correct the pack at {} and commit it.",
+                pack.config.id,
+                if pack.config.required {
+                    " (required, runs refuse)"
+                } else {
+                    " (the run does not use it)"
+                },
+                match &pack.state {
+                    Loaded::Refused(reason) => reason.as_str(),
+                    _ => "The core did not read the pack.",
+                },
+                pack.config.path
+            ),
+        })
+        .collect()
+}
+
 fn static_check_lines(top: &Path, dry_run: bool) -> Result<Vec<String>, adlc_packs::PackError> {
     use adlc_packs::static_commands::{Fallback, Resolver, Source};
     let detected = crate::init::detected_pack_ids(top, Path::is_file);
@@ -169,7 +233,7 @@ fn static_check_lines(top: &Path, dry_run: bool) -> Result<Vec<String>, adlc_pac
             lines.push(format!("static-check {key}: {command} ({origin})"));
             if dry_run && resolved.source != Source::Pack {
                 let outcome =
-                    adlc_packs::steps::dry_run_static_check(top, check, &resolved.command);
+                    adlc_packs::steps::dry_run_static_check(top, pack, check, &resolved.command);
                 runs.push(dry_run_line(&key, &command, resolved.source, outcome));
             }
         }
@@ -1293,6 +1357,9 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
                 }
             }
             Err(error) => writeln!(out, "pack-tools: warning: {error}")?,
+        }
+        for line in external_pack_lines(&repo.top) {
+            writeln!(out, "{line}")?;
         }
         match static_check_lines(&repo.top, run_static_checks) {
             Ok(lines) => {

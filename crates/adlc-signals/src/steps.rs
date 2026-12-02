@@ -22,6 +22,7 @@ pub const TAIL: &[&str] = &["pull-request"];
 pub const APPROVAL_RECORDED: &[SignalId] = &[
     SignalId::SensitiveCode,
     SignalId::TrustRootChange,
+    SignalId::OwnershipChange,
     SignalId::GatePolicyChange,
 ];
 
@@ -150,6 +151,8 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::BehaviorChange => &["premortem", "test-first", "mutation", "review"],
         SignalId::SensitiveCode => &["premortem", "plan-approval", "review", "second-opinion"],
         SignalId::TrustRootChange => &["plan-approval", "second-opinion"],
+        // A CODEOWNERS-only change: a person still approves, without a second opinion (contract §5).
+        SignalId::OwnershipChange => &["plan-approval"],
         SignalId::UnclearRequest => &["questions", "plan-approval"],
         SignalId::ExistingWork => &["plan-approval", "base-proof", "review"],
         SignalId::ExistingTestChange => &["plan-approval", "review"],
@@ -234,6 +237,7 @@ pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
         reviewers,
         size: if signals.contains(SignalId::SensitiveCode)
             || signals.contains(SignalId::TrustRootChange)
+            || signals.contains(SignalId::OwnershipChange)
             || signals.contains(SignalId::WideChange)
         {
             "deep"

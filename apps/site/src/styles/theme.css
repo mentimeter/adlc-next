@@ -1,0 +1,44 @@
+/* Maps the site tokens in tokens.css onto Starlight's variables. */
+:root {
+  --sl-font: var(--adlc-font-body);
+  --sl-font-mono: var(--adlc-font-mono);
+
+  --sl-text-xs: var(--adlc-text-xs);
+  --sl-text-sm: var(--adlc-text-sm);
+  --sl-text-base: var(--adlc-text-base);
+  --sl-text-lg: var(--adlc-text-lg);
+  --sl-text-xl: var(--adlc-text-xl);
+  --sl-text-2xl: var(--adlc-text-2xl);
+  --sl-text-3xl: var(--adlc-text-3xl);
+  --sl-text-4xl: var(--adlc-text-4xl);
+}
+
+:root,
+:root[data-theme="light"],
+:root[data-theme="dark"] {
+  --sl-color-accent-low: var(--adlc-color-accent-soft);
+  --sl-color-accent: var(--adlc-color-accent);
+  --sl-color-accent-high: var(--adlc-color-accent-strong);
+  --sl-color-text-accent: var(--adlc-color-accent);
+  --sl-color-white: var(--adlc-color-ink);
+  --sl-color-gray-2: var(--adlc-color-ink);
+  --sl-color-gray-3: var(--adlc-color-ink-muted);
+  --sl-color-gray-5: var(--adlc-color-line);
+  --sl-color-gray-6: var(--adlc-color-paper-raised);
+  --sl-color-black: var(--adlc-color-paper);
+  --sl-color-bg: var(--adlc-color-paper);
+  --sl-color-bg-nav: var(--adlc-color-paper);
+  --sl-color-bg-sidebar: var(--adlc-color-paper);
+  --sl-color-hairline: var(--adlc-color-line);
+  --sl-color-hairline-light: var(--adlc-color-line);
+  --sl-color-hairline-shade: var(--adlc-color-line);
+}
+
+.sl-markdown-content table {
+  border-radius: var(--adlc-radius-md);
+}
+
+.sl-markdown-content code:not(pre code) {
+  border-radius: var(--adlc-radius-sm);
+  padding: 0 var(--adlc-space-1);
+}

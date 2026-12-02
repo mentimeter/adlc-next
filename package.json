@@ -1,6 +1,7 @@
 {
   "name": "adlc-next-repo-scripts",
   "private": true,
+  "packageManager": "pnpm@10.28.0",
   "engines": {
     "node": ">=24"
   },
