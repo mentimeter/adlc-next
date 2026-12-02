@@ -99,6 +99,9 @@ which holds every built-in rule pack that is not opt-in:
 
 - The certificate records each rule that is off, with its reason. The review packet shows it to reviewers.
 - An organisation policy can lock a pack on. A locked pack cannot be left out, and none of its rules can be off.
+- The lint core is not a pack, so it is always on. It checks secrets, disable comments, ignores without a reason
+  and workflow files. With `"use": []`, every changed file still gets these checks.
+  [Contract §11.3](contract.md#lint-core) lists the core.
 - [Contract §11.2](contract.md#112-rule-pack) has the exact rules.
 
 The `storybook` pack is opt-in, so it is not in the recommended set. It checks that each changed component has a

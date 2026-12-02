@@ -1035,6 +1035,14 @@ pub(crate) fn request(
             binding = Some(prepared.binding);
             (prepared.detail, prepared.yes, prepared.no)
         }
+        crate::reopen_page::KIND => {
+            let prepared = crate::reopen_page::request(repo, &params, reason, session)?;
+            params = prepared.params;
+            run = Some(prepared.run);
+            snapshot = Some(prepared.snapshot);
+            binding = Some(prepared.binding);
+            (prepared.detail, prepared.yes, prepared.no)
+        }
         crate::commit_hooks::KIND => {
             let st = get_run(repo, run_id(obj, &params))?;
             if st.eval {
@@ -1510,6 +1518,7 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         allowed_session_with_state(repo, &pending, answerer, Some(&st))
     } else if pending["kind"] == crate::remote_run::KIND
         || pending["kind"] == crate::core_update::KIND
+        || pending["kind"] == crate::reopen_page::KIND
     {
         // Bound to the requesting top-level chat, not to the run's holder or its ancestors.
         crate::remote_run::allowed(repo, &pending, answerer)
@@ -1651,6 +1660,10 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         // The reply already says how the holder chat continues.
         Some(crate::remote_run::KIND) => {
             return crate::remote_run::confirmed(repo, &pending, answerer);
+        }
+        // The reply says how the holder chat continues the round.
+        Some(crate::reopen_page::KIND) => {
+            return crate::reopen_page::confirmed(repo, &pending, answerer);
         }
         _ => return Err(io_error("unknown confirmation kind")),
     };

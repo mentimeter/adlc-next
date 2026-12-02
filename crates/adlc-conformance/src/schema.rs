@@ -826,6 +826,26 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "feedback/reopen-page.jsonl",
+        id_prefix: "feedback.reopen-page.",
+        fields: &[req("params", Ty::Obj), req("expect", Ty::Obj)],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("run", Ty::NonEmptyStr),
+                    opt("items", Ty::StrList),
+                    opt("error", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            if v["expect"].get("error").is_some() == v["expect"].get("items").is_some() {
+                return Err("expect needs exactly one of items and error".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "existing-work/intent.jsonl",
         id_prefix: "intent.",
         fields: &[
@@ -2141,6 +2161,49 @@ pub const SPECS: &[Spec] = &[
                 Some(shape) => check_rule_pack_result(shape, "shape"),
                 None => Ok(()),
             }
+        },
+    },
+    Spec {
+        file: "packs/lint-core.jsonl",
+        id_prefix: "lint-core.",
+        fields: &[
+            // The `.adlc/config.json` whose `packs` the run uses. Without it, the recommended set.
+            opt("config", Ty::Obj),
+            // The changed files, every line changed: `{path, text}`.
+            req("files", Ty::List),
+            // Every finding, sorted by path, line and rule.
+            req("expect", Ty::List),
+        ],
+        check: |v| {
+            if v["section"] != "11.3" || v["issue"] != 218 {
+                return Err("lint core vectors name section 11.3 and issue 218".into());
+            }
+            let files = v["files"].as_array().unwrap();
+            if files.is_empty() {
+                return Err("files needs at least one file".into());
+            }
+            for file in files {
+                check_fields(
+                    file,
+                    &[req("path", Ty::NonEmptyStr), req("text", Ty::LintText)],
+                    "files[]",
+                )?;
+            }
+            for expected in v["expect"].as_array().unwrap() {
+                check_fields(
+                    expected,
+                    &[
+                        req("path", Ty::NonEmptyStr),
+                        req("line", Ty::Count),
+                        req("rule", Ty::NonEmptyStr),
+                    ],
+                    "expect[]",
+                )?;
+                if expected["line"].as_u64() == Some(0) {
+                    return Err("line counts from 1".into());
+                }
+            }
+            Ok(())
         },
     },
     Spec {

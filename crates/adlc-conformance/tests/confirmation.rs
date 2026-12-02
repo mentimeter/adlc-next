@@ -861,3 +861,57 @@ fn a_remote_run_action_needs_the_requesting_chats_page_click() {
     let replay = chat(&bin, &repo.0, &settings, click("remote"));
     assert_eq!(replay["ok"], false, "{replay}");
 }
+
+#[test]
+fn a_chat_reopen_needs_a_top_level_chat_a_finished_run_and_the_page() {
+    let Some(bin) =
+        core::bin_or_skip("a_chat_reopen_needs_a_top_level_chat_a_finished_run_and_the_page")
+    else {
+        return;
+    };
+    let (repo, mut serve) = setup(&bin, r#"{"signing":{"mode":"unsigned"}}"#);
+    let start = ask(
+        &mut serve,
+        "holder",
+        "start",
+        json!({"request":"Add a note"}),
+    );
+    let run = start["run"].as_str().unwrap().to_owned();
+    let params = json!({"run":run,"items":["review-comment-61"]});
+    let request = json!({"kind":"reopen","params":params,"reason":"Address the review"});
+    // A session of unknown ancestry cannot request it.
+    let unknown = ask(&mut serve, "remote", "confirm", request.clone());
+    assert_eq!(
+        unknown["refusal"]["code"], "confirmation-session",
+        "{unknown}"
+    );
+    let root = ask(
+        &mut serve,
+        "remote",
+        "tool-before",
+        json!({"parentSession":null,"tool":"read","args":{"path":"README.md"}}),
+    );
+    assert_eq!(root["ok"], true, "{root}");
+    // The agent cannot supply the values that the page binds.
+    let bound = ask(
+        &mut serve,
+        "remote",
+        "confirm",
+        json!({"kind":"reopen","params":{"run":run,"items":["review-comment-61"],"commit":"a".repeat(40)},"reason":"Address the review"}),
+    );
+    assert_eq!(bound["refusal"]["code"], "bad-request", "{bound}");
+    // An open run has no round to open, and nothing changes.
+    let open = ask(&mut serve, "remote", "confirm", request);
+    assert_eq!(open["refusal"]["code"], "run-open", "{open}");
+    // Relayed words do not confirm this kind.
+    let relay = ask(
+        &mut serve,
+        "remote",
+        "confirm",
+        json!({"kind":"reopen","params":params,"reply":"yes, reopen it"}),
+    );
+    assert_eq!(relay["refusal"]["code"], "confirmation-kind", "{relay}");
+    let saved = run_state(&repo, &run);
+    assert_eq!(saved["status"], "open");
+    assert_eq!(saved["session"], "holder");
+}

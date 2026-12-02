@@ -12,7 +12,7 @@ Each term has one meaning in these docs.
 | **Certificate** | The chain of statements for one run. The pull request gate verifies it. |
 | **Core** | The `adlc-next` binary. It owns the workflow, the rules and every check. |
 | **Family** | The vendor group of a model. It is the text before the first `/` of the model id, such as `acme` in `acme/medium`. A model under a [virtual family](configuration.md#model-families) prefix is its own family. |
-| **Feedback round** | A person's reopen of a finished run to address picked pull request feedback. The fix goes through build, the run's checks and review of the new diff, and a new certificate updates the same pull request. See [the contract](contract.md#pull-request-a-feedback-round). |
+| **Feedback round** | A person's reopen of a finished run to address picked pull request feedback, from a terminal, a remote decision or the core's confirmation page in chat. The fix goes through build, the run's checks and review of the new diff, and a new certificate updates the same pull request. See [the contract](contract.md#pull-request-a-feedback-round). |
 | **Finding fingerprint** | A short id for one kind of finding, built from structured fields only: the evidence kind, the reviewer or mutation rule, the folder, and the built-in advice rule next to the finding, if any. It holds no finding text. `adlc-next learn report` counts them across merged runs, and `adlc-next learn propose` turns recurring ones into lint rules, review rules and agent notes. See [the contract](contract.md#finding-fingerprints). |
 | **Fixer** | An AI subagent that fixes the review findings that the verifier confirmed. |
 | **Frozen tests** | The tests that `test-first` or `base-proof` accepted. After that, no step may change them, except in a re-freeze. |
@@ -28,6 +28,7 @@ Each term has one meaning in these docs.
 | **Judge endpoint** | The System One endpoint at `ADLC_JUDGE_URL`. An unpinned judge uses it first when that URL and `ADLC_JUDGE_API_KEY` are set. See [the contract](contract.md#the-judge). |
 | **Language pack** | Data that teaches the core one language: grammars, test and lint commands, mutation rules. |
 | **Learn job** | A weekly CI workflow in the repository, outside any run. It runs `adlc-next learn report` and `learn propose --open-pr`, and keeps a learn statement of what it read. `adlc-next init --learn-ci` writes it. See [the contract](contract.md#the-learn-job-in-ci). |
+| **Lint core** | The lint rules that always run: secrets, disable comments, ignores without a reason and workflow files. No pack choice turns them off. See [the contract](contract.md#lint-core). |
 | **Managed worktree** | A linked git worktree that adlc-next made for a request: new work, or a branch with its uncommitted changes. adlc-next reuses an idle one. See [the contract](contract.md#new-work-in-a-worktree). |
 | **Mutation testing** | A check that makes small deliberate bugs in changed code. A good test fails for each one. |
 | **Next action** | The instruction that the core returns with a refusal. It says what to do next. |

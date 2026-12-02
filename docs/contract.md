@@ -2975,6 +2975,9 @@ When the run lives on another machine, the owner signs the reopen there with `ad
 on a run from another machine"). The run's core then reopens the run through the same checks and steps as below. It
 does not ask anyone to type `reopen`: the signed decision is the person's choice.
 
+From a chat, the owner reopens the run on the core's confirmation page (`confirm` kind `reopen`, §7.2 "Feedback rounds
+from chat"). The click is the owner's choice. The core then reopens the run through the same checks and steps as below.
+
 It refuses, and writes nothing, in these cases:
 
 | Refusal | Cause |
@@ -3003,13 +3006,15 @@ After the person types `reopen`, the core:
    `untrusted: true`. It drops `replyDraft` and `postWith`.
 2. Appends a `feedback-round` statement after the certificate, signed by the person (§9.2). Its subject is the
    certified commit. A round from a remote decision carries `Adlc-Approval-Source: remote` (§9.3), and its round
-   record also holds the decision as `remote` (§7.2, "Remote decisions").
+   record also holds the decision as `remote` (§7.2, "Remote decisions"). A round from a chat page carries
+   `Adlc-Approval-Source: chat`, and its round record has no `remote`.
 3. Queues `build`, then each later step of `ORDER` that the run's schedule held and that can repeat, then the
    `pull-request` tail when the schedule held it. The new `build` becomes the open step, and the run is open again.
 4. Clears the tries, setup refusals and waits of the queued steps. Each passed `review` and `second-opinion` gets one
    more round, so the new diff gets its own review instead of a handover at the rounds limit.
-5. Logs a `feedback-round` event with `source` (`terminal` or `remote`), the item ids, the queued steps and the
-   statement commit. A remote round's event also has `decision`.
+5. Logs a `feedback-round` event with `source` (`terminal`, `chat` or `remote`), the item ids, the queued steps and
+   the statement commit. A remote round's event also has `decision`. A chat round's event also has `session`, the
+   clicking chat, and `kind: reopen`.
 
 The round's `build` packet:
 
@@ -5160,7 +5165,7 @@ there.
 
 To request confirmation, call `confirm` with `kind`, `params` and `reason`. It asks the owner to approve a stop,
 setting change, team-review skip, change to frozen tests, run archive, blocked resume, review decision, commit with
-git hooks or core install. The request
+git hooks, core install, remote run action or feedback round. The request
 does not act.
 
 For a pending `stop`, `archive` or `skip-team-review`, the agent can relay the owner's go-ahead in a second `confirm`
@@ -5441,6 +5446,101 @@ Known limits:
 - `git worktree list` is not locked. A worktree change after the check under the run lock and before a stop restores
   a leftover mutant is not caught.
 - The trust limits of the page path apply: "Not a security boundary" in §8.
+
+#### Feedback rounds from chat
+
+A feedback round from chat (kind `reopen`) lets the owner reopen a finished run for a feedback round (§6) from any
+top-level chat of the repository. Only the core's confirmation page confirms it. The agent can ask for the page, but
+it cannot confirm it.
+
+**The request.** `params` holds only these fields. Any other field refuses `bad-request`, so the agent cannot supply a
+commit, a round or a pull request.
+
+| Field | Meaning |
+|---|---|
+| `run` | Required. The id of a finished run, as `adlc-next runs` lists it. |
+| `items` | Required. 1 to 20 distinct item ids from `adlc-next feedback`, such as `review-comment-61`. |
+| `commonDir` | Optional. When present, it must name this repository's shared git folder. Otherwise the request refuses `remote-repository`. |
+
+**Who.** The rules of remote run actions apply:
+
+- Only a top-level chat can ask. A child session or a session of unknown ancestry refuses `confirmation-session`.
+- Only the chat that asked can click. No other chat can, the holder and its ancestors included, unless it is the chat
+  that asked.
+- The relay path does not accept this kind. A question form, a synthetic message, a page note or an agent flag
+  confirms nothing.
+- Away answers must be off, and eval runs and eval processes refuse, at the request and at the click.
+
+**The worktree.** The core finds the worktree that has the run's branch checked out, as for a remote run action.
+Without one, the request refuses `remote-worktree-missing`. More than one refuses `remote-worktree-ambiguous`, and a
+worktree that does not match refuses `remote-worktree-changed`. The reopen reads and writes in that worktree.
+
+**The request reads.** It runs every check of a terminal reopen and writes nothing. Each refusal of §6 applies, with
+the same code. It reads the pull request's feedback from GitHub as `feedback` does.
+
+**The page** shows first, under the fixed header "What the click does", what the core checked:
+
+- the run, the saved issue, the shared git folder, the branch, the worktree, the holder chat and the request;
+- the pull request number and address;
+- the pull request head, which is the full certified commit;
+- the round number and the `pullRequest.feedbackRounds` limit;
+- for each picked item, its id, author, group and the first 120 characters of its first line;
+- what the round does, and that the core signs it as the owner's decision with the source chat.
+
+The agent's reason comes last, after the checked facts, labelled `Agent's reason (unverified)`. It is cut at 300
+characters.
+
+Text that an agent or GitHub can write stays on one line, as for a remote run action. The core cuts an item's first
+line at 120 characters and other such text at 200 characters before it escapes it, and marks a cut with `…`. When item text holds reserved
+command text, the page cannot be shown safely, and the request refuses `confirmation-content`. The owner then uses
+`adlc-next reopen` in a terminal.
+
+The buttons are `Yes, reopen this run` and `Keep the run finished`.
+
+**The binding.** The confirmation binds:
+
+- the requesting chat and the page generation;
+- the run state;
+- the run, its holder, its branch and the worktree;
+- the pull request number and address;
+- the pull request head, which is the certified commit;
+- the round;
+- the picked items, each with every field that the round record keeps, its full text included.
+
+**The click.** The page follows the rules of `confirm` above: one current page for each session, a forwarded nonce,
+single use and expiry. Then the core acts in this order:
+
+1. It checks the session, away mode, eval and the generation again.
+2. It checks the run state against the page. It finds the worktree again.
+3. Before any GitHub read, it checks that the chain's certified commit, the next round and the recorded pull request
+   number are the ones that the page showed.
+4. It reads the pull request's feedback again and runs every check of a terminal reopen. The binding of the fresh
+   values must equal the page's binding.
+5. Under the run lock, it checks the chain, HEAD, a clean working tree, the run state, the session, away mode, eval,
+   the worktree and the generation again.
+6. It writes the round as §6 says. The statement carries `Adlc-Actor: person` and `Adlc-Approval-Source: chat`. The
+   owner's signer signs it, as for a chat plan approval.
+
+Every refusal writes nothing. A changed bound value refuses `confirmation-stale`:
+
+- an edited comment, another round, a new certificate or another pull request number;
+- a changed run, holder, branch or worktree;
+- under the run lock, a moved HEAD or a changed working tree.
+
+The other checks keep their own codes. A removed item refuses `unknown-feedback-item`. A pull request with commits
+after the certified commit, or HEAD away from it before the lock, refuses `head-moved`. A closed pull request refuses
+`pull-request-closed`. A newer page refuses `confirmation-superseded`, and an expired one `confirmation-expired`.
+
+**The reply** is a summary, not a step packet. It has `run`, `round`, `items`, `steps`, `commit`, `action: reopen` and
+`holder`. Its text tells the owner to send any message in the holder chat, and tells the agent not to call `next` for
+the run in the clicking chat, because that would move the run there.
+
+Known limits:
+
+- The trust limits of the page path apply: "Not a security boundary" in §8.
+- The binding covers the items that the page shows. Other feedback on the pull request is not bound.
+- `humanGates.remoteApproval: required` (§12) applies to plan approvals only. A feedback round from chat or from a
+  terminal still passes the gate on such a base.
 
 #### Remote decisions
 
@@ -10551,8 +10651,8 @@ for plan approval.
   approval source. The run's signer signs it.
 - An express or run waiver does not exist. The express lane never waives a step.
 
-A `feedback-round` statement also carries `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. The owner's
-signer signs it. The core refuses to write one with any other actor. One with another actor is evidence only
+A `feedback-round` statement also carries `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`, `chat` or
+`remote`. `chat` is a click on the core's page (§7.2, "Feedback rounds from chat"). The owner's signer signs it. The core refuses to write one with any other actor. One with another actor is evidence only
 (`feedback-round-not-by-person`).
 
 A policy approval (§6) carries `Adlc-Actor: policy`, then `Adlc-Approver: rules` or `Adlc-Approver: model`, before
@@ -11239,8 +11339,8 @@ against the trusted base. The gate checks each such round:
 - No earlier round of the chain used the same decision id.
 
 A round that does not hold is a violation. It fails the check in `warn` and in `enforce`. The finding names the
-statement and the reason, and ends with "The owner must reopen the run again." A round from the terminal has no
-`remote` record, and the gate judges its signature as for any person statement (§9.3). The
+statement and the reason, and ends with "The owner must reopen the run again." A round from the terminal or from a
+chat page has no `remote` record, and the gate judges its signature as for any person statement (§9.3). The
 [gate tests](../crates/adlc-gate/tests/gate.rs) `a_remote_reopen_signed_by_a_listed_key_certifies_contract` and
 `a_forged_replayed_or_misbound_remote_reopen_fails_contract`, and the end-to-end check
 `remote_reopen_binds_to_the_certificate_and_items_and_acts_once` in
@@ -12263,8 +12363,8 @@ not opt-in.
 
 - An `off` rule is `<pack>/<rule-id>`. The pack must be in `use`, and the rule must be a rule of that pack.
 - An `off` rule appears once. Its `reason` passes the reason rule of ignore comments (§11.3).
-- A **floor rule** is an engine rule or a common rule of adlc-lint (§11.3), such as the secret, blanket-disable and
-  ignore-reason rules. An `off` entry that names a floor rule, under any pack name, refuses `config`. The refusal
+- A **floor rule** is an engine rule or a common rule of adlc-lint (§11.3, "Lint core"), such as the secret,
+  blanket-disable and ignore-reason rules. An `off` entry that names a floor rule, under any pack name, refuses `config`. The refusal
   names the rule.
 - Unknown keys, unknown packs, repeats and a wrong shape refuse `config`. The refusal names the key and the fix.
 - A config without `packs`, or no config, uses the recommended set.
@@ -12885,11 +12985,29 @@ Errors refuse static checks. Advice never fails them. The core does not lint sym
 
 #### Which rules run
 
-- A pack that owns changed files runs its lint data, unless that check has a repository replacement.
+- A pack that owns changed files runs its lint data, unless that check has a repository replacement, or the run
+  base's pack choice leaves out its `<language>-lint` rule pack (§11.2, "Choosing rule packs").
 - Replacements run as commands. The core records them under §9.2.
 - Common rules run on every changed file that still exists. This includes files that no pack owns, and run
   documents. A repository cannot replace common rules.
 - Known rule ids include the ids of every built-in pack, even a replaced one, and the engine ids.
+
+#### Lint core
+
+The **lint core** is the set of floor rules: the engine rules and the
+[common rules](../crates/adlc-lint/rules/common.json). It holds the secret rules, the disable-comment rules, the
+ignore rules and the workflow rules. Every other built-in lint rule is in a `<language>-lint` rule pack (§11.2).
+
+- The core runs at `test-first`, `static-checks`, `mutation` and in the review packet, on every changed file that
+  still exists.
+- The core has no pack id. `packs.use` cannot leave it out, and `packs.off` cannot name one of its rules.
+- A replaced lint check does not stop the core.
+- A repository that turns off every rule pack still gets every core finding.
+- No pack rule has the id of a core rule.
+- A pack rule can be turned off one at a time with `packs.off`. The closing statement records each one.
+- A reasoned ignore (see "Ignores" and "Path ignores") is the only way to keep one finding of a core rule.
+
+The cases are in [`lint-core.jsonl`](../conformance/vectors/packs/lint-core.jsonl).
 
 #### Disable comments of other tools
 

@@ -139,6 +139,10 @@ and review of the new diff. Then a new certificate updates the same pull request
 When the run lives on another machine, the person runs `adlc-next reopen --remote` in their own clone. It signs a
 remote decision that names the certified commit, the round and the item ids. The run's core acts on it once.
 
+From a chat, the owner can ask the agent for the core's confirmation page for a reopen. The page shows the pull request
+head, the round and the picked items. Only the owner's click on that page in the same chat opens the round. See
+[feedback rounds from chat](contract.md#feedback-rounds-from-chat).
+
 The contract lists all signals and steps, with their exact rules: [signals](contract.md#5-signals),
 [steps](contract.md#6-steps).
 
