@@ -87,6 +87,16 @@ const OWNERSHIP: &[&str] = &[
     "docs/codeowners",
     ".gitlab/codeowners",
 ];
+/// Whether `path` is a CODEOWNERS file, at any depth, by folded case and by the Windows
+/// name, as the built-in trust roots match. A change to one keeps every decision after
+/// the plan with a person (contract §7.2, "Decisions after the plan").
+pub fn is_codeowners(path: &str) -> bool {
+    let path = fold_case(path);
+    let windows = fold_windows_names(&path);
+    [path.as_str(), windows.as_str()]
+        .iter()
+        .any(|path| suffixes(path).any(|path| OWNERSHIP.contains(&path)))
+}
 /// Whether `path` is a trust root only as a CODEOWNERS file. A changed mode, another
 /// built-in root at the same path and a parent folder of a root fail closed: they stay
 /// `trust-root-change`.
@@ -253,7 +263,7 @@ fn path_rules(path: &str, repo: &RepoRules, request: bool, mode_changed: bool) -
 /// The fixed floor of the human gate policy: `.adlc/**` at the repository root, except
 /// `.adlc/changes/`. The root folds case and Windows names, as the built-in trust roots do.
 /// The exemption matches only the exact spelling, as the run-data exemption does.
-fn floor(path: &str) -> bool {
+pub fn floor(path: &str) -> bool {
     if path.starts_with(".adlc/changes/") {
         return false;
     }

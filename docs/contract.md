@@ -5549,13 +5549,25 @@ Each is `person` until the run base names it (§12). Even then, only a person's 
 model approver. [`settles_decision`](../crates/adlc-signals/src/gates.rs) holds the rule that the core and the gate
 share.
 
-- A decision after the plan needs a person when the run changes the trust root or the gate policy: the signals
-  `trust-root-change` or `gate-policy-change`, a `floorPaths` entry of the base, or a change under `.adlc/` outside the
-  run's own folder. The core takes the run's signals and the signals that the base's rules raise on the diff from the
-  base to HEAD, as the gate does. An unreadable signal file also needs a person.
-- The model approver's packet holds the decision and its reason. On `approve`, the decision logs `policy-decision` with
-  `reason`, `approver: "model"` and `grant`. Its `automated` entry and its `gate-record` decision carry the same
-  `reason`.
+- A decision after the plan needs a person when the run changes the gate policy or the code owners. This floor is
+  fixed. It holds when any of these hold, even when the signals miss the path:
+  - the signal `gate-policy-change` or `ownership-change`;
+  - a changed path under `.adlc/` outside `.adlc/changes/`, by folded case and Windows name as for the trust roots
+    (§5). The core also refuses a change in another run's folder under `.adlc/changes/`; the gate does not;
+  - a changed path that a `floorPaths` entry of the base's `.adlc/config.json` or of the organisation policy matches,
+    or that lies in a folder that the entry names;
+  - a change to the organisation policy file, which holds the grant keys too;
+  - a change to a CODEOWNERS file.
+- A decision after the plan in a run that changes the trust root (`trust-root-change`) needs a person, unless the
+  human gate `trustRoot` is open: the base names it at `grant` and the run's valid grant names it (§12). Then the
+  decision's own gate must also be open, and the model approver must approve it.
+- The core takes the run's signals and the signals that the base's rules raise on the diff from the base to HEAD, as
+  the gate does. An unreadable signal file also needs a person.
+- [`Effective::keeps_decisions`](../crates/adlc-signals/src/gates.rs) holds the rule that the core and the gate share.
+- The model approver's packet holds the decision and its reason. In a run that changes the trust root, or whose
+  signal file the core cannot read, the packet also holds `"trustRootChange": true`.
+- On `approve`, the decision logs `policy-decision` with `reason`, `approver: "model"` and `grant`. Its `automated`
+  entry and its `gate-record` decision carry the same `reason`.
 
 | Decision | What the rules choose | What the core writes |
 |---|---|---|
@@ -9003,11 +9015,21 @@ The signing check accepts these limits. The limit vectors live in
 - **L12 — the run signer and grants:**
   - The agent's operating-system user can reach the run's signer. That key signs `policy` decisions (§9.3). So a
     process of that user can sign a `policy` statement or a `gate-record` that the run did not make.
+  - A terminal grant is signed by the person's git signer (§12, "Run grants"). When the agent's user can reach that
+    signer without a touch, a process of that user can sign a terminal grant too, as for a person's approval ("Not a
+    security boundary" above).
   - The gate recomputes every policy decision against the trusted base (§10). That recomputation is the real
-    boundary, not the signature.
+    boundary, not the signature. It allows no decision that the base's `humanGates` section and a valid grant do not
+    allow.
   - A launch grant needs a grant key (§12, "Run grants"). A grant key that the agent's user cannot read, or a key
-    that needs a touch for each signature, closes the gap for `grant` gates. A grant key on the same account as the
-    agent does not.
+    that needs a touch for each signature, closes most of the gap for `grant` gates. A grant key on the same account
+    as the agent does not.
+  - The model approver is a second check, not a boundary (§7.2, "The model approver"). The agent's environment
+    chooses its provider. It can only refuse a decision that the grant already allows.
+  - A team that opens `trustRoot` lets a granted run decide after the plan on a change to its CI files, team rules or
+    other trust roots. List a file that the gate itself runs from, such as the gate's workflow, in
+    `humanGates.floorPaths` of either file. A change to it then keeps every decision after the plan with a person. The
+    gate checks the changed paths against that list, not only the signals.
 - **L11 — harness server reach:**
   - The agent's shell can hold the harness server's address and password. OpenCode puts `OPENCODE_SERVER_PASSWORD`
     in its environment.
@@ -11023,7 +11045,9 @@ The gate checks each decision of the human gate policy (§12) against the effect
   that the rules settle alone.
 - A decision on `waiver`, `waiverNotBuilt`, `reviewDecision` or `refreeze` needs the approver `model`, the run's valid
   grant, a grant that opens the gate and an answer that the gate covers (§7.2, "Decisions after the plan"). The gate's
-  signals must hold neither `trust-root-change` nor `gate-policy-change`.
+  signals must not hold `gate-policy-change` or `ownership-change`, and the diff must not touch the fixed floor of
+  §7.2, "Decisions after the plan". The signals may hold `trust-root-change` only when the run's valid grant also
+  opens `trustRoot`.
 
 A violation fails the check in `warn` and in `enforce`. The finding names the human gate and ends with "a person must
 decide in a new run", or "a person must approve the plan in a new run" for an approval. When a `paths` entry caps the
@@ -11043,7 +11067,9 @@ Decided by the human gate policy (`rules`): `planApproval.unclear-request` for `
 
 With a grant decision, the counts end with `, <n> under grant <id>`, and the decision's line names its approver and
 the grant: ``Decided by the human gate policy (`model`, grant `<id>`): …``. A decision with a `reason` adds
-``. Reason: `<reason>` `` to its line.
+``. Reason: `<reason>` `` to its line. When the policy decided after the plan in a change with
+`trust-root-change`, the comment adds: "This change touches a trust root. The base's `trustRoot` human gate and the
+run's grant let the policy decide after the plan."
 
 #### Run grants at the gate
 
@@ -13096,7 +13122,7 @@ The human gates, in the order of the table, with the value of each level preset:
 | `waiverNotBuilt` | A waiver of a step that this version lacks | `person` | `person` | `grant` |
 | `planApproval.trust-root-change` | Plan approval for `trust-root-change` | `person` | `person` | `person` |
 | `ownershipChange` | Plan approval for `ownership-change`, a change to CODEOWNERS files only | `person` | `person` | `person` |
-| `trustRoot` | A trust-root change | `person` | `person` | `person` |
+| `trustRoot` | Decisions after the plan in a run that changes the trust root | `person` | `person` | `person` |
 | `waiver` | A waiver of a step that could run | `person` | `person` | `person` |
 | `reviewDecision` | Accepting or restarting a review | `person` | `person` | `person` |
 | `refreeze` | A re-freeze at build | `person` | `person` | `person` |
@@ -13138,8 +13164,8 @@ The effective table merges both files:
 Runs and the gate read the section from `.adlc/config.json`, at the run's base and in the working tree, as for
 `signals`. Only that section turns `gate-policy-change` on and supplies its `floorPaths`. Policy decisions read the
 effective table of the run's base only: `.adlc/config.json` and the policy file that it names. Its `max` caps those
-decisions. Not built yet: the organisation policy's own `floorPaths` in runs and in the gate. `doctor` and
-`settings` show the table (§7.1).
+decisions. The organisation policy's own `floorPaths` keep decisions after the plan with a person (§7.2). Not built
+yet: they do not raise `gate-policy-change`. `doctor` and `settings` show the table (§7.1).
 
 #### Run grants
 
@@ -13212,7 +13238,11 @@ it: the rules first, as for a `policy` gate, then the model approver (§7.2, "Th
 the current time. A grant that no longer holds opens nothing. The run base's `max`, the organisation `max` and the
 `paths` caps apply first, so a grant never opens a gate whose value is `person`. The policy settles only questions,
 handovers and plan approvals, and under a person's grant the decisions after the plan: waivers, review decisions and
-re-freezes (§7.2, "Decisions after the plan"). A grant does not decide `trustRoot` in this version.
+re-freezes (§7.2, "Decisions after the plan"). In a run that changes the trust root, those decisions also need
+`trustRoot`: its value is `grant` and the grant names it. `trustRoot` decides no question of its own, and only the
+run base's `.adlc/config.json` and its policy file can open it. The plan approval of such a run is
+`planApproval.trust-root-change`: opening `trustRoot` never approves a plan. A change to the gate policy, to the grant
+keys or to a CODEOWNERS file keeps every decision after the plan with a person (§7.2, "Decisions after the plan").
 
 The `grants.*` [vectors](../conformance/vectors/signals/grants.jsonl) pin which gate a grant opens, and when a grant
 binds: the expiry, the repository, the request, the listed keys and the personal level.

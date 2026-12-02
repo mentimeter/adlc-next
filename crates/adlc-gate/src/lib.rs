@@ -142,6 +142,7 @@ fn verify_scoped(
         violations,
         gate_record,
         grant,
+        trust_root_opened,
     } = checked.unwrap_or_else(|e| checks::Checked {
         findings: vec![e.to_string()],
         ..checks::Checked::default()
@@ -235,6 +236,9 @@ fn verify_scoped(
                 report::quoted(&input.secret.scrub(&decision.answer), 80)
             ));
         }
+    }
+    if trust_root_opened {
+        text.push_str("This change touches a trust root. The base's `trustRoot` human gate and the run's grant let the policy decide after the plan.\n");
     }
     if express_approved {
         text.push_str("Plan approved by the express lane; no person approved the plan.\n");
