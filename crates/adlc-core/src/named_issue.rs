@@ -285,7 +285,22 @@ fn origin(top: &std::path::Path) -> Option<String> {
     crate::pull_request_step::repository_from_origin(remote)
 }
 
+/// The issue as REST returns it. A missing body is `null`.
 #[derive(Deserialize)]
+struct Rest {
+    number: u64,
+    title: String,
+    html_url: String,
+    body: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RestComment {
+    user: Option<Author>,
+    created_at: String,
+    body: Option<String>,
+}
+
 struct Issue {
     number: u64,
     title: String,
@@ -294,8 +309,6 @@ struct Issue {
     comments: Vec<Comment>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct Comment {
     author: Option<Author>,
     created_at: String,
@@ -307,20 +320,50 @@ struct Author {
     login: String,
 }
 
+/// Read the issue and its first comments over REST. `gh issue view` uses GraphQL, which some
+/// environments refuse.
 fn fetch(repo: &Repo, slug: &str, number: u64, limit: Duration) -> Result<Issue, String> {
     let deadline = Instant::now() + limit;
     let explicit = crate::github_token::explicit_gh()?;
-    let mut child = adlc_evidence::gh_read_command(&repo.top, explicit.as_deref())
+    let path = format!("repos/{slug}/issues/{number}");
+    let rest: Rest = serde_json::from_slice(&gh_api(repo, explicit.as_deref(), &path, deadline)?)
+        .map_err(|_| "gh returned invalid issue JSON")?;
+    if rest.number != number {
+        return Err("gh returned a different issue number".into());
+    }
+    let comments_path = format!("{path}/comments?per_page=50");
+    let comments: Vec<RestComment> = serde_json::from_slice(&gh_api(
+        repo,
+        explicit.as_deref(),
+        &comments_path,
+        deadline,
+    )?)
+    .map_err(|_| "gh returned invalid issue JSON")?;
+    Ok(Issue {
+        number: rest.number,
+        title: rest.title,
+        url: rest.html_url,
+        body: rest.body.unwrap_or_default(),
+        comments: comments
+            .into_iter()
+            .map(|c| Comment {
+                author: c.user,
+                created_at: c.created_at,
+                body: c.body.unwrap_or_default(),
+            })
+            .collect(),
+    })
+}
+
+fn gh_api(
+    repo: &Repo,
+    explicit: Option<&std::path::Path>,
+    path: &str,
+    deadline: Instant,
+) -> Result<Vec<u8>, String> {
+    let mut child = adlc_evidence::gh_read_command(&repo.top, explicit)
         .map_err(lookup_reason)?
-        .args([
-            "issue",
-            "view",
-            &number.to_string(),
-            "--json",
-            "number,title,body,comments,url",
-            "--repo",
-            slug,
-        ])
+        .args(["api", path])
         .env("GH_HOST", "github.com")
         .env("GH_PROMPT_DISABLED", "1")
         .stdin(Stdio::null())
@@ -362,15 +405,10 @@ fn fetch(repo: &Repo, slug: &str, number: u64, limit: Duration) -> Result<Issue,
                     }
                     if !status.success() {
                         return Err(
-                            "gh issue view failed; check access to the issue and gh authentication",
+                            "gh api failed; check access to the issue and gh authentication",
                         );
                     }
-                    let issue: Issue = serde_json::from_slice(&output?)
-                        .map_err(|_| "gh returned invalid issue JSON")?;
-                    if issue.number != number {
-                        return Err("gh returned a different issue number");
-                    }
-                    return Ok(issue);
+                    return output;
                 }
                 Err(_) => return Err("gh could not be checked"),
                 Ok(None) if remaining.is_zero() => return Err("gh timed out"),

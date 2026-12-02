@@ -4920,7 +4920,8 @@ The core finds the reference by these rules:
 
 The core reads the issue by these rules:
 
-- It calls `gh issue view` without prompts and caps the read.
+- It calls `gh api repos/<owner>/<repo>/issues/<N>` and `.../comments` without prompts and caps the read. These are
+  REST calls. It does not use `gh issue view`, which needs GraphQL.
 - It finds `gh` through the trusted lookup (§7.3, trusted programs). `ADLC_NEXT_GH` selects the executable instead, as for the
   credential lookup.
 - When no trusted `gh` is found, the reason keeps the lookup's own message and next action. These name the skipped
