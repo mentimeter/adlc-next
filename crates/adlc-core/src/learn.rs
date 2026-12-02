@@ -1,0 +1,676 @@
+//! Finding fingerprints at the certificate and the read-only `learn report` (contract §9.2, §7.1).
+//!
+//! A fingerprint names a recurring kind of finding with structured fields only. It never holds
+//! finding text, a line number or model output, so the report cannot copy untrusted text.
+
+use crate::{
+    git::Repo,
+    refusal::Refusal,
+    state::{self, RunState},
+};
+use adlc_evidence::{EvidenceRef, Statement, StepResult};
+use adlc_review::{findings::Severity, step::Kind as ReviewKind, verify::Verdict};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// The schema of the `findings` evidence entry.
+pub const SCHEMA: &str = "adlc.findings/1";
+/// The name of the evidence entry on a closing statement.
+pub const EVIDENCE_NAME: &str = "findings";
+/// The longest category, bucket or check that a fingerprint keeps.
+pub const MAX_FIELD_BYTES: usize = 200;
+
+/// Default window: the newest runs within this many days.
+pub const DEFAULT_DAYS: u64 = 60;
+/// Default window: at most this many runs.
+pub const DEFAULT_RUNS: usize = 50;
+/// Runs needed for a cluster, and the lower count for high or critical findings.
+pub const RUN_THRESHOLD: usize = 3;
+pub const HIGH_RUN_THRESHOLD: usize = 2;
+/// Distinct tickets needed for a cluster.
+pub const TICKET_THRESHOLD: usize = 2;
+/// Refuted runs of one category that make it a narrowing candidate.
+pub const NOISY_THRESHOLD: usize = 3;
+
+/// Where a fingerprint comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Kind {
+    /// A review or second-opinion finding with a verifier verdict.
+    Review,
+    /// A mutant that survived the tests.
+    MutationSurvivor,
+}
+
+/// What happened to the finding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    /// The verifier confirmed a review finding.
+    Confirmed,
+    /// The verifier dismissed a review finding.
+    Refuted,
+    /// A mutant survived.
+    Survived,
+}
+
+impl Outcome {
+    /// Whether the outcome counts toward a cluster. Refutations count separately.
+    pub fn recurs(self) -> bool {
+        !matches!(self, Self::Refuted)
+    }
+}
+
+/// One fingerprint with its outcome and count in one run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fingerprint {
+    pub id: String,
+    pub kind: Kind,
+    pub category: String,
+    pub bucket: String,
+    pub check: Option<String>,
+    pub outcome: Outcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<Severity>,
+    pub count: u32,
+}
+
+/// The raw JSON of the `findings` evidence entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    pub schema: String,
+    pub fingerprints: Vec<Fingerprint>,
+}
+
+impl Record {
+    /// The reason the record breaks the schema, or `None` when it is valid.
+    pub fn problem(&self) -> Option<String> {
+        if self.schema != SCHEMA {
+            return Some(format!("schema is not {SCHEMA}"));
+        }
+        if self.fingerprints.is_empty() {
+            return Some("fingerprints is empty".into());
+        }
+        let mut seen = BTreeSet::new();
+        for (at, fp) in self.fingerprints.iter().enumerate() {
+            let bad = |why: &str| Some(format!("fingerprints[{at}]: {why}"));
+            if [&fp.category, &fp.bucket]
+                .into_iter()
+                .chain(fp.check.as_ref())
+                .any(|field| !field_ok(field))
+            {
+                return bad("a field is empty, too long or has a control character");
+            }
+            if fp.id != fingerprint_id(fp.kind, &fp.category, &fp.bucket, fp.check.as_deref()) {
+                return bad("id does not match its fields");
+            }
+            if fp.count == 0 {
+                return bad("count is 0");
+            }
+            let review = fp.kind == Kind::Review;
+            if review != fp.severity.is_some() {
+                return bad("only a review fingerprint has a severity");
+            }
+            if review == (fp.outcome == Outcome::Survived) {
+                return bad("the outcome does not fit the kind");
+            }
+            if !seen.insert((fp.id.clone(), fp.outcome)) {
+                return bad("the id and outcome repeat");
+            }
+        }
+        None
+    }
+}
+
+fn field_ok(text: &str) -> bool {
+    !text.is_empty() && text.len() <= MAX_FIELD_BYTES && !text.chars().any(char::is_control)
+}
+
+/// The path bucket of a repository path: its parent folder, or `.` at the root.
+/// `None` when the path cannot name a bucket.
+pub fn bucket(path: &str) -> Option<String> {
+    let path = path.replace('\\', "/");
+    let path = path.trim_start_matches("./").trim_matches('/');
+    if path.is_empty() || path.split('/').any(|part| part == "..") {
+        return None;
+    }
+    let bucket = path.rsplit_once('/').map_or(".", |(parent, _)| parent);
+    let bucket = bucket.trim_end_matches('/');
+    let bucket = if bucket.is_empty() { "." } else { bucket };
+    field_ok(bucket).then(|| bucket.to_string())
+}
+
+/// `fp:` and the first 16 hex digits of the SHA-256 of the key fields, joined by NUL bytes.
+/// A missing check is an empty field.
+pub fn fingerprint_id(kind: Kind, category: &str, bucket: &str, check: Option<&str>) -> String {
+    let kind = match kind {
+        Kind::Review => "review",
+        Kind::MutationSurvivor => "mutation-survivor",
+    };
+    let key = [kind, category, bucket, check.unwrap_or_default()].join("\0");
+    let digest = adlc_evidence::sha256(key.as_bytes());
+    format!("fp:{}", &digest["sha256:".len().."sha256:".len() + 16])
+}
+
+/// One observation before counting.
+struct Seen {
+    kind: Kind,
+    category: String,
+    bucket: String,
+    outcome: Outcome,
+    severity: Option<Severity>,
+}
+
+fn record_of(seen: Vec<Seen>) -> Record {
+    let mut grouped: BTreeMap<(Kind, String, String, Outcome), (u32, Option<Severity>)> =
+        BTreeMap::new();
+    for item in seen {
+        let entry = grouped
+            .entry((item.kind, item.category, item.bucket, item.outcome))
+            .or_insert((0, None));
+        entry.0 += 1;
+        entry.1 = entry.1.max(item.severity);
+    }
+    let fingerprints = grouped
+        .into_iter()
+        .map(
+            |((kind, category, bucket, outcome), (count, severity))| Fingerprint {
+                id: fingerprint_id(kind, &category, &bucket, None),
+                kind,
+                category,
+                bucket,
+                check: None,
+                outcome,
+                severity,
+                count,
+            },
+        )
+        .collect();
+    Record {
+        schema: SCHEMA.into(),
+        fingerprints,
+    }
+}
+
+fn unreadable(name: &str) -> Refusal {
+    Refusal::new(
+        "evidence",
+        format!("Cannot read {name} to build finding fingerprints."),
+        "Restore the run folder, then call done again.",
+    )
+}
+
+/// The fingerprints of one run folder: verdicts of `review` and `second-opinion`, and the
+/// mutants that survived. Low findings without a verdict are not fingerprinted.
+pub fn collect(dir: &Path) -> Result<Record, Refusal> {
+    let mut seen = Vec::new();
+    for kind in [ReviewKind::Review, ReviewKind::SecondOpinion] {
+        let Some(review) = adlc_review::state::load_kind(dir, kind)
+            .map_err(|_| unreadable(&kind.file(".json")))?
+        else {
+            continue;
+        };
+        let findings: BTreeMap<_, _> = review
+            .history
+            .iter()
+            .chain(&review.results)
+            .flat_map(|result| &result.findings)
+            .map(|finding| (finding.id.as_str(), finding))
+            .collect();
+        let mut judged = BTreeSet::new();
+        for decision in &review.verdicts {
+            let Some(finding) = findings.get(decision.id.as_str()) else {
+                continue;
+            };
+            if !judged.insert(decision.id.as_str()) || !field_ok(&finding.reviewer) {
+                continue;
+            }
+            let Some(bucket) = bucket(&finding.path) else {
+                continue;
+            };
+            seen.push(Seen {
+                kind: Kind::Review,
+                category: finding.reviewer.clone(),
+                bucket,
+                outcome: match decision.verdict {
+                    Verdict::Confirmed => Outcome::Confirmed,
+                    Verdict::Dismissed => Outcome::Refuted,
+                },
+                severity: Some(finding.severity),
+            });
+        }
+    }
+    let result = dir.join("mutation").join("result.json");
+    match std::fs::read(&result) {
+        Ok(bytes) => {
+            let value: Value =
+                serde_json::from_slice(&bytes).map_err(|_| unreadable("mutation/result.json"))?;
+            for mutant in value["mutants"].as_array().into_iter().flatten() {
+                if mutant["outcome"] != "survived" {
+                    continue;
+                }
+                let (Some(rule), Some(file)) = (mutant["rule"].as_str(), mutant["file"].as_str())
+                else {
+                    continue;
+                };
+                let Some(bucket) = bucket(file).filter(|_| field_ok(rule)) else {
+                    continue;
+                };
+                seen.push(Seen {
+                    kind: Kind::MutationSurvivor,
+                    category: rule.into(),
+                    bucket,
+                    outcome: Outcome::Survived,
+                    severity: None,
+                });
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(unreadable("mutation/result.json")),
+    }
+    Ok(record_of(seen))
+}
+
+/// The `findings` evidence entry of a real run's closing statement. None when the run has no
+/// fingerprint, so its statement keeps its bytes. Eval runs never feed learning.
+pub(crate) fn evidence(repo: &Repo, st: &RunState) -> Result<Vec<EvidenceRef>, Refusal> {
+    if st.eval {
+        return Ok(vec![]);
+    }
+    let record = collect(&state::run_dir(&repo.common_dir, &st.run))?;
+    if record.fingerprints.is_empty() {
+        return Ok(vec![]);
+    }
+    let bytes = serde_json::to_vec(&record).expect("findings record is JSON");
+    Ok(vec![crate::statements::structured_evidence(
+        &repo.top,
+        &st.run,
+        EVIDENCE_NAME,
+        &bytes,
+    )?])
+}
+
+/// One merged, certified run, as the clustering reads it.
+#[derive(Clone, Debug)]
+pub struct RunInput {
+    /// The run's ticket id.
+    pub ticket: String,
+    /// The issue the ticket came from, or the ticket id when it names none.
+    pub issue: String,
+    /// The closing statement commit.
+    pub certificate: String,
+    pub fingerprints: Vec<Fingerprint>,
+}
+
+/// The clusters and narrowing candidates of a window of runs.
+pub fn clusters(runs: &[RunInput]) -> Value {
+    #[derive(Default)]
+    struct Cluster<'a> {
+        first: Option<&'a Fingerprint>,
+        severity: Option<Severity>,
+        runs: BTreeSet<usize>,
+        refuted: BTreeSet<usize>,
+    }
+    let mut by_id: BTreeMap<&str, Cluster> = BTreeMap::new();
+    let mut noisy: BTreeMap<(Kind, &str), BTreeSet<usize>> = BTreeMap::new();
+    for (at, run) in runs.iter().enumerate() {
+        for fp in &run.fingerprints {
+            let cluster = by_id.entry(&fp.id).or_default();
+            cluster.first.get_or_insert(fp);
+            if fp.outcome.recurs() {
+                cluster.runs.insert(at);
+                cluster.severity = cluster.severity.max(fp.severity);
+            } else {
+                cluster.refuted.insert(at);
+                noisy.entry((fp.kind, &fp.category)).or_default().insert(at);
+            }
+        }
+    }
+    let mut shown = Vec::new();
+    let mut below = 0;
+    for (id, cluster) in &by_id {
+        if cluster.runs.is_empty() {
+            continue;
+        }
+        let tickets = cluster
+            .runs
+            .iter()
+            .map(|at| runs[*at].issue.as_str())
+            .collect::<BTreeSet<_>>()
+            .len();
+        let threshold = if cluster.severity >= Some(Severity::High) {
+            HIGH_RUN_THRESHOLD
+        } else {
+            RUN_THRESHOLD
+        };
+        if cluster.runs.len() < threshold || tickets < TICKET_THRESHOLD {
+            below += 1;
+            continue;
+        }
+        let fp = cluster.first.expect("a cluster has a fingerprint");
+        let refs = cluster
+            .runs
+            .iter()
+            .map(|at| json!({"ticket": runs[*at].ticket, "certificate": runs[*at].certificate}))
+            .collect::<Vec<_>>();
+        shown.push(json!({
+            "id": id,
+            "kind": fp.kind,
+            "category": fp.category,
+            "bucket": fp.bucket,
+            "check": fp.check,
+            "severity": cluster.severity,
+            "runs": cluster.runs.len(),
+            "tickets": tickets,
+            "refutedRuns": cluster.refuted.len(),
+            "threshold": threshold,
+            "refs": refs,
+        }));
+    }
+    shown.sort_by(|a, b| {
+        b["runs"]
+            .as_u64()
+            .cmp(&a["runs"].as_u64())
+            .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+    });
+    let noisy = noisy
+        .into_iter()
+        .filter(|(_, refuted)| refuted.len() >= NOISY_THRESHOLD)
+        .map(|((kind, category), refuted)| {
+            json!({"kind": kind, "category": category, "refutedRuns": refuted.len()})
+        })
+        .collect::<Vec<_>>();
+    json!({"clusters": shown, "belowThreshold": below, "noisy": noisy})
+}
+
+/// The window of `learn report`.
+#[derive(Clone, Copy, Debug)]
+pub struct Window {
+    pub days: u64,
+    pub runs: usize,
+    /// Now, in seconds since the Unix epoch.
+    pub now: u64,
+}
+
+/// Seconds since the Unix epoch of a statement time such as `2026-11-12T03:19:09Z`.
+pub fn utc_seconds(text: &str) -> Option<u64> {
+    let b = text.as_bytes();
+    if b.len() != 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'Z'
+    {
+        return None;
+    }
+    let num = |from: usize, to: usize| -> Option<i64> {
+        let part = &text[from..to];
+        part.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| part.parse().ok())?
+    };
+    let (year, month, day) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
+    let (hour, minute, second) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    // Days from the civil date, using Gregorian 400-year eras.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    u64::try_from(days * 86400 + hour * 3600 + minute * 60 + second).ok()
+}
+
+fn no_base() -> Refusal {
+    Refusal::new(
+        "learn-no-base",
+        "Cannot find the default branch to tell which runs merged.",
+        "Fetch origin so that refs/remotes/origin/HEAD, main or master names a commit, then run adlc-next learn report again.",
+    )
+}
+
+/// Counts of the runs that the report read.
+#[derive(Default)]
+struct Counts {
+    scanned: usize,
+    with: usize,
+    without: usize,
+    no_findings: usize,
+    bad_evidence: usize,
+    skipped: usize,
+}
+
+/// A read-only report of recurring findings in merged, certified runs. It reads local
+/// `refs/adlc/cert/*` chains and the default branch. It writes nothing and calls no model.
+pub fn report(cwd: &Path, window: Window) -> Result<Value, Refusal> {
+    let repo = crate::git::discover(cwd)?;
+    let top = &repo.top;
+    let base = match adlc_evidence::default_base(top) {
+        Ok(adlc_evidence::DefaultBase::Found(reference)) => crate::git::git(
+            top,
+            &["rev-parse", "--verify", "--end-of-options", reference],
+        )
+        .map(|text| text.trim().to_string())
+        .map_err(|_| no_base())?,
+        _ => return Err(no_base()),
+    };
+    let listing = crate::git::git(
+        top,
+        &[
+            "for-each-ref",
+            "--format=%(refname:strip=3)",
+            "refs/adlc/cert/",
+        ],
+    )?;
+    let earliest = window.now.saturating_sub(window.days.saturating_mul(86400));
+    let mut counts = Counts::default();
+    let mut candidates = Vec::new();
+    for ticket in listing.lines().filter(|line| !line.is_empty()) {
+        let Some(found) = certified_run(top, &base, ticket) else {
+            counts.skipped += 1;
+            continue;
+        };
+        if found.time < earliest {
+            continue;
+        }
+        candidates.push(found);
+    }
+    // Newest first; the ticket id breaks a tie so the window is stable.
+    candidates.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| a.ticket.cmp(&b.ticket)));
+    candidates.truncate(window.runs);
+    let mut runs = Vec::new();
+    for found in candidates {
+        counts.scanned += 1;
+        let entries: Vec<_> = found
+            .statement
+            .predicate
+            .evidence
+            .iter()
+            .filter(|entry| entry.name == EVIDENCE_NAME)
+            .collect();
+        let fingerprints = match entries.as_slice() {
+            [] if found.reviewed => {
+                counts.without += 1;
+                continue;
+            }
+            [] => {
+                counts.no_findings += 1;
+                vec![]
+            }
+            [entry] => match read_record(top, &found.ticket, entry) {
+                Some(record) => {
+                    counts.with += 1;
+                    record.fingerprints
+                }
+                None => {
+                    counts.bad_evidence += 1;
+                    continue;
+                }
+            },
+            _ => {
+                counts.bad_evidence += 1;
+                continue;
+            }
+        };
+        runs.push(RunInput {
+            issue: found.issue.unwrap_or_else(|| found.ticket.clone()),
+            ticket: found.ticket,
+            certificate: found.certificate,
+            fingerprints,
+        });
+    }
+    let mut reply = clusters(&runs);
+    reply["ok"] = json!(true);
+    reply["window"] = json!({"days": window.days, "runs": window.runs, "base": base});
+    reply["runs"] = json!({
+        "scanned": counts.scanned,
+        "withFingerprints": counts.with,
+        "withoutFingerprints": counts.without,
+        "noFindings": counts.no_findings,
+        "badEvidence": counts.bad_evidence,
+        "notMergedOrNotCertified": counts.skipped,
+    });
+    Ok(reply)
+}
+
+struct Found {
+    ticket: String,
+    certificate: String,
+    time: u64,
+    statement: Statement,
+    issue: Option<String>,
+    /// An earlier review statement in the chain counts judged findings.
+    reviewed: bool,
+}
+
+/// A run whose chain checks, closes with a passing real `certificate` and merged into `base`.
+fn certified_run(top: &Path, base: &str, ticket: &str) -> Option<Found> {
+    let entries = adlc_evidence::checked_chain(top, ticket).ok()?;
+    let statements = entries
+        .iter()
+        .map(|(commit, bytes)| Some((commit, serde_json::from_slice::<Statement>(bytes).ok()?)))
+        .collect::<Option<Vec<_>>>()?;
+    let (commit, last) = statements.last()?;
+    if last.predicate.step != "certificate"
+        || last.predicate.eval
+        || last.predicate.result != StepResult::Pass
+        || last.predicate.ticket != ticket
+    {
+        return None;
+    }
+    let ticket_file = format!("{base}:.adlc/changes/{ticket}/ticket.json");
+    let ticket_json = crate::git::git(top, &["cat-file", "blob", &ticket_file]).ok();
+    let subject = &last.subject.first()?.digest.git_commit;
+    let merged = ticket_json.is_some()
+        || crate::git::git_input(
+            top,
+            &[
+                "merge-base",
+                "--is-ancestor",
+                "--end-of-options",
+                subject,
+                base,
+            ],
+            &[],
+        )
+        .is_ok_and(|out| out.status.success());
+    if !merged {
+        return None;
+    }
+    let issue = ticket_json
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|ticket| {
+            let source = &ticket["request"]["source"];
+            (source["kind"] == "issue")
+                .then(|| source["ref"].as_str().map(str::to_string))
+                .flatten()
+        })
+        .filter(|issue| field_ok(issue));
+    let reviewed = statements.iter().any(|(_, st)| {
+        matches!(st.predicate.step.as_str(), "review" | "second-opinion")
+            && st
+                .predicate
+                .reviewers
+                .iter()
+                .any(|r| r.confirmed + r.dismissed > 0)
+    });
+    Some(Found {
+        ticket: ticket.into(),
+        certificate: (*commit).clone(),
+        time: utc_seconds(&last.predicate.time)?,
+        statement: last.clone(),
+        issue,
+        reviewed,
+    })
+}
+
+fn read_record(top: &Path, ticket: &str, entry: &EvidenceRef) -> Option<Record> {
+    let bytes = adlc_evidence::read_evidence(top, ticket, entry).ok()??;
+    let record: Record = serde_json::from_slice(&bytes).ok()?;
+    record.problem().is_none().then_some(record)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buckets_are_parent_folders() {
+        assert_eq!(bucket("src/auth/login.rs").as_deref(), Some("src/auth"));
+        assert_eq!(bucket("./src/lib.rs").as_deref(), Some("src"));
+        assert_eq!(bucket("README.md").as_deref(), Some("."));
+        assert_eq!(bucket("src\\win\\a.rs").as_deref(), Some("src/win"));
+        assert_eq!(bucket(""), None);
+        assert_eq!(bucket("../outside/a.rs"), None);
+        assert_eq!(bucket("src/\u{7}/a.rs"), None);
+    }
+
+    #[test]
+    fn utc_seconds_reads_statement_times() {
+        assert_eq!(utc_seconds("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(utc_seconds("2000-03-01T00:00:00Z"), Some(951_868_800));
+        assert_eq!(utc_seconds("2026-11-12T03:19:09Z"), Some(1_794_453_549));
+        assert_eq!(utc_seconds("2026-11-12 03:19:09Z"), None);
+        assert_eq!(utc_seconds("t"), None);
+    }
+
+    #[test]
+    fn a_record_refuses_a_forged_id_and_text_fields() {
+        let mut record = record_of(vec![Seen {
+            kind: Kind::Review,
+            category: "security".into(),
+            bucket: "src".into(),
+            outcome: Outcome::Confirmed,
+            severity: Some(Severity::High),
+        }]);
+        assert_eq!(record.problem(), None);
+        record.fingerprints[0].id = "fp:0000000000000000".into();
+        assert!(record.problem().unwrap().contains("id does not match"));
+        let mut long = record_of(vec![]);
+        assert!(long.problem().unwrap().contains("empty"));
+        long.fingerprints = record_of(vec![Seen {
+            kind: Kind::MutationSurvivor,
+            category: "x".repeat(MAX_FIELD_BYTES + 1),
+            bucket: "src".into(),
+            outcome: Outcome::Survived,
+            severity: None,
+        }])
+        .fingerprints;
+        assert!(long.problem().unwrap().contains("too long"));
+    }
+}
