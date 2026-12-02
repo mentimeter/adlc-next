@@ -15,12 +15,15 @@ const TYPECHECK_LOG: &str = "output/static-checks/typescript-typecheck.log";
 
 /// Write a synthetic `tsc` at the shipped command's path. It appends one line to
 /// `runs` each time it starts, and fails with a located error while `fail` exists.
+/// While `tsc-slow` exists next to them, it waits a minute first.
 fn synthetic_tsc(s: &Scenario) -> (PathBuf, PathBuf) {
     let runs = s.state.join("tsc-runs");
     let fail = s.state.join("tsc-fail");
+    let slow = s.state.join("tsc-slow");
     let script = format!(
         "const fs = require('fs');\n\
          fs.appendFileSync({runs}, 'run\\n');\n\
+         if (fs.existsSync({slow})) {{ Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000); }}\n\
          console.log('synthetic tsc ran');\n\
          if (fs.existsSync({fail})) {{\n\
          \x20 console.log('src/shipping.ts(1,1): error TS2322: Synthetic type error.');\n\
@@ -28,6 +31,7 @@ fn synthetic_tsc(s: &Scenario) -> (PathBuf, PathBuf) {
          }}\n",
         runs = serde_json::to_string(&runs).unwrap(),
         fail = serde_json::to_string(&fail).unwrap(),
+        slow = serde_json::to_string(&slow).unwrap(),
     );
     let tsc = s.top.join("node_modules/typescript/bin/tsc");
     std::fs::create_dir_all(tsc.parent().unwrap()).unwrap();
@@ -218,4 +222,76 @@ fn a_replaced_static_check_waits_for_static_checks() {
     assert_eq!(steps::static_checks(&after_build(&s)), Verdict::Pass);
     assert_eq!(runs(&runs_file), 1);
     assert!(static_overlap::reused(&s.state).unwrap().is_none());
+}
+
+#[test]
+fn the_pass_is_kept_in_the_run_state_folder_only() {
+    let Some((s, _, _)) = scenario("overlap-location", json!({})) else {
+        return;
+    };
+    s.built();
+    assert!(s.state.join("static-overlap.json").is_file());
+    assert!(!s.top.join("static-overlap.json").exists());
+    assert_eq!(
+        support::git(
+            &s.top,
+            &[
+                "status",
+                "--porcelain",
+                "--ignored",
+                "--",
+                "static-overlap.json"
+            ]
+        ),
+        ""
+    );
+}
+
+#[test]
+fn a_static_check_that_timed_out_beside_build_is_not_kept() {
+    let Some((s, runs_file, _)) = scenario("overlap-timeout", json!({})) else {
+        return;
+    };
+    std::fs::write(s.state.join("tsc-slow"), "").unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let mut short = s.ctx();
+    short.deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    assert_eq!(steps::build(&short), Verdict::Pass);
+    assert_eq!(runs(&runs_file), 1);
+    assert!(!s.state.join("static-overlap.json").exists());
+    std::fs::remove_file(s.state.join("tsc-slow")).unwrap();
+    assert_eq!(steps::static_checks(&after_build(&s)), Verdict::Pass);
+    assert_eq!(
+        runs(&runs_file),
+        2,
+        "static-checks runs the timed-out check again"
+    );
+    assert!(static_overlap::reused(&s.state).unwrap().is_none());
+}
+
+#[test]
+fn a_damaged_cache_runs_every_check_and_refuses_nothing() {
+    for (label, damage) in [
+        ("overlap-garbage", "not json"),
+        (
+            "overlap-schema",
+            r#"{"schema":"adlc.static-overlap/9","checks":[]}"#,
+        ),
+    ] {
+        let Some((s, runs_file, _)) = scenario(label, json!({})) else {
+            return;
+        };
+        s.built();
+        std::fs::write(s.state.join("static-overlap.json"), damage).unwrap();
+        assert_eq!(
+            steps::static_checks(&after_build(&s)),
+            Verdict::Pass,
+            "{label}"
+        );
+        assert_eq!(runs(&runs_file), 2, "{label}");
+        assert!(
+            static_overlap::reused(&s.state).unwrap().is_none(),
+            "{label}"
+        );
+    }
 }

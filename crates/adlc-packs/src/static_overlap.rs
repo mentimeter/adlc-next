@@ -39,22 +39,22 @@ pub(crate) fn snapshot_digest(snapshot: &Value) -> String {
     )
 }
 
-/// Forget the passes of the last build. Every build check starts here.
-pub(crate) fn clear(run_dir: &Path) -> Result<(), PackError> {
-    remove(run_dir, OVERLAP_FILE)
+/// Forget the passes of the last build. Every build check starts here. The cache never
+/// refuses a check: a file that cannot be removed is still keyed by the files it ran on.
+pub(crate) fn clear(run_dir: &Path) {
+    let _ = std::fs::remove_file(run_dir.join(OVERLAP_FILE));
 }
 
 /// Keep the passes of a passing build for `static-checks`. `snapshot` is the change
-/// snapshot that build read after its commands ran.
-pub(crate) fn save(
-    top: &Path,
-    run_dir: &Path,
-    snapshot: &Value,
-    passed: &[Passed],
-) -> Result<(), PackError> {
+/// snapshot that the static commands started on. A failed write keeps nothing, so
+/// `static-checks` runs every command; the cache never refuses a check.
+pub(crate) fn save(top: &Path, run_dir: &Path, snapshot: &Value, passed: &[Passed]) {
     if passed.is_empty() {
-        return Ok(());
+        return;
     }
+    let Ok(config) = crate::review_rerun::config_digest(top) else {
+        return;
+    };
     let checks: Vec<Value> = passed
         .iter()
         .map(|p| json!({"check":p.check,"id":p.id,"command":p.command,"files":p.files,"ms":p.ms}))
@@ -62,32 +62,45 @@ pub(crate) fn save(
     let record = json!({
         "schema": SCHEMA,
         "snapshot": snapshot_digest(snapshot),
-        "configDigest": crate::review_rerun::config_digest(top)?,
+        "configDigest": config,
         "checks": checks,
     });
-    write(run_dir, OVERLAP_FILE, &record)
+    let path = run_dir.join(OVERLAP_FILE);
+    let temporary = run_dir.join(format!("{OVERLAP_FILE}.tmp"));
+    let _ = std::fs::remove_file(&temporary);
+    if std::fs::write(&temporary, record.to_string()).is_err()
+        || std::fs::rename(&temporary, &path).is_err()
+    {
+        let _ = std::fs::remove_file(&temporary);
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 /// The kept passes when they ran on the files of `snapshot` with the current config.
-/// Any other state gives none, and `static-checks` runs every command.
-pub(crate) fn reusable(
-    top: &Path,
-    run_dir: &Path,
-    snapshot: &Value,
-) -> Result<Vec<Passed>, PackError> {
-    let Ok(bytes) = std::fs::read(run_dir.join(OVERLAP_FILE)) else {
-        return Ok(Vec::new());
+/// Any other state gives none, and `static-checks` runs every command: a missing file,
+/// a link or another non-regular file, bytes that do not parse, an unknown schema or a
+/// config that cannot be read. The cache never refuses a check.
+pub(crate) fn reusable(top: &Path, run_dir: &Path, snapshot: &Value) -> Vec<Passed> {
+    let path = run_dir.join(OVERLAP_FILE);
+    if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file()) {
+        return Vec::new();
+    }
+    let Ok(bytes) = std::fs::read(&path) else {
+        return Vec::new();
     };
     let Ok(record) = serde_json::from_slice::<Value>(&bytes) else {
-        return Ok(Vec::new());
+        return Vec::new();
+    };
+    let Ok(config) = crate::review_rerun::config_digest(top) else {
+        return Vec::new();
     };
     if record["schema"] != SCHEMA
         || record["snapshot"] != snapshot_digest(snapshot).as_str()
-        || record["configDigest"] != crate::review_rerun::config_digest(top)?.as_str()
+        || record["configDigest"] != config.as_str()
     {
-        return Ok(Vec::new());
+        return Vec::new();
     }
-    let passed = record["checks"]
+    record["checks"]
         .as_array()
         .into_iter()
         .flatten()
@@ -104,8 +117,7 @@ pub(crate) fn reusable(
                 ms: check["ms"].as_u64()?,
             })
         })
-        .collect();
-    Ok(passed)
+        .collect()
 }
 
 pub(crate) fn clear_reused(run_dir: &Path) -> Result<(), PackError> {
@@ -207,9 +219,9 @@ mod tests {
     #[test]
     fn reuses_passes_on_the_same_files_and_config() {
         let (top, run) = folders();
-        save(&top, &run, &snapshot("a"), &[pass("clippy"), pass("fmt")]).unwrap();
+        save(&top, &run, &snapshot("a"), &[pass("clippy"), pass("fmt")]);
         assert_eq!(
-            reusable(&top, &run, &snapshot("a")).unwrap(),
+            reusable(&top, &run, &snapshot("a")),
             vec![pass("clippy"), pass("fmt")]
         );
     }
@@ -217,34 +229,51 @@ mod tests {
     #[test]
     fn other_files_or_config_reuse_nothing() {
         let (top, run) = folders();
-        save(&top, &run, &snapshot("a"), &[pass("clippy")]).unwrap();
-        assert!(reusable(&top, &run, &snapshot("b")).unwrap().is_empty());
+        save(&top, &run, &snapshot("a"), &[pass("clippy")]);
+        assert!(reusable(&top, &run, &snapshot("b")).is_empty());
         std::fs::write(
             top.join(".adlc/config.json"),
             r#"{"test":{"command":"other"}}"#,
         )
         .unwrap();
-        assert!(reusable(&top, &run, &snapshot("a")).unwrap().is_empty());
+        assert!(reusable(&top, &run, &snapshot("a")).is_empty());
     }
 
     #[test]
     fn clear_and_a_bad_record_reuse_nothing() {
         let (top, run) = folders();
-        save(&top, &run, &snapshot("a"), &[pass("clippy")]).unwrap();
-        clear(&run).unwrap();
-        assert!(reusable(&top, &run, &snapshot("a")).unwrap().is_empty());
+        save(&top, &run, &snapshot("a"), &[pass("clippy")]);
+        clear(&run);
+        assert!(reusable(&top, &run, &snapshot("a")).is_empty());
         std::fs::write(run.join(OVERLAP_FILE), "not json").unwrap();
-        assert!(reusable(&top, &run, &snapshot("a")).unwrap().is_empty());
+        assert!(reusable(&top, &run, &snapshot("a")).is_empty());
         let mut wrong = json!({"schema":"adlc.static-overlap/0"});
         wrong["snapshot"] = json!(snapshot_digest(&snapshot("a")));
         std::fs::write(run.join(OVERLAP_FILE), wrong.to_string()).unwrap();
-        assert!(reusable(&top, &run, &snapshot("a")).unwrap().is_empty());
+        assert!(reusable(&top, &run, &snapshot("a")).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_cache_or_a_folder_reuses_nothing_and_refuses_nothing() {
+        let (top, run) = folders();
+        let elsewhere = Scratch::temp("static-overlap-elsewhere");
+        save(&top, &elsewhere, &snapshot("a"), &[pass("clippy")]);
+        std::os::unix::fs::symlink(elsewhere.join(OVERLAP_FILE), run.join(OVERLAP_FILE)).unwrap();
+        assert!(reusable(&top, &run, &snapshot("a")).is_empty());
+        clear(&run);
+        std::fs::create_dir(run.join(OVERLAP_FILE)).unwrap();
+        assert!(reusable(&top, &run, &snapshot("a")).is_empty());
+        // A folder in the way keeps nothing and does not fail.
+        clear(&run);
+        save(&top, &run, &snapshot("a"), &[pass("clippy")]);
+        assert!(reusable(&top, &run, &snapshot("a")).is_empty());
     }
 
     #[test]
     fn no_pass_writes_no_record() {
         let (top, run) = folders();
-        save(&top, &run, &snapshot("a"), &[]).unwrap();
+        save(&top, &run, &snapshot("a"), &[]);
         assert!(!run.join(OVERLAP_FILE).exists());
         save_reused(&top, &run, "tree", &[]).unwrap();
         assert!(reused(&run).unwrap().is_none());

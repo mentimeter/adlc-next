@@ -34,6 +34,13 @@ fn contract_describes_static_checks_beside_build_tests() {
         "A failed static command does not refuse `build`",
         "`static-overlap.json`",
         "A failed static command is not kept",
+        "A timeout or a stop by a signal counts as a failure",
+        "never in the work tree",
+        "untracked files that are not ignored included, before the static commands start",
+        "It keeps the passes only when the two reads are\n  equal",
+        "It never makes a check pass or refuse",
+        "A missing file, a link or another file that is not a regular\nfile, bytes that do not parse, an unknown schema",
+        "A failed write keeps nothing",
         "The changed files and their contents are the same as when `build` passed",
         "`.adlc/config.json` is the same",
         "The check runs the same command for the same files",
@@ -82,6 +89,9 @@ fn the_pinning_tests_named_by_the_contract_exist() {
         "fn a_rebuild_inside_static_checks_runs_no_static_check_beside_it",
         "fn closed_command_starts_run_no_static_check_beside_build",
         "fn a_replaced_static_check_waits_for_static_checks",
+        "fn the_pass_is_kept_in_the_run_state_folder_only",
+        "fn a_static_check_that_timed_out_beside_build_is_not_kept",
+        "fn a_damaged_cache_runs_every_check_and_refuses_nothing",
     ] {
         assert!(packs.contains(name), "missing pack test {name}");
     }
@@ -93,6 +103,14 @@ fn the_pinning_tests_named_by_the_contract_exist() {
         (
             "crates/adlc-packs/tests/steps.rs",
             "fn static_checks_retest_code_changed_by_a_static_command",
+        ),
+        (
+            "crates/adlc-packs/tests/steps.rs",
+            "fn build_keeps_a_static_pass_when_the_tree_did_not_change",
+        ),
+        (
+            "crates/adlc-packs/tests/steps.rs",
+            "fn build_keeps_no_static_pass_when_the_tree_changed_while_it_ran",
         ),
     ] {
         let text = fs::read_to_string(root.join(file)).unwrap();

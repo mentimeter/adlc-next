@@ -11492,9 +11492,14 @@ checks. Then `static-checks` does not run a command that passed again.
 - The core waits for every static command before `build` replies. A failed static command does not refuse `build`.
 - The static commands use the time budget of `build`. Each one keeps its normal command limit.
 
-When `build` passes, the core keeps each static command that passed in `static-overlap.json` in the run's state folder.
-The file holds the check, its command, the changed files that it covered and its time. Each new `build` check removes
-the file first. A failed static command is not kept.
+When `build` passes, the core keeps each static command that passed in `static-overlap.json` in the run's state folder,
+never in the work tree. The file holds the check, its command, the changed files that it covered and its time. Each new
+`build` check removes the file first.
+
+- The core reads the work tree, untracked files that are not ignored included, before the static commands start. It
+  reads it again after the test commands and the static commands end. It keeps the passes only when the two reads are
+  equal. A test can write files, such as snapshots or a lock file.
+- A failed static command is not kept. A timeout or a stop by a signal counts as a failure.
 
 `static-checks` reuses a kept pass only when all of these are true:
 
@@ -11504,6 +11509,10 @@ the file first. A failed static command is not kept.
 
 Otherwise `static-checks` runs the command as usual. It always runs the other checks, the lint checks and the tree
 check.
+
+The file is a cache. It never makes a check pass or refuse. A missing file, a link or another file that is not a regular
+file, bytes that do not parse, an unknown schema or an unreadable `.adlc/config.json` reuse nothing, and
+`static-checks` runs every command. A failed write keeps nothing.
 
 When `static-checks` reuses a pass, its statement carries one `reused-static-checks` evidence entry with these fields:
 
@@ -11519,7 +11528,11 @@ A `static-checks` statement that reuses no pass has no entry, so its bytes stay 
 each static command in `commands` with kind `static` (§13, "Timing in the log").
 These tests pin the rules:
 
-- [`static_overlap.rs`](../crates/adlc-packs/tests/static_overlap.rs) pins the overlap and the reuse.
+- [`static_overlap.rs`](../crates/adlc-packs/tests/static_overlap.rs) pins the overlap, the reuse, a timeout and a
+  damaged cache.
+- `build_keeps_a_static_pass_when_the_tree_did_not_change` and
+  `build_keeps_no_static_pass_when_the_tree_changed_while_it_ran` in [`steps.rs`](../crates/adlc-packs/tests/steps.rs)
+  pin the two reads of the work tree.
 - `only_checks_that_run_no_project_code_run_beside_tests` in [`manifest.rs`](../crates/adlc-packs/tests/manifest.rs)
   pins the marked checks.
 - `static_checks_retest_code_changed_by_a_static_command` in [`steps.rs`](../crates/adlc-packs/tests/steps.rs) pins

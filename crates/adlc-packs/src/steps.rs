@@ -1441,7 +1441,7 @@ fn build_checked<'a>(
     let changed = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
     let selected = selected_test(ctx.top, if full { &[] } else { &changed.paths })?;
     crate::review_rerun::clear_reused(ctx.run_dir)?;
-    crate::static_overlap::clear(ctx.run_dir)?;
+    crate::static_overlap::clear(ctx.run_dir);
     // Frozen tests whose pack names a result format need per-test proof.
     let packs = manifest::builtin()?;
     let chosen = crate::config::test_results(ctx.top, packs)?;
@@ -1543,7 +1543,11 @@ fn build_checked<'a>(
             }
             Err(_) => Vec::new(),
         });
-        (result, passed)
+        // Keep a pass only when the work tree, untracked files included, is the tree that
+        // the static commands started on. Tests can write files, such as snapshots.
+        let unchanged = !passed.is_empty()
+            && changes::snapshot(ctx.top, ctx.run_dir).is_ok_and(|now| now == before);
+        (result, if unchanged { passed } else { Vec::new() })
     });
     frozen.verify_at(ctx)?;
     if issues.is_empty() {
@@ -1573,7 +1577,7 @@ fn build_checked<'a>(
             crate::review_rerun::save_reused(ctx.run_dir, reused)?;
         }
         save_flaky(ctx, step, reruns.flaky)?;
-        crate::static_overlap::save(ctx.top, ctx.run_dir, &before, &passed)?;
+        crate::static_overlap::save(ctx.top, ctx.run_dir, &before, &passed);
         // Only the fresh post-command read may feed the following static checks.
         Ok((before, after))
     } else {
@@ -2107,7 +2111,7 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
     };
     let mut plan = static_check_plan(ctx.top, &base, &changed.paths, false)?;
     // A shipped command that passed beside build's tests on these files runs no second time.
-    let kept = crate::static_overlap::reusable(ctx.top, ctx.run_dir, &built)?;
+    let kept = crate::static_overlap::reusable(ctx.top, ctx.run_dir, &built);
     let mut reused = Vec::new();
     plan.checks.retain(|check| {
         let CheckSource::Static {
