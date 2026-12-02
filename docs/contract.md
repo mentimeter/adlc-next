@@ -10676,6 +10676,20 @@ Each active pack is named in the closing statement, with the digest of its data 
 
 Team prose stays in `REVIEW.md`. The rules are in "Team rules" below.
 
+The built-in accessibility pack is prose only. The core appends it only to accessibility system instructions. Its
+reference is WCAG 2.2 AA. It covers:
+
+- names;
+- keyboard and focus;
+- alt text;
+- semantics before ARIA;
+- contrast and non-color signals;
+- form errors;
+- live regions;
+- heading order;
+- reduced motion;
+- target size.
+
 #### Team rules
 
 Team rules are the prose in `REVIEW.md` files and the files that they import. The core reads them from the run's base
@@ -10712,20 +10726,6 @@ A skipped rule file or import gets one notice line, which names the file and the
 The review packet lists the notices in `ruleNotices`, and leaves the field out when there are none. `team-rules.md`
 lists them under `## Notices`. The cases are in
 [`team-rules.jsonl`](../conformance/vectors/review/team-rules.jsonl).
-
-The built-in accessibility pack is prose only. The core appends it only to accessibility system instructions. Its
-reference is WCAG 2.2 AA. It covers:
-
-- names;
-- keyboard and focus;
-- alt text;
-- semantics before ARIA;
-- contrast and non-color signals;
-- form errors;
-- live regions;
-- heading order;
-- reduced motion;
-- target size.
 
 ### 11.3 Lint rules
 
