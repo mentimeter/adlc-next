@@ -1199,12 +1199,8 @@ mod tests {
 
     #[test]
     fn a_question_that_closes_without_an_answer_gets_a_new_generation() {
-        let dir = std::env::temp_dir().join(format!(
-            "adlc-remote-generations-{}-{}",
-            std::process::id(),
-            crate::engine::now_millis()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let scratch = crate::testutil::Scratch::temp("remote-generations");
+        let dir = scratch.path.clone();
         let open = handover_state();
         let first = generations(&dir, &open).unwrap()[0].1.clone();
         // The same instance keeps its generation.
@@ -1222,7 +1218,6 @@ mod tests {
         // The same question at the same answer count opens again with a new generation.
         let second = generations(&dir, &open).unwrap()[0].1.clone();
         assert_ne!(second, first);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
