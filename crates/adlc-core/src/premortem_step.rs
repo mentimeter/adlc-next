@@ -110,7 +110,7 @@ pub fn item_count(answer: &Value) -> Option<u64> {
     items(answer).ok().map(|items| items.len() as u64)
 }
 
-fn answer_path(run: &str) -> String {
+pub(crate) fn answer_path(run: &str) -> String {
     format!(".adlc/changes/{run}/premortem.json")
 }
 
