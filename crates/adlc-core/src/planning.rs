@@ -82,12 +82,12 @@ const BRIEF: &str = concat!(
     r#"Read the full request verbatim in `{requestFile}` before planning; this brief does not copy it.
 Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options,recommended,reason}] (D1/D2/…). Preserve answers exactly. Decisions: sections above --- or noChange:true, specSection:null.
 Return without committing or calling done.
-Fill <placeholders>; keep steps/size/tests (core adds signal steps); append-only signals (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
+Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
 {ticketShape}
 "#,
     request_check_plan!(),
     r#"
-Above ---, plain words for product managers, paths only where asked; others/code/commands below. Intent: outcome sentence+issue link if any; 2–4 reason bullets; one boundary line. Done-when first lines read alone. {textLimits} Done-when line N: one Check N runnable here. Core runs the test command; checks add filters/words. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Require Intent, Done when, Out of scope, Checks; omit empty optional sections.
+Above ---, plain words for product managers, paths only where asked; others/code/commands below. Intent: outcome sentence+issue link if any; 2–4 reason bullets; one boundary line. Done-when first lines read alone. {textLimits} Done-when line N: one Check N runnable here. Core runs the test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Require Intent, Done when, Out of scope, Checks; omit empty optional sections.
 spec.md:
 # <title>
 ## Intent

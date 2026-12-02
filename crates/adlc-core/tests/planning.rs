@@ -834,8 +834,8 @@ fn planner_brief_preserves_answer_and_check_instructions() {
         "options:[]: suggest free-text answer",
         "noChange:true, specSection:null",
         "Done-when line N: one Check N runnable here",
-        "Core runs the test command; checks add filters/words.",
-        "keep steps/size/tests (core adds signal steps); append-only signals",
+        "Core runs the test command; checks add filters.",
+        "keep steps/size/tests; append-only signals add steps (unsure:",
         "paths only where asked; others/code/commands below",
     ] {
         assert!(brief.contains(instruction), "{instruction}: {brief}");
@@ -843,7 +843,7 @@ fn planner_brief_preserves_answer_and_check_instructions() {
     // The brief does not contradict itself: signals add steps, ## Changed tests
     // names paths above ---, and checks may be test command filters.
     for contradiction in [
-        "keep steps/size/tests;",
+        "keep steps/size/tests; append-only signals (unsure:",
         "don't repeat any part in checks",
         "product managers; other paths",
     ] {
@@ -2362,7 +2362,7 @@ fn planner_brief_says_the_core_runs_the_test_command() {
         reply["dispatch"]["brief"]
             .as_str()
             .unwrap()
-            .contains("Core runs the test command; checks add filters/words."),
+            .contains("Core runs the test command; checks add filters."),
         "{reply}"
     );
 }
