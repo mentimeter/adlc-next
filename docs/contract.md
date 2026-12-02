@@ -10610,6 +10610,14 @@ request can end it.
 
 - Each command that a check starts runs in its own process group. On Linux, the command also gets `SIGKILL` when
   the core thread that started it ends.
+- On Unix, a watchdog joins each group. The watchdog is a `/bin/sh` that reads a pipe from the core.
+  - When the command ends under the core's control, the core writes one line and the watchdog exits. It ends no
+    process.
+  - When the pipe reaches end of file first, the core has ended. The watchdog sends `SIGKILL` to the whole group,
+    itself included.
+  - If the watchdog cannot start, the core ends the command's group and the command fails to start.
+  - While the watchdog lives, no other process can take the group id.
+- A process that calls `setsid` or `setpgid` leaves the group. No watchdog, record or later request ends it.
 - During a `done`, the core writes one record for each started group to `check-groups/<pid>.json` in the run's
   state folder. The record holds `pgid`, `token`, `started` (Unix milliseconds), `core` (the core's process id) and
   `coreStart` (the core's start time, or null where the core cannot read it).
