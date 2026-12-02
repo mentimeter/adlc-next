@@ -89,11 +89,25 @@ pub(crate) enum ReplyBudget {
     Publication(Duration),
 }
 
+/// The held start lock. Dropping it removes the lock file while the lock is
+/// still held, then releases the lock. A start that waited on the old file sees
+/// that it is gone and opens a new one, so exclusion holds.
+pub(crate) struct StartLock {
+    _file: std::fs::File,
+    path: PathBuf,
+}
+
+impl Drop for StartLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 fn lock_start(
     repo: &Repo,
     announce: &mut dyn FnMut(ReplyBudget),
     phased: bool,
-) -> Result<(Option<std::fs::File>, bool), Refusal> {
+) -> Result<(Option<StartLock>, bool), Refusal> {
     let Some(branch) = &repo.branch else {
         return Ok((None, false));
     };
@@ -101,12 +115,50 @@ fn lock_start(
     let dir = repo.common_dir.join("adlc-next");
     std::fs::create_dir_all(&dir).map_err(|error| state_io(&dir, &error))?;
     let path = dir.join(format!("start-{digest}.lock"));
-    let lock = open_start_lock(&path).map_err(|error| state_io(&path, &error))?;
-    match lock.try_lock() {
-        Ok(()) => {
-            verify_start_lock(&lock, &path).map_err(|error| state_io(&path, &error))?;
-            Ok((Some(lock), false))
+    let mut waited = false;
+    loop {
+        // A holder removes the file when it finishes. Open again when the
+        // file we waited on is gone.
+        if let Some(lock) = lock_start_once(announce, phased, &path, &mut waited)? {
+            if waited {
+                if git::discover(&repo.top)?.branch.as_deref() != Some(branch.as_str()) {
+                    return Err(Refusal::new(
+                        "start-branch-changed",
+                        "The branch changed while another start was running.",
+                        "Check the current branch and repeat start.",
+                    ));
+                }
+                if phased {
+                    announce(ReplyBudget::Staged(Duration::from_secs(20), "git"));
+                }
+            }
+            return Ok((Some(lock), waited));
         }
+    }
+}
+
+fn lock_start_once(
+    announce: &mut dyn FnMut(ReplyBudget),
+    phased: bool,
+    path: &Path,
+    waited: &mut bool,
+) -> Result<Option<StartLock>, Refusal> {
+    let lock = match open_start_lock(path) {
+        Ok(lock) => lock,
+        // Another start removed the file while we opened it.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(state_io(path, &error)),
+    };
+    let held = |file| StartLock {
+        _file: file,
+        path: path.to_path_buf(),
+    };
+    match lock.try_lock() {
+        Ok(()) => match verify_start_lock(&lock, path) {
+            Ok(()) => Ok(Some(held(lock))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(state_io(path, &error)),
+        },
         Err(std::fs::TryLockError::WouldBlock) => {
             // Wait only for another start, never for an open run's operation.
             // Legacy adapters get one combined window for the wait and this start.
@@ -120,21 +172,16 @@ fn lock_start(
             } else {
                 ReplyBudget::Work(limit)
             });
-            lock.lock().map_err(|error| state_io(&path, &error))?;
-            verify_start_lock(&lock, &path).map_err(|error| state_io(&path, &error))?;
-            if git::discover(&repo.top)?.branch.as_ref() != Some(branch) {
-                return Err(Refusal::new(
-                    "start-branch-changed",
-                    "The branch changed while another start was running.",
-                    "Check the current branch and repeat start.",
-                ));
+            *waited = true;
+            lock.lock().map_err(|error| state_io(path, &error))?;
+            match verify_start_lock(&lock, path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(state_io(path, &error)),
             }
-            if phased {
-                announce(ReplyBudget::Staged(Duration::from_secs(20), "git"));
-            }
-            Ok((Some(lock), true))
+            Ok(Some(held(lock)))
         }
-        Err(std::fs::TryLockError::Error(error)) => Err(state_io(&path, &error)),
+        Err(std::fs::TryLockError::Error(error)) => Err(state_io(path, &error)),
     }
 }
 
