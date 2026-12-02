@@ -108,6 +108,8 @@ In `questions` and `plan-approval`, the run waits for the owner. In these steps:
 
 - The agent can send a message to the person who coordinates it with `mcp__claude-code-remote__send_message`. The
   guard allows this tool by its exact name. See [message tools](../../docs/contract.md#message-tools).
+- The agent can load a deferred tool with `ToolSearch` and read queued messages with `ReadNotifications`. See
+  [harness read tools](../../docs/contract.md#harness-read-tools).
 - The agent does not push. The guard denies `git push` and says that pushing waits until a later step. The core
   pushes the run branch itself when the owner needs it.
 - A cloud environment can have a Stop hook that asks the agent to push unpushed commits. While the run waits for the

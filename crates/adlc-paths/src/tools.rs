@@ -88,6 +88,80 @@ pub fn message_tools(harness: &str) -> impl Iterator<Item = &'static str> + '_ {
         .map(|(_, tool)| *tool)
 }
 
+/// Read-only harness tools, by harness (contract section 8, "Harness read tools"). Each
+/// only reads the harness's own state, such as its deferred tool list or its queued
+/// notifications, and writes no file. A name must match exactly, in the same letter case,
+/// under its own harness, and the arguments must have the listed shape.
+pub const HARNESS_READ_TOOLS: &[(&str, &str)] = &[
+    ("claude-code", "ToolSearch"),
+    ("claude-code", "ReadNotifications"),
+];
+
+/// Whether `tool` is a read-only harness tool of `harness`, called with arguments of its
+/// exact shape. Any other shape is read as an unmapped tool.
+pub fn is_harness_read_tool(harness: &str, tool: &str, args: &Value) -> bool {
+    if !HARNESS_READ_TOOLS
+        .iter()
+        .any(|(name, read)| *name == harness && *read == tool)
+    {
+        return false;
+    }
+    let Some(object) = args.as_object() else {
+        return false;
+    };
+    match tool {
+        // `query` names tools to load or words to search for. `max_results` bounds the list.
+        "ToolSearch" => {
+            object.get("query").is_some_and(Value::is_string)
+                && object.iter().all(|(key, value)| match key.as_str() {
+                    "query" => value.is_string(),
+                    "max_results" => value.is_u64(),
+                    _ => false,
+                })
+        }
+        "ReadNotifications" => object.is_empty(),
+        _ => false,
+    }
+}
+
+/// The read-only harness tools of `harness`.
+pub fn harness_read_tools(harness: &str) -> impl Iterator<Item = &'static str> + '_ {
+    HARNESS_READ_TOOLS
+        .iter()
+        .filter(move |(name, _)| *name == harness)
+        .map(|(_, tool)| *tool)
+}
+
+/// Arguments that address a message, by harness and tool (contract section 8, "Message
+/// tools"). Each holds the id of an agent or a session, not a path. The guard skips a
+/// string directly under a listed key. Every other argument of the tool keeps the
+/// reading of an unmapped tool.
+pub const MESSAGE_ID_KEYS: &[(&str, &str, &str)] = &[("claude-code", "SendMessage", "to")];
+
+/// Whether `harness` lists message ids for `tool`. Such a tool can carry text to an agent,
+/// so every string of its arguments passes the signing scan.
+pub fn has_message_ids(harness: &str, tool: &str) -> bool {
+    MESSAGE_ID_KEYS
+        .iter()
+        .any(|(name, id_tool, _)| *name == harness && *id_tool == tool)
+}
+
+/// The arguments of `tool` without its message ids, when `harness` lists any for it.
+fn without_message_ids(harness: &str, tool: &str, args: &Value) -> Option<Value> {
+    let mut object = args.as_object()?.clone();
+    let mut removed = false;
+    for (_, _, key) in MESSAGE_ID_KEYS
+        .iter()
+        .filter(|(name, id_tool, _)| *name == harness && *id_tool == tool)
+    {
+        if object.get(*key).is_some_and(Value::is_string) {
+            object.remove(*key);
+            removed = true;
+        }
+    }
+    removed.then_some(Value::Object(object))
+}
+
 /// A harness page renderer, independent of its namespace prefix.
 pub fn is_render_tool(tool: &str) -> bool {
     tool.to_ascii_lowercase().ends_with("openchamber_render")
@@ -308,9 +382,12 @@ pub(crate) fn classify_for_step(
             why: format!("the harness `{harness}` is not supported"),
         };
     }
-    if is_message_tool(harness, tool) {
-        // Its arguments are a message and an address, not paths.
+    if is_message_tool(harness, tool) || is_harness_read_tool(harness, tool, args) {
+        // Its arguments are a message and an address, or a query of the harness, not paths.
         return Access::Read;
+    }
+    if let Some(args) = without_message_ids(harness, tool, args) {
+        return guess_by_argument_names(&args, root);
     }
     let name = tool.to_ascii_lowercase();
     match name.as_str() {

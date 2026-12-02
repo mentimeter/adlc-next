@@ -393,6 +393,11 @@ pub fn agent_verb(command: &str, session: &str, subagent: bool) -> Option<&'stat
 /// An agent verb that `command` may run through the `adlc-next` program, in any shell form.
 /// A word names the program when its last path part is `adlc-next`, with or without a
 /// Windows program extension. Quotes and `+` joins do not hide a word.
+///
+/// One case names no verb: every command segment that holds a program word only names a
+/// folder or file, in a program that neither runs nor copies it (see [`inert_segment`]).
+/// Segments end at `;`, `&&`, `||`, `&` and line breaks. A line with `$`, a backtick, a
+/// backslash, parentheses or braces can hide a command anywhere, so it never has this case.
 fn names_agent_verb(command: &str) -> Option<&'static str> {
     if let Some((verb, _)) = agent_command(command) {
         return Some(verb);
@@ -402,27 +407,101 @@ fn names_agent_verb(command: &str) -> Option<&'static str> {
         .filter(|c| !matches!(c, '\'' | '"' | '+'))
         .collect::<String>()
         .to_ascii_lowercase();
-    let words: Vec<&str> = text
-        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.'))
-        .collect();
-    let program = words.iter().any(|word| {
-        matches!(
-            word.trim_end_matches('.'),
-            "adlc-next"
-                | "adlc-next.exe"
-                | "adlc-next.cmd"
-                | "adlc-next.bat"
-                | "adlc-next.com"
-                | "adlc-next.ps1"
-        )
-    });
-    if !program {
+    if !program_words(&text) {
         return None;
     }
+    if !text.contains(['$', '`', '\\', '(', ')', '{', '}'])
+        && command_segments(&text)
+            .into_iter()
+            .filter(|segment| program_words(segment))
+            .all(inert_segment)
+    {
+        return None;
+    }
+    let words = text_words(&text);
     AGENT_VERBS
         .iter()
         .copied()
         .find(|verb| words.contains(verb))
+}
+
+/// The words of lower-case `text` for [`names_agent_verb`], split at every character
+/// that is not a letter, a digit, `_`, `-` or `.`.
+fn text_words(text: &str) -> Vec<&str> {
+    text.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.'))
+        .collect()
+}
+
+/// Whether a word of `text` names the `adlc-next` program.
+fn program_words(text: &str) -> bool {
+    text_words(text).iter().any(|word| program_word(word))
+}
+
+fn program_word(word: &str) -> bool {
+    matches!(
+        word.trim_end_matches('.'),
+        "adlc-next"
+            | "adlc-next.exe"
+            | "adlc-next.cmd"
+            | "adlc-next.bat"
+            | "adlc-next.com"
+            | "adlc-next.ps1"
+    )
+}
+
+/// A segment whose program only looks at a folder or a file by name: it neither runs it
+/// nor copies its content. Such programs are `cd`, `pushd`, `ls`, `wc`, `stat`, `pwd`,
+/// `test` and `[`, with no redirect. Any other program, such as `git` (its `-c` can define
+/// an alias that runs the word), keeps the whole-line check.
+fn inert_segment(segment: &str) -> bool {
+    let words: Vec<&str> = segment.split_whitespace().collect();
+    let Some(first) = words.first() else {
+        return true;
+    };
+    if program_words(first) {
+        return false;
+    }
+    if matches!(
+        *first,
+        "cd" | "pushd" | "ls" | "wc" | "stat" | "pwd" | "test" | "["
+    ) {
+        // A redirect could write the folder or file name somewhere a later command reads.
+        return !segment.contains(['>', '<']);
+    }
+    false
+}
+
+/// The command segments of `text` for [`names_agent_verb`]. A pipeline stays one segment. A `&` next to `<` or `>` is
+/// part of a redirect, such as `2>&1`, and a `&` after `|` is part of a pipe (`|&`).
+/// Neither ends a segment.
+fn command_segments(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut segments = Vec::new();
+    let mut start = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        let next = bytes.get(at + 1).copied();
+        let width = match bytes[at] {
+            b';' | b'\n' => 1,
+            b'&' if next == Some(b'&') => 2,
+            b'|' if next == Some(b'|') => 2,
+            b'&' if next != Some(b'>')
+                && !(at > 0 && matches!(bytes[at - 1], b'<' | b'>' | b'|')) =>
+            {
+                1
+            }
+            _ => 0,
+        };
+        if width > 0 {
+            segments.push(&text[start..at]);
+            start = at + width;
+            at += width;
+        } else {
+            at += 1;
+        }
+    }
+    segments.push(&text[start..]);
+    segments
 }
 
 /// What a hook prints and how it exits.
@@ -2206,6 +2285,54 @@ mod tests {
             json!({"ok":true,"decision":"allow"}),
         );
         assert_eq!(sent[0]["tool"], "bash");
+    }
+
+    #[test]
+    fn a_verb_word_counts_only_in_the_segment_of_the_program_word() {
+        for command in [
+            "cd /home/user/adlc-next && git status",
+            "cd /home/user/adlc-next; grep -n done notes.md",
+            "ls adlc-next || echo done",
+            "pwd; cd ../adlc-next; git status",
+            "stat /src/adlc-next/README.md\ngit status",
+            "test -d adlc-next && git status 2>&1",
+            "ls /src/adlc-next/docs; wc -l done.txt",
+        ] {
+            assert_eq!(names_agent_verb(command), None, "{command}");
+        }
+        for (command, verb) in [
+            ("adlc-next done 2>&1", "done"),
+            ("adlc-next 2>&1 done", "done"),
+            ("adlc-next &>/dev/null status", "status"),
+            ("git status && adlc-next done", "done"),
+            ("echo done | xargs adlc-next", "done"),
+            ("echo done |& xargs adlc-next", "done"),
+            (
+                "cd /x/adlc-next && cargo run --bin adlc-next -- next",
+                "next",
+            ),
+            ("sh -c 'cd x; adlc-next answer D1 yes'", "answer"),
+            ("x=adlc-next; $x done", "done"),
+            ("cd /x/adlc-next && `echo done`", "done"),
+            ("cd adlc-next && (done)", "done"),
+            ("{ echo done; } | xargs adlc-next", "done"),
+            ("f() { adlc-next \"$@\"; }; f status", "status"),
+            ("cd adlc-next && \\\nstatus", "status"),
+            ("printf done > /tmp/v; xargs -a /tmp/v adlc-next", "done"),
+            ("echo done > /tmp/v\nxargs adlc-next < /tmp/v", "done"),
+            ("cp /usr/local/bin/adlc-next /tmp/x && /tmp/x done", "done"),
+            (
+                "ln -s /usr/local/bin/adlc-next /tmp/x; /tmp/x status",
+                "status",
+            ),
+            ("alias x=adlc-next\nx done", "done"),
+            ("cat /usr/local/bin/adlc-next > /tmp/x; /tmp/x done", "done"),
+            ("ls > adlc-next; sh adlc-next done", "done"),
+            ("git -c alias.x=!adlc-next x && echo done", "done"),
+            ("git -C /src/adlc-next status", "status"),
+        ] {
+            assert_eq!(names_agent_verb(command), Some(verb), "{command}");
+        }
     }
 
     #[test]

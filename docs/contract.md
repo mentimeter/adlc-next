@@ -9332,6 +9332,16 @@ A subagent shares the shell environment of its parent, and `ADLC_NEXT_SESSION` n
 - any other command with a word that names the `adlc-next` program and a word that is an agent verb. Quotes, `+`
   joins and path folders do not hide a word. The check can refuse a command that only mentions both words.
 
+The check skips a line in one case: each command segment that holds the program word only looks at it by name.
+
+- A command segment ends at `;`, `&&`, `||`, a background `&` and a line break. A pipeline stays one segment.
+- A segment only looks at the word by name when its program is `cd`, `pushd`, `ls`, `wc`, `stat`, `pwd`, `test`
+  or `[`, with no redirect.
+- A line with `$`, a backtick, a backslash, parentheses or braces can hide a command anywhere. It is never skipped.
+
+So `cd /src/adlc-next && git status` names no verb. `x=adlc-next; $x done`, `echo done | xargs adlc-next` and
+`cp /usr/local/bin/adlc-next /tmp/x && /tmp/x done` do.
+
 The next action names the command with the child session. The command line then runs the verb as the child session. The `tool-before` call of the hook records its parent. Run-bound actions then require the holder
 or an ancestor, as for any child session.
 
@@ -10085,7 +10095,7 @@ reads. A proven line is a read in every step. The proof accepts only these forms
 - commands joined by `;`, newlines, `&&`, `||`, `|` and `|&`;
 - a command whose program is a literal, unquoted name from the read-only list: `cat`, `grep`, `ls`, `head`, `tail`,
   `wc`, `echo`, `printf`, `pwd`, `true`, `test`, `[`, `diff` and `cut`;
-- a read form of `date` or `sed` ("Read forms"), with literal arguments;
+- a read form of `date`, `sed`, `jq` or `python3 -I -m json.tool` ("Read forms"), with literal arguments;
 - a command made only of assignments, such as `f=$(ls)`;
 - `for NAME in WORDS; do LIST; done`, with a separator before `do`;
 - `$NAME`, `${NAME}`, special parameters such as `$?`, and `$(LIST)` in words, also inside double quotes;
@@ -10116,13 +10126,47 @@ Some programs only read in some forms. The guard treats these forms like the rea
 | --- | --- |
 | `date` | Only a `+FORMAT` operand and these options: `-u`, `--utc`, `--universal`, `-R`, `--rfc-email`, `-I`, `-I` or `--iso-8601` with `=date`, `hours`, `minutes`, `seconds` or `ns`, `--rfc-3339=` with `date`, `seconds` or `ns`, and `-d`, `--date`, `-r` or `--reference` with a value. |
 | `sed` | `sed -n LINESp FILE…`, where `LINES` is `N`, `$`, `N,M` or `N,$`. `--quiet` and `--silent` may replace `-n`. No file may start with `-`. |
+| `jq` | A filter, then input files. The options may be `-r`, `-j`, `-c`, `-e`, `-s`, `-n`, `-R`, `-S`, `-M` and `-a`, alone or joined (such as `-rc`), their long forms, `--tab`, `--indent N`, and `--arg` or `--argjson` with a name and a value. No file may start with `-`. |
+| `python3`, `python` | `python3 -I [-B] -m json.tool [OPTIONS] [FILE]`. The options may be `--sort-keys`, `--no-ensure-ascii`, `--json-lines`, `--tab`, `--no-indent`, `--compact` and `--indent N`, in full. |
 
 - Every argument must be literal.
 - `date -s`, `date --set` and a bare `date` operand set the clock. They are not read forms.
 - Other `sed` scripts, such as `w`, `e` and `s///`, are not read forms. Outside the planning steps, `sed` keeps its
   own rule.
+- `jq -i`, `jq --in-place` and every other `jq` option are not read forms. Some `jq` versions edit the file in place.
+  A redirect keeps the normal path rules.
+- `json.tool` with a second operand writes that file, so it is not a read form.
+- `-I` runs Python in isolated mode, so it ignores the working folder and the `PYTHON*` variables. Without `-I`,
+  Python imports modules from the working folder first. So `python3 -m json.tool` is a read only in `questions` and
+  `plan-approval`, and only when all of these hold:
+  - it is the whole command, with literal words, no assignment and no redirect, run at the repository root;
+  - the root holds no file that ends in `.py`, `.pyc`, `.pyo`, `.pyw`, `.pyd` or `.so`, and no folder with any
+    `__init__.*` file, such as an extension module `__init__.abi3.so`. A folder that cannot be listed counts as
+    holding one.
+
+  In other cases its denial names `python3 -I -m json.tool` and `jq`.
 - A form that is not a read form keeps the rule for unknown commands.
 - The `tool-before.read-form-*` vectors pin these forms.
+
+#### Command lists
+
+A command list is a shell line whose commands are joined by `&&`, `||`, `;` or line breaks. When the guard denies a
+command list as a whole, it judges each part on its own. The line then passes when every part passes alone.
+
+Each part must also be a read in the planning steps: a program from the read-only list, a read form or a proven
+read ("Planning steps", "Read-only substitutions and loops"). The part also writes nothing, not even through a
+redirect. Such parts cannot change what the decision on a later part reads, such as a file, a link, a folder, the
+working folder or a variable. `printf -v` is not such a read.
+
+A part of any other kind keeps the rule for the whole line. So do these lines:
+
+- a line with `$`, a backtick, a backslash, parentheses, braces, a comment, a here-document or a background job
+  (`&`);
+- a line with more than 32 parts;
+- a line with a signing command or an update of the core anywhere in it. Its denial stays;
+- a line with a scoped commit form. A scoped commit runs alone, and the denial names the accepted form.
+
+The `tool-before.*-command-list-*` vectors pin these rules.
 
 #### `git fetch`
 
@@ -10140,7 +10184,9 @@ Some programs only read in some forms. The guard treats these forms like the rea
 In `questions` and `plan-approval`, shell calls may run only programs from the core's read-only list. The scoped
 commit forms are the exception.
 
-- Programs from the read-only list and the read forms ("Read forms") may run. So may a line that "Read-only
+- Programs from the read-only list and the read forms ("Read forms") may run. `printf` runs only when its first
+  argument is literal and is `--` or does not start with `-`. So `printf -v NAME`, which assigns a variable such as
+  `HOME`, is denied. So may a line that "Read-only
   substitutions and loops" proves, when it has no assignment and no `for` loop.
 - Known read-only Git commands may run. For `git worktree`, only `list` is read-only. `git branch --show-current`
   and `git branch --list` are read-only too. Git can run configured helpers even for inspection, so this is not a
@@ -10154,12 +10200,14 @@ commit forms are the exception.
 - Test runners, package runners and scripts are denied, even when their files are inside `mayWrite`.
 - The normal path rules still apply to writes and redirects.
 - Only the known read, write and shell tools, `adlc_next` and the message tools of the harness in use ("Message
-  tools") are allowed. Other tools are denied.
+  tools") are allowed. So are the harness read tools of the harness in use ("Harness read tools"). Other tools are
+  denied.
+- `python3 -m json.tool` without `-I` may run under the conditions of "Read forms".
 - The read tools include `question`, which shows the chat approval prompt. They also include `task` (`subagent` in
   OpenCode 2).
 - `approve` works only while `plan-approval` is open.
 - The denial's next action names only tools of the harness in use. Under Claude Code it names `Read`, `Glob`,
-  `Grep`, `AskUserQuestion` and the Claude Code message tools. Under OpenCode it names the OpenChamber forms of
+  `Grep`, `AskUserQuestion`, the Claude Code message tools and the Claude Code harness read tools. Under OpenCode it names the OpenChamber forms of
   "Session discovery in planning steps".
 
 `questions` and `plan-approval` wait for the owner, so the agent does not push in them.
@@ -10205,9 +10253,38 @@ exact list for each harness, `MESSAGE_TOOLS` in [tools.rs](../crates/adlc-paths/
   owner controls which sessions run without the hooks.
 - Other session tools are not on the list. Examples are OpenChamber's `session.send` and Claude Code's
   `SendMessage`.
+- Some tools that are not on the list address a message by an id. `MESSAGE_ID_KEYS` in
+  [tools.rs](../crates/adlc-paths/src/tools.rs) names these arguments, exactly, for each harness and tool. Under
+  `claude-code`, the `to` argument of `SendMessage` names an agent, not a path. The guard does not read a string
+  directly under such a key as a path. Every other argument keeps the rule for unmapped tools. The tool stays
+  denied in `questions` and `plan-approval`.
+- Every string of such a tool's arguments passes the signing scan, as for a message tool.
+- `SendMessage` reaches subagents and teammates. This contract does not show that each reached session is guarded in
+  this worktree as a child session. So the tool stays off the list of message tools.
 - The harness in use is the `harness` field of `tool-before` ("The Claude Code adapter"). Without it, the core reads
   the call as an OpenCode call.
 - The `tool-before.*-message-tool-*` vectors and the `claude-code.message-tool-launch-checks` vector pin these rules.
+  The `tool-before.*-send-message-*` vectors pin the id arguments.
+
+#### Harness read tools
+
+A harness read tool reads only the harness's own state and writes no file. Examples are its list of deferred tools
+and its queue of notifications. The guard knows these tools from an exact list for each harness,
+`HARNESS_READ_TOOLS` in [tools.rs](../crates/adlc-paths/src/tools.rs).
+
+| Harness | Harness read tools | Arguments |
+|---|---|---|
+| `claude-code` | `ToolSearch` | `query` (text) and, optionally, `max_results` (a whole number), and nothing else |
+| `claude-code` | `ReadNotifications` | None |
+| `opencode` | None | |
+
+- A name matches only under its own harness, exactly, in the same letter case.
+- The arguments must have the listed shape. A call with any other shape is an unmapped tool.
+- A harness read tool is a read in every step. In `questions` and `plan-approval` it passes the tool check of
+  "Planning steps".
+- The signing scan of command-like arguments still applies.
+- Other harness tools are not on the list. Examples are Claude Code's `ListAgents`, `TaskList` and `CronCreate`.
+- The `tool-before.*-harness-read-*` vectors pin these rules.
 
 #### Session discovery in planning steps
 

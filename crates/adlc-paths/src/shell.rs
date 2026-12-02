@@ -3745,7 +3745,7 @@ pub(crate) fn read_only_programs(command: &str) -> bool {
         let Ok(name) = program_name(first) else {
             return false;
         };
-        READ_ONLY.contains(&name)
+        (READ_ONLY.contains(&name) && !(name == "printf" && printf_may_assign(&words[1..])))
             || (READ_ONLY_FORMS.contains(&name)
                 && literal_texts(&words[1..]).is_some_and(|texts| reads_only(name, &texts)))
             || (name == "git" && planning_git_read(words))
@@ -8298,15 +8298,305 @@ pub(crate) const READ_ONLY: &[&str] = &[
 ];
 
 /// Programs that only read in some forms: [`reads_only`] checks their arguments.
-pub(crate) const READ_ONLY_FORMS: &[&str] = &["date", "sed"];
+pub(crate) const READ_ONLY_FORMS: &[&str] = &["date", "sed", "jq", "python3", "python"];
 
 /// Whether a program from [`READ_ONLY`] or [`READ_ONLY_FORMS`] only reads with these literal arguments.
 pub(crate) fn reads_only(program: &str, args: &[&str]) -> bool {
     match program {
         "date" => date_reads(args),
         "sed" => sed_prints(args),
+        "jq" => jq_reads(args),
+        "python3" | "python" => json_tool(args) == Some(JsonTool::Isolated),
         _ => READ_ONLY.contains(&program),
     }
+}
+
+/// Whether `printf` may assign a shell variable: `printf -v NAME` sets a variable, such as
+/// `HOME` or `CDPATH`, without `=` or `$`. A first argument that is not literal, or that
+/// starts with `-` and is not `--`, may be such an option.
+fn printf_may_assign(args: &[Word]) -> bool {
+    args.first().is_some_and(|first| {
+        first
+            .literal()
+            .map_or(true, |text| text.starts_with('-') && text != "--")
+    })
+}
+
+/// `jq` that only prints: a filter, input files and options from a fixed list. `-i`,
+/// `--in-place` (an edit in place in some jq versions) and every other option stay unknown.
+/// A file may not start with `-`.
+fn jq_reads(args: &[&str]) -> bool {
+    let number = |n: Option<&&str>| {
+        n.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let mut words = args.iter();
+    let mut filter = false;
+    while let Some(&text) = words.next() {
+        let known = match text {
+            "--indent" => number(words.next()),
+            "--arg" | "--argjson" => words.next().is_some() && words.next().is_some(),
+            "--raw-output"
+            | "--join-output"
+            | "--compact-output"
+            | "--exit-status"
+            | "--slurp"
+            | "--null-input"
+            | "--raw-input"
+            | "--sort-keys"
+            | "--monochrome-output"
+            | "--ascii-output"
+            | "--tab" => true,
+            option if option.starts_with('-') => {
+                let flags = &option[1..];
+                !flags.is_empty() && flags.chars().all(|c| "rjcesnRSMa".contains(c))
+            }
+            _ => {
+                filter = true;
+                true
+            }
+        };
+        if !known {
+            return false;
+        }
+    }
+    filter
+}
+
+/// How `python3 -m json.tool` runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JsonTool {
+    /// `-I` comes before `-m`: Python ignores the working folder and the `PYTHON*` variables.
+    Isolated,
+    /// Python puts the working folder first on its import path.
+    Bare,
+}
+
+/// `python3 [-I] [-B] -m json.tool [options] [infile]`: the JSON formatter with at most
+/// one operand. A second operand is an output file, so it is not a read form. Options come
+/// from a fixed list, without abbreviations.
+pub(crate) fn json_tool(args: &[&str]) -> Option<JsonTool> {
+    let mut isolated = false;
+    let mut at = 0;
+    loop {
+        match *args.get(at)? {
+            "-I" => isolated = true,
+            "-B" => {}
+            "-m" => break,
+            _ => return None,
+        }
+        at += 1;
+    }
+    if args.get(at + 1) != Some(&"json.tool") {
+        return None;
+    }
+    let mut words = args[at + 2..].iter();
+    let mut operands = 0;
+    while let Some(&text) = words.next() {
+        match text {
+            "--indent" => {
+                let width = words.next()?;
+                if width.is_empty() || !width.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+            }
+            "--sort-keys" | "--no-ensure-ascii" | "--json-lines" | "--tab" | "--no-indent"
+            | "--compact" => {}
+            option if option.starts_with('-') => return None,
+            _ => operands += 1,
+        }
+    }
+    (operands <= 1).then_some(if isolated {
+        JsonTool::Isolated
+    } else {
+        JsonTool::Bare
+    })
+}
+
+/// A line that is exactly one `python3 -m json.tool` call without `-I`, with literal
+/// words, no assignment and no redirect.
+pub(crate) fn bare_json_tool(command: &str) -> bool {
+    let Ok(commands) = tokenise(command).and_then(split_commands) else {
+        return false;
+    };
+    let [cmd] = commands.as_slice() else {
+        return false;
+    };
+    let Some((program, args)) = cmd.words.split_first() else {
+        return false;
+    };
+    cmd.redirects.is_empty()
+        && !program.assignment
+        && matches!(program.literal(), Ok("python3" | "python"))
+        && literal_texts(args).is_some_and(|args| json_tool(&args) == Some(JsonTool::Bare))
+}
+
+/// Whether Python, started in `folder`, could import a module from it in place of a
+/// standard module: a `.py`, `.pyc`, `.pyo`, `.pyw`, `.pyd` or `.so` file, or a folder
+/// with any `__init__.*` file. A folder that cannot be listed counts.
+pub(crate) fn python_modules_in(folder: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return true;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return true;
+        };
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if [".py", ".pyc", ".pyo", ".pyw", ".pyd", ".so"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+        {
+            return true;
+        }
+        // Any `__init__.*` makes a regular package, an extension module such as
+        // `__init__.abi3.so` too. A folder that cannot be listed counts.
+        let path = entry.path();
+        if path.is_dir() {
+            let Ok(inner) = std::fs::read_dir(&path) else {
+                return true;
+            };
+            for file in inner {
+                let Ok(file) = file else {
+                    return true;
+                };
+                if file
+                    .file_name()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .starts_with("__init__.")
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The parts of a list of commands joined at the top level by `&&`, `||`, `;` or newlines,
+/// as text, for a guard that judges each part on its own. `None` when the line has fewer
+/// than two parts, or holds anything that could carry state or text across parts: `$`,
+/// backticks, `\`, parentheses, braces, a comment, a here-document or a background job.
+/// Whether `command` may write through a redirect: `>`, `>>`, `>|`, `&>` and a `>&` whose
+/// target is not a descriptor number. A line that the shell reader cannot read counts.
+pub(crate) fn has_write_redirect(command: &str) -> bool {
+    let Ok(tokens) = tokenise(command) else {
+        return true;
+    };
+    let mut tokens = tokens.iter().peekable();
+    while let Some(token) = tokens.next() {
+        match token {
+            Token::Redirect(Redirect::Write) => return true,
+            Token::Redirect(Redirect::Duplicate) => {
+                let descriptor = matches!(
+                    tokens.peek(),
+                    Some(Token::Word(word)) if !word.text.is_empty()
+                        && word.text.bytes().all(|b| b.is_ascii_digit())
+                );
+                if !descriptor {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+pub(crate) fn top_level_parts(command: &str) -> Option<Vec<String>> {
+    const MAX_LIST_PARTS: usize = 32;
+    if command.contains(['\0', '\r']) {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut part = String::new();
+    let mut separators = 0;
+    let mut chars = command.chars().peekable();
+    let mut quote: Option<char> = None;
+    let mut previous = ' ';
+    while let Some(c) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if c == '\'' {
+                    quote = None;
+                }
+                part.push(c);
+            }
+            Some(_) => {
+                if matches!(c, '$' | '`' | '\\') {
+                    return None;
+                }
+                if c == '"' {
+                    quote = None;
+                }
+                part.push(c);
+            }
+            None => match c {
+                '\'' | '"' => {
+                    quote = Some(c);
+                    part.push(c);
+                }
+                '$' | '`' | '\\' | '(' | ')' | '{' | '}' | '#' => return None,
+                '<' if chars.peek() == Some(&'<') => return None,
+                ';' if chars.peek() == Some(&';') => return None,
+                ';' | '\n' => {
+                    parts.push(std::mem::take(&mut part));
+                    separators += 1;
+                }
+                '&' if chars.peek() == Some(&'&') => {
+                    chars.next();
+                    parts.push(std::mem::take(&mut part));
+                    separators += 1;
+                }
+                '&' if previous == '>' || previous == '<' || chars.peek() == Some(&'>') => {
+                    part.push(c);
+                }
+                '&' => return None,
+                '|' if chars.peek() == Some(&'|') => {
+                    chars.next();
+                    parts.push(std::mem::take(&mut part));
+                    separators += 1;
+                }
+                _ => part.push(c),
+            },
+        }
+        previous = c;
+    }
+    if quote.is_some() {
+        return None;
+    }
+    parts.push(part);
+    let written = separators;
+    // A `;` or newline may end the line. Any other empty part is not a list.
+    let ended = command.trim_end_matches([' ', '\t']).ends_with([';', '\n']);
+    if ended {
+        while parts.last().is_some_and(|last| last.trim().is_empty()) {
+            parts.pop();
+        }
+    }
+    let parts: Vec<String> = parts
+        .into_iter()
+        .map(|part| part.trim().to_string())
+        .collect();
+    // Each part is judged on its own, so a long list costs one decision per part.
+    if parts.len() < 2 || parts.len() > MAX_LIST_PARTS || parts.iter().any(String::is_empty) {
+        return None;
+    }
+    // The shell reader must see the same list.
+    let tokens = tokenise(command).ok()?;
+    let seen = tokens
+        .iter()
+        .filter(|token| {
+            matches!(
+                token,
+                Token::Sep(Sep::Semi | Sep::Newline | Sep::And | Sep::Or)
+            )
+        })
+        .count();
+    let background = tokens
+        .iter()
+        .any(|token| matches!(token, Token::Sep(Sep::Background)));
+    (seen == written && !background).then_some(parts)
 }
 
 /// `date` that only prints: a `+FORMAT` and options that choose the time or its form. A bare operand
@@ -8848,6 +9138,146 @@ mod gh_tests {
     }
 
     #[test]
+    fn jq_and_json_tool_read_forms() {
+        for args in [
+            &[".", "a.json"][..],
+            &["-r", ".items[] | .name", "a.json", "b.json"],
+            &["-rc", "--arg", "k", "v", ".[$k]", "a.json"],
+            &["--indent", "4", "--sort-keys", ".", "a.json"],
+            &["-n", "1 + 1"],
+        ] {
+            assert!(reads_only("jq", args), "jq {args:?}");
+        }
+        for args in [
+            &[][..],
+            &["-i", ".x", "a.json"],
+            &["--in-place", ".x", "a.json"],
+            &["-r"],
+            &["--indent", "x", ".", "a.json"],
+            &["-f", "prog.jq", "a.json"],
+            &["--arg", "k"],
+            &["-rx", ".", "a.json"],
+            &["--rawfile", "k", "a.txt", "."],
+        ] {
+            assert!(!reads_only("jq", args), "jq {args:?}");
+        }
+        assert_eq!(
+            json_tool(&["-m", "json.tool", "a.json"]),
+            Some(JsonTool::Bare)
+        );
+        assert_eq!(
+            json_tool(&["-I", "-m", "json.tool", "--sort-keys", "a.json"]),
+            Some(JsonTool::Isolated)
+        );
+        assert_eq!(
+            json_tool(&["-I", "-B", "-m", "json.tool", "--indent", "2"]),
+            Some(JsonTool::Isolated)
+        );
+        for args in [
+            &["-m", "json.tool", "a.json", "b.json"][..],
+            &["-I", "-m", "json.tool", "a.json", "out.json"],
+            &["-m", "json.tool", "--sort", "a.json"],
+            &["-c", "import json"],
+            &["-m", "json", "a.json"],
+            &["-I", "-m"],
+            &["script.py", "-m", "json.tool"],
+            &["-X", "dev", "-m", "json.tool"],
+        ] {
+            assert_eq!(json_tool(args), None, "python3 {args:?}");
+            assert!(!reads_only("python3", args), "python3 {args:?}");
+        }
+        assert!(!reads_only("python3", &["-m", "json.tool", "a.json"]));
+        assert!(reads_only("python3", &["-I", "-m", "json.tool", "a.json"]));
+        assert!(bare_json_tool("python3 -m json.tool a.json"));
+        for command in [
+            "python3 -I -m json.tool a.json",
+            "python3 -m json.tool a.json > b.json",
+            "X=1 python3 -m json.tool a.json",
+            "python3 -m json.tool a.json; true",
+            "python3 -m json.tool \"$f\"",
+        ] {
+            assert!(!bare_json_tool(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn python_modules_in_a_folder_are_found() {
+        let scratch = adlc_conformance::fixture::Scratch::temp("py-modules");
+        let base = scratch.path.clone();
+        std::fs::create_dir_all(base.join("docs")).unwrap();
+        std::fs::write(base.join("data.json"), "{}").unwrap();
+        assert!(!python_modules_in(&base));
+        std::fs::create_dir_all(base.join("pkg")).unwrap();
+        assert!(
+            !python_modules_in(&base),
+            "a folder without __init__ is no package"
+        );
+        std::fs::write(base.join("pkg/__init__.py"), "").unwrap();
+        assert!(python_modules_in(&base));
+        std::fs::remove_dir_all(base.join("pkg")).unwrap();
+        std::fs::create_dir_all(base.join("ext")).unwrap();
+        std::fs::write(base.join("ext/__init__.abi3.so"), "").unwrap();
+        assert!(python_modules_in(&base), "an extension module package");
+        std::fs::remove_dir_all(base.join("ext")).unwrap();
+        for name in ["argparse.py", "json.pyc", "fast.cpython-312.so", "Tool.PY"] {
+            std::fs::write(base.join(name), "").unwrap();
+            assert!(python_modules_in(&base), "{name}");
+            std::fs::remove_file(base.join(name)).unwrap();
+        }
+        assert!(python_modules_in(&base.join("missing")));
+    }
+
+    #[test]
+    fn write_redirects_are_found() {
+        for command in [
+            "cat a > b",
+            "cat a >> b",
+            "ls &> b",
+            "ls >& b",
+            "ls >| b",
+            "ls 2>&-x",
+        ] {
+            assert!(has_write_redirect(command), "{command}");
+        }
+        for command in ["cat a", "ls 2>&1", "cat < a", "echo '>'", "git status >&2"] {
+            assert!(!has_write_redirect(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn top_level_parts_split_only_plain_lists() {
+        assert_eq!(
+            top_level_parts("git add -- a && git commit -m 'x; y' -- a").unwrap(),
+            ["git add -- a", "git commit -m 'x; y' -- a"]
+        );
+        assert_eq!(
+            top_level_parts("git status; cat a | head -1 || true\nls 2>&1;").unwrap(),
+            ["git status", "cat a | head -1", "true", "ls 2>&1"]
+        );
+        for command in [
+            "git status",
+            "cat a | head",
+            "git add -- a & git commit -m x -- a",
+            "git add -- $(cat f) && true",
+            "git add -- \"$f\" && true",
+            "(cd x; ls) && true",
+            "{ ls; } && true",
+            "ls && `id`",
+            "cat a\\\n && true",
+            "ls # c\nls",
+            "cat <<EOF && true\nx\nEOF",
+            "ls && && ls",
+            "&& ls",
+            "ls && ",
+            "case a in a) ls;; esac",
+            "echo 'open && ls",
+            &"ls; ".repeat(33),
+        ] {
+            assert_eq!(top_level_parts(command), None, "{command}");
+        }
+    }
+
+    #[test]
     fn pull_request_commands_have_no_local_targets() {
         for command in ["view", "list", "status", "diff", "checks"] {
             let shell = format!("gh pr {command}");
@@ -9335,6 +9765,13 @@ fn program_targets(
         "adlc-next" if adlc_help_or_version(args) => Ok(Vec::new()),
         read_only if READ_ONLY.contains(&read_only) => Ok(Vec::new()),
         "date" if literal_texts(args).is_some_and(|texts| date_reads(&texts)) => Ok(Vec::new()),
+        "jq" if literal_texts(args).is_some_and(|texts| jq_reads(&texts)) => Ok(Vec::new()),
+        "python3" | "python"
+            if literal_texts(args)
+                .is_some_and(|texts| json_tool(&texts) == Some(JsonTool::Isolated)) =>
+        {
+            Ok(Vec::new())
+        }
         other => Err(other.to_string()),
     }
 }
