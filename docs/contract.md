@@ -3558,7 +3558,10 @@ The reply has these fields:
 - `runs`: counts of `scanned`, `withFingerprints`, `noFindings`, `withoutFingerprints`, `badEvidence` and
   `notMergedOrNotCertified`.
 - `clusters`: one object for each shown cluster with `id`, `kind`, `category`, `bucket`, `check`, `severity`, `runs`,
-  `tickets`, `refutedRuns`, `threshold` and `refs`. Each ref is `{ticket, certificate}`. Most runs first, then by `id`.
+  `tickets`, `refutedRuns`, `threshold`, `refs` and `learning`. Each ref is `{ticket, certificate}`. Most runs first,
+  then by `id`.
+- `learning`: the id of the learning that covers the cluster, or `null`. See "Clusters without a learning" below.
+- `unlearned`: the number of shown clusters whose `learning` is `null`.
 - `belowThreshold`: the number of other clusters with a recurring run.
 - `noisy`: one `{kind, category, refutedRuns}` for each narrowing candidate.
 
@@ -3568,9 +3571,45 @@ reads raw review evidence to fill in a missing entry. A `findings` entry that is
 valid counts in `badEvidence`. These runs add no cluster.
 
 - The report shows structured fields and references only, never finding text. It scrubs its output like evidence.
-- No default branch refuses `learn-no-base` and exits 1. A bad flag exits 2.
+- No default branch refuses `learn-no-base` and exits 1. A ledger line that breaks the schema refuses `learn-ledger`
+  and exits 1. A bad flag exits 2.
 - Fetch the certificate and evidence refs first, for example
   `git fetch origin '+refs/adlc/*:refs/adlc/*'`.
+
+##### Clusters without a learning
+
+The ledger (see "The ledger" below) of the default branch commit says which shown clusters have a learning:
+
+| Learning in the ledger | Clusters it covers |
+|---|---|
+| `review-rule` | The cluster whose `id` is the learning's `fingerprint` |
+| `agents-note` | Every `review` cluster of the learning's `category`, in any bucket |
+
+No ledger means no learning. A `mutation-survivor` cluster has no form of learning yet, so it never has one.
+
+**Certificate notice.** When a real run writes its certificate, the core counts the shown clusters without a learning,
+with the default window of `learn report`. When the count is 1 or more, the `done` reply's `notice` says
+`<N> recurring finding cluster(s) have no learning` and names `learn report` and `learn propose`. The notice never
+blocks. When the core cannot make the count, it shows no notice. Eval runs show none.
+
+**Opt-in gate.** The run base config may turn on a red gate: `{"learn":{"gate":"high"}}` in `.adlc/config.json`.
+
+| `learn.gate` | Effect at the closing step |
+|---|---|
+| Absent or `off` | The notice only. This is the default |
+| `high` | Before the certificate, `done` refuses `learn-gate` for the owner while a shown cluster without a learning is a `review` cluster that is high or critical, or that the `security` reviewer found. The message lists the cluster ids |
+
+- The gate fails closed. With `high`, a count that cannot be made also refuses `learn-gate`, and the message names the
+  refusal code of the count, such as `learn-no-base` or `learn-ledger`.
+- Any other `learn` key or `gate` value refuses `config`. So a typing error never turns the gate off.
+- The core reads `learn.gate` from the root `.adlc/config.json` of the run base only. A `.adlc/config.json` in a
+  folder below the root that holds a `learn` section refuses `config` at the closing step, with the gate on or off.
+- The core reads the ledger from the committed tree of the default branch commit, never from the run branch or the
+  working tree. So a learning that merges during the run lets `done` pass, and a ledger line on the run branch does not.
+- The notice and the gate message hold counts, cluster ids and commands only. They never hold finding text.
+- To finish a run without a learning, the owner turns `learn.gate` off on the default branch and starts a new run.
+- The [learned vectors](../conformance/vectors/learn/learned.jsonl) pin which clusters have a learning, which the gate
+  holds, and the values of `learn.gate`.
 
 #### Propose learnings: `adlc-next learn propose`
 
@@ -3701,12 +3740,28 @@ It reads the spend lines (§7.4) in `spend.jsonl` of each run folder under `<git
 
 - With no line of a check, it prints `no check has run` in place of the table.
 - After the table, it prints the counts of `learn report` with the default window: shown clusters, clusters below
-  the threshold, narrowing candidates and scanned runs. Without a default branch, it prints that the counts are not
-  available, with the refusal code.
+  the threshold, narrowing candidates and scanned runs. Then it prints the clusters without a learning, the recurrence
+  rate and one line for each learning in the ledger. Without a default branch or with a bad ledger, it prints that the
+  counts are not available, with the refusal code.
 - `--json` prints one object: `ok`, `runsRead`, `checks` and `findings`. Each check has `check`, `runs`, `calls`,
   `costUsd`, `costComplete`, `items`, `unusable` (calls with `items: null`) and `actedOn` (`null`). `findings` holds
-  the `runs` counts of `learn report` and the numbers of `clusters`, `belowThreshold` and `noisy`, or
-  `{unavailable: <refusal code>}`.
+  the `runs` counts of `learn report`, the numbers of `clusters`, `unlearned`, `belowThreshold` and `noisy`, and
+  `recurrence` and `learnings`. Or it is `{unavailable: <refusal code>}`.
+
+The recurrence rate is the number of recurring runs per 10 runs, rounded to 2 decimals. It is `null` without runs.
+
+| Field | Value |
+|---|---|
+| `recurrence` | `{runs, recurringRuns, per10}`. `runs` are the merged, certified runs of the window. A recurring run has a `confirmed` or `survived` entry for a shown cluster |
+| `learnings` | One `{id, form, before, afterRuns, afterRecurring, after, targetMet}` for each line of the ledger on the default branch, in ledger order |
+| `before` | The rate of the ledger line's `baseline` |
+| `afterRuns` | The runs of the window whose certified commit holds the learning id in its ledger. A learning takes effect only from a later run's base |
+| `afterRecurring` | Those runs with a `confirmed` entry for the fingerprint of a rule, or with a `confirmed` `review` entry of the category of a note |
+| `after` | The rate of `afterRecurring` in `afterRuns` |
+| `targetMet` | `null` until `afterRuns` is 20. Then `true` when `after` is at most half of `before` |
+
+- The rate after counts every merged, certified run. It does not ask the host who approved a run, so it is offline.
+- The [learned vectors](../conformance/vectors/learn/learned.jsonl) pin the rates and the target.
 
 Refusals exit 1:
 
@@ -12790,6 +12845,15 @@ run may take.
 - `<n>` is an integer from 1 to 20. Absent means 5.
 - `reopen` reads it from the working tree, which is the certified tree at that time.
 - After the last allowed round, `reopen` refuses `feedback-round-limit`. Its next action is a new run.
+
+#### Repository `learn.gate`
+
+`.adlc/config.json` may hold `{"learn":{"gate":"off" | "high"}}`. It turns on the opt-in learn gate of the certificate
+(§7.1, "Clusters without a learning").
+
+- Absent means `off`. The core reads the root config of the run base only.
+- Any other key under `learn`, and any other value, refuses `config` for the owner.
+- A nested `.adlc/config.json` with a `learn` section refuses `config` for the owner.
 
 #### Repository `publication.branchMirror`
 

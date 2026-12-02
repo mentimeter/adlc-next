@@ -1265,6 +1265,120 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "learn/learned.jsonl",
+        id_prefix: "learned.",
+        fields: &[
+            // Shown clusters and the ledger of the default branch, as `form:category:scope`.
+            opt("clusters", Ty::List),
+            opt("ledger", Ty::StrList),
+            // The clusters without a learning, and those the opt-in gate holds, as
+            // `category:bucket`.
+            opt("unlearned", Ty::StrList),
+            opt("gated", Ty::StrList),
+            // The text of a base `.adlc/config.json` and the gate it sets.
+            opt("config", Ty::Str),
+            opt("gate", Ty::OneOf(&["off", "high", "refuse"])),
+            // A window of runs. With `recurrence`, the rate of the window. With `learning`
+            // and `expect`, the rate of one learning before and after.
+            opt("runs", Ty::List),
+            opt("recurrence", Ty::Obj),
+            opt("learning", Ty::Obj),
+            opt("expect", Ty::Obj),
+        ],
+        check: |v| {
+            let has = |names: &[&str]| names.iter().all(|name| v.get(*name).is_some());
+            let none = |names: &[&str]| names.iter().all(|name| v.get(*name).is_none());
+            let groups: [&[&str]; 4] = [
+                &["clusters", "ledger", "unlearned", "gated"],
+                &["config", "gate"],
+                &["runs", "recurrence"],
+                &["runs", "learning", "expect"],
+            ];
+            let all = [
+                "clusters",
+                "ledger",
+                "unlearned",
+                "gated",
+                "config",
+                "gate",
+                "runs",
+                "recurrence",
+                "learning",
+                "expect",
+            ];
+            let shapes = groups.iter().filter(|group| {
+                has(group)
+                    && none(
+                        &all.iter()
+                            .copied()
+                            .filter(|name| !group.contains(name))
+                            .collect::<Vec<_>>(),
+                    )
+            });
+            if shapes.count() != 1 {
+                return Err("a vector has exactly one of: clusters with ledger, unlearned and gated; config with gate; runs with recurrence; runs with learning and expect".into());
+            }
+            for cluster in v["clusters"].as_array().into_iter().flatten() {
+                check_fields(
+                    cluster,
+                    &[
+                        req("kind", Ty::OneOf(&["review", "mutation-survivor"])),
+                        req("category", Ty::NonEmptyStr),
+                        req("bucket", Ty::NonEmptyStr),
+                        opt(
+                            "severity",
+                            Ty::OneOf(&["low", "medium", "high", "critical"]),
+                        ),
+                    ],
+                    "clusters[]",
+                )?;
+            }
+            for run in v["runs"].as_array().into_iter().flatten() {
+                check_fields(
+                    run,
+                    &[
+                        req("issue", Ty::NonEmptyStr),
+                        req("fingerprints", Ty::List),
+                        // Whether the certified commit held the learning.
+                        opt("learned", Ty::Bool),
+                        // The same run this many times, each with its own ticket.
+                        opt("times", Ty::Count),
+                    ],
+                    "runs[]",
+                )?;
+                for fp in run["fingerprints"].as_array().into_iter().flatten() {
+                    check_fields(
+                        fp,
+                        &[
+                            req("category", Ty::NonEmptyStr),
+                            req("bucket", Ty::NonEmptyStr),
+                            req("outcome", Ty::OneOf(&["confirmed", "refuted", "survived"])),
+                            opt(
+                                "severity",
+                                Ty::OneOf(&["low", "medium", "high", "critical"]),
+                            ),
+                        ],
+                        "fingerprints[]",
+                    )?;
+                }
+            }
+            if let Some(learning) = v.get("learning") {
+                check_fields(
+                    learning,
+                    &[
+                        req("form", Ty::OneOf(&["review-rule", "agents-note"])),
+                        req("category", Ty::NonEmptyStr),
+                        req("scope", Ty::NonEmptyStr),
+                        req("recurringRuns", Ty::Count),
+                        req("windowRuns", Ty::Count),
+                    ],
+                    "learning",
+                )?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "learn/propose.jsonl",
         id_prefix: "propose.",
         fields: &[

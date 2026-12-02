@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+pub mod learned;
 pub mod propose;
 pub mod sanitize;
 
@@ -612,6 +613,8 @@ pub fn report(cwd: &Path, window: Window) -> Result<Value, Refusal> {
     let gathered = gather(&repo.top, window)?;
     let runs: Vec<RunInput> = gathered.runs.iter().map(|(run, _)| run.clone()).collect();
     let mut reply = clusters(&runs);
+    let ledger = propose::base_ledger(&repo.top, &gathered.base)?;
+    learned::annotate(&mut reply, &learned::learned_fingerprints(&ledger));
     reply["ok"] = json!(true);
     reply["window"] = json!({"days": window.days, "runs": window.runs, "base": gathered.base});
     reply["runs"] = gathered.counts();

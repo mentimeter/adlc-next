@@ -219,31 +219,6 @@ pub fn read_spends(common_dir: &Path) -> Result<Vec<RunSpend>, Refusal> {
     Ok(spends)
 }
 
-/// The counts of `learn report` with its default window, or `null` with a reason when the
-/// report cannot run.
-fn findings(top: &Path) -> Value {
-    let window = crate::learn::Window {
-        days: crate::learn::DEFAULT_DAYS,
-        runs: crate::learn::DEFAULT_RUNS,
-        now: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |time| time.as_secs()),
-    };
-    match crate::learn::gather(top, window) {
-        Ok(gathered) => {
-            let runs: Vec<_> = gathered.runs.iter().map(|(run, _)| run.clone()).collect();
-            let clusters = crate::learn::clusters(&runs);
-            json!({
-                "runs": gathered.counts(),
-                "clusters": clusters["clusters"].as_array().map_or(0, Vec::len),
-                "belowThreshold": clusters["belowThreshold"],
-                "noisy": clusters["noisy"].as_array().map_or(0, Vec::len),
-            })
-        }
-        Err(refusal) => json!({"unavailable": refusal.code}),
-    }
-}
-
 /// The `stats` reply: one row per check, the number of run folders read, and the counts of
 /// `learn report`.
 pub fn stats(cwd: &Path) -> Result<Value, Refusal> {
@@ -254,7 +229,7 @@ pub fn stats(cwd: &Path) -> Result<Value, Refusal> {
         "ok": true,
         "runsRead": spends.len(),
         "checks": rows.iter().map(Row::to_json).collect::<Vec<_>>(),
-        "findings": findings(&repo.top),
+        "findings": crate::learn::learned::stats_findings(&repo.top),
     }))
 }
 
@@ -318,8 +293,43 @@ pub fn render(reply: &Value) -> String {
             "recurring findings: {} clusters, {} below the threshold, {} noisy, in {} merged certified runs (adlc-next learn report)\n",
             findings["clusters"], findings["belowThreshold"], findings["noisy"], findings["runs"]["scanned"]
         ));
+        out.push_str(&format!(
+            "without a learning: {} clusters (adlc-next learn propose)\n",
+            findings["unlearned"]
+        ));
+        let recurrence = &findings["recurrence"];
+        out.push_str(&format!(
+            "recurrence: {} per 10 runs ({} of {} runs hit a recurring cluster)\n",
+            rate(&recurrence["per10"]),
+            recurrence["recurringRuns"],
+            recurrence["runs"]
+        ));
+        for learning in findings["learnings"].as_array().into_iter().flatten() {
+            let target = match learning["targetMet"].as_bool() {
+                Some(true) => "target met".to_string(),
+                Some(false) => "target not met".to_string(),
+                None => format!(
+                    "target judged after {} runs",
+                    crate::learn::learned::TARGET_RUNS
+                ),
+            };
+            out.push_str(&format!(
+                "  {}: {} per 10 runs before, {} after in {} runs, {target}\n",
+                learning["id"].as_str().unwrap_or_default(),
+                rate(&learning["before"]),
+                rate(&learning["after"]),
+                learning["afterRuns"]
+            ));
+        }
     }
     out
+}
+
+/// A rate per 10 runs, or `-` without runs.
+fn rate(value: &Value) -> String {
+    value
+        .as_f64()
+        .map_or_else(|| "-".to_string(), |rate| format!("{rate:.2}"))
 }
 
 #[cfg(test)]
