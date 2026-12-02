@@ -546,6 +546,9 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
   - A flag such as `--legacy-rows` gives the name without its dashes.
   - Other names must look like code: they hold `_`, `-`, a digit, or a capital letter after the first character.
   - A name has at least 4 characters. The search uses the first 32 names.
+  - A name from the stop list is not searched: `json`, `session`, `schema`, `contract`, `test`, `run` and `step`, in
+    any letter case. A test file that holds only such words is not a hint. A longer name such as `json_out` is
+    still searched.
 - The core searches the test files committed at `HEAD` for each name as literal text. It skips `.adlc/`.
 - It refuses the step when a found file is neither listed under `## Changed tests` nor kept under `### Test plan` as
   ``Unchanged: `<test file>`: <reason>``. A kept line needs a reason.
