@@ -83,10 +83,44 @@ fn evidence_names_each_pack_with_its_digest() {
             })
         );
     }
+    // The recommended set holds every built-in pack except the opt-in ones.
+    let builtin = rule_packs::builtin().unwrap();
     assert_eq!(
         choice.evidence().len(),
-        rule_packs::builtin().unwrap().len()
+        builtin.iter().filter(|pack| !pack.opt_in).count()
     );
+    assert!(builtin.iter().any(|pack| pack.opt_in));
+}
+
+#[test]
+fn the_storybook_digest_covers_the_repository_settings() {
+    let config = |build: &str| {
+        let mut packs = rule_packs::recommended().unwrap();
+        packs.push("storybook".into());
+        json!({"packs": {"use": packs, "storybook": {"build": build}}}).to_string()
+    };
+    let digest = |build: &str| {
+        let choice = rule_packs::choice(Some(&config(build))).unwrap();
+        let pack = choice.packs.iter().find(|pack| pack.id == "storybook");
+        pack.unwrap().digest.clone()
+    };
+    let shipped = rule_packs::builtin()
+        .unwrap()
+        .iter()
+        .find(|pack| pack.id == "storybook")
+        .unwrap()
+        .digest
+        .clone();
+    let a = digest("npm run build-storybook");
+    assert_ne!(a, shipped);
+    assert_ne!(a, digest("npm run build-stories"));
+    assert_eq!(a, digest("npm run build-storybook"));
+    let settings = rule_packs::choice(Some(&config("npm run build-storybook")))
+        .unwrap()
+        .storybook
+        .unwrap();
+    assert_eq!(settings.build, "npm run build-storybook");
+    assert_eq!(settings.test, None);
 }
 
 #[test]

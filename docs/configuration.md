@@ -74,7 +74,7 @@ when its text matches the run's base commit. An explicit `staticChecks` entry wi
 ### Rule packs
 
 A rule pack is a set of checks or review prose that the repository turns on. `init` writes the recommended set,
-which holds every built-in rule pack:
+which holds every built-in rule pack that is not opt-in:
 
 ```json
 { "packs": { "use": ["accessibility", "rust-lint", "typescript-lint"] } }
@@ -84,6 +84,24 @@ which holds every built-in rule pack:
 - A run reads `packs` from the base branch. A change to the list applies only to later runs.
 - The certificate names each active pack and the digest of its data.
 - Turning off a pack or one rule is not built yet. [Contract §11.2](contract.md#112-rule-pack) has the exact rules.
+
+The `storybook` pack is opt-in, so it is not in the recommended set. It checks that each changed component has a
+story, and that the stories build and pass their tests. Add it to `use` and set its commands:
+
+```json
+{
+  "packs": {
+    "use": ["accessibility", "rust-lint", "storybook", "typescript-lint"],
+    "storybook": { "build": "npm run build-storybook", "test": "npm run test-storybook" }
+  }
+}
+```
+
+- `build` is required. `test` is optional.
+- `components`, `exclude` and `stories` replace the default globs. A story sits next to its component, such as
+  `Button.stories.tsx` next to `Button.tsx`.
+- Keep the build output in a folder that Git ignores.
+- [Contract §11.2, "Storybook pack"](contract.md#storybook-pack) has the exact rules.
 
 ### Signals
 
