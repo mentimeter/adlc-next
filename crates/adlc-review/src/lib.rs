@@ -2,6 +2,7 @@
 pub mod choose;
 pub mod config;
 pub mod controls;
+pub mod eval;
 pub mod external;
 pub mod findings;
 pub mod fix;

@@ -138,6 +138,9 @@ pub struct HumanGates {
     pub floor_paths: Vec<String>,
     pub grant_keys: Vec<String>,
     pub on_person_needed: Option<OnPersonNeeded>,
+    /// `remoteApproval: "required"`: every person plan approval must come from a remote
+    /// decision that an owner key signed (contract §10, "Remote approvals").
+    pub remote_approval_required: Option<bool>,
 }
 
 /// What a run does when a human gate needs a person: wait for the person's answer, or
@@ -214,7 +217,7 @@ impl HumanGates {
         let fields = section.as_object().ok_or_else(|| {
             fix(
                 "",
-                "an object with level, max, gates, paths, floorPaths, grantKeys and onPersonNeeded",
+                "an object with level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded and remoteApproval",
             )
         })?;
         let names = gate_names();
@@ -274,6 +277,13 @@ impl HumanGates {
                         _ => return Err(fix("onPersonNeeded", "wait or stop")),
                     })
                 }
+                "remoteApproval" => {
+                    gates.remote_approval_required = Some(match value.as_str() {
+                        Some("optional") => false,
+                        Some("required") => true,
+                        _ => return Err(fix("remoteApproval", "optional or required")),
+                    })
+                }
                 "grantKeys" => {
                     let invalid = || {
                         fix(
@@ -303,7 +313,7 @@ impl HumanGates {
                 other => {
                     return Err(ConfigError {
                         message: format!(
-                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths, grantKeys and onPersonNeeded."
+                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded and remoteApproval."
                         ),
                     });
                 }
@@ -484,6 +494,13 @@ pub struct Effective {
     pub grant_key_values: Vec<String>,
     /// What a run does when a human gate needs a person. The repository's value wins.
     pub on_person_needed: OnPersonNeeded,
+    /// Whether every person plan approval must come from a remote decision. Either file
+    /// can require it.
+    #[serde(
+        rename = "remoteApprovalRequired",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub remote_approval_required: bool,
 }
 
 /// The effective table. The repository's values win over the organisation's. The lower
@@ -563,6 +580,10 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
             .and_then(|g| g.on_person_needed)
             .or_else(|| organisation.and_then(|g| g.on_person_needed))
             .unwrap_or_default(),
+        remote_approval_required: repository
+            .into_iter()
+            .chain(organisation)
+            .any(|g| g.remote_approval_required == Some(true)),
     }
 }
 
@@ -696,6 +717,9 @@ impl Effective {
         }
         if self.grant_keys > 0 {
             lines.push(format!("human-gates grantKeys: {}", self.grant_keys));
+        }
+        if self.remote_approval_required {
+            lines.push("human-gates remoteApproval: required".into());
         }
         lines
     }

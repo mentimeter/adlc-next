@@ -3466,6 +3466,7 @@ fn chat_prompt_keeps_list_items_and_shows_decisions() {
         out_of_scope: "- Remote storage.".into(),
         decisions: vec![("D1".into(), "Use plain text".into())],
         tests: None,
+        retractions: Vec::new(),
     };
     assert_eq!(
         approve::prompt_body(&covered),
@@ -3492,6 +3493,7 @@ fn chat_prompt_shows_the_tests_fields() {
             required: false,
             skip_reason: Some("Copy change only.".into()),
         }),
+        retractions: Vec::new(),
     };
     assert_eq!(
         approve::prompt_body(&covered),
@@ -3535,6 +3537,7 @@ fn chat_prompt_joins_an_unmarked_wrapped_outcome() {
         outside_states: None,
         decisions: vec![],
         tests: None,
+        retractions: Vec::new(),
     };
     assert_eq!(
         approve::prompt_body(&covered),

@@ -181,3 +181,89 @@ fn contract_states_team_lint_rules() {
         assert!(text.contains(test), "{path} must keep {test}");
     }
 }
+
+#[test]
+fn contract_states_the_review_eval() {
+    let root = vectors::repo_root();
+    let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
+    let eval = section(&contract, "#### Review eval\n");
+    for text in [
+        "Head rules reach a packet only in this eval,\nnever in a run.",
+        "The core reads them from the base commit only.",
+        "| `needs-owner` | The change edits `.adlc/review-evals/` together with team rules. It never passes alone. |",
+        "| `block` | Security catches drop, a new rule id has no probe that review catches, or a lint example fails. |",
+        "`AI_GATEWAY_API_KEY`",
+    ] {
+        assert!(eval.contains(text), "Review eval must say {text}");
+    }
+    let verb = section(&contract, "#### Review eval: `adlc-next review-eval`");
+    assert!(verb.contains("to 2.00 US dollars without it"));
+    for (path, test) in [
+        (
+            "crates/adlc-review/tests/review_eval.rs",
+            "fn weakened_rules_that_drop_a_security_catch_block()",
+        ),
+        (
+            "crates/adlc-review/tests/review_eval.rs",
+            "fn rules_and_examples_changed_together_need_the_owner_and_use_base_examples()",
+        ),
+        (
+            "crates/adlc-review/tests/review_eval.rs",
+            "fn a_new_rule_without_a_caught_probe_blocks()",
+        ),
+        (
+            ".github/workflows/review-eval.yml",
+            "secrets.AI_GATEWAY_API_KEY",
+        ),
+    ] {
+        let text = fs::read_to_string(root.join(path)).unwrap();
+        assert!(text.contains(test), "{path} must keep {test}");
+    }
+}
+
+#[test]
+fn contract_states_the_review_eval_in_runs_and_the_gate() {
+    let root = vectors::repo_root();
+    let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
+    let run = section(&contract, "#### Review eval in a run");
+    for text in [
+        "A `REVIEW.md` is a trust root (§5).",
+        "one `review-eval` evidence entry",
+        "`block` and `needs-owner` hand the step to the owner",
+        "`partial` refuses the step and records nothing.",
+        "`review.evalMaxCost`",
+    ] {
+        assert!(run.contains(text), "Review eval in a run must say {text}");
+    }
+    let gate = section(&contract, "#### Team rule changes");
+    for text in [
+        "`review-eval` evidence passed",
+        "its `outcome` is `pass` or `warn`",
+    ] {
+        assert!(gate.contains(text), "Team rule changes must say {text}");
+    }
+    assert!(contract.contains("`**/REVIEW.md`"));
+    let vectors = fs::read_to_string(root.join("conformance/vectors/signals/rules.jsonl")).unwrap();
+    assert!(vectors.contains("\"id\":\"signals.tr.review-rules\""));
+    for (path, test) in [
+        (
+            "crates/adlc-gate/tests/gate.rs",
+            "fn a_change_to_team_rules_needs_a_passing_review_eval_on_its_review()",
+        ),
+        (
+            "crates/adlc-review/tests/review_eval.rs",
+            "fn a_blocked_eval_in_a_run_goes_to_the_owner()",
+        ),
+        (
+            "crates/adlc-review/tests/review_eval.rs",
+            "fn a_run_review_records_the_eval_of_a_rule_change()",
+        ),
+        (
+            "crates/adlc-review/tests/review_eval.rs",
+            "fn a_capped_eval_in_a_run_refuses_and_names_the_cap_setting()",
+        ),
+    ] {
+        let text = fs::read_to_string(root.join(path)).unwrap();
+        assert!(text.contains(test), "{path} must keep {test}");
+    }
+}

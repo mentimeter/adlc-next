@@ -172,13 +172,17 @@ pub const VERBS: &[Verb] = &[
             flag("--without-team-review"),
             valued("--waive", Values::Steps),
             flag("--chat"),
+            valued("--remote", Values::Free),
+            valued("--key", Values::Free),
         ],
         args: &[],
         help: "  approve [--run ID] [--without-team-review]
                           approve the covered plan in a person's terminal
   approve [--run ID] --waive STEP
                           waive a step that did not run, in a person's terminal
-  approve --chat          for harness plugins: sign a plan the person approved in the chat prompt",
+  approve --chat          for harness plugins: sign a plan the person approved in the chat prompt
+  approve --remote BRANCH --run ID [--key PATH]
+                          sign an approval for a run on another machine, in a person's terminal",
     },
     Verb {
         name: "grant",
@@ -195,9 +199,28 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "stop",
         aliases: &[],
-        flags: &[valued("--run", Values::Runs), flag("--json")],
+        flags: &[
+            valued("--run", Values::Runs),
+            flag("--json"),
+            flag("--remote"),
+            valued("--key", Values::Free),
+        ],
         args: &[],
-        help: "  stop [--run ID] [--json]  stop an open run in a person's terminal",
+        help: "  stop [--run ID] [--json]  stop an open run in a person's terminal
+  stop --remote --run ID [--key PATH]
+                          sign a stop for a run on another machine, in a person's terminal",
+    },
+    Verb {
+        name: "archive",
+        aliases: &[],
+        flags: &[
+            flag("--remote"),
+            valued("--run", Values::Free),
+            valued("--key", Values::Free),
+        ],
+        args: &[],
+        help: "  archive --remote --run ID [--key PATH]
+                          sign an archive of a stopped run on another machine, in a person's terminal",
     },
     Verb {
         name: "report",
@@ -216,10 +239,16 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "learn",
         aliases: &[],
-        flags: &[valued("--days", Values::Free), valued("--runs", Values::Free)],
-        args: &[Values::Fixed(&["report"])],
+        flags: &[
+            valued("--days", Values::Free),
+            valued("--runs", Values::Free),
+            flag("--open-pr"),
+        ],
+        args: &[Values::Fixed(&["report", "propose"])],
         help: "  learn report [--days N] [--runs N]
-                          count recurring finding fingerprints in merged, certified runs (read-only)",
+                          count recurring finding fingerprints in merged, certified runs (read-only)
+  learn propose [--days N] [--runs N] [--open-pr]
+                          propose review rules and agent notes from approved runs; a dry run unless --open-pr",
     },
     Verb {
         name: "verify",
@@ -247,6 +276,20 @@ pub const VERBS: &[Verb] = &[
         flags: &[],
         args: &[Values::Areas],
         help: "  conformance <area>      JSON Lines for glob, tool-before, signing, local-signature, signals, statements, scrub, substitute, run-tests or mutate",
+    },
+    Verb {
+        name: "review-eval",
+        aliases: &[],
+        flags: &[
+            valued("--base", Values::Free),
+            valued("--head", Values::Free),
+            valued("--trials", Values::Free),
+            valued("--max-cost", Values::Free),
+            flag("--json"),
+        ],
+        args: &[],
+        help: "  review-eval --base REV [--head REV] [--trials N] [--max-cost USD] [--json]
+                          compare review with the base and head team rules",
     },
     Verb {
         name: "debug",
@@ -437,6 +480,7 @@ mod tests {
         let mut parsed = flag_literals(include_str!("cli.rs"));
         parsed.extend(flag_literals(include_str!("../../adlc-models/src/call.rs")));
         parsed.extend(flag_literals(include_str!("../../adlc-gate/src/cli.rs")));
+        parsed.extend(flag_literals(include_str!("review_eval.rs")));
         let table: BTreeSet<String> = VERBS
             .iter()
             .flat_map(|verb| verb.flags.iter())

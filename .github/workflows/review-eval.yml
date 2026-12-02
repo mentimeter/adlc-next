@@ -1,0 +1,99 @@
+name: Review eval
+
+# Runs `adlc-next review-eval` when a pull request may change team rules: a REVIEW.md,
+# a Markdown file that one imports, or the review eval examples. The verb itself skips
+# with no model call when no team rule changed. See docs/contract.md §11.2, "Review eval".
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "**/REVIEW.md"
+      - "**/*.md"
+      - ".adlc/review-evals/**"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: review-eval-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  # Not a required check yet.
+  review-eval:
+    name: review-eval
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+    steps:
+      - name: Skip without a model key
+        if: env.AI_GATEWAY_API_KEY == ''
+        run: |
+          echo "::notice title=review-eval skipped::The AI_GATEWAY_API_KEY repository secret is not set, so the review eval did not run. Add the secret to run it."
+
+      # Builds adlc-next from the base commit, so the pull request cannot change the eval.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.AI_GATEWAY_API_KEY != ''
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+        if: env.AI_GATEWAY_API_KEY != ''
+        with:
+          tests: false
+
+      - name: Build adlc-next from base
+        if: env.AI_GATEWAY_API_KEY != ''
+        run: |
+          cargo build --locked -p adlc-core --bin adlc-next
+          cp target/debug/adlc-next "$RUNNER_TEMP/adlc-next"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.AI_GATEWAY_API_KEY != ''
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: adlc-next review-eval
+        if: env.AI_GATEWAY_API_KEY != ''
+        working-directory: head
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set +e
+          "$RUNNER_TEMP/adlc-next" review-eval --base "$BASE_SHA" --head "$HEAD_SHA" > "$RUNNER_TEMP/review-eval.md"
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/review-eval.md"
+          echo "status=$status" >> "$GITHUB_ENV"
+
+      - name: Post the report on the pull request
+        if: env.AI_GATEWAY_API_KEY != '' && always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          test -s "$RUNNER_TEMP/review-eval.md" || exit 0
+          body="$(printf '<!-- adlc-next:review-eval -->\n%s' "$(cat "$RUNNER_TEMP/review-eval.md")")"
+          id="$(gh api "repos/$REPO/issues/$PR/comments?per_page=100" --jq '[.[] | select(.body | startswith("<!-- adlc-next:review-eval -->"))][0].id // empty')"
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" > /dev/null
+          else
+            gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="$body" > /dev/null
+          fi
+
+      - name: Fail on block, needs-owner or partial
+        if: env.AI_GATEWAY_API_KEY != ''
+        run: exit "${status:-1}"

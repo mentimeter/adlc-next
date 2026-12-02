@@ -2,6 +2,8 @@
 mod evidence_repo;
 #[path = "support/lint_step.rs"]
 mod lint_step;
+#[path = "support/storybook_step.rs"]
+mod storybook_step;
 mod support;
 #[path = "support/team_lint_step.rs"]
 mod team_lint_step;

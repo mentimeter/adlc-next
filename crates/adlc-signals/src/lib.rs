@@ -10,6 +10,8 @@ mod diff;
 pub mod gates;
 pub mod grants;
 pub mod judge;
+pub mod remote;
+pub mod retract;
 pub mod reviewers;
 mod rules;
 pub mod steps;
@@ -163,6 +165,11 @@ impl SignalSet {
 
     fn sort(&mut self) {
         self.0.sort_by(|a, b| a.id().cmp(b.id()));
+    }
+
+    /// Removes a known signal. Only a planner retraction (`retract::retract`) calls this.
+    pub(crate) fn remove(&mut self, id: SignalId) {
+        self.0.retain(|signal| signal.id() != id.as_str());
     }
 
     pub fn contains(&self, id: SignalId) -> bool {

@@ -243,6 +243,9 @@ A **pack** is a folder of data. It holds no program code. It names the commands 
   It also holds the mutation rules for the language. Packs exist for [Rust](../packs/rust) and
   [TypeScript](../packs/typescript).
 - A **rule pack** adds review rules, for example [accessibility](../crates/adlc-review/rule-packs/accessibility.md).
+- An **opt-in** rule pack is off until the repository turns it on. The
+  [storybook](contract.md#storybook-pack) pack checks that each changed component has a story, and runs the
+  repository's story build and story tests at `static-checks`.
 - An **external rule pack** is a rule pack in a folder of the repository. The core reads it from the run's base
   commit, checks it as a whole and names its digest in the certificate. It only adds rules and prose. See
   [the contract](contract.md#external-rule-packs).

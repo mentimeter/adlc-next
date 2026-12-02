@@ -1096,6 +1096,108 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "learn/propose.jsonl",
+        id_prefix: "propose.",
+        fields: &[
+            // A field of a learning and whether its schema admits it.
+            opt("field", Ty::OneOf(&["category", "bucket"])),
+            opt("value", Ty::Str),
+            opt("valid", Ty::Bool),
+            // A generated text and the sanitizer's answer.
+            opt("profile", Ty::OneOf(&["prose", "diff"])),
+            opt("text", Ty::Str),
+            opt("expect", Ty::OneOf(&["pass", "reject"])),
+            opt(
+                "reason",
+                Ty::OneOf(&[
+                    "length",
+                    "control",
+                    "url",
+                    "command",
+                    "markup",
+                    "agent-instruction",
+                    "secret",
+                ]),
+            ),
+            // The candidates of a window of approved runs, as `form:category:scope`.
+            opt("runs", Ty::List),
+            opt("candidates", Ty::StrList), // The approvers that the host counts from a pull request's reviews.
+            opt("author", Ty::NonEmptyStr),
+            opt("reviews", Ty::List),
+            opt("expectApprovers", Ty::Count),
+        ],
+        check: |v| {
+            let has = |names: &[&str]| names.iter().all(|name| v.get(*name).is_some());
+            let none = |names: &[&str]| names.iter().all(|name| v.get(*name).is_none());
+            let field = ["field", "value", "valid"];
+            let text = ["profile", "text", "expect"];
+            let runs = ["runs", "candidates"];
+            let approvals = ["author", "reviews", "expectApprovers"];
+            let groups = [&field[..], &text[..], &runs[..], &approvals[..]];
+            let shapes = groups.iter().enumerate().filter(|(at, group)| {
+                has(group)
+                    && groups
+                        .iter()
+                        .enumerate()
+                        .all(|(other, names)| other == *at || none(names))
+            });
+            if shapes.count() != 1 {
+                return Err("a vector has exactly one of: field with value and valid; profile with text and expect; runs with candidates; author with reviews and expectApprovers".into());
+            }
+            for review in v["reviews"].as_array().into_iter().flatten() {
+                check_fields(
+                    review,
+                    &[
+                        req("login", Ty::NonEmptyStr),
+                        req("type", Ty::OneOf(&["User", "Bot", "Organization"])),
+                        req(
+                            "state",
+                            Ty::OneOf(&[
+                                "APPROVED",
+                                "CHANGES_REQUESTED",
+                                "DISMISSED",
+                                "COMMENTED",
+                                "PENDING",
+                            ]),
+                        ),
+                    ],
+                    "reviews[]",
+                )?;
+            }
+            if v.get("reason").is_some() != (v["expect"] == "reject") {
+                return Err("a reject vector names its reason, and only a reject vector".into());
+            }
+            for run in v["runs"].as_array().into_iter().flatten() {
+                check_fields(
+                    run,
+                    &[
+                        req("ticket", Ty::NonEmptyStr),
+                        req("issue", Ty::NonEmptyStr),
+                        req("approvers", Ty::Count),
+                        req("fingerprints", Ty::List),
+                    ],
+                    "runs[]",
+                )?;
+                for fp in run["fingerprints"].as_array().into_iter().flatten() {
+                    check_fields(
+                        fp,
+                        &[
+                            req("category", Ty::NonEmptyStr),
+                            req("bucket", Ty::NonEmptyStr),
+                            req("outcome", Ty::OneOf(&["confirmed", "refuted"])),
+                            req(
+                                "severity",
+                                Ty::OneOf(&["low", "medium", "high", "critical"]),
+                            ),
+                        ],
+                        "runs[].fingerprints[]",
+                    )?;
+                }
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "evidence/statements.jsonl",
         id_prefix: "statements.",
         fields: &[
@@ -1204,6 +1306,59 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "signing/remote-decision.jsonl",
+        id_prefix: "signing.remote-decision.",
+        fields: &[
+            req("decision", Ty::Obj),
+            req("expected", Ty::Obj),
+            opt("seen", Ty::StrList),
+            opt("signature", Ty::Str),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expected"],
+                &[
+                    opt("repository", Ty::Str),
+                    req("run", Ty::NonEmptyStr),
+                    req("action", Ty::OneOf(&["approve", "stop", "archive"])),
+                    opt("question", Ty::Str),
+                    opt("plan", Ty::Str),
+                    opt("checks", Ty::Str),
+                    req("at", Ty::NonEmptyStr),
+                ],
+                "expected",
+            )?;
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("bound", Ty::Bool),
+                    opt(
+                        "error",
+                        Ty::OneOf(&[
+                            "remote-invalid",
+                            "remote-key",
+                            "remote-repository",
+                            "remote-run",
+                            "remote-action",
+                            "remote-question",
+                            "remote-plan",
+                            "remote-checks",
+                            "remote-expired",
+                            "remote-not-yet",
+                            "remote-used",
+                        ]),
+                    ),
+                ],
+                "expect",
+            )?;
+            if v["expect"].get("bound").is_some() == v["expect"].get("error").is_some() {
+                return Err("expect exactly one of bound or error".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "signing/local-signature.jsonl",
         id_prefix: "signing.local.",
         fields: &[
@@ -1246,6 +1401,21 @@ pub const SPECS: &[Spec] = &[
                 "verification",
             )
         },
+    },
+    Spec {
+        file: "signals/retract.jsonl",
+        id_prefix: "retract.",
+        fields: &[
+            req("kind", Ty::OneOf(&["retract"])),
+            opt("step", Ty::NonEmptyStr),
+            req("signals", Ty::List),
+            req("retractions", Ty::List),
+            opt("earlier", Ty::List),
+            opt("raised", Ty::StrList),
+            opt("chainSignals", Ty::StrList),
+            req("expect", Ty::Obj),
+        ],
+        check: check_retractions,
     },
     Spec {
         file: "signals/why.jsonl",
@@ -1893,6 +2063,68 @@ fn check_rule_pack_result(value: &Value, what: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Planner retractions of judgment signals (contract §5, "Retracting a judgment signal").
+fn check_retractions(v: &Value) -> Result<(), String> {
+    const SOURCES: &[&str] = &["request", "diff", "repo-config", "ci", "chain", "branch"];
+    for signal in v["signals"].as_array().unwrap() {
+        check_fields(
+            signal,
+            &[
+                req("id", Ty::OneOf(SIGNAL_IDS)),
+                req("from", Ty::OneOf(SOURCES)),
+                req("reason", Ty::NonEmptyStr),
+            ],
+            "signals[]",
+        )?;
+    }
+    for entry in v["retractions"].as_array().unwrap() {
+        check_fields(
+            entry,
+            &[req("id", Ty::OneOf(SIGNAL_IDS)), req("reason", Ty::Str)],
+            "retractions[]",
+        )?;
+    }
+    for entry in v["earlier"].as_array().into_iter().flatten() {
+        check_fields(
+            entry,
+            &[
+                req("id", Ty::OneOf(SIGNAL_IDS)),
+                req("reason", Ty::NonEmptyStr),
+                req("was", Ty::NonEmptyStr),
+            ],
+            "earlier[]",
+        )?;
+    }
+    for key in ["raised", "chainSignals"] {
+        if let Some(ids) = v.get(key) {
+            check_signal_ids(ids)?;
+        }
+    }
+    check_fields(
+        &v["expect"],
+        &[
+            req("signals", Ty::List),
+            req("retracted", Ty::StrList),
+            opt("error", Ty::OneOf(&["retraction-refused"])),
+        ],
+        "expect",
+    )?;
+    check_signal_ids(&v["expect"]["retracted"])?;
+    for signal in v["expect"]["signals"].as_array().unwrap() {
+        check_fields(
+            signal,
+            &[
+                req("id", Ty::OneOf(SIGNAL_IDS)),
+                req("from", Ty::OneOf(SOURCES)),
+            ],
+            "signal",
+        )?;
+    }
+    if v["expect"].get("error").is_some() && v["expect"]["retracted"] != serde_json::json!([]) {
+        return Err("a refused retraction retracts nothing".into());
+    }
+    Ok(())
+}
 fn check_signal_ids(value: &Value) -> Result<(), String> {
     let ids = value.as_array().ok_or("signal ids must be a list")?;
     if ids

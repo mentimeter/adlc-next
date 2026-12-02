@@ -35,6 +35,16 @@ pub enum Source<'a> {
         session: &'a str,
         table: &'a crate::steps::StepTable,
     },
+    /// An owner's signed decision from another machine, already checked against the run
+    /// base's keys (contract §7.2, "Remote decisions").
+    Remote {
+        /// The decision's id.
+        id: &'a str,
+        /// The checks digest that the owner signed.
+        checks: &'a str,
+        /// The `remote-decision` record: the decision file and its signature.
+        record: &'a [u8],
+    },
 }
 
 impl Source<'_> {
@@ -42,6 +52,7 @@ impl Source<'_> {
         match self {
             Self::Terminal => ApprovalSource::Terminal,
             Self::Chat | Self::ChatTyped { .. } | Self::AgentRelayed { .. } => ApprovalSource::Chat,
+            Self::Remote { .. } => ApprovalSource::Remote,
         }
     }
 }
@@ -129,6 +140,13 @@ pub fn prompt_body(covered: &Covered) -> String {
     }
     if let Some(tests) = &covered.tests {
         blocks.push(format!("#### Tests\n{}", listed(&tests.text(), false)));
+    }
+    if !covered.retractions.is_empty() {
+        blocks.push(format!(
+            "#### {}\n{}",
+            approval::RETRACTED,
+            covered.retractions_text()
+        ));
     }
     blocks.push(approval::APPENDIX_NOTE.into());
     blocks.join("\n\n")
@@ -391,6 +409,9 @@ fn again(source: Source<'_>) -> &'static str {
         ApprovalSource::Chat => {
             "show the current approval request and relay the owner's approval with the approve action"
         }
+        ApprovalSource::Remote => {
+            "ask the owner to sign a new approval with adlc-next approve --remote"
+        }
     }
 }
 
@@ -498,7 +519,7 @@ fn approve_person(
                 "Run adlc-next approve when the covered plan is ready.",
             )
             .for_owner(),
-            ApprovalSource::Chat => prompt_mismatch(),
+            ApprovalSource::Chat | ApprovalSource::Remote => prompt_mismatch(),
         });
     }
     // Do not hold a lock while the person reads. Reload under the same lock as
@@ -518,7 +539,32 @@ fn approve_person(
     let signer = signing::load_for_approval(&repo.top)?.signer;
     // `build` reads the Appendix checks at this commit (contract §4).
     let plan_commit = crate::statements::head(repo)?;
-    let statement = planning::approval_statement(&repo.top, run, &covered)?;
+    let mut statement = planning::approval_statement(&repo.top, run, &covered)?;
+    if let Source::Remote { checks, record, .. } = source {
+        // The owner signed the checks too: a changed Appendix voids the decision.
+        let current = statement
+            .predicate
+            .evidence
+            .iter()
+            .find(|entry| entry.name == "approved-checks")
+            .map(|entry| entry.digest.as_str());
+        if current != Some(checks) {
+            return Err(Refusal::new(
+                "remote-checks",
+                "The Appendix checks changed after the owner signed the remote approval, so nothing was signed.",
+                "Ask the owner to read the current plan and sign a new approval with adlc-next approve --remote.",
+            ));
+        }
+        statement
+            .predicate
+            .evidence
+            .push(crate::statements::structured_evidence(
+                &repo.top,
+                run,
+                adlc_evidence::REMOTE_DECISION_EVIDENCE,
+                record,
+            )?);
+    }
     confirm.before_sign(&st, &id)?;
     let commit =
         adlc_evidence::append_person_from(&repo.top, run, statement, &signer, source.signed())
@@ -555,6 +601,9 @@ fn approve_person(
         Source::AgentRelayed { words, .. } => {
             event["source"] = json!("agent-relayed");
             event["words"] = json!(words);
+        }
+        Source::Remote { id, .. } => {
+            event["decision"] = json!(id);
         }
         _ => {}
     }

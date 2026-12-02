@@ -71,6 +71,8 @@ fn verification_error(commit: &str, program: &Path, output: &std::process::Outpu
 pub enum ApprovalSource {
     Terminal,
     Chat,
+    /// A signed decision from another machine (contract §7.2, "Remote decisions").
+    Remote,
 }
 
 impl ApprovalSource {
@@ -78,6 +80,7 @@ impl ApprovalSource {
         match self {
             Self::Terminal => "terminal",
             Self::Chat => "chat",
+            Self::Remote => "remote",
         }
     }
 }
@@ -346,6 +349,7 @@ pub fn approval_source(repo: &Path, commit: &str) -> Result<Option<ApprovalSourc
     Ok(match values.as_slice() {
         [] | ["terminal"] => Some(ApprovalSource::Terminal),
         ["chat"] => Some(ApprovalSource::Chat),
+        ["remote"] => Some(ApprovalSource::Remote),
         _ => None,
     })
 }

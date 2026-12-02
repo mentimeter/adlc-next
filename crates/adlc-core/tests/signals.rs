@@ -4277,3 +4277,238 @@ fn start_refuses_an_unknown_rule_pack() {
         "{refused}"
     );
 }
+
+fn ticket_at(r: &Run, id: &str) -> (PathBuf, Value) {
+    let path = r.repo.join(format!(".adlc/changes/{id}/ticket.json"));
+    let ticket = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    (path, ticket)
+}
+
+fn ids(value: &Value) -> Vec<&str> {
+    value["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["id"].as_str())
+        .collect()
+}
+
+/// A run with no judge, its plan written and `retractions` set in the ticket.
+fn retracting(label: &str, request: &str, retractions: Value) -> (Run, String, Value) {
+    let mut r = Run::new(label);
+    r.key.clear();
+    // The built-in table has every step, so start records no not-run statement with the signals.
+    r.table = "builtin";
+    r.configure_test_command();
+    let started = r.call(&["start", request]);
+    assert_eq!(started["ok"], true, "{started}");
+    let id = started["run"].as_str().unwrap().to_string();
+    support::planning::write_plan(&r.repo, &id);
+    let (path, mut ticket) = ticket_at(&r, &id);
+    ticket["retractions"] = retractions;
+    std::fs::write(&path, ticket.to_string()).unwrap();
+    let done = r.call(&["done"]);
+    (r, id, done)
+}
+
+#[test]
+fn no_judge_records_judge_unavailable_once() {
+    if signing_fixture::isolated("no_judge_records_judge_unavailable_once") {
+        return;
+    }
+    let mut r = Run::new("signals-judge-unavailable");
+    r.key.clear();
+    let started = r.call(&["start", "Improve the export"]);
+    let id = started["run"].as_str().unwrap().to_string();
+    let saved = r.saved(&id);
+    assert_eq!(saved["judge"], "unavailable", "{saved}");
+    assert!(saved.get("startJudge").is_none(), "{saved}");
+    // Without a judge, behavior-change stays the conservative default.
+    let behavior = saved["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "behavior-change")
+        .expect("behavior-change is added");
+    assert!(behavior["reason"].as_str().unwrap().contains("unavailable"));
+    support::planning::write_plan(&r.repo, &id);
+    let (path, mut ticket) = ticket_at(&r, &id);
+    ticket["judge"] = json!("unavailable");
+    std::fs::write(&path, ticket.to_string()).unwrap();
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    let (_, ticket) = ticket_at(&r, &id);
+    assert_eq!(ticket["judge"], "unavailable", "{ticket}");
+    assert_eq!(ticket.to_string().matches("\"judge\":").count(), 1);
+    assert!(r.stub.requests().is_empty());
+}
+
+#[test]
+fn a_judge_that_answers_records_no_unavailable_judge() {
+    if signing_fixture::isolated("a_judge_that_answers_records_no_unavailable_judge") {
+        return;
+    }
+    let mut r = Run::with_judge(
+        "signals-judge-answered",
+        json!({"verdicts": [
+            {"signal": "behavior-change", "verdict": "add", "reason": "changes the export"},
+            {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+        ]}),
+    );
+    r.table = "builtin";
+    r.configure_test_command();
+    let started = r.call(&["start", "Improve the export"]);
+    let id = started["run"].as_str().unwrap().to_string();
+    assert!(r.saved(&id).get("judge").is_none());
+    support::planning::write_plan(&r.repo, &id);
+    // A planner cannot claim a missing judge in the ticket.
+    let (path, mut ticket) = ticket_at(&r, &id);
+    ticket["judge"] = json!("unavailable");
+    std::fs::write(&path, ticket.to_string()).unwrap();
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    assert!(ticket_at(&r, &id).1.get("judge").is_none());
+}
+
+#[test]
+fn the_planner_retracts_judgment_signals_with_a_reason() {
+    if signing_fixture::isolated("the_planner_retracts_judgment_signals_with_a_reason") {
+        return;
+    }
+    let (r, id, done) = retracting(
+        "signals-retract",
+        "Improve the list",
+        json!([
+            {"id": "unclear-request", "reason": "The spec names one outcome."},
+            {"id": "outside-dependency", "reason": "The change reads only local files."}
+        ]),
+    );
+    assert_eq!(done["ok"], true, "{done}");
+    // Plan approval still covers the retractions, and shows them to the owner.
+    assert_eq!(done["step"], "plan-approval", "{done}");
+    assert!(done.to_string().contains("Retracted signals"), "{done}");
+    let saved = r.saved(&id);
+    assert_eq!(ids(&saved), ["behavior-change"], "{saved}");
+    let retracted = saved["retracted"].as_array().unwrap();
+    assert_eq!(retracted.len(), 2, "{saved}");
+    assert_eq!(retracted[0]["id"], "unclear-request");
+    assert_eq!(retracted[0]["reason"], "The spec names one outcome.");
+    assert!(
+        retracted[0]["was"]
+            .as_str()
+            .unwrap()
+            .contains("judge not configured")
+    );
+    let steps = saved["steps"].as_array().unwrap();
+    assert!(!steps.contains(&json!("questions")), "{saved}");
+    assert!(steps.contains(&json!("plan-approval")), "{saved}");
+    // The ticket keeps the reasons, so the review packet carries them.
+    let (_, ticket) = ticket_at(&r, &id);
+    assert_eq!(ids(&ticket), ["behavior-change"], "{ticket}");
+    assert_eq!(ticket["retractions"].as_array().unwrap().len(), 2);
+    assert_eq!(ticket["judge"], "unavailable");
+    // The approval covers the retractions; later refreshes keep the signals out.
+    r.call(&[
+        "answer",
+        done["questions"][0]["id"].as_str().unwrap(),
+        "approve",
+    ]);
+    let approved = r.call(&["done"]);
+    assert_eq!(approved["ok"], true, "{approved}");
+    assert_ne!(approved["step"], "plan-approval", "{approved}");
+    assert_eq!(ids(&r.saved(&id)), ["behavior-change"]);
+    let approval = r
+        .chain(&id)
+        .into_iter()
+        .find(|s| s["predicate"]["step"] == "plan-approval")
+        .expect("a plan-approval statement");
+    assert_eq!(approval["predicate"]["result"], "pass", "{approval}");
+    assert_eq!(
+        approval["predicate"]["signals"],
+        json!(["behavior-change"]),
+        "{approval}"
+    );
+}
+
+#[test]
+fn the_planner_cannot_retract_behavior_change_or_a_rule_signal() {
+    if signing_fixture::isolated("the_planner_cannot_retract_behavior_change_or_a_rule_signal") {
+        return;
+    }
+    for (label, request, retraction) in [
+        (
+            "signals-retract-behavior",
+            "Improve the export",
+            json!({"id": "behavior-change", "reason": "Docs only."}),
+        ),
+        (
+            "signals-retract-rule",
+            "Cache the export",
+            json!({"id": "outside-dependency", "reason": "Local only."}),
+        ),
+    ] {
+        let mut r = Run::new(label);
+        r.key.clear();
+        r.table = "builtin";
+        r.configure_test_command();
+        let started = r.call(&["start", request]);
+        let id = started["run"].as_str().unwrap().to_string();
+        let before = ids(&r.saved(&id))
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        support::planning::write_plan(&r.repo, &id);
+        let (path, mut ticket) = ticket_at(&r, &id);
+        ticket["retractions"] = json!([retraction]);
+        std::fs::write(&path, ticket.to_string()).unwrap();
+        let done = r.call(&["done"]);
+        // The schema refuses a retraction of behavior-change; the core refuses a rule-raised one.
+        assert_eq!(done["ok"], false, "{done}");
+        if label == "signals-retract-rule" {
+            assert_eq!(done["refusal"]["code"], "retraction", "{done}");
+            assert!(
+                done["refusal"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("raised by a rule"),
+                "{done}"
+            );
+        }
+        let saved = r.saved(&id);
+        assert_eq!(ids(&saved), before, "{saved}");
+        assert!(saved.get("retracted").is_none(), "{saved}");
+    }
+}
+
+#[test]
+fn open_questions_keep_unclear_request() {
+    if signing_fixture::isolated("open_questions_keep_unclear_request") {
+        return;
+    }
+    let mut r = Run::new("signals-retract-questions");
+    r.key.clear();
+    r.table = "builtin";
+    r.configure_test_command();
+    let started = r.call(&["start", "Improve the export"]);
+    let id = started["run"].as_str().unwrap().to_string();
+    support::planning::write_plan(&r.repo, &id);
+    let dir = r.repo.join(format!(".adlc/changes/{id}"));
+    std::fs::write(
+        dir.join("questions.json"),
+        json!([{"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string(),
+    )
+    .unwrap();
+    let (path, mut ticket) = ticket_at(&r, &id);
+    ticket["retractions"] = json!([{"id": "unclear-request", "reason": "Clear."}]);
+    std::fs::write(&path, ticket.to_string()).unwrap();
+    let done = r.call(&["done"]);
+    assert_eq!(done["refusal"]["code"], "retraction", "{done}");
+    assert!(
+        done["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("raised again"),
+        "{done}"
+    );
+    assert!(ids(&r.saved(&id)).contains(&"unclear-request"));
+}

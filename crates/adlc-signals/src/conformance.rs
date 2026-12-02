@@ -268,6 +268,45 @@ pub fn grants_reply(v: &Value) -> Value {
     };
     json!({"id": v["id"], "settles": settles, "approver": gates::approver(decided)})
 }
+/// Replies to a `signing/remote-decision.jsonl` vector: whether the decision holds for the
+/// expected run. A vector with `signature` checks it against no listed key.
+pub fn remote_decision_reply(v: &Value) -> Value {
+    use crate::remote::{Action, Decision, Expected, Refused, id};
+    let bytes = v["decision"].to_string();
+    let refused = |why: Refused| json!({"id": v["id"], "error": why.as_str()});
+    let Ok(decision) = Decision::parse(bytes.as_bytes()) else {
+        return refused(Refused::Invalid);
+    };
+    let seen = strings(&v["seen"]);
+    if seen.contains(&id(bytes.as_bytes())) {
+        return refused(Refused::Used);
+    }
+    let e = &v["expected"];
+    let expected = Expected {
+        repository: e["repository"].as_str(),
+        run: e["run"].as_str().unwrap_or_default(),
+        action: Action::parse(e["action"].as_str().unwrap_or_default()).unwrap_or(Action::Stop),
+        question: e["question"].as_str(),
+        plan: e["plan"].as_str(),
+        checks: e["checks"].as_str(),
+        at: e["at"].as_str().unwrap_or_default(),
+    };
+    let checked = match v.get("signature") {
+        Some(signature) => crate::remote::check(
+            std::path::Path::new("."),
+            &[],
+            bytes.as_bytes(),
+            signature.as_str().unwrap_or_default().as_bytes(),
+            &expected,
+        )
+        .map(|_| ()),
+        None => decision.binds(&expected),
+    };
+    match checked {
+        Ok(()) => json!({"id": v["id"], "bound": true}),
+        Err((why, _)) => refused(why),
+    }
+}
 pub fn steps_reply(v: &Value) -> Value {
     let mut set = SignalSet::default();
     set.merge(strings(&v["signals"]).iter().filter_map(|id| {
@@ -283,8 +322,48 @@ pub fn steps_reply(v: &Value) -> Value {
     reply["id"] = v["id"].clone();
     reply
 }
+/// A planner retraction against the run's signals (contract §5, "Retracting a judgment signal").
+pub fn retract_reply(v: &Value) -> Value {
+    let mut signals = SignalSet::default();
+    let given: Vec<Signal> = serde_json::from_value(v["signals"].clone()).unwrap_or_default();
+    signals.merge(given);
+    let raised: Vec<Signal> = strings(&v["raised"])
+        .iter()
+        .filter_map(|id| SignalId::parse(id))
+        .map(|id| Signal {
+            id,
+            from: Source::Request,
+            reason: "raised by a rule".into(),
+        })
+        .collect();
+    let earlier: Vec<retract::Retraction> =
+        serde_json::from_value(v["earlier"].clone()).unwrap_or_default();
+    let at_plan = v["step"].as_str().is_none_or(|step| step == "plan");
+    match retract::retract(
+        &mut signals,
+        &v["retractions"],
+        &raised,
+        &strings(&v["chainSignals"]),
+        &earlier,
+        at_plan,
+    ) {
+        Ok(applied) => json!({
+            "id": v["id"],
+            "signals": signals,
+            "retracted": applied.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        }),
+        Err(_) => json!({
+            "id": v["id"],
+            "signals": signals,
+            "retracted": [],
+            "error": "retraction-refused",
+        }),
+    }
+}
 pub fn reply(v: &Value) -> Value {
-    if v["kind"] == "why" {
+    if v["kind"] == "retract" {
+        retract_reply(v)
+    } else if v["kind"] == "why" {
         let id =
             SignalId::parse(v["signal"].as_str().unwrap_or("")).unwrap_or(SignalId::BehaviorChange);
         let not_run: Vec<steps::NotRun> =

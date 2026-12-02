@@ -77,6 +77,13 @@ pub(crate) fn covered(before: &Covered, after: &Covered) -> String {
         let text = |c: &Covered| c.tests.as_ref().map_or(String::new(), |t| t.text());
         field("## Tests".into(), &text(&before), &text(&after));
     }
+    if !before.retractions.is_empty() || !after.retractions.is_empty() {
+        field(
+            format!("## {}", crate::approval::RETRACTED),
+            &before.retractions_text(),
+            &after.retractions_text(),
+        );
+    }
     if before.existing_work.is_some() || after.existing_work.is_some() {
         field(
             "## Existing work".into(),

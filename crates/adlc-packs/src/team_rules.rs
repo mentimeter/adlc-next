@@ -233,6 +233,35 @@ pub fn base_text(top: &Path, base: &str, path: &str) -> Result<Option<String>> {
     }
 }
 
+/// The regular files under `folder` at `rev`, by repository path. Symlinks and
+/// other entries are left out.
+pub fn files_under(top: &Path, rev: &str, folder: &str) -> Result<Vec<String>> {
+    object(rev)?;
+    let listed = git(
+        top,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "--literal-pathspecs",
+            "ls-tree",
+            "-r",
+            "-z",
+            rev,
+            "--",
+            folder,
+        ],
+    )?;
+    Ok(listed
+        .split(|b| *b == 0)
+        .filter_map(|record| std::str::from_utf8(record).ok())
+        .filter_map(|record| {
+            let (meta, name) = record.split_once('\t')?;
+            (meta.starts_with("100644 blob ") || meta.starts_with("100755 blob "))
+                .then(|| name.to_string())
+        })
+        .collect())
+}
+
 /// The import targets in rule text, in order: `@<path>.md` words outside code.
 pub fn imports(text: &str) -> Vec<String> {
     let mut found = vec![];

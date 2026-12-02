@@ -2022,20 +2022,65 @@ fn archive(
     words: Option<&str>,
 ) -> Result<Value, Refusal> {
     let run = pending_run(pending)?.ok_or_else(|| io_error("invalid run"))?;
+    let log = words.map(|words| {
+        json!({"op":"confirm","kind":"archive","session":answerer,"source":"agent-relayed","words":words})
+    });
+    archive_checked(
+        repo,
+        run,
+        &|st| {
+            away_off()?;
+            if !allowed_session_with_state(repo, pending, answerer, Some(st)) {
+                return Err(refused(
+                    "confirmation-session",
+                    "The session no longer may archive this run.",
+                    RETRY,
+                ));
+            }
+            Ok(())
+        },
+        &|st| {
+            if pending["snapshot"].as_str() != Some(state_digest(st).as_str()) {
+                return Err(refused(
+                    "confirmation-stale",
+                    "The run changed after the confirmation was shown.",
+                    RETRY,
+                ));
+            }
+            check_generation(repo, pending)
+        },
+        log,
+    )
+}
+
+/// Archives a stopped or finished run for an owner's signed remote decision (contract
+/// §7.2, "Remote decisions"). The archived run log records the decision.
+pub(crate) fn archive_remote(repo: &Repo, run: &str, decision: &str) -> Result<Value, Refusal> {
+    archive_checked(
+        repo,
+        run,
+        &|_| Ok(()),
+        &|_| Ok(()),
+        Some(json!({"op":"confirm","kind":"archive","source":"remote-signed","decision":decision})),
+    )
+}
+
+type ArchiveCheck<'a> = &'a dyn Fn(&RunState) -> Result<(), Refusal>;
+
+fn archive_checked(
+    repo: &Repo,
+    run: &str,
+    before: ArchiveCheck<'_>,
+    after: ArchiveCheck<'_>,
+    log: Option<Value>,
+) -> Result<Value, Refusal> {
     let source = state::run_dir(&repo.common_dir, run);
     let paths = archive_paths(repo, run)?;
     let lock = state::archive_lock(&source)?;
     recheck_archive_paths(repo, run, &paths)?;
     lock.verify_archive(&source)?;
-    away_off()?;
     let st = archive_state(repo, run)?;
-    if !allowed_session_with_state(repo, pending, answerer, Some(&st)) {
-        return Err(refused(
-            "confirmation-session",
-            "The session no longer may archive this run.",
-            RETRY,
-        ));
-    }
+    before(&st)?;
     refuse_eval_marker(&source)?;
     if st.eval {
         return Err(crate::approve::eval_refusal());
@@ -2047,14 +2092,7 @@ fn archive(
             "Stop the run first.",
         ));
     }
-    if pending["snapshot"].as_str() != Some(state_digest(&st).as_str()) {
-        return Err(refused(
-            "confirmation-stale",
-            "The run changed after the confirmation was shown.",
-            RETRY,
-        ));
-    }
-    check_generation(repo, pending)?;
+    after(&st)?;
     let root = repo.common_dir.join("adlc-next/archive");
     match std::fs::create_dir(&root) {
         Ok(()) => {}
@@ -2118,12 +2156,24 @@ fn archive(
         ));
     }
     let reply = json!({"ok":true,"run":run,"archive":destination});
-    if let Some(words) = words {
-        append_archive_log(&destination, &json!({"ts":crate::engine::now_millis(),"request":{"op":"confirm","kind":"archive","session":answerer,"source":"agent-relayed","words":words},"reply":reply})).map_err(|error| refused(
-            "archive-log",
-            format!("The run was archived, but its confirmation could not be logged: {}", error.message),
-            format!("Inspect {} before taking further action.", destination.display()),
-        ))?;
+    if let Some(request) = log {
+        append_archive_log(
+            &destination,
+            &json!({"ts":crate::engine::now_millis(),"request":request,"reply":reply}),
+        )
+        .map_err(|error| {
+            refused(
+                "archive-log",
+                format!(
+                    "The run was archived, but its confirmation could not be logged: {}",
+                    error.message
+                ),
+                format!(
+                    "Inspect {} before taking further action.",
+                    destination.display()
+                ),
+            )
+        })?;
     }
     Ok(reply)
 }
