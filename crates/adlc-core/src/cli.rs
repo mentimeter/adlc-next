@@ -446,6 +446,73 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             print_reply(&verb, &reply, force_json);
             return Ok(if reply["ok"] == true { 0 } else { 1 });
         }
+        "grant" => {
+            if eval.is_some() {
+                eprintln!(
+                    "adlc-next: a grant does not apply to an eval run; unset ADLC_NEXT_EVAL."
+                );
+                return Ok(1);
+            }
+            if explicit_session || run_id.is_some() {
+                return Err(usage("grant takes no --session or --run."));
+            }
+            let mut scope = None;
+            let mut expires = None;
+            let mut standing = false;
+            let mut options = rest.iter();
+            while let Some(flag) = options.next() {
+                match flag.as_str() {
+                    "--scope" if scope.is_none() => {
+                        scope = Some(
+                            options
+                                .next()
+                                .ok_or_else(|| usage("grant --scope needs gate names or all."))?
+                                .clone(),
+                        )
+                    }
+                    "--expires" if expires.is_none() => {
+                        expires = Some(
+                            options
+                                .next()
+                                .ok_or_else(|| {
+                                    usage("grant --expires needs a duration such as 8h or 7d.")
+                                })?
+                                .clone(),
+                        )
+                    }
+                    "--standing" if !standing => standing = true,
+                    _ => {
+                        return Err(usage(
+                            "Use grant --scope GATES|all --expires DURATION [--standing].",
+                        ));
+                    }
+                }
+            }
+            let (Some(scope), Some(expires)) = (scope, expires) else {
+                return Err(usage(
+                    "grant needs --scope GATES|all and --expires DURATION, such as --scope all --expires 8h.",
+                ));
+            };
+            // Only a person grants: the agent's shell has no terminal (contract §12).
+            let reply = if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+                crate::refusal::Refusal::new(
+                    "person-grant-required",
+                    "Only a person can grant a run, in a terminal.",
+                    "Ask the owner to run adlc-next grant in their terminal.",
+                )
+                .to_json()
+            } else {
+                let cwd =
+                    std::env::current_dir().map_err(|_| usage("Run from a git repository."))?;
+                crate::grant::create(&cwd, &scope, &expires, standing)
+                    .unwrap_or_else(|refusal| refusal.to_json())
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&reply).expect("grant reply")
+            );
+            return Ok(if reply["ok"] == true { 0 } else { 1 });
+        }
         "approve" if rest.as_slice() == ["--chat"] => {
             if eval.is_some() {
                 println!("{}", crate::approve::eval_refusal().to_json());
@@ -576,10 +643,20 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         }
         "debug" => return crate::debug::provider(&rest, run_id.as_deref()).map_err(Usage),
         "start" => {
-            if rest.is_empty() {
+            let text = match rest.as_slice() {
+                [flag, id, text @ ..] if flag == "--grant" => {
+                    request["grant"] = json!(id);
+                    text
+                }
+                [flag] if flag == "--grant" => {
+                    return Err(usage("start --grant needs a grant id."));
+                }
+                text => text,
+            };
+            if text.is_empty() {
                 return Err(usage("start needs the request text."));
             }
-            request["request"] = json!(rest.join(" "));
+            request["request"] = json!(text.join(" "));
         }
         "next" | "status" => no_more(&rest, &verb)?,
         "done" => match rest.as_slice() {

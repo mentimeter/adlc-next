@@ -1231,6 +1231,9 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
                 error.message, error.next
             )?,
         }
+        if let Some(line) = crate::grant::standing_line(&repo.top) {
+            writeln!(out, "{line}")?;
+        }
         for line in crate::run_attention::lines(&repo.top, &repo.common_dir, repo.branch.as_deref())
         {
             writeln!(out, "{line}")?;

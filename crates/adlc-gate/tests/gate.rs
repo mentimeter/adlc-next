@@ -4495,3 +4495,111 @@ fn a_grant_gate_without_a_valid_grant_fails_in_every_mode() {
         }
     }
 }
+
+/// The `run-grant` evidence of a terminal grant: `grant` in a person's commit, written in
+/// a fresh unsigned repository. The fake host verifies any commit.
+fn terminal_run_grant(grant: &serde_json::Value, actor: &str) -> serde_json::Value {
+    let folder = Repo::empty();
+    let text = grant.to_string();
+    let id = adlc_signals::grants::id(text.as_bytes());
+    let commit = write_grant(&folder.0, &id, text.as_bytes(), &Signer::Unsigned, false).unwrap();
+    let raw = git_bytes(&folder.0, &["cat-file", "commit", &commit], b"");
+    let raw = String::from_utf8(raw)
+        .unwrap()
+        .replace("Adlc-Actor: person", &format!("Adlc-Actor: {actor}"));
+    json!({"schema":"adlc.run-grant/1","id":id,"grant":text,"signature":"","commit":raw})
+}
+
+/// Like [`grant_report`], without a grant key in the base: a terminal grant needs none.
+fn terminal_report(
+    run_grant: &serde_json::Value,
+    record: serde_json::Value,
+    host: &dyn HostVerifier,
+) -> Report {
+    let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"autonomous","gates":{"planApproval.unclear-request":"grant"}}}).to_string();
+    let mut f = Fixture::new(&config);
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
+    let covered = head_covered(&f.repo.0, spec);
+    let evidence: Vec<EvidenceRef> = [("gate-record", &record), ("run-grant", run_grant)]
+        .into_iter()
+        .map(|(name, value)| {
+            let mut entry = put_evidence(
+                &f.repo.0,
+                ID,
+                EvidenceKind::TestOutput,
+                value.to_string().as_bytes(),
+            )
+            .unwrap();
+            entry.name = name.into();
+            entry
+        })
+        .collect();
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    reuse_object_reads(|| {
+        f.chain_steps_by(&steps, true, "policy", |_, st| {
+            st.predicate.signals = vec!["behavior-change".into(), "unclear-request".into()];
+            if st.predicate.step == "plan-approval" {
+                st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+                st.predicate.evidence = vec![EvidenceRef {
+                    name: "approved-plan".into(),
+                    digest: covered.hash(),
+                }];
+            }
+            if st.predicate.step == "certificate" {
+                st.predicate.evidence.extend(evidence.clone());
+            }
+        })
+    });
+    f.run(Mode::Enforce, host, &Secret::new(String::new()))
+}
+
+/// A host that checks for `acme/app` and reports `email` as the committer.
+struct EmailHost(&'static str);
+impl HostVerifier for EmailHost {
+    fn verify(&self, sha: &str) -> Result<HostVerification, Error> {
+        Host(self.0).verify(sha)
+    }
+    fn repository(&self) -> Option<String> {
+        Some("acme/app".into())
+    }
+}
+
+#[test]
+fn a_terminal_grant_counts_only_when_an_allowed_person_signed_it() {
+    let grant = terminal_run_grant(&grant_file(&["planApproval.unclear-request"]), "person");
+    let id = grant["id"].as_str().unwrap().to_string();
+    let report = terminal_report(&grant, granted_record(Some(&id)), &RepoHost);
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    assert!(
+        report.text.contains(&format!("1 under grant `{id}`")),
+        "{}",
+        report.text
+    );
+    // A committer outside the allowed domain is not an allowed person.
+    let report = terminal_report(
+        &grant,
+        granted_record(Some(&id)),
+        &EmailHost("someone@outside.example"),
+    );
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(report.text.contains("allowed person"), "{}", report.text);
+    // A grant commit that is not a person's does not hold.
+    let run = terminal_run_grant(&grant_file(&["planApproval.unclear-request"]), "run");
+    let report = terminal_report(&run, granted_record(Some(&id)), &RepoHost);
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(report.text.contains("is not a person's"), "{}", report.text);
+    // A grant file that is not the one in the commit does not hold.
+    let mut swapped = grant.clone();
+    let other = grant_file(&["planApproval.unclear-request", "questions"]).to_string();
+    swapped["id"] = json!(adlc_signals::grants::id(other.as_bytes()));
+    swapped["grant"] = json!(other);
+    let report = terminal_report(&swapped, granted_record(swapped["id"].as_str()), &RepoHost);
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(
+        report.text.contains("does not hold the grant file"),
+        "{}",
+        report.text
+    );
+}

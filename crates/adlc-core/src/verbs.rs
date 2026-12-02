@@ -89,9 +89,10 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "start",
         aliases: &[],
-        flags: &[],
+        flags: &[valued("--grant", Values::Free)],
         args: &[Values::Free],
-        help: "  start <request…>        begin a run on this branch",
+        help: "  start [--grant ID] <request…>
+                          begin a run on this branch, with a person's grant",
     },
     Verb {
         name: "next",
@@ -178,6 +179,18 @@ pub const VERBS: &[Verb] = &[
   approve [--run ID] --waive STEP
                           waive a step that did not run, in a person's terminal
   approve --chat          for harness plugins: sign a plan the person approved in the chat prompt",
+    },
+    Verb {
+        name: "grant",
+        aliases: &[],
+        flags: &[
+            valued("--scope", Values::Free),
+            valued("--expires", Values::Fixed(&["8h", "1d", "7d", "30d"])),
+            flag("--standing"),
+        ],
+        args: &[],
+        help: "  grant --scope GATES|all --expires DURATION [--standing]
+                          let runs settle the named grant gates, in a person's terminal",
     },
     Verb {
         name: "stop",

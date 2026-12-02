@@ -26,6 +26,9 @@ pub struct Grant {
     pub expires: String,
     /// `sha256:<hex>` of the request text, when the grant is for one request.
     pub request: Option<String>,
+    /// The personal level of a standing grant. It raises the gates whose preset at this
+    /// level is above the base value, to `grant` at most (contract §12).
+    pub personal_level: Option<crate::gates::Level>,
 }
 
 /// The `run-grant` evidence entry: the grant file and its signature, as text.
@@ -35,7 +38,12 @@ pub struct RunGrant {
     pub schema: String,
     pub id: String,
     pub grant: String,
+    /// The SSH signature of a launch grant. Empty for a terminal grant.
     pub signature: String,
+    /// The raw commit of a terminal grant, which a person's git signing key signed.
+    /// Omitted for a launch grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 /// The id of a grant: `grant-` and the first 12 hex digits of the file's SHA-256.
@@ -94,10 +102,10 @@ impl Grant {
         for key in fields.keys() {
             if !matches!(
                 key.as_str(),
-                "schema" | "repository" | "scope" | "expires" | "request"
+                "schema" | "repository" | "scope" | "expires" | "request" | "personalLevel"
             ) {
                 return Err(format!(
-                    "The grant file has the unknown key {key}. Remove it; use only schema, repository, scope, expires and request. Then sign it again."
+                    "The grant file has the unknown key {key}. Remove it; use only schema, repository, scope, expires, request and personalLevel. Then sign it again."
                 ));
             }
         }
@@ -153,11 +161,21 @@ impl Grant {
                     .to_string(),
             ),
         };
+        let personal_level = match value.get("personalLevel") {
+            None => None,
+            Some(level) => Some(
+                level
+                    .as_str()
+                    .and_then(crate::gates::Level::parse)
+                    .ok_or_else(|| fix("personalLevel", "strict, standard or autonomous"))?,
+            ),
+        };
         Ok(Self {
             repository: repository_text.into(),
             scope,
             expires: expires.into(),
             request,
+            personal_level,
         })
     }
 
