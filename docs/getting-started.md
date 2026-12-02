@@ -109,6 +109,13 @@ branch build names the branch, the commit and the commit time.
 
 An npm install updates through npm: run `npm install -g @mentimeter/adlc-next` again, then `adlc-next doctor`.
 
+From chat, ask the agent to update the core. The core then shows a confirmation page with the executable, the
+release or the main-branch commit, and its checksum. Only your click on that page installs it. Agents cannot run
+`adlc-next update` themselves.
+
+After any update, restart every OpenCode instance that uses this adlc-next. Until then, a running instance keeps the
+old core and plugin.
+
 ## 2. Set up signing and keys
 
 **Signing.** You sign each plan that you approve with your normal git signing key.

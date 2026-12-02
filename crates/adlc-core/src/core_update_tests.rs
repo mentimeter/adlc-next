@@ -1,0 +1,494 @@
+//! The owner's page-confirmed install of a release or of the main branch, with fake `gh`, `cargo` and
+//! installed core programs.
+use crate::update::test_hooks;
+use crate::{engine::Engine, steps, testutil};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+const MAIN: &str = "1111111111111111111111111111111111111111";
+const MOVED: &str = "2222222222222222222222222222222222222222";
+
+struct Fixture {
+    _scratch: testutil::Scratch,
+    _settings: crate::settings::TestSettingsGuard,
+    top: PathBuf,
+    fix: PathBuf,
+    exe: PathBuf,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        test_hooks::set_exe(None);
+    }
+}
+
+fn core_script(version_line: &str, fix: &Path) -> String {
+    format!(
+        "#!/bin/sh\ncase \"$1\" in\n--version) echo \"{version_line}\";;\ndoctor) if [ -e '{fix}/doctor-fail' ]; then echo 'the plugin pin is wrong'; exit 1; fi; echo ok;;\nesac\n",
+        fix = fix.display()
+    )
+}
+
+fn asset_name(version: &str) -> String {
+    format!(
+        "adlc-next-{version}-{}",
+        crate::update::platform().expect("a supported test computer")
+    )
+}
+
+fn release_json(version: &str) -> Value {
+    json!({"tag_name":format!("v{version}"),"draft":false,"prerelease":false,"published_at":"2026-11-01T00:00:00Z","assets":[{"name":asset_name(version)},{"name":"SHA256SUMS"}]})
+}
+
+fn fixture(label: &str) -> Fixture {
+    fixture_at(label, &["bin"])
+}
+
+fn fixture_at(label: &str, install: &[&str]) -> Fixture {
+    let scratch = testutil::temp_repo(label);
+    let top = scratch.to_path_buf();
+    let settings = crate::settings::test_settings(&top.join("personal-settings.json"));
+    // The fake programs live outside the working tree, like an installed core.
+    let outside = testutil::temp_dir(&format!("{label}-outside"));
+    let fix = outside.to_path_buf();
+    std::mem::forget(outside);
+    std::fs::create_dir_all(fix.join("assets")).unwrap();
+    let mut folder = fix.clone();
+    for part in install {
+        folder.push(part);
+    }
+    std::fs::create_dir_all(&folder).unwrap();
+    let exe = folder.join("adlc-next");
+    testutil::write_executable(&exe, &core_script("adlc-next 0.1.0", &fix), 0o755);
+    // A release v0.2.0 with a raw download and its checksum.
+    let asset = fix.join("assets").join(asset_name("0.2.0"));
+    testutil::write_executable(&asset, &core_script("adlc-next 0.2.0", &fix), 0o644);
+    write_sums(&fix);
+    for version in ["0.2.0", "0.1.0", "0.0.9"] {
+        std::fs::write(
+            fix.join(format!("release-v{version}.json")),
+            release_json(version).to_string(),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        fix.join("releases.json"),
+        json!([release_json("0.2.0"), release_json("0.1.0")]).to_string(),
+    )
+    .unwrap();
+    set_main(&fix, MAIN);
+    let gh = format!(
+        r#"#!/bin/sh
+FIX='{fix}'
+echo "$*" >> "$FIX/gh.log"
+if [ "$1" = api ]; then
+  case "$2" in
+    */releases/tags/*) f="$FIX/release-${{2##*/}}.json"; if [ -f "$f" ]; then cat "$f"; exit 0; fi; echo "HTTP 404: Not Found" >&2; exit 1;;
+    */releases\?per_page=20) cat "$FIX/releases.json"; exit 0;;
+    */commits/main) cat "$FIX/commit-main.json"; exit 0;;
+  esac
+  exit 1
+fi
+if [ "$1" = release ] && [ "$2" = download ]; then
+  shift 3; dir=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dir) dir=$2; shift 2;;
+      --pattern) cp "$FIX/assets/$2" "$dir/$2" || exit 1; shift 2;;
+      *) shift;;
+    esac
+  done
+  exit 0
+fi
+exit 1
+"#,
+        fix = fix.display()
+    );
+    testutil::write_executable(&fix.join("gh"), &gh, 0o755);
+    let cargo = format!(
+        r#"#!/bin/sh
+FIX='{fix}'
+if [ "$1" = --version ]; then exit 0; fi
+echo "$*" > "$FIX/cargo.args"
+if [ -e "$FIX/build-fail" ]; then echo "error: could not compile adlc-core"; exit 101; fi
+root=
+while [ $# -gt 0 ]; do if [ "$1" = --root ]; then root=$2; fi; shift; done
+mkdir -p "$root/bin"
+short=$(echo "$ADLC_BUILD_COMMIT" | cut -c1-8)
+printf '#!/bin/sh\ncase "$1" in --version) echo "adlc-next 0.3.0 (%s %s, 2026-01-01 00:00 UTC)";; doctor) exit 0;; esac\n' "$ADLC_BUILD_BRANCH" "$short" > "$root/bin/adlc-next"
+chmod 755 "$root/bin/adlc-next"
+"#,
+        fix = fix.display()
+    );
+    testutil::write_executable(&fix.join("cargo"), &cargo, 0o755);
+    test_hooks::set_program("gh", fix.join("gh"));
+    test_hooks::set_program("cargo", fix.join("cargo"));
+    test_hooks::set_exe(Some(exe.canonicalize().unwrap()));
+    let f = Fixture {
+        _scratch: scratch,
+        _settings: settings,
+        top,
+        fix,
+        exe: exe.canonicalize().unwrap(),
+    };
+    // The adapter reports a root session on its first tool call.
+    let root = f.tool("owner", "read", json!({"filePath":"README.md"}));
+    assert_eq!(root["ok"], true, "{root}");
+    f
+}
+
+fn write_sums(fix: &Path) {
+    let name = asset_name("0.2.0");
+    let sum = crate::update::sha256_file(&fix.join("assets").join(&name))
+        .ok()
+        .unwrap();
+    std::fs::write(fix.join("assets/SHA256SUMS"), format!("{sum}  {name}\n")).unwrap();
+}
+
+fn set_main(fix: &Path, sha: &str) {
+    std::fs::write(
+        fix.join("commit-main.json"),
+        json!({"sha":sha,"commit":{"committer":{"date":"2026-11-30T10:00:00Z"}}}).to_string(),
+    )
+    .unwrap();
+}
+
+impl Fixture {
+    fn engine(&self) -> Engine {
+        Engine::new(self.top.clone(), steps::stubs())
+    }
+
+    fn tool(&self, session: &str, tool: &str, args: Value) -> Value {
+        self.engine().handle(&json!({"op":"tool-before","session":session,"tool":tool,"args":args,"parentSession":null}))
+    }
+
+    fn ask(&self, params: Value) -> Value {
+        testutil::serve_once(
+            &self.engine(),
+            &json!({"op":"confirm","session":"owner","kind":super::KIND,"params":params,"reason":"The owner wants the new core."}),
+        )
+    }
+
+    fn click_as(&self, session: &str, prompt: &Value, button: &str) -> Value {
+        let repo = crate::git::discover(&self.top).unwrap();
+        crate::confirm::chat(
+            &repo,
+            &json!({"session":session,"tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":button},"nonces":[prompt["forward"]]}),
+        )
+    }
+
+    fn click(&self, prompt: &Value, button: &str) -> Value {
+        self.click_as("owner", prompt, button)
+    }
+
+    fn installed(&self) -> String {
+        crate::update::check_version(&self.exe, None).ok().unwrap()
+    }
+}
+
+fn shown(prompt: &Value) -> String {
+    prompt["confirmPrompt"]["args"]["questions"][0]["question"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{prompt}"))
+        .to_owned()
+}
+
+#[test]
+fn a_release_installs_only_from_the_exact_page_and_once() {
+    let f = fixture("core-update-release");
+    let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let text = shown(&prompt);
+    let sum = crate::update::sha256_file(&f.fix.join("assets").join(asset_name("0.2.0")))
+        .ok()
+        .unwrap();
+    for part in [
+        format!("Executable: {}\n", f.exe.display()),
+        "Installed now: adlc-next 0.1.0\n".to_owned(),
+        "New core: release v0.2.0 (stable), version 0.2.0\n".to_owned(),
+        format!("SHA-256 of the download: {sum}\n"),
+        "Reason: The owner wants the new core.\n".to_owned(),
+        crate::update::RESTART_NOTICE.to_owned(),
+    ] {
+        assert!(text.contains(&part), "{part}\n---\n{text}");
+    }
+    assert!(
+        prompt["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("Show confirmPage unchanged"),
+        "{prompt}"
+    );
+    // Asking installs nothing.
+    assert_eq!(f.installed(), "adlc-next 0.1.0");
+    // A question form, an agent relay and an unrelated session do not confirm.
+    let repo = crate::git::discover(&f.top).unwrap();
+    let form = crate::approve::chat(
+        &repo,
+        &json!({"session":"owner","tool":"question","input":prompt["confirmPrompt"]["args"],"answers":[[super::YES]]}),
+    );
+    assert!(
+        form["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Nothing was confirmed"),
+        "{form}"
+    );
+    let relay = f.engine().handle(
+        &json!({"op":"confirm","session":"owner","kind":super::KIND,"reply":"yes, install it"}),
+    );
+    assert_eq!(relay["refusal"]["code"], "confirmation-kind", "{relay}");
+    let other = f.click_as("someone-else", &prompt, super::YES);
+    assert_eq!(other["refusal"]["code"], "confirmation-session", "{other}");
+    let forged = crate::confirm::chat(
+        &repo,
+        &json!({"session":"owner","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":super::YES},"nonces":["not-the-nonce"]}),
+    );
+    assert!(
+        forged["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Nothing was signed or confirmed"),
+        "{forged}"
+    );
+    assert_eq!(f.installed(), "adlc-next 0.1.0");
+    let done = f.click(&prompt, super::YES);
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(done["installed"], true, "{done}");
+    assert_eq!(done["doctor"], "passed", "{done}");
+    let said = done["text"].as_str().unwrap();
+    assert!(said.contains("Installed adlc-next 0.2.0"), "{said}");
+    assert!(said.contains(crate::update::RESTART_NOTICE), "{said}");
+    assert_eq!(f.installed(), "adlc-next 0.2.0");
+    // The page acts once.
+    let replay = f.click(&prompt, super::YES);
+    assert_ne!(replay["ok"], json!(true), "{replay}");
+}
+
+#[test]
+fn the_newest_release_is_resolved_and_shown_before_the_click() {
+    let f = fixture("core-update-newest");
+    let prompt = f.ask(json!({"target":"release"}));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    assert!(shown(&prompt).contains("release v0.2.0"), "{prompt}");
+}
+
+#[test]
+fn cancel_and_a_superseded_page_change_nothing() {
+    let f = fixture("core-update-cancel");
+    let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
+    let cancelled = f.click(&prompt, super::NO);
+    assert_eq!(
+        cancelled["refusal"]["code"], "confirmation-cancelled",
+        "{cancelled}"
+    );
+    assert_eq!(f.installed(), "adlc-next 0.1.0");
+    let first = f.ask(json!({"target":"release","tag":"v0.2.0"}));
+    let second = f.ask(json!({"target":"main"}));
+    assert_eq!(second["ok"], true, "{second}");
+    let stale = f.click(&first, super::YES);
+    assert_ne!(stale["ok"], json!(true), "{stale}");
+    assert_eq!(f.installed(), "adlc-next 0.1.0");
+}
+
+#[test]
+fn a_changed_download_does_not_install() {
+    let f = fixture("core-update-changed-download");
+    let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
+    // The release now serves another binary with a matching checksum file.
+    testutil::write_executable(
+        &f.fix.join("assets").join(asset_name("0.2.0")),
+        &format!("{}# other\n", core_script("adlc-next 0.2.0", &f.fix)),
+        0o644,
+    );
+    write_sums(&f.fix);
+    let refused = f.click(&prompt, super::YES);
+    assert_eq!(refused["refusal"]["code"], "update-failed", "{refused}");
+    assert!(
+        refused["text"]
+            .as_str()
+            .unwrap()
+            .contains("as the page showed"),
+        "{refused}"
+    );
+    assert_eq!(f.installed(), "adlc-next 0.1.0");
+}
+
+#[test]
+fn a_bad_download_does_not_install() {
+    let f = fixture("core-update-bad-download");
+    let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
+    // The download no longer matches the release's checksum file.
+    std::fs::write(f.fix.join("assets").join(asset_name("0.2.0")), "broken").unwrap();
+    let refused = f.click(&prompt, super::YES);
+    assert_eq!(refused["refusal"]["code"], "update-failed", "{refused}");
+    assert!(
+        refused["text"]
+            .as_str()
+            .unwrap()
+            .contains("does not match its checksum"),
+        "{refused}"
+    );
+    assert_eq!(f.installed(), "adlc-next 0.1.0");
+}
+
+#[test]
+fn main_builds_the_shown_commit_even_when_main_moves() {
+    let f = fixture("core-update-main");
+    let prompt = f.ask(json!({"target":"main"}));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let text = shown(&prompt);
+    assert!(
+        text.contains(&format!("a build of the main branch at commit {MAIN}")),
+        "{text}"
+    );
+    assert!(
+        text.contains("Warning: this is a branch build, not a release."),
+        "{text}"
+    );
+    set_main(&f.fix, MOVED);
+    let done = f.click(&prompt, super::YES);
+    assert_eq!(done["ok"], true, "{done}");
+    let args = std::fs::read_to_string(f.fix.join("cargo.args")).unwrap();
+    assert!(args.contains(&format!("--rev {MAIN}")), "{args}");
+    assert!(!args.contains(MOVED), "{args}");
+    assert!(
+        f.installed().contains("(main 11111111"),
+        "{}",
+        f.installed()
+    );
+}
+
+#[test]
+fn a_failed_build_reports_that_nothing_changed() {
+    let f = fixture("core-update-build-fail");
+    let prompt = f.ask(json!({"target":"main"}));
+    std::fs::write(f.fix.join("build-fail"), "").unwrap();
+    let refused = f.click(&prompt, super::YES);
+    assert_eq!(refused["refusal"]["code"], "update-failed", "{refused}");
+    let text = refused["text"].as_str().unwrap();
+    assert!(text.contains("could not compile adlc-core"), "{text}");
+    assert!(text.contains("did not change"), "{text}");
+    assert_eq!(f.installed(), "adlc-next 0.1.0");
+}
+
+#[test]
+fn a_doctor_failure_says_the_new_core_is_installed() {
+    let f = fixture("core-update-doctor-fail");
+    let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
+    std::fs::write(f.fix.join("doctor-fail"), "").unwrap();
+    let refused = f.click(&prompt, super::YES);
+    assert_eq!(
+        refused["refusal"]["code"], "update-doctor-failed",
+        "{refused}"
+    );
+    let text = refused["text"].as_str().unwrap();
+    assert!(
+        text.contains("The new core adlc-next 0.2.0 is installed"),
+        "{text}"
+    );
+    assert!(text.contains("the plugin pin is wrong"), "{text}");
+    assert!(text.contains(crate::update::RESTART_NOTICE), "{text}");
+    assert_eq!(f.installed(), "adlc-next 0.2.0");
+}
+
+#[test]
+fn a_core_changed_after_the_page_is_stale() {
+    let f = fixture("core-update-stale-core");
+    let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
+    // Another install replaced the core after the page was shown.
+    testutil::write_executable(&f.exe, &core_script("adlc-next 0.1.5", &f.fix), 0o755);
+    let refused = f.click(&prompt, super::YES);
+    assert_eq!(
+        refused["refusal"]["code"], "confirmation-stale",
+        "{refused}"
+    );
+    assert_eq!(f.installed(), "adlc-next 0.1.5");
+}
+
+#[test]
+fn a_running_install_blocks_a_second_one() {
+    let f = fixture("core-update-parallel");
+    let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
+    let lock = crate::update::UpdateLock::take(&f.exe).ok().unwrap();
+    let refused = f.click(&prompt, super::YES);
+    assert_eq!(refused["refusal"]["code"], "update-failed", "{refused}");
+    assert!(
+        refused["text"]
+            .as_str()
+            .unwrap()
+            .contains("Another install of adlc-next"),
+        "{refused}"
+    );
+    assert_eq!(f.installed(), "adlc-next 0.1.0");
+    drop(lock);
+}
+
+#[test]
+fn unsupported_targets_and_installs_refuse_before_a_page() {
+    let f = fixture("core-update-refusals");
+    for (params, code) in [
+        (json!({"target":"feature-branch"}), "bad-request"),
+        (json!({"target":"main","tag":"v0.2.0"}), "bad-request"),
+        (json!({"target":"release","tag":"main"}), "bad-request"),
+        (
+            json!({"target":"release","tag":"v0.2.0","executable":"/tmp/x"}),
+            "bad-request",
+        ),
+        (json!({"target":"release","tag":"v0.1.0"}), "update-current"),
+        (json!({"target":"release","tag":"v0.0.9"}), "update-older"),
+        (json!({"target":"release","tag":"v9.9.9"}), "update-failed"),
+    ] {
+        let reply = f.ask(params.clone());
+        assert_eq!(reply["refusal"]["code"], code, "{params}: {reply}");
+        assert!(reply.get("confirmPage").is_none(), "{reply}");
+    }
+}
+
+#[test]
+fn an_npm_install_keeps_its_refusal() {
+    let f = fixture_at(
+        "core-update-npm",
+        &[
+            "lib",
+            "node_modules",
+            "@mentimeter",
+            "adlc-next-linux-x64",
+            "bin",
+        ],
+    );
+    let reply = f.ask(json!({"target":"release"}));
+    assert_eq!(reply["refusal"]["code"], "update-npm", "{reply}");
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("npm install -g @mentimeter/adlc-next@next"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn agent_shell_calls_cannot_update_the_core_without_a_run() {
+    let f = fixture("core-update-guard");
+    for command in [
+        "adlc-next update".to_owned(),
+        "adlc-next update v0.2.0".to_owned(),
+        "sh -c 'adlc-next update main'".to_owned(),
+        format!("cp /tmp/other {}", f.exe.display()),
+        format!("mv /tmp/other {}", f.exe.display()),
+        format!("echo x > {}", f.exe.display()),
+        "npm install -g @mentimeter/adlc-next".to_owned(),
+    ] {
+        let reply = f.tool("owner", "bash", json!({"command":command}));
+        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+        assert!(
+            reply["next"].as_str().unwrap().contains("update-core"),
+            "{command}: {reply}"
+        );
+    }
+    for command in ["adlc-next update --help", "adlc-next help update"] {
+        let reply = f.tool("owner", "bash", json!({"command":command}));
+        assert_eq!(reply["decision"], "allow", "{command}: {reply}");
+    }
+}

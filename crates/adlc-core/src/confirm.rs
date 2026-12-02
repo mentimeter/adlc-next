@@ -1032,6 +1032,16 @@ pub(crate) fn request(
             snapshot = Some(state_digest(&st));
             (detail, COMMIT_HOOKS, KEEP_HOOKS_OFF)
         }
+        crate::core_update::KIND => {
+            let prepared = crate::core_update::request(&params, reason)?;
+            params = prepared.params;
+            snapshot = Some(prepared.snapshot);
+            (
+                prepared.detail,
+                crate::core_update::YES,
+                crate::core_update::NO,
+            )
+        }
         _ => {
             return Err(refused(
                 "confirmation-kind",
@@ -1592,10 +1602,25 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         }
         Some("archive") => archive(repo, &pending, answerer, words)?,
         Some(crate::commit_hooks::KIND) => commit_with_hooks(repo, &pending, answerer)?,
+        Some(crate::core_update::KIND) => {
+            if !allowed_session(repo, &pending, answerer) {
+                return Err(refused(
+                    "confirmation-session",
+                    "The session can no longer confirm this install.",
+                    RETRY,
+                ));
+            }
+            away_off()?;
+            check_generation(repo, &pending)?;
+            crate::core_update::confirmed(&pending)?
+        }
         _ => return Err(io_error("unknown confirmation kind")),
     };
     let mut reply = result;
-    reply["text"] = json!("The confirmed action completed. Call next if the run remains open.");
+    // An install reports what it did, including the restart it needs.
+    if reply.get("text").is_none() {
+        reply["text"] = json!("The confirmed action completed. Call next if the run remains open.");
+    }
     Ok(reply)
 }
 

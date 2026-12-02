@@ -497,6 +497,11 @@ impl Engine {
         } else if op == "approve" {
             // Team review and a signing key can both need time to respond.
             announce(ReplyBudget::Work(HOST_REPLY_LIMIT));
+        } else if op == "confirm"
+            && obj.get("kind").and_then(Value::as_str) == Some(crate::core_update::KIND)
+        {
+            // The page names a release checksum or a commit, read through gh.
+            announce(ReplyBudget::Work(Duration::from_secs(120)));
         }
         let repo = git::discover(&self.cwd)?;
         check_start_git_deadline(phased)?;
@@ -1244,6 +1249,11 @@ impl Engine {
         let roots: Vec<&std::path::Path> = std::iter::once(repo.top.as_path())
             .chain(main_tree)
             .collect();
+        if let Some(denial) = crate::core_update::tool_denial(tool, args, &roots) {
+            let mut reply = denial.to_json();
+            reply["ok"] = json!(true);
+            return Ok(reply);
+        }
         let setting = match crate::settings::literal_command(tool, args, &roots) {
             Some(crate::settings::LiteralCommand::List) => {
                 return Ok(json!({"ok":true,"decision":"allow"}));

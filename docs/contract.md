@@ -2906,11 +2906,25 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 - `y`, `yes`, `n` and `no` count in any case. Enter and end of input mean no. Other input asks again.
 - On yes, `cargo install --locked --git <repository> --rev <commit> adlc-core` builds exactly that commit. A push
   after the answer changes nothing.
-- Without a terminal, update refuses and builds nothing. The agent's shell guard denies this form too (§8).
+- Without a terminal, update refuses and builds nothing.
+
+The agent's shell guard denies every form of `adlc-next update` except its help (§8). The owner can also install a
+release or a main-branch build from chat, on the core's confirmation page (`confirm` kind `update-core`, §7.2).
+
+**One install at a time.** An install holds an exclusive lock, `.adlc-next.update.lock`, beside the installed binary.
+It holds the lock from the download or build to the end of doctor. A second install of the same binary refuses while
+the lock is held, and changes nothing.
 
 **Replacement.** Update copies the new binary beside the installed one and renames it into place. The rename is
 atomic, and doctor's pin stays valid when the integration is enabled. Then update runs the new binary's `doctor`. A
 disabled integration stays disabled. When doctor fails, update exits one and says that the new binary is installed.
+
+**Restart.** A successful install says that every OpenCode instance that uses this binary must restart to load the
+new core and plugin.
+
+- Until an instance restarts, it keeps the old core and plugin in memory, while new commands run the new binary.
+  The two versions can disagree about run state and rules.
+- Nothing restarts on its own. A restart of one child session does not reload the plugin or other instances.
 
 **Refusals.** Each refusal exits one, keeps the installed binary and names the next action.
 
@@ -4017,8 +4031,8 @@ there.
 #### `confirm`
 
 To request confirmation, call `confirm` with `kind`, `params` and `reason`. It asks the owner to approve a stop,
-setting change, team-review skip, change to frozen tests, run archive, blocked resume, review decision or commit with
-git hooks. The request
+setting change, team-review skip, change to frozen tests, run archive, blocked resume, review decision, commit with
+git hooks or core install. The request
 does not act.
 
 For a pending `stop`, `archive` or `skip-team-review`, the agent can relay the owner's go-ahead in a second `confirm`
@@ -4123,6 +4137,46 @@ Review decisions (kind `review-handover`, §6 "Review: rounds"):
   shown.
 - A confirmed decision records the answer `accept` or `restart` to `handover-<step>`, with `by: owner`. It closes the
   question and appends `{"op":"confirm","kind":"review-handover","step":…,"answer":…}` to the log.
+
+Core installs (kind `update-core`, §7.1 "Update the core"):
+
+- `params` holds `target`: `release` or `main`, and nothing else but an optional `tag` for a release. A tag must be a
+  release tag such as `v1.2.3`. Without a tag, the newest release counts. Anything else refuses `bad-request`.
+- The request reads the target and installs nothing. It refuses before a page in these cases:
+
+| Situation | Code |
+|---|---|
+| The core came from npm. The next action is the `npm install -g` command, for the owner's terminal | `update-npm` |
+| The release is the installed version, and the installed core is a release build | `update-current` |
+| The release is older than the installed core. The next action is the owner's terminal | `update-older` |
+| `gh` or `cargo` fails, the release or its download is missing, or the platform is not macOS or Linux | `update-failed` |
+
+- The page shows the running executable, its version line and its SHA-256. The running executable is the program
+  that the adapter started.
+- For a release, the page shows the tag, the version, the download for this computer and the download's SHA-256 from
+  the release's checksum files.
+- For `main`, the page shows the full commit, its time, and a warning that a branch build is not a release.
+- The page also shows the reason and the restart notice of §7.1.
+- The buttons are `Yes, install this core` and `Keep the current core`.
+- Only the page confirms. The agent cannot relay a chat go-ahead for this kind. The requesting session follows the
+  rule for a request without a run.
+
+The confirmation binds every value that the page shows. A click then acts in this order:
+
+1. It refuses `confirmation-stale` when the running executable is another path.
+2. It takes the install lock of §7.1. A held lock refuses `update-failed`.
+3. Under the lock, it refuses `confirmation-stale` when the executable's SHA-256 changed after the page was shown.
+4. For a release, it downloads and checks the file as `adlc-next update` does. The download's SHA-256 must also equal
+   the one on the page. For `main`, it builds exactly the shown commit, even if `main` moved.
+5. The new binary must report the release's version, or a `main` build of the shown commit.
+6. It replaces the binary atomically and runs the new binary's `doctor`.
+
+- A build stops after 450 seconds, and doctor after 60 seconds, within the adapter's limit for a page result.
+- A refusal before the replacement is `update-failed`. It says that the installed core did not change.
+- A doctor failure refuses `update-doctor-failed`. It says that the new core is installed, with doctor's last
+  output.
+- A success replies `installed: true`, the executable, the new version line and `doctor: passed`. Its text holds the
+  restart notice.
 
 Commits with git hooks (kind `commit-with-hooks`, §8 "Hooks and filters in commit forms"):
 
@@ -5397,7 +5451,7 @@ Local excludes still do not hide untracked paths. This rule does not change the 
 | `adlc-next hook <event>` | One shot, JSON on stdin, for harnesses that run hooks as shell commands (Claude Code, §8) |
 | `adlc-next verify` | The pull request gate, in CI |
 | `adlc-next doctor` | Checks and repairs what the core needs on a machine, respects the disabled state, lists model choices, and names the signing-key limit of §8 |
-| `adlc-next update` | Replaces the binary with a release or a branch build, then runs `doctor` (§7.1) |
+| `adlc-next update` | Replaces the binary with a release or a branch build, then runs `doctor`. Reserved for the owner's terminal (§7.1) |
 | `adlc-next disable` | Removes the OpenCode integration and records the disabled state (§7.1) |
 | `adlc-next enable` | Reinstalls and enables the OpenCode integration (§7.1) |
 | `adlc-next uninstall` | Removes the integration and disabled marker, and offers to remove the binary on a terminal (§7.1) |
@@ -6915,13 +6969,33 @@ The live dashboard can stop a run. So agent tool calls cannot launch it interact
 The run list only reads, so agent tool calls can run `adlc-next runs` with literal words. The rules in "Arguments to
 `adlc-next`" still deny a variable or a substitution in its arguments.
 
-A branch build replaces the core with code that may not be reviewed. So agent tool calls cannot run
-`adlc-next update <branch>`.
+#### Updating the core
 
-- The denial says "Installing a branch build of adlc-next is reserved for the person." Its next action asks the owner
-  to run the command in their terminal.
-- `adlc-next update` and `adlc-next update v<version>` stay allowed.
-- Inline code in another language that names `adlc-next` and `update` is denied, even with a release tag.
+Only the owner updates the installed core: on the core's confirmation page (`confirm` kind `update-core`, §7.2) or
+in their terminal. So the core denies agent tool calls that update it. This holds with or without an open run, for
+shell calls and for command-like arguments of unmapped tools.
+
+The core denies these forms:
+
+- `adlc-next update` with any arguments, a release tag included. This holds through the shell and environment
+  wrappers of "The signing check".
+- Inline code in another language that names `adlc-next` and `update`.
+- `cargo install` that names `adlc-core` or the core's repository.
+- `npm`, `pnpm`, `yarn` or `bun` with an install word that names the core's npm package.
+- A named write to the running executable, such as `cp`, `mv` or a redirect. This does not apply when the
+  executable is inside the working tree, or the main working tree of a linked worktree, because a step may rebuild it
+  there.
+- An `adlc-next` command with a dynamic verb, and a command that names `adlc-next` and `update` that the guard cannot
+  read.
+
+Rules for the denials:
+
+- The denial says "Updating adlc-next is reserved for the owner." Its next action names the `confirm` kind
+  `update-core` and the owner's `adlc-next update`.
+- An unreadable form says "Cannot establish that this command does not update adlc-next."
+- `adlc-next update --help` and `adlc-next help update` stay allowed. So does `update` as an argument of another verb,
+  such as `answer handover-build update`.
+- The guard reads command text. An agent that runs as the same user can still replace the file by other means.
 
 #### Arguments to `adlc-next`
 
