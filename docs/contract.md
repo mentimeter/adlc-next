@@ -7175,9 +7175,9 @@ The instruction tells the agent to:
 
 The page never signs a plan or confirms an action. `approve --chat` returns `text: null` for its result.
 
-#### Packet field: `askUserQuestion`
+#### Packet field: `nativeQuestion`
 
-`askUserQuestion` is present only when the adapter reported `askUserQuestion` at `start`, and the run is open and
+`nativeQuestion` is present only when the adapter reported `nativeQuestion` at `start`, and the run is open and
 outside eval mode. It has two forms: the answer prompt and the approval notice.
 
 **The answer prompt** is present when an open question qualifies:
@@ -7185,11 +7185,13 @@ outside eval mode. It has two forms: the answer prompt and the approval notice.
 - a planner question (`D<n>`) at the step `questions`, while personal settings load with away answers off;
 - a handover (`handover-<step>`) at any step, except `handover-review` and `handover-second-opinion`.
 
-It holds `tool: "AskUserQuestion"`, `args`, `questionIds`, `answeredBy: "hook"`, `chat`, and `refused` when the hook
-last recorded nothing (§8, "Owner questions under Claude Code").
+It holds `tool`, `args`, `questionIds`, `answeredBy: "hook"`, `chat`, and `refused` when the hook
+last recorded nothing (§8, "Native owner questions").
 
-`args` is `{"questions": [{"question", "header", "options", "multiSelect": false}]}`. It has one entry per question, in
-packet order, within the tool's limits:
+`tool` names the harness tool, and `args` follows that tool's input shape. The one shape today is the shape of Claude
+Code's `AskUserQuestion`, so `tool` is `AskUserQuestion`. `args` is
+`{"questions": [{"question", "header", "options", "multiSelect": false}]}`. It has one entry per question, in packet
+order, within the tool's limits:
 
 - It has at most 4 entries. Later questions wait for the next packet.
 - A question needs 2 to 4 options, none empty. Other questions go to `chat`. Free-text questions are among them.
@@ -7201,7 +7203,7 @@ packet order, within the tool's limits:
 
 The instruction tells the agent to:
 
-- call `AskUserQuestion` with `args` exactly, with no `answers` field;
+- call the tool in `tool` with `args` exactly, with no `answers` field;
 - not call `answer` for the prompt's answers, because the hook submits them;
 - ask the `chat` questions in chat and relay them with `answer`;
 - ask in chat only if the owner dismisses the prompt or replies in chat.
@@ -8600,7 +8602,7 @@ The OpenCode adapter reads the harness session to find its parent and its model.
 
 At `start`, the adapter reports the harness's **capabilities**: `toolHook`, `subagents`, `modelPerDispatch`,
 `turnEnded`, `questions`, `notifications`, `commandExpansion`, `approvalPrompt`, `approvalPage`, `confirmPrompt`,
-`usage`, `judgeDispatch`. An adapter may also report `askUserQuestion`.
+`usage`, `judgeDispatch`. An adapter may also report `nativeQuestion`.
 
 - A run on a harness that lacks a capability still runs. The certificate lists what was missing.
 - A policy can require capabilities where the gate enforces.
@@ -8617,9 +8619,9 @@ Some capabilities need more detail:
 - `approvalPage`: the OpenCode adapter reports it only when a registered tool name ends in `openchamber_render`. The
   core then also offers `questionPage` (§7.2).
 - `usage`: see "Usage reports" below.
-- `askUserQuestion`: the harness has Claude Code's `AskUserQuestion` tool, and the adapter's hook gives each completed
-  call to the core. The core then offers the `askUserQuestion` packet field (§7.2). See "Owner questions under Claude
-  Code" below.
+- `nativeQuestion`: the harness has a native question tool that notifies the person, and a hook that gives each
+  completed call to the core. The core then offers the `nativeQuestion` packet field (§7.2). See "Native owner
+  questions" below.
 - `judgeDispatch`: the agent runs a `judge-dispatch` refusal's dispatch and passes `judgeReplies` to `start` or `done`
   (§5). The OpenCode adapter reports it unless its plugin option `judgeDispatch` is `false`, and forwards
   `judgeReplies`.
@@ -8970,6 +8972,95 @@ notice per session per outage when it lets other tools pass.
 - The `adlc_next` tool and the `/adlc-next` commands still need the core.
 - The adapter retries the core on a later call, at least five seconds after the failure.
 
+#### Native owner questions
+
+A **native question prompt** is a harness tool that asks the person a question with options, notifies them, and waits
+for the answer. The core asks owner questions through it in one of two ways:
+
+| Way | Capability | Packet field | Who submits the answer | Harness |
+|---|---|---|---|---|
+| Hook-submitted | `nativeQuestion` | `nativeQuestion` (§7.2) | A harness hook gives the completed prompt to the core | Claude Code: `AskUserQuestion` and `PostToolUse` |
+| Agent-submitted | `questions` | `questionPrompt` (§7.2) | The agent, with `answer` | OpenCode: the `question` tool |
+
+An adapter reports at most one of the two capabilities. The rest of this section is about the hook-submitted way.
+
+The hook gives the core the **completed prompt**, with these fields only:
+
+| Field | Value |
+|---|---|
+| `tool` | The harness tool, as in the packet field. |
+| `questions` | The entries that the agent asked. |
+| `shown` | The entries that the tool reports it showed. |
+| `answers` | The person's answers, keyed by question text, from the tool's result. Never from the agent's input. |
+
+The core binds the answers only when all of these hold:
+
+- The hook session holds the run, or is an ancestor of the holder.
+- The run is open and outside eval mode, and its adapter reported `nativeQuestion`.
+- `shown` equals `questions`.
+- Each entry is the core's exact entry (§7.2) for a different open question of the answer prompt: the same `question`,
+  `header`, `options` with labels and descriptions, and `multiSelect: false`.
+
+For each entry, the core then does this:
+
+- The answer is the value under the entry's question text in `answers`. An empty answer records nothing for that
+  question.
+- An option label picks that option. Any other text is the person's typed answer. It goes to the core word for word.
+- The core records the answer through the checks of the `answer` op, by `owner`, under the run lock. Under the lock,
+  it checks again that the session holds the run, and that the question is open and has the same entry.
+- The log request has `op: answer`, `source: prompt`, `session`, `tool`, `question` and `text`.
+- A refused answer, such as a handover answer that is not an option, records nothing for that question.
+
+When nothing binds, or the core refuses an answer:
+
+- The core records nothing for it. The run keeps waiting.
+- The hook's text for the agent says why, and asks the agent to call `next` and show the prompt again.
+- While a question of the answer prompt is open, the core keeps the reason in `ask-refusal.json` in the run's state
+  folder. The packet shows it as `nativeQuestion.refused`. A recorded prompt answer removes the file.
+- The run log gets a `prompt-mismatch` refusal.
+- A session without an open run gets no text.
+
+Only a harness hook reaches this binding. No op of the request interface does, so neither `serve` nor an MCP tool can
+submit a completed prompt.
+
+The binding never signs a plan approval:
+
+- `approve --chat` binds an answer to a prompt through a nonce that the agent never sees (§7.1, "Nonces"). A one-shot
+  hook cannot keep such a secret.
+- A harness's permission layer can answer a prompt in place of a person. A signed approval with `source: chat` would
+  claim a person's click.
+- So the owner approves with `adlc-next approve`, `approve --remote` (§7.1) or the approval page. The packet still
+  carries a notice prompt (§7.2, "Packet field: `nativeQuestion`"), so the person gets a notification.
+
+Known limits:
+
+- The route adds no authority. The agent can still relay the owner's chat answer with `answer`, by `owner`.
+  `source: prompt` is a record, not a proof.
+- The prompt notifies the person only as the harness does. Without either capability, the packet keeps the chat path,
+  and the core's own notifications (§12, "Notifications") apply when the owner turns on `notify.waiting`.
+
+##### A Cursor adapter
+
+There is no Cursor adapter. This is what one would need for the hook-submitted way, from Cursor's public hook
+documentation (`cursor.com/docs/hooks`):
+
+- **Hooks.** Cursor reads hooks from `.cursor/hooks.json` or `~/.cursor/hooks.json`. Its agent events include
+  `sessionStart`, `preToolUse`, `postToolUse`, `beforeShellExecution`, `beforeMCPExecution`, `beforeReadFile`,
+  `afterFileEdit`, `stop` and `afterAgentResponse`. `preToolUse` can deny a call, so it can carry the tool guard.
+- **Fail-open hooks.** By default, a hook that crashes, times out or prints bad JSON lets the action through. The
+  adapter must fail closed itself, as `hook.mjs` does ("When the core cannot start").
+- **The question tool.** Cursor's agent has a structured question tool, `AskQuestion`, with options and single or
+  multiple choice. Reports from users say that some models and modes do not offer it.
+- **What is missing.** The public documentation does not show that the `postToolUse` input of `AskQuestion` holds the
+  person's answers, or that the agent cannot put answers in the tool's input. The adapter needs both facts, as the
+  Claude Code table above shows them. Until they are shown, a Cursor adapter reports neither `nativeQuestion` nor
+  `questions`.
+- **Its own shape.** `AskQuestion` has another input shape than `AskUserQuestion`. The core then needs a rendering for
+  that shape, named by `tool`.
+
+Without the capability, a Cursor run asks in plain chat text. The person gets the core's own notification only when
+they turned on `notify.waiting`.
+
 #### The Claude Code adapter
 
 Claude Code runs hooks as shell commands. Its adapter is a hook config and a small Node file,
@@ -9045,13 +9136,13 @@ later shell commands of the session.
 - Any other value of `ADLC_NEXT_HARNESS` is a usage error.
 - Without `CLAUDE_ENV_FILE`, the context tells the agent to pass `--session` with its session id.
 
-The Claude Code capabilities are `toolHook`, `subagents`, `turnEnded` and `askUserQuestion`. All others are `false`:
+The Claude Code capabilities are `toolHook`, `subagents`, `turnEnded` and `nativeQuestion`. All others are `false`:
 
 - `modelPerDispatch`: Claude Code picks a model family per subagent, not an exact gateway model.
 - `approvalPrompt`, `approvalPage`, `confirmPrompt`: a hook cannot replace a tool result, and a hook cannot keep a
   secret that the agent cannot read. The owner approves in a terminal or from another machine (§7.1).
 - `questions`: this names the OpenCode `question` form, whose answers the agent submits. Claude Code reports
-  `askUserQuestion` instead.
+  `nativeQuestion` instead.
 - `usage`, `judgeDispatch`, `notifications`, `commandExpansion`: not built for this adapter.
 
 The `harness` object is `{"modelNaming":"gateway","agents":["general-purpose"],"defaultAgent":"general-purpose"}`,
@@ -9083,67 +9174,37 @@ or an ancestor, as for any child session.
 
 #### Owner questions under Claude Code
 
-Claude Code's `AskUserQuestion` tool shows a prompt and notifies the person. The packet field `askUserQuestion` (§7.2)
-holds its exact arguments. The adapter's `post-tool-use` hook gives each completed call to the core.
+Claude Code implements "Native owner questions" with its `AskUserQuestion` tool and the `post-tool-use` hook.
 
 | Part of the hook input | Who fills it |
 |---|---|
 | `tool_input.questions` | The agent. |
-| `tool_input.answers` | Claude Code's permission prompt, with the person's answers. The guard denies a call whose input has `answers`, so the agent cannot fill it. |
+| `tool_input.answers` | Claude Code's permission prompt, with the person's answers. The guard denies a call whose input has `answers`. The prompt also replaces the field when the person submits. |
 | `tool_response` | The tool. It returns `questions` and the `answers` of the permission prompt. |
 
-The core binds the answers only when all of these hold:
-
-- The hook session holds the run, or is an ancestor of the holder.
-- The run is open and outside eval mode, and its adapter reported `askUserQuestion`.
-- `tool_response.questions` equals `tool_input.questions`.
-- Each entry is the core's exact entry (§7.2) for a different open question of the answer prompt: the same `question`,
-  `header`, `options` with labels and descriptions, and `multiSelect: false`. A missing `multiSelect` counts as
-  `false`, as Claude Code reads it.
-
-For each entry, the core then does this:
-
-- The answer is the value under the entry's question text in `tool_response.answers`. An empty answer records nothing
-  for that question.
-- An option label picks that option. Any other text is the person's typed answer. It goes to the core word for word.
-- The core records the answer through the checks of the `answer` op, by `owner`, under the run lock. Under the lock,
-  it checks again that the session holds the run, and that the question is open and has the same entry.
-- The log request has `op: answer`, `source: prompt`, `session`, `tool`, `question` and `text`.
-- A refused answer, such as a handover answer that is not an option, records nothing for that question.
-
-When nothing binds, or the core refuses an answer:
-
-- The core records nothing for it. The run keeps waiting.
-- The hook context says why, and asks the agent to call `next` and show the prompt again.
-- While a question of the answer prompt is open, the core keeps the reason in `ask-refusal.json` in the run's state
-  folder. The packet shows it as `askUserQuestion.refused`. A recorded prompt answer removes the file.
-- The run log gets a `prompt-mismatch` refusal.
-- A session without an open run gets no context.
-
-The hook never signs a plan approval:
-
-- `approve --chat` binds an answer to a prompt through a nonce that the agent never sees (§7.1, "Nonces"). A one-shot
-  hook cannot keep such a secret.
-- Claude Code's permission layer, such as an SDK host or a permission hook, can answer the prompt in place of a
-  person. A signed approval with `source: chat` would claim a person's click.
-- So the owner approves with `adlc-next approve`, `approve --remote` (§7.1) or the approval page. The packet still
-  carries a notice prompt (§7.2, "Packet field: `askUserQuestion`"), so the person gets a notification.
+- The hook gives the core `tool: "AskUserQuestion"`, `questions` from `tool_input`, and `shown` and `answers` from
+  `tool_response`. It forwards nothing else.
+- The hook session is `session_id`. A subagent's call names its child session, which never holds the run.
+- Claude Code reads a missing `multiSelect` as `false`, and so does the core.
+- A permission handler without a prompt, such as an SDK host's `canUseTool` or a permission prompt tool, can answer
+  in place of a person, and can pass on the agent's input unchanged. Its answer counts as the person's. The owner
+  configures that handler, and the guard denies agent writes to Claude Code's settings files.
+- Claude Code's question prompt has an auto-resolve timer. When a session sets it, the prompt submits each question's
+  first option after the delay, and the core records that as the person's answer. For a handover, the first option is
+  `retry`.
 
 The guard has two rules for this route:
 
 - It denies an `AskUserQuestion` call whose input has an `answers` field, with any value.
-- It denies an agent command that runs `adlc-next hook`, in the shell or in inline code. The denial says
+- It denies an agent command that runs `adlc-next hook`, in the shell or in inline code, when it can read the program
+  name. The denial says
   "`adlc-next hook` is the command that Claude Code's hooks run, not an agent command." Text that names `adlc-next`
   and `hook` is a marker, as for `mcp`. The exact form `adlc-next hook --help` stays a read.
 
-Known limits:
-
-- The route adds no authority. The agent can still relay the owner's chat answer with `answer`, by `owner`.
-  `source: prompt` is a record, not a proof.
-- In a step that lets the agent write and run files, a script that the guard does not read can run the hook with a
-  forged input. The pull request gate and the owner's signed plan approval stay the boundary.
-- An answer from Claude Code's permission layer counts as the person's. The owner configures that layer, and the guard
-  denies agent writes to Claude Code's settings files.
+In a step that lets the agent write and run files, the agent can still run the hook with a forged input: through a
+script file, a program name built from a variable, or a copy of `hook.mjs`. Those forms are denied in the steps that
+wait for the owner, which allow only reads. The route adds no authority beyond the agent's relayed `answer`, and the pull request gate and the
+owner's signed plan approval stay the boundary.
 
 The `claude-code.ask-user-question-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) and the
 `tool-before.hook-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.

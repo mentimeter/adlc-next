@@ -1605,8 +1605,8 @@ fn hook_stdio(
             .and_then(crate::session_learnings::at_session_start)
     };
     // Only this hook path reaches the prompt answers; no op of `handle` does.
-    let mut prompt_answers = |session: &str, hook_input: &Value| match &engine {
-        Ok(engine) => engine.prompt_answers(session, hook_input),
+    let mut prompt_answers = |session: &str, completed: &Value| match &engine {
+        Ok(engine) => engine.native_answers(session, completed),
         Err(error) => Some(format!(
             "The core cannot read this prompt: {} {}",
             error.message, error.next

@@ -16,7 +16,7 @@ pub const EVENTS: &[(&str, &str)] = &[
 
 /// The only tool whose completed calls the `post-tool-use` hook reads. Its group
 /// in the settings matches only this tool.
-pub const POST_TOOL_MATCHER: &str = crate::ask_user_question::TOOL;
+pub const POST_TOOL_MATCHER: &str = crate::native_question::TOOL;
 
 /// The value of `ADLC_NEXT_HARNESS` that the `session-start` hook sets.
 pub const HARNESS: &str = "claude-code";
@@ -47,7 +47,7 @@ pub fn capabilities() -> Value {
         "judgeDispatch": false,
         // The packet asks owner questions through `AskUserQuestion`, and the
         // `post-tool-use` hook submits the person's answers (contract 8).
-        "askUserQuestion": true,
+        "nativeQuestion": true,
     })
 }
 
@@ -507,7 +507,8 @@ pub fn hook(
 }
 
 /// Handles one hook as [`hook`] does. A completed `AskUserQuestion` call goes to
-/// `prompt_answers` with the session and the hook input; it returns the text for the agent.
+/// `prompt_answers` with the session and the harness-neutral completed prompt
+/// (`tool`, `questions`, `shown`, `answers`); it returns the text for the agent.
 /// A valid `session-start` also calls `learnings` once and
 /// adds the summary it gives to the context. `None` adds nothing. The summary never changes
 /// the exit code, so it can never block the session start.
@@ -616,7 +617,7 @@ pub fn guard_call(input: &Value) -> Result<(String, Value), (String, String)> {
     }
     // The permission prompt fills `answers` with the person's answers, and the tool
     // returns them. An agent that fills them itself would answer for the person.
-    if tool == crate::ask_user_question::TOOL && tool_input.get("answers").is_some() {
+    if tool == crate::native_question::TOOL && tool_input.get("answers").is_some() {
         return Err((
             "An AskUserQuestion call cannot carry answers; only the person answers the prompt."
                 .into(),
@@ -741,7 +742,15 @@ fn post_tool_use(
     if input["tool_name"].as_str() != Some(POST_TOOL_MATCHER) {
         return HookOutput::silent();
     }
-    match prompt_answers(session, input) {
+    // Only the core's harness-neutral fields go on. The answers come from the tool
+    // response, which Claude Code's permission prompt fills, never from the input.
+    let completed = json!({
+        "tool": POST_TOOL_MATCHER,
+        "questions": input["tool_input"]["questions"],
+        "shown": input["tool_response"]["questions"],
+        "answers": input["tool_response"]["answers"],
+    });
+    match prompt_answers(session, &completed) {
         Some(text) => HookOutput::print(json!({"hookSpecificOutput":{
             "hookEventName":"PostToolUse",
             "additionalContext":text,
@@ -1486,7 +1495,13 @@ mod tests {
             None,
             &mut || None,
         );
-        assert_eq!(seen, [("s-1".to_string(), input.clone())]);
+        assert_eq!(
+            seen,
+            [(
+                "s-1".to_string(),
+                json!({"tool":"AskUserQuestion","questions":[],"shown":[],"answers":{}})
+            )]
+        );
         assert_eq!(
             stdout(&output),
             json!({"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"Recorded."}})

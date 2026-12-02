@@ -6,7 +6,6 @@ mod advisory_step;
 mod affected_tests;
 mod answer_choice;
 pub mod approve;
-mod ask_user_question;
 pub mod away;
 pub mod build_info;
 mod build_steps;
@@ -44,6 +43,7 @@ mod machine_lock;
 mod models;
 mod mutant_leftover;
 mod named_issue;
+mod native_question;
 mod plan_hygiene;
 #[cfg(test)]
 mod plan_hygiene_tests;

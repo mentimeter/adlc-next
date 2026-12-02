@@ -1,24 +1,26 @@
-//! Answers from Claude Code's `AskUserQuestion` prompt (contract §8, "Owner questions
-//! under Claude Code").
+//! Answers from a harness's native question prompt (contract §8, "Native owner
+//! questions"). Claude Code's `AskUserQuestion` is one implementation.
 //!
-//! Only the `post-tool-use` hook calls [`Engine::prompt_answers`]. No op of
+//! Only a harness hook calls [`Engine::native_answers`]. No op of
 //! `handle` reaches it, so neither `serve` nor the MCP tool can submit through it.
 //! Each answer goes through the `answer` op's checks and its record path, by the
 //! owner, with `source: prompt` in the log.
 use super::{Engine, append_request_log};
-use crate::ask_user_question as ask;
+use crate::native_question as ask;
 use crate::refusal::Refusal;
 use crate::state::{self, RunState};
 use serde_json::{Value, json};
 
 /// What the agent reads after a prompt that recorded nothing.
-const ASK_AGAIN: &str = "The run keeps waiting. Call next, then ask again with the packet's askUserQuestion.args exactly.";
+const ASK_AGAIN: &str = "The run keeps waiting. Call next, then ask again with the packet's nativeQuestion.args exactly.";
 
 impl Engine {
-    /// Records the person's answers from one completed `AskUserQuestion` call of
-    /// `session`. `input` is the `PostToolUse` hook input. Returns the text for the
-    /// agent, or `None` when no open run with the tool belongs to the session.
-    pub fn prompt_answers(&self, session: &str, input: &Value) -> Option<String> {
+    /// Records the person's answers from one completed native question prompt of
+    /// `session`. `completed` holds the harness-neutral fields: `tool`, `questions` as
+    /// the agent asked them, `shown` as the tool returned them, and `answers` keyed by
+    /// question text. Returns the text for the agent, or `None` when no open run with
+    /// the capability belongs to the session.
+    pub fn native_answers(&self, session: &str, completed: &Value) -> Option<String> {
         let repo = crate::git::discover(self.cwd()).ok()?;
         let st = state::find_open_run_of(&repo.common_dir, session)?;
         if self.eval.is_some() || !ask::reported(&st) {
@@ -31,8 +33,7 @@ impl Engine {
             .into_iter()
             .map(|(id, _)| id)
             .collect();
-        let request =
-            json!({"op": "answer", "source": "prompt", "session": session, "tool": ask::TOOL});
+        let request = json!({"op": "answer", "source": "prompt", "session": session, "tool": completed["tool"]});
         let refuse = |reason: String| -> Option<String> {
             // Only a run that waits on a prompt question keeps the reason for its packet.
             if !waiting.is_empty()
@@ -53,13 +54,13 @@ impl Engine {
         if !state::is_self_or_ancestor(&repo.common_dir, &st.session, session) {
             return refuse("This session does not hold the run.".into());
         }
-        let asked = &input["tool_input"]["questions"];
-        let response = &input["tool_response"];
+        let asked = &completed["questions"];
+        let answers = &completed["answers"];
         // The tool returns the questions that it showed. Anything else is not the shown prompt.
-        if response["questions"] != *asked {
+        if completed["shown"] != *asked {
             return refuse("The tool response does not hold the prompt that was asked.".into());
         }
-        if !response["answers"].is_object() {
+        if !answers.is_object() {
             return refuse("The tool response has no answers.".into());
         }
         let bound = match ask::bind(&st, &step, asked, &ask::away_off) {
@@ -70,7 +71,7 @@ impl Engine {
         let mut failed: Vec<(String, String)> = Vec::new();
         let mut empty = Vec::new();
         for item in &bound {
-            let Some(answer) = ask::answer_for(item, &response["answers"]) else {
+            let Some(answer) = ask::answer_for(item, answers) else {
                 empty.push(item.id.clone());
                 continue;
             };

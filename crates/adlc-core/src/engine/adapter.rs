@@ -20,7 +20,7 @@ pub const CAPABILITIES: [&str; 13] = [
     "confirmPrompt",
     "usage",
     "judgeDispatch",
-    "askUserQuestion",
+    "nativeQuestion",
 ];
 
 /// The command text for `/adlc-next` with no argument when the branch has

@@ -1041,10 +1041,10 @@ fn hook_context(output: &str) -> String {
 
 #[test]
 fn planner_questions_and_plan_approval_reach_the_owner_through_ask_user_question() {
-    let (mut model, run) = form_model("ask-user-question", json!({"askUserQuestion":true}), None);
+    let (mut model, run) = form_model("ask-user-question", json!({"nativeQuestion":true}), None);
     let reply = model.one(Call::send("next"));
     assert!(reply.get("questionPrompt").is_none(), "{reply}");
-    let ask = &reply["askUserQuestion"];
+    let ask = &reply["nativeQuestion"];
     assert_eq!(ask["tool"], "AskUserQuestion", "{reply}");
     assert_eq!(ask["answeredBy"], "hook");
     assert_eq!(ask["questionIds"], json!(["D1", "D2"]));
@@ -1057,7 +1057,7 @@ fn planner_questions_and_plan_approval_reach_the_owner_through_ask_user_question
     );
     let instruction = reply["instruction"].as_str().unwrap();
     for part in [
-        "AskUserQuestion tool: call it with askUserQuestion.args exactly",
+        "AskUserQuestion tool: call it with nativeQuestion.args exactly",
         "do not call answer for them",
         "dismisses the prompt or replies in chat",
     ] {
@@ -1081,7 +1081,7 @@ fn planner_questions_and_plan_approval_reach_the_owner_through_ask_user_question
     );
     let reply = model.one(Call::send("next"));
     assert_eq!(
-        reply["askUserQuestion"]["refused"],
+        reply["nativeQuestion"]["refused"],
         "The prompt for question D1 is not the core's text: its options differ."
     );
     assert!(
@@ -1130,7 +1130,7 @@ fn planner_questions_and_plan_approval_reach_the_owner_through_ask_user_question
         "{logged:?}"
     );
     let reply = model.one(Call::send("next"));
-    assert!(reply["askUserQuestion"].get("refused").is_none(), "{reply}");
+    assert!(reply["nativeQuestion"].get("refused").is_none(), "{reply}");
 
     // Plan approval: a notice that approves nothing.
     assert!(
@@ -1144,7 +1144,7 @@ fn planner_questions_and_plan_approval_reach_the_owner_through_ask_user_question
     save_ticket(&mut model, &run, &value);
     let reply = model.one(Call::send("done"));
     assert_eq!(reply["step"], "plan-approval", "{reply}");
-    let notice = &reply["askUserQuestion"];
+    let notice = &reply["nativeQuestion"];
     assert_eq!(notice["answeredBy"], "agent", "{reply}");
     assert_ne!(notice["args"]["questions"][0]["header"], "Plan approval");
     assert!(reply.get("approvalPrompt").is_none(), "{reply}");

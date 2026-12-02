@@ -4929,9 +4929,9 @@ impl Engine {
             packet["answerElsewhere"] = elsewhere;
         }
         // Claude Code's own prompt for owner questions (contract §7.2, "Packet field:
-        // `askUserQuestion`"). The hook submits its answers.
+        // `nativeQuestion`"). The hook submits its answers.
         if let Some(ask) =
-            crate::ask_user_question::packet(st, step.as_str().unwrap_or_default(), &state_dir)
+            crate::native_question::packet(st, step.as_str().unwrap_or_default(), &state_dir)
         {
             let instruction = packet["instruction"].as_str().unwrap_or_default().replacen(
                 QUESTION_SURFACE,
@@ -4940,24 +4940,24 @@ impl Engine {
             );
             packet["instruction"] = json!(format!(
                 "{} {}",
-                crate::ask_user_question::instruction(&ask),
+                crate::native_question::instruction(&ask),
                 instruction.trim()
             ));
-            packet["askUserQuestion"] = ask;
+            packet["nativeQuestion"] = ask;
         } else if step == "plan-approval"
             && packet.get("approvalPage").is_none()
             && packet.get("approvalPrompt").is_none()
             && !packet["planReview"]["state"]
                 .as_str()
                 .is_some_and(|state| matches!(state, "waiting" | "failed"))
-            && let Some(notice) = crate::ask_user_question::approval_notice(st)
+            && let Some(notice) = crate::native_question::approval_notice(st)
         {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
             packet["instruction"] = json!(format!(
                 "{instruction} {}",
-                crate::ask_user_question::APPROVAL_NOTICE_INSTRUCTION
+                crate::native_question::APPROVAL_NOTICE_INSTRUCTION
             ));
-            packet["askUserQuestion"] = notice;
+            packet["nativeQuestion"] = notice;
         }
         if let Some(page) = question_page {
             packet["questionPage"] = page;
