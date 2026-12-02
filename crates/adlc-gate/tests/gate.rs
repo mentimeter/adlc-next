@@ -3949,6 +3949,47 @@ fn a_policy_decision_that_the_base_needs_a_person_for_fails_in_every_mode() {
 }
 
 #[test]
+fn a_bad_gate_record_decision_gets_its_own_reason() {
+    let cases = [
+        (
+            json!({"gate":"questions","question":"D1","answer":"CSV","approver":"person"}),
+            "- The gate-record decides `questions` for `D1` with the approver `person`, but the approver must be `rules`; a person must decide in a new run.\n",
+        ),
+        (
+            json!({"gate":"unknownGate","question":"D1","answer":"CSV","approver":"rules"}),
+            "- The gate-record decides `unknownGate` for `D1`, but `unknownGate` is not a human gate; a person must decide in a new run.\n",
+        ),
+        (
+            json!({"gate":"questions ","question":"D1","answer":"CSV","approver":"rules"}),
+            "but `questions ` is not a human gate;",
+        ),
+        (
+            json!({"gate":"PlanApproval.unclear-request","question":"D1","answer":"CSV","approver":"rules"}),
+            "but `PlanApproval.unclear-request` is not a human gate;",
+        ),
+    ];
+    for mode in [Mode::Warn, Mode::Enforce] {
+        for (decision, line) in &cases {
+            let report = policy_report(
+                POLICY_SIGNED,
+                "policy",
+                Some(gate_record(json!([decision]))),
+                mode,
+            );
+            assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
+            assert!(report.text.contains(line), "{line}: {}", report.text);
+            assert!(
+                !report
+                    .text
+                    .contains("the base policy needs a person for it"),
+                "{}",
+                report.text
+            );
+        }
+    }
+}
+
+#[test]
 fn no_policy_decision_passes_with_gate_policy_change() {
     for mode in [Mode::Warn, Mode::Enforce] {
         let mut f = Fixture::new(POLICY_SIGNED);
