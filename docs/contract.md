@@ -3458,6 +3458,17 @@ Phase cell is blank.
 
 All times and thresholds are milliseconds since the Unix epoch, or elapsed milliseconds. Thresholds are inclusive.
 
+A row has two more fields that appear only when they apply:
+
+- `machineWait` is `{since, holder}`. It shows while the run waits for the machine-wide lock of heavy steps (§13).
+  `since` is when the wait began. `holder` is the text that the run's work frame gives: it names the holder's run
+  and step when the holder recorded them.
+  - The waiting run keeps a note in its run folder for the length of the wait and removes it when the wait ends.
+  - The row keeps its state, `working` or `idle`. A note older than the longest wait is from a run that died, and
+    the row ignores it.
+- `mutantLeftover` is the same field that `status` gives (§7.2). It shows a mutant that a stopped or crashed
+  mutation step left in a source file.
+
 | Threshold | Value |
 |---|---|
 | `IDLE_AFTER` | 5 minutes |
@@ -3727,8 +3738,12 @@ Each reason has a `by` field:
 
 #### `status`: timing
 
-`status` adds `timing`. The core derives it from the log. It holds per-step `wallMs`, `coreMs`, `done`, `refused`,
-`causes` and commands by kind.
+`status` adds `timing`. The core derives it from the log. It holds per-step `wallMs`, `coreMs`, `machineWaitMs`,
+`done`, `refused`, `causes` and commands by kind.
+
+- `machineWaitMs` is the time that the step's `done` calls waited for the machine-wide lock (§13). `coreMs` does
+  not include it.
+- `machineWaitMs` is `null` when a `done` line of the step has no `phases`.
 
 - `wallMs` starts at the first accepted packet that names the step.
 - `wallMs` ends at the first accepted reply that names a later step, or that finishes or stops the run.
@@ -10432,6 +10447,8 @@ config (§7.5). No repository strength or effort override applies to it.
   - A `build` that re-freezes its tests waits for the lock before the re-freeze.
   - A waiting run says what it waits for in its work frame (§7.3). The text names the holder's run and step when the
     holder recorded them.
+  - The wait does not count as `check` time. The log and `status` report it apart (§7.2 timing, "Timing in the log"),
+    and the dashboard shows it while it lasts (§7.1).
   - A wait stops after 30 minutes. The `done` then refuses `machine-busy`. The refusal does not count as a try.
     Its next action is to let the other run's step finish and call `done` again.
   - The lock is best effort. When the core cannot open or take the lock file, it prints a warning and runs the
@@ -10752,7 +10769,10 @@ the person confirms.
 A `done` line has these fields:
 
 - `phases`: phase names with milliseconds. A phase that did not run is absent. The phases are `lock`,
-  `clean-before`, `check`, `clean-after`, `statement`, `signals`, `publish`, `certificate` and `packet`.
+  `machine-wait`, `clean-before`, `check`, `clean-after`, `statement`, `signals`, `publish`, `certificate` and
+  `packet`.
+  - `lock` is the per-run state lock. `machine-wait` is the wait for the machine-wide lock of heavy steps (§13).
+  - A phase that contains a machine wait does not count it. `check` holds the check, not the wait.
 - `commands`: one `{step, id, kind, ms, exit}` for each command that its check started or refused.
   - `commands` holds at most 1000 entries. Above that, the line has `commandsDropped`.
   - `kind` is `test`, `check`, `static`, `format`, `baseline`, `mutant`, `syntax` or `other`.
