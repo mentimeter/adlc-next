@@ -509,7 +509,7 @@ fn check_with_ticket_write(
     // A reopened approval names the signals raised after the last one, and an
     // ownership-only run says why a person decides (contract §5).
     let late = if is_approval {
-        late_notice(ctx)
+        late_notice(ctx) + &crate::affected_tests::common_names_notice(ctx.top, ctx.run)
     } else {
         String::new()
     } + &why_notice(ctx);

@@ -29,6 +29,9 @@ every line.
 | `run-branch: warning:` | The current branch is under `adlc/`, and runs on this remote publish to the branch mirror there. `start` refuses on this branch. | See [a branch under adlc/](#a-branch-under-adlc). |
 | `git-history: warning:` | The clone is shallow, so `start` can fail to find the run base. | See [a shallow clone](#a-shallow-clone). |
 | `plugin:` | The folder of the OpenCode plugin. | Nothing. |
+| `claude-code-hooks:` | Whether the Claude Code hooks are in place and can run. | On `not installed`, `missing` or `not active`, follow the printed fix. Then start a new Claude Code session. |
+| `harness:` | The harness whose shell runs doctor: `claude-code`, `opencode`, `openchamber` or `none detected`. | Nothing. |
+| `claude-code-session:` | Whether the session-start hook recorded the Claude Code session that runs doctor. | On `missing`, start a new session after `adlc-next enable`. For a cloud session, see [cloud sessions](../adapters/claude-code/README.md#cloud-sessions). |
 | `skill:`, `settings-skill:` | The installed skills. | Nothing. |
 | `opencode: warning:` | OpenCode reads a different config folder. | Unset the variable it names, then run doctor again. |
 | `opencode: note:` | `opencode` is not on `PATH`. Doctor did not install the plugin. | Install OpenCode and run doctor again, or ignore the line when you use only the command line. |

@@ -3372,7 +3372,11 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
             )?;
             check_fields(
                 &step["expect"],
-                &[req("ok", Ty::Bool), opt("includes", Ty::StrList)],
+                &[
+                    req("ok", Ty::Bool),
+                    opt("includes", Ty::StrList),
+                    opt("excludes", Ty::StrList),
+                ],
                 &format!("{what}.expect"),
             )?;
         }

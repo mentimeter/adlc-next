@@ -7,7 +7,7 @@ no workflow logic. Each hook runs `adlc-next hook <event>`, the server is `adlc-
 ## Install
 
 Install the `adlc-next` binary first, and put it on `PATH`. Claude Code needs Node on `PATH` to run the hook file.
-Then run `adlc-next enable`.
+Then run `adlc-next enable --only claude-code`. Without `--only`, `enable` also installs the OpenCode plugin.
 
 A person runs `adlc-next enable` in a terminal before the Claude Code session starts. Claude Code loads hooks at
 `SessionStart`, so a hook that is added later does not run in a session that is already open. An agent also cannot
@@ -21,15 +21,52 @@ install its own guard: Claude Code can deny the write to `.claude/settings.json`
 | The MCP server of [`mcp.json`](mcp.json) | Merged into `~/.claude.json` |
 
 - `adlc-next enable --project` also merges the hooks into `.claude/settings.json` of the current repository.
+- `adlc-next enable --only claude-code` reads no OpenCode folder, and creates the Claude Code folder when it does not
+  exist.
 - `adlc-next disable` and `adlc-next uninstall` remove only these files, hook entries and the server entry. Your own
   hooks and servers stay. A server named `adlc-next` that you changed stays too.
 - Before a change to a settings file, the old file goes to `<file>.adlc-next.bak`.
 - With `CLAUDE_CONFIG_DIR`, that folder replaces `~/.claude`, and `.claude.json` in it replaces `~/.claude.json`.
 
-The rules are in [the contract](../../docs/contract.md#disable-enable-or-uninstall). Then restart Claude Code and run
-`adlc-next doctor`. Its `claude-code-hooks` line says whether all three hooks are in place and can run. It reports
-`not active` when a setting turns the hooks off, a matcher is too narrow, a command has another shape, or `hook.mjs`
-is not at the path that the settings name.
+The rules are in [the contract](../../docs/contract.md#disable-enable-or-uninstall). Then start a new Claude Code
+session and ask the agent to run `adlc-next doctor`. Three lines are about Claude Code:
+
+| Line | What it says |
+|---|---|
+| `claude-code-hooks:` | Whether all three hooks are in place and can run. `not active` means that a setting turns the hooks off, a matcher is too narrow, a command has another shape, or `hook.mjs` is not at the path that the settings name. |
+| `harness:` | The harness whose shell runs doctor. In Claude Code it is `claude-code`. |
+| `claude-code-session:` | Whether the session-start hook ran in this session. `missing` means that the session started before the hooks were in place. |
+
+## Cloud sessions
+
+A cloud session runs in a new container, and you cannot restart it. A `SessionStart` hook that you add while it runs
+does not run in it. So that session has no session-start record, no `ADLC_NEXT_*` variables and no `adlc_next` tool.
+
+Doctor's `claude-code-session` line then says `missing`. `start` says why the harness is unknown, in
+`harnessUnknown`.
+
+To fix this, install the adapter before Claude Code starts, with the environment's setup script. The setup script
+runs in each new container, before the session starts.
+
+1. Open the settings of the cloud environment, and add a setup script. See the
+   [Claude Code on the web documentation](https://code.claude.com/docs/en/claude-code-on-the-web) for where.
+2. In the script, install the binary and run `adlc-next enable --only claude-code`:
+
+   ```sh
+   npm install -g @mentimeter/adlc-next
+   adlc-next enable --only claude-code
+   ```
+
+   To install a release archive instead, use the checked download of
+   [getting started](../../docs/getting-started.md#1-install-the-binary).
+3. Start a new session in that environment. The session that is already running stays without the hooks.
+4. In the new session, ask the agent to run `adlc-next doctor`. Check that `claude-code-session` says `ok`.
+
+`adlc-next enable --project` also writes the hooks to the repository's `.claude/settings.json`, so each clone has
+them. The hooks still need the binary and `hook.mjs` in the container, so keep the setup script.
+
+Do not run `adlc-next hook session-start` from the agent's shell to repair a running session. The session-start
+record must hold what Claude Code started with, not what the agent's shell holds.
 
 ## What the hooks do
 

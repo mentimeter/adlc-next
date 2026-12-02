@@ -42,6 +42,11 @@ Check 1: `git --version`
 
 /// Start a run in a Rust repository whose test file `tests/rows.rs` sets the flag.
 fn start(bin: &Path) -> (fixture::Repo, Serve, String, Stub) {
+    start_with(bin, &[])
+}
+
+/// Like [`start`], with more committed files before the run starts.
+fn start_with(bin: &Path, extra: &[(String, String)]) -> (fixture::Repo, Serve, String, Stub) {
     let repo = fixture::Repo::new();
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     std::fs::create_dir_all(repo.0.join("src")).unwrap();
@@ -62,6 +67,9 @@ fn start(bin: &Path) -> (fixture::Repo, Serve, String, Stub) {
         "tests/other.rs",
         "#[test]\nfn other() {\n    let session = \"json schema contract\";\n    assert!(!rows::legacy(&[]));\n}\n",
     );
+    for (path, text) in extra {
+        repo.commit(path, text);
+    }
     repo.commit(
         ".adlc/config.json",
         r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
@@ -105,8 +113,12 @@ fn start(bin: &Path) -> (fixture::Repo, Serve, String, Stub) {
 }
 
 fn write_spec(repo: &fixture::Repo, run: &str, changed: &str, unchanged: &str) {
+    write_spec_text(repo, run, SPEC, changed, unchanged);
+}
+
+fn write_spec_text(repo: &fixture::Repo, run: &str, text: &str, changed: &str, unchanged: &str) {
     let folder = format!(".adlc/changes/{run}");
-    let spec = SPEC
+    let spec = text
         .replace("{changed}", changed)
         .replace("{unchanged}", unchanged);
     std::fs::write(repo.0.join(&folder).join("spec.md"), spec).unwrap();
@@ -146,7 +158,7 @@ pub fn run_affected_tests_contract(bin: &Path) {
     assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
     let message = refused["refusal"]["message"].as_str().unwrap();
     assert!(
-        message.contains("`tests/rows.rs` (holds `legacy-rows`)"),
+        message.contains("\n`tests/rows.rs` holds `legacy-rows`."),
         "{refused}"
     );
     assert!(message.contains("hint, not proof"), "{refused}");
@@ -158,12 +170,18 @@ pub fn run_affected_tests_contract(bin: &Path) {
         next.contains("Unchanged: `<test file>`: <reason>"),
         "{refused}"
     );
-    assert!(!next.contains("stopped early"), "{refused}");
+    assert!(!next.contains("also read the other tests"), "{refused}");
 
-    // An `Unchanged:` line without a reason keeps nothing.
+    // An `Unchanged:` line without a reason keeps nothing, and the refusal names the format.
     write_spec(&repo, &run, "", "- Unchanged: `tests/rows.rs`\n");
     let refused = done(&mut serve, &repo, &run);
     assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    let next = refused["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains("keep no file"), "{refused}");
+    assert!(
+        next.contains("Unchanged: `<a>`, `<b>`: <reason>"),
+        "{refused}"
+    );
 
     // Listed under ## Changed tests, the test is in the approval request.
     write_spec(
@@ -187,4 +205,97 @@ pub fn run_affected_tests_contract(bin: &Path) {
     let planned = done(&mut serve, &repo, &run);
     assert_ne!(planned["refusal"]["code"], "not-ready", "{planned}");
     assert_ne!(planned["step"], "plan", "{planned}");
+
+    run_hint_scope_and_tries(bin);
+}
+
+/// The hint skips std, common and short names, names every match at once, accepts one
+/// `Unchanged:` line for several files, and adds no try while it names a new file.
+fn run_hint_scope_and_tries(bin: &Path) {
+    let mut extra = vec![
+        (
+            "tests/writer.rs".to_string(),
+            "#[test]\nfn writer() {\n    let _ = \"LegacyWriter\";\n}\n".to_string(),
+        ),
+        (
+            "tests/std_only.rs".to_string(),
+            "#[test]\nfn std_only() {\n    let _ = (\"serde_json\", \"symlink_metadata\");\n}\n"
+                .to_string(),
+        ),
+        (
+            "tests/short.rs".to_string(),
+            "#[test]\nfn short() {\n    let _ = (\"--mode\", \"state\");\n}\n".to_string(),
+        ),
+    ];
+    for n in 0..=10 {
+        extra.push((
+            format!("tests/shared_{n}.rs"),
+            "#[test]\nfn shared() {\n    let _ = \"shared_store\";\n}\n".to_string(),
+        ));
+    }
+    let (repo, mut serve, run, _stub) = start_with(bin, &extra);
+    let text = SPEC.replace(
+        "Rows always use the new layout.",
+        "Rows always use the new layout. Also drop `LegacyWriter`, `serde_json`, `std::fs::symlink_metadata`, `shared_store`, `--mode` and `--state`.",
+    );
+    let flail = |serve: &mut Serve| ask(serve, "status", json!({}))["flail"]["count"].clone();
+
+    // One refusal names both real matches. It adds no try, as each file is new.
+    write_spec_text(&repo, &run, &text, "", "");
+    let refused = done(&mut serve, &repo, &run);
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    let message = refused["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("\n`tests/rows.rs` holds `legacy-rows`."),
+        "{refused}"
+    );
+    assert!(
+        message.contains("\n`tests/writer.rs` holds `LegacyWriter`."),
+        "{refused}"
+    );
+    for skipped in ["std_only", "short", "shared_"] {
+        assert!(!message.contains(skipped), "{refused}");
+    }
+    let next = refused["refusal"]["next"].as_str().unwrap();
+    assert!(
+        next.contains("Too many tests hold `shared_store`"),
+        "{refused}"
+    );
+    assert_eq!(flail(&mut serve), 0, "{refused}");
+
+    // The same file again, with nothing new, counts as usual.
+    write_spec_text(
+        &repo,
+        &run,
+        &text,
+        "",
+        "- Unchanged: `tests/rows.rs`: It checks the old helper, which stays.\n",
+    );
+    let refused = done(&mut serve, &repo, &run);
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    let message = refused["refusal"]["message"].as_str().unwrap();
+    assert!(!message.contains("tests/rows.rs"), "{refused}");
+    assert!(message.contains("`tests/writer.rs`"), "{refused}");
+    assert_eq!(flail(&mut serve), 1, "{refused}");
+
+    // One `Unchanged:` line keeps both files. The ## Changed tests entry asks for approval.
+    write_spec_text(
+        &repo,
+        &run,
+        &text,
+        "\n## Changed tests\n- `tests/short.rs`: The mode flag goes.\n",
+        "- Unchanged: `tests/rows.rs` and `tests/writer.rs`: They check helpers that stay.\n",
+    );
+    let planned = done(&mut serve, &repo, &run);
+    assert_ne!(planned["refusal"]["code"], "not-ready", "{planned}");
+    assert_ne!(planned["step"], "plan", "{planned}");
+
+    // The approval request names the names that the hint did not check.
+    assert_eq!(planned["step"], "plan-approval", "{planned}");
+    assert!(
+        planned
+            .to_string()
+            .contains("The existing-tests hint did not check `shared_store`"),
+        "{planned}"
+    );
 }

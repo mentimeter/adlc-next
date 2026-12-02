@@ -553,15 +553,25 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
   - A file path gives its file stem. A path that is a test file gives no name.
   - A flag such as `--legacy-rows` gives the name without its dashes.
   - Other names must look like code: they hold `_`, `-`, a digit, or a capital letter after the first character.
-  - A name has at least 4 characters. The search uses the first 32 names.
-  - A name from the stop list is not searched: `json`, `session`, `schema`, `contract`, `test`, `run` and `step`, in
-    any letter case. A test file that holds only such words is not a hint. A longer name such as `json_out` is
-    still searched.
+  - A name has at least 5 characters. The search uses the first 32 names.
+  - A name from the stop list is not searched, in any letter case. The stop list holds common words, such as `json`,
+    `session`, `schema`, `contract`, `state` and `config`. It also holds standard-library and common crate names,
+    such as `serde_json`, `symlink_metadata` and `HashMap`.
+    [`affected_tests.rs`](../crates/adlc-core/src/affected_tests.rs) holds the full lists. A longer name such as `json_out` is still searched.
+  - A span that starts with `std::`, `core::` or `alloc::` gives no name.
 - The core searches the test files committed at `HEAD` for each name as literal text. It skips `.adlc/`.
-- It refuses the step when a found file is neither listed under `## Changed tests` nor kept under `### Test plan` as
-  ``Unchanged: `<test file>`: <reason>``. A kept line needs a reason.
-- The refusal names at most 20 files, each with one name that it uses. When the search stops early, the next
-  action says so and asks the planner to read the other tests too.
+- A name that more than 10 test files hold is too common to be a hint. It finds no file.
+  - When the step is refused, the next action names each such name.
+  - The plan approval request names each such name too, so the owner sees what the hint did not check.
+- It refuses the step when a found file is neither listed under `## Changed tests` nor kept under `### Test plan`.
+  - A kept file has the form ``Unchanged: `<test file>`: <reason>``. A kept line needs a reason.
+  - One line can keep several files: ``Unchanged: `<a>`, `<b>` and `<c>`: <reason>``. Commas, `and` or spaces
+    separate the files.
+- The refusal names every such file, one line each, with each name that it holds.
+- The next action names the `Unchanged:` lines of `### Test plan` that keep no file, with the expected form.
+- When the spec names more than 32 names, the next action asks the planner to read the other tests too.
+- A hint refusal adds no try when it names a test file that no earlier hint refusal at this step named. See the tries
+  rules in §6.
 
 The check of changed tests before each checked step (§6) is the safety net. A listed change needs no new question. An
 unlisted change stops the run.
@@ -592,7 +602,8 @@ the packs in use and says that new tests go only there.
 
 - Under `### Test plan`, the planner names each new test file as ``Test: `<path>` ``.
 - At `plan`, `questions` and `plan-approval`, the core refuses each such path that matches no pack's `testFiles`
-  globs. The refusal's next action names the allowed globs.
+  globs. The refusal's next action names the allowed globs. It also says that an existing file with unit tests, such
+  as a `#[cfg(test)]` module, goes under `## Changed tests` with a reason instead.
 - The core does not add a refused path to the run's scope. The planner moves the test to an allowed file.
 
 For example, a Rust crate with inline tests in `src/lib.rs` puts new tests in a `src/tests.rs` child module.
@@ -3380,8 +3391,9 @@ network or a model. When its answer is not ready within 50 ms, it prints nothing
 
 #### Disable, enable or uninstall
 
-These commands take no arguments, `--session` or `--run`, except `enable --project`. Extra arguments are a usage
-error.
+These commands take no arguments, `--session` or `--run`, except `enable --project` and
+`enable --only claude-code|opencode`. Extra arguments are a usage error, and so is `--only opencode` with
+`--project`.
 
 `adlc-next disable` removes the OpenCode `adlc-next` plugin files and the `adlc-next-report-issue` and
 `adlc-next-user-config` skills. It records the disabled state in `adlc-next.disabled` in the OpenCode config folder and
@@ -3404,6 +3416,8 @@ These commands also handle the [Claude Code adapter](#the-claude-code-adapter). 
 |---|---|
 | `enable` | Writes the adapter files. Merges the adapter's hooks into the user's `settings.json`, and its MCP server into the user's Claude Code config file. Skips Claude Code when its folder does not exist. |
 | `enable --project` | Also merges the hooks into `.claude/settings.json` of the current repository. Creates the folder for the adapter files when needed. |
+| `enable --only claude-code` | Does the Claude Code part only, and creates the Claude Code folder when it does not exist. Reads no OpenCode folder, and leaves the OpenCode plugin, its skills and the disabled marker as they are. Prints `opencode: skipped (--only claude-code)`. |
+| `enable --only opencode` | Does the OpenCode part only, and leaves the Claude Code files as they are. Prints `claude-code: skipped (--only opencode)`. |
 | `disable`, `uninstall` | Removes the adapter's hook entries from the user's `settings.json`, and from `.claude/settings.json` and `.claude/settings.local.json` of the current repository. Removes the adapter's MCP server from the user's config file. Then removes the adapter files. |
 
 A hook entry is the adapter's when its command is exactly a command of
@@ -6892,6 +6906,11 @@ A plan-rules refusal can add no try. A **plan-rules refusal** is a `not-ready` r
 - A refusal that adds no try still starts a new nudge count and is saved for the turn-end rule below.
 - `retry` and a passed step clear the fingerprints and the free count.
 
+An existing-tests hint refusal (§4, "Changed tests") adds no try when it names a test file that no earlier hint
+refusal at this step named since the last `retry`. It has no limit of 3. A hint refusal that names only files seen
+before counts as usual, so a planner that ignores the hint still reaches the handover. The pinning test is
+`affected_tests_contract` in [`affected_tests_contract.rs`](../crates/adlc-conformance/tests/affected_tests_contract.rs).
+
 The question text for a handover is for the owner. It holds no instructions for the agent and no word counts:
 
 1. One short sentence: the step and why it stopped.
@@ -8703,6 +8722,47 @@ The line is one of:
   `adlc-next` for an event but cannot run it.
 - `claude-code-hooks: missing: <Claude Code events> in <files>. Fix: …` otherwise.
 
+Doctor names the harness whose shell runs it, in one `harness:` line after the `claude-code-hooks:` line. The line
+does not fail doctor.
+
+| Line | When |
+|---|---|
+| `harness: claude-code (CLAUDECODE is set)` | `CLAUDECODE` is set and is not `0`. |
+| `harness: openchamber (OPENCHAMBER_RUNTIME is set)` | Otherwise, `OPENCHAMBER_RUNTIME` is set. |
+| `harness: opencode (OPENCODE is set)` | Otherwise, `OPENCODE` is set. |
+| `harness: none detected (…)` | None of these is set. |
+
+When the harness is Claude Code, the `gateway` fix and the `gh-auth` fix name "the shell or app that starts Claude
+Code". Otherwise they name OpenCode.
+
+When the harness is Claude Code, doctor then prints one `claude-code-session:` line. It checks the session-start
+record of the current session. The line does not fail doctor, and doctor never writes a record.
+
+- The current session is `ADLC_NEXT_SESSION`, or `CLAUDE_CODE_SESSION_ID` when that is unset.
+- `claude-code-session: ok (session `<id>`)` when the record of that session exists and is valid.
+- `claude-code-session: missing: this shell has no ADLC_NEXT_SESSION, …. Fix: …` when neither variable is set.
+- `claude-code-session: missing: the adlc-next session-start hook did not record session `<id>`, …. Fix: …` when
+  the record does not exist.
+- `claude-code-session: missing: the session-start record of session `<id>` is unusable: …. Fix: …` when the file
+  is not a valid record.
+- `claude-code-session: skipped: no Git repository here, …` outside a repository.
+
+The fix says that a person runs `adlc-next enable` before the session starts and then starts a new session. In a
+cloud session, the environment's setup script installs the binary and runs `adlc-next enable --only claude-code`.
+
+When the command line runs `start` or `next` in a Claude Code shell without `ADLC_NEXT_HARNESS`, the reply says why
+the harness is unknown. This happens when the session-start hook did not run in the session.
+
+- An `ok` reply gets `harnessUnknown`, an object with `reason` and `next`. The reason says that the session-start
+  hook did not run. The next action says to act as each role or start a subagent, and to ask the person to run
+  doctor.
+- The `agent` entry of `dispatch.unmapped`, when there is one, takes the same `reason` and `next`.
+- A refusal, and a reply outside Claude Code, have no `harnessUnknown`.
+
+The `harness:` line, the `claude-code-session:` line and `harnessUnknown` only inform. The agent's shell can set
+`CLAUDECODE`, `OPENCODE`, `OPENCHAMBER_RUNTIME` and `CLAUDE_CODE_SESSION_ID`. So no gate, guard, grant, eval check or
+step decision reads these variables, and none of them changes what the core allows.
+
 #### Chat approval
 
 `approvalPrompt` means that the adapter gives every completed `question` call to `adlc-next approve --chat`. The call
@@ -9056,12 +9116,15 @@ The core denies these forms:
   The writing programs are `cp`, `mv`, `install`, `ln`, `tee`, `dd`, `curl`, `wget`, `tar`, `bsdtar`, `unzip`,
   `rsync`, `scp`, `gh`, `ditto`, `rename`, `truncate`, `sponge`, `sed`, `perl`, `patch`, `rm`, `unlink`, `chmod` and
   `cargo`. `~/`, `$HOME/` and `${HOME}/` count as the home folder, quoted or not. After a `cd` or `pushd`, a
-  writing program that names `adlc-next` or the folder below the home folder counts too. Running the core by its
-  path stays allowed.
+  writing program counts too when the command names the folder below the home folder, or a word whose last part is
+  `adlc-next` or the executable's file name. The folder that `cd` or `pushd` names is not such a word. So a
+  repository folder or a run folder whose path contains `adlc-next` does not count. Running the core by its path
+  stays allowed.
 - A named write to the executable's folder, when that folder is inside the working tree, or inside the main working
   tree of a linked worktree.
-- An `adlc-next` command with a dynamic verb, and a command that names `adlc-next` and `update` that the guard cannot
-  read.
+- An `adlc-next` command with a dynamic verb or a dynamic global option value before the verb, and a command that
+  names `adlc-next` and `update` that the guard cannot read. A literal verb other than `update` with dynamic
+  arguments is not an update. In a run, "Arguments to `adlc-next`" still denies it.
 
 Rules for the denials:
 
@@ -9078,7 +9141,8 @@ The guard denies a dynamic verb, a substitution, or an ambiguous global option v
 still apply.
 
 - For a verb not on the read-only list, the guard denies any non-literal argument. This includes an inherited
-  variable, and a variable with a known value.
+  variable, and a variable with a known value. The denial says "Cannot establish that this adlc-next command avoids
+  a reserved action." For the literal verb `update`, it says "Updating adlc-next is reserved for the owner."
 - Only the early-exit `help`, `--help`, `-h`, `--version` and `-V` options allow simple variable arguments. The
   variable must have no recorded value or an unknown value.
 - Known values that name a reserved action or signing text stay denied.
@@ -9199,7 +9263,8 @@ reads. A proven line is a read in every step. The proof accepts only these forms
 
 - commands joined by `;`, newlines, `&&`, `||`, `|` and `|&`;
 - a command whose program is a literal, unquoted name from the read-only list: `cat`, `grep`, `ls`, `head`, `tail`,
-  `wc`, `echo`, `printf`, `pwd`, `true`, `test`, `[` and `diff`;
+  `wc`, `echo`, `printf`, `pwd`, `true`, `test`, `[`, `diff` and `cut`;
+- a read form of `date` or `sed` ("Read forms"), with literal arguments;
 - a command made only of assignments, such as `f=$(ls)`;
 - `for NAME in WORDS; do LIST; done`, with a separator before `do`;
 - `$NAME`, `${NAME}`, special parameters such as `$?`, and `$(LIST)` in words, also inside double quotes;
@@ -9218,14 +9283,44 @@ The same rules apply to the commands inside each substitution and loop body. The
 - The working folder must resolve to the repository root.
 
 A line that the proof refuses keeps the rule for unknown commands. The signing check runs before the proof. The
-planning steps keep their own rule, which refuses assignments ("Planning steps"). The `tool-before.read-only-*`
-vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
+planning steps accept a proven line only when it has no assignment and no `for` loop ("Planning steps"). The
+`tool-before.read-only-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin
+this rule.
+
+#### Read forms
+
+Some programs only read in some forms. The guard treats these forms like the read-only list, in every step:
+
+| Program | Read form |
+| --- | --- |
+| `date` | Only a `+FORMAT` operand and these options: `-u`, `--utc`, `--universal`, `-R`, `--rfc-email`, `-I`, `-I` or `--iso-8601` with `=date`, `hours`, `minutes`, `seconds` or `ns`, `--rfc-3339=` with `date`, `seconds` or `ns`, and `-d`, `--date`, `-r` or `--reference` with a value. |
+| `sed` | `sed -n LINESp FILE…`, where `LINES` is `N`, `$`, `N,M` or `N,$`. `--quiet` and `--silent` may replace `-n`. No file may start with `-`. |
+
+- Every argument must be literal.
+- `date -s`, `date --set` and a bare `date` operand set the clock. They are not read forms.
+- Other `sed` scripts, such as `w`, `e` and `s///`, are not read forms. Outside the planning steps, `sed` keeps its
+  own rule.
+- A form that is not a read form keeps the rule for unknown commands.
+- The `tool-before.read-form-*` vectors pin these forms.
+
+#### `git fetch`
+
+`git fetch` changes no tracked file, but it writes refs and `FETCH_HEAD` under `.git`. So it is a write, not a read.
+
+- A narrow step, or a step with frozen files, denies it. The denial says "`git fetch` writes refs and `FETCH_HEAD`
+  under `.git`", and names the step's write limit.
+- The next action asks the owner to run `git fetch` in their terminal.
+- In `questions` and `plan-approval`, the denial of "Planning steps" comes first.
+- A fetch into `refs/adlc/` gets the signing denial.
+- The `tool-before.git-fetch-*` vectors pin this rule.
 
 #### Planning steps
 
 In `questions` and `plan-approval`, shell calls may run only programs from the core's read-only list. The scoped
 commit forms are the exception.
 
+- Programs from the read-only list and the read forms ("Read forms") may run. So may a line that "Read-only
+  substitutions and loops" proves, when it has no assignment and no `for` loop.
 - Known read-only Git commands may run. For `git worktree`, only `list` is read-only. `git branch --show-current`
   and `git branch --list` are read-only too. Git can run configured helpers even for inspection, so this is not a
   sandbox.
@@ -9394,8 +9489,9 @@ The signing check accepts these limits. The limit vectors live in
 `gh pr view`, `list`, `status`, `diff` and `checks` have no known local writes in any step. `gh issue view`, `list`
 and `status` have none either. A `gh api` read of one issue or pull request has none either.
 
-- A `gh api` read names exactly one endpoint: `repos/OWNER/REPO/issues/N`, `repos/OWNER/REPO/pulls/N`, or one of
-  them followed by `/comments`.
+- A `gh api` read names exactly one endpoint: `repos/OWNER/REPO/issues/N` or `repos/OWNER/REPO/pulls/N`. One of
+  these parts may follow: `/comments`, `/events` or `/timeline`, and for a pull request also `/files` or
+  `/commits`.
   - `OWNER` and `REPO` are plain names of letters, digits, `.`, `_` and `-`, or the `{owner}` and `{repo}`
     placeholders. `N` is digits. One leading `/` is accepted.
   - A query, a fragment, an escape such as `%2F`, a dot segment, a full URL and `graphql` stay unknown.

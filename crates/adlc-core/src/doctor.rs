@@ -314,8 +314,9 @@ fn github_line(env: &impl Fn(&str) -> Option<String>, access: &GitHubAccess) -> 
                 )
             } else if let Some(xdg) = xdg {
                 format!(
-                    "{failure}; gh reads its login from $XDG_CONFIG_HOME/gh ({}) and is not signed in there. Fix: gh auth login, or set GH_CONFIG_DIR to the folder that holds your gh login (often ~/.config/gh) in the shell or app that starts OpenCode",
-                    Path::new(&xdg).join("gh").display()
+                    "{failure}; gh reads its login from $XDG_CONFIG_HOME/gh ({}) and is not signed in there. Fix: gh auth login, or set GH_CONFIG_DIR to the folder that holds your gh login (often ~/.config/gh) in the shell or app that starts {}",
+                    Path::new(&xdg).join("gh").display(),
+                    harness_in_use(env).app()
                 )
             } else {
                 format!("{failure}. Fix: gh auth login, or set GH_TOKEN")
@@ -341,6 +342,48 @@ fn github_line(env: &impl Fn(&str) -> Option<String>, access: &GitHubAccess) -> 
     }
 }
 
+/// The agent harness whose shell runs doctor, from the variables that each harness sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HarnessInUse {
+    ClaudeCode,
+    OpenChamber,
+    OpenCode,
+    None,
+}
+
+impl HarnessInUse {
+    /// The app that a fix names: the app that starts the agent.
+    pub fn app(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "Claude Code",
+            Self::OpenChamber | Self::OpenCode | Self::None => "OpenCode",
+        }
+    }
+
+    /// Doctor's `harness` line.
+    pub fn line(self) -> String {
+        match self {
+            Self::ClaudeCode => "harness: claude-code (CLAUDECODE is set)".into(),
+            Self::OpenChamber => "harness: openchamber (OPENCHAMBER_RUNTIME is set)".into(),
+            Self::OpenCode => "harness: opencode (OPENCODE is set)".into(),
+            Self::None => "harness: none detected (no CLAUDECODE, OPENCODE or OPENCHAMBER_RUNTIME in this shell)".into(),
+        }
+    }
+}
+
+pub fn harness_in_use(env: impl Fn(&str) -> Option<String>) -> HarnessInUse {
+    let present = |name: &str| env(name).is_some_and(|value| !value.is_empty());
+    if crate::claude_code::inside_claude_code(&|name| env(name)) {
+        HarnessInUse::ClaudeCode
+    } else if present("OPENCHAMBER_RUNTIME") {
+        HarnessInUse::OpenChamber
+    } else if present("OPENCODE") {
+        HarnessInUse::OpenCode
+    } else {
+        HarnessInUse::None
+    }
+}
+
 pub fn prerequisite_checks(
     env: impl Fn(&str) -> Option<String>,
     command: impl Fn(&str, &[&str]) -> Option<String>,
@@ -354,6 +397,10 @@ pub fn prerequisite_checks(
             None | Some("openpgp" | "ssh")
         );
     let gateway = env("AI_GATEWAY_API_KEY").is_some_and(|value| !value.trim().is_empty());
+    let gateway_fix = format!(
+        "set AI_GATEWAY_API_KEY in the shell or app that starts {}",
+        harness_in_use(&env).app()
+    );
     let mut lines = [
         (
             "git-signing",
@@ -365,7 +412,7 @@ pub fn prerequisite_checks(
             "gateway",
             gateway,
             "AI_GATEWAY_API_KEY is not set",
-            "set AI_GATEWAY_API_KEY in the shell or app that starts OpenCode",
+            gateway_fix.as_str(),
         ),
     ]
     .into_iter()
@@ -1040,10 +1087,31 @@ fn remove_integration(config: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// One adapter, for `enable --only`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Adapter {
+    ClaudeCode,
+    OpenCode,
+}
+
+impl Adapter {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "claude-code" => Some(Self::ClaudeCode),
+            "opencode" => Some(Self::OpenCode),
+            _ => None,
+        }
+    }
+}
+
 /// Change the user-level integration, without touching run data. `project` asks `enable` to
-/// also add the Claude Code hooks to the repository's `.claude/settings.json`.
-pub fn lifecycle(verb: &str, project: bool, out: &mut impl Write) -> i32 {
+/// also add the Claude Code hooks to the repository's `.claude/settings.json`. `only` limits
+/// `enable` to one adapter.
+pub fn lifecycle(verb: &str, project: bool, only: Option<Adapter>, out: &mut impl Write) -> i32 {
     let result = (|| -> io::Result<()> {
+        if only == Some(Adapter::ClaudeCode) {
+            return enable_claude_code_only(project, out);
+        }
         let claude = crate::claude_install::target(|name| std::env::var(name).ok())
             .map_err(io::Error::other)?;
         let top = std::env::current_dir()
@@ -1123,7 +1191,12 @@ pub fn lifecycle(verb: &str, project: bool, out: &mut impl Write) -> i32 {
                 )?;
                 writeln!(out, "plugin-binary: {} (pinned)", pin.display())?;
                 let project = if project { top.as_deref() } else { None };
-                claude_changed = crate::claude_install::enable(&claude, project, out)?;
+                claude_changed = if only == Some(Adapter::OpenCode) {
+                    writeln!(out, "claude-code: skipped (--only opencode)")?;
+                    false
+                } else {
+                    crate::claude_install::enable(&claude, project, out)?
+                };
                 writeln!(out, "ADLC Next integration enabled.")?;
             }
             "uninstall" => {
@@ -1164,6 +1237,44 @@ pub fn lifecycle(verb: &str, project: bool, out: &mut impl Write) -> i32 {
             1
         }
     }
+}
+
+/// `enable --only claude-code`: the Claude Code adapter alone. It reads no OpenCode folder
+/// and leaves the OpenCode plugin, its skills and the disabled marker as they are.
+fn enable_claude_code_only(project: bool, out: &mut impl Write) -> io::Result<()> {
+    let claude =
+        crate::claude_install::target(|name| std::env::var(name).ok()).map_err(io::Error::other)?;
+    let top = if project {
+        let top = std::env::current_dir()
+            .ok()
+            .and_then(|cwd| crate::git::discover(&cwd).ok())
+            .map(|repo| repo.top)
+            .ok_or_else(|| {
+                io::Error::other(
+                    "enable --project needs a Git repository. Run it inside the repository",
+                )
+            })?;
+        Some(top)
+    } else {
+        None
+    };
+    writeln!(out, "opencode: skipped (--only claude-code)")?;
+    // The person named Claude Code, so a missing folder is made, as before a first start.
+    std::fs::create_dir_all(&claude.dir).map_err(|e| {
+        io::Error::other(format!(
+            "Cannot make {}: {e}. Check that its parent folder is writable",
+            claude.dir.display()
+        ))
+    })?;
+    let changed = crate::claude_install::enable(&claude, top.as_deref(), out)?;
+    writeln!(out, "ADLC Next Claude Code adapter enabled.")?;
+    if changed {
+        writeln!(
+            out,
+            "Restart Claude Code for the hook change to take effect."
+        )?;
+    }
+    Ok(())
 }
 
 fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
@@ -1268,6 +1379,15 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
     };
     if let Some(line) = crate::claude_code::doctor_line(&claude_files, &var, &|path| path.is_file())
     {
+        writeln!(out, "{line}")?;
+    }
+    let env = |name: &str| std::env::var(name).ok();
+    writeln!(out, "{}", harness_in_use(env).line())?;
+    let common_dir = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| crate::git::discover(&cwd).ok())
+        .map(|repo| repo.common_dir);
+    if let Some(line) = crate::claude_code::session_line(&env, common_dir.as_deref()) {
         writeln!(out, "{line}")?;
     }
     // scratch: allow: doctor reads the real temporary folder and makes no folder

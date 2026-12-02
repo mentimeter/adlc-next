@@ -553,6 +553,8 @@ fn writes_to_the_core_by_home_folder_and_by_other_writers_are_denied() {
         "cd ~ && cp /tmp/x .local/bin/adlc-next",
         "cd; cp /tmp/x .local/bin/",
         "cd \"$HOME\" && mv /tmp/x .local/bin/a",
+        "cd /somewhere && cp /tmp/x ./adlc-next",
+        "cd /somewhere && sed -i s/a/b/ 'adlc-next'",
     ] {
         assert!(super::writes_core(command, &paths, Some(home)), "{command}");
     }
@@ -562,6 +564,11 @@ fn writes_to_the_core_by_home_folder_and_by_other_writers_are_denied() {
         "~/.local/bin/adlc-next status > status.txt",
         "cp a b",
         "ls ~/.local/bin",
+        // A repository folder or a run folder that only contains the name is not the core.
+        "cd /home/owner/work/adlc-next && sed -n 10,20p docs/contract.md",
+        "cd /home/owner/work/adlc-next && sed -i s/a/b/ .git/adlc-next/runs/T-x/notes.md",
+        "cd /home/owner/work/adlc-next && gh api repos/o/adlc-next/pulls/3/files",
+        "cd adlc-next; cp a b",
     ] {
         assert!(
             !super::writes_core(command, &paths, Some(home)),
