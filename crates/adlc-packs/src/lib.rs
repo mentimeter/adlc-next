@@ -147,6 +147,11 @@ impl PackError {
         }
     }
 
+    /// A refusal of a config, for readers of the run base outside this crate.
+    pub fn config(message: impl Into<String>, next: impl Into<String>) -> Self {
+        Self::new(message, next)
+    }
+
     pub fn with_cause(mut self, cause: &'static str) -> Self {
         self.cause = Some(cause);
         self
