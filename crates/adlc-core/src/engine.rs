@@ -555,7 +555,11 @@ impl Engine {
         }
         if op == "confirm" {
             if self.eval.is_some() {
-                return Err(crate::approve::eval_refusal());
+                return Err(if obj.get("kind").and_then(Value::as_str) == Some("stop") {
+                    crate::approve::eval_stop_refusal()
+                } else {
+                    crate::approve::eval_refusal()
+                });
             }
             match obj.get("parentSession") {
                 None | Some(Value::Null) => {}
@@ -2430,6 +2434,7 @@ impl Engine {
                 &self.machine_lock_dir,
                 &crate::machine_lock::holder(&run, open.id),
             )
+            .noting_in(&dir)
         });
         match (
             machine_lock.as_ref().and_then(|slot| slot.waits_for()),
@@ -5352,12 +5357,59 @@ mod tests {
             );
             let text = text.expect("the frame says what the run waits for");
             assert!(text.contains("Run T-other at mutation holds it"), "{text}");
+            // The dashboard reads the wait from a note in the run folder.
+            let run_dir = state::run_dir(
+                &crate::git::discover(&repo).unwrap().common_dir,
+                started["run"].as_str().unwrap(),
+            );
+            let note = (0..200)
+                .find_map(|_| {
+                    crate::machine_lock::waiting(&run_dir, now_millis()).or_else(|| {
+                        std::thread::sleep(Duration::from_millis(25));
+                        None
+                    })
+                })
+                .expect("the waiting run left a note");
+            assert!(note.1.contains("Run T-other at mutation"), "{note:?}");
             // The release marker: the other run's step ends.
             drop(holder);
-            done.join().unwrap()
+            let reply = done.join().unwrap();
+            assert!(
+                crate::machine_lock::waiting(&run_dir, now_millis()).is_none(),
+                "the note outlived the wait"
+            );
+            reply
         });
         assert_eq!(reply["ok"], true, "{reply}");
         assert!(waiting.try_recv().is_err(), "a second work frame followed");
+        // The wait is its own phase and the check phase does not count it.
+        let status = ask(&engine, "status", json!({}));
+        let log = std::fs::read_to_string(
+            state::run_dir(
+                &crate::git::discover(&repo).unwrap().common_dir,
+                started["run"].as_str().unwrap(),
+            )
+            .join("log.jsonl"),
+        )
+        .unwrap();
+        let done_line: Value = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|entry| entry["request"]["op"] == "done")
+            .unwrap();
+        let wait = done_line["phases"]["machine-wait"].as_u64().unwrap();
+        assert!(wait > 0, "{done_line}");
+        assert!(
+            done_line["phases"]["check"].as_u64().unwrap_or(0) + wait
+                <= done_line["ms"].as_u64().unwrap(),
+            "{done_line}"
+        );
+        assert_eq!(status["timing"]["build"]["machineWaitMs"], wait, "{status}");
+        assert!(
+            status["timing"]["build"]["coreMs"].as_u64().unwrap()
+                <= done_line["ms"].as_u64().unwrap() - wait + 1_000,
+            "{status}"
+        );
         // The lock is free again after the step.
         drop(
             crate::machine_lock::acquire(&locks, "T-next at build", Duration::ZERO, &mut |_| {

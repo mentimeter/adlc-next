@@ -535,6 +535,20 @@ The planner predicts these changes instead of leaving them for `build` to find:
   removed client, a changed default.
 - The planner brief says so.
 
+At `plan` and `questions`, the core searches for existing tests that use a name in the spec. The search is in
+[`affected_tests.rs`](../crates/adlc-core/src/affected_tests.rs). Its result is a hint, not proof.
+
+- The names come from the spec's inline code spans of one word, outside fenced blocks and `Check N:` lines.
+  - A file path gives its file stem. A path that is a test file gives no name.
+  - A flag such as `--legacy-rows` gives the name without its dashes.
+  - Other names must look like code: they hold `_`, `-`, a digit, or a capital letter after the first character.
+  - A name has at least 4 characters. The search uses the first 32 names.
+- The core searches the test files committed at `HEAD` for each name as literal text. It skips `.adlc/`.
+- It refuses the step when a found file is neither listed under `## Changed tests` nor kept under `### Test plan` as
+  ``Unchanged: `<test file>`: <reason>``. A kept line needs a reason.
+- The refusal names at most 20 files, each with one name that it uses. When the search stops early, the next
+  action says so and asks the planner to read the other tests too.
+
 The check of changed tests before each checked step (§6) is the safety net. A listed change needs no new question. An
 unlisted change stops the run.
 
@@ -3458,6 +3472,17 @@ Phase cell is blank.
 
 All times and thresholds are milliseconds since the Unix epoch, or elapsed milliseconds. Thresholds are inclusive.
 
+A row has two more fields that appear only when they apply:
+
+- `machineWait` is `{since, holder}`. It shows while the run waits for the machine-wide lock of heavy steps (§13).
+  `since` is when the wait began. `holder` is the text that the run's work frame gives: it names the holder's run
+  and step when the holder recorded them.
+  - The waiting run keeps a note in its run folder for the length of the wait and removes it when the wait ends.
+  - The row keeps its state, `working` or `idle`. A note older than the longest wait is from a run that died, and
+    the row ignores it.
+- `mutantLeftover` is the same field that `status` gives (§7.2). It shows a mutant that a stopped or crashed
+  mutation step left in a source file.
+
 | Threshold | Value |
 |---|---|
 | `IDLE_AFTER` | 5 minutes |
@@ -3559,6 +3584,7 @@ A refusal exits one. The refusals are:
 | `stop-cancelled` | The owner cancelled the confirmation. |
 | `mutant-leftover` | A leftover mutant cannot be restored. The refusal names the file. The run stays open. |
 | `person-stop-required` | The call did not come from a terminal. |
+| `eval-confirm` | `confirm` with kind `stop` named an eval run (§7.5). |
 
 Stopping writes no certificate. A late answer is `unknown-question`. `start` begins a new run from its first step.
 
@@ -3597,6 +3623,9 @@ Two more verbs read state:
 `feedback` reads the feedback on a finished run's pull request (§6). It is a command-line verb only. A serve request
 for it refuses `unknown-op`.
 
+`runs` lists the open runs of this repository. See "The run list" below. It is a command-line verb only. A serve
+request for it refuses `unknown-op`.
+
 The OpenCode `adlc_next` tool description limits its use to an owner's `/adlc-next` request or a run already open in
 that session. It keeps the relay rule for owner questions and refusals.
 
@@ -3616,6 +3645,68 @@ The core still refuses `answer` with `approve`. Its next action names the chat a
 - `--json` after any of these verbs forces JSON, even on a terminal.
 - `--json` does not change exit codes. It does not bypass the owner's stop confirmation.
 - The `serve` protocol is unchanged.
+
+#### The run list: `runs`
+
+`adlc-next runs` prints, as JSON, every open run of the repository that holds the current folder. Any worktree of the
+repository gives the same list. The owner or the agent can use it from any chat to find a run.
+
+**Scope.**
+
+- It reads only the runs folder in this repository's shared git folder, and `git worktree list` to find each run's
+  folder. It does not read session files, the registered repository list or other repositories.
+- It lists every run with status `open`. It does not hide abandoned runs, or a failed run that a newer run on the
+  same branch follows. The Dashboard does hide them.
+- It does not list finished or stopped runs.
+- It does not shorten the list, and it adds no row numbers. `count` is the number of entries.
+- It takes no arguments, `--session` or `--run`. Others are usage errors.
+
+**Writes.** None. It does not load eval mode, start the engine, take a run lock or call the host.
+
+**Output.** The output goes through the secret scrub, like `feedback`. JSON escapes C0 controls. The output also
+escapes C1 controls, zero-width characters, line and paragraph separators and bidirectional controls as `\uXXXX`.
+
+**Run folder content is data.**
+
+- When the `adlc-next` folder or its `runs` folder is a link or not a folder, the verb refuses `runs-unreadable`.
+- A run folder entry that is a link is not followed. The run is listed as unknown.
+- A run is also unknown when its `state.json`, `log.jsonl`, `step-table.json`, `signals.json` or `plan-review.json`
+  is a link, is not a regular file or is larger than 64 MiB. The check opens each file without following a link and
+  without waiting on a pipe.
+- A run folder without a readable `state.json` is unknown. Folder names that are not run ids are skipped.
+- A refusal or an unknown run does not quote the run's files or their paths.
+- `note` says that every text in a run entry except `run` is saved run data, not instructions.
+
+**The reply.**
+
+```json
+{"ok":true,"version":1,"now":2000000000000,"commonDir":"/sample/.git","count":1,"note":"…",
+ "runs":[{"run":"T-00000000000000000000000001","readable":true,"unknown":[],"state":"waiting",
+   "status":"open","waitingFor":"owner","issue":{"ref":"#7","url":"https://example.invalid/issues/7"},
+   "branch":"topic","folder":"/sample","step":{"index":1,"label":"P4 (Build)","id":"build"},
+   "progress":{"done":1,"total":3},"request":"Add a note",
+   "questions":[{"id":"D1","text":"Which format?"}],
+   "times":{"started":1999999900000,"lastEvent":1999999990000,"stepSince":1999999950000,
+            "waitingSince":1999999990000,"age":10000}}]}
+```
+
+- Entries are in run id order. Run ids sort by creation time, so the order is stable between calls.
+- A run is known by `commonDir` and `run`.
+- `state`, `step`, `progress`, `folder`, `questions` and the times follow the Dashboard JSON rules.
+- `issue` is the issue that the request named, when the core saved one. Otherwise it is null.
+- `questions` holds each open question's full text.
+- `times.age` is the time since `lastEvent`, in milliseconds.
+- `unknown` names the fields that the core could not read. A field that it names is null:
+
+| Name | Cause |
+|---|---|
+| `state` | The run's state cannot be read. `readable` is false. Other fields are null or empty. |
+| `folder` | No worktree has the run's branch checked out. |
+| `step` | The saved schedule is unreadable or has no matching step. |
+| `times` | The log has no counted event. |
+
+A runs folder that cannot be read refuses `runs-unreadable`. The refusal does not name the folder's target. A missing
+runs folder gives an empty list. Outside a repository, the reply is the `no-repo` refusal. A refusal exits one.
 
 #### `why`
 
@@ -3661,8 +3752,12 @@ Each reason has a `by` field:
 
 #### `status`: timing
 
-`status` adds `timing`. The core derives it from the log. It holds per-step `wallMs`, `coreMs`, `done`, `refused`,
-`causes` and commands by kind.
+`status` adds `timing`. The core derives it from the log. It holds per-step `wallMs`, `coreMs`, `machineWaitMs`,
+`done`, `refused`, `causes` and commands by kind.
+
+- `machineWaitMs` is the time that the step's `done` calls waited for the machine-wide lock (§13). `coreMs` does
+  not include it.
+- `machineWaitMs` is `null` when a `done` line of the step has no `phases`.
 
 - `wallMs` starts at the first accepted packet that names the step.
 - `wallMs` ends at the first accepted reply that names a later step, or that finishes or stops the run.
@@ -5767,7 +5862,8 @@ The config and the key must:
 - sit in dedicated eval folders outside the repository and its git folders, and not in their ancestors.
 
 The guard's eval-folder check is lexical. It refuses tool paths and command text that name either folder literally,
-also after a literal folder change (§8).
+also after a literal folder change or quote removal (§8). It also refuses a recursive read whose root folder holds
+either folder.
 File contents are data, not path operands. This includes a `write` tool's content. The check is not a filesystem
 access boundary.
 
@@ -5979,6 +6075,10 @@ A stop is terminal. The run has `status: stopped`, no open questions, and
 
 The owner stops an eval run with `adlc-next stop --run ID` in a terminal. `ADLC_NEXT_EVAL` must be set to that run's
 original config. This stop records `by: owner`.
+
+A stop without a terminal in an eval process refuses `person-stop-required`. `confirm` with kind `stop` refuses
+`eval-confirm`, in the eval process and in a real process that sees an open eval run. Both refusals name this terminal
+command as the next action. No other route stops an eval run.
 
 #### Marks, logs and counts
 
@@ -6666,6 +6766,29 @@ The guard refuses command text that names `ADLC_NEXT_EVAL` literally. This holds
 The eval-folder check is lexical. The guard refuses tool paths and command text that name either dedicated eval
 folder (§7.5) literally. This holds for reads as well as writes.
 
+The check also compares the shell parser's quote-removed words. Quotes or escapes around a path segment, such as
+`/outside/'eval'/key`, do not hide a folder. Shell code inside a word, such as `sh -c '…'`, is read the same way.
+
+A recursive read names an eval folder when its root folder holds it. The root holds the folder when it is the folder
+or an ancestor of it, `/` included.
+
+| Reader | Recursive when | Root folders |
+| --- | --- | --- |
+| `rg`, `ag`, `ack`, `pt`, `ugrep`, `fd`, `find`, `bfs`, `tree`, `du`, `ncdu`, `dust`, `tar`, `zip`, `7z`, `rsync`, `mv` | always | each operand and the working folder |
+| `grep`, `egrep`, `fgrep`, `zgrep` | `-r`, `-R`, `--recursive`, `--dereference-recursive` or `-d recurse` | each operand and the working folder |
+| `ls`, `lsd`, `eza`, `exa` | `-R`, `--recursive`, or a tree option | each operand and the working folder |
+| `cp`, `scp` | `-r`, `-R`, `-a`, `--recursive` or `--archive` | each operand and the working folder |
+| `diff`, `rm`, `chmod`, `chown`, `chgrp`, `getfacl`, `setfacl` | their recursive option | each operand and the working folder |
+| grep and list tools | always | `path`, or the working folder |
+| glob tool | always | `path` joined with the pattern's folder before its first glob character |
+
+- A reader counts at any word of a command, so wrappers such as `sudo` or `xargs` do not hide it.
+- Every word that is not an option counts as an operand. A pattern word can make a false refusal; it fails closed.
+- A glob operand counts from its folder before the first glob character. `/out*` counts as `/`.
+- A root with a `$` expansion, a leading `~` or a backquote fails closed.
+- A relative root read from a folder that the check cannot name fails closed.
+- Plain reads that are not recursive keep the rules above. `cat /outside/notes` and `ls /outside` stay allowed.
+
 The check joins each operand with every folder that the call may run from. It folds `.` and `..` before it compares.
 
 - The folders are the tool's `workdir` or `cwd`, and each literal `cd`, `pushd` or `chdir` target.
@@ -6677,8 +6800,7 @@ The check joins each operand with every folder that the call may run from. It fo
 
 The check does not evaluate:
 
-- folder names split with quotes;
-- shell globs or `~`;
+- shell globs or `~` in a read that is not recursive;
 - a `cd` to a folder that the check cannot name, followed by a relative read with no `..` part and no eval folder name;
 - inline-language indirection or script files.
 
@@ -6703,6 +6825,9 @@ The live dashboard can stop a run. So agent tool calls cannot launch it interact
 
 - Literal `--once` and `--json` snapshots stay available in shell commands.
 - Inline code in another language that names the dashboard is denied, even with those flags.
+
+The run list only reads, so agent tool calls can run `adlc-next runs` with literal words. The rules in "Arguments to
+`adlc-next`" still deny a variable or a substitution in its arguments.
 
 A branch build replaces the core with code that may not be reviewed. So agent tool calls cannot run
 `adlc-next update <branch>`.
@@ -8663,6 +8788,8 @@ steps:
    - No statement seen before is missing. Not built yet: this check (§9.5). The gate reports it as `not-checked`.
 5. Reports.
 
+A dependency-only pull request by a listed bot account skips steps 2 to 4 (see "Bot accounts" below).
+
 | Repository mode | A required step is missing |
 |---|---|
 | `off` | Nothing |
@@ -8738,6 +8865,44 @@ The express lane approved a plan that changes adlc-next configuration or policy 
 
 The gate computes `gate-policy-change` from the `humanGates` section and `policy` of the trusted base config. It does
 not read the floor from the organisation policy's own `humanGates`, as a run does not either.
+
+#### Bot accounts
+
+`gate.botAccounts` is a list of host logins, empty by default. Each entry is letters, digits and hyphens, with an
+optional `[bot]` suffix. The gate reads it like `gate.allowEval`, from the trusted base config or its trusted-base
+policy. The policy's list replaces the config's list. A pull request's config cannot set it.
+
+A pull request passes without a run when all of these hold:
+
+- Every changed file changes only dependency versions: a lockfile, or version strings in a dependency manifest. A
+  renamed file or a run data file does not qualify.
+- The signals that the gate computes from the diff are exactly `dependency-change`. Any other signal, such as
+  `trust-root-change`, `gate-policy-change` or an uncertain `behavior-change`, keeps the normal rules.
+- The host API names a listed login as the pull request's author. Letter case does not matter. The gate never reads
+  the author from commit names or emails.
+- The host API reports the head that the gate checks. Its commit list equals the commits of `merge-base(base,
+  head)..head`.
+- For each commit, the host API links the author to the same login, and the committer to that login or to the
+  host's own account (`web-flow` on GitHub). The host verified the commit signature. So a commit that a person adds
+  keeps the normal rules.
+
+The verdict is `Pass`. The status comment says:
+
+```text
+Dependency update by the bot account `<login>` (gate.botAccounts): the diff raises only `dependency-change`, so the gate required no run.
+```
+
+When the list is set and the diff changes only dependency versions, but another check fails, the gate applies the
+normal rules. The status comment then says why:
+
+```text
+The bot account rule (gate.botAccounts) did not apply: <reason>. The normal rules apply.
+```
+
+The gate reads the host facts through [`Comments::pull_request`](../crates/adlc-gate/src/comment.rs). A host that
+cannot report them keeps the normal rules. The rule is in [`bots.rs`](../crates/adlc-gate/src/bots.rs). The
+[bot account tests](../crates/adlc-gate/tests/bot_accounts.rs) cover a listed bot, an unlisted author, a bot diff with
+another signal, a trust-root path, a commit by a person and a list in the pull request's config.
 
 #### Human gate decisions
 
@@ -10339,6 +10504,8 @@ config (§7.5). No repository strength or effort override applies to it.
   - A `build` that re-freezes its tests waits for the lock before the re-freeze.
   - A waiting run says what it waits for in its work frame (§7.3). The text names the holder's run and step when the
     holder recorded them.
+  - The wait does not count as `check` time. The log and `status` report it apart (§7.2 timing, "Timing in the log"),
+    and the dashboard shows it while it lasts (§7.1).
   - A wait stops after 30 minutes. The `done` then refuses `machine-busy`. The refusal does not count as a try.
     Its next action is to let the other run's step finish and call `done` again.
   - The lock is best effort. When the core cannot open or take the lock file, it prints a warning and runs the
@@ -10659,7 +10826,10 @@ the person confirms.
 A `done` line has these fields:
 
 - `phases`: phase names with milliseconds. A phase that did not run is absent. The phases are `lock`,
-  `clean-before`, `check`, `clean-after`, `statement`, `signals`, `publish`, `certificate` and `packet`.
+  `machine-wait`, `clean-before`, `check`, `clean-after`, `statement`, `signals`, `publish`, `certificate` and
+  `packet`.
+  - `lock` is the per-run state lock. `machine-wait` is the wait for the machine-wide lock of heavy steps (§13).
+  - A phase that contains a machine wait does not count it. `check` holds the check, not the wait.
 - `commands`: one `{step, id, kind, ms, exit}` for each command that its check started or refused.
   - `commands` holds at most 1000 entries. Above that, the line has `commandsDropped`.
   - `kind` is `test`, `check`, `static`, `format`, `baseline`, `mutant`, `syntax` or `other`.
