@@ -477,8 +477,18 @@ fn initialize(cwd: &Path) -> Result<Vec<String>, Refusal> {
     } else {
         ".adlc/config.json, commit it"
     };
+    // Probe like `start`: never run SSH. Only a refusal says anything here.
+    let remote = adlc_evidence::probe_publication(&repo.top, false)
+        .ok()
+        .and_then(|probe| crate::publication::cannot_hold_run_line(&probe));
+    let first = if let Some(line) = remote {
+        lines.insert(0, line);
+        "make origin accept pushes to refs/adlc/* (see the remote line), then "
+    } else {
+        ""
+    };
     lines.push(format!(
-        "next: review {review}, then type /adlc-next <request> in OpenCode"
+        "next: {first}review {review}, then type /adlc-next <request> in OpenCode"
     ));
     Ok(lines)
 }

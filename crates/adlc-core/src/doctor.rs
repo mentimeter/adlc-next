@@ -1078,6 +1078,16 @@ pub fn lifecycle(verb: &str, project: bool, out: &mut impl Write) -> i32 {
 }
 
 fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
+    // The probe runs first: a remote that cannot hold a run is the first line.
+    let publication = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| crate::git::discover(&cwd).ok())
+        .map(|repo| adlc_evidence::probe_publication(&repo.top, true));
+    if let Some(Ok(probe)) = &publication
+        && let Some(line) = crate::publication::cannot_hold_run_line(probe)
+    {
+        writeln!(out, "{line}")?;
+    }
     let config = opencode_config_dir(|name| std::env::var_os(name))
         .ok_or_else(|| io::Error::other(CONFIG_ACTION))?;
     let running = running_binary()?;
@@ -1221,7 +1231,9 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
                 error.message, error.next
             )?,
         }
-        writeln!(out, "{}", publication_line(&repo.top))?;
+        if let Some(probe) = &publication {
+            writeln!(out, "{}", publication_line(probe))?;
+        }
         let lookup = adlc_ticket::program::Lookup::from_env(&repo.top);
         match pack_tools(&repo.top, Path::is_file, |command| {
             lookup.find(command).is_ok()
@@ -1326,18 +1338,20 @@ fn eval_line(top: Option<&Path>, value: &std::ffi::OsStr) -> String {
 }
 
 /// One line that says whether origin accepts pushes to `refs/adlc/*`.
-fn publication_line(top: &Path) -> String {
+fn publication_line(
+    probe: &Result<adlc_evidence::PublicationProbe, adlc_evidence::Error>,
+) -> String {
     use adlc_evidence::PublicationProbe;
     let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match adlc_evidence::probe_publication(top, true) {
+    match probe {
         Ok(PublicationProbe::Accepted) => "publication: ok".into(),
         Ok(PublicationProbe::NoOrigin) => "publication: ok (no origin; runs stay local)".into(),
         Ok(PublicationProbe::NoCommit) => "publication: ok (no commit to probe yet)".into(),
         Ok(PublicationProbe::SkippedSsh) => "publication: ok (not probed)".into(),
-        Ok(PublicationProbe::Left(text)) => format!("publication: warning: {}", one_line(&text)),
+        Ok(PublicationProbe::Left(text)) => format!("publication: warning: {}", one_line(text)),
         Ok(PublicationProbe::Unreachable(why)) => format!(
             "publication: missing: cannot read origin: {} Fix: check origin's URL, network and credentials, then run doctor again.",
-            one_line(&why)
+            one_line(why)
         ),
         Ok(PublicationProbe::Refused(error)) | Err(error) => format!(
             "publication: missing: {} Fix: {}",
