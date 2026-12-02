@@ -89,6 +89,8 @@ fn recheck_contract_matches_typescript_pack() {
         "| `rechecked` |",
         "| `new` |",
         "`mutation.related[].recheck`",
+        "`recheck` for a kill by the killing file\nalone, `related` or `selected` for a full run",
+        "A plan whose killing file no longer exists runs in full",
     ] {
         assert!(contract.contains(text), "contract must describe {text}");
     }

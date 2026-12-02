@@ -30,13 +30,18 @@ fn main() {
         Some("run") if args.len() == 1 => process::exit(i32::from(mutated)),
         Some("related") => {
             let listed = read("related");
-            let files: Vec<&str> = listed.lines().collect();
+            let deleted = read("deleted");
+            let files: Vec<&str> = listed.lines().filter(|f| !deleted.lines().any(|d| d == *f)).collect();
             let killer = read("related-kills");
             if mutated && !killer.trim().is_empty() { fail(killer.trim(), "AssertionError: unequal") }
             pass(&files)
         }
         Some("run") => {
             let file = args[1].as_str();
+            if read("deleted").lines().any(|d| d == file) {
+                println!("No test files found, exiting with code 1");
+                process::exit(1)
+            }
             if !mutated {
                 if flag("recheck-baseline-fails") { process::exit(1) }
                 if flag("recheck-baseline-two") { pass(&[file, "tests/other.test.ts"]) }
@@ -474,4 +479,31 @@ fn a_recheck_kill_without_its_baseline_evidence_is_not_reused() {
     for mutant in fixture.on_line("return 9901;") {
         assert!(crate::mutation::related::verified_kill(&result, &mutant));
     }
+}
+
+#[test]
+fn a_deleted_killing_file_runs_the_mutant_in_full() {
+    let fixture = Recheck::new(true);
+    fixture.flag("recheck-kills");
+    // The fix deletes the old killing file; another related file now kills the mutant.
+    fs::write(fixture.top().join(".git/deleted"), format!("{KILLER}\n")).unwrap();
+    fs::write(fixture.top().join(".git/related-kills"), "tests/b.test.ts").unwrap();
+    fixture.shift();
+    assert_eq!(fixture.check(), Verdict::Pass);
+    let result = fixture.scenario.report();
+    for mutant in fixture.on_line("return 9901;") {
+        assert_eq!(
+            mutant["recheck"]["file"], KILLER,
+            "the plan names the old file"
+        );
+        assert_eq!(mutant["tests"], "related", "{mutant}");
+        assert_eq!(mutant["killingFile"]["file"], "tests/b.test.ts", "{mutant}");
+    }
+    // The related baseline no longer lists the file, so no recheck baseline or recheck runs.
+    assert_eq!(result["recheckBaselines"], json!({}), "{result}");
+    assert!(!fixture.calls().iter().any(|c| c.contains(KILLER)));
+    assert_eq!(
+        crate::mutation::totals(&fixture.scenario.state).unwrap()["rechecked"],
+        0
+    );
 }

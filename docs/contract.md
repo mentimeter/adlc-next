@@ -2431,6 +2431,10 @@ A mutant with a plan runs in two phases:
 When the full command in phase 2 gets less than the per-mutant limit and times out, or gets no time, the mutant stays
 `pending`. A recheck never makes a survivor, a timeout or an unviable mutant.
 
+Each mutant's `tests` in `result.json` says how its outcome was decided: `recheck` for a kill by the killing file
+alone, `related` or `selected` for a full run. A plan whose killing file no longer exists runs in full, because the
+related baseline no longer lists it.
+
 A saved recheck kill is reused only with its own evidence under the same key: the recheck baseline for its command and
 killing file, and a related baseline that lists that file. Otherwise the mutant runs again.
 
