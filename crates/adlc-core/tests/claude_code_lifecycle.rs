@@ -307,3 +307,88 @@ fn enable_project_refuses_a_symlinked_repository_claude_folder() {
     assert!(!output.status.success(), "{output:?}");
     assert!(!outside.join("settings.json").exists());
 }
+
+#[test]
+fn enable_project_adds_the_mcp_server_to_the_repository_and_disable_removes_only_it() {
+    let bed = Bed::new("claude-code-project-mcp");
+    let file = bed.repo.join(".mcp.json");
+    let mine = json!({"mcpServers": {"mine": {"command": "my-server"}}, "other": 1});
+    fs::write(&file, mine.to_string()).unwrap();
+    let (name, server) = adapter_mcp_server();
+
+    let text = bed.ok(&["enable", "--only", "claude-code", "--project"]);
+    assert!(text.contains("claude-code-mcp: changed ("), "{text}");
+    let config = Bed::read(&file);
+    assert_eq!(config["mcpServers"][&name], server);
+    assert_eq!(config["mcpServers"]["mine"], mine["mcpServers"]["mine"]);
+    assert_eq!(config["other"], 1);
+    assert!(bed.repo.join(".mcp.json.adlc-next.bak").is_file());
+    // A second enable changes nothing.
+    bed.ok(&["enable", "--only", "claude-code", "--project"]);
+    assert_eq!(Bed::read(&file), config);
+
+    bed.ok(&["disable"]);
+    assert_eq!(Bed::read(&file), mine);
+}
+
+#[test]
+fn enable_project_creates_the_mcp_file_and_keeps_a_changed_entry() {
+    let bed = Bed::new("claude-code-project-mcp-new");
+    let file = bed.repo.join(".mcp.json");
+    bed.ok(&["enable", "--project"]);
+    let (name, server) = adapter_mcp_server();
+    assert_eq!(
+        Bed::read(&file),
+        json!({"mcpServers": {name.clone(): server}})
+    );
+    // Without --project, enable does not touch the repository's file.
+    let other = Bed::new("claude-code-project-mcp-none");
+    other.ok(&["enable", "--only", "claude-code"]);
+    assert!(!other.repo.join(".mcp.json").exists());
+
+    // A server of the same name that differs is the person's, and stays.
+    let changed = json!({"mcpServers": {name: {"command": "/opt/adlc-next", "args": ["mcp"]}}});
+    fs::write(&file, changed.to_string()).unwrap();
+    bed.ok(&["enable", "--project"]);
+    assert_eq!(Bed::read(&file), changed);
+    bed.ok(&["disable"]);
+    assert_eq!(Bed::read(&file), changed);
+}
+
+#[test]
+fn enable_project_refuses_an_mcp_file_that_is_not_json_and_leaves_it_alone() {
+    let bed = Bed::new("claude-code-project-mcp-broken");
+    let file = bed.repo.join(".mcp.json");
+    for broken in ["{ not json", r#"{"mcpServers": []}"#] {
+        fs::write(&file, broken).unwrap();
+        let output = bed.run(&["enable", "--only", "claude-code", "--project"]);
+        assert!(!output.status.success(), "{output:?}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), broken);
+        assert!(!bed.repo.join(".mcp.json.adlc-next.bak").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn enable_project_refuses_a_symlinked_mcp_file() {
+    let bed = Bed::new("claude-code-project-mcp-link");
+    let outside = bed.home.join("outside.json");
+    fs::write(&outside, "{}").unwrap();
+    std::os::unix::fs::symlink(&outside, bed.repo.join(".mcp.json")).unwrap();
+    let output = bed.run(&["enable", "--project"]);
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "{}");
+}
+
+/// The adapter's MCP server entry, and its name.
+fn adapter_mcp_server() -> (String, Value) {
+    let config: Value =
+        serde_json::from_str(include_str!("../../../adapters/claude-code/mcp.json")).unwrap();
+    let (name, server) = config["mcpServers"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .next()
+        .unwrap();
+    (name.clone(), server.clone())
+}

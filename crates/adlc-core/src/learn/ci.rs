@@ -16,14 +16,70 @@ pub const SUBJECT: &str = "learn-input";
 const TEMPLATE: &str = include_str!("ci-workflow.yml");
 const VERSION_MARK: &str = "@VERSION@";
 
+/// The line that marks a learn workflow as unsigned by the owner's choice. The safety check
+/// accepts a workflow without a signing job only with this line, at the start of a line.
+pub const UNSIGNED_MARK: &str =
+    "# adlc-next: unsigned by choice. No learn pull request from this workflow verifies.";
+
+/// Whether the learn workflow signs its statements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signing {
+    /// A `sign` job signs each statement with an artifact attestation. The default.
+    Signed,
+    /// No job signs. For a repository without artifact attestations, such as a private
+    /// repository without GitHub Enterprise Cloud.
+    Unsigned,
+}
+
+/// The header lines of the template that describe the signing job.
+const SIGNED_HEADER: &str =
+    "# Signing: a second job signs each statement with a GitHub artifact attestation, with the
+# workflow's own identity and no stored key. A reviewer checks a learn pull request with
+# `gh attestation verify` and `adlc-next learn verify`. Artifact attestations need a public
+# repository, or GitHub Enterprise Cloud for a private one.
+";
+/// The header lines of an unsigned workflow. The mark follows them.
+const UNSIGNED_HEADER: &str = "# Signing: none. The owner chose `adlc-next init --learn-ci --unsigned`. To sign the statements,
+# remove this file and run `adlc-next init --learn-ci`.
+";
+/// The comment that starts the signing job, to the end of the template.
+const SIGN_JOB: &str = "\n  # Signs the learn statements.";
+
 /// The workflow text that installs `version` of adlc-next.
 pub fn workflow(version: &str) -> String {
     TEMPLATE.replace(VERSION_MARK, version)
 }
 
+/// The workflow text without the signing job, with the unsigned mark.
+pub fn unsigned_workflow(version: &str) -> String {
+    let text = workflow(version);
+    let (learn, _) = text
+        .split_once(SIGN_JOB)
+        .expect("the template ends with the signing job");
+    let learn = learn.replacen(
+        SIGNED_HEADER,
+        &format!("{UNSIGNED_HEADER}{UNSIGNED_MARK}\n"),
+        1,
+    );
+    format!("{}\n", learn.trim_end())
+}
+
 /// The workflow that this binary writes.
 pub fn current_workflow() -> String {
     workflow(crate::version())
+}
+
+/// The workflow that this binary writes for a signing choice.
+pub fn current_workflow_for(signing: Signing) -> String {
+    match signing {
+        Signing::Signed => current_workflow(),
+        Signing::Unsigned => unsigned_workflow(crate::version()),
+    }
+}
+
+/// Whether a workflow text holds the unsigned mark.
+pub fn unsigned_by_choice(text: &str) -> bool {
+    text.lines().any(|line| line.trim_end() == UNSIGNED_MARK)
 }
 
 /// What the learn statement binds. Each field comes from the default branch commit or from
@@ -44,6 +100,12 @@ pub struct Inputs<'a> {
     pub proposal: Option<(&'a str, &'a BTreeMap<String, Option<String>>)>,
 }
 
+/// The digest of the new contents of each file of a proposal: the SHA-256 of their JSON object,
+/// with `null` for a deleted file.
+pub fn files_digest(files: &BTreeMap<String, Option<String>>) -> String {
+    adlc_evidence::sha256(json!(files).to_string().as_bytes())
+}
+
 /// The learn statement: an in-toto statement whose subject is the input digest.
 pub fn statement(inputs: &Inputs) -> Value {
     let mut certificates = inputs.certificates.clone();
@@ -52,7 +114,7 @@ pub fn statement(inputs: &Inputs) -> Value {
     let digest = |value: &Value| adlc_evidence::sha256(value.to_string().as_bytes());
     let proposal = inputs
         .proposal
-        .map(|(branch, files)| json!({"branch": branch, "files": digest(&json!(files))}));
+        .map(|(branch, files)| json!({"branch": branch, "files": files_digest(files)}));
     json!({
         "_type": adlc_evidence::STATEMENT_TYPE,
         "subject": [{
@@ -97,6 +159,16 @@ pub enum Problem {
     Credentials,
     /// No `concurrency` with `cancel-in-progress: false`, or a job without `timeout-minutes`.
     Bounds,
+    /// A signing job that runs a script or an action other than the artifact download and
+    /// the attestation.
+    Signing,
+    /// A job holds YAML that the line-based check cannot read safely (flow style, explicit
+    /// keys, anchors, aliases, tags or merge keys), or a reusable workflow, `secrets`, a
+    /// container or services.
+    Structure,
+    /// No job signs the learn statements, and the workflow lacks the unsigned mark. Or it has
+    /// both the mark and a signing job.
+    Unsigned,
 }
 
 impl Problem {
@@ -109,6 +181,9 @@ impl Problem {
             Self::Token => "token",
             Self::Credentials => "credentials",
             Self::Bounds => "bounds",
+            Self::Signing => "signing",
+            Self::Structure => "structure",
+            Self::Unsigned => "unsigned",
         }
     }
 
@@ -116,7 +191,7 @@ impl Problem {
         match self {
             Self::Trigger => "it has a trigger other than schedule and workflow_dispatch",
             Self::Permissions => {
-                "its permissions are wider than permissions: {} with contents, pull-requests and issues for the job"
+                "its permissions are wider than permissions: {} with contents, pull-requests and issues for the learn job, and id-token and attestations for the signing job"
             }
             Self::Unpinned => "an action is not pinned to a full commit SHA",
             Self::RunInterpolation => "a run script holds a ${{ }} expression",
@@ -127,6 +202,15 @@ impl Problem {
             Self::Bounds => {
                 "it lacks concurrency with cancel-in-progress: false, or a job lacks timeout-minutes"
             }
+            Self::Signing => {
+                "the signing job runs a script or an action other than download-artifact and attest-build-provenance"
+            }
+            Self::Structure => {
+                "a job uses YAML the check cannot read, a reusable workflow, secrets, a container or services"
+            }
+            Self::Unsigned => {
+                "no job signs the learn statements with an artifact attestation, and the file lacks the unsigned mark, or it has both"
+            }
         }
     }
 }
@@ -134,7 +218,125 @@ impl Problem {
 /// The triggers a learn workflow may have.
 const TRIGGERS: &[&str] = &["schedule", "workflow_dispatch"];
 /// The job permissions a learn workflow may ask for.
-const SCOPES: &[&str] = &["contents", "pull-requests", "issues"];
+const SCOPES: &[&str] = &[
+    "contents",
+    "pull-requests",
+    "issues",
+    "id-token",
+    "attestations",
+];
+/// The permissions of the signing job, and the only job that may ask for them.
+const SIGNING_SCOPES: &[(&str, &str)] = &[("attestations", "write"), ("id-token", "write")];
+/// The actions the signing job may use. It runs no script.
+const SIGNING_ACTIONS: &[&str] = &["actions/download-artifact@", ATTEST_ACTION];
+/// The action that signs the learn statements.
+const ATTEST_ACTION: &str = "actions/attest-build-provenance@";
+
+/// What the safety check reads from one job.
+#[derive(Default)]
+struct Job {
+    timed: bool,
+    /// The permission scopes and their values, sorted.
+    scopes: Vec<(String, String)>,
+    /// Whether a `run:` key appears anywhere in the job.
+    runs: bool,
+    /// The `uses:` values of the steps.
+    uses: Vec<String>,
+    /// Every key of the job outside scripts.
+    keys: Vec<String>,
+    /// A line that the line-based check cannot read safely, or a job-level key it refuses.
+    unreadable: bool,
+}
+
+impl Job {
+    fn signing(&self) -> bool {
+        self.scopes
+            .iter()
+            .any(|(scope, _)| scope == "id-token" || scope == "attestations")
+    }
+}
+
+/// Job keys that run code the check does not see: a reusable workflow, its secrets, a
+/// container and service containers.
+const JOB_KEYS_REFUSED: &[&str] = &["uses", "secrets", "container", "services"];
+
+/// Whether a line of a job hides structure from the line-based check: a flow mapping or
+/// sequence, an explicit key, an anchor, an alias, a tag or a merge key.
+fn hides_structure(entry: &str) -> bool {
+    let body = entry.trim_start().trim_start_matches("- ").trim_start();
+    if body.starts_with(['{', '[', '?', ':', '&', '*', '!', '|', '>']) {
+        return true;
+    }
+    let Some(name) = key(body) else {
+        // A plain list item, such as a path under `path: |`, holds no structure.
+        return false;
+    };
+    let value = value(body);
+    name == "<<"
+        || value.starts_with(['&', '*', '!'])
+        || (value.starts_with('{') && value != "{}")
+        || (value.starts_with('[') && name != "needs")
+}
+
+/// The jobs of the `jobs:` block at `at`.
+fn jobs_of(lines: &[&str], at: usize) -> Vec<Job> {
+    let inner = block(lines, at);
+    let job_level = inner.first().map_or(0, |(level, _)| *level);
+    let mut jobs: Vec<Job> = Vec::new();
+    let mut in_permissions = false;
+    // The level of the `run:` or block scalar key whose script lines follow.
+    let mut script: Option<usize> = None;
+    for (level, entry) in &inner {
+        if let Some(at) = script {
+            if *level > at {
+                continue;
+            }
+            script = None;
+        }
+        if *level == job_level {
+            // A job name is a plain key with no value.
+            jobs.push(Job {
+                unreadable: key(entry).is_none() || !value(entry).is_empty(),
+                ..Job::default()
+            });
+            in_permissions = false;
+            continue;
+        }
+        let Some(job) = jobs.last_mut() else { continue };
+        if hides_structure(entry) {
+            job.unreadable = true;
+        }
+        let name = key(entry);
+        let inline = value(entry);
+        // A block scalar, such as `run: |` or `path: |`, holds text, not keys.
+        if inline.starts_with(['|', '>']) {
+            script = Some(*level);
+        }
+        if *level == job_level + 2 {
+            in_permissions = name == Some("permissions");
+            if name == Some("timeout-minutes") {
+                job.timed = !inline.is_empty();
+            }
+            if name.is_some_and(|name| JOB_KEYS_REFUSED.contains(&name)) {
+                job.unreadable = true;
+            }
+        } else if in_permissions && let Some(scope) = name {
+            job.scopes.push((scope.to_string(), inline.to_string()));
+        }
+        if let Some(name) = name {
+            job.keys.push(name.to_string());
+        }
+        match name {
+            Some("run") => job.runs = true,
+            Some("uses") => job.uses.push(inline.trim_matches(['\'', '"']).to_string()),
+            _ => {}
+        }
+    }
+    for job in &mut jobs {
+        job.scopes.sort();
+    }
+    jobs
+}
 
 fn indent(line: &str) -> usize {
     line.len() - line.trim_start_matches(' ').len()
@@ -277,20 +479,7 @@ pub fn check(text: &str) -> Result<(), Problem> {
                 key(entry) == Some("cancel-in-progress") && value(entry) == "false"
             });
         } else if level == 0 && name == "jobs" {
-            let inner = block(&lines, at);
-            let job_level = inner.first().map_or(0, |(level, _)| *level);
-            let mut timed = Vec::new();
-            for (level, entry) in &inner {
-                if *level == job_level {
-                    timed.push(false);
-                } else if *level == job_level + 2
-                    && key(entry) == Some("timeout-minutes")
-                    && let Some(last) = timed.last_mut()
-                {
-                    *last = !value(entry).is_empty();
-                }
-            }
-            jobs = Some(timed);
+            jobs = Some(jobs_of(&lines, at));
         } else if name == "run" {
             let inline = value(body);
             if inline.contains("${{")
@@ -311,9 +500,52 @@ pub fn check(text: &str) -> Result<(), Problem> {
     if top_permissions.as_deref() != Some("{}") {
         return Err(Problem::Permissions);
     }
-    let all_timed = jobs.is_some_and(|timed| !timed.is_empty() && timed.iter().all(|t| *t));
+    let jobs = jobs.unwrap_or_default();
+    if jobs.iter().any(|job| job.unreadable) {
+        return Err(Problem::Structure);
+    }
+    // Only a job with exactly the signing scopes may hold the OIDC token. So the job that runs
+    // adlc-next and writes the pull request never can.
+    let signing_scopes =
+        |job: &Job| {
+            job.scopes.len() == SIGNING_SCOPES.len()
+                && job.scopes.iter().zip(SIGNING_SCOPES).all(
+                    |((scope, level), (want, want_level))| scope == want && level == want_level,
+                )
+        };
+    if jobs.iter().any(|job| job.signing() && !signing_scopes(job)) {
+        return Err(Problem::Permissions);
+    }
+    let all_timed = !jobs.is_empty() && jobs.iter().all(|job| job.timed);
     if !bounded || !all_timed {
         return Err(Problem::Bounds);
+    }
+    let signing: Vec<&Job> = jobs.iter().filter(|job| job.signing()).collect();
+    for job in &signing {
+        let allowed = job.uses.iter().all(|action| {
+            SIGNING_ACTIONS
+                .iter()
+                .any(|prefix| action.starts_with(prefix))
+        });
+        // The download takes no other run, repository or token, so the job signs only what
+        // this run's learn job uploaded.
+        let elsewhere = job
+            .keys
+            .iter()
+            .any(|key| ["run-id", "repository", "github-token"].contains(&key.as_str()));
+        if job.runs || !allowed || elsewhere {
+            return Err(Problem::Signing);
+        }
+    }
+    let signs = signing.iter().any(|job| {
+        job.uses
+            .iter()
+            .any(|action| action.starts_with(ATTEST_ACTION))
+    });
+    // Without a signing job, only the owner's explicit choice passes. A file with both is
+    // ambiguous, so a reviewer could not tell whether to expect a signature.
+    if signs == unsigned_by_choice(text) {
+        return Err(Problem::Unsigned);
     }
     Ok(())
 }
@@ -331,6 +563,13 @@ pub fn doctor_line(top: &Path) -> String {
         );
     }
     match std::fs::read_to_string(top.join(WORKFLOW_PATH)).map(|text| check(&text)) {
+        Ok(Ok(()))
+            if unsigned_by_choice(
+                &std::fs::read_to_string(top.join(WORKFLOW_PATH)).unwrap_or_default(),
+            ) =>
+        {
+            format!("learn-ci: present ({WORKFLOW_PATH}, unsigned by choice)")
+        }
         Ok(Ok(())) => format!("learn-ci: present ({WORKFLOW_PATH})"),
         Ok(Err(problem)) => format!(
             "learn-ci: warning: {WORKFLOW_PATH} is present, but {} ({}). Fix: remove it and run adlc-next init --learn-ci",
@@ -357,6 +596,31 @@ mod tests {
     #[test]
     fn the_shipped_workflow_passes_its_own_check() {
         assert_eq!(check(&current_workflow()), Ok(()));
+        assert!(!unsigned_by_choice(&current_workflow()));
+    }
+
+    #[test]
+    fn the_unsigned_workflow_has_the_mark_and_no_signing_job() {
+        let text = unsigned_workflow("1.2.3-test");
+        assert_eq!(check(&text), Ok(()));
+        assert!(unsigned_by_choice(&text));
+        assert!(text.starts_with("# Written by"));
+        assert!(text.contains(UNSIGNED_HEADER) && !text.contains(SIGNED_HEADER));
+        assert!(workflow("1.2.3-test").contains(SIGNED_HEADER));
+        for absent in [
+            "id-token",
+            "attestations",
+            "attest-build-provenance",
+            "\n  sign:",
+        ] {
+            assert!(!text.contains(absent), "{absent}");
+        }
+        assert!(text.ends_with("retention-days: 90\n"));
+        // The mark alone does not excuse a missing job, and the two together are refused.
+        let unmarked = text.replace(&format!("{UNSIGNED_MARK}\n"), "");
+        assert_eq!(check(&unmarked), Err(Problem::Unsigned));
+        let both = format!("{UNSIGNED_MARK}\n{}", current_workflow());
+        assert_eq!(check(&both), Err(Problem::Unsigned));
     }
 
     #[test]

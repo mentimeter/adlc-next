@@ -148,6 +148,13 @@ pub const VERBS: &[Verb] = &[
         help: "  status [--json]         where the run is and who is waiting",
     },
     Verb {
+        name: "rebase",
+        aliases: &[],
+        flags: &[],
+        args: &[],
+        help: "  rebase                  move a run with no commits onto the newest default branch",
+    },
+    Verb {
         name: "dashboard",
         aliases: &["dash"],
         flags: &[
@@ -291,14 +298,18 @@ pub const VERBS: &[Verb] = &[
             flag("--open-pr"),
             flag("--retire"),
             valued("--statement", Values::Free),
+            valued("--head", Values::Free),
         ],
-        args: &[Values::Fixed(&["report", "propose"])],
+        args: &[Values::Fixed(&["report", "propose", "export", "verify"])],
         help: "  learn report [--days N] [--runs N]
                           count recurring finding fingerprints in merged, certified runs (read-only)
   learn propose [--days N] [--runs N] [--open-pr] [--statement FILE]
                           propose lint rules, review rules and agent notes from approved runs; a dry run unless --open-pr
   learn propose --retire [--open-pr] [--statement FILE]
-                          propose to retire learnings that no longer earn their keep; a dry run unless --open-pr",
+                          propose to retire learnings that no longer earn their keep; a dry run unless --open-pr
+  learn export            print the merged learnings of the default branch as portable JSON (read-only)
+  learn verify --statement FILE --head REV
+                          check that a learn statement binds the learn pull request at REV (read-only)",
     },
     Verb {
         name: "stats",
@@ -373,6 +384,7 @@ pub const VERBS: &[Verb] = &[
         args: &[],
         help: "  enable                  enable the OpenCode integration and the Claude Code hooks
   enable --project        also add the Claude Code hooks to this repository's .claude/settings.json
+                          and the MCP server to its .mcp.json
   enable --only claude-code|opencode  install one adapter only; the other stays as it is",
     },
     Verb {
@@ -392,10 +404,12 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "init",
         aliases: &[],
-        flags: &[flag("--learn-ci")],
+        flags: &[flag("--learn-ci"), flag("--unsigned")],
         args: &[],
-        help: "  init [--learn-ci]       add missing repository test, signing and model settings;
-                          --learn-ci also adds the weekly learn job to CI",
+        help: "  init [--learn-ci [--unsigned]]
+                          add missing repository test, signing and model settings;
+                          --learn-ci also adds the weekly learn job to CI, which signs its learn
+                          statements unless --unsigned",
     },
     Verb {
         name: "settings",
@@ -411,10 +425,19 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "update",
         aliases: &[],
-        flags: &[],
+        // The remote form is the owner's, in their own clone.
+        flags: &[
+            owner(flag("--remote")),
+            owner(valued("--run", Values::Free)),
+            owner(valued("--target", Values::Fixed(&adlc_signals::remote::TARGETS))),
+            owner(flag("--downgrade")),
+            owner(valued("--key", Values::Free)),
+        ],
         args: &[Values::Free],
         help: "  update [v<version> | <branch>]
-                          install a release, or build a branch in a person's terminal",
+                          install a release, or build a branch in a person's terminal
+  update --remote --run ID --target TARGET v<version> [--downgrade] [--key PATH]
+                          sign a release install for a run's machine elsewhere, in a person's terminal",
     },
     Verb {
         name: "completion",

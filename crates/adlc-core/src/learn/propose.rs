@@ -2,7 +2,8 @@
 //! person reviews (contract §7.1, "Propose learnings").
 //!
 //! The proposal is additive. It appends a nested `REVIEW.md` rule with probe diffs, or one
-//! note in the learned section of `AGENTS.md`, and one ledger line for each learning. A dry
+//! note in the learned section of `AGENTS.md`, or it creates one agent skill, and it adds one
+//! ledger line for each learning. A dry
 //! run, the default, writes nothing. `--open-pr` writes only through the host API: it never
 //! changes the local checkout, and it never merges.
 
@@ -46,6 +47,12 @@ pub const MAX_BODY_BYTES: usize = 16 * 1024;
 pub const MAX_EVIDENCE: usize = 50;
 /// The scope of an AGENTS.md note: the whole repository.
 pub const ANY_SCOPE: &str = "*";
+/// The folder of learned agent skills. Claude Code reads project skills here, and OpenCode
+/// reads the same Claude-compatible path, so one file serves both.
+pub const SKILLS_ROOT: &str = ".claude/skills";
+/// Caps on a learned skill file.
+pub const MAX_SKILL_BYTES: usize = 1500;
+pub const MAX_SKILL_LINES: usize = 20;
 
 /// The form of a learning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -58,6 +65,19 @@ pub enum Form {
     /// An `adlc-lint` block in the nested `REVIEW.md` of a folder: a built-in advice rule that
     /// runs as an error at static checks.
     LintRule,
+    /// An agent skill, `.claude/skills/<id>/SKILL.md`: a test-first procedure for a folder
+    /// where mutants of one mutation rule keep surviving.
+    Skill,
+}
+
+impl Form {
+    /// The fingerprint kind that the form learns from.
+    pub fn kind(self) -> Kind {
+        match self {
+            Self::Skill => Kind::MutationSurvivor,
+            Self::ReviewRule | Self::AgentsNote | Self::LintRule => Kind::Review,
+        }
+    }
 }
 
 /// A reference to the evidence of one run. Never a quote.
@@ -119,12 +139,28 @@ pub fn learning_id(fingerprint: &str) -> String {
     )
 }
 
-/// The file that a learning adds to.
+/// The file that a rule or a note adds to. A skill's file depends on its id: see
+/// [`target_of`]. For a skill, this is the folder that holds every learned skill.
 pub fn target(form: Form, scope: &str) -> String {
     match form {
         Form::ReviewRule | Form::LintRule if scope == "." => "REVIEW.md".into(),
         Form::ReviewRule | Form::LintRule => format!("{scope}/REVIEW.md"),
         Form::AgentsNote => "AGENTS.md".into(),
+        Form::Skill => SKILLS_ROOT.into(),
+    }
+}
+
+/// The file of a learned skill: its folder has the learning id as its name, as both harnesses
+/// require of a skill's `name`.
+pub fn skill_file(id: &str) -> String {
+    format!("{SKILLS_ROOT}/{id}/SKILL.md")
+}
+
+/// The file that the learning `id` adds to or creates, for every form.
+pub fn target_of(form: Form, scope: &str, id: &str) -> String {
+    match form {
+        Form::Skill => skill_file(id),
+        _ => target(form, scope),
     }
 }
 
@@ -143,14 +179,14 @@ impl Learning {
             return Some("category");
         }
         let scope_ok = match self.form {
-            Form::ReviewRule | Form::LintRule => sanitize::bucket_ok(&self.scope),
+            Form::ReviewRule | Form::LintRule | Form::Skill => sanitize::bucket_ok(&self.scope),
             Form::AgentsNote => self.scope == ANY_SCOPE,
         };
         if !scope_ok {
             return Some("scope");
         }
         let check_ok = match (self.form, self.check.as_deref()) {
-            (Form::AgentsNote, check) => check.is_none(),
+            (Form::AgentsNote | Form::Skill, check) => check.is_none(),
             (Form::LintRule, check) => check.is_some_and(sanitize::check_ok),
             (Form::ReviewRule, check) => check.is_none_or(sanitize::check_ok),
         };
@@ -158,7 +194,7 @@ impl Learning {
             return Some("check");
         }
         let fingerprint = fingerprint_id(
-            Kind::Review,
+            self.form.kind(),
             &self.category,
             &self.scope,
             self.check.as_deref(),
@@ -169,7 +205,7 @@ impl Learning {
         if self.id != learning_id(&self.fingerprint) {
             return Some("id");
         }
-        if self.target != target(self.form, &self.scope) {
+        if self.target != target_of(self.form, &self.scope, &self.id) {
             return Some("target");
         }
         let probes = (self.form == Form::ReviewRule).then(|| probe_dir(&self.id));
@@ -229,9 +265,10 @@ pub struct Candidate {
 }
 
 /// The clusters that may become learnings. A run counts only when 2 or more distinct people
-/// approved it, and only its confirmed review fingerprints count. A rule whose fingerprint
-/// check names a learnable built-in advice rule is a lint rule; other rules are review rules.
-/// Lint rules come first, then review rules, then notes; most runs first, then by fingerprint.
+/// approved it, and only its confirmed review fingerprints and its mutation survivors count.
+/// A rule whose fingerprint check names a learnable built-in advice rule is a lint rule; other
+/// rules are review rules. A mutation-survivor cluster is a skill. Lint rules come first, then
+/// review rules, then notes, then skills; most runs first, then by fingerprint.
 pub fn candidates(runs: &[ApprovedRun]) -> Vec<Candidate> {
     #[derive(Default)]
     struct Group {
@@ -244,9 +281,22 @@ pub fn candidates(runs: &[ApprovedRun]) -> Vec<Candidate> {
     }
     let mut rules: BTreeMap<String, Group> = BTreeMap::new();
     let mut notes: BTreeMap<String, Group> = BTreeMap::new();
+    let mut skills: BTreeMap<String, Group> = BTreeMap::new();
     for (at, approved) in runs.iter().enumerate() {
         if approved.approvers < MIN_APPROVERS {
             continue;
+        }
+        let survived = approved
+            .run
+            .fingerprints
+            .iter()
+            .filter(|fp| fp.kind == Kind::MutationSurvivor && fp.outcome == Outcome::Survived);
+        for fp in survived {
+            let group = skills.entry(fp.id.clone()).or_default();
+            group.runs.insert(at);
+            group.buckets.insert(fp.bucket.clone());
+            group.category.clone_from(&fp.category);
+            group.bucket.clone_from(&fp.bucket);
         }
         let confirmed = approved
             .run
@@ -274,7 +324,11 @@ pub fn candidates(runs: &[ApprovedRun]) -> Vec<Candidate> {
         }
     }
     let mut out = Vec::new();
-    for (form, groups) in [(Form::ReviewRule, rules), (Form::AgentsNote, notes)] {
+    for (form, groups) in [
+        (Form::ReviewRule, rules),
+        (Form::AgentsNote, notes),
+        (Form::Skill, skills),
+    ] {
         let mut found = Vec::new();
         for group in groups.into_values() {
             let tickets = group
@@ -301,7 +355,7 @@ pub fn candidates(runs: &[ApprovedRun]) -> Vec<Candidate> {
             found.push(Candidate {
                 form,
                 fingerprint: fingerprint_id(
-                    Kind::Review,
+                    form.kind(),
                     &group.category,
                     &group.bucket,
                     group.check.as_deref(),
@@ -404,6 +458,31 @@ pub fn note_text(candidate: &Candidate) -> String {
         candidate.category,
         plural(candidate.runs.len(), "merged run", "merged runs"),
         candidate.category,
+    )
+}
+
+/// The `SKILL.md` of a learned skill. The frontmatter holds only `name` and `description`, the
+/// fields that both Claude Code and OpenCode read. The name is the learning id, which is also
+/// the folder name. The text comes from this template, the mutation rule id, the bucket and
+/// counts only.
+pub fn skill_text(candidate: &Candidate) -> String {
+    let id = learning_id(&candidate.fingerprint);
+    let rule = &candidate.category;
+    let (place, scope) = if candidate.scope == "." {
+        (
+            "in this repository".to_string(),
+            "every file in the repository.".to_string(),
+        )
+    } else {
+        (
+            format!("under `{}/`", candidate.scope),
+            format!("files under `{}/`.", candidate.scope),
+        )
+    };
+    format!(
+        "---\nname: {id}\ndescription: Use when you change code {place}. Tests there often miss `{rule}` mutants, so this skill adds tests that catch them.\n---\n\n# Learned skill `{id}`\n\n- Scope: {scope}\n- Source: mutation testing found surviving `{rule}` mutants here in {} across {}.\n\nBefore you finish a change in this scope:\n\n1. Find each changed line where the `{rule}` mutation applies.\n2. Write a test that passes with the change and fails when that mutation is made to the line.\n3. Run the tests of the folder and check that the new tests pass.\n",
+        plural(candidate.runs.len(), "merged run", "merged runs"),
+        plural(candidate.tickets, "ticket", "tickets"),
     )
 }
 
@@ -747,11 +826,12 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
     let mut approved = Vec::new();
     let mut not_approved = 0;
     for (run, subject) in &gathered.runs {
-        // Only a run with a confirmed review finding can count, so only it asks the host.
-        let confirmed = run
-            .fingerprints
-            .iter()
-            .any(|fp| fp.kind == Kind::Review && fp.outcome == Outcome::Confirmed);
+        // Only a run with a confirmed review finding or a surviving mutant can count, so only
+        // it asks the host.
+        let confirmed = run.fingerprints.iter().any(|fp| {
+            (fp.kind == Kind::Review && fp.outcome == Outcome::Confirmed)
+                || (fp.kind == Kind::MutationSurvivor && fp.outcome == Outcome::Survived)
+        });
         let approvers = if confirmed {
             host.approvers(subject)?.map_or(0, |set| set.len())
         } else {
@@ -821,7 +901,7 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
             continue;
         }
         let id = learning_id(&candidate.fingerprint);
-        let file = target(candidate.form, &candidate.scope);
+        let file = target_of(candidate.form, &candidate.scope, &id);
         let mut added = Vec::new();
         let outcome: Result<(), String> = (|| {
             if candidate.form != Form::AgentsNote && !base_folder(top, &base, &candidate.scope) {
@@ -833,6 +913,10 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
             };
             if current.as_deref().is_some_and(|text| text.contains(&id)) {
                 return Err("already-learned".into());
+            }
+            // A skill file is created, never changed: a person owns a file that is there.
+            if candidate.form == Form::Skill && current.is_some() {
+                return Err("skill-exists".into());
             }
             match candidate.form {
                 Form::ReviewRule => {
@@ -889,6 +973,15 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
                     )
                     .map_err(|r| r.code().to_string())?;
                     added.push((file.clone(), Some(base_text), new));
+                }
+                Form::Skill => {
+                    let text = skill_text(&candidate);
+                    if text.lines().count() > MAX_SKILL_LINES {
+                        return Err(Reject::Length.code().into());
+                    }
+                    sanitize::check(&text, Profile::Prose, MAX_SKILL_BYTES)
+                        .map_err(|r| r.code().to_string())?;
+                    added.push((file.clone(), None, text));
                 }
             }
             for (_, old, new) in &added {
@@ -975,8 +1068,17 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
         &base[..12],
         &input_digest["sha256:".len().."sha256:".len() + 8]
     );
+    let skills = learnings
+        .iter()
+        .filter(|(_, entry)| entry.form == Form::Skill)
+        .count();
+    let source = match (skills, learnings.len() - skills) {
+        (0, _) => "review evidence",
+        (_, 0) => "mutation evidence",
+        _ => "review and mutation evidence",
+    };
     let title = format!(
-        "chore(learn): propose {} from review evidence",
+        "chore(learn): propose {} from {source}",
         plural(learnings.len(), "learning", "learnings")
     );
     let body = pull_body(&learnings, &window, &base, &input_digest);
@@ -1115,7 +1217,7 @@ fn pull_body(
     digest: &str,
 ) -> String {
     let mut body = String::from(
-        "This pull request proposes learnings from recurring review findings. A person reviews and merges it. Nothing applies until it merges, and it takes effect from the base of a later run.\n\n| Id | Form | Target | Category | Scope | Runs | Tickets |\n|---|---|---|---|---|---|---|\n",
+        "This pull request proposes learnings from recurring review findings and surviving mutants. A person reviews and merges it. Nothing applies until it merges, and it takes effect from the base of a later run.\n\n| Id | Form | Target | Category | Scope | Runs | Tickets |\n|---|---|---|---|---|---|---|\n",
     );
     for (candidate, entry) in learnings {
         body.push_str(&format!(
@@ -1125,6 +1227,7 @@ fn pull_body(
                 Form::ReviewRule => "review rule",
                 Form::AgentsNote => "agents note",
                 Form::LintRule => "lint rule",
+                Form::Skill => "skill",
             },
             entry.target,
             entry.category,
@@ -1152,7 +1255,15 @@ fn pull_body(
         window.days,
         plural(window.runs, "run", "runs"),
     ));
-    body.push_str("\n## Review checklist\n\n- [ ] Each rule's scope fits the folder.\n- [ ] Each probe in `trips.diff` breaks the rule, and each `clean.diff` does not.\n- [ ] Each lint rule fits its folder: its advice is worth an error there. Merging a lint rule makes it blocking: each of its findings refuses static checks in later runs.\n- [ ] Each note helps in every change that it names.\n- [ ] Close this pull request if a learning does not help. Retiring a learning is a separate pull request.\n");
+    let skills = learnings.iter().any(|(_, entry)| entry.form == Form::Skill);
+    if skills {
+        body.push_str("- A skill learns from mutants that survived in runs that count, not from review findings.\n");
+    }
+    body.push_str("\n## Review checklist\n\n- [ ] Each rule's scope fits the folder.\n- [ ] Each probe in `trips.diff` breaks the rule, and each `clean.diff` does not.\n- [ ] Each lint rule fits its folder: its advice is worth an error there. Merging a lint rule makes it blocking: each of its findings refuses static checks in later runs.\n- [ ] Each note helps in every change that it names.\n");
+    if skills {
+        body.push_str("- [ ] Each skill's steps fit its folder, and its tests would catch the mutants it names.\n");
+    }
+    body.push_str("- [ ] Close this pull request if a learning does not help. Retiring a learning is a separate pull request.\n");
     body
 }
 
@@ -1444,6 +1555,63 @@ mod tests {
                 "{note}"
             );
             assert!(note.contains("and 2 more folders"), "{note}");
+        }
+    }
+
+    #[test]
+    fn skill_templates_pass_the_sanitizer_for_every_mutation_rule() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
+        let mut rules = BTreeSet::new();
+        // Every built-in pack with mutation rules, found by listing: the core names no pack.
+        for pack in std::fs::read_dir(&root).unwrap() {
+            let Ok(text) = std::fs::read_to_string(pack.unwrap().path().join("rules.json")) else {
+                continue;
+            };
+            let data: Value = serde_json::from_str(&text).unwrap();
+            for rule in data["rules"].as_array().unwrap() {
+                rules.insert(rule["name"].as_str().unwrap().to_string());
+            }
+        }
+        assert!(rules.len() > 10);
+        for rule in &rules {
+            assert!(sanitize::category_ok(rule), "{rule}");
+            for scope in [".", "src/api", &"a1/".repeat(39)[..116]] {
+                let candidate = Candidate {
+                    form: Form::Skill,
+                    fingerprint: fingerprint_id(Kind::MutationSurvivor, rule, scope, None),
+                    check: None,
+                    category: rule.clone(),
+                    scope: scope.into(),
+                    runs: (0..1000).collect(),
+                    tickets: 999,
+                    severity: None,
+                    buckets: [scope.to_string()].into(),
+                };
+                let text = skill_text(&candidate);
+                assert!(text.lines().count() <= MAX_SKILL_LINES, "{text}");
+                assert_eq!(
+                    sanitize::check(&text, Profile::Prose, MAX_SKILL_BYTES),
+                    Ok(()),
+                    "{text}"
+                );
+                // The name is the folder name: lowercase letters, digits and hyphens, at most
+                // 64 characters, as Claude Code and OpenCode require.
+                let id = learning_id(&candidate.fingerprint);
+                assert!(text.starts_with(&format!("---\nname: {id}\ndescription: ")));
+                assert!(id.len() <= 64);
+                assert!(
+                    id.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                );
+                assert_eq!(
+                    target_of(Form::Skill, scope, &id),
+                    format!("{SKILLS_ROOT}/{id}/SKILL.md")
+                );
+                // The description is one plain YAML line: no `: ` or ` #` inside it.
+                let description = text.lines().nth(2).unwrap();
+                let value = description.strip_prefix("description: ").unwrap();
+                assert!(!value.contains(": ") && !value.contains(" #"), "{value}");
+            }
         }
     }
 

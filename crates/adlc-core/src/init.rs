@@ -227,8 +227,8 @@ pub(crate) fn test_suggestions(top: &Path) -> Vec<String> {
 }
 
 /// Run from any folder in the working tree. Never stage or commit settings.
-/// With `learn_ci`, also add the learn job workflow when it is missing.
-pub fn run(out: &mut impl Write, learn_ci: bool) -> i32 {
+/// With `learn_ci`, also add the learn job workflow when it is missing, signed or unsigned.
+pub fn run(out: &mut impl Write, learn_ci: Option<crate::learn::ci::Signing>) -> i32 {
     let result = std::env::current_dir()
         .map_err(|e| {
             refused(format!(
@@ -359,7 +359,10 @@ pub(crate) fn write_test_command(top: &Path, command: &str) -> Result<(), Refusa
 }
 
 /// Adds the learn job workflow when it is missing. It never changes a present file.
-fn learn_ci_line(top: &Path) -> Result<(String, bool), Refusal> {
+fn learn_ci_line(
+    top: &Path,
+    signing: crate::learn::ci::Signing,
+) -> Result<(String, bool), Refusal> {
     let path = crate::learn::ci::WORKFLOW_PATH;
     let error = |message: String| {
         Refusal::new(
@@ -394,17 +397,25 @@ fn learn_ci_line(top: &Path) -> Result<(String, bool), Refusal> {
         &file,
         path,
         None,
-        &crate::learn::ci::current_workflow(),
+        &crate::learn::ci::current_workflow_for(signing),
     )?;
+    let unsigned = if signing == crate::learn::ci::Signing::Unsigned {
+        ". Its learn statements are not signed, so no learn pull request verifies"
+    } else {
+        ""
+    };
     Ok((
         format!(
-            "learn-ci: added ({path}). It runs every week. Allow GitHub Actions to create pull requests in the repository settings"
+            "learn-ci: added ({path}). It runs every week{unsigned}. Allow GitHub Actions to create pull requests in the repository settings"
         ),
         true,
     ))
 }
 
-fn initialize(cwd: &Path, learn_ci: bool) -> Result<Vec<String>, Refusal> {
+fn initialize(
+    cwd: &Path,
+    learn_ci: Option<crate::learn::ci::Signing>,
+) -> Result<Vec<String>, Refusal> {
     let repo = crate::git::discover(cwd)?;
     let folder = repo.top.join(".adlc");
     let path = folder.join("config.json");
@@ -592,8 +603,8 @@ fn initialize(cwd: &Path, learn_ci: bool) -> Result<Vec<String>, Refusal> {
             false
         }
     };
-    let workflow_added = if learn_ci {
-        let (line, added) = learn_ci_line(&repo.top)?;
+    let workflow_added = if let Some(signing) = learn_ci {
+        let (line, added) = learn_ci_line(&repo.top, signing)?;
         lines.push(line);
         added
     } else {

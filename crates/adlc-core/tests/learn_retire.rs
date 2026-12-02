@@ -105,6 +105,32 @@ impl Repo {
     /// Certifies a merged run with these confirmed review fingerprints `(category, bucket)`.
     /// A run without fingerprints has no findings entry.
     fn run(&mut self, issue: &str, fps: &[(&str, &str)]) {
+        let fingerprints: Vec<_> = fps
+            .iter()
+            .map(|(category, bucket)| {
+                json!({"id": learn::fingerprint_id(learn::Kind::Review, category, bucket, None),
+                    "kind":"review","category":category,"bucket":bucket,"check":null,
+                    "outcome":"confirmed","severity":"medium","count":1})
+            })
+            .collect();
+        self.run_record(issue, fingerprints);
+    }
+
+    /// Certifies a merged run whose mutants of these `(rule, bucket)` survived.
+    fn run_survived(&mut self, issue: &str, fps: &[(&str, &str)]) {
+        let fingerprints: Vec<_> = fps
+            .iter()
+            .map(|(rule, bucket)| {
+                json!({"id": learn::fingerprint_id(learn::Kind::MutationSurvivor, rule, bucket, None),
+                    "kind":"mutation-survivor","category":rule,"bucket":bucket,"check":null,
+                    "outcome":"survived","count":1})
+            })
+            .collect();
+        self.run_record(issue, fingerprints);
+    }
+
+    /// Certifies a merged run with these fingerprint records, which 2 people approved.
+    fn run_record(&mut self, issue: &str, fingerprints: Vec<Value>) {
         let n = self.next;
         self.next += 1;
         let dir = &self.dir;
@@ -123,15 +149,7 @@ impl Repo {
         let head = git(dir, &["rev-parse", "HEAD"]);
         self.host.approvals.insert(head, 2);
         let mut evidence = vec![];
-        if !fps.is_empty() {
-            let fingerprints: Vec<_> = fps
-                .iter()
-                .map(|(category, bucket)| {
-                    json!({"id": learn::fingerprint_id(learn::Kind::Review, category, bucket, None),
-                        "kind":"review","category":category,"bucket":bucket,"check":null,
-                        "outcome":"confirmed","severity":"medium","count":1})
-                })
-                .collect();
+        if !fingerprints.is_empty() {
             let record = json!({"schema": learn::SCHEMA, "fingerprints": fingerprints});
             let bytes = serde_json::to_vec(&record).unwrap();
             let mut entry =
@@ -605,6 +623,93 @@ fn the_cli_checks_retire_flags() {
     }
 }
 
+fn learned_skill(label: &str) -> (Repo, String) {
+    let mut repo = Repo::new(label);
+    for issue in ["acme/app#1", "acme/app#1", "acme/app#2"] {
+        repo.run_survived(issue, &[("negate-condition", "src/api")]);
+    }
+    let reply = repo.learn();
+    assert_eq!(reply["learnings"][0]["form"], "skill", "{reply}");
+    let target = reply["learnings"][0]["target"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(repo.dir.join(&target).is_file(), "{target}");
+    (repo, target)
+}
+
+#[test]
+fn a_quiet_skill_is_retired_by_deleting_its_file() {
+    let (mut repo, target) = learned_skill("learn-retire-skill-quiet");
+    let id = repo.ledger()[0].id.clone();
+    // Too few quiet runs keep the skill.
+    repo.clean_runs(9);
+    let reply = repo.retire(false).unwrap();
+    assert_eq!(reply["retirements"], json!([]), "{reply}");
+    assert_eq!(reply["kept"], 1);
+    repo.clean_runs(1);
+    let before = repo.state();
+    let reply = repo.retire(false).unwrap();
+    assert_eq!(repo.state(), before);
+    assert_eq!(reply["retirements"][0]["id"], id.as_str(), "{reply}");
+    assert_eq!(reply["retirements"][0]["form"], "skill");
+    assert_eq!(reply["retirements"][0]["reason"], "decayed");
+    assert_eq!(
+        paths(&reply),
+        [
+            (propose::LEDGER_PATH.to_string(), "add".to_string()),
+            (target.clone(), "delete".to_string()),
+        ]
+    );
+    retire::retire(
+        &repo.dir,
+        retire::Options {
+            open_pr: true,
+            statement: None,
+            now: now(),
+        },
+        &repo.host,
+    )
+    .unwrap();
+    let draft = repo.host.opened.borrow_mut().pop().unwrap();
+    assert_eq!(draft.deleted, std::slice::from_ref(&target));
+    repo.merge(&draft);
+    assert!(!repo.dir.join(&target).exists());
+    assert!(repo.ledger().is_empty());
+}
+
+#[test]
+fn an_edited_skill_stays_and_a_deleted_folder_rots() {
+    let (repo, target) = learned_skill("learn-retire-skill-edited");
+    let at = repo.dir.join(&target);
+    let text = std::fs::read_to_string(&at).unwrap();
+    std::fs::write(&at, format!("{text}4. Also run the slow tests.\n")).unwrap();
+    repo.commit("A person extends the skill");
+    let reply = repo.retire(false).unwrap();
+    assert_eq!(
+        reply["retirements"][0]["reason"], "target-edited",
+        "{reply}"
+    );
+    // An edited skill belongs to a person: only the ledger changes.
+    assert_eq!(
+        paths(&reply),
+        [(propose::LEDGER_PATH.to_string(), "add".to_string())]
+    );
+
+    let (repo, target) = learned_skill("learn-retire-skill-rot");
+    git(&repo.dir, &["rm", "--quiet", "-r", "src/api"]);
+    repo.commit("Delete the api folder");
+    let reply = repo.retire(false).unwrap();
+    assert_eq!(reply["retirements"][0]["reason"], "rot", "{reply}");
+    assert_eq!(
+        paths(&reply),
+        [
+            (propose::LEDGER_PATH.to_string(), "add".to_string()),
+            (target, "delete".to_string()),
+        ]
+    );
+}
+
 #[test]
 fn retire_vectors_pass() {
     let cases = vectors::load("learn/retire.jsonl").unwrap();
@@ -667,6 +772,7 @@ fn retire_vectors_pass() {
             let text = v["target"].as_str().map(|text| {
                 let mut text = text
                     .replace("{lint}", &lint_section(&learning))
+                    .replace("{skill}", &skill_file(&learning))
                     .replace("{id}", &learning.id)
                     .replace("{start}", adlc_core::learn::sanitize::SECTION_START)
                     .replace("{end}", adlc_core::learn::sanitize::SECTION_END);
@@ -687,23 +793,23 @@ fn retire_vectors_pass() {
     }
 }
 
-/// A learning of a vector: a review rule or a note with its derived fields.
+/// A learning of a vector: a review rule, a note or a skill with its derived fields.
 fn vector_learning(form: &str, category: &Value, scope: &Value) -> Learning {
     let category = category.as_str().unwrap();
     let scope = scope.as_str().unwrap();
-    let fingerprint = learn::fingerprint_id(learn::Kind::Review, category, scope, None);
-    let id = propose::learning_id(&fingerprint);
     // A lint rule starts as the review rule of its category and scope; `lint_learning` adds
     // its check.
-    let form = if form == "agents-note" {
-        propose::Form::AgentsNote
-    } else {
-        propose::Form::ReviewRule
+    let form = match form {
+        "agents-note" => propose::Form::AgentsNote,
+        "skill" => propose::Form::Skill,
+        _ => propose::Form::ReviewRule,
     };
+    let fingerprint = learn::fingerprint_id(form.kind(), category, scope, None);
+    let id = propose::learning_id(&fingerprint);
     serde_json::from_value(json!({
         "schema": propose::LEDGER_SCHEMA, "id": id, "fingerprint": fingerprint,
         "form": form, "category": category, "scope": scope,
-        "target": propose::target(form, scope),
+        "target": propose::target_of(form, scope, &id),
         "probes": (form == propose::Form::ReviewRule).then(|| propose::probe_dir(&id)),
         "evidence": [{"ticket": "T-1", "certificate": "a".repeat(40)}],
         "baseline": {"recurringRuns": 3, "windowRuns": 9},
@@ -747,6 +853,24 @@ fn lint_section(learning: &Learning) -> String {
     format!("{prose}\n```{}\n{block}```\n", adlc_packs::team_lint::BLOCK)
 }
 
+/// The file that `learn propose` writes for a skill, with the counts of 3 runs.
+fn skill_file(learning: &Learning) -> String {
+    if learning.form != propose::Form::Skill {
+        return String::new();
+    }
+    propose::skill_text(&propose::Candidate {
+        form: learning.form,
+        fingerprint: learning.fingerprint.clone(),
+        check: None,
+        category: learning.category.clone(),
+        scope: learning.scope.clone(),
+        runs: [0, 1, 2].into(),
+        tickets: 2,
+        severity: None,
+        buckets: [learning.scope.clone()].into(),
+    })
+}
+
 /// One ledger line of a vector: `{learn: {form, category, scope}}` or
 /// `{retire: {category, scope, reason, heldRuns, quietRuns}}` with its derived fields.
 fn ledger_line(line: &Value) -> String {
@@ -768,4 +892,273 @@ fn ledger_line(line: &Value) -> String {
         "inputDigest": format!("sha256:{}", "e".repeat(64)),
     })
     .to_string()
+}
+
+/// Builds the head commit of a learn pull request from its draft, as the host would: one
+/// commit on the draft's base. The default branch does not move.
+fn pull_head(repo: &Repo, draft: &Draft) -> String {
+    let dir = &repo.dir;
+    let base = git(dir, &["rev-parse", "HEAD"]);
+    assert_eq!(base, draft.base);
+    for (path, text) in &draft.files {
+        let at = dir.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for path in &draft.deleted {
+        std::fs::remove_file(dir.join(path)).unwrap();
+    }
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "--quiet", "-m", &draft.message]);
+    let head = git(dir, &["rev-parse", "HEAD"]);
+    git(dir, &["reset", "--quiet", "--hard", &base]);
+    head
+}
+
+/// Adds one commit on `head` that changes `path`, as a person who pushes to the learn branch.
+fn push_on(repo: &Repo, head: &str, path: &str, text: &str) -> String {
+    let dir = &repo.dir;
+    let base = git(dir, &["rev-parse", "HEAD"]);
+    git(dir, &["checkout", "--quiet", "--detach", head]);
+    std::fs::write(dir.join(path), text).unwrap();
+    git(dir, &["commit", "--quiet", "-am", "Edit the learn branch"]);
+    let pushed = git(dir, &["rev-parse", "HEAD"]);
+    git(dir, &["checkout", "--quiet", "--detach", &base]);
+    pushed
+}
+
+#[test]
+fn learn_verify_binds_the_statement_to_the_pull_request() {
+    use adlc_core::learn::verify;
+    let mut repo = learned_rule("learn-verify");
+    repo.clean_runs(10);
+    let outside = support::scratch_repo("learn-verify-out");
+
+    // A retire pull request deletes files, so its statement holds null contents.
+    let retire_statement = outside.path.join("retire-statement.json");
+    let reply = repo
+        .retire_with(true, Some(retire_statement.clone()))
+        .unwrap();
+    let draft = repo.host.opened.borrow_mut().pop().unwrap();
+    assert!(!draft.deleted.is_empty());
+    let head = pull_head(&repo, &draft);
+    let before = repo.state();
+    let verified = verify::verify(&repo.dir, &retire_statement, &head).unwrap();
+    assert_eq!(verified["ok"], true);
+    assert_eq!(verified["statementDigest"], reply["statementDigest"]);
+    assert_eq!(verified["branch"], draft.branch.as_str());
+    assert_eq!(verified["base"], draft.base.as_str());
+    assert_eq!(verified["head"], head.as_str());
+    assert_eq!(verified["inputDigest"], reply["inputDigest"]);
+    assert_eq!(verified["signature"]["checked"], false);
+    assert!(
+        verified["signature"]["check"]
+            .as_str()
+            .unwrap()
+            .starts_with("gh attestation verify ")
+    );
+    assert_eq!(repo.state(), before, "verify changes nothing");
+
+    fn refused(repo: &Repo, statement: &Path, head: &str) -> &'static str {
+        adlc_core::learn::verify::verify(&repo.dir, statement, head)
+            .unwrap_err()
+            .code
+    }
+    // A later push to the learn branch breaks the binding.
+    let pushed = push_on(&repo, &head, propose::LEDGER_PATH, "{}\n");
+    assert_eq!(refused(&repo, &retire_statement, &pushed), "learn-verify");
+    // So does one commit on the same base with other contents.
+    let other = Draft {
+        files: vec![(propose::LEDGER_PATH.into(), "{}\n".into())],
+        ..draft.clone()
+    };
+    let other_head = pull_head(&repo, &other);
+    assert_eq!(
+        refused(&repo, &retire_statement, &other_head),
+        "learn-verify"
+    );
+    // A mode change, a submodule pointer or bytes that are not UTF-8 are not in the files
+    // digest, so each is refused.
+    let tweak = |change: &dyn Fn(&Path)| {
+        let dir = &repo.dir;
+        let base = git(dir, &["rev-parse", "HEAD"]);
+        for (path, text) in &draft.files {
+            std::fs::write(dir.join(path), text).unwrap();
+        }
+        for path in &draft.deleted {
+            std::fs::remove_file(dir.join(path)).unwrap();
+        }
+        git(dir, &["add", "-A"]);
+        change(dir);
+        git(
+            dir,
+            &["commit", "--quiet", "-m", "Tweaked learn pull request"],
+        );
+        let tweaked = git(dir, &["rev-parse", "HEAD"]);
+        git(dir, &["reset", "--quiet", "--hard", &base]);
+        tweaked
+    };
+    let ledger = propose::LEDGER_PATH;
+    let executable = tweak(&|dir| {
+        git(dir, &["update-index", "--chmod=+x", ledger]);
+    });
+    assert_eq!(
+        refused(&repo, &retire_statement, &executable),
+        "learn-verify"
+    );
+    let gitlink = tweak(&|dir| {
+        let commit = git(dir, &["rev-parse", "HEAD"]);
+        git(
+            dir,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{commit},vendor/x"),
+            ],
+        );
+    });
+    git(&repo.dir, &["config", "diff.ignoreSubmodules", "all"]);
+    assert_eq!(refused(&repo, &retire_statement, &gitlink), "learn-verify");
+    git(&repo.dir, &["config", "--unset", "diff.ignoreSubmodules"]);
+    let latin1 = tweak(&|dir| {
+        std::fs::write(dir.join("a/x.txt"), b"caf\xe9\n").unwrap();
+        git(dir, &["add", "a/x.txt"]);
+    });
+    assert_eq!(refused(&repo, &retire_statement, &latin1), "learn-verify");
+    assert!(
+        verified["signature"]["check"]
+            .as_str()
+            .unwrap()
+            .contains("--source-ref refs/heads/master --deny-self-hosted-runners")
+    );
+    // And a commit that is not on the statement's base.
+    let base_parent = git(&repo.dir, &["rev-parse", "HEAD~1"]);
+    assert_eq!(
+        refused(&repo, &retire_statement, &base_parent),
+        "learn-verify"
+    );
+
+    // A statement that is not in its stored form, or that someone edited, is refused.
+    let stored = std::fs::read_to_string(&retire_statement).unwrap();
+    let value: Value = serde_json::from_str(&stored).unwrap();
+    let pretty = outside.path.join("pretty.json");
+    std::fs::write(
+        &pretty,
+        serde_json::to_string_pretty(&value).unwrap() + "\n",
+    )
+    .unwrap();
+    assert_eq!(refused(&repo, &pretty, &head), "learn-verify");
+    for (pointer, forged) in [
+        (
+            "/predicate/inputDigest",
+            json!(format!("sha256:{}", "0".repeat(64))),
+        ),
+        ("/predicate/base", json!(base_parent)),
+        ("/predicate/ledger", Value::Null),
+        ("/predicate/proposal", Value::Null),
+        ("/predicate/proposal/branch", json!("main")),
+        ("/predicateType", json!("https://example.test/other/v1")),
+    ] {
+        let mut edited = value.clone();
+        *edited.pointer_mut(pointer).unwrap() = forged;
+        let path = outside.path.join("edited.json");
+        std::fs::write(&path, format!("{edited}\n")).unwrap();
+        assert_eq!(refused(&repo, &path, &head), "learn-verify", "{pointer}");
+    }
+    assert_eq!(
+        refused(&repo, &outside.path.join("absent.json"), &head),
+        "learn-verify"
+    );
+    assert_eq!(
+        refused(&repo, &retire_statement, "--output=x"),
+        "learn-verify"
+    );
+    assert_eq!(
+        refused(&repo, &retire_statement, "no-such-commit"),
+        "learn-verify"
+    );
+
+    // A propose statement binds its own pull request and no other. Here the owner chose an
+    // unsigned learn job, so a pull request whose binding holds is still not verified.
+    let workflow = repo.dir.join(adlc_core::learn::ci::WORKFLOW_PATH);
+    std::fs::create_dir_all(workflow.parent().unwrap()).unwrap();
+    std::fs::write(
+        &workflow,
+        adlc_core::learn::ci::unsigned_workflow("0.0.0-test"),
+    )
+    .unwrap();
+    repo.commit("Add the unsigned learn job");
+    repo.run("acme/app#3", &[("security", "src/api")]);
+    repo.run("acme/app#3", &[("security", "src/api")]);
+    repo.run("acme/app#4", &[("security", "src/api")]);
+    let propose_statement = outside.path.join("propose-statement.json");
+    propose::propose(
+        &repo.dir,
+        Options {
+            window: Window {
+                days: learn::DEFAULT_DAYS,
+                runs: learn::DEFAULT_RUNS,
+                now: now(),
+            },
+            open_pr: true,
+            statement: Some(propose_statement.clone()),
+        },
+        &repo.host,
+    )
+    .unwrap();
+    let draft = repo.host.opened.borrow_mut().pop().unwrap();
+    let head = pull_head(&repo, &draft);
+    let unsigned = verify::verify(&repo.dir, &propose_statement, &head).unwrap_err();
+    assert_eq!(unsigned.code, "learn-unsigned");
+    assert!(
+        unsigned.message.contains("unsigned by choice"),
+        "{}",
+        unsigned.message
+    );
+    assert_eq!(refused(&repo, &retire_statement, &head), "learn-verify");
+}
+
+#[test]
+fn the_cli_checks_learn_verify_flags() {
+    let scratch = support::scratch_repo("learn-verify-cli");
+    let dir = &scratch.path;
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+            .arg("learn")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap()
+    };
+    for args in [
+        &["verify"][..],
+        &["verify", "--statement", "s.json"],
+        &["verify", "--head", "HEAD"],
+        &["verify", "--statement", "s.json", "--head"],
+        &[
+            "verify",
+            "--statement",
+            "a",
+            "--statement",
+            "b",
+            "--head",
+            "HEAD",
+        ],
+        &[
+            "verify",
+            "--statement",
+            "s.json",
+            "--head",
+            "HEAD",
+            "--open-pr",
+        ],
+        &["propose", "--head", "HEAD"],
+    ] {
+        assert_eq!(run(args).status.code(), Some(2), "{args:?}");
+    }
+    let out = run(&["verify", "--statement", "absent.json", "--head", "HEAD"]);
+    assert_eq!(out.status.code(), Some(1));
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["refusal"]["code"], "learn-verify", "{reply}");
 }

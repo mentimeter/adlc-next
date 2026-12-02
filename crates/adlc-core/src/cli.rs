@@ -1,6 +1,6 @@
 //! The command line of `adlc-next`:
 //! `adlc-next [--session S] [--run ID] start <request…> | next | done [--step ID]
-//! | answer <qid> <text…> | status | runs | why [signal | step | reviewer.<id>] | report [--run ID] | feedback [--run ID]
+//! | answer <qid> <text…> | status | rebase | runs | why [signal | step | reviewer.<id>] | report [--run ID] | feedback [--run ID]
 //! | reopen [--run ID] ITEM…
 //! | serve | conformance <area>
 //! | update [v<version> | <branch>]`.
@@ -204,10 +204,30 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         if explicit_session || run_id.is_some() {
             return Err(usage(LEARN_FORM));
         }
-        let (propose, retire, open_pr, statement, window) = learn_args(&rest)?;
-        // No eval setup, no engine, no run lock and no model. The report and a dry run of
-        // propose write nothing; --open-pr writes only through the host API.
-        let reply = if retire {
+        // `learn export` takes no flag and `learn verify` takes its own. Every other form goes
+        // through `learn_args`.
+        let export = rest.first().is_some_and(|sub| sub == "export");
+        if export && rest.len() > 1 {
+            return Err(usage(LEARN_FORM));
+        }
+        let verify = if rest.first().is_some_and(|sub| sub == "verify") {
+            Some(learn_verify_args(&rest[1..])?)
+        } else {
+            None
+        };
+        let (propose, retire, open_pr, statement, window) = if export || verify.is_some() {
+            (false, false, false, None, learn_window())
+        } else {
+            learn_args(&rest)?
+        };
+        // No eval setup, no engine, no run lock and no model. The report, the export, verify
+        // and a dry run of propose write nothing; --open-pr writes only through the host API.
+        let reply = if let Some((statement, head)) = verify {
+            crate::learn::verify::verify(&cwd, &statement, &head)
+                .unwrap_or_else(|refusal| refusal.to_json())
+        } else if export {
+            crate::learn::export::export(&cwd).unwrap_or_else(|refusal| refusal.to_json())
+        } else if retire {
             crate::learn::propose::GitHubHost::from_env(&cwd)
                 .and_then(|host| {
                     let options = crate::learn::retire::Options {
@@ -269,7 +289,8 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         }
         return Ok(if ok { 0 } else { 1 });
     }
-    if verb == "update" {
+    // The owner's remote form signs a decision for a run on another machine, below.
+    if verb == "update" && !rest.iter().any(|arg| arg == "--remote") {
         if explicit_session || run_id.is_some() {
             return Err(usage(
                 "update takes no --session or --run. Use adlc-next update [v<version> | <branch>].",
@@ -380,7 +401,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
-        "approve" | "stop" | "archive" | "reopen" | "answer"
+        "approve" | "stop" | "archive" | "reopen" | "answer" | "update"
             if rest.iter().any(|arg| arg == "--remote") =>
         {
             return remote_decision(&verb, &rest, run_id, explicit_session, eval.is_some());
@@ -805,7 +826,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             }
             request["request"] = json!(text.join(" "));
         }
-        "next" | "status" => no_more(&rest, &verb)?,
+        "next" | "status" | "rebase" => no_more(&rest, &verb)?,
         "done" => match rest.as_slice() {
             [] => {}
             [flag, id] if flag == "--step" => request["step"] = json!(id),
@@ -831,10 +852,19 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             return Ok(serve_stdio(eval, grant));
         }
         "init" => {
-            let learn_ci = match rest.as_slice() {
-                [] => false,
-                [flag] if flag == "--learn-ci" => true,
-                _ => return Err(usage("Use adlc-next init, or adlc-next init --learn-ci.")),
+            use crate::learn::ci::Signing;
+            let flags: Vec<&str> = rest.iter().map(String::as_str).collect();
+            let learn_ci = match flags.as_slice() {
+                [] => None,
+                ["--learn-ci"] => Some(Signing::Signed),
+                ["--learn-ci", "--unsigned"] | ["--unsigned", "--learn-ci"] => {
+                    Some(Signing::Unsigned)
+                }
+                _ => {
+                    return Err(usage(
+                        "Use adlc-next init, adlc-next init --learn-ci, or adlc-next init --learn-ci --unsigned.",
+                    ));
+                }
             };
             return Ok(crate::init::run(&mut io::stdout().lock(), learn_ci));
         }
@@ -952,8 +982,9 @@ fn approve_chat() -> i32 {
 }
 
 /// `approve --remote BRANCH`, `stop --remote`, `archive --remote`, `reopen --remote
-/// ITEM...` and `answer --remote --generation G --answers N QUESTION ANSWER`, each with `--run ID` and
-/// an optional `--key PATH` (contract §7.1, "Act on a run from another machine").
+/// ITEM...`, `answer --remote --generation G --answers N QUESTION ANSWER` and `update --remote
+/// --target TARGET TAG`, each with `--run ID` and an optional `--key PATH` (contract §7.1, "Act on
+/// a run from another machine").
 fn remote_decision(
     verb: &str,
     rest: &[String],
@@ -969,6 +1000,9 @@ fn remote_decision(
         "answer" => {
             "Use answer --remote --run ID --generation G --answers N QUESTION retry|stop [--key PATH]."
         }
+        "update" => {
+            "Use update --remote --run ID --target TARGET v<version> [--downgrade] [--key PATH]."
+        }
         _ => "Use archive --remote --run ID [--key PATH].",
     };
     if explicit_session {
@@ -980,6 +1014,8 @@ fn remote_decision(
     let mut items = Vec::new();
     let mut generation = None;
     let mut answers = None;
+    let mut target = None;
+    let mut downgrade = false;
     let mut words = Vec::new();
     let mut options = rest.iter();
     while let Some(flag) = options.next() {
@@ -1006,7 +1042,13 @@ fn remote_decision(
                 let count = options.next().ok_or_else(|| usage(form))?;
                 answers = Some(count.parse::<u64>().map_err(|_| usage(form))?)
             }
-            word if verb == "answer" && !word.starts_with('-') => words.push(word.to_owned()),
+            "--downgrade" if verb == "update" && !downgrade => downgrade = true,
+            "--target" if verb == "update" && target.is_none() => {
+                target = Some(options.next().ok_or_else(|| usage(form))?.clone())
+            }
+            word if matches!(verb, "answer" | "update") && !word.starts_with('-') => {
+                words.push(word.to_owned())
+            }
             _ => return Err(usage(form)),
         }
     }
@@ -1020,11 +1062,16 @@ fn remote_decision(
     if verb == "answer" && (words.len() != 2 || generation.is_none() || answers.is_none()) {
         return Err(usage(form));
     }
+    // An update names one release tag and the target of the agent's machine.
+    if verb == "update" && (words.len() != 1 || target.is_none()) {
+        return Err(usage(form));
+    }
     let action = match verb {
         "approve" => Action::Approve,
         "stop" => Action::Stop,
         "reopen" => Action::Reopen,
         "answer" => Action::Answer,
+        "update" => Action::UpdateCore,
         _ => Action::Archive,
     };
     let reply = if eval {
@@ -1045,10 +1092,17 @@ fn remote_decision(
             branch: branch.as_deref(),
             key: key.as_deref(),
             items: &items,
-            question: words.first().map(String::as_str),
+            question: (action == Action::Answer)
+                .then(|| words.first().map(String::as_str))
+                .flatten(),
             generation: generation.as_deref(),
             answers,
             answer: words.get(1).map(String::as_str),
+            tag: (action == Action::UpdateCore)
+                .then(|| words.first().map(String::as_str))
+                .flatten(),
+            target: target.as_deref(),
+            downgrade,
         };
         crate::remote_decision::create(&cwd, &request, &mut TerminalAsk)
             .unwrap_or_else(|refusal| refusal.to_json())
@@ -1145,7 +1199,41 @@ impl crate::approve::Confirm for TerminalConfirm {
 }
 
 const STATS_FORM: &str = "Use adlc-next stats [--json], without --session or --run.";
-const LEARN_FORM: &str = "Use adlc-next learn report [--days N] [--runs N], adlc-next learn propose [--days N] [--runs N] [--open-pr] [--statement FILE], or adlc-next learn propose --retire [--open-pr] [--statement FILE], without --session or --run.";
+const LEARN_FORM: &str = "Use adlc-next learn report [--days N] [--runs N], adlc-next learn propose [--days N] [--runs N] [--open-pr] [--statement FILE], adlc-next learn propose --retire [--open-pr] [--statement FILE], adlc-next learn export, or adlc-next learn verify --statement FILE --head REV, without --session or --run.";
+
+/// The statement file and the pull request head of `learn verify`. Both flags once each.
+fn learn_verify_args(args: &[String]) -> Result<(std::path::PathBuf, String), Usage> {
+    let mut statement = None;
+    let mut head = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let value = args
+            .next()
+            .filter(|value| !value.is_empty() && !value.starts_with('-'));
+        match (arg.as_str(), value) {
+            ("--statement", Some(path)) if statement.is_none() => {
+                statement = Some(std::path::PathBuf::from(path));
+            }
+            ("--head", Some(rev)) if head.is_none() => head = Some(rev.clone()),
+            _ => return Err(usage(LEARN_FORM)),
+        }
+    }
+    match (statement, head) {
+        (Some(statement), Some(head)) => Ok((statement, head)),
+        _ => Err(usage(LEARN_FORM)),
+    }
+}
+
+/// The default window of `learn`, ending now.
+fn learn_window() -> crate::learn::Window {
+    crate::learn::Window {
+        days: crate::learn::DEFAULT_DAYS,
+        runs: crate::learn::DEFAULT_RUNS,
+        now: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |time| time.as_secs()),
+    }
+}
 
 /// The subcommand, `--retire`, `--open-pr`, `--statement` and the window of `learn`. Each flag
 /// at most once, each number a whole number above 0. Only `propose` takes `--retire`,
@@ -1164,13 +1252,7 @@ fn learn_args(
     ),
     Usage,
 > {
-    let mut window = crate::learn::Window {
-        days: crate::learn::DEFAULT_DAYS,
-        runs: crate::learn::DEFAULT_RUNS,
-        now: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |time| time.as_secs()),
-    };
+    let mut window = learn_window();
     let Some((sub, rest)) = args.split_first() else {
         return Err(usage(LEARN_FORM));
     };

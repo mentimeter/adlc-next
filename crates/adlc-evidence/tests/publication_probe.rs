@@ -476,10 +476,14 @@ fn mirror_probe_pushes_an_empty_tree_and_keeps_the_mirror_when_origin_keeps_it()
     // Like a ruleset that blocks deletion: origin keeps the probe branch.
     git(&remote, &["config", "receive.denyDeletes", "true"]);
     match probe_publication_with(&repo.0, true, true, None).unwrap().0 {
-        PublicationProbe::Mirror(_, Some(text)) => assert!(
-            text.starts_with("Origin kept the probe ref refs/heads/adlc/probe/"),
-            "{text}"
-        ),
+        PublicationProbe::Mirror(_, Some(text)) => {
+            assert!(
+                text.starts_with("Origin kept the probe ref refs/heads/adlc/probe/"),
+                "{text}"
+            );
+            assert!(text.contains("No action is needed."), "{text}");
+            assert!(!text.contains("git push origin :"), "{text}");
+        }
         other => panic!("expected the branch mirror with a kept probe ref: {other:?}"),
     }
     let kept = remote_mirror_refs(&remote);
@@ -573,7 +577,15 @@ fn a_kept_probe_ref_is_updated_by_the_next_probe_and_never_doubled() {
             repo.commit(&format!("round-{round}.txt"), "more\n");
         }
         let probe = probe_publication(&repo.0, true).unwrap();
-        assert!(matches!(probe, PublicationProbe::Left(_)), "{probe:?}");
+        let PublicationProbe::Left(text) = &probe else {
+            panic!("{probe:?}");
+        };
+        assert!(text.contains("is harmless"), "{text}");
+        assert!(text.contains("No action is needed."), "{text}");
+        assert!(
+            !text.contains("git push origin :"),
+            "no manual step: {text}"
+        );
         let kept = remote_adlc_refs(&remote);
         assert_eq!(kept.lines().count(), 1, "round {round}: {kept}");
         assert!(kept.starts_with("refs/adlc/probe/"), "{kept}");

@@ -238,7 +238,7 @@ fn run(target: Target) -> Result<i32, Failure> {
 }
 
 /// The owner's ways to update when this command cannot.
-const OWNER_WAYS: &str = "Ask the owner to confirm it on the core's page (confirm kind update-core), or to run adlc-next update in their terminal.";
+const OWNER_WAYS: &str = "Ask the owner to confirm it on the core's page (confirm kind update-core), or to run adlc-next update in their terminal. Without a page, the updateElsewhere field of adlc-next status gives the owner's command to sign a release install from another machine.";
 
 /// Whether this program was started under the name `adlc-next`, so the command names the core.
 fn started_as_core() -> bool {
@@ -442,14 +442,22 @@ fn release_page(release: &Release) -> String {
 
 /// The download for this computer and the checksum files of a release.
 pub(crate) fn release_asset(release: &Release) -> Result<(String, Vec<String>), Failure> {
-    let page = release_page(release);
-    let version = release.version.as_str();
     let Some(platform) = platform() else {
         return Err(Failure::new(
             "No release download exists for this kind of computer.",
             "Build from source: see docs/getting-started.md.",
         ));
     };
+    release_asset_for(release, platform)
+}
+
+/// The download for the Rust target `platform` and the checksum files of a release.
+pub(crate) fn release_asset_for(
+    release: &Release,
+    platform: &str,
+) -> Result<(String, Vec<String>), Failure> {
+    let page = release_page(release);
+    let version = release.version.as_str();
     let archive = format!("adlc-next-{version}-{platform}.tar.gz");
     let raw = format!("adlc-next-{version}-{platform}");
     let asset = if release.assets.contains(&archive) {
@@ -548,8 +556,29 @@ pub(crate) fn fetch_release(
     folder: &Path,
     say: &mut dyn FnMut(&str),
 ) -> Result<Fetched, Failure> {
-    let version = release.version.as_str();
     let (asset, sums) = release_asset(release)?;
+    fetch_asset(release, folder, asset, sums, say)
+}
+
+/// [`fetch_release`] for the Rust target `platform`, which may be another computer's. The owner's machine
+/// uses it to read the SHA-256 of the executable that a remote update-core decision names.
+pub(crate) fn fetch_release_for(
+    release: &Release,
+    folder: &Path,
+    platform: &str,
+) -> Result<Fetched, Failure> {
+    let (asset, sums) = release_asset_for(release, platform)?;
+    fetch_asset(release, folder, asset, sums, &mut |_| {})
+}
+
+fn fetch_asset(
+    release: &Release,
+    folder: &Path,
+    asset: String,
+    sums: Vec<String>,
+    say: &mut dyn FnMut(&str),
+) -> Result<Fetched, Failure> {
+    let version = release.version.as_str();
     say(&format!("Downloading adlc-next {version} ({asset})."));
     let mut patterns = vec![asset.as_str()];
     patterns.extend(sums.iter().map(String::as_str));

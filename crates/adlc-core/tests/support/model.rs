@@ -50,6 +50,8 @@ pub struct Model {
     table: &'static str,
     personal_settings: bool,
     env: Vec<(&'static str, String)>,
+    /// The program that serves, when not the built binary: a copy that a core install may replace.
+    bin: Option<PathBuf>,
     nonces: Vec<Value>,
     // Keep the guard last so the process stops before its folder is removed.
     _scratch: adlc_conformance::fixture::Scratch,
@@ -111,6 +113,7 @@ impl Model {
             table,
             personal_settings: false,
             env: vec![],
+            bin: None,
             nonces: vec![],
             _scratch: repo,
         };
@@ -125,14 +128,24 @@ impl Model {
             env.push(("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()));
         }
         env.extend(self.env.iter().map(|(key, value)| (*key, value.as_str())));
-        let serve = Serve::start_with_env(Path::new(BIN), &self.repo, &env)
-            .unwrap_or_else(|e| panic!("{e}"));
+        let bin = self.bin.as_deref().unwrap_or(Path::new(BIN));
+        let serve = Serve::start_with_env(bin, &self.repo, &env).unwrap_or_else(|e| panic!("{e}"));
         self.serve = Some(serve);
     }
 
     pub fn with_personal_settings(mut self) -> Self {
         self.serve = None;
         self.personal_settings = true;
+        self.start_process();
+        self
+    }
+
+    /// Serve from `bin` with `env`, from now on.
+    #[allow(dead_code)]
+    pub fn with_binary(mut self, bin: PathBuf, env: Vec<(&'static str, String)>) -> Self {
+        self.serve = None;
+        self.bin = Some(bin);
+        self.env = env;
         self.start_process();
         self
     }

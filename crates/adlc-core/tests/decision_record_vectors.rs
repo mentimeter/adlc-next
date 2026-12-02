@@ -23,6 +23,7 @@ fn decision_record_vectors_pass() {
             "stoppedAt": case.value.get("stoppedAt"),
             "stoppedStep": case.value.get("stoppedStep"),
             "decisionRecord": case.value.get("decisionRecord"),
+            "rebases": case.value.get("rebases").cloned().unwrap_or(json!([])),
             "refusedReplies": refused_replies(case.value.get("refusedReplies"), case.at()),
             "flail": {},
             "waiting_for": "agent",
@@ -45,6 +46,18 @@ fn decision_record_vectors_pass() {
             && expected != digest.as_str()
         {
             failures.push(format!("{}: got digest {digest}", case.at()));
+        }
+        if let Some(expected) = case.value.get("stopCommits") {
+            let tip = case.value["branchTip"].as_str().unwrap();
+            let certified: Vec<&str> = case.value["certifiedCommits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|commit| commit.as_str().unwrap())
+                .collect();
+            if decision_record::stop_may_commit(tip, &certified) != expected.as_bool().unwrap() {
+                failures.push(format!("{}: stop commit rule differs", case.at()));
+            }
         }
         // The core's own write record never enters the record.
         if case.value.get("decisionRecord").is_some() {

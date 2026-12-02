@@ -20,7 +20,8 @@ install its own guard: Claude Code can deny the write to `.claude/settings.json`
 | The `hooks` of [`settings.json`](settings.json) | Merged into `~/.claude/settings.json` |
 | The MCP server of [`mcp.json`](mcp.json) | Merged into `~/.claude.json` |
 
-- `adlc-next enable --project` also merges the hooks into `.claude/settings.json` of the current repository.
+- `adlc-next enable --project` also merges the hooks into `.claude/settings.json` of the current repository, and the
+  MCP server into `.mcp.json` at its root.
 - `adlc-next enable --only claude-code` reads no OpenCode folder, and creates the Claude Code folder when it does not
   exist.
 - `adlc-next disable` and `adlc-next uninstall` remove only these files, hook entries and the server entry. Your own
@@ -29,13 +30,14 @@ install its own guard: Claude Code can deny the write to `.claude/settings.json`
 - With `CLAUDE_CONFIG_DIR`, that folder replaces `~/.claude`, and `.claude.json` in it replaces `~/.claude.json`.
 
 The rules are in [the contract](../../docs/contract.md#disable-enable-or-uninstall). Then start a new Claude Code
-session and ask the agent to run `adlc-next doctor`. Three lines are about Claude Code:
+session and ask the agent to run `adlc-next doctor`. Four lines are about Claude Code:
 
 | Line | What it says |
 |---|---|
 | `claude-code-hooks:` | Whether all three hooks are in place and can run. `not active` means that a setting turns the hooks off, a matcher is too narrow, a command has another shape, or `hook.mjs` is not at the path that the settings name. |
 | `harness:` | The harness whose shell runs doctor. In Claude Code it is `claude-code`. |
 | `claude-code-session:` | Whether the session-start hook ran in this session. `missing` means that the session started before the hooks were in place. |
+| `claude-code-mcp:` | Whether Claude Code loads the `adlc-next` MCP server, which gives the agent the `adlc_next` tool. `not loaded` means a cloud session; see [cloud sessions](#cloud-sessions). |
 
 ## Cloud sessions
 
@@ -62,11 +64,67 @@ runs in each new container, before the session starts.
 3. Start a new session in that environment. The session that is already running stays without the hooks.
 4. In the new session, ask the agent to run `adlc-next doctor`. Check that `claude-code-session` says `ok`.
 
-`adlc-next enable --project` also writes the hooks to the repository's `.claude/settings.json`, so each clone has
-them. The hooks still need the binary and `hook.mjs` in the container, so keep the setup script.
+### The `adlc_next` tool in a cloud session
+
+A cloud session does not load MCP servers from `~/.claude.json`. So the server that `enable` adds there gives the
+agent no `adlc_next` tool, even though `claude mcp list` shows it as connected. The agent then runs the agent verbs in
+the shell, which also works.
+
+Doctor's `claude-code-mcp` line says `not loaded` in this case. To give the agent the tool, add the server to the
+repository's `.mcp.json`, which a cloud session loads:
+
+1. In a terminal in the repository, run `adlc-next enable --only claude-code --project`. It adds the `adlc-next`
+   entry of [mcp.json](mcp.json) under `mcpServers` in `.mcp.json` at the repository root, and keeps the other
+   servers. The guard denies an agent write to this file, so a person runs the command.
+2. Commit `.mcp.json`, and start a new session.
+3. In the new session, ask the agent to run `adlc-next doctor`. Check that `claude-code-mcp` says `ok`.
+
+The setup script must still install the binary, because the server entry runs `adlc-next mcp`. In a local session,
+Claude Code asks once whether to use a server of `.mcp.json`.
+
+`adlc-next enable --project` also writes the hooks to the repository's `.claude/settings.json`, and the MCP server
+to its `.mcp.json`, so each clone has them. The hooks still need the binary and `hook.mjs` in the container, so keep the setup script.
 
 Do not run `adlc-next hook session-start` from the agent's shell to repair a running session. The session-start
 record must hold what Claude Code started with, not what the agent's shell holds.
+
+### Steps that wait for the owner
+
+In `questions` and `plan-approval`, the run waits for the owner. In these steps:
+
+- The agent can send a message to the person who coordinates it with `mcp__claude-code-remote__send_message`. The
+  guard allows this tool by its exact name. See [message tools](../../docs/contract.md#message-tools).
+- The agent does not push. The guard denies `git push` and says that pushing waits until a later step. The core
+  pushes the run branch itself when the owner needs it.
+- A cloud environment can have a Stop hook that asks the agent to push unpushed commits. While the run waits for the
+  owner, the agent replies that the push waits for a later step of the run, and ends its turn.
+
+### Update the core in a running cloud session
+
+A cloud session has no terminal or browser for the owner, so `adlc-next update` and the `update-core` page do not
+work there. The agent cannot update the core itself.
+
+**A release** installs from another machine. This needs a run in the session, origin, and an SSH key of yours in
+`humanGates.grantKeys`. It also needs a release binary that did not come from npm, so install the release archive in
+the setup script.
+
+1. Ask the agent for the `updateElsewhere` command from `adlc-next status`.
+2. In your own clone of the repository, run it with the release tag, for example
+   `adlc-next update --remote --run <id> --target x86_64-unknown-linux-musl v1.2.3`. Your machine downloads the
+   release, checks it and shows the SHA-256 of its executable. Type `update-core` to sign.
+3. Ask the agent to call `adlc-next status`. When the run waits for you, is stopped or is finished, the core installs
+   exactly that executable. The decision holds for one hour. See
+   [the contract](../../docs/contract.md#remote-decisions).
+
+**A branch build** needs a new session. The owner's machine cannot check a build of a commit on another machine. Build
+the branch in the setup script, then start a new session in that environment:
+
+```sh
+cargo install --locked --git https://github.com/mentimeter/adlc-next --branch <branch> adlc-core
+adlc-next enable --only claude-code
+```
+
+The running session keeps its old core.
 
 ## What the hooks do
 

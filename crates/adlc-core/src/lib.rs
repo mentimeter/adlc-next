@@ -50,6 +50,7 @@ pub mod planning;
 pub mod premortem_step;
 mod publication;
 pub mod pull_request_step;
+mod rebase;
 pub mod refreeze;
 pub mod refusal;
 pub mod remote_decision;

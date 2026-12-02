@@ -865,7 +865,10 @@ fn a_path_outside_the_repository_is_denied_with_its_reason() {
         reason,
         "`/outside/notes.txt` is outside the repository /work/repo."
     );
-    assert_eq!(next, "Use a path inside /work/repo.");
+    assert_eq!(
+        next,
+        "Use a path inside /work/repo. For notes, use a folder that `harnessOwned` in .adlc/config.json lists, or keep them in your reply."
+    );
     deny(decide(&build(), "write", &write_to("../x.rs")));
     let (reason, _) = deny(decide(&build(), "write", &write_to("~/x.rs")));
     assert!(reason.contains("~/x.rs"), "{reason}");
@@ -1031,7 +1034,10 @@ fn a_harness_other_than_opencode_is_denied() {
         ("write", write_to("src/lib.rs")),
     ] {
         let (_, next) = deny(decide(&step, tool, &args));
-        assert!(next.contains("only opencode is supported"), "{next}");
+        assert!(
+            next.contains("only opencode and claude-code are supported"),
+            "{next}"
+        );
     }
 }
 

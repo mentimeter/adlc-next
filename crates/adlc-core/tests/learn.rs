@@ -1044,12 +1044,8 @@ fn learned_vectors_pass() {
                 .iter()
                 .map(|line| {
                     let parts: Vec<&str> = line.as_str().unwrap().split(':').collect();
-                    learn::fingerprint_id(
-                        learn::Kind::Review,
-                        parts[1],
-                        parts[2],
-                        parts.get(3).copied(),
-                    )
+                    let form: Form = serde_json::from_value(json!(parts[0])).unwrap();
+                    learn::fingerprint_id(form.kind(), parts[1], parts[2], parts.get(3).copied())
                 })
                 .collect();
             let mut unlearned = vec![];
@@ -1101,7 +1097,7 @@ fn learned_vectors_pass() {
             let form: Form = serde_json::from_value(learning["form"].clone()).unwrap();
             let category = learning["category"].as_str().unwrap();
             let fingerprint = learn::fingerprint_id(
-                learn::Kind::Review,
+                form.kind(),
                 category,
                 learning["scope"].as_str().unwrap(),
                 None,

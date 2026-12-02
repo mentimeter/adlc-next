@@ -5,6 +5,7 @@ Each term has one meaning in these docs.
 | Term | Meaning |
 |---|---|
 | **ADLC** | The Agentic Development Lifecycle: a software process designed around the ways AI agents fail. See [agenticlifecycle.ai](https://www.agenticlifecycle.ai/). |
+| **Agent skill** | A `SKILL.md` file with a short procedure that an agent loads when its description fits the task. Claude Code and OpenCode both read `.claude/skills/<name>/SKILL.md`. `adlc-next learn propose` proposes one for mutants that keep surviving in a folder. See [the contract](contract.md#propose-learnings-adlc-next-learn-propose). |
 | **Adapter** | A small plugin that connects one harness to the core. It forwards events and holds no logic. |
 | **Main agent** | The AI session that the owner talks to. It relays questions and dispatches subagents. It writes code only on the `minimal` path. |
 | **Builder** | An AI subagent that writes tests and code. |
@@ -13,21 +14,21 @@ Each term has one meaning in these docs.
 | **Core** | The `adlc-next` binary. It owns the workflow, the rules and every check. |
 | **Family** | The vendor group of a model. It is the text before the first `/` of the model id, such as `acme` in `acme/medium`. A model under a [virtual family](configuration.md#model-families) prefix is its own family. |
 | **Feedback round** | A person's reopen of a finished run to address picked pull request feedback, from a terminal, a remote decision or the core's confirmation page in chat. The fix goes through build, the run's checks and review of the new diff, and a new certificate updates the same pull request. See [the contract](contract.md#pull-request-a-feedback-round). |
-| **Finding fingerprint** | A short id for one kind of finding, built from structured fields only: the evidence kind, the reviewer or mutation rule, the folder, and the built-in advice rule next to the finding, if any. It holds no finding text. `adlc-next learn report` counts them across merged runs, and `adlc-next learn propose` turns recurring ones into lint rules, review rules and agent notes. See [the contract](contract.md#finding-fingerprints). |
+| **Finding fingerprint** | A short id for one kind of finding, built from structured fields only: the evidence kind, the reviewer or mutation rule, the folder, and the built-in advice rule next to the finding, if any. It holds no finding text. `adlc-next learn report` counts them across merged runs, and `adlc-next learn propose` turns recurring ones into lint rules, review rules, agent notes and agent skills. See [the contract](contract.md#finding-fingerprints). |
 | **Fixer** | An AI subagent that fixes the review findings that the verifier confirmed. |
 | **Frozen tests** | The tests that `test-first` or `base-proof` accepted. After that, no step may change them, except in a re-freeze. |
 | **Re-freeze** | An owner-confirmed fix to a wrong frozen test at `build`. The core proves the new tests still fail without the change, then freezes them again. See [the contract](contract.md#re-freezing-at-build). |
 | **Gate** | The pull request gate. It runs in CI and verifies the certificate of a pull request. |
 | **Human gate** | A run decision that a person may need to make, such as a plan approval. The `humanGates` setting says which ones need a person. See [the contract](contract.md#repository-humangates). It is not the pull request gate. |
 | **Model approver** | The packet-only `approver` role. After the rules, it approves or escalates a human gate decision that a person's run grant opens. Any doubt means a person decides. See [the contract](contract.md#the-model-approver). |
-| **Remote decision** | A person's signed approval, stop, archive or reopen of one run, or answer to one open handover question, made in a clone on another machine. An owner key in `humanGates.grantKeys` signs it, and the run's core acts on it once. See [the contract](contract.md#remote-decisions). |
+| **Remote decision** | A person's signed approval, stop, archive or reopen of one run, answer to one open handover question, or install of one release core on the run's machine, made in a clone on another machine. An owner key in `humanGates.grantKeys` signs it, and the run's core acts on it once. See [the contract](contract.md#remote-decisions). |
 | **Run grant** | A person's signed permission for runs to settle the human gates that it names without them. A grant key outside the repository signs it. See [the contract](contract.md#run-grants). |
 | **Harness** | The agent app that runs AI sessions, for example OpenCode. |
 | **Judge** | An AI role that decides signals that rules cannot decide. |
 | **Default judge model** | The built-in model that an unpinned judge uses when the gateway lists it. Its id is `typesafe-ai/jev`. See [the contract](contract.md#the-judge). |
 | **Judge endpoint** | The System One endpoint at `ADLC_JUDGE_URL`. An unpinned judge uses it first when that URL and `ADLC_JUDGE_API_KEY` are set. See [the contract](contract.md#the-judge). |
 | **Language pack** | Data that teaches the core one language: grammars, test and lint commands, mutation rules. |
-| **Learn job** | A weekly CI workflow in the repository, outside any run. It runs `adlc-next learn report` and `learn propose --open-pr`, and keeps a learn statement of what it read. `adlc-next init --learn-ci` writes it. See [the contract](contract.md#the-learn-job-in-ci). |
+| **Learn job** | A weekly CI workflow in the repository, outside any run. It runs `adlc-next learn report`, `learn propose --open-pr` and `learn propose --retire --open-pr`, and keeps a learn statement of what each proposal read. A second job signs each statement with a GitHub artifact attestation. `adlc-next init --learn-ci` writes it. See [the contract](contract.md#the-learn-job-in-ci). |
 | **Lint core** | The lint rules that always run: secrets, disable comments, ignores without a reason and workflow files. No pack choice turns them off. See [the contract](contract.md#lint-core). |
 | **Managed worktree** | A linked git worktree that adlc-next made for a request: new work, or a branch with its uncommitted changes. adlc-next reuses an idle one. See [the contract](contract.md#new-work-in-a-worktree). |
 | **Mutation testing** | A check that makes small deliberate bugs in changed code. A good test fails for each one. |

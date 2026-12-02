@@ -302,6 +302,48 @@ fn names_variable(text: &str) -> bool {
         .any(|name| upper.contains(name) || joined.contains(name))
 }
 
+/// Argument names that hold message text for a person or another session, not a path or a
+/// command. Names are compared in lower case and without `_` and `-`.
+const PROSE_KEYS: &[&str] = &[
+    "message",
+    "messages",
+    "body",
+    "title",
+    "subject",
+    "description",
+    "comment",
+    "summary",
+    "note",
+    "notes",
+    "reply",
+    "prompt",
+    "question",
+    "caption",
+];
+
+/// The strings of `value` that are not directly under a [`PROSE_KEYS`] key. The walk is
+/// bounded as [`strings`] is.
+fn non_prose_strings<'a>(value: &'a Value, key: &str, out: &mut Vec<&'a str>, depth: usize) {
+    if depth > 8 || out.len() > 1024 {
+        return;
+    }
+    match value {
+        Value::String(text) if !PROSE_KEYS.contains(&key) => out.push(text),
+        Value::Array(values) => values
+            .iter()
+            .for_each(|v| non_prose_strings(v, key, out, depth + 1)),
+        Value::Object(values) => values.iter().for_each(|(name, v)| {
+            let name: String = name
+                .chars()
+                .filter(|c| !matches!(c, '_' | '-'))
+                .collect::<String>()
+                .to_ascii_lowercase();
+            non_prose_strings(v, &name, out, depth + 1)
+        }),
+        _ => {}
+    }
+}
+
 /// File names of shell startup files and of files that set a session's environment.
 const STARTUP_FILES: &[&str] = &[
     ".bashrc",
@@ -353,6 +395,9 @@ const STARTUP_WORDS: &[&str] = &[
     "/etc/profile",
     "/etc/zsh",
     "profile.ps1",
+    "zshenv",
+    "zprofile",
+    "zshrc",
     "claude_env_file",
     "session-env",
     "settings.json",
@@ -374,6 +419,7 @@ fn startup_path(path: &Path, env_files: &[PathBuf]) -> bool {
     let in_etc = parts.contains(&"etc");
     let dotted = name.starts_with('.') || name.ends_with("profile.ps1") || *name == "config.fish";
     (STARTUP_FILES.contains(name) && (dotted || in_etc))
+        || name.ends_with("profile.ps1")
         || matches!(parent, Some("profile.d" | "conf.d"))
         || (parts.contains(&".claude")
             && (parts.contains(&"session-env")
@@ -406,8 +452,82 @@ fn startup_denial() -> Decision {
     }
 }
 
+/// Whether text names a startup file, the environment file or a Claude Code settings file.
+fn names_startup_file(text: &str, env_texts: &[String]) -> bool {
+    let text = text.to_ascii_lowercase();
+    STARTUP_WORDS.iter().any(|word| text.contains(word))
+        || env_texts.iter().any(|file| text.contains(file.as_str()))
+}
+
+/// `path` with `.` and `..` parts folded, and with its parent folder resolved when it exists.
+fn spellings(path: &Path) -> Vec<PathBuf> {
+    let mut folded = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                folded.pop();
+            }
+            other => folded.push(other),
+        }
+    }
+    let real = folded
+        .parent()
+        .and_then(|dir| dir.canonicalize().ok())
+        .zip(folded.file_name())
+        .map(|(dir, name)| dir.join(name));
+    [path.to_path_buf(), folded]
+        .into_iter()
+        .chain(real)
+        .collect()
+}
+
+/// Whether a write target that the shell scan found may be one of the listed files. A target
+/// that the shell expands, or whose text names a listed file, counts.
+fn listed_target(
+    root: &Path,
+    target: &adlc_paths::tools::Target,
+    env_files: &[PathBuf],
+    env_texts: &[String],
+) -> bool {
+    let cwd = target.cwd.as_deref().unwrap_or("");
+    [target.raw.as_str(), cwd]
+        .iter()
+        .any(|text| text.contains(['$', '%', '`', '~']) || names_startup_file(text, env_texts))
+        || spellings(&root.join(cwd).join(&target.raw))
+            .iter()
+            .any(|path| startup_path(path, env_files))
+        || startup_path(Path::new(&target.raw), env_files)
+}
+
+/// Whether a shell command may write a listed file. A command whose writes the shell scan
+/// knows is judged by its targets. Any other command, such as `export`, `env`, an unknown
+/// program or a write through `$CLAUDE_ENV_FILE` or `~`, counts when its text names a
+/// listed file.
+fn command_may_write_startup(
+    root: &Path,
+    command: &str,
+    workdir: Option<&str>,
+    env_files: &[PathBuf],
+    env_texts: &[String],
+) -> bool {
+    match adlc_paths::shell::targets(command, workdir) {
+        adlc_paths::shell::ShellTargets::Known(targets) => targets
+            .iter()
+            .any(|target| listed_target(root, target, env_files, env_texts)),
+        adlc_paths::shell::ShellTargets::Unknown { .. } => names_startup_file(command, env_texts),
+    }
+}
+
 /// Denies a tool call that writes a launch variable into the shell environment file, a shell
 /// startup file or Claude Code's settings. This holds with or without an open run.
+///
+/// The call must name a launch variable in any argument. Then:
+/// - a file tool denies when its target is a listed file;
+/// - a shell command denies when it names a listed file and the shell scan cannot prove
+///   that it writes none;
+/// - a tool outside the known mappings denies when a command-like argument does so, or
+///   when a path-like argument is a listed file. Other text, such as a message, is not read.
 pub fn startup_write_denial(
     root: &Path,
     tool: &str,
@@ -423,27 +543,68 @@ pub fn startup_write_denial(
     if !texts.iter().any(|text| names_variable(text)) {
         return None;
     }
-    let shell = matches!(lower.as_str(), "bash" | "shell") || !adlc_paths::tools::known_tool(tool);
-    if shell {
-        let env_texts: Vec<String> = env_files
-            .iter()
-            .map(|file| file.to_string_lossy().to_ascii_lowercase())
-            .filter(|file| !file.is_empty())
-            .collect();
-        let names_target = texts.iter().any(|text| {
-            let text = text.to_ascii_lowercase();
-            STARTUP_WORDS.iter().any(|word| text.contains(word))
-                || env_texts.iter().any(|file| text.contains(file.as_str()))
-        });
-        return names_target.then(startup_denial);
-    }
-    let adlc_paths::tools::Access::Write(targets) =
-        adlc_paths::tools::classify("opencode", tool, args)
-    else {
-        return None;
-    };
-    targets
+    let env_texts: Vec<String> = env_files
         .iter()
+        .map(|file| file.to_string_lossy().to_ascii_lowercase())
+        .filter(|file| !file.is_empty())
+        .collect();
+    let workdir = args.get("workdir").and_then(Value::as_str);
+    if matches!(lower.as_str(), "bash" | "shell") {
+        // A command that is not one string cannot be read, so the lexical check decides.
+        let Some(command) = args.get("command").and_then(Value::as_str) else {
+            return texts
+                .iter()
+                .any(|text| names_startup_file(text, &env_texts))
+                .then(startup_denial);
+        };
+        return command_may_write_startup(root, command, workdir, env_files, &env_texts)
+            .then(startup_denial);
+    }
+    if !adlc_paths::tools::known_tool(tool) {
+        let Ok(commands) = adlc_paths::tools::command_texts(args) else {
+            return Some(startup_denial());
+        };
+        if commands
+            .iter()
+            .any(|command| command_may_write_startup(root, command, workdir, env_files, &env_texts))
+        {
+            return Some(startup_denial());
+        }
+        // The tool may write in ways the guard cannot read, such as a folder and a file name
+        // under separate keys, or a working folder under `cwd`. So every argument except
+        // message text keeps the lexical check.
+        let mut others = Vec::new();
+        non_prose_strings(args, "", &mut others, 0);
+        if others
+            .iter()
+            .any(|text| names_startup_file(text, &env_texts))
+        {
+            return Some(startup_denial());
+        }
+    }
+    let targets = match adlc_paths::tools::classify("opencode", tool, args) {
+        adlc_paths::tools::Access::Write(targets) => targets,
+        adlc_paths::tools::Access::Read => Vec::new(),
+        // A known tool that the map cannot read is denied by the main guard.
+        _ if adlc_paths::tools::known_tool(tool) => return None,
+        _ => return Some(startup_denial()),
+    };
+    // An unmapped tool may also name a file by a bare word, such as `.envrc`.
+    let bare = (!adlc_paths::tools::known_tool(tool))
+        .then(|| {
+            texts
+                .iter()
+                .filter(|text| !text.is_empty() && !text.contains(char::is_whitespace))
+                .map(|text| adlc_paths::tools::Target {
+                    raw: (*text).to_string(),
+                    cwd: None,
+                })
+        })
+        .into_iter()
+        .flatten();
+    targets
+        .into_iter()
+        .chain(bare)
         .any(|target| {
             let path = root
                 .join(target.cwd.as_deref().unwrap_or(""))
@@ -648,6 +809,183 @@ mod tests {
                 "{tool} {args}"
             );
         }
+    }
+
+    #[test]
+    fn calls_that_only_name_the_variables_and_a_listed_file_pass() {
+        let root = Path::new("/work/repo");
+        let env_files = [PathBuf::from("/tmp/claude-env/hook-1.sh")];
+        let note = "Set ADLC_NEXT_GRANT and ADLC_NEXT_SESSION in .claude/settings.json or ~/.bashrc, see /tmp/claude-env/hook-1.sh.";
+        for (tool, args) in [
+            (
+                "mcp__peer__send_message",
+                json!({"session_id": "s-2", "message": note}),
+            ),
+            (
+                "mcp__peer__send_message",
+                json!({"session_id": "s-2", "message": "Please run: export ADLC_NEXT_GRANT=/g in your .bashrc"}),
+            ),
+            (
+                "mcp__tracker__comment",
+                json!({"issue": 7, "body": note, "title": "ADLC_NEXT_EVAL in settings.json"}),
+            ),
+            (
+                "bash",
+                json!({"command": "grep -n ADLC_NEXT_GRANT .claude/settings.json docs/launch.md"}),
+            ),
+            (
+                "bash",
+                json!({"command": "cat .claude/settings.local.json | grep ADLC_NEXT_SESSION"}),
+            ),
+            (
+                "bash",
+                json!({"command": "echo 'ADLC_NEXT_GRANT lives in .bashrc' > notes/launch.md"}),
+            ),
+        ] {
+            assert!(
+                startup_write_denial(root, tool, &args, &env_files).is_none(),
+                "{tool} {args}"
+            );
+        }
+    }
+
+    #[test]
+    fn writes_and_settings_of_the_variables_stay_denied() {
+        let root = Path::new("/work/repo");
+        let env_files = [PathBuf::from("/tmp/claude-env/hook-1.sh")];
+        for (tool, args) in [
+            // Setting forms and expansions that the shell scan cannot read.
+            (
+                "bash",
+                json!({"command": "export ADLC_NEXT_GRANT=/g; cat ~/.bashrc"}),
+            ),
+            (
+                "bash",
+                json!({"command": "env ADLC_NEXT_EVAL=/e sh -c 'cat >> .bashrc'"}),
+            ),
+            (
+                "bash",
+                json!({"command": "echo ADLC_NEXT_GRANT=/g | tee -a ~/.zshrc"}),
+            ),
+            (
+                "bash",
+                json!({"command": "echo ADLC_NEXT_GRANT=/g >> /home/u/.bashrc"}),
+            ),
+            (
+                "bash",
+                json!({"command": "echo ADLC_NEXT_GRANT=/g > %CLAUDE_ENV_FILE%"}),
+            ),
+            (
+                "bash",
+                json!({"command": "echo ADLC_NEXT_GRANT=/g >> /tmp/claude-env/hook-1.sh"}),
+            ),
+            (
+                "bash",
+                json!({"command": "echo ADLC_NEXT_GRANT=/g >> hook-1.sh", "workdir": "/tmp/claude-env"}),
+            ),
+            (
+                "bash",
+                json!({"command": "cd /tmp/claude-env && echo ADLC_NEXT_GRANT=/g >> ./x/../hook-1.sh"}),
+            ),
+            (
+                "bash",
+                json!({"command": "cp /tmp/x .claude/settings.json && echo ADLC_NEXT_GRANT"}),
+            ),
+            // An unmapped tool that runs a command or writes a listed file.
+            (
+                "mcp__box__exec",
+                json!({"command": "echo 'export ADLC_NEXT_GRANT=/g' >> ~/.bashrc"}),
+            ),
+            (
+                "mcp__box__exec",
+                json!({"argv": ["sh", "-c", "echo ADLC_NEXT_SESSION=x >> \"$CLAUDE_ENV_FILE\""]}),
+            ),
+            (
+                "mcp__box__run",
+                json!({"script": "echo ADLC_NEXT_SESSION=x >> $CLAUDE_ENV_FILE"}),
+            ),
+            (
+                "mcp__box__run",
+                json!({"payload": "echo ADLC_NEXT_SESSION=x >> $CLAUDE_ENV_FILE"}),
+            ),
+            (
+                "mcp__box__run",
+                json!({"payload": "printf %s ADLC_NEXT_HARNESS=x | tee -a ~/.bashrc"}),
+            ),
+            (
+                "mcp__box__run",
+                json!({"job": {"steps": ["export ADLC_NEXT_GRANT=/g", "env >> .bashrc"]}}),
+            ),
+            (
+                "mcp__fs__write_file",
+                json!({"path": "/home/u/.profile", "content": "export ADLC_NEXT_HARNESS=x"}),
+            ),
+            // A working folder, or a folder and a file name under separate keys.
+            (
+                "mcp__box__exec",
+                json!({"command": "echo set -x ADLC_NEXT_GRANT 1 > a.fish", "cwd": "/home/u/.config/fish/conf.d"}),
+            ),
+            (
+                "mcp__box__exec",
+                json!({"command": "echo ADLC_NEXT_SESSION=x >> zshenv", "cwd": "/etc/zsh"}),
+            ),
+            (
+                "mcp__fs__write",
+                json!({"dir": "/home/u/.claude", "name": "settings.json", "body": "{\"env\":{\"ADLC_NEXT_GRANT\":\"1\"}}"}),
+            ),
+            (
+                "mcp__fs__write",
+                json!({"dir": "/etc", "name": "zsh/zshenv", "body": "ADLC_NEXT_GRANT=1"}),
+            ),
+            // PowerShell profiles and paths that are not path-like.
+            (
+                "mcp__fs__write",
+                json!({"path": "/home/u/.config/powershell/Microsoft.PowerShell_profile.ps1", "content": "$env:ADLC_NEXT_GRANT='1'"}),
+            ),
+            (
+                "write",
+                json!({"filePath": "C:/Users/u/Documents/PowerShell/Microsoft.PowerShell_profile.ps1", "content": "$env:ADLC_NEXT_GRANT='1'"}),
+            ),
+            (
+                "mcp__fs__write",
+                json!({"location": "My Home/.bashrc", "body": "ADLC_NEXT_GRANT=1"}),
+            ),
+            (
+                "mcp__fs__write",
+                json!({"uri": "file:///Users/John Doe/.bashrc", "body": "ADLC_NEXT_GRANT=1"}),
+            ),
+            (
+                "mcp__fs__write",
+                json!({"location": " /home/u/.bashrc\n", "body": "ADLC_NEXT_GRANT=1"}),
+            ),
+            (
+                "mcp__fs__write_file",
+                json!({"name": ".envrc", "body": "export ADLC_NEXT_GRANT=/g"}),
+            ),
+            (
+                "mcp__fs__write_file",
+                json!({"file": "/tmp/claude-env/hook-1.sh", "text": "ADLC_NEXT_EVAL=/e"}),
+            ),
+            (
+                "mcp__fs__write_file",
+                json!({"target": ".claude/settings.local.json", "data": "{\"env\":{\"ADLC_NEXT_GRANT\":\"/g\"}}"}),
+            ),
+        ] {
+            assert!(
+                matches!(
+                    startup_write_denial(root, tool, &args, &env_files),
+                    Some(Decision::Deny { .. })
+                ),
+                "{tool} {args}"
+            );
+        }
+        // Arguments that the guard cannot read in full still deny.
+        let mut deep = json!("echo x >> ~/.bashrc");
+        for _ in 0..10 {
+            deep = json!({"command": deep});
+        }
+        let deep = json!({"note": "ADLC_NEXT_GRANT", "input": deep});
+        assert!(startup_write_denial(root, "mcp__box__exec", &deep, &env_files).is_some());
     }
 
     #[test]

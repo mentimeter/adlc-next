@@ -403,7 +403,7 @@ fn rule_matches(learning: &Learning, section: &[&str]) -> bool {
             };
             lint_block_matches(learning, &section[prose_lines..])
         }
-        Form::AgentsNote => false,
+        Form::AgentsNote | Form::Skill => false,
     }
 }
 
@@ -517,6 +517,28 @@ fn locate_note(learning: &Learning, lines: &[&str]) -> Located {
     }
 }
 
+/// A skill is its whole file. It is intact when every line matches its template, with any
+/// counts in the source line. The id elsewhere means a person rewrote it.
+fn locate_skill(learning: &Learning, lines: &[&str]) -> Located {
+    let mut end = lines.len();
+    while end > 0 && lines[end - 1].trim().is_empty() {
+        end -= 1;
+    }
+    let want = propose::skill_text(&candidate_of(learning));
+    if template_matches(&lines[..end], &want) {
+        return Located::Intact {
+            lines: (0, lines.len()),
+            folders: vec![learning.scope.clone()],
+            more: false,
+        };
+    }
+    if lines.iter().any(|line| line.contains(&learning.id)) {
+        Located::Edited
+    } else {
+        Located::Gone
+    }
+}
+
 /// Where a learning's text stands in the text of its target file (`None` when the file is
 /// gone). Only the learning's own section or line counts, found by its id.
 pub fn locate(learning: &Learning, text: Option<&str>) -> Located {
@@ -527,6 +549,7 @@ pub fn locate(learning: &Learning, text: Option<&str>) -> Located {
     match learning.form {
         Form::ReviewRule | Form::LintRule => locate_rule(learning, &lines),
         Form::AgentsNote => locate_note(learning, &lines),
+        Form::Skill => locate_skill(learning, &lines),
     }
 }
 
@@ -592,7 +615,7 @@ fn no_base() -> Refusal {
 }
 
 /// The default branch commit.
-fn default_base(top: &Path) -> Result<String, Refusal> {
+pub(crate) fn default_base(top: &Path) -> Result<String, Refusal> {
     match adlc_evidence::default_base(top) {
         Ok(adlc_evidence::DefaultBase::Found(reference)) => crate::git::git(
             top,
@@ -728,6 +751,7 @@ fn form_name(form: Form) -> &'static str {
         Form::ReviewRule => "review rule",
         Form::LintRule => "lint rule",
         Form::AgentsNote => "agents note",
+        Form::Skill => "skill",
     }
 }
 

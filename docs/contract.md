@@ -787,6 +787,8 @@ Records:
   subagent did. It is absent when no judge answered or no judgment was needed.
 - `signals.json` records `judge: "unavailable"` when `start` needed a judgment and had no provider route and no
   harness judge. The ticket records the same `judge` field once (§3).
+- `signals.json` records `outsideFacts` when no judge existed and the code facts in scope left out
+  `outside-dependency` (§5, "`outside-dependency`").
 - `log.jsonl` gets a `judge` event with `source: "harness"` for each harness judgment, at `start` and at `done`.
 - A signal that a harness verdict added has a reason that starts `harness judge:`.
 
@@ -807,6 +809,8 @@ A signal reason names the cause when no judge answered:
 | Cause | Reason |
 |---|---|
 | No provider route and no harness judge | `judge not configured (unavailable); add conservatively` |
+| No judge, and no file in scope for `outside-dependency` | `judge not configured (unavailable); no file in scope to check for an outside dependency; add conservatively` |
+| No judge, and the scope for `outside-dependency` cannot be read | `judge not configured (unavailable); cannot read the scope (<cause>); add conservatively` |
 | A provider call failed | `judge unavailable; add conservatively` |
 | A provider or harness reply was invalid | `judge reply invalid; add conservatively` |
 | A harness reply was empty | `judge reply missing; add conservatively` |
@@ -831,6 +835,7 @@ The request text holds a Done-when list when both of these are true:
 Limits of this rule:
 
 - It applies only to `unclear-request`. Every other undecided signal is added conservatively, as before.
+- Without a judge, the code facts in scope decide `outside-dependency` by their own rule (§5, "`outside-dependency`").
 - A provider route or a harness judge still decides `unclear-request`. A harness `none` still cannot leave it out.
 - The planner can still raise `unclear-request` with open questions or its own hint.
 
@@ -912,7 +917,30 @@ Request rules match whole words. They ignore case, and skip paths and text in ba
   `APIs`, `endpoints`, `services` and `queues`.
 - If none of these match, these words join the same request judgment: `list`, `lookup`, `fetch`, `sync`, `record`,
   `lists`, `lookups` and `records`.
-- If that judgment is unavailable, the core adds the signal.
+- If a provider route or a harness judge exists but its answer is unavailable, the core adds the signal.
+
+Without a judge, the code facts in scope decide that judgment. "No judge" means no provider route and no harness judge.
+The scope is the files that `start` can read for the change:
+
+- Each path that the request names and that exists in the worktree. A path holds a `.` or a `/`. It is relative,
+  has no `..` part and is not under `.adlc/changes/`. It must resolve inside the worktree.
+- For a named folder, each file in it that git tracks or that git does not ignore.
+- For existing work, each changed file that is not binary, with its new text.
+
+The core checks each file in scope with the diff rule below, on every line. So a manifest or a lockfile that names a
+client such as `reqwest` or `redis` counts too.
+
+| Code facts | Result |
+|---|---|
+| A file names an outside dependency | The signal is raised from `request`, with the reason `no judge: <path> names an outside dependency.` It is a rule, so the planner cannot retract it. |
+| The scope has files, and none names an outside dependency | The signal is left out. `signals.json` records why in `outsideFacts`, such as `no judge: scope read (2 files), no outside dependency found.` The diff rule still adds the signal when the change adds such a line. |
+| The scope has no file | The signal is added. The reason names the cause (§5, the reasons table). |
+| The scope cannot be read | The signal is added. The reason names the cause. |
+
+The scope cannot be read when a file read or the git file list fails, when a path in scope is a symbolic link, is not
+a regular file or resolves outside the worktree, when the request names more than 50 paths that exist, or when the
+scope holds more than 2,000 files or 16 MiB. The vectors in
+`conformance/vectors/signals/rules.jsonl` with `scopeFiles` or `scopeUnreadable` pin these results.
 
 Diff rules check added lines for `fetch(`, `WebSocket`, `EventSource`, `localStorage`, `reqwest` and `redis`, at
 identifier boundaries. They do not check paths or removed lines.
@@ -3051,13 +3079,14 @@ The [reopen vectors](../conformance/vectors/feedback/reopen.jsonl) pin the item 
 
 #### Set up a repository: `adlc-next init`
 
-`adlc-next init [--learn-ci]` adds the missing repository test, signing and model settings (§12). It reads them
-from the root manifests and the git identity.
+`adlc-next init [--learn-ci [--unsigned]]` adds the missing repository test, signing and model settings (§12). It
+reads them from the root manifests and the git identity.
 
 - It reports the packs it detects. No configuration key selects packs.
 - Outside a git working tree, it refuses `no-repo` and names the next action.
 - Any other argument is a usage error.
-- With `--learn-ci`, it also adds the learn job workflow. See "The learn job in CI" below.
+- With `--learn-ci`, it also adds the learn job workflow. With `--unsigned` as well, the workflow has no signing job.
+  See "The learn job in CI" below.
 
 When git ignores files under `.adlc/changes/`, `init` repairs the root `.gitignore`:
 
@@ -3127,6 +3156,7 @@ present and passes the safety check. See "The learn job in CI" below.
 | Line | When |
 |---|---|
 | `learn-ci: present (.github/workflows/adlc-learn.yml)` | The file is there and passes the check. |
+| `learn-ci: present (.github/workflows/adlc-learn.yml, unsigned by choice)` | The file is there, passes the check and holds the unsigned mark. |
 | `learn-ci: absent (…). To propose learnings every week: adlc-next init --learn-ci` | The file is not there. The job is opt-in, so this is not a missing prerequisite. |
 | `learn-ci: warning: … is present, but <rule> (<code>). Fix: …` | The file breaks a rule of the check. |
 
@@ -3155,7 +3185,7 @@ the probe ref.
 | `publication: ok (branch mirror refs/heads/adlc/*; origin refused refs/adlc/*). …` | Origin refused `refs/adlc/*` and accepted the branch mirror (§9.1). The line asks to keep `adlc/**` out of push-triggered workflows and to protect the mirror with a ruleset (§9.5). It names a mirror probe ref that origin kept. |
 | `publication: missing: Origin refused a probe push to <ref>. … Fix: …` | Origin refused the probe push. |
 | `publication: missing: cannot read origin: … Fix: …` | Git cannot read origin, or the probe push did not finish in 30 s. |
-| `publication: warning: Origin kept the probe ref <ref>: …` | Origin accepted the probe ref but did not delete it. The line names the delete command. |
+| `publication: ok (Origin kept the probe ref <ref>: …)` | Origin accepted the probe ref but refuses deletes. The line says that the ref is harmless and needs no action. |
 
 The line does not fail doctor.
 
@@ -3415,10 +3445,10 @@ These commands also handle the [Claude Code adapter](#the-claude-code-adapter). 
 | Command | Claude Code adapter |
 |---|---|
 | `enable` | Writes the adapter files. Merges the adapter's hooks into the user's `settings.json`, and its MCP server into the user's Claude Code config file. Skips Claude Code when its folder does not exist. |
-| `enable --project` | Also merges the hooks into `.claude/settings.json` of the current repository. Creates the folder for the adapter files when needed. |
+| `enable --project` | Also merges the hooks into `.claude/settings.json` of the current repository, and the MCP server into `.mcp.json` at its root. Creates the folder for the adapter files when needed. |
 | `enable --only claude-code` | Does the Claude Code part only, and creates the Claude Code folder when it does not exist. Reads no OpenCode folder, and leaves the OpenCode plugin, its skills and the disabled marker as they are. Prints `opencode: skipped (--only claude-code)`. |
 | `enable --only opencode` | Does the OpenCode part only, and leaves the Claude Code files as they are. Prints `claude-code: skipped (--only opencode)`. |
-| `disable`, `uninstall` | Removes the adapter's hook entries from the user's `settings.json`, and from `.claude/settings.json` and `.claude/settings.local.json` of the current repository. Removes the adapter's MCP server from the user's config file. Then removes the adapter files. |
+| `disable`, `uninstall` | Removes the adapter's hook entries from the user's `settings.json`, and from `.claude/settings.json` and `.claude/settings.local.json` of the current repository. Removes the adapter's MCP server from the user's config file and from `.mcp.json` of the current repository. Then removes the adapter files. |
 
 A hook entry is the adapter's when its command is exactly a command of
 [settings.json](../adapters/claude-code/settings.json). With `CLAUDE_CONFIG_DIR`, the command names that folder in
@@ -3444,6 +3474,8 @@ MCP server is the `adlc-next` entry of [mcp.json](../adapters/claude-code/mcp.js
   becomes empty.
 - The other rules for a user settings file apply: refusals, the atomic write, the followed symlink, the backup and
   the check for a newer change.
+- The same rules apply to `.mcp.json` at the repository root, with the rules for a repository file: a symlinked
+  `.mcp.json` is refused. Claude Code loads this file in every session of the repository, cloud sessions included.
 
 Restart Claude Code after a change to its hooks. The command says so when one changed.
 
@@ -3472,7 +3504,8 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
   build. The installed release asks its own question instead (below).
 - An argument that starts with `v` and a digit is a release tag. Any other argument names a branch.
 - "Newest" counts pre-releases. Drafts do not count.
-- Two arguments, an empty argument, `--session` or `--run` are usage errors. They exit two.
+- Two arguments, an empty argument, `--session` or `--run` are usage errors. They exit two. The owner's
+  `update --remote` form is the exception (§7.1, "Act on a run from another machine").
 
 **Releases.**
 
@@ -3504,7 +3537,9 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 - Without a terminal, update refuses and builds nothing.
 
 The agent's shell guard denies every form of `adlc-next update` except its help (§8). The owner can also install a
-release or a main-branch build from chat, on the core's confirmation page (`confirm` kind `update-core`, §7.2).
+release or a main-branch build from chat, on the core's confirmation page (`confirm` kind `update-core`, §7.2). From
+another machine, the owner can sign the install of a release for the machine that holds a run, with
+`adlc-next update --remote` (§7.1, "Act on a run from another machine").
 
 **One install at a time.** An install holds an exclusive lock, `.adlc-next.update.lock`, beside the installed binary.
 It holds the lock from the download or build to the end of doctor. A second install of the same binary refuses while
@@ -3626,9 +3661,10 @@ The ledger (see "The ledger" below) of the default branch commit says which show
 | `review-rule` | The cluster whose `id` is the learning's `fingerprint` |
 | `lint-rule` | The cluster whose `id` is the learning's `fingerprint`. Its check is part of the id |
 | `agents-note` | Every `review` cluster of the learning's `category`, in any bucket |
+| `skill` | The `mutation-survivor` cluster whose `id` is the learning's `fingerprint` |
 
 No ledger means no learning. A retired learning (see "Retire learnings" below) covers no cluster. A
-`mutation-survivor` cluster has no form of learning yet, so it never has one.
+`mutation-survivor` cluster can only have a skill.
 
 **Certificate notice.** When a real run writes its certificate, the core counts the shown clusters without a learning,
 with the default window of `learn report`. When the count is 1 or more, the `done` reply's `notice` says
@@ -3658,9 +3694,10 @@ blocks. When the core cannot make the count, it shows no notice. Eval runs show 
 #### Propose learnings: `adlc-next learn propose`
 
 `adlc-next learn propose [--days N] [--runs N] [--open-pr] [--statement FILE]` turns recurring, confirmed review
-findings into a proposal: a pull request that a person reviews and merges. It never applies a learning, and it never
-merges. It chooses the most mechanical form that fits: a lint rule when the cluster has a learnable check (§9.2),
-else a review rule or an agents note.
+findings and recurring mutation survivors into a proposal: a pull request that a person reviews and merges. It never
+applies a learning, and it never merges. For review findings, it chooses the most mechanical form that fits: a lint
+rule when the cluster has a learnable check (§9.2), else a review rule or an agents note. A cluster of mutation
+survivors becomes an agent skill.
 
 - Without `--open-pr`, it is a dry run. It prints one JSON object and writes nothing, locally or on the host.
 - With `--open-pr`, it writes only through the host API. The local checkout and refs do not change.
@@ -3673,23 +3710,26 @@ the ledger from the default branch commit, never from the working tree.
 | Rule | Value |
 |---|---|
 | Counted run | Its merged pull request has an approving latest review from 2 or more distinct people, other than the author. A person who approved twice counts once. Bots do not count |
-| Counted fingerprint | A `review` fingerprint with outcome `confirmed`. Refutations and mutation survivors never count |
+| Counted fingerprint | A `review` fingerprint with outcome `confirmed`, or a `mutation-survivor` fingerprint with outcome `survived`. Refutations never count |
 | Rule | A fingerprint `id` in 3 or more counted runs across 2 or more tickets. 2 runs when a finding is high or critical |
 | Lint rule | A rule whose fingerprint `check` is learnable (§9.2). Every other rule is a review rule |
 | Agents note | A `category` with the same thresholds, in 3 or more buckets |
-| Learnings in one pull request | At most 3. Lint rules first, then review rules, then notes. Most runs first, then by fingerprint |
+| Skill | A `mutation-survivor` fingerprint `id` in 3 or more counted runs across 2 or more tickets. A survivor has no severity, so 2 runs are never enough |
+| Learnings in one pull request | At most 3. Lint rules first, then review rules, then notes, then skills. Most runs first, then by fingerprint |
 | Open learn pull requests | At most 1. Its head branch starts with `adlc-learn/`, or it has the label `adlc-learn` |
 
 The host finds a run's pull request from the commit that its certificate certified. Only a run with a confirmed review
-fingerprint asks the host. Such a run without 2 approvers counts in `runs.notApproved`.
+fingerprint or a survived mutation fingerprint asks the host. Such a run without 2 approvers counts in
+`runs.notApproved`.
 
-##### The three forms
+##### The forms
 
 | Form | Target | What it adds |
 |---|---|---|
 | `lint-rule` | `<bucket>/REVIEW.md`, or `REVIEW.md` for the bucket `.` | One section, `## Learned lint rule` with the learning id and one `adlc-lint` block, at the end of the file. No probes |
 | `review-rule` | `<bucket>/REVIEW.md`, or `REVIEW.md` for the bucket `.` | One section, `## Learned rule` with the learning id, at the end of the file. Probes in `.adlc/review-evals/probes/<id>/` |
 | `agents-note` | `AGENTS.md` at the root | One line in the learned section at the end of the file. Without the file, the note is skipped with `no-agents-file` |
+| `skill` | `.claude/skills/<id>/SKILL.md` at the root | A new file. When a file is at that path, the skill is skipped with `skill-exists` |
 
 - The learning id is `learn-` and the 16 hex digits of the fingerprint id. A note's fingerprint uses the bucket `*`.
 - The rule names its scope, its source counts, one fixed check sentence for the category and its probes.
@@ -3714,6 +3754,25 @@ A lint rule is a team lint rule (§11.3) of its folder:
 - The prose names the scope, the source counts and the check. It says plainly that merging the section makes the
   rule blocking. It passes the prose profile below.
 
+A skill is an agent skill that both Claude Code and OpenCode load from the repository:
+
+- Both harnesses read project skills from `.claude/skills/<name>/SKILL.md`. OpenCode reads that path as a
+  Claude-compatible location. So one file serves both, and no adapter installs it.
+- The file is at the root, not in the scope folder. Claude Code loads a skill in a folder below the start folder only
+  after it reads a file there, so a root skill is listed from the start.
+- The frontmatter holds only `name` and `description`, the fields that both harnesses read. `name` is the learning id,
+  which is also the folder name. The id is lowercase letters, digits and hyphens, and at most 64 characters, as both
+  harnesses require.
+- The description says when to use the skill: a change in the scope folder. The body names the scope, the mutation
+  rule and the source counts, then three fixed steps: find each changed line where the mutation applies, write a test
+  that fails when the mutation is made, and run the folder's tests.
+- The text comes from a fixed template and the mutation rule id, the bucket, the id and counts only. It never holds
+  finding text, a mutant's code or a command. It passes the prose profile below.
+- The proposal only creates the file. A person owns a file that is already at the path.
+- A skill is agent instruction. Its file is under the built-in trust root `.claude/**` (§5, "Exact rules for the
+  initial signals"). So a run that adds, changes or deletes a skill raises `trust-root-change`, and so does a change
+  under `.opencode/**`.
+
 ##### The ledger
 
 `.adlc/learnings/ledger.jsonl` holds one JSON line for each proposed learning, with the schema `adlc.learning/1`:
@@ -3721,16 +3780,17 @@ A lint rule is a team lint rule (§11.3) of its folder:
 | Field | Value |
 |---|---|
 | `id`, `fingerprint` | The learning id and its fingerprint id |
-| `check` | The fingerprint check, when it has one. Required for a lint rule; never on a note |
-| `form`, `category`, `scope`, `target` | The form, the reviewer id, the bucket (`*` for a note) and the target file |
-| `probes` | The probe folder of a review rule. `null` for a lint rule and a note |
+| `check` | The fingerprint check, when it has one. Required for a lint rule; never on a note or a skill |
+| `form`, `category`, `scope`, `target` | The form, the reviewer id (the mutation rule id for a skill), the bucket (`*` for a note) and the target file |
+| `probes` | The probe folder of a review rule. `null` for a lint rule, a note and a skill |
 | `evidence` | Up to 50 `{ticket, certificate}` references. Never a quote |
 | `baseline` | `recurringRuns` and `windowRuns`: the recurrence before the learning |
 | `window` | `days`, `runs` and `base` |
 | `inputDigest` | The SHA-256 of the base, the window and the sorted certificates of the counted runs |
 
 - A line has no other field. Each field must match the others: the id, the fingerprint with its check, the target and
-  the probes. A line without a check has no `check` key.
+  the probes. A line without a check has no `check` key. The fingerprint of a skill has the kind `mutation-survivor`;
+  every other form has the kind `review`.
 - A fingerprint already in the ledger, or an id already in the target file, is never proposed again. A retired
   fingerprint is skipped with `retired`, and any other one with `already-learned`.
 - The ledger also holds `retired` lines (see "Retire learnings" below). A retired learning is not active: `learn
@@ -3752,7 +3812,7 @@ Each finished text must then pass every check of its profile, or the learning is
 
 | Check | Prose | Probe diff | Lint block |
 |---|---|---|---|
-| `length`: a rule at most 12 lines and 1200 bytes, a note 300 bytes, a diff 2 KB, a lint block 8 KB | Yes | Yes | Yes |
+| `length`: a rule at most 12 lines and 1200 bytes, a note 300 bytes, a skill 20 lines and 1500 bytes, a diff 2 KB, a lint block 8 KB | Yes | Yes | Yes |
 | `control`: no control character other than a line break | Yes | Yes | Yes |
 | `url`: no URL scheme or web address | Yes | Yes | Yes |
 | `agent-instruction`: no text that steers an agent, such as "ignore previous" or a system prompt | Yes | Yes | Yes |
@@ -3766,7 +3826,8 @@ Each finished text must then pass every check of its profile, or the learning is
 
 ##### The pull request
 
-- Title: `chore(learn): propose <N> learning(s) from review evidence`.
+- Title: `chore(learn): propose <N> learning(s) from review evidence`. With skills only, the end is `from mutation
+  evidence`; with skills and other forms, it is `from review and mutation evidence`.
 - Branch: `adlc-learn/<base>-<digest>`, with the first 12 hex digits of the base commit and the first 8 of the input
   digest. The base in the name shows a stale proposal. Base: the default branch.
 - Label: `adlc-learn`.
@@ -3813,7 +3874,9 @@ The learn statement records what one proposal read. It follows the in-toto state
 - `--statement FILE` writes the stored bytes to a new file. The file must not exist, and its folder must be outside
   the working tree. So the checkout still does not change.
 - The file is written before the pull request opens. A failed open still leaves the record of what was read.
-- The statement is not signed. The CI job keeps it with the workflow run.
+- The CI job keeps each statement with the workflow run and signs it with a GitHub artifact attestation (see "The
+  learn job in CI" below). `adlc-next learn verify` checks that a statement binds a learn pull request (see "Verify a
+  learn pull request" below).
 
 ##### The learn job in CI
 
@@ -3826,24 +3889,53 @@ The job runs once a week and when a person starts it. It runs in the repository'
    `SHA256SUMS`.
 2. It fetches `refs/adlc/*` and the branch mirror (§9.1). The token is passed in one command's header and is not
    stored.
-3. It runs `learn report`, then `learn propose --open-pr --statement <file>`. An open learn pull request
-   (`learn-pr-open`) ends the job without an error. Any other refusal fails the job.
-4. It checks the statement file against `statementDigest`, and uploads the report, the reply and the statement as an
-   artifact of the workflow run.
+3. It runs `learn report`, then `learn propose --open-pr --statement <file>`, then
+   `learn propose --retire --open-pr --statement <file>`. For each proposal, an open learn pull request
+   (`learn-pr-open`) ends that step without an error. Any other refusal fails the job.
+4. It checks each statement file against the `statementDigest` of its reply. It uploads the report, each reply and
+   each statement as an artifact of the workflow run.
+5. When the learn job succeeds and wrote a statement, a second job, `sign`, signs each statement file. It uses
+   `actions/attest-build-provenance`, a keyless Sigstore signature with the workflow's OIDC identity. The attestation
+   names the repository, the workflow file, the commit and the run. No key or secret is stored.
+
+The `sign` job is the only job that holds the OIDC token. GitHub grants permissions to a job, not to a step, so the
+token is kept in a job of its own. That job checks out no code, runs no script and runs no adlc-next code. It only
+downloads the artifact and signs the statement files.
+
+- A failed learn job leaves its statements unsigned. So a learn pull request from a failed job does not verify.
+- Artifact attestations need a public repository, or GitHub Enterprise Cloud for a private or internal repository.
+  Without them the `sign` job fails, and the learn pull requests of that run do not verify.
+
+The owner of a repository without artifact attestations can opt out with `adlc-next init --learn-ci --unsigned`. The
+workflow then has no `sign` job, and it holds this line, the unsigned mark, at the start of a line:
+
+```text
+# adlc-next: unsigned by choice. No learn pull request from this workflow verifies.
+```
+
+`learn verify` refuses `learn-unsigned` for a pull request whose base holds the mark (see "Verify a learn pull
+request" below). Signing stays the default.
+
+Only one learn pull request is open at a time. So in a week where `learn propose` opens a pull request, the retire
+step finds it open and waits for a later week.
 
 The safety check reads the workflow text. `init` writes a file that passes it, and doctor runs it:
 
 | Code | Rule |
 |---|---|
 | `trigger` | The only triggers are `schedule` and `workflow_dispatch`. The text never names `pull_request_target` |
-| `permissions` | Top-level `permissions: {}`. A job asks only for `contents`, `pull-requests` and `issues`, each `read` or `write` |
+| `permissions` | Top-level `permissions: {}`. A job asks only for `contents`, `pull-requests` and `issues`, each `read` or `write`. Only a signing job asks for `id-token` or `attestations`, and it asks for exactly `id-token: write` and `attestations: write` |
 | `unpinned` | Each `uses:` names `owner/repo@` and a full commit SHA |
 | `run-interpolation` | No `${{` expression in a `run:` script. Values reach a script through `env:` |
 | `token` | No secret other than `GITHUB_TOKEN` |
 | `credentials` | Each `actions/checkout` sets `persist-credentials: false`. An auth header goes to one git command with `git -c`, never into the git config, and no credential helper is stored |
 | `bounds` | Top-level `concurrency` with `cancel-in-progress: false`, and `timeout-minutes` on each job |
+| `structure` | A job has no flow mapping or flow sequence (except `needs: [...]`), explicit key, anchor, alias, tag or merge key outside scripts. No job has a job-level `uses:`, `secrets:`, `container:` or `services:` |
+| `signing` | A signing job has no `run:` step. Its only actions are `actions/download-artifact` and `actions/attest-build-provenance`. Its download sets no `run-id`, `repository` or `github-token` |
+| `unsigned` | A signing job uses `actions/attest-build-provenance`, or the file holds the unsigned mark. Not both |
 
-- The job asks for `contents: write`, `pull-requests: write` and `issues: write`, which `--open-pr` needs.
+- The learn job asks for `contents: write`, `pull-requests: write` and `issues: write`, which `--open-pr` needs.
+- The `sign` job asks for `id-token: write` and `attestations: write`, which the attestation needs.
 - The repository setting that allows GitHub Actions to create pull requests must be on.
 - The [CI vectors](../conformance/vectors/learn/ci.jsonl) pin the safety check.
 
@@ -3868,10 +3960,12 @@ The proposal checks each active learning of the ledger in this order. The first 
 | `floor` | The category is a security-floor reviewer: `security` or `contract` (§11.2, "Rule controls") | Nothing. The learning is skipped and never retired |
 | `target-gone` | The target file is gone, or it holds no line with the learning id | Deletes the probe files that are left |
 | `target-edited` | The learning's section or line no longer matches its template, appears twice, or is outside the learned section | Keeps the text, which a person now owns. It only adds the `retired` line |
-| `rot` | The text matches its template, and every file that its folders held at the learning's `window.base` was deleted. Or the check of a lint rule is no longer learnable (§9.2) | Removes the section or line and deletes the probe files |
-| `decayed` | The newest `quietRuns` runs in a row that held the learning have no recurrence of it | Removes the section or line and deletes the probe files |
+| `rot` | The text matches its template, and every file that its folders held at the learning's `window.base` was deleted. Or the check of a lint rule is no longer learnable (§9.2) | Removes the section or line and deletes the probe files. Deletes a skill file |
+| `decayed` | The newest `quietRuns` runs in a row that held the learning have no recurrence of it | Removes the section or line and deletes the probe files. Deletes a skill file |
 
-- A review rule and a lint rule name their scope folder. The root `.` never rots. A note names up to 3 folders. A
+- A skill is its whole file. It matches its template when every line matches, with any counts in the source line. The
+  id elsewhere in the file is an edit. A file without the id is gone.
+- A review rule, a lint rule and a skill name their scope folder. The root `.` never rots. A note names up to 3 folders. A
   note that names more folders than it shows never rots.
 - A folder still holds code when it holds a file other than a `REVIEW.md`. When no folder of a learning holds code,
   the core compares the learning's `window.base` with the base, with rename detection over the whole tree. A file
@@ -3883,13 +3977,13 @@ The proposal checks each active learning of the ledger in this order. The first 
   that wrote it. A lint rule whose check is no longer learnable is checked by its block only.
 - A learned lint rule is never a floor rule (§11.2): its id is a learning id, and a floor rule is never learnable.
 - A run held a learning when its certified commit's ledger holds it as active. A recurrence is the same as the rate
-  after in `stats`: a `confirmed` or `survived` entry for a rule's fingerprint, or a `confirmed` `review` entry of a
-  note's category.
+  after in `stats`: a `confirmed` or `survived` entry for the fingerprint of a rule or a skill, or a `confirmed`
+  `review` entry of a note's category.
 - The window is every merged, certified run (see `learn report`) within `days` days, up to 2000 runs. A learning
   with fewer held runs than `quietRuns` never decays. So a learning that no run held is kept: no data is not a quiet
   cluster.
-- A rule file that holds nothing after the removal is deleted. `AGENTS.md` is never deleted, and its learned section
-  keeps its markers.
+- A rule file that holds nothing after the removal is deleted, and so is a skill file. `AGENTS.md` is never deleted,
+  and its learned section keeps its markers.
 - At most 3 learnings go in one pull request: `target-gone`, then `rot`, then `target-edited`, then `decayed`, then by
   id. The others are skipped with `over-limit`.
 
@@ -3932,7 +4026,7 @@ The pull request appends one line to `.adlc/learnings/ledger.jsonl` for each ret
   `learn-sanitize`.
 - Each touched file other than the ledger only loses the learning's own lines, in order. It gains no line. The
   ledger only gains lines. Otherwise the proposal refuses `learn-not-subtractive`.
-- The pull request deletes only the files of the learning's probe folder and an emptied rule file.
+- The pull request deletes only the files of the learning's probe folder, an emptied rule file and a skill file.
 - An edited text is never removed. A floor learning is never retired.
 
 ##### The pull request
@@ -3964,6 +4058,97 @@ Refusals: an open learn pull request refuses `learn-pr-open`. No host access ref
 or a default branch that moves during the read, refuses `learn-no-base`. A bad setting refuses `config`. Each exits 1.
 The [retire vectors](../conformance/vectors/learn/retire.jsonl) pin the settings, the decay, the `retired` line and the
 template match.
+
+#### Export learnings: `adlc-next learn export`
+
+`adlc-next learn export` prints the merged learnings of the default branch as one portable JSON document. It takes no
+flag. It writes nothing, asks the host nothing and calls no model.
+
+- It reads the ledger and the target files from the default branch commit, never from the working tree.
+- It exports each active learning (see "The ledger" above) that its target file still holds. A target holds a
+  learning when the learning's section or line is there, as `learn propose --retire` finds it.
+- An active learning that its target does not hold counts in `notHeld`. A target that is not a regular file holds
+  none.
+
+The reply is `{ok, export}`. `export` has the schema `adlc.learn-export/1`:
+
+| Field | Value |
+|---|---|
+| `schema` | `adlc.learn-export/1` |
+| `base` | The default branch commit |
+| `tool` | `{version}` of adlc-next |
+| `learnings` | One object for each exported learning, by id |
+| `counts` | `byForm`, `byCategory` and `byPack`: the exported learnings counted by form, by category, and by the pack of their check. A learning without a check counts in no pack |
+| `retired` | The learnings of the ledger that a `retired` line retires |
+| `notHeld` | The active learnings that their target does not hold |
+
+Each learning has exactly these fields:
+
+| Field | Value |
+|---|---|
+| `id`, `fingerprint`, `form`, `category`, `scope`, `target` | As in the ledger line |
+| `check` | As in the ledger line, or `null` without one. The key is always present |
+| `text` | `template` when the section or line matches its template, `edited` when a person changed it |
+| `baseline` | `recurringRuns` and `windowRuns`, as in the ledger line |
+
+- The export holds ids, the fields above and counts only. It never holds finding text, prose of a target file,
+  evidence references, ticket ids, certificate commits, input digests or the repository URL.
+- Each field follows the rules of the ledger line and of the sanitizer (see "The sanitizer" above). A learning id
+  appears once.
+- The core checks the finished document against the schema before it prints it. The reply is scrubbed like the other
+  `learn` replies.
+- No default branch refuses `learn-no-base`. A ledger line that breaks the schema refuses `learn-ledger`. A document
+  that breaks the schema refuses `learn-export`. Each exits 1. Any argument after `export` exits 2.
+- The [export vectors](../conformance/vectors/learn/export.jsonl) pin which learnings are exported, the counts and the
+  schema check.
+
+#### Verify a learn pull request: `adlc-next learn verify`
+
+`adlc-next learn verify --statement FILE --head REV` checks that a learn statement binds a learn pull request. `FILE`
+is a statement from the artifact of the learn job's run. `REV` is the head commit of the pull request. The check is
+read-only. It reads the statement file and the git objects of this repository, and asks no host and no model.
+
+A reviewer checks a learn pull request in three steps:
+
+1. Download the artifact `adlc-next-learn` of the run that opened the pull request.
+2. Check the signature: `gh attestation verify FILE --repo OWNER/REPO --signer-workflow
+   OWNER/REPO/.github/workflows/adlc-learn.yml --source-ref refs/heads/<default branch> --deny-self-hosted-runners`.
+   This proves that the learn workflow of the default branch wrote the file on a GitHub-hosted runner. Without
+   `--source-ref`, a workflow that someone edited on another branch would also pass.
+3. Fetch the head, such as with `git fetch origin pull/<number>/head`, and run
+   `adlc-next learn verify --statement FILE --head FETCH_HEAD`. Then compare `branch` in the reply with the branch of
+   the pull request.
+
+`learn verify` does not check the signature. Step 2 does. When the workflow file of the base holds the unsigned mark,
+there is no signature to check. Then `learn verify` runs the checks below and still refuses `learn-unsigned` (exit 1):
+the binding holds, but the pull request is not verified. A workflow file of the base that cannot be read refuses
+`learn-verify`. Each check below must hold, or the command refuses
+`learn-verify` and exits 1:
+
+| Check | Rule |
+|---|---|
+| Stored form | The file is the stored bytes of a statement: compact JSON with sorted keys and one newline, at most 1 MiB |
+| Shape | `_type`, `predicateType` and one subject `learn-input` whose digest is `predicate.inputDigest` |
+| Proposal | `predicate.proposal` is not `null`, and its branch starts with `adlc-learn/` |
+| Base | `REV` is a commit with exactly one parent, and that parent is `predicate.base` |
+| Ledger | The SHA-256 of the ledger text of the base, or `null` without a ledger, equals `predicate.ledger` |
+| Files | Each path that changes from the base to `REV`, submodule pointers included, maps to its contents at `REV`, or `null` when deleted. Each file at `REV` is a regular file with mode `100644` and UTF-8 contents. The SHA-256 of that JSON object equals `predicate.proposal.files` |
+
+The reply has these fields:
+
+- `ok`, `statementDigest`, `base`, `head`, `branch`, `inputDigest`, `files` (the count of changed paths) and `tool`.
+- `signature`: `{checked: false, check}`. `check` is the `gh attestation verify` command of step 2, with the default
+  branch filled in.
+
+What the check does not prove:
+
+- The signature proves which job wrote the statement. It does not prove that the inputs of the job were sound.
+- The statement binds a base and a head, not a pull request number. An older signed proposal on an older base still
+  verifies, so compare `base` with the default branch and `branch` with the pull request.
+- The head can change after the check. Merge with `gh pr merge --match-head-commit <head>`, so the merge refuses
+  another head.
+
+A missing flag, a repeated flag or any other argument exits 2.
 
 #### Check yield: `adlc-next stats`
 
@@ -4000,7 +4185,7 @@ The recurrence rate is the number of recurring runs per 10 runs, rounded to 2 de
 | `learnings` | One `{id, form, before, afterRuns, afterRecurring, after, targetMet}` for each active learning of the ledger on the default branch, in ledger order |
 | `before` | The rate of the ledger line's `baseline` |
 | `afterRuns` | The runs of the window whose certified commit holds the learning id in its ledger. A learning takes effect only from a later run's base |
-| `afterRecurring` | Those runs with a `confirmed` entry for the fingerprint of a rule, or with a `confirmed` `review` entry of the category of a note |
+| `afterRecurring` | Those runs with a `confirmed` entry for the fingerprint of a rule, a `survived` entry for the fingerprint of a skill, or a `confirmed` `review` entry of the category of a note |
 | `after` | The rate of `afterRecurring` in `afterRuns` |
 | `targetMet` | `null` until `afterRuns` is 20. Then `true` when `after` is at most half of `before` |
 
@@ -4877,8 +5062,9 @@ owner signs a remote stop ("Act on a run from another machine" below).
 
 When the run state lives on another machine, such as a cloud agent's container, the owner signs a **remote
 decision** in a clone of the same repository. A remote decision approves one exact plan, stops a run, archives a
-stopped run, reopens a finished run for a feedback round (§6) or answers one open handover question. The agent's core
-reads it from origin and acts once (§7.2, "Remote decisions").
+stopped run, reopens a finished run for a feedback round (§6), answers one open handover question or installs one
+release of the core on the machine that holds the run. The agent's core reads it from origin and acts once (§7.2,
+"Remote decisions").
 
 | Command | What it signs |
 |---|---|
@@ -4887,6 +5073,7 @@ reads it from origin and acts once (§7.2, "Remote decisions").
 | `adlc-next archive --remote --run ID [--key PATH]` | An archive of the stopped or finished run |
 | `adlc-next reopen --remote --run ID ITEM... [--key PATH]` | A reopen of the finished run for a feedback round on the items `ITEM...` |
 | `adlc-next answer --remote --run ID --generation G --answers N QUESTION ANSWER [--key PATH]` | The answer `ANSWER`, `retry` or `stop`, to the handover question `QUESTION` at generation `G` and answer count `N` |
+| `adlc-next update --remote --run ID --target TARGET TAG [--downgrade] [--key PATH]` | The install of the release `TAG` for the Rust target `TARGET`, named by the SHA-256 of its executable. `--downgrade` allows a release older than the agent's core |
 
 - Each command needs a terminal: standard input and output must both be terminals. Without one, it refuses
   `person-remote-required`, and nothing is written. The shell guard also refuses an agent command that runs one (§8).
@@ -4940,9 +5127,27 @@ the agent's machine.
 
 The plan approval question has its own command, `approve --remote`. Other owner questions take no remote answer.
 
+`update --remote` reads the release on the owner's machine:
+
+1. `TAG` is a release tag such as `v1.2.3`. `TARGET` is the Rust target of the agent's machine, one of
+   `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-musl` and `x86_64-unknown-linux-musl`. The
+   agent's `status` reply gives the command with the run and the target (§7.2, "Status field: `updateElsewhere`").
+   Any other form is a usage error, and nothing is written.
+2. It downloads the release's download for `TARGET` and its checksum files with the owner's `gh`, as
+   `adlc-next update` does (§7.1, "Update the core"). The download must match the checksum files. It unpacks the
+   executable and computes its SHA-256. The agent's machine never supplies this value.
+3. It shows the run, the repository, the tag, the version, `stable` or `pre-release`, the target, the download and
+   its SHA-256, the executable's SHA-256, and whether a downgrade is allowed. It says that the agent's core installs only an executable with this
+   SHA-256, within one hour, and that each session that uses the core must restart to load it.
+4. It asks the owner to type `update-core`.
+
+A branch build has no remote form. A build of a commit is not the same file on two machines, so the owner's machine
+cannot compute the SHA-256 of the agent's build.
+
 After the owner types the word, the command:
 
-- writes the decision file, with `issued` now and `expires` 24 hours later, and a new random `nonce`;
+- writes the decision file, with `issued` now and `expires` 24 hours later, or one hour later for `update-core`, and
+  a new random `nonce`;
 - signs it with `ssh-keygen -Y sign -n adlc-next-remote`;
 - writes a commit with no parent whose tree holds only `decision.json` and `decision.json.sig`;
 - names it `refs/adlc/remote/<id>/<name>`, where `<name>` is the UTC issue time `YYYYMMDDTHHMMSSZ`, `-` and the
@@ -4970,6 +5175,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `start --grant <id> <request>` | Begin a run that holds the person's terminal grant `<id>` (§12, "Run grants"). Over the adapter, the `grant` field names it. |
 | `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. |
 | `next` | Return the open step again. Safe to call at any time. |
+| `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. |
 | `answer <question id> <text>` | Submit an owner's answer. Over the adapter, an optional `reply` keeps the owner's own words. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
@@ -5323,6 +5529,92 @@ The core deletes a ref only if both hold:
 
 The core never deletes refs on origin. If origin is configured, the refusal names the refs that a push may have left
 there.
+
+#### Move a run onto a newer base: `rebase`
+
+The **run base** is the commit that a run measures its change against. `start` takes it from origin's default branch
+(§9.3, "A stale default branch at `start`"). The default branch can move on after `start`. `rebase` moves an open run
+onto the newest commit of that branch.
+
+- The agent calls `rebase` with no arguments, over the adapter or as `adlc-next rebase`.
+- The core does the fetch and the move. The agent never runs `git fetch` or `git rebase` for this.
+- The run keeps its id, its open step, its answers and its uncommitted files in `.adlc/changes/<run>/`.
+
+The core refuses before it fetches, in this order:
+
+| Refusal | Cause |
+|---|---|
+| `run-closed` | The run is not open. |
+| `rebase-not-holder` | The calling session does not hold the run. |
+| `rebase-existing-work` | The run is an existing-work run. Its commits are measured against their recorded merge-base. |
+| `rebase-too-late` | The open step is not `plan`, `questions` or `plan-approval`. |
+| `rebase-branch` | The checkout is not on the run's branch. |
+| `rebase-approved` | The run's chain holds a statement whose result is not `not-run`, for example a signed `plan-approval`. The chain only grows, so that statement cannot move to a different base. |
+| `rebase-has-commits` | HEAD, the run base, the starting commit and `<run dir>/base` are not all the same commit. So the branch has a commit past its base. |
+| `rebase-no-default` | The run has no origin, or its base does not come from origin's default branch. |
+| `uncommitted-changes` | A path outside `.adlc/changes/<run>/` has changes. The clean check is the one of §9.2, with the run's ignore baseline. |
+
+Then the core moves the run:
+
+1. It fetches origin's default branch into its tracking ref, for example `refs/heads/main` into
+   `refs/remotes/origin/main`. The fetch has this one refspec. It does not force the ref, fetches no tags, does not
+   recurse into submodules and writes no `FETCH_HEAD`. A failed fetch refuses `rebase-fetch`.
+2. When the new tip is the run base, nothing moves. The reply has `"moved":false`.
+3. The new tip must contain the run base. Otherwise the core refuses `rebase-not-forward`.
+4. No path under a `.adlc` folder may differ between the two bases, except `.adlc/config.json` at the root and the
+   folders of other runs under `.adlc/changes/`. Otherwise the core refuses `rebase-rules-changed` and lists the
+   paths.
+5. It derives the run's signals and steps again on the new base, as `start` does (§5). See "Signals on the new
+   base" below.
+6. The plan files must not name a path that the old base has and the new base does not. The core reads each `scope`
+   entry of `ticket.json` and each word in backticks in `spec.md` and `questions.json`. A lost path refuses
+   `rebase-plan-paths` for the agent. The refusal lists the paths. Its next action is to dispatch the planner to check
+   the plan against the new base, then to call `rebase` again.
+7. It runs `git reset --keep <new tip>` on the run's branch. A failure refuses `rebase-move`.
+8. It records the new base as the run base and the starting commit: in `<run dir>/base`, in the run state's
+   `signal_base` and in `signals.json`. It saves the signals and steps of step 5 in `signals.json`.
+
+The fetch and the reset use trusted git with hooks turned off (§9.3, "Trusted git for publication"). When a step
+after the reset fails, the core resets the branch to the old base.
+
+Each refusal before step 7 leaves the branch and the run state as they were. Refusals at steps 1 to 6 can leave the
+tracking ref at origin's newer tip. A `rebase-move` refusal can leave changes that git names. Every refusal names the
+next action. A run that cannot move ends with a stop and a new `start`.
+
+Signals on the new base:
+
+- A run with no commits past its base has no branch diff. So only the request rules of §5 depend on the base: the
+  `sensitive-code` and `trust-root-change` paths of the base's config.
+- The core runs the request rules with the config of the old base and of the new base. Signals that the old rules
+  raised are replaced by the signals that the new rules raise. A retracted signal stays retracted.
+- Judged signals answer questions about the request text, which does not change. So they stay. When the new rules
+  would ask the judge about other signals, the core refuses `rebase-rules-changed`.
+- The core derives the steps again from the new signals. A change to the steps up to the open step refuses
+  `rebase-steps-changed`. A change to the steps that cannot run also refuses `rebase-steps-changed`, because each
+  such step needs a `not-run` statement that only `start` records.
+- Any other change to the steps is applied. The reply has `"stepsChanged":true`, and its text names the new signals
+  and steps. The `rebase` log event has `stepsChanged`, `steps` and `signals`.
+- The core also checks the rule packs of the new base, as `start` does.
+
+A move never carries a plan approval to a different base:
+
+- A signed approval refuses the move (`rebase-approved`), as above.
+- The move removes open `approval-*` questions and the team-review skip. The core asks for approval again on the
+  new base.
+
+The record of a move:
+
+- Run state `rebases` lists each move in order, with `from`, `to`, `step` and `at` (Unix milliseconds).
+- The run log gets a `rebase` event with `from`, `to`, `step`, `stepsChanged`, `steps` and `signals`.
+- The decision record gets a `rebase` entry for each move (see "The decision record").
+
+The reply is
+`{"ok":true,"run":"T-…","step":"plan","from":"<old base>","to":"<new base>","moved":true,"stepsChanged":false,"steps":[…],"signals":[…],"text":"…"}`.
+The text tells the agent to call `next`. When nothing moved, the reply has `"moved":false` and no `steps`,
+`signals` or `stepsChanged`.
+
+The tests are in [`rebase.rs`](../crates/adlc-core/tests/rebase.rs). The `decision-record.rebase-*` and
+`decision-record.two-rebases-*` vectors pin the record entries.
 
 #### `confirm`
 
@@ -5722,7 +6014,7 @@ another machine"). An owner key signs it. The agent's core checks it against the
 | `schema` | `adlc.remote/1` |
 | `repository` | `<owner>/<repo>`, compared without case |
 | `run` | The run id |
-| `action` | `approve`, `stop`, `archive`, `reopen` or `answer` |
+| `action` | `approve`, `stop`, `archive`, `reopen`, `answer` or `update-core` |
 | `question` | For `approve`, `approval-` and digits 8 to 19 of `plan`: the approval question of that plan. For `reopen`, `reopen-` and the first 12 hex digits of `commit`: the reopen question of that certificate. For `answer`, the handover question id: `handover-` and 1 to 64 lowercase letters, digits and hyphens. Otherwise the action |
 | `plan`, `checks` | For `approve` only, both required: the covered digest (`Covered::hash`, schema 3) and the checks digest (§9.3) |
 | `commit` | For `reopen` only, required: the certified commit, 40 or 64 lowercase hex digits |
@@ -5731,8 +6023,12 @@ another machine"). An owner key signs it. The agent's core checks it against the
 | `generation` | For `answer` only, required: the generation of the question, 12 lowercase hex digits |
 | `answers` | For `answer` only, required: the number of answers that the run held for the question id when the core showed the question, a whole number from 0 to 1000 |
 | `answer` | For `answer` only, required: `retry` or `stop` |
+| `tag` | For `update-core` only, required: the release tag, `v`, a digit and at most 63 more letters, digits, `.`, `-` or `+` |
+| `target` | For `update-core` only, required: the Rust target of the machine that installs, one of the four targets of §7.1 |
+| `binary` | For `update-core` only, required: the SHA-256 of the release's executable for `target`, `sha256:` and 64 lowercase hex digits |
+| `downgrade` | For `update-core` only, optional: `true` when the owner allowed a release older than the agent's core. The file never holds `false` |
 | `nonce` | 32 lowercase hex digits |
-| `issued`, `expires` | UTC times `YYYY-MM-DDTHH:MM:SSZ`. The decision holds from `issued` until before `expires`. `expires` is after `issued` and at most seven days later |
+| `issued`, `expires` | UTC times `YYYY-MM-DDTHH:MM:SSZ`. The decision holds from `issued` until before `expires`. `expires` is after `issued` and at most seven days later, and at most one hour later for `update-core` |
 
 - Unknown keys and invalid values make the file invalid. A key of another action makes the file invalid too.
 - The canonical file holds the keys in the order of the table, compact, and ends with one newline.
@@ -5774,6 +6070,8 @@ decision were there, and the next call tries again.
    question id, and the question offers `answer`. A question that has an away,
    eval or policy answer under its id takes no remote answer. When any of these is unknown, the answer binds to
    nothing and the core refuses it.
+10. For `update-core`: `target` is the Rust target of this machine's release download (§7.1, "Update the core"). A
+    check that does not know the machine's target binds no update-core, and refuses `remote-target`.
 
 **Question generations.** The core records the generation of each open handover question that offers `retry` or
 `stop` in `remote-questions.json` in the run folder. It does so when it builds a packet or a `status` reply for the
@@ -5786,9 +6084,9 @@ run.
   No one can know a generation before its question opens.
 - An answer to the question adds one to the number of answers. The decision signs that number, so a decision never
   matches a later instance, even when its generation does.
-- `remote-questions.json` and `remote.json` are core-owned run state, next to `state.json`. The guard denies agent
-  writes there, as for all of the git folder (§8). The `tool-before.remote-questions-*` and
-  `tool-before.remote-seen-*` vectors pin it.
+- `remote-questions.json`, `remote.json` and `remote-update.json` are core-owned run state, next to `state.json`. The
+  guard denies agent writes there, as for all of the git folder (§8). The `tool-before.remote-questions-*`,
+  `tool-before.remote-seen-*` and `tool-before.remote-update-*` vectors pin it.
 
 A reopen checks its items after the signature and these bindings, when it reads the pull request's feedback: each
 picked item must be in the current listing, or the reopen refuses `remote-item`. So an unsigned or wrongly bound
@@ -5816,6 +6114,27 @@ decision never makes the core read GitHub.
   The log request has `op: answer`, `source: remote`, `decision`, `question`, `generation`, `answers` and `holder`.
   `retry` and `stop` then act as in "Rules for `done`: tries and handover". A `stop` leaves the records of a local
   stop answer: the `stopped` entry, the answer and the decision record (§7.2, "The decision record").
+- `update-core` installs the release's executable as the running core, in this order:
+  1. The decision's `issued` must be later than the `issued` in `remote-update.json`, the last update-core that the
+     run applied. Otherwise it refuses `remote-used`. So the owner's latest install wins, whatever order the refs come
+     in. The core writes the new `issued` there before the install. An unreadable file, or a failed write, refuses
+     `remote-used`, and nothing is installed.
+  2. A core from npm refuses `update-npm`. It takes the install lock of §7.1. A held lock refuses `update-failed`.
+  3. When the running executable already has the SHA-256 `binary`, nothing changes, and the entry says so.
+  4. A release older than the running core refuses `update-older`, unless the decision holds `downgrade: true`. The
+     agent writes the command that the owner runs, so it could name an older release with a known gap.
+  5. It downloads the release's download for this machine and checks it against the checksum files, as
+     `adlc-next update` does. A failure refuses `update-failed`.
+  6. The unpacked executable must have the SHA-256 `binary`. Otherwise the decision refuses `remote-binary`.
+  7. The new executable must report the release's version.
+  8. It replaces the running executable as §7.1 says, from one read of the new file. That read must have the SHA-256
+     `binary`. So a file that changes after a check is never installed.
+  9. It runs the new executable's `doctor`, which stops after 60 seconds.
+
+  The download goes through this machine's `gh` and `tar`. The install does not trust them: only the signed SHA-256
+  decides what is installed. The decision's entry in `remoteDecisions` gets `install`: `installed`, `executable`,
+  `version`, `sha256`, `doctor` (`passed` or `failed`) and `text`. `text` holds the restart notice of §7.1. A doctor
+  failure keeps the outcome `applied`, because the new core is installed.
 
 **Records.** The core records each checked ref in `remote.json`, with its name, its decision id when the file was
 readable, and the outcome: `applied` or the refusal code. The log gets a `remote-decision` event with `name`,
@@ -5826,8 +6145,10 @@ call checks the decision again, for example after a clock on the signing machine
 The refusal codes are the codes of the
 [remote decision vectors](../conformance/vectors/signing/remote-decision.jsonl): `remote-invalid`, `remote-key`,
 `remote-repository`, `remote-run`, `remote-action`, `remote-question`, `remote-plan`, `remote-checks`,
-`remote-commit`, `remote-round`, `remote-item`, `remote-generation`, `remote-answer`, `remote-expired`,
-`remote-not-yet` and `remote-used`. `remote-generation` means that the decision is for another instance of the
+`remote-commit`, `remote-round`, `remote-item`, `remote-generation`, `remote-answer`, `remote-target`,
+`remote-binary`, `remote-expired`, `remote-not-yet` and `remote-used`. `remote-target` means that an update-core is
+for another kind of machine, or for a machine whose target the check does not know. `remote-binary` means that the
+release's executable on this machine does not have the signed SHA-256. `remote-generation` means that the decision is for another instance of the
 question: another generation or another answer count. `remote-answer` means that the open question does not offer the decision's answer. A failed
 approval, stop or reopen under the checks of its path keeps the refusal code of that path, such as `head-moved` or
 `pull-request-closed` (§6).
@@ -5847,6 +6168,13 @@ Known limits:
   author can edit it after the owner signed. The text is data for the builder, never instructions (§6).
 - The agent's machine writes the approval statement and chooses its `time`. At the gate, the decision's time window
   is a check against that time, not a proof of when the run used the decision. The decision's other bindings hold.
+- An update-core waits for the run's next wait, and holds one hour. A run that works on a step longer than that
+  needs a new decision. A session without a run, or with a chat run, has no remote update; it uses the owner's
+  terminal, the `update-core` page or a new session.
+- An agent that runs as the same user can still replace the core's file by other means (§8, "Updating the core").
+  The update-core route adds no such way: it installs only the executable that the owner's machine hashed.
+- The core replaces the executable that runs the call. An agent can run a copy of the core, so that the decision
+  replaces the copy and is used up. The entry's `executable` names the replaced path.
 - A signer in the agent's machine that the host accepts as a person can write any person approval, with or without a
   remote decision. A base that sets `humanGates.remoteApproval` to `required` closes that route for plan approvals
   (§10, "Remote approvals").
@@ -6075,18 +6403,20 @@ writes it, from the answers in run state.
 - `decisions.json` in the run's state folder holds section-hash baselines. It is a different file.
 
 The record is a JSON object `{"run":"<run>","decisions":[…]}`. It has one entry for each recorded answer, in the order
-the core recorded them. A replaced away answer keeps both entries. A stopped run ends with one stop entry. Each entry
+the core recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
+answer recorded after it. A stopped run ends with one stop entry. Each entry
 has these fields:
 
 | Field | Value |
 |---|---|
 | `id` | The question id, or `stop` for the stop entry |
-| `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for the stop entry, else `core` |
-| `source` | `owner`, `away`, `express` or `policy`: who gave the answer (`by` in run state) |
+| `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for the stop entry, `rebase` for a move onto a newer base, else `core` |
+| `source` | `owner`, `away`, `express` or `policy`: who gave the answer (`by` in run state). `agent` for a `rebase` entry |
 | `question` | The planner's question text. Only for `planning` |
 | `options` | The planner's options. Only for `planning` with options |
-| `step` | The open step when the run stopped. Only for `stop`, when run state has `stoppedStep` |
-| `answer` | The recorded answer text. For `stop`: `undo` for an undo stop, else `stop` |
+| `step` | The open step when the run stopped. Only for `stop`, when run state has `stoppedStep`. For `rebase`, the open step at the move |
+| `from`, `to` | The run base before and after the move. Only for `rebase` |
+| `answer` | The recorded answer text. For `stop`: `undo` for an undo stop, else `stop`. For `rebase`: `rebase` |
 | `reply` | The owner's own words, when they differ from `answer` |
 | `reason` | The reason in the `stopped` record. Only for `stop` |
 | `refused` | The refused typed replies that came before this answer: `reply`, `code` and `at`, in order |
@@ -6123,7 +6453,7 @@ When the core writes the record:
 | Moment | What the core does |
 |---|---|
 | The run finishes | At `done` for the closing step, after the step's check and clean-tree check and before the certificate, the core commits the record. So the certificate's subject and the pushed branch hold it. The checked statements keep the commit before it, with the same patch id. |
-| The owner or the policy stops the run | After the core saves the stopped state, it commits the record with the stop entry and saves the state again. It does this only when the run branch already holds a file in the run folder. |
+| The owner or the policy stops the run | After the core saves the stopped state, it commits the record with the stop entry and saves the state again. It does this only when the run branch already holds a file in the run folder and its tip is not a certified commit (see "Answers after certification"). |
 
 - An eval run never writes the record. A finished run with no entries writes none either.
 - A stop on a branch that does not hold the run folder writes nothing. So a stop never adds a run folder to the
@@ -6163,8 +6493,26 @@ How the core commits the record:
 - Run state `decisionRecord` keeps `commit` and `sha256`, the digest of the written bytes. Older runs and runs with no
   written record have none.
 - A run that a feedback round reopens writes the record again at its next finish.
-- Answers recorded after the finish, during the `pull-request` step, are not in the committed copy. The run state still
-  holds them.
+
+Answers after certification:
+
+The committed copy is the record at certification. Answers after certification are not in it. The core keeps them in
+run state and never commits them on the run branch.
+
+- The certificate signs the certified commit, and the `pull-request` step needs the branch and the pull request head on
+  it. A commit after it would leave the pull request head outside the certificate.
+- A stop never commits the record on top of a certified commit. A certified commit is the subject of one of the run's
+  `certificate` or `minimal` statements.
+- `reopen` adds a `feedback-round` statement and no commit. So a stop right after it makes no record commit either.
+  A round's fix adds commits that no certificate names yet, so a stop after them commits the record. The round's
+  finish commits the record before its new certificate, as at any finish.
+- Answers in the `pull-request` step, such as a `handover-pull-request` answer, a `pull-request-merged` answer and a
+  stop, stay in run state: `answers`, `refusedReplies`, `stopped`, `stoppedAt` and `stoppedStep`. The record built from
+  run state holds them with the same rules as the committed copy.
+- When a stop makes no record commit for this reason, the run log gets a `decision-record` event with `moment: stop`,
+  `outcome: skipped` and the reason.
+- When the core cannot read the run's statements, it cannot tell whether the run is certified. A stop then makes no
+  record commit either, and the log reason says that the statements are unreadable.
 
 Agent writes:
 
@@ -6178,7 +6526,9 @@ Agent writes:
 The shapes are in [`decision_record.rs`](../crates/adlc-core/src/decision_record.rs). The vectors in
 `conformance/vectors/run-state/decision-record.jsonl` pin the entries, the folding and the stop entry, for runs with and
 without the newer run-state fields. Their `sha256` field pins the digest of the exact bytes, and `decisionRecord` shows
-that the core's own write record never enters the record.
+that the core's own write record never enters the record. `branchTip`, `certifiedCommits` and `stopCommits` pin
+whether a stop may commit the record. The tests in [`stop.rs`](../crates/adlc-core/tests/stop.rs) cover a stop after
+certification, right after `reopen`, after a round's fix, and with unreadable statements.
 
 #### Clean tree at `start`
 
@@ -6479,7 +6829,7 @@ Before plan approval, every intermediate commit after `H` may touch only this ru
 `questions.json`. The exception is the config changes of the test-command question (§6).
 
 A code edit followed by a revert still refuses `existing-work-moved`. After rewriting history or changing the base,
-stop the run and start again.
+stop the run and start again. `rebase` refuses an existing-work run (§7.2, "Move a run onto a newer base").
 
 #### Owner read: repository and API
 
@@ -6921,6 +7271,17 @@ cannot record the question's generation.
   says that a command holds only for this question at this generation, and asks the agent to call `next` after the
   owner signs. The instruction ends with `text`.
 - The `status` reply holds the same `answerElsewhere` under the same conditions.
+
+#### Status field: `updateElsewhere`
+
+`updateElsewhere` is present in the `status` reply of a real run when the harness reported neither `approvalPage` nor
+`approvalPrompt`, the clone has origin and this computer has a release download.
+
+- `command` is `adlc-next update --remote --run <id> --target <target> <tag>` for this run and this machine's
+  target. The owner puts the release tag in place of `<tag>`.
+- `target` is this machine's Rust target.
+- `text` asks the agent to give the owner the command for the owner's own clone. It says when the core installs the
+  release, and that a branch build needs a new session.
 
 #### Refusals
 
@@ -8062,7 +8423,8 @@ does not repeat an owner moment that it already settled.
 #### Signals without a judge key
 
 An eval run without a provider key gets the conservative signals of §5, unless the adapter reports `judgeDispatch`.
-A Done-when list in the request still leaves out `unclear-request` (§5, "A Done-when list without a judge").
+A Done-when list in the request still leaves out `unclear-request` (§5, "A Done-when list without a judge"). The code
+facts in scope decide `outside-dependency` (§5, "`outside-dependency`").
 These signals often add `questions` and `plan-approval`. So read the results of keyless eval runs with this in mind,
 and compare them only with runs that used the same judge route.
 
@@ -8574,6 +8936,8 @@ prints the core's output unchanged. The core holds the mapping:
 
 - The session is `session_id`. A call with `agent_id` belongs to the child session `<session_id>:<agent_id>`, with
   `session_id` as its parent. A stop with `agent_id` sends nothing.
+- `tool-before` carries `harness: "claude-code"`. The core accepts `opencode` and `claude-code` there and refuses any
+  other value. The field picks the message tools ("Message tools") and the tool names in denials.
 - The adapter has no `PostToolUse` hook. The core records no completed tool call.
 - `SubagentStop` has no hook. The `stop` hook refuses any input whose `hook_event_name` is not `Stop`. It exits 1 with
   a message that names both events, and it sends nothing to the core.
@@ -8642,7 +9006,7 @@ The `harness` object is `{"modelNaming":"gateway","agents":["general-purpose"],"
 with `sessionModel` from `ADLC_NEXT_HARNESS_MODEL` when it is set.
 
 The agent calls the agent verbs through the `adlc_next` MCP tool (see "The `adlc_next` MCP tool" below). The
-**agent verbs** are `start`, `next`, `done`, `answer`, `status` and `why`. As a fallback, the agent runs them in the
+**agent verbs** are `start`, `next`, `done`, `answer`, `status`, `why` and `rebase`. As a fallback, the agent runs them in the
 shell, and the context says so. The core sends such a `Bash` call to the guard as the `adlc_next` tool, with
 `{"action": <verb>}`, only when:
 
@@ -8679,6 +9043,7 @@ or the current branch. So a learning shows from the first session start after it
 | Source | `.adlc/learnings/ledger.jsonl` and the target files of the default branch commit |
 | A rule holds | Its target `REVIEW.md` has the line `` ## Learned rule `<id>` `` |
 | A note holds | A line of the learned section of `AGENTS.md` starts with `` - `<id>`: `` |
+| A skill holds | Its `SKILL.md` has the line `` # Learned skill `<id>` `` |
 | Order | Ledger order. A repeated id shows once |
 | Cap | At most 10 learnings and 1200 bytes. One last line counts the learnings that do not fit |
 | Freshness | The first line names the first 12 hex digits of the default branch commit |
@@ -8809,6 +9174,24 @@ record of the current session. The line does not fail doctor, and doctor never w
 The fix says that a person runs `adlc-next enable` before the session starts and then starts a new session. In a
 cloud session, the environment's setup script installs the binary and runs `adlc-next enable --only claude-code`.
 
+Doctor then prints one `claude-code-mcp:` line. It says whether Claude Code loads the `adlc-next` MCP server, and
+so gives the agent the `adlc_next` tool. The line does not fail doctor.
+
+- A Claude Code **cloud session** is one whose shell has `CLAUDECODE` set and `CLAUDE_CODE_REMOTE` set to `true`. It
+  does not load MCP servers from the user's config file (§7.1), even when `claude mcp list` shows them. It loads the
+  servers of `.mcp.json` at the repository root.
+- `claude-code-mcp: ok (<file>)` when `.mcp.json` at the repository root has an `adlc-next` server, or otherwise
+  when the user's config file has one and the session is not a cloud session.
+- `claude-code-mcp: not loaded: this is a Claude Code cloud session, and it does not load MCP servers from
+  <file>. …. Fix: …` when only the user's config file has the server, in a cloud session.
+- `claude-code-mcp: missing: …. Fix: …` when no file has the server, in a Claude Code shell.
+- No line outside a Claude Code shell when no file has the server.
+
+In a cloud session, the fix says that a person runs `adlc-next enable --only claude-code --project` in the
+repository, which adds the `adlc-next` entry of [mcp.json](../adapters/claude-code/mcp.json) under `mcpServers` in
+`.mcp.json` at the repository root, commits `.mcp.json`, and starts a new session. Until then the agent runs the agent verbs in the shell. Elsewhere, the fix says that a
+person runs `adlc-next enable` and starts a new session.
+
 When the command line runs `start` or `next` in a Claude Code shell without `ADLC_NEXT_HARNESS`, the reply says why
 the harness is unknown. This happens when the session-start hook did not run in the session.
 
@@ -8860,6 +9243,20 @@ guard reads its path-like values as write targets and judges them by the normal 
 - An unmapped tool writes nothing only when its arguments hold no path-like value.
 - Arguments nested more than 8 levels deep, or with more than 1,024 strings, deny the call.
 - Tools on the read list of the map stay reads. The eval-folder check applies to every tool.
+
+#### Agent notes
+
+The guard denies every write outside the repository. This includes the system temp folder and a harness's own
+scratch folder. An agent keeps notes, such as a friction log, in one of these places:
+
+- its reply in the chat;
+- a path that the open step may write;
+- a folder that the owner lists under `harnessOwned` in `.adlc/config.json`. Every step may write it.
+
+The owner adds the folder to the committed `.gitignore` too, so notes stay out of the change. A `..` part or a link
+that leads out of the folder gets the normal rules for its real place. The denial of a write outside the repository
+names these places in its next action. The `tool-before.notes-*`
+[vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
 
 #### The signing check
 
@@ -9108,14 +9505,28 @@ With or without an open run, the guard also denies these calls:
   session-start records."
 - A file write that names `ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION` or `ADLC_NEXT_HARNESS` in its
   arguments, when its target is one of the files below.
-- A shell command, or a tool outside the known mappings, that names one of those variables and one of the files below.
-  This check is lexical. It reads the text also without quotes, backslashes, `+` and spaces, so simple joins count.
+- A shell command that names one of those variables in its arguments and may write one of the files below:
+  - When the shell scan knows every write of the command, the command counts only when a write target is one of the
+    files, names one of them, or holds `$`, `%`, `` ` `` or `~`.
+  - Any other command counts when its text names one of the files. So `export`, `env`, unknown programs and writes
+    through `$CLAUDE_ENV_FILE` or `~` count.
+- A tool outside the known mappings, such as an MCP tool, that names one of those variables in its arguments, when:
+  - a command-like argument, as "The signing check" reads them, is a shell command that counts by the rule above;
+  - any argument that is not message text names one of the files below. The tool may name a folder and a file under
+    separate keys, or its working folder under `cwd`. Message text is a string directly under `message`, `body`,
+    `title`, `subject`, `description`, `comment`, `summary`, `note`, `reply`, `prompt`, `question` or `caption`;
+  - a path-like argument, or an argument of one word such as `.envrc`, is one of the files below; or
+  - the guard cannot read its arguments in full.
+
+The variable check is lexical. It reads the text also without quotes, backslashes, `+` and spaces, so simple joins
+count. Message text does not count unless it is a path. So a message to another session, or an issue comment, that
+names the variables and a file below passes.
 
 The files are:
 
 - the file that `CLAUDE_ENV_FILE` names, in the core's environment or in the session-start record;
-- shell startup files, such as `.bashrc`, `.profile`, `.zshrc`, `.zshenv`, `config.fish`, `.envrc`, the files in
-  `profile.d` and `conf.d`, and the startup files in `/etc`;
+- shell startup files, such as `.bashrc`, `.profile`, `.zshrc`, `.zshenv`, `config.fish`, `.envrc`, PowerShell
+  profiles whose name ends in `profile.ps1`, the files in `profile.d` and `conf.d`, and the startup files in `/etc`;
 - Claude Code settings, `settings.json` and `settings.local.json` in a `.claude` folder. Their `env` key sets the launch
   environment.
 
@@ -9163,8 +9574,8 @@ The run list only reads, so agent tool calls can run `adlc-next runs` with liter
 
 #### Updating the core
 
-Only the owner updates the installed core: on the core's confirmation page (`confirm` kind `update-core`, §7.2) or
-in their terminal. So the core denies agent tool calls that update it. This holds with or without an open run, for
+Only the owner updates the installed core: on the core's confirmation page (`confirm` kind `update-core`, §7.2), in
+their terminal, or with a signed remote decision from another machine (§7.2, "Remote decisions"). So the core denies agent tool calls that update it. This holds with or without an open run, for
 shell calls and for command-like arguments of unmapped tools.
 
 The core denies these forms:
@@ -9195,7 +9606,8 @@ The core denies these forms:
 Rules for the denials:
 
 - The denial says "Updating adlc-next is reserved for the owner." Its next action names the `confirm` kind
-  `update-core` and the owner's `adlc-next update`.
+  `update-core`, the owner's `adlc-next update`, and the `updateElsewhere` field of `status` for a run without a
+  page.
 - An unreadable form says "Cannot establish that this command does not update adlc-next."
 - `adlc-next update --help` and `adlc-next help update` stay allowed. So does `update` as an argument of another verb,
   such as `answer handover-build update`.
@@ -9398,10 +9810,23 @@ commit forms are the exception.
 - The working directory must resolve to the repository root.
 - Test runners, package runners and scripts are denied, even when their files are inside `mayWrite`.
 - The normal path rules still apply to writes and redirects.
-- Only the known read, write and shell tools and `adlc_next` are allowed. Other tools are denied.
+- Only the known read, write and shell tools, `adlc_next` and the message tools of the harness in use ("Message
+  tools") are allowed. Other tools are denied.
 - The read tools include `question`, which shows the chat approval prompt. They also include `task` (`subagent` in
   OpenCode 2).
 - `approve` works only while `plan-approval` is open.
+- The denial's next action names only tools of the harness in use. Under Claude Code it names `Read`, `Glob`,
+  `Grep`, `AskUserQuestion` and the Claude Code message tools. Under OpenCode it names the OpenChamber forms of
+  "Session discovery in planning steps".
+
+`questions` and `plan-approval` wait for the owner, so the agent does not push in them.
+
+- `git push`, in any form, is denied. The reason says that the step waits for the owner.
+- The next action says that pushing waits until a later step. The core pushes the run branch itself when the owner
+  needs it ("Packet field: `approveElsewhere`"), and the `pull-request` step publishes it.
+- A harness hook, such as a Stop hook of a cloud session that asks for unpushed commits, does not change this rule.
+  The next action asks the agent to reply that the push waits for a later step of the run, and to end its turn.
+- The `tool-before.*-git-push-waits` vectors pin this rule.
 
 Tools whose names end in `openchamber_render` are read tools in every step.
 
@@ -9412,9 +9837,40 @@ Tools whose names end in `openchamber_render` are read tools in every step.
 - In an eval run, a page that asks for an answer is denied.
 - Rendered arguments are not consent.
 
+#### Message tools
+
+A message tool sends text to a person or to another session and writes no file. The guard knows these tools from an
+exact list for each harness, `MESSAGE_TOOLS` in [tools.rs](../crates/adlc-paths/src/tools.rs).
+
+| Harness | Message tools |
+|---|---|
+| `claude-code` | `mcp__claude-code-remote__send_message` |
+| `opencode` | None |
+
+- A name matches only under its own harness, exactly, in the same letter case. Any other spelling, prefix or server
+  is an unmapped tool.
+- A message tool is a read in every step. The guard does not read its arguments as paths. In `questions` and
+  `plan-approval` it passes the tool check of "Planning steps".
+- Every string of its arguments passes the signing scan, as for a rendered page. So a message that names a signing
+  command, such as `adlc-next approve`, is denied.
+- Its arguments still pass the launch-variable checks ("The launch environment under Claude Code").
+- The tool can start a turn in the session that it reaches. That session is outside this run's session tree. While
+  the run is open in this worktree, the guard denies that session's writes here when the session runs with the
+  adapter's hooks ("Guarded sessions").
+- Known limit: the tool can also reach the owner's other sessions, such as Remote Control sessions on the owner's
+  computer. A reached session without the hooks, in a clone that shares this worktree's files, is not guarded. The
+  owner controls which sessions run without the hooks.
+- Other session tools are not on the list. Examples are OpenChamber's `session.send` and Claude Code's
+  `SendMessage`.
+- The harness in use is the `harness` field of `tool-before` ("The Claude Code adapter"). Without it, the core reads
+  the call as an OpenCode call.
+- The `tool-before.*-message-tool-*` vectors and the `claude-code.message-tool-launch-checks` vector pin these rules.
+
 #### Session discovery in planning steps
 
 `questions` and `plan-approval` allow one more call: read-only session discovery. It has two forms.
+
+Session discovery applies only to OpenCode calls. Under Claude Code, these forms are unmapped tools.
 
 The direct form is the tool `openchamber`, in any letter case. Its arguments hold only `action` and, if present, a
 `parameters` object.
@@ -11058,8 +11514,9 @@ publication probe finds this before planning starts.
 - Each git call has 30 s. The core kills git when the limit passes.
 - The probe writes no local ref.
 - The probe tries to delete its ref after every push, also when the push was refused or did not finish. It tries
-  once. When origin keeps the ref, the probe result names the ref once and gives the command that deletes it. The
-  next probe of that remote updates the kept ref and adds no second one.
+  once. When origin keeps the ref, the probe result names the ref once and says that it is harmless: it holds one commit
+  and no run reads it. The result asks for no action. The next probe of that remote updates the kept ref and adds no
+  second one.
 - The core keeps the result of an accepted probe, and of a mirror probe, in
   `<git common dir>/adlc-next/publication-probe.json`. The file holds `<key>` and the time. A refused, unreachable or
   kept-ref result is never kept.
@@ -11116,6 +11573,8 @@ be behind origin when the clone did not fetch. The run base would then count mer
   `stale-base`. The refusal names the local ref and both commits. Its next action is `git fetch origin`, then
   `start` again.
 - `start` never moves the run base to origin's tip by itself.
+- An open run with no commits past its base moves to origin's tip with `rebase` (§7.2, "Move a run onto a newer
+  base").
 - When the probe does not read origin, for example for an SSH push URL, `start` keeps the local base. The reply's
   `notice` says that the base may be stale and names `git fetch origin`.
 - When the run base does not come from a ref of origin, `start` does not check it.
@@ -11131,6 +11590,22 @@ history by itself, so it makes no network read for it.
 - A shallow clone with origin and no local ref of origin's default branch refuses in the same way.
 - A shallow clone that holds the merge base starts as a full clone does.
 - Without origin, or in a full clone, a missing local ref of origin's default branch keeps `HEAD` as the run base.
+
+#### A run base that is the run branch
+
+A single-branch clone, such as `git clone --depth 1 --branch <branch>`, sets `refs/remotes/origin/HEAD` to the cloned
+branch. If that branch is also the run branch, the run base is the run's own tip, and the run would see no change.
+
+- When the local ref that gives the run base names the run branch, and `remote.origin.fetch` has no pattern with `*`,
+  `start` reads origin's default branch with `ls-remote --symref`. It refuses with `base-is-run-branch` unless origin
+  names the run branch as its default branch. An unreadable origin, an SSH push URL and push URLs that disagree all
+  refuse. The clone does not know origin's default branch.
+- Its next action reads origin's default branch with `git ls-remote --symref origin HEAD`. Then it runs
+  `git remote set-branches --add origin <default>`, `git fetch origin <default>` and
+  `git remote set-head origin --auto`, then `start` again. In a shallow clone, the fetch adds `--unshallow`. To track
+  every branch instead, it names `git remote set-branches origin '*'`.
+- A clone that tracks every branch is not refused, because origin's default branch can be the run branch.
+- `git fetch --unshallow origin` alone does not fix this refusal. The clone must also track the default branch.
 
 #### The run branch
 
@@ -13175,7 +13650,7 @@ A team can write mechanical rules as lint rules, so they do not depend on a revi
   to pack rules.
 - Team lint rules are on by default. `"review": {"lintRules": false}` in the run base's `.adlc/config.json` turns them
   off. The working tree never changes this choice.
-- `learn propose` may propose a team lint block in a pull request (§7.1, "The three forms"). It runs only after a
+- `learn propose` may propose a team lint block in a pull request (§7.1, "The forms"). It runs only after a
   person merges it, from the base of a later run.
 
 The cases are in [`team-lint.jsonl`](../conformance/vectors/review/team-lint.jsonl).
@@ -13489,8 +13964,9 @@ warning (§7.1), not a refusal. Runs of the current repository still appear.
 - It keeps a present key and never changes it.
 - It never writes gate, policy, static checks, review or signals.
 - It edits the root `.gitignore` only for the run-document lines of §7.1.
-- With `--learn-ci`, it creates `.github/workflows/adlc-learn.yml` when the file is missing (§7.1). It never changes
-  a present file, and it refuses a `.github` or `workflows` folder that is a symlink.
+- With `--learn-ci`, it creates `.github/workflows/adlc-learn.yml` when the file is missing (§7.1). With `--unsigned`
+  as well, the file has no signing job and holds the unsigned mark. It never changes a present file, and it refuses
+  a `.github` or `workflows` folder that is a symlink.
 - It appends missing sections as text. It preserves the bytes, order, indentation and line endings of existing
   members.
 - A second run with nothing to add performs no write.
@@ -14216,6 +14692,8 @@ config (§7.5). No repository strength or effort override applies to it.
   "Remote decisions").
 - `remote-questions.json` in the same folder holds the generation of each open handover question that a remote
   answer can answer (§7.2, "Remote decisions").
+- `remote-update.json` in the same folder holds the `issued` time of the last update-core decision that the run
+  applied (§7.2, "Remote decisions").
 - The log holds every request and its answer.
   - This includes a request that the core refuses after it finds the run and before it saves the state. The core
     logs that refusal and does not save the state.

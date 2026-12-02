@@ -80,9 +80,17 @@ fn propose_vectors_pass() {
                                 let category = fp["category"].as_str().unwrap();
                                 let bucket = fp["bucket"].as_str().unwrap();
                                 let check = fp["check"].as_str();
+                                // A fingerprint without a kind is a review fingerprint.
+                                let kind = fp.get("kind").cloned().unwrap_or(json!("review"));
+                                let id = learn::fingerprint_id(
+                                    serde_json::from_value(kind.clone()).unwrap(),
+                                    category,
+                                    bucket,
+                                    check,
+                                );
                                 serde_json::from_value::<Fingerprint>(json!({
-                                    "id": learn::fingerprint_id(learn::Kind::Review, category, bucket, check),
-                                    "kind": "review", "category": category, "bucket": bucket,
+                                    "id": id,
+                                    "kind": kind, "category": category, "bucket": bucket,
                                     "check": check, "outcome": fp["outcome"],
                                     "severity": fp["severity"], "count": 1,
                                 }))
@@ -201,6 +209,32 @@ impl Repo {
         approvers: usize,
         fps: &[(&str, &str, &str, Option<&str>)],
     ) {
+        let fingerprints: Vec<_> = fps
+            .iter()
+            .map(|(category, bucket, severity, check)| {
+                json!({"id": learn::fingerprint_id(learn::Kind::Review, category, bucket, *check),
+                    "kind":"review","category":category,"bucket":bucket,"check":check,
+                    "outcome":"confirmed","severity":severity,"count":1})
+            })
+            .collect();
+        self.run_record(issue, approvers, fingerprints);
+    }
+
+    /// Certifies a merged run whose mutants of these `(rule, bucket)` survived.
+    fn run_survived(&mut self, issue: &str, approvers: usize, fps: &[(&str, &str)]) {
+        let fingerprints: Vec<_> = fps
+            .iter()
+            .map(|(rule, bucket)| {
+                json!({"id": learn::fingerprint_id(learn::Kind::MutationSurvivor, rule, bucket, None),
+                    "kind":"mutation-survivor","category":rule,"bucket":bucket,"check":null,
+                    "outcome":"survived","count":2})
+            })
+            .collect();
+        self.run_record(issue, approvers, fingerprints);
+    }
+
+    /// Certifies a merged run with these fingerprint records and this many approvers.
+    fn run_record(&mut self, issue: &str, approvers: usize, fingerprints: Vec<Value>) {
         let n = self.next;
         self.next += 1;
         let dir = &self.dir;
@@ -218,14 +252,6 @@ impl Repo {
         git(dir, &["commit", "--quiet", "-m", &format!("Change {n}")]);
         let head = git(dir, &["rev-parse", "HEAD"]);
         self.host.approvals.insert(head, approvers);
-        let fingerprints: Vec<_> = fps
-            .iter()
-            .map(|(category, bucket, severity, check)| {
-                json!({"id": learn::fingerprint_id(learn::Kind::Review, category, bucket, *check),
-                    "kind":"review","category":category,"bucket":bucket,"check":check,
-                    "outcome":"confirmed","severity":severity,"count":1})
-            })
-            .collect();
         let record = json!({"schema": learn::SCHEMA, "fingerprints": fingerprints});
         let bytes = serde_json::to_vec(&record).unwrap();
         let mut entry =
@@ -805,4 +831,129 @@ fn the_statement_binds_what_the_job_read_and_is_written_outside_the_checkout() {
         Value::Null
     );
     assert_ne!(ledger_reply["statementDigest"], reply["statementDigest"]);
+}
+
+fn three_survivor_runs(repo: &mut Repo, rule: &str, bucket: &str) {
+    repo.run_survived("acme/app#1", 2, &[(rule, bucket)]);
+    repo.run_survived("acme/app#1", 3, &[(rule, bucket)]);
+    repo.run_survived("acme/app#2", 2, &[(rule, bucket)]);
+}
+
+#[test]
+fn a_survivor_cluster_becomes_a_skill_through_a_pull_request_only() {
+    let mut repo = Repo::new("learn-propose-skill");
+    three_survivor_runs(&mut repo, "negate-condition", "src/api");
+    // A survivor run that only one person approved adds nothing, and counts as not approved.
+    repo.run_survived("acme/app#3", 1, &[("negate-condition", "src/web")]);
+    let before = repo.state();
+
+    let reply = repo.propose(false).unwrap();
+    assert_eq!(reply["runs"]["notApproved"], 1, "{reply}");
+    let learnings = reply["learnings"].as_array().unwrap();
+    assert_eq!(learnings.len(), 1, "{reply}");
+    let learning = &learnings[0];
+    let id = learning["id"].as_str().unwrap();
+    let file = format!(".claude/skills/{id}/SKILL.md");
+    assert_eq!(learning["form"], "skill");
+    assert_eq!(learning["category"], "negate-condition");
+    assert_eq!(learning["scope"], "src/api");
+    assert_eq!(learning["check"], Value::Null);
+    assert_eq!(learning["probes"], Value::Null);
+    assert_eq!(learning["target"], file.as_str());
+    assert_eq!(
+        learning["fingerprint"],
+        learn::fingerprint_id(
+            learn::Kind::MutationSurvivor,
+            "negate-condition",
+            "src/api",
+            None
+        )
+    );
+    let files: Vec<_> = reply["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["path"].as_str().unwrap(), f["mode"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            (".adlc/learnings/ledger.jsonl", "create"),
+            (file.as_str(), "create")
+        ]
+    );
+    let skill = reply["files"][1]["added"].as_str().unwrap();
+    // The frontmatter holds the two fields that both harnesses read; the name is the folder.
+    assert!(
+        skill.starts_with(&format!(
+            "---\nname: {id}\ndescription: Use when you change code under `src/api/`."
+        )),
+        "{skill}"
+    );
+    assert_eq!(skill.matches("\n---\n").count(), 1, "{skill}");
+    assert!(skill.lines().count() <= propose::MAX_SKILL_LINES);
+    assert_eq!(
+        sanitize::check(skill, Profile::Prose, propose::MAX_SKILL_BYTES),
+        Ok(())
+    );
+    let ledger: Learning =
+        serde_json::from_str(reply["files"][0]["added"].as_str().unwrap().trim()).unwrap();
+    assert_eq!(ledger.problem(), None);
+    assert_eq!(ledger.form, propose::Form::Skill);
+    assert_eq!(ledger.target, file);
+    assert!(
+        reply["pullRequest"]["body"]
+            .as_str()
+            .unwrap()
+            .contains("| skill |")
+    );
+    assert_eq!(
+        reply["pullRequest"]["title"],
+        "chore(learn): propose 1 learning from mutation evidence"
+    );
+    // No finding or ticket text, and a dry run writes nothing.
+    let text = reply.to_string();
+    assert!(!text.contains("deploy key"), "{text}");
+    assert_eq!(repo.state(), before);
+    assert!(repo.host.opened.borrow().is_empty());
+
+    // --open-pr sends the new file through the host only. The checkout does not change.
+    let reply = repo.propose(true).unwrap();
+    assert_eq!(reply["opened"]["number"], 7);
+    let drafts = repo.host.opened.borrow();
+    let draft = &drafts[0];
+    let sent: Vec<_> = draft.files.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(sent, [".adlc/learnings/ledger.jsonl", file.as_str()]);
+    assert!(draft.deleted.is_empty());
+    assert!(draft.branch.starts_with("adlc-learn/"));
+    assert_eq!(repo.state(), before);
+}
+
+#[test]
+fn a_skill_is_created_never_changed_and_never_proposed_twice() {
+    let mut repo = Repo::new("learn-propose-skill-exists");
+    three_survivor_runs(&mut repo, "negate-condition", "src/api");
+    let fingerprint = learn::fingerprint_id(
+        learn::Kind::MutationSurvivor,
+        "negate-condition",
+        "src/api",
+        None,
+    );
+    let id = propose::learning_id(&fingerprint);
+    // A file that a person put at the path is theirs: the skill is skipped.
+    repo.commit_base(&propose::skill_file(&id), "---\nname: mine\n---\n");
+    let reply = repo.propose(false).unwrap();
+    assert_eq!(reply["learnings"], json!([]), "{reply}");
+    assert_eq!(reply["skipped"][0]["form"], "skill");
+    assert_eq!(reply["skipped"][0]["reason"], "skill-exists");
+
+    // A skill in the ledger is not proposed again.
+    let mut repo = Repo::new("learn-propose-skill-learned");
+    three_survivor_runs(&mut repo, "negate-condition", "src/api");
+    let first = repo.propose(false).unwrap();
+    let ledger = first["files"][0]["added"].as_str().unwrap().to_string();
+    repo.commit_base(".adlc/learnings/ledger.jsonl", &ledger);
+    let reply = repo.propose(false).unwrap();
+    assert_eq!(reply["learnings"], json!([]), "{reply}");
+    assert_eq!(reply["skipped"][0]["reason"], "already-learned");
 }

@@ -26,6 +26,7 @@ pub const MAX_TARGET_BYTES: usize = 1024 * 1024;
 /// - A rule holds when `REVIEW.md` has the heading `` ## Learned rule `<id>` ``.
 /// - A lint rule holds when `REVIEW.md` has the heading `` ## Learned lint rule `<id>` ``.
 /// - A note holds when a line of the learned section of `AGENTS.md` starts with `` - `<id>`: ``.
+/// - A skill holds when its `SKILL.md` has the heading `` # Learned skill `<id>` ``.
 pub fn holds(learning: &Learning, text: &str) -> bool {
     if text.len() > MAX_TARGET_BYTES {
         return false;
@@ -37,6 +38,10 @@ pub fn holds(learning: &Learning, text: &str) -> bool {
         }
         Form::LintRule => {
             let heading = format!("## Learned lint rule `{}`", learning.id);
+            text.lines().any(|line| line.trim_end() == heading)
+        }
+        Form::Skill => {
+            let heading = format!("# Learned skill `{}`", learning.id);
             text.lines().any(|line| line.trim_end() == heading)
         }
         Form::AgentsNote => {
@@ -75,6 +80,14 @@ fn line_of(learning: &Learning) -> String {
         Form::AgentsNote => format!(
             "- `{}`: a note on `{}` findings, in `{}`.",
             learning.id, learning.category, learning.target
+        ),
+        Form::Skill if learning.scope == "." => format!(
+            "- `{}`: a skill for tests that catch `{}` mutants in every file, in `{}`.",
+            learning.id, learning.category, learning.target
+        ),
+        Form::Skill => format!(
+            "- `{}`: a skill for tests that catch `{}` mutants in `{}/`, in `{}`.",
+            learning.id, learning.category, learning.scope, learning.target
         ),
     }
 }
@@ -189,18 +202,18 @@ fn from_repository(cwd: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::learn::fingerprint_id;
     use crate::learn::propose::{Baseline, EvidenceRef, LEDGER_SCHEMA, LedgerWindow};
-    use crate::learn::{Kind, fingerprint_id};
 
     const BASE: &str = "0123456789abcdef0123456789abcdef01234567";
 
     fn learning(form: Form, category: &str, scope: &str) -> Learning {
-        let fingerprint = fingerprint_id(Kind::Review, category, scope, None);
+        let fingerprint = fingerprint_id(form.kind(), category, scope, None);
         let id = crate::learn::propose::learning_id(&fingerprint);
         Learning {
             schema: LEDGER_SCHEMA.into(),
             probes: (form == Form::ReviewRule).then(|| crate::learn::propose::probe_dir(&id)),
-            target: crate::learn::propose::target(form, scope),
+            target: crate::learn::propose::target_of(form, scope, &id),
             id,
             fingerprint,
             check: None,
@@ -270,6 +283,24 @@ mod tests {
             rule.id, root.id, note.id
         );
         assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn a_skill_holds_by_its_own_heading_and_has_its_own_line() {
+        let skill = learning(Form::Skill, "negate-condition", "crates/api");
+        assert_eq!(skill.problem(), None);
+        let file = format!("---\nname: {0}\n---\n\n# Learned skill `{0}`\n", skill.id);
+        assert!(holds(&skill, &file));
+        // A rule heading with the same id does not hold a skill.
+        assert!(!holds(&skill, &rule_file(&[&skill])));
+        let text = summary(BASE, &ledger(&[&skill]), &mut |path| {
+            (path == skill.target).then(|| file.clone())
+        })
+        .unwrap();
+        assert!(text.ends_with(&format!(
+            "\n- `{0}`: a skill for tests that catch `negate-condition` mutants in `crates/api/`, in `.claude/skills/{0}/SKILL.md`.",
+            skill.id
+        )), "{text}");
     }
 
     #[test]

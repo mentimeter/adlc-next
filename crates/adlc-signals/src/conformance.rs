@@ -135,8 +135,20 @@ pub fn rules_reply(v: &Value) -> Value {
             return json!({"id":v["id"],"signals":[],"judgeAsked":[],"error":"config-invalid"});
         }
     };
+    let mut outside_facts = None;
     if v["judgeRoute"] == "none" {
-        without_judge(request, &mut outcome);
+        let scope = match v["scopeUnreadable"].as_str() {
+            Some(cause) => ScopeFacts::Unreadable(cause.into()),
+            None => ScopeFacts::Read(
+                v["scopeFiles"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(path, text)| (path.clone(), text.as_str().unwrap_or("").into()))
+                    .collect(),
+            ),
+        };
+        outside_facts = without_judge(request, &mut outcome, &scope);
     }
     let mut signals = SignalSet::default();
     signals.merge(outcome.raised);
@@ -152,7 +164,11 @@ pub fn rules_reply(v: &Value) -> Value {
             Err(ProviderError::NoKey),
         ));
         signals.merge_chain(strings(&v["chainSignals"]));
-        return json!({"id":v["id"],"signals":signals,"judgeAsked":outcome.undecided.iter().map(|u|u.id.as_str()).collect::<Vec<_>>(),"judgeModel":null,"judgeSource":null,"judgeCalls":0});
+        let mut reply = json!({"id":v["id"],"signals":signals,"judgeAsked":outcome.undecided.iter().map(|u|u.id.as_str()).collect::<Vec<_>>(),"judgeModel":null,"judgeSource":null,"judgeCalls":0});
+        if let Some(facts) = outside_facts {
+            reply["outsideFacts"] = json!(facts);
+        }
+        return reply;
     }
     if v["judgeRoute"] == "harness" {
         signals.merge(judge::checked(
@@ -345,16 +361,20 @@ pub fn remote_decision_reply(v: &Value) -> Value {
         options: options.as_deref(),
         at: e["at"].as_str().unwrap_or_default(),
     };
-    let checked = match v.get("signature") {
-        Some(signature) => crate::remote::check(
+    // An update-core decision binds only with the target of the machine that installs.
+    let target = e["target"].as_str();
+    let checked = match (v.get("signature"), target) {
+        (Some(signature), _) => crate::remote::check_with_target(
             std::path::Path::new("."),
             &[],
             bytes.as_bytes(),
             signature.as_str().unwrap_or_default().as_bytes(),
             &expected,
+            target,
         )
         .map(|_| ()),
-        None => decision.binds(&expected),
+        (None, Some(target)) => decision.binds_update(&expected, target),
+        (None, None) => decision.binds(&expected),
     };
     match checked {
         Ok(()) => json!({"id": v["id"], "bound": true}),
