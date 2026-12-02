@@ -150,8 +150,14 @@ pub fn short_digest(digest: &str) -> String {
 /// show the person beside the prompt. The agent does not write it.
 pub fn plan_message(repo: &Repo, st: &RunState, covered: &Covered, code: &str) -> Option<String> {
     let body = crate::approve::required_question_body(covered, repo, st).ok()?;
+    // The plan sections are the planner's words. Control characters, such as terminal
+    // escapes, could hide or rewrite what the person reads, so they go.
+    let body: String = body
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect();
     Some(format!(
-        "adlc-next: the plan that this prompt approves, as the core wrote it.\n\n{body}\n\nPlan {} · code {code}.",
+        "adlc-next: the plan that this prompt approves, as the core renders it.\n\n{body}\n\nPlan {} · code {code}.",
         covered.hash()
     ))
 }

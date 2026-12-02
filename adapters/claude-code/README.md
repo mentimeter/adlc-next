@@ -169,8 +169,9 @@ When adlc-next needs you, the agent asks with Claude Code's own `AskUserQuestion
 - If you have no terminal and no signing key, for example in a cloud session from the Claude app, the run's trusted
   base can set `"humanGates": {"promptApproval": "allowed"}` in `.adlc/config.json` or in the organisation policy
   file. An `off` in either file wins. Then:
-  - The prompt asks `Approve this plan?`. Beside it, Claude Code shows you the core's own text of the plan, with its
-    full digest.
+  - The prompt asks `Approve this plan?`. Beside it, Claude Code's terminal shows you the core's own text of the
+    plan, with its full digest. Whether the Claude app shows that message is not verified; if it does not, read the
+    plan in the chat and match the short digest in the `Approve plan` option.
   - `Approve plan` signs the plan approval as you, and `Stop the run` stops the run.
   - Each prompt holds a one-time code for one plan and 30 minutes.
   - In a cloud container whose signing email is outside `signing.emailDomain`, the gate reports the approval as

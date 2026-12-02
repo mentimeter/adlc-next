@@ -9153,8 +9153,9 @@ the guard denies it.
 
 **The plan beside the prompt.** When the core records the prompt, the hook also returns the core's text of the plan:
 the text of the chat approval question (§7.2, "Packet field: `approvalPrompt`"), then `Plan <the full plan digest> ·
-code <code>.` Under Claude Code this is the hook's `systemMessage`, which Claude Code shows to the person. The agent
-does not write it. The hook's reply then holds only that message and no permission decision, so Claude Code's own
+code <code>.` Under Claude Code this is the hook's `systemMessage`, which Claude Code shows to the person and does not
+give to the agent. The core renders it from the plan that the approval covers, so its sections are the planner's
+words; the core drops control characters from them. The agent cannot change or hide the message. The hook's reply then holds only that message and no permission decision, so Claude Code's own
 permission check still applies.
 
 **After the call.** The core signs only when all of these hold. It checks them before signing and again under the run
@@ -9199,9 +9200,12 @@ and `Adlc-Approval-Source: prompt`. The run log entry `plan-approved` has `sourc
 - `Approve plan` is the first option. If a Claude Code build or host turns on auto-resolve for this prompt, the prompt
   picks the first option after its countdown, and that approves the plan. The tool's result and the hook input are
   the same as for a person's pick, so the hook cannot tell them apart, and no setting shows that auto-resolve is on.
-- The person reads the plan in the hook's message and in the agent's chat. If a client does not show hook messages,
-  only the chat shows the plan, and the agent writes the chat. The short digest in the approve option is then the
-  only text from the core.
+- The person reads the plan in the hook's message and in the agent's chat. Claude Code's terminal shows hook messages.
+  Whether the Claude app shows them in a cloud session is not verified. If a client does not show them, only the
+  chat shows the plan, and the agent writes the chat. The short digest in the approve option is then the only text
+  from the core. The agent can also print text in chat that looks like the hook's message.
+- Claude Code's hook input carries the permission mode. The core does not refuse an approval by mode, because a cloud
+  session often runs in an automatic mode while a person still answers the prompt.
 
 The planning [tests](../crates/adlc-core/tests/planning.rs)
 `a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fresh_code`,
