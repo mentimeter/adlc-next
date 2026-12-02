@@ -5376,6 +5376,8 @@ share.
 - A re-freeze request that the model approver does not approve gets the owner's page, as without a policy.
 - The policy never re-freezes a test file that the change itself added: each file must exist at the run's base. Such a
   request gets the owner's page.
+- The policy accepts a change only when its whole diff fits in 6000 characters, so the model approver reads all of it.
+  A longer diff gets the owner's page.
 - An owner's accept clears the policy record of an earlier policy accept.
 
 #### The model approver
@@ -11018,7 +11020,11 @@ ref and checks them against the statement digest. It then checks, against the st
 - The config and the ticket are the same at both commits.
 - A `policy` record needs each file at the merge base of the change, and its `diff` must equal the gate's own cut diff
   of `files` from `previous` to `head`. The gate-record must also hold a `refreeze-accept` decision under the same
-  grant that passes "Human gate decisions" above. A missing decision is a violation.
+  grant that passes "Human gate decisions" above.
+- A failed check of evidence that holds a `policy` key, a missing decision, and a `refreeze-accept` decision without
+  any re-freeze evidence that names the policy are violations. They fail in `warn` too.
+- [`refreeze_cut_diff`](../crates/adlc-evidence/src/refreeze.rs) fixes every option that shapes the diff text, so the
+  repository's own git config and attributes do not change it.
 
 Any failed check is one finding. It names the problem and asks to restart the run, or to freeze the tests again with
 the owner's confirmation at build.

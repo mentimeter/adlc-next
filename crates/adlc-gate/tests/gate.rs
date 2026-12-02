@@ -5487,8 +5487,7 @@ fn review_and_refreeze_decisions_need_a_grant_then_the_model_approver() {
     let id = grant["id"].as_str().unwrap().to_string();
     let decisions = json!([
         {"gate":"reviewDecision","question":"handover-review","answer":"accept","approver":"model","grant":id,"reason":"Review reached its rounds limit."},
-        {"gate":"refreeze","question":"refreeze-unlock","answer":"unlock","approver":"model","grant":id,"reason":"The fixture did not run."},
-        {"gate":"refreeze","question":"refreeze-accept","answer":"accept","approver":"model","grant":id,"reason":"Fixed the fixture."}
+        {"gate":"refreeze","question":"refreeze-unlock","answer":"unlock","approver":"model","grant":id,"reason":"The fixture did not run."}
     ]);
     let report = floor_report(
         None,
@@ -5736,28 +5735,61 @@ fn a_policy_refreeze_needs_its_decision_its_diff_and_a_test_from_the_base() {
             "lets the human gate policy freeze again a test file that the change added",
         ),
     ] {
-        let (f, old_first) = policy_refrozen_fixture(&public, at_base);
+        // A policy decision that is not allowed fails in `warn` too.
+        for mode in [Mode::Warn, Mode::Enforce] {
+            let (f, old_first) = policy_refrozen_fixture(&public, at_base);
+            let report = policy_refrozen_report(
+                &f,
+                &old_first,
+                &grant,
+                refreeze_accept(&id),
+                |value| {
+                    for (key, field) in edit.as_object().unwrap() {
+                        value["policy"][key] = field.clone();
+                    }
+                },
+                mode,
+            );
+            assert_eq!(
+                report.verdict,
+                Verdict::Fail,
+                "{expected} {mode:?}: {}",
+                report.text
+            );
+            assert!(
+                report.text.contains(&format!(
+                    "- The human gate policy froze the tests again, but its re-freeze evidence {expected}; a person must decide in a new run."
+                )),
+                "{expected} {mode:?}: {}",
+                report.text
+            );
+            assert!(
+                !report.text.contains("the human gate policy's confirmation"),
+                "{}",
+                report.text
+            );
+        }
+    }
+    // A policy accept in the gate-record with evidence that names no policy: the comment
+    // would call it the owner's, so it is a violation.
+    for mode in [Mode::Warn, Mode::Enforce] {
+        let (f, old_first) = policy_refrozen_fixture(&public, true);
         let report = policy_refrozen_report(
             &f,
             &old_first,
             &grant,
             refreeze_accept(&id),
             |value| {
-                for (key, field) in edit.as_object().unwrap() {
-                    value["policy"][key] = field.clone();
-                }
+                value.as_object_mut().unwrap().remove("policy");
             },
-            Mode::Enforce,
+            mode,
         );
-        assert_eq!(report.verdict, Verdict::Fail, "{expected}: {}", report.text);
+        assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
         assert!(
-            report.text.contains(expected),
-            "{expected}: {}",
-            report.text
-        );
-        assert!(
-            !report.text.contains("the human gate policy's confirmation"),
-            "{}",
+            report
+                .text
+                .contains("but no re-freeze evidence names the policy"),
+            "{mode:?}: {}",
             report.text
         );
     }

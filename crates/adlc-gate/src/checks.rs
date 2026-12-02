@@ -696,6 +696,7 @@ pub(crate) fn check(
         head,
         &statements,
         &mut findings,
+        &mut violations,
     )?
     .into_iter()
     .map(|refrozen| crate::refreeze::Refrozen {
@@ -728,6 +729,17 @@ pub(crate) fn check(
                 report_name(named)
             ));
         }
+    }
+    // A policy accept in the gate-record needs a re-freeze whose evidence names the policy,
+    // so the status comment never labels a policy re-freeze as the owner's.
+    let accepted_by_policy = gate_record.as_ref().is_some_and(|record| {
+        record
+            .decisions
+            .iter()
+            .any(|decision| decision.question == adlc_signals::gates::REFREEZE_ACCEPT)
+    });
+    if accepted_by_policy && !refrozen.iter().any(|refrozen| refrozen.grant.is_some()) {
+        violations.push("The gate-record lists a refreeze-accept decision by the human gate policy, but no re-freeze evidence names the policy; a person must decide in a new run.".into());
     }
     let flaky = crate::flaky::check(reader, top, id, &statements, secret, &mut findings);
     crate::review_eval::check(reader, top, id, base, head, &statements, &mut findings);

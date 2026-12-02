@@ -19,6 +19,7 @@ pub(crate) fn check(
     head: &str,
     statements: &[Statement],
     findings: &mut Vec<String>,
+    violations: &mut Vec<String>,
 ) -> Result<Vec<Refrozen>, Error> {
     let freezes: Vec<&Statement> = statements
         .iter()
@@ -28,12 +29,24 @@ pub(crate) fn check(
     for pair in freezes.windows(2) {
         match evidence(reader, top, change, head, pair[0], pair[1])? {
             Ok(reason) => reasons.push(reason),
+            // A failed re-freeze that claims the human gate policy is a policy decision
+            // that is not allowed: it fails in `warn` too (contract §10).
+            Err(why) if claims_policy(reader, top, change.run, pair[1]) => violations.push(format!(
+                "The human gate policy froze the tests again, but its re-freeze evidence {why}; a person must decide in a new run."
+            )),
             Err(why) => findings.push(format!(
                 "A later test-first statement froze the tests again, but its re-freeze evidence {why}; restart the run with the corrected tests, or freeze them again with the owner's confirmation at build."
             )),
         }
     }
     Ok(reasons)
+}
+
+/// Whether the `refreeze` evidence of `later` holds a `policy` key, whatever its shape.
+fn claims_policy(reader: &dyn git::GitRead, top: &Path, run: &str, later: &Statement) -> bool {
+    checks::evidence_blob(reader, top, run, later, "refreeze")
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|value| value.get("policy").is_some())
 }
 
 fn commit(statement: &Statement) -> Option<&adlc_evidence::Digest> {

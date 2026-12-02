@@ -51,11 +51,28 @@ pub fn refreeze_cut_diff(top: &Path, before: &str, after: &str, files: &[String]
     let Ok(mut command) = crate::git_read_command(top) else {
         return String::new();
     };
+    // Every option that shapes the text is fixed here, so the repository's own config
+    // and attributes cannot change what the model approver reads or what the gate compares.
     command
         .args([
+            "-c",
+            "core.quotePath=true",
+            "-c",
+            "diff.suppressBlankEmpty=false",
             "diff",
             "--no-color",
             "--no-ext-diff",
+            "--no-textconv",
+            "--text",
+            "--full-index",
+            "--no-renames",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--unified=3",
+            "--inter-hunk-context=0",
+            "--diff-algorithm=myers",
+            "--no-indent-heuristic",
+            "-O/dev/null",
             "--end-of-options",
             before,
             after,

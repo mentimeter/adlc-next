@@ -893,6 +893,7 @@ pub(crate) fn refreeze(
     if policy.settles_decision(repo, st, REFREEZE, question, answer) != Some(Settles::Grant)
         || crate::approver::escalated(repo, st, question)
         || !refreezes_base_tests(repo, st, params)
+        || (answer == "accept" && !whole_diff(repo, st))
     {
         return Ok(None);
     }
@@ -949,14 +950,19 @@ pub(crate) fn refreeze(
         let Some((grant, refreeze)) = grant.zip(st.refreeze.as_mut()) else {
             return Ok(None);
         };
+        let diff = adlc_evidence::refreeze_cut_diff(
+            &repo.top,
+            &refreeze.previous,
+            "HEAD",
+            &refreeze.files,
+        );
+        // The model approver must have read the whole change.
+        if diff.is_empty() || diff.ends_with(adlc_evidence::REFREEZE_DIFF_CUT) {
+            return Ok(None);
+        }
         refreeze.policy = Some(adlc_evidence::RefreezePolicy {
             grant: grant.to_string(),
-            diff: adlc_evidence::refreeze_cut_diff(
-                &repo.top,
-                &refreeze.previous,
-                "HEAD",
-                &refreeze.files,
-            ),
+            diff,
         });
     }
     let at = crate::engine::now_millis();
@@ -990,6 +996,20 @@ pub(crate) fn refreeze(
         None,
     )?;
     Ok(Some(reply))
+}
+
+/// Whether the diff of the unlocked tests fits the cut, so the model approver reads all
+/// of it. A longer diff goes to the owner's page.
+fn whole_diff(repo: &Repo, st: &RunState) -> bool {
+    st.refreeze.as_ref().is_some_and(|refreeze| {
+        let diff = adlc_evidence::refreeze_cut_diff(
+            &repo.top,
+            &refreeze.previous,
+            "HEAD",
+            &refreeze.files,
+        );
+        !diff.is_empty() && !diff.ends_with(adlc_evidence::REFREEZE_DIFF_CUT)
+    })
 }
 
 /// Whether every test file of a re-freeze request exists at the run's base: the policy
