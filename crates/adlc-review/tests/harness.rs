@@ -1529,6 +1529,10 @@ fn fixer_cannot_change_a_review_answer() {
 
 /// Appends a synthetic passing statement for `step` on the HEAD tree.
 fn pass_statement(repo: &Repo, step: &str) {
+    pass_statement_with(repo, step, vec![]);
+}
+
+fn pass_statement_with(repo: &Repo, step: &str, evidence: Vec<adlc_evidence::EvidenceRef>) {
     use adlc_evidence::*;
     let st = Statement {
         _type: STATEMENT_TYPE.into(),
@@ -1545,7 +1549,7 @@ fn pass_statement(repo: &Repo, step: &str) {
             signals: vec![],
             reviewers: vec![],
             missing_capabilities: vec![],
-            evidence: vec![],
+            evidence,
             tool: Tool {
                 version: "0".into(),
                 policy: None,
@@ -1618,4 +1622,63 @@ fn tests_reviewer_packet_omits_mutation_tests_without_a_mutation_pass() {
     assert!(data.get("mutationTests").is_none(), "{data}");
     assert!(data.get("testNeighbors").is_some(), "{data}");
     assert!(!instructions.contains("mutationTests"), "{instructions}");
+    assert!(data.get("flakyTests").is_none(), "{data}");
+    assert!(!instructions.contains("flakyTests"), "{instructions}");
+}
+
+#[test]
+fn tests_reviewer_packet_names_a_flaky_pass_at_build() {
+    use adlc_evidence::*;
+    let mut repo = Repo::default();
+    commit(&repo, "tests/base.rs", "base test\n");
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    commit(&repo, "src/a.rs", "built\n");
+    let tree = subject(&repo.top, "HEAD", None).unwrap().git_tree;
+    let record = FlakyEvidence {
+        schema: FLAKY_SCHEMA.into(),
+        step: "build".into(),
+        tree,
+        reruns: vec![FlakyRerun {
+            command: "cargo test --no-fail-fast".into(),
+            exit: 101,
+            failed: vec!["slow".into()],
+            rerun: "cargo test --no-fail-fast --test slow".into(),
+            first_log: format!("{}test slow::waits ... FAILED", "x".repeat(8192)),
+            rerun_log: "test result: ok".into(),
+        }],
+    };
+    let mut entry = put_evidence(
+        &repo.top,
+        RUN,
+        EvidenceKind::TestOutput,
+        &serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    entry.name = FLAKY_EVIDENCE.into();
+    pass_statement_with(&repo, "build", vec![entry]);
+    let config = ModelsConfig::builtin();
+    assert_eq!(
+        step::advance(&context(&repo, &config)).unwrap(),
+        Action::Continue
+    );
+    let rule = "Each entry in `flakyTests` failed at build";
+    for id in ["correctness", "tests"] {
+        let packet =
+            std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
+        let (instructions, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+        let data: serde_json::Value = serde_json::from_str(data).unwrap();
+        if id == "tests" {
+            let flaky = &data["flakyTests"][0];
+            assert_eq!(flaky["step"], "build");
+            assert_eq!(flaky["failed"], json!(["slow"]));
+            assert_eq!(flaky["rerun"], "cargo test --no-fail-fast --test slow");
+            let tail = flaky["tail"].as_str().unwrap();
+            assert!(tail.len() <= 4096 && tail.ends_with("FAILED"), "{tail}");
+            assert!(data.get("testNeighbors").is_none(), "{data}");
+            assert!(instructions.contains(rule), "{instructions}");
+        } else {
+            assert!(data.get("flakyTests").is_none(), "{data}");
+            assert!(!instructions.contains("flakyTests"), "{instructions}");
+        }
+    }
 }
