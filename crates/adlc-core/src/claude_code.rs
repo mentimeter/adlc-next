@@ -422,14 +422,17 @@ fn pre_tool_use(
             reply["next"].as_str().unwrap_or_default(),
         ),
         _ => HookOutput::deny(
-            reply["message"]
-                .as_str()
-                .unwrap_or("The core gave no decision for this call."),
-            reply["next"]
-                .as_str()
-                .unwrap_or("Run adlc-next doctor, then retry the call."),
+            refusal_text(&reply, "message").unwrap_or("The core gave no decision for this call."),
+            refusal_text(&reply, "next").unwrap_or("Run adlc-next doctor, then retry the call."),
         ),
     }
+}
+
+/// A refusal nests its text under `refusal`, as `Refusal::to_json` writes it. A flat field is the fallback.
+fn refusal_text<'a>(reply: &'a Value, field: &str) -> Option<&'a str> {
+    reply["refusal"][field]
+        .as_str()
+        .or_else(|| reply[field].as_str())
 }
 
 fn stop(input: &Value, session: String, handle: &mut dyn FnMut(&Value) -> Value) -> HookOutput {
@@ -441,10 +444,8 @@ fn stop(input: &Value, session: String, handle: &mut dyn FnMut(&Value) -> Value)
     if reply["ok"] != true {
         return HookOutput::notice(format!(
             "{} {}",
-            reply["message"]
-                .as_str()
-                .unwrap_or("turn-ended was refused."),
-            reply["next"].as_str().unwrap_or_default()
+            refusal_text(&reply, "message").unwrap_or("turn-ended was refused."),
+            refusal_text(&reply, "next").unwrap_or_default()
         ));
     }
     match reply["nudge"].as_str().filter(|n| !n.trim().is_empty()) {
@@ -636,11 +637,23 @@ mod tests {
         let (output, _) = run(
             "pre-tool-use",
             json!({"session_id":"s-1","tool_name":"Bash","tool_input":{"command":"ls"}}),
-            json!({"ok":false,"code":"state-io","message":"Cannot read the run.","next":"Run adlc-next doctor."}),
+            json!({"ok":false,"refusal":{"code":"state-io","message":"Cannot read the run.",
+                "next":"Run adlc-next doctor.","audience":"agent"}}),
+        );
+        let out = stdout(&output);
+        assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert_eq!(
+            out["hookSpecificOutput"]["permissionDecisionReason"],
+            "adlc-next: Cannot read the run. Next: Run adlc-next doctor."
+        );
+        let (output, _) = run(
+            "pre-tool-use",
+            json!({"session_id":"s-1","tool_name":"Bash","tool_input":{"command":"ls"}}),
+            json!({"ok":false,"message":"Flat text.","next":"Flat next."}),
         );
         assert_eq!(
-            stdout(&output)["hookSpecificOutput"]["permissionDecision"],
-            "deny"
+            stdout(&output)["hookSpecificOutput"]["permissionDecisionReason"],
+            "adlc-next: Flat text. Next: Flat next."
         );
         let (output, sent) = run("pre-tool-use", json!({"tool_name":"Bash"}), json!({}));
         assert!(sent.is_empty());
@@ -880,6 +893,21 @@ mod tests {
         );
         assert!(sent.is_empty());
         assert_eq!(output, HookOutput::silent());
+    }
+
+    #[test]
+    fn a_refused_stop_shows_the_core_refusal() {
+        let (output, _) = run(
+            "stop",
+            json!({"session_id":"s-1"}),
+            json!({"ok":false,"refusal":{"code":"state-io","message":"Cannot read the run.",
+                "next":"Run adlc-next doctor.","audience":"agent"}}),
+        );
+        assert_eq!(output.code, 1);
+        assert_eq!(
+            output.stderr.as_deref(),
+            Some("adlc-next: Cannot read the run. Run adlc-next doctor.")
+        );
     }
 
     #[test]
