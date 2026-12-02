@@ -9169,7 +9169,8 @@ and `Adlc-Approval-Source: prompt`. The run log entry `plan-approved` has `sourc
   the approval stays signed and recorded, and the approval question is closed. The hook's text says that it is signed
   but not published, and asks the agent to call `done`. The next packets say the same and offer no new prompt. `done`
   publishes the approval again, as it publishes every pending ref. A terminal or relayed approval follows the same
-  rule: its refusal says that the approval is signed and asks for `done`.
+  rule: its refusal says that the approval is signed and asks for `done`. A second `adlc-next approve` for the same
+  plan signs nothing new: it publishes the signed approval again and returns its commit.
 - A used code never signs again. The next packet carries a new code.
 
 **Known limits.** The owner opts in knowingly. The record is provenance, not proof of a person, so it is weaker than

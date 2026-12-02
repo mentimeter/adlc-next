@@ -515,6 +515,71 @@ fn published(signed: Signed) -> Result<String, Refusal> {
     }
 }
 
+/// A retry after a failed push: the owner's approval of this plan is signed and
+/// recorded, but origin has not taken it. Publish it again and return its commit.
+/// Nothing new is signed. `None` when there is no such approval.
+fn publish_signed(
+    repo: &Repo,
+    run: &str,
+    dir: &std::path::Path,
+    id: &str,
+    digest: &str,
+) -> Result<Option<Signed>, Refusal> {
+    use adlc_evidence::{Statement, StepResult, actor, read_chain};
+    let _lock = lock_for_approval(dir)?;
+    let mut st = state::load(&repo.common_dir, run)?;
+    let approved = st
+        .answers
+        .iter()
+        .rev()
+        .find(|a| a.question.starts_with("approval-"))
+        .is_some_and(|a| a.question == id && a.by == state::AnswerBy::Owner && a.text == "approve");
+    if st.eval
+        || st.status != RunStatus::Open
+        || !approved
+        || !crate::publication::has_origin(repo)?
+        || adlc_evidence::local_refs(&repo.top, run).map_err(signing::evidence_error)?
+            == st.published_refs
+    {
+        return Ok(None);
+    }
+    let entries = read_chain(&repo.top, run).map_err(signing::evidence_error)?;
+    let Some((commit, bytes)) = entries.into_iter().rev().find(|(_, bytes)| {
+        serde_json::from_slice::<Statement>(bytes)
+            .is_ok_and(|s| s.predicate.step == "plan-approval")
+    }) else {
+        return Ok(None);
+    };
+    let statement: Statement = serde_json::from_slice(&bytes).map_err(|_| {
+        Refusal::new(
+            "evidence",
+            "The plan approval statement cannot be read.",
+            "Run adlc-next doctor and fix the run's evidence chain.",
+        )
+    })?;
+    if statement.predicate.result != StepResult::Pass
+        || adlc_evidence::approval_evidence(&statement.predicate.evidence)
+            .is_none_or(|e| e.plan != digest)
+        || actor(&repo.top, &commit).map_err(signing::evidence_error)? != "person"
+    {
+        return Ok(None);
+    }
+    let unpublished = crate::publication::publish(repo, &mut st).err();
+    if unpublished.is_none() {
+        state::save_atomic(dir, &st).map_err(|_| {
+            Refusal::new(
+                "state-io",
+                "The approval is published, but the run state cannot be saved.",
+                "Make the run folder writable, then call done.",
+            )
+        })?;
+    }
+    Ok(Some(Signed {
+        commit,
+        unpublished,
+    }))
+}
+
 fn approve_person(
     repo: &Repo,
     run: &str,
@@ -538,6 +603,9 @@ fn approve_person(
     let id = format!("approval-{}", &covered.hash()[7..19]);
     check_relay(repo, &st, &id, source)?;
     if st.status != RunStatus::Open || !st.questions.iter().any(|q| q.id == id) {
+        if let Some(signed) = publish_signed(repo, run, &dir, &id, &covered.hash())? {
+            return Ok(signed);
+        }
         return Err(no_open_approval(source));
     }
     check_plan_and_answers(repo, &st)?;
