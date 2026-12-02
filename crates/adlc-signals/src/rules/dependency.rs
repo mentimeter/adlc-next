@@ -345,6 +345,7 @@ mod tests {
         let diff = |files: Vec<FileChange>| crate::Diff {
             files,
             base_links: vec![],
+            base_rule_imports: vec![],
         };
         let lock = modified("Cargo.lock", "a = 1\n", "a = 2\n");
         assert!(crate::dependency_only(&diff(vec![lock.clone()])));

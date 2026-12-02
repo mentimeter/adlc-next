@@ -202,6 +202,7 @@ fn plain_snapshot(reader: &Git, base: &str) -> io::Result<Option<DiffSnapshot>> 
         diff: Diff {
             files,
             base_links: vec![],
+            base_rule_imports: vec![],
         },
         plain: Some(PlainSnapshot {
             blobs,

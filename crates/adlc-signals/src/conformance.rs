@@ -60,6 +60,12 @@ pub fn rules_reply(v: &Value) -> Value {
                 )
             })
             .collect(),
+        base_rule_imports: v["baseRuleImports"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|path| path.as_str().map(String::from))
+            .collect(),
     };
     let request = v["request"].as_str().unwrap_or("");
     let mut outcome = match v["phase"].as_str() {

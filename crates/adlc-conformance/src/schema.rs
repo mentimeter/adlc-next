@@ -1458,6 +1458,7 @@ pub const SPECS: &[Spec] = &[
             opt("chainSignals", Ty::StrList),
             opt("files", Ty::List),
             opt("baseLinks", Ty::List),
+            opt("baseRuleImports", Ty::StrList),
             opt("judge", Ty::Obj),
             opt("jevListed", Ty::Bool),
             opt("judgeRoute", Ty::OneOf(&["harness", "none"])),

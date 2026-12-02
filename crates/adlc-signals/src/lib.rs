@@ -14,6 +14,7 @@ pub mod remote;
 pub mod reviewers;
 mod rules;
 pub mod steps;
+pub mod team_rules;
 pub use adlc_paths::config::ConfigError;
 pub use config_only::{config_only_between, config_only_diff};
 pub use diff::read_diff;
@@ -331,6 +332,8 @@ pub struct Diff {
     pub files: Vec<FileChange>,
     /// The symbolic links in the base tree, as (link path, target) pairs.
     pub base_links: Vec<(String, String)>,
+    /// The paths that base `REVIEW.md` files import, directly or not.
+    pub base_rule_imports: Vec<String>,
 }
 #[derive(Debug, Clone)]
 pub struct Undecided {

@@ -4,6 +4,7 @@ fn deterministic_behavior(path: &str, old: &str, new: &str) {
     let outcome = diff_rules(
         &Diff {
             base_links: vec![],
+            base_rule_imports: vec![],
             files: vec![FileChange {
                 path: path.into(),
                 status: Status::Modified,
