@@ -6602,7 +6602,20 @@ Before the check, the core maps Claude Code tools to the tool names of "How `too
 | `AskUserQuestion` | `question` |
 
 - `file_path` and `notebook_path` become `filePath`. Other argument names stay.
-- A tool not in the table keeps its name and arguments. The guard then reads it by argument names.
+- A tool not in the table keeps its name and arguments. The guard reads it as an unmapped tool (see "How
+  `tool-before` reads a call").
+
+Claude Code runs each call from the folder in the hook's `cwd`. A `cd` in a `Bash` call stays in effect for later
+calls, so `cwd` can be a folder below the root or outside the repository. The core uses `cwd` as follows:
+
+- For `Bash`, `cwd` becomes the `workdir` of the `bash` call. The guard's workdir rules then apply, the rules for a
+  workdir outside the repository included.
+- For a tool in the table, a relative `filePath` or `path` starts at `cwd`. An absolute path stays as it is.
+- Without `cwd`, the call keeps its arguments, and relative paths start at the repository root.
+- A `cwd` that is not a string with a root, such as a number, `null`, `""` or `tests`, denies the call.
+- A `Bash` input with a `workdir` that differs from `cwd` denies the call.
+
+The [claude-code-cwd vectors](../conformance/vectors/adapter/claude-code-cwd.jsonl) pin these rules.
 
 The `session-start` hook appends these lines to the file that `CLAUDE_ENV_FILE` names. Claude Code applies them to
 later shell commands of the session.
@@ -6671,6 +6684,23 @@ carries the question's arguments and answers. The adapter replaces the tool resu
 - The core parses shell commands and patches.
 - OpenCode's `write`, `edit` and `multiedit` name their file under `filePath` or `path`. The core denies the call
   when a present key is not a string. It also denies the call when the two keys name different text.
+
+An unmapped tool is a tool that [tools.rs](../crates/adlc-paths/src/tools.rs) does not map, such as an MCP tool. The
+guard reads its path-like values as write targets and judges them by the normal rules. It fails closed:
+
+- A path key is an argument name such as `path`, `paths`, `file`, `files`, `filePath`, `filename`, `notebook_path`,
+  `to`, `dest`, `destination`, `target`, `output`, `directory`, `source` or `from`. The guard compares names in lower
+  case and without `_` and `-`. So `file_path`, `filepath` and `FILE-PATH` are the same key.
+- The guard reads path keys at any depth, in nested objects and arrays. Every nonempty string under a path key is a
+  write target.
+- Under any other key, a string is path-like when it is one line, is not a URL, and:
+  - is an absolute path, a drive path such as `C:\`, or a home path that starts with `~`;
+  - is `.` or `..`, or starts with `./` or `../`;
+  - names a file or folder that exists in the repository, or a path whose parent folder below the root exists.
+- `content`, `contents`, `old_string` and `new_string` hold file text, not paths. The guard does not read them.
+- An unmapped tool writes nothing only when its arguments hold no path-like value.
+- Arguments nested more than 8 levels deep, or with more than 1,024 strings, deny the call.
+- Tools on the read list of the map stay reads. The eval-folder check applies to every tool.
 
 #### The signing check
 
