@@ -487,7 +487,7 @@ impl Engine {
                 Some(Value::String(args)) if args.trim() == "bug-report" => {
                     Ok(json!({"ok":true,"text":command_text(args)}))
                 }
-                Some(Value::String(args)) => Ok(self.new_request_reply(args)),
+                Some(Value::String(args)) => Ok(self.new_request_reply(args, session)),
                 _ => Err(bad_request(
                     "`arguments` must be text.",
                     "Pass the command's arguments as a string, or leave them out to resume.",
@@ -517,18 +517,43 @@ impl Engine {
         }
     }
 
-    /// `/adlc-next <request>` starts here, or hands new work to a managed worktree.
-    fn new_request_reply(&self, args: &str) -> Value {
+    /// `/adlc-next <request>` starts here, asks where it runs, or hands it to a managed worktree.
+    fn new_request_reply(&self, args: &str, session: &str) -> Value {
+        use crate::worktree::{self, Decision};
         let mode = if self.eval.is_some() {
             None
         } else {
             // Broken settings keep today's behaviour; `start` names the fix.
             crate::settings::effective_worktree_mode(&self.cwd).ok()
         };
+        let repo = git::discover(&self.cwd).ok();
+        // A new request replaces a question that the owner left unanswered.
+        if let Some(repo) = &repo {
+            worktree::choice::clear(repo, session);
+        }
         let decision =
-            mode.map(|mode| crate::worktree::decide(&self.cwd, mode, crate::worktree::now_secs()));
+            mode.map(|mode| worktree::decide(&self.cwd, mode, args, worktree::now_secs()));
+        match (decision, &repo) {
+            (Some(Decision::Ask(choice)), Some(repo)) => {
+                worktree::choice::ask(repo, session, choice, args).unwrap_or_else(|refusal| {
+                    Self::decision_reply(
+                        Decision::Here(worktree::Here::Failed, Some(refusal.message)),
+                        args,
+                    )
+                })
+            }
+            (Some(Decision::Ask(_)), None) | (None, _) => {
+                json!({"ok":true,"text":command_text(args),"request":args})
+            }
+            (Some(decision), _) => Self::decision_reply(decision, args),
+        }
+    }
+
+    /// The reply for a decision that needs no question.
+    fn decision_reply(decision: crate::worktree::Decision, args: &str) -> Value {
+        use crate::worktree::{Decision, Here};
         match decision {
-            Some(crate::worktree::Decision::HandOff(hand_off)) => {
+            Decision::HandOff(hand_off) => {
                 let command = crate::worktree::open_command(&hand_off.path, args);
                 json!({
                     "ok":true,
@@ -537,22 +562,42 @@ impl Engine {
                         "path":hand_off.path,
                         "reused":hand_off.reused,
                         "base":hand_off.base,
+                        "branch":hand_off.carried.then_some(&hand_off.branch),
                         "command":command.map(|(command, _)| command),
                     },
                 })
             }
-            Some(crate::worktree::Decision::Here(crate::worktree::Here::Failed, Some(why))) => {
-                json!({
-                    "ok":true,
-                    "text":format!(
-                        "Tell the owner: adlc-next could not prepare a worktree for this new work ({why}), so it runs here.\n\n{}",
-                        command_text(args)
-                    ),
-                    "request":args,
-                })
-            }
+            Decision::Here(Here::Failed, Some(why)) => json!({
+                "ok":true,
+                "text":format!(
+                    "Tell the owner: adlc-next could not prepare a worktree for this request ({why}), so it runs here.\n\n{}",
+                    command_text(args)
+                ),
+                "request":args,
+            }),
             _ => json!({"ok":true,"text":command_text(args),"request":args}),
         }
+    }
+
+    /// The owner's answer to the question of `new_request_reply`.
+    pub(super) fn worktree_answer(
+        &self,
+        repo: &git::Repo,
+        session: &str,
+        obj: &Map<String, Value>,
+    ) -> Result<Value, Refusal> {
+        use crate::worktree::{self, choice::Answer};
+        let (answer, request) = worktree::choice::take(repo, session, obj)?;
+        Ok(match answer {
+            Answer::Here => json!({"ok":true,"text":command_text(&request),"request":request}),
+            Answer::Move(work) => {
+                let mode = crate::settings::effective_worktree_mode(&self.cwd)?;
+                Self::decision_reply(
+                    worktree::hand_off_as(&self.cwd, work, mode, &request, worktree::now_secs()),
+                    &request,
+                )
+            }
+        })
     }
 
     /// `/adlc-next` with no argument starts a run for existing work when the

@@ -1,0 +1,17 @@
+{"id": "worktree-direction.this-branch", "section": "7.1", "issue": 325, "request": "this branch", "expect": "this-branch"}
+{"id": "worktree-direction.continue-this-branch", "section": "7.1", "issue": 325, "request": " Continue this branch. ", "expect": "this-branch"}
+{"id": "worktree-direction.continue-alone", "section": "7.1", "issue": 325, "request": "continue", "expect": "this-branch"}
+{"id": "worktree-direction.finish-this", "section": "7.1", "issue": 325, "request": "Finish this", "expect": "this-branch"}
+{"id": "worktree-direction.check-these-commits", "section": "7.1", "issue": 325, "request": "check these commits", "expect": "this-branch"}
+{"id": "worktree-direction.new-work", "section": "7.1", "issue": 325, "request": "New work.", "expect": "new"}
+{"id": "worktree-direction.unrelated-directive", "section": "7.1", "issue": 325, "request": "Start new unrelated work: add a payment retry", "expect": "new"}
+{"id": "worktree-direction.continue-inside-sentence", "section": "7.1", "issue": 325, "request": "Please continue this branch tomorrow", "expect": "unclear"}
+{"id": "worktree-direction.continue-with-more", "section": "7.1", "issue": 325, "request": "continue this branch and add a test", "expect": "unclear"}
+{"id": "worktree-direction.negated", "section": "7.1", "issue": 325, "request": "do not continue this branch", "expect": "unclear"}
+{"id": "worktree-direction.continue-other-branch", "section": "7.1", "issue": 325, "request": "continue the billing branch", "expect": "unclear"}
+{"id": "worktree-direction.finish-other", "section": "7.1", "issue": 325, "request": "finish this export", "expect": "unclear"}
+{"id": "worktree-direction.new-work-on-branch", "section": "7.1", "issue": 325, "request": "new work on this branch", "expect": "unclear"}
+{"id": "worktree-direction.quoted", "section": "7.1", "issue": 325, "request": "\"continue this branch\"", "expect": "unclear"}
+{"id": "worktree-direction.question", "section": "7.1", "issue": 325, "request": "continue this branch?", "expect": "unclear"}
+{"id": "worktree-direction.plain-request", "section": "7.1", "issue": 325, "request": "Add CSV export", "expect": "unclear"}
+{"id": "worktree-direction.empty", "section": "7.1", "issue": 325, "request": "", "expect": "unclear"}

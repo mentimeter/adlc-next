@@ -32,7 +32,7 @@ struct Answer {
 
 // Match only complete directives or a narrow, single-clause leading directive.
 // Quotation, negation, references to other work, and compound requests fall through.
-fn directive(request: &str) -> Option<Relation> {
+pub(crate) fn directive(request: &str) -> Option<Relation> {
     let request = request.trim().to_ascii_lowercase();
     match request.as_str() {
         "new unrelated work"

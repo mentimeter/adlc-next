@@ -601,6 +601,18 @@ impl Engine {
         }
         let repo = git::discover(&self.cwd)?;
         check_start_git_deadline(phased)?;
+        // The question of where a request runs comes before any run exists.
+        if op == "answer"
+            && obj
+                .get("question")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with(crate::worktree::choice::PREFIX))
+        {
+            return self.worktree_answer(&repo, &session, obj);
+        }
+        if op == "start" && crate::worktree::choice::pending(&repo, &session) {
+            return Err(crate::worktree::choice::pending_refusal());
+        }
         let explicit_holder = op != "start"
             && !obj
                 .get("question")
@@ -1850,6 +1862,9 @@ impl Engine {
                         if approved != &work {
                             return Err(stale_existing_work_choice());
                         }
+                        crate::existing_work::relation::Relation::Related
+                    } else if crate::worktree::carried(repo, text) {
+                        // The owner already chose this branch before the hand-off.
                         crate::existing_work::relation::Relation::Related
                     } else {
                         crate::existing_work::relation::classify(

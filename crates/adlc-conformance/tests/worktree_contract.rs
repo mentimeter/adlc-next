@@ -19,15 +19,24 @@ fn the_contract_states_the_worktree_hand_off_and_its_limits() {
     let hand_off = section(&contract, "#### New work in a worktree", "#### Settings");
     for text in [
         "The default is `reuse`.",
-        "| `ask` | Start here. The core does not ask the question yet. |",
+        "| `ask` | Ask the owner each time: here, or new work in a worktree.",
         "| `off` | Start here. |",
-        "A dirty working tree does not stop a hand-off. The core never changes the session's checkout.",
-        "HEAD is detached, or on a branch other than origin's default branch.",
+        "A dirty working tree does not stop a hand-off. New work never changes the session's checkout.",
+        "- HEAD is detached.",
         "The branch has an open run.",
+        "| Another branch | Anything else | Unclear. The core asks the question below. |",
+        "A direction inside a longer request does not count.",
+        "The core makes no paid call to sort a request.",
+        "This is the only change that the session checkout ever gets.",
+        "When a step fails, nothing moves, the request starts here and the text names the failure.",
+        "Ignored files, such as `.env` files and build output, stay behind.",
+        "| `ask` | Run this request here, or as new work in its own worktree? | `Here`, `New work` |",
+        "| Unclear | Is this request for the branch `<branch>`, or is it new work? | `This branch`, `New work` |",
+        "While the question waits, `start` in the session refuses `worktree-choice-pending`.",
         "`git status` shows no change and no untracked file.",
         "Every commit of its HEAD is on a ref of origin.",
-        "The core never takes a worktree that is not idle, and never removes a worktree or a file.",
-        "A hand-off `command` reply has no `request`, so the adapter clears the session's saved text.",
+        "The core never takes a worktree that is not idle, and never removes a worktree.",
+        "A hand-off reply has no `request`, so the adapter clears the session's saved text.",
         "`cd '<path>' && opencode --prompt '/adlc-next <request>'`",
     ] {
         assert!(hand_off.contains(text), "§7.1 must say {text}");
@@ -47,5 +56,9 @@ fn the_contract_states_the_worktree_hand_off_and_its_limits() {
     assert!(
         reply.contains("for a hand-off to a managed worktree"),
         "§8 must leave `request` out of a hand-off"
+    );
+    assert!(
+        reply.contains("or when it asks the owner where the request runs"),
+        "§8 must keep `request` with the question"
     );
 }
