@@ -13,7 +13,7 @@ pub const KEY: &str = "humanGates";
 pub const POLICY_CHANGE: &str = "policyChange";
 
 /// The gates that every level keeps at `person` unless the section names them.
-const ADJUSTABLE_FLOOR: &[&str] = &["trustRoot", "waiver", "reviewDecision", "refreeze"];
+const ADJUSTABLE_FLOOR: &[&str] = &[TRUST_ROOT, "waiver", "reviewDecision", "refreeze"];
 
 /// The low-risk gates: `standard` and `autonomous` let the rules settle them.
 const LOW_RISK: &[&str] = &["questions", "planApproval.unclear-request", "handover"];
@@ -450,8 +450,15 @@ pub fn decision_fits(gate: &str, question: &str, answer: &str) -> bool {
     }
 }
 
-/// The signals that keep every decision after the plan with a person: a change to the
-/// trust root or to the gate policy (a change under `.adlc/` or a `floorPaths` entry).
+/// The gate of the decisions after the plan in a run that changes a trust root. It is a
+/// floor gate: `person` until the base config names it, and then open only under a
+/// person's grant that names it (see [`Effective::keeps_decisions`]).
+pub const TRUST_ROOT: &str = "trustRoot";
+
+/// The signals that keep every decision after the plan with a person, whatever the
+/// policy says: a change to the trust root or to the gate policy (a change under `.adlc/`
+/// or a `floorPaths` entry). [`Effective::keeps_decisions`] lets the `trustRoot` gate
+/// open a trust-root change; this function never does.
 pub fn keeps_decisions(signals: &[crate::SignalId]) -> bool {
     signals.iter().any(|id| {
         matches!(
@@ -778,11 +785,29 @@ impl Effective {
         }
     }
 
+    /// Whether these signals keep every decision after the plan with a person in a run
+    /// that changes `changed` and holds `grant`:
+    /// - `gate-policy-change` always does. That floor is fixed.
+    /// - `trust-root-change` does, unless the `trustRoot` gate is open: its value is
+    ///   `grant` and the valid grant names it. `trustRoot` never reaches `policy`, so
+    ///   the rules alone never open it.
+    pub fn keeps_decisions(
+        &self,
+        signals: &[crate::SignalId],
+        changed: &[String],
+        grant: Option<&crate::grants::Grant>,
+    ) -> bool {
+        signals.contains(&crate::SignalId::GatePolicyChange)
+            || (signals.contains(&crate::SignalId::TrustRootChange)
+                && self.settles(TRUST_ROOT, changed, grant) != Some(Settles::Grant))
+    }
+
     /// Who settles a decision after the plan without a person: the policy `answer` to
     /// `question` on the floor gate `gate` ([`DECISION_GATES`]). Only the run's grant can
     /// open it, and then the model approver must also approve it. `None`: a person
-    /// decides. That holds for an answer that the gate does not cover, and for a run whose
-    /// signals change the trust root or the gate policy ([`keeps_decisions`]).
+    /// decides. That holds for an answer that the gate does not cover, for a run that
+    /// changes the gate policy, and for a run that changes the trust root unless the
+    /// grant also opens `trustRoot` ([`Self::keeps_decisions`]).
     #[allow(clippy::too_many_arguments)]
     pub fn settles_decision(
         &self,
@@ -795,7 +820,7 @@ impl Effective {
     ) -> Option<Settles> {
         if !DECISION_GATES.contains(&gate)
             || !decision_fits(gate, question, answer)
-            || keeps_decisions(signals)
+            || self.keeps_decisions(signals, changed, grant)
         {
             return None;
         }
@@ -1109,6 +1134,66 @@ mod tests {
         assert_eq!(table.settles(POLICY_CHANGE, &[], Some(&all)), None);
         assert_eq!(table.settles("trustRoot", &[], Some(&all)), None);
         assert_eq!(table.settles("questions", &[], None), Some(Settles::Rules));
+    }
+
+    #[test]
+    fn only_a_grant_that_opens_trust_root_lets_a_trust_root_change_reach_a_decision() {
+        use crate::SignalId::{GatePolicyChange, SensitiveCode, TrustRootChange};
+        let decisions = json!({"waiver": "grant", "reviewDecision": "grant", "refreeze": "grant"});
+        let mut named = decisions.clone();
+        named["trustRoot"] = json!("grant");
+        let opened = effective(
+            Some(
+                &parse(json!({"level": "autonomous", "gates": named}))
+                    .unwrap()
+                    .unwrap(),
+            ),
+            None,
+        );
+        let unnamed = effective(
+            Some(
+                &parse(json!({"level": "autonomous", "gates": decisions}))
+                    .unwrap()
+                    .unwrap(),
+            ),
+            None,
+        );
+        let with = grant(&["waiver", "trustRoot"], None);
+        let without = grant(&["waiver"], None);
+        let waive = |table: &Effective, signals: &[crate::SignalId], grant| {
+            table.settles_decision(WAIVER, "not-run-mutation", "continue", &[], signals, grant)
+        };
+        let trust = [SensitiveCode, TrustRootChange];
+        assert_eq!(waive(&opened, &trust, Some(&with)), Some(Settles::Grant));
+        assert!(!opened.keeps_decisions(&trust, &[], Some(&with)));
+        // The grant does not name trustRoot, the base does not name it, or no grant.
+        assert_eq!(waive(&opened, &trust, Some(&without)), None);
+        assert_eq!(waive(&unnamed, &trust, Some(&with)), None);
+        assert_eq!(waive(&opened, &trust, None), None);
+        // A change to the gate policy stays with a person.
+        let policy = [TrustRootChange, GatePolicyChange];
+        assert!(opened.keeps_decisions(&policy, &[], Some(&with)));
+        assert_eq!(waive(&opened, &policy, Some(&with)), None);
+        // A paths cap on trustRoot keeps a person for a change under it.
+        let capped = effective(
+            Some(
+                &parse(json!({
+                    "level": "autonomous",
+                    "gates": {"waiver": "grant", "trustRoot": "grant"},
+                    "paths": [{"paths": [".github/**"], "gate": "person"}]
+                }))
+                .unwrap()
+                .unwrap(),
+            ),
+            None,
+        );
+        let changed = [".github/workflows/ci.yml".to_string()];
+        assert!(capped.keeps_decisions(&trust, &changed, Some(&with)));
+        assert!(!capped.keeps_decisions(&trust, &[], Some(&with)));
+        // The free function never opens a trust-root change.
+        assert!(keeps_decisions(&trust));
+        // Without a trust-root or policy signal, trustRoot plays no part.
+        assert!(!unnamed.keeps_decisions(&[SensitiveCode], &[], None));
     }
 
     fn grant(scope: &[&str], level: Option<Level>) -> crate::grants::Grant {

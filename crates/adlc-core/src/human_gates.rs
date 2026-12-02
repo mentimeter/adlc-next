@@ -107,16 +107,7 @@ impl Policy {
         }) {
             return None;
         }
-        // The run's recorded signals and the signals that the base's rules raise on the
-        // diff, so an edited signal file never hides a trust-root change.
-        let mut signals = crate::signals::load(&state::run_dir(&repo.common_dir, &st.run))
-            .ok()??
-            .signals
-            .ids()
-            .iter()
-            .map(|id| adlc_signals::SignalId::parse(id))
-            .collect::<Option<Vec<_>>>()?;
-        signals.extend(self.diff_signals.iter().copied());
+        let signals = self.run_signals(repo, st)?;
         self.table.settles_decision(
             gate,
             question,
@@ -125,6 +116,33 @@ impl Policy {
             &signals,
             self.scope(),
         )
+    }
+
+    /// The run's recorded signals and the signals that the base's rules raise on the
+    /// diff, so an edited signal file never hides a trust-root change. `None` when the
+    /// signal file cannot be read or holds an unknown signal.
+    fn run_signals(&self, repo: &Repo, st: &RunState) -> Option<Vec<adlc_signals::SignalId>> {
+        let mut signals = crate::signals::load(&state::run_dir(&repo.common_dir, &st.run))
+            .ok()??
+            .signals
+            .ids()
+            .iter()
+            .map(|id| adlc_signals::SignalId::parse(id))
+            .collect::<Option<Vec<_>>>()?;
+        signals.extend(self.diff_signals.iter().copied());
+        Some(signals)
+    }
+
+    /// Marks the model approver's packet of a decision after the plan when the run
+    /// changes a trust root, so that the model approver knows it. Only the `trustRoot`
+    /// gate opens such a decision. An unreadable signal file marks it too.
+    pub(crate) fn mark_trust_root(&self, repo: &Repo, st: &RunState, packet: &mut Value) {
+        if self
+            .run_signals(repo, st)
+            .is_none_or(|signals| signals.contains(&adlc_signals::SignalId::TrustRootChange))
+        {
+            packet["trustRootChange"] = json!(true);
+        }
     }
 
     /// The id of the grant that a decision on these gates uses, if the grant opens one.
@@ -637,12 +655,13 @@ impl Settler for PolicySettler<'_> {
         if let Some((gate, reason)) = self.waiver(repo, st, q) {
             let gates = [gate.to_string()];
             let step = q.id.trim_start_matches("not-run-");
-            let packet = self.packet(
+            let mut packet = self.packet(
                 st,
                 q,
                 &gates,
                 json!({"answer": "continue", "waive": {"step": step, "reason": reason}}),
             );
+            self.policy.mark_trust_root(repo, st, &mut packet);
             let choice = Choice::Answer {
                 policy: APPROVER,
                 text: "continue".into(),
@@ -660,12 +679,13 @@ impl Settler for PolicySettler<'_> {
         {
             let gate = adlc_signals::gates::REVIEW_DECISION;
             let gates = [gate.to_string()];
-            let packet = self.packet(
+            let mut packet = self.packet(
                 st,
                 q,
                 &gates,
                 json!({"answer": "accept", "reason": reason, "findings": findings}),
             );
+            self.policy.mark_trust_root(repo, st, &mut packet);
             let choice = Choice::Answer {
                 policy: APPROVER,
                 text: "accept".into(),
@@ -902,13 +922,14 @@ pub(crate) fn refreeze(
     let provider = adlc_models::GatewayProvider::from_env()
         .ok()
         .map(|provider| provider.with_deadline(deadline));
-    let packet = json!({
+    let mut packet = json!({
         "request": st.request,
         "gates": gates,
         "question": {"id": question, "text": detail, "options": [answer, "keep frozen"]},
         "decision": {"answer": answer, "reason": reason, "files": params.get("files"), "digest": digest},
         "changedPaths": policy.changed,
     });
+    policy.mark_trust_root(repo, st, &mut packet);
     match crate::approver::decide(
         repo,
         st,

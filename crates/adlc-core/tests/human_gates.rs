@@ -470,6 +470,17 @@ fn granted(
     models: Value,
     stub: &adlc_models::stub::Stub,
 ) -> Option<(Model, String, adlc_conformance::fixture::Scratch)> {
+    granted_with(label, scope, models, stub, json!({}))
+}
+
+/// Like [`granted`], where the base's `humanGates` section also holds each key of `extra`.
+fn granted_with(
+    label: &str,
+    scope: &[&str],
+    models: Value,
+    stub: &adlc_models::stub::Stub,
+    extra: Value,
+) -> Option<(Model, String, adlc_conformance::fixture::Scratch)> {
     let keys = adlc_conformance::target_scratch!(&format!("{label}-keys"));
     let (key, public) = grant_key(&keys.path)?;
     let grant = launch_grant(&keys.path, &key, scope);
@@ -485,6 +496,9 @@ fn granted(
     );
     let mut config = json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"models":models});
     config["humanGates"] = granted_gates(&public);
+    for (key, value) in extra.as_object().unwrap() {
+        config["humanGates"][key] = value.clone();
+    }
     std::fs::write(model.repo.join(".adlc/config.json"), config.to_string()).unwrap();
     git(&model.repo, &["add", "--", ".adlc/config.json"]);
     git(
@@ -822,8 +836,18 @@ fn any_doubt_keeps_a_waiver_with_a_person() {
         // the plan with a person: no model call.
         ("waiver-config-change", ALL_GATES.to_vec(), false, true),
         // A trust-root change that the run's signal file does not record: the core reads
-        // the signals from the diff too, so no model call.
-        ("waiver-workflow-change", ALL_GATES.to_vec(), false, true),
+        // the signals from the diff too, so no model call. The grant does not name
+        // `trustRoot`, so the trust-root change keeps the waiver with a person.
+        (
+            "waiver-workflow-change",
+            ALL_GATES
+                .iter()
+                .copied()
+                .filter(|gate| *gate != "trustRoot")
+                .collect(),
+            false,
+            true,
+        ),
     ] {
         let answer = if escalate { "escalate" } else { "approve" };
         let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":answer}))]);
@@ -1033,4 +1057,102 @@ fn a_refreeze_that_the_core_refuses_never_reaches_the_model_approver() {
             .any(|e| e["event"] == "policy-decision" || e["event"] == "policy-escalated"),
         "{log:?}"
     );
+}
+
+/// Commits a change to `path` in the run's repository.
+fn commit_change(model: &Model, path: &str) {
+    std::fs::create_dir_all(model.repo.join(path).parent().unwrap()).unwrap();
+    std::fs::write(model.repo.join(path), "on: push\n").unwrap();
+    git(&model.repo, &["add", "--", path]);
+    git(
+        &model.repo,
+        &["commit", "-q", "--no-gpg-sign", "-m", "Change"],
+    );
+}
+
+#[test]
+fn a_grant_that_opens_trust_root_lets_the_model_approver_waive_in_a_trust_root_change() {
+    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
+    let Some((mut model, run, _keys)) =
+        granted("trust-root-waiver", ALL_GATES, approver_models(), &stub)
+    else {
+        return;
+    };
+    // A workflow change raises trust-root-change from the diff. The base names
+    // trustRoot at grant and the grant names it.
+    commit_change(&model, ".github/workflows/ci.yml");
+    not_run_mutation(&model, &run);
+    let reply = model.one(Call::send("done"));
+    assert!(reply["questions"].is_null(), "{reply}");
+    assert_eq!(
+        waiver_actor(&model.repo, &run),
+        Some(("policy".into(), Some("model")))
+    );
+    // The model approver is told that the change touches a trust root.
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_str(&requests[0].body).unwrap();
+    let packet = body.to_string();
+    assert!(packet.contains("trustRootChange"), "{packet}");
+    let status = model.one(Call::send("status"));
+    let decision = status["automated"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["question"] == "not-run-mutation")
+        .unwrap_or_else(|| panic!("{status}"))
+        .clone();
+    assert_eq!(decision["gate"], "waiver", "{status}");
+    assert_eq!(decision["approver"], "model", "{status}");
+}
+
+#[test]
+fn a_trust_root_change_keeps_decisions_with_a_person_unless_every_condition_holds() {
+    for (label, scope, floor_path, escalate) in [
+        // The model approver escalates: a person decides.
+        ("trust-root-escalates", ALL_GATES.to_vec(), false, true),
+        // A floorPaths entry of the base keeps the decision with a person, even with
+        // trustRoot open: no model call.
+        ("trust-root-floor-path", ALL_GATES.to_vec(), true, false),
+        // The grant names trustRoot but not the waiver gate: no model call.
+        (
+            "trust-root-no-waiver",
+            vec!["trustRoot", "planApproval.sensitive-code"],
+            false,
+            false,
+        ),
+    ] {
+        let answer = if escalate { "escalate" } else { "approve" };
+        let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":answer}))]);
+        // A floorPaths entry of the base names the workflow.
+        let extra = if floor_path {
+            json!({"floorPaths": [".github/workflows/ci.yml"]})
+        } else {
+            json!({})
+        };
+        let Some((mut model, run, _keys)) =
+            granted_with(label, &scope, approver_models(), &stub, extra)
+        else {
+            return;
+        };
+        commit_change(&model, ".github/workflows/ci.yml");
+        not_run_mutation(&model, &run);
+        model.one(Call::send("done"));
+        let status = model.one(Call::send("status"));
+        assert_eq!(status["waitingFor"], "owner", "{label}: {status}");
+        assert_eq!(waiver_actor(&model.repo, &run), None, "{label}");
+        let log = model.log(&run);
+        assert!(
+            !log.iter().any(|e| e["event"] == "not-run-waived"),
+            "{label}"
+        );
+        if escalate {
+            assert!(
+                log.iter().any(|e| e["event"] == "policy-escalated"),
+                "{label}: no escalation"
+            );
+        } else {
+            assert!(stub.requests().is_empty(), "{label}");
+        }
+    }
 }

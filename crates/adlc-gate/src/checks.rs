@@ -66,6 +66,9 @@ pub(crate) struct Checked {
     pub gate_record: Option<adlc_signals::gates::Record>,
     /// The id of the run's valid grant, when the closing statement carries one.
     pub grant: Option<String>,
+    /// The change touches a trust root, and the base's `trustRoot` gate and the run's
+    /// valid grant let the policy decide after the plan. Only when it did decide.
+    pub trust_root_opened: bool,
 }
 
 /// Plan approvals from this time on must carry `approved-checks`. The tool
@@ -314,18 +317,20 @@ pub(crate) fn check(
             .as_ref()
             .is_some_and(|table| table.allows_approval_with(&approval_gates, &changed, scope));
     // A policy waiver passes the signature check only when a person's grant opens a
-    // waiver gate. `waivers` then checks each one against the gate-record.
+    // waiver gate, and also `trustRoot` in a run that changes the trust root. `waivers`
+    // then checks each one against the gate-record.
     let allow_policy_waiver = !eval
-        && !adlc_signals::gates::keeps_decisions(&ids)
         && policy.human_gates.as_ref().is_some_and(|table| {
-            [
-                adlc_signals::gates::WAIVER,
-                adlc_signals::gates::WAIVER_NOT_BUILT,
-            ]
-            .iter()
-            .any(|gate| {
-                table.settles(gate, &changed, scope) == Some(adlc_signals::gates::Settles::Grant)
-            })
+            !table.keeps_decisions(&ids, &changed, scope)
+                && [
+                    adlc_signals::gates::WAIVER,
+                    adlc_signals::gates::WAIVER_NOT_BUILT,
+                ]
+                .iter()
+                .any(|gate| {
+                    table.settles(gate, &changed, scope)
+                        == Some(adlc_signals::gates::Settles::Grant)
+                })
         });
     let report = adlc_evidence::check_chain_entries_allowed(
         top,
@@ -812,12 +817,25 @@ pub(crate) fn check(
             secret,
         )?;
     }
+    // Name the trust-root opening in the comment whenever the policy decided after the
+    // plan in a run that changes the trust root.
+    let trust_root_opened = ids.contains(&SignalId::TrustRootChange)
+        && (waived.iter().any(|waiver| waiver.grant.is_some())
+            || gate_record.as_ref().is_some_and(|record| {
+                record.decisions.iter().any(|decision| {
+                    adlc_signals::gates::DECISION_GATES.contains(&decision.gate.as_str())
+                })
+            }))
+        && policy.human_gates.as_ref().is_some_and(|table| {
+            !table.keeps_decisions(&ids, &changed, grant.as_ref().map(|(_, grant)| grant))
+        });
     Ok(Checked {
         findings,
         existing_work: summary,
         express_approved,
         violations,
         gate_record,
+        trust_root_opened,
         grant: grant.map(|(id, _)| id),
         config_only_no_test,
         refrozen,
@@ -1315,7 +1333,7 @@ fn human_gate_record(
         if adlc_signals::gates::DECISION_GATES.contains(&decision.gate.as_str()) {
             if !decision_by_grant(policy, changed, signals, grant, decision) {
                 violations.push(format!(
-                    "The human gate policy decided {} for {}: {}, but only a person's grant and then the model approver settle it, for a question that the gate covers and a change that leaves the trust root and the gate policy alone; a person must decide in a new run.",
+                    "The human gate policy decided {} for {}: {}, but only a person's grant and then the model approver settle it, for a question that the gate covers and a change that leaves the gate policy alone, and the trust root too unless the grant also opens trustRoot; a person must decide in a new run.",
                     report_name(&decision.gate),
                     report_name(&decision.question),
                     report_name(&decision.answer)
