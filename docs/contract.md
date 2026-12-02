@@ -2774,6 +2774,14 @@ When git ignores files under `.adlc/changes/`, `init` repairs the root `.gitigno
 
 When git does not ignore run documents, `init` leaves the root ignore file alone.
 
+`init` runs the publication probe as `start` does (§9.3). It never runs SSH. When origin refuses the probe push:
+
+- The first line of `init` is the remote line of doctor (below). It says that this remote cannot hold a run.
+- The `next:` line first names the fix: make origin accept pushes to `refs/adlc/*`.
+- `init` still writes its settings and exits zero.
+
+Any other probe result adds no line.
+
 #### Check the setup: `adlc-next doctor`
 
 `adlc-next doctor` checks these prerequisites: the git signing configuration, `AI_GATEWAY_API_KEY` and GitHub
@@ -2809,7 +2817,7 @@ Exit codes and line order:
 - Missing prerequisites exit zero.
 - Plugin, config-folder and PATH failures exit one.
 - A PATH failure does not stop the other checks. Doctor prints its `doctor:` line last, and no `OK`.
-- New checks appear before the signing-key limit note.
+- New checks appear before the signing-key limit note. The remote line is the one exception: it comes first.
 - `OK`, when printed, is always the last line.
 
 When `opencode` is not an executable file on doctor's PATH, doctor prints an `opencode: note:` line after the plugin
@@ -2842,6 +2850,15 @@ the probe ref.
 | `publication: warning: Origin kept the probe ref <ref>: …` | Origin accepted the probe ref but did not delete it. The line names the delete command. |
 
 The line does not fail doctor.
+
+**A remote that cannot hold a run.** Doctor runs the probe before its other checks. When origin refuses the probe
+push, the first line of doctor is:
+
+`remote: missing: this remote cannot hold a run. <the probe's reason> So adlc-next start refuses here with publication-refused. Fix: <the probe's next action>`
+
+- The `publication: missing` line keeps its place. Doctor runs the probe once for both lines.
+- Any other probe result adds no remote line.
+- The line does not fail doctor.
 
 When `commit.gpgsign` is set, doctor prints a `git-signing: note:` line after the prerequisite checks.
 
