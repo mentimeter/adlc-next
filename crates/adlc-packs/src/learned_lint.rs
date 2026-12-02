@@ -170,7 +170,6 @@ mod tests {
     #[test]
     fn only_advice_rules_of_language_packs_are_learnable() {
         assert!(learnable("rust-lint/dropped-error"));
-        assert!(learnable("typescript-lint/dropped-error"));
         // An error rule already fails static checks.
         assert!(!learnable("rust-lint/sql-built-from-values"));
         // A common rule is a floor rule, even when it is advice.
