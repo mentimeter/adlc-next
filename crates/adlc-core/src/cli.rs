@@ -204,13 +204,17 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         if explicit_session || run_id.is_some() {
             return Err(usage(LEARN_FORM));
         }
-        let (propose, open_pr, window) = learn_args(&rest)?;
+        let (propose, open_pr, statement, window) = learn_args(&rest)?;
         // No eval setup, no engine, no run lock and no model. The report and a dry run of
         // propose write nothing; --open-pr writes only through the host API.
         let reply = if propose {
             crate::learn::propose::GitHubHost::from_env(&cwd)
                 .and_then(|host| {
-                    let options = crate::learn::propose::Options { window, open_pr };
+                    let options = crate::learn::propose::Options {
+                        window,
+                        open_pr,
+                        statement,
+                    };
                     crate::learn::propose::propose(&cwd, options, &host)
                 })
                 .unwrap_or_else(|refusal| refusal.to_json())
@@ -809,8 +813,12 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             return Ok(serve_stdio(eval, grant));
         }
         "init" => {
-            no_more(&rest, &verb)?;
-            return Ok(crate::init::run(&mut io::stdout().lock()));
+            let learn_ci = match rest.as_slice() {
+                [] => false,
+                [flag] if flag == "--learn-ci" => true,
+                _ => return Err(usage("Use adlc-next init, or adlc-next init --learn-ci.")),
+            };
+            return Ok(crate::init::run(&mut io::stdout().lock(), learn_ci));
         }
         other => return Err(usage(&format!("`{other}` is not a verb."))),
     }
@@ -1053,11 +1061,14 @@ impl crate::approve::Confirm for TerminalConfirm {
 }
 
 const STATS_FORM: &str = "Use adlc-next stats [--json], without --session or --run.";
-const LEARN_FORM: &str = "Use adlc-next learn report [--days N] [--runs N], or adlc-next learn propose [--days N] [--runs N] [--open-pr], without --session or --run.";
+const LEARN_FORM: &str = "Use adlc-next learn report [--days N] [--runs N], or adlc-next learn propose [--days N] [--runs N] [--open-pr] [--statement FILE], without --session or --run.";
 
-/// The subcommand, `--open-pr` and the window of `learn`. Each flag at most once, each
-/// number a whole number above 0. Only `propose` takes `--open-pr`.
-fn learn_args(args: &[String]) -> Result<(bool, bool, crate::learn::Window), Usage> {
+/// The subcommand, `--open-pr`, `--statement` and the window of `learn`. Each flag at most
+/// once, each number a whole number above 0. Only `propose` takes `--open-pr` and `--statement`.
+#[allow(clippy::type_complexity)]
+fn learn_args(
+    args: &[String],
+) -> Result<(bool, bool, Option<std::path::PathBuf>, crate::learn::Window), Usage> {
     let mut window = crate::learn::Window {
         days: crate::learn::DEFAULT_DAYS,
         runs: crate::learn::DEFAULT_RUNS,
@@ -1074,11 +1085,19 @@ fn learn_args(args: &[String]) -> Result<(bool, bool, crate::learn::Window), Usa
         _ => return Err(usage(LEARN_FORM)),
     };
     let mut open_pr = false;
+    let mut statement = None;
     let mut flags = Vec::new();
-    for arg in rest {
+    let mut args = rest.iter();
+    while let Some(arg) = args.next() {
         if propose && arg == "--open-pr" && !open_pr {
             open_pr = true;
-        } else if arg == "--open-pr" {
+        } else if propose && arg == "--statement" && statement.is_none() {
+            let path = args
+                .next()
+                .filter(|path| !path.is_empty() && !path.starts_with('-'))
+                .ok_or_else(|| usage(&format!("--statement needs a file. {LEARN_FORM}")))?;
+            statement = Some(std::path::PathBuf::from(path));
+        } else if arg == "--open-pr" || arg == "--statement" {
             return Err(usage(LEARN_FORM));
         } else {
             flags.push(arg.clone());
@@ -1112,7 +1131,7 @@ fn learn_args(args: &[String]) -> Result<(bool, bool, crate::learn::Window), Usa
     if !rest.is_empty() {
         return Err(usage(LEARN_FORM));
     }
-    Ok((propose, open_pr, window))
+    Ok((propose, open_pr, statement, window))
 }
 
 fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> Result<i32, Usage> {

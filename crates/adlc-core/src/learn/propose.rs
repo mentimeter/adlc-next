@@ -13,7 +13,7 @@ use adlc_review::findings::Severity;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The schema of one ledger line.
 pub const LEDGER_SCHEMA: &str = "adlc.learning/1";
@@ -506,10 +506,50 @@ pub struct Draft {
 }
 
 /// The options of `learn propose`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Options {
     pub window: Window,
     pub open_pr: bool,
+    /// A new file outside the working tree that receives the learn statement.
+    pub statement: Option<PathBuf>,
+}
+
+fn statement_refusal(message: impl Into<String>) -> Refusal {
+    Refusal::new(
+        "learn-statement",
+        message,
+        "Pass --statement a new file outside the working tree, such as one under $RUNNER_TEMP, then run adlc-next learn propose again.",
+    )
+}
+
+/// Writes the stored statement to a new file outside the working tree. The local checkout
+/// never changes.
+fn write_statement(top: &Path, path: &Path, stored: &str) -> Result<(), Refusal> {
+    use std::io::Write as _;
+    let absolute = std::env::current_dir()
+        .map_err(|e| statement_refusal(format!("Cannot read the working folder: {e}.")))?
+        .join(path);
+    let parent = absolute
+        .parent()
+        .and_then(|parent| parent.canonicalize().ok())
+        .ok_or_else(|| {
+            statement_refusal(format!("The folder of {} does not exist.", path.display()))
+        })?;
+    let top = top.canonicalize().unwrap_or_else(|_| top.to_path_buf());
+    if parent.starts_with(&top) {
+        return Err(statement_refusal(format!(
+            "{} is inside the working tree. The learn statement never changes the checkout.",
+            path.display()
+        )));
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&absolute)
+        .map_err(|e| statement_refusal(format!("Cannot create {}: {e}.", path.display())))?;
+    file.write_all(stored.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| statement_refusal(format!("Cannot write {}: {e}.", path.display())))
 }
 
 pub(crate) fn host_refusal(message: impl Into<String>) -> Refusal {
@@ -687,9 +727,8 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
             .as_bytes(),
     );
 
-    let ledger_text = base_file(top, &base, LEDGER_PATH)
-        .map_err(|why| ledger_refusal(0, why))?
-        .unwrap_or_default();
+    let base_ledger = base_file(top, &base, LEDGER_PATH).map_err(|why| ledger_refusal(0, why))?;
+    let ledger_text = base_ledger.clone().unwrap_or_default();
     let ledger = read_ledger(&ledger_text)?;
     let learned: BTreeSet<_> = ledger.iter().map(|l| l.fingerprint.as_str()).collect();
 
@@ -908,6 +947,32 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
         "pullRequest": null,
         "opened": null,
     });
+    let new_files: BTreeMap<String, String> = files
+        .iter()
+        .map(|(path, (_, new))| (path.clone(), new.clone()))
+        .collect();
+    let statement = super::ci::statement(&super::ci::Inputs {
+        base: &base,
+        days: window.days,
+        runs: window.runs,
+        ledger: base_ledger.as_deref(),
+        certificates: gathered
+            .runs
+            .iter()
+            .map(|(run, _)| run.certificate.as_str())
+            .collect(),
+        counted: counted.len(),
+        input_digest: &input_digest,
+        proposal: (!learnings.is_empty()).then_some((branch.as_str(), &new_files)),
+    });
+    let stored = super::ci::stored(&statement);
+    reply["statement"] = statement;
+    reply["statementDigest"] = json!(adlc_evidence::sha256(stored.as_bytes()));
+    // The statement is written before the pull request opens, so a failed open still
+    // leaves the record of what the job read.
+    if let Some(path) = &options.statement {
+        write_statement(top, path, &stored)?;
+    }
     if learnings.is_empty() {
         return Ok(reply);
     }
@@ -930,10 +995,7 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
         title: title.clone(),
         body,
         message: format!("{title}\n\nInput digest: {input_digest}\n"),
-        files: files
-            .into_iter()
-            .map(|(path, (_, new))| (path, new))
-            .collect(),
+        files: new_files.into_iter().collect(),
     };
     let (number, url) = host.open_pull(&draft)?;
     reply["opened"] = json!({"number": number, "url": url});

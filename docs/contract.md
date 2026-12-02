@@ -3035,12 +3035,13 @@ The [reopen vectors](../conformance/vectors/feedback/reopen.jsonl) pin the item 
 
 #### Set up a repository: `adlc-next init`
 
-`adlc-next init` takes no arguments. It adds the missing repository test, signing and model settings (§12). It reads
-them from the root manifests and the git identity.
+`adlc-next init [--learn-ci]` adds the missing repository test, signing and model settings (§12). It reads them
+from the root manifests and the git identity.
 
 - It reports the packs it detects. No configuration key selects packs.
 - Outside a git working tree, it refuses `no-repo` and names the next action.
-- Extra arguments are a usage error.
+- Any other argument is a usage error.
+- With `--learn-ci`, it also adds the learn job workflow. See "The learn job in CI" below.
 
 When git ignores files under `.adlc/changes/`, `init` repairs the root `.gitignore`:
 
@@ -3103,6 +3104,15 @@ When `opencode` is not an executable file on doctor's PATH, doctor prints an `op
 lines. The line does not fail doctor. Doctor then installs nothing under the OpenCode config folder and prints
 `plugin: skipped (opencode is not on PATH…)` in place of the plugin lines. A plugin that is already installed is still
 refreshed.
+
+**Learn job.** In a repository, doctor prints one `learn-ci` line. It says whether the learn job workflow is
+present and passes the safety check. See "The learn job in CI" below.
+
+| Line | When |
+|---|---|
+| `learn-ci: present (.github/workflows/adlc-learn.yml)` | The file is there and passes the check. |
+| `learn-ci: absent (…). To propose learnings every week: adlc-next init --learn-ci` | The file is not there. The job is opt-in, so this is not a missing prerequisite. |
+| `learn-ci: warning: … is present, but <rule> (<code>). Fix: …` | The file breaks a rule of the check. |
 
 **Eval config.** When `ADLC_NEXT_EVAL` is set (§7.5), doctor prints an `eval` line before the role lines. It loads the
 config with the same checks as an eval process. These include the key file and the `ssh-keygen` read of the key.
@@ -3613,8 +3623,9 @@ blocks. When the core cannot make the count, it shows no notice. Eval runs show 
 
 #### Propose learnings: `adlc-next learn propose`
 
-`adlc-next learn propose [--days N] [--runs N] [--open-pr]` turns recurring, confirmed review findings into a
-proposal: a pull request that a person reviews and merges. It never applies a learning, and it never merges.
+`adlc-next learn propose [--days N] [--runs N] [--open-pr] [--statement FILE]` turns recurring, confirmed review
+findings into a proposal: a pull request that a person reviews and merges. It never applies a learning, and it never
+merges.
 
 - Without `--open-pr`, it is a dry run. It prints one JSON object and writes nothing, locally or on the host.
 - With `--open-pr`, it writes only through the host API. The local checkout and refs do not change.
@@ -3716,10 +3727,65 @@ The reply has these fields:
 - `files`: one `{path, mode, added}` for each touched file. `mode` is `create` or `add`.
 - `pullRequest`: `{title, body, branch, base}`, or `null` without learnings.
 - `opened`: `{number, url}` after `--open-pr`, else `null`.
+- `statement` and `statementDigest`: the learn statement (below) and the SHA-256 of its stored bytes.
 
 Refusals: an open learn pull request refuses `learn-pr-open`. No host access refuses `learn-host`. No default branch
-refuses `learn-no-base`. Each exits 1. A bad flag exits 2. The
-[propose vectors](../conformance/vectors/learn/propose.jsonl) pin the field schema, the sanitizer, the candidates and the approver count.
+refuses `learn-no-base`. A `--statement` file that cannot be written refuses `learn-statement`. Each exits 1. A bad
+flag exits 2. The [propose vectors](../conformance/vectors/learn/propose.jsonl) pin the field schema, the sanitizer,
+the candidates and the approver count.
+
+##### The learn statement
+
+The learn statement records what one proposal read. It follows the in-toto statement format (§9.2).
+
+| Field | Value |
+|---|---|
+| `subject` | One entry: `{name: "learn-input", digest: {sha256: <the hex digits of inputDigest>}}` |
+| `predicateType` | `<repository URL>/learn-run/v1` |
+| `predicate.base` | The default branch commit |
+| `predicate.window` | `days` and `runs` |
+| `predicate.ledger` | The SHA-256 of the ledger text of the base commit, or `null` when the base has no ledger |
+| `predicate.evidence` | The SHA-256 of the sorted certificate commits of every run of the window, as a JSON array |
+| `predicate.windowRuns`, `predicate.countedRuns` | The runs of the window, and the runs that 2 or more people approved |
+| `predicate.inputDigest` | The input digest of the reply |
+| `predicate.proposal` | `{branch, files}`: the branch and the SHA-256 of the JSON object of each file's new contents. `null` without learnings |
+| `predicate.tool` | `{version}` of adlc-next |
+
+- The stored bytes are compact JSON and one newline. The statement holds digests, ids and counts, never finding text.
+- `--statement FILE` writes the stored bytes to a new file. The file must not exist, and its folder must be outside
+  the working tree. So the checkout still does not change.
+- The file is written before the pull request opens. A failed open still leaves the record of what was read.
+- The statement is not signed. The CI job keeps it with the workflow run.
+
+##### The learn job in CI
+
+`adlc-next init --learn-ci` writes `.github/workflows/adlc-learn.yml`. A present file is never changed: `init` prints
+`learn-ci: kept`. Otherwise it prints `learn-ci: added` and asks the owner to commit the file.
+
+The job runs once a week and when a person starts it. It runs in the repository's own CI, outside any run:
+
+1. It installs the adlc-next release of the version that wrote the file, and checks it against the release's
+   `SHA256SUMS`.
+2. It fetches `refs/adlc/*` and the branch mirror (§9.1). The token is passed in one command's header and is not
+   stored.
+3. It runs `learn report`, then `learn propose --open-pr --statement <file>`. An open learn pull request
+   (`learn-pr-open`) ends the job without an error. Any other refusal fails the job.
+4. It checks the statement file against `statementDigest`, and uploads the report, the reply and the statement as an
+   artifact of the workflow run.
+
+The safety check reads the workflow text. `init` writes a file that passes it, and doctor runs it:
+
+| Code | Rule |
+|---|---|
+| `trigger` | The only triggers are `schedule` and `workflow_dispatch`. The text never names `pull_request_target` |
+| `permissions` | Top-level `permissions: {}`. A job asks only for `contents`, `pull-requests` and `issues`, each `read` or `write` |
+| `unpinned` | Each `uses:` names `owner/repo@` and a full commit SHA |
+| `run-interpolation` | No `${{` expression in a `run:` script. Values reach a script through `env:` |
+| `token` | No secret other than `GITHUB_TOKEN` |
+
+- The job asks for `contents: write`, `pull-requests: write` and `issues: write`, which `--open-pr` needs.
+- The repository setting that allows GitHub Actions to create pull requests must be on.
+- The [CI vectors](../conformance/vectors/learn/ci.jsonl) pin the safety check.
 
 #### Check yield: `adlc-next stats`
 
@@ -12835,6 +12901,8 @@ warning (§7.1), not a refusal. Runs of the current repository still appear.
 - It keeps a present key and never changes it.
 - It never writes gate, policy, static checks, review or signals.
 - It edits the root `.gitignore` only for the run-document lines of §7.1.
+- With `--learn-ci`, it creates `.github/workflows/adlc-learn.yml` when the file is missing (§7.1). It never changes
+  a present file, and it refuses a `.github` or `workflows` folder that is a symlink.
 - It appends missing sections as text. It preserves the bytes, order, indentation and line endings of existing
   members.
 - A second run with nothing to add performs no write.

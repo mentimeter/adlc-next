@@ -1,0 +1,108 @@
+# Written by `adlc-next init --learn-ci`. Edit it freely; init never overwrites it.
+#
+# Proposes learnings from this repository's merged, certified runs. Once a week, or when a person
+# starts it, the job runs `adlc-next learn report` and `adlc-next learn propose --open-pr`. A person
+# reviews and merges the pull request; nothing applies on its own. The job uploads a statement that
+# binds what it read: the default branch commit, the ledger and the window of runs.
+#
+# The job runs outside any run, so an agent cannot write its own rules. It uses this repository's
+# GITHUB_TOKEN only. In Settings, Actions, General, allow GitHub Actions to create pull requests.
+name: adlc-next learn
+
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: adlc-next-learn
+  cancel-in-progress: false
+
+jobs:
+  learn:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      # Create the learn branch and its commit.
+      contents: write
+      # Read approvals and open the learn pull request.
+      pull-requests: write
+      # Add the adlc-learn label.
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install adlc-next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ADLC_NEXT_VERSION: '@VERSION@'
+        run: |
+          set -euo pipefail
+          asset="adlc-next-$ADLC_NEXT_VERSION-x86_64-unknown-linux-musl.tar.gz"
+          cd "$RUNNER_TEMP"
+          gh release download "v$ADLC_NEXT_VERSION" --repo mentimeter/adlc-next \
+            --pattern "$asset" --pattern SHA256SUMS
+          grep -F "  $asset" SHA256SUMS | sha256sum --check --strict
+          mkdir adlc-bin
+          tar -xzf "$asset" -C adlc-bin adlc-next
+          echo "$RUNNER_TEMP/adlc-bin" >> "$GITHUB_PATH"
+
+      - name: Fetch run evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The token goes in one command's header and is never stored in .git/config.
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          # The branch mirror first, then the canonical refs, which win.
+          git -c "http.extraheader=$auth" fetch --no-tags origin '+refs/heads/adlc/*:refs/adlc/*'
+          git -c "http.extraheader=$auth" fetch --no-tags origin '+refs/adlc/*:refs/adlc/*'
+          git -c "http.extraheader=$auth" remote set-head origin --auto
+
+      - name: adlc-next learn report
+        run: |
+          set -euo pipefail
+          adlc-next learn report > "$RUNNER_TEMP/learn-report.json"
+          cat "$RUNNER_TEMP/learn-report.json"
+
+      - name: adlc-next learn propose
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/learn-propose.json"
+          statement="$RUNNER_TEMP/learn-statement.json"
+          status=0
+          adlc-next learn propose --open-pr --statement "$statement" > "$out" || status=$?
+          cat "$out"
+          code=$(jq -r '.refusal.code // empty' "$out")
+          if [ "$status" -ne 0 ] && [ "$code" = learn-pr-open ]; then
+            echo "A learn pull request is already open. Nothing to do this time." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          [ "$status" -eq 0 ] || exit "$status"
+          digest="sha256:$(sha256sum "$statement" | cut -d' ' -f1)"
+          test "$digest" = "$(jq -r '.statementDigest' "$out")"
+          {
+            echo "Statement: \`$digest\`"
+            echo "Input digest: \`$(jq -r '.inputDigest' "$out")\`"
+            echo "Learnings: $(jq '.learnings | length' "$out")"
+            echo "Pull request: $(jq -r '.opened.url // "none"' "$out")"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: adlc-next-learn
+          path: |
+            ${{ runner.temp }}/learn-report.json
+            ${{ runner.temp }}/learn-propose.json
+            ${{ runner.temp }}/learn-statement.json
+          if-no-files-found: ignore
+          retention-days: 90
