@@ -1677,8 +1677,10 @@ fn static_check_plan(
 }
 
 /// Check only files changed since build without replacing static-checks evidence.
+/// `frozen` is mutation's record, with the run-owned tests that grew already accepted.
 pub(crate) fn mutation_static_checks(
     ctx: &Ctx,
+    frozen: &Record,
     base: &str,
     changed: &mut changes::ChangeSnapshot<'_>,
     paths: &[String],
@@ -1686,7 +1688,6 @@ pub(crate) fn mutation_static_checks(
     if paths.is_empty() {
         return Ok(());
     }
-    let frozen = Record::load(ctx.run_dir)?;
     frozen.verify_at(ctx)?;
     verify_config_freeze(ctx.top, ctx.run_dir)?;
     let plan = static_check_plan(ctx.top, base, paths)?;

@@ -938,6 +938,13 @@ impl Engine {
             st.include_session(&repo.common_dir, &session);
             st.session.clone_from(&session);
         }
+        // A schema 2 approval covers nothing in an open run (contract §4).
+        let reopened = matches!(op, "next" | "done" | "status")
+            && crate::signals::reopen_for_schema_2_approval(&repo, &mut st, &self.table)
+                .map_err(logged)?;
+        if reopened && op == "status" {
+            self.probe(&mut st, &repo);
+        }
         let refresh_approval = matches!(op, "next" | "done")
             && !st
                 .questions
@@ -1992,6 +1999,7 @@ impl Engine {
                 ended_turns: BTreeMap::new(),
                 turn_epoch: 0,
                 turn_wakes: BTreeMap::new(),
+                stop_repeats: BTreeMap::new(),
                 pending_turns: BTreeMap::new(),
                 signal_base: None,
                 minimal_head: None,
@@ -2061,6 +2069,10 @@ impl Engine {
                     }
                 }
                 st.named_issue = Some(issue);
+            }
+            // Eval runs stay hermetic: they list no links, so no link rule applies.
+            if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
+                Self::save_links(&st, &dir)?;
             }
             let base_notice = crate::signals::start(
                 repo,
@@ -3481,6 +3493,13 @@ impl Engine {
                 reply: None,
             });
         }
+        if crate::links::is_question(&question.id) {
+            crate::links::validate_answer(text)?;
+            return Ok(crate::answer_choice::Chosen {
+                text: text.to_string(),
+                reply: None,
+            });
+        }
         crate::answer_choice::resolve(question, text)
     }
 
@@ -3562,6 +3581,9 @@ impl Engine {
         } else {
             None
         };
+        if crate::links::is_question(id) && crate::links::is_other_source(text) {
+            Self::add_to_request(st, repo, text)?;
+        }
         if (id.starts_with("not-run-")
             || id.starts_with(crate::advisory_step::QUESTION_PREFIX)
             || id == "pull-request-merged"
@@ -3613,9 +3635,7 @@ impl Engine {
     ) -> Result<Option<Question>, Refusal> {
         let dir = state::run_dir(&repo.common_dir, &st.run);
         if !retry {
-            st.request = format!("{}\n\n{}", st.request.trim_end(), text.trim());
-            let path = dir.join("request.txt");
-            std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
+            Self::add_to_request(st, repo, text)?;
             return Ok(None);
         }
         let Some(reference) = crate::named_issue::first(&st.request) else {
@@ -3630,7 +3650,26 @@ impl Engine {
         std::fs::write(&path, markdown).map_err(|e| state_io(&path, &e))?;
         let again = failure.map(|reason| crate::named_issue::question(&issue.reference, &reason));
         st.named_issue = Some(issue);
+        Self::save_links(st, &dir)?;
         Ok(again)
+    }
+
+    /// Add the owner's text to the request after a blank line, and list its links.
+    fn add_to_request(st: &mut RunState, repo: &Repo, text: &str) -> Result<(), Refusal> {
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        st.request = format!("{}\n\n{}", st.request.trim_end(), text.trim());
+        let path = dir.join("request.txt");
+        std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
+        Self::save_links(st, &dir)
+    }
+
+    /// Rewrite the run's link list. Eval runs list no links.
+    fn save_links(st: &RunState, dir: &std::path::Path) -> Result<(), Refusal> {
+        if st.eval {
+            return Ok(());
+        }
+        let issue_url = st.named_issue.as_ref().and_then(|i| i.url.as_deref());
+        crate::links::save(dir, &st.request, issue_url).map_err(|e| state_io(dir, &e))
     }
 
     /// Checks on open and after an answer may ask, but never pass or flail.
@@ -4305,18 +4344,29 @@ impl Engine {
                 } else {
                     ""
                 };
+                let links = if matches!(step.as_str(), Some("plan" | "questions"))
+                    && d.role == "planner"
+                    && !st.eval
+                {
+                    crate::links::brief_context(&state_dir)
+                } else {
+                    String::new()
+                };
                 let brief = if step.as_str() == Some("plan")
                     && d.role == "planner"
                     && st.named_issue.is_some()
                 {
-                    crate::planning::issue_brief(
+                    crate::planning::issue_brief_with_links(
                         d,
                         &st.run,
                         &st.request,
                         &state_dir,
                         &shape,
-                        &template,
-                        title_rule,
+                        crate::steps::BriefText {
+                            template: &template,
+                            context: &links,
+                            title_rule,
+                        },
                     )
                 } else if let Some(reference) =
                     (step.as_str() == Some("plan") && d.role == "planner" && st.eval)
@@ -4332,6 +4382,19 @@ impl Engine {
                         crate::steps::BriefText {
                             template: &template,
                             context: &crate::planning::eval_issue_context(&reference.label()),
+                            title_rule,
+                        },
+                    )
+                } else if !links.is_empty() {
+                    crate::planning::brief_with_issue_context(
+                        d,
+                        &st.run,
+                        &st.request,
+                        &state_dir.join("request.txt"),
+                        &shape,
+                        crate::steps::BriefText {
+                            template: &template,
+                            context: &links,
                             title_rule,
                         },
                     )

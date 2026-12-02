@@ -40,6 +40,8 @@ enum Start {
     TestsOnly,
     RepoRule,
     StaticEscalation,
+    /// Planned, and approved by a core before approval schema 3.
+    Schema2,
 }
 
 #[test]
@@ -152,6 +154,16 @@ impl Run {
     fn build_open() -> Self {
         Self::open_with_command(false, None)
     }
+    /// A documentation run at build, approved by a core before approval schema 3.
+    fn schema_2_open() -> Self {
+        Self::open_with_mode(
+            false,
+            Self::test_config(false, None),
+            Self::default_static_checks(),
+            |_| {},
+            Start::Schema2,
+        )
+    }
     fn behavior_change_open() -> Self {
         Self::open_with_command(true, None)
     }
@@ -227,7 +239,7 @@ impl Run {
         start: Start,
         clone: CloneKind,
     ) -> Self {
-        let minimal = start != Start::Planned;
+        let minimal = !matches!(start, Start::Planned | Start::Schema2);
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
         if behavior_change {
@@ -383,7 +395,7 @@ impl Run {
                 Start::StaticEscalation => {
                     run.repo.commit("README.md", "# Synthetic guide\n");
                 }
-                Start::Planned => unreachable!(),
+                Start::Planned | Start::Schema2 => unreachable!(),
             }
             let mut packet = run.call(&["done"]);
             if start == Start::Deferred {
@@ -419,8 +431,13 @@ impl Run {
         if !minimal {
             assert_eq!(packet["step"], "questions");
             assert_eq!(run.call(&["done"])["step"], "plan-approval");
-            support::signing::approve_signal_plan(&run.repo.0, &run.id);
-            packet = run.call(&["done"]);
+            if start == Start::Schema2 {
+                approve_with_schema_2(&run);
+                packet = json!({"step":"build"});
+            } else {
+                support::signing::approve_signal_plan(&run.repo.0, &run.id);
+                packet = run.call(&["done"]);
+            }
         } else if start == Start::RepoRule {
             assert_eq!(packet["step"], "plan-approval", "{packet}");
             support::signing::approve_signal_plan(&run.repo.0, &run.id);
@@ -3348,6 +3365,56 @@ fn mutation_added_clean_test_finishes_without_rebuilding() {
 
 #[cfg(unix)]
 #[test]
+fn mutation_test_added_to_the_run_owned_test_passes_verify() {
+    if fixture::isolated("mutation_test_added_to_the_run_owned_test_passes_verify") {
+        return;
+    }
+    let run = scoped_mutation_open(Run::default_static_checks());
+    // tests/expected.rs is the test that this run created at test-first.
+    let final_head = run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n\
+         #[test]\nfn extra() { assert_ne!(synthetic_answer::answer(), 41); }\n",
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "review", "{packet}");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    let chain = run.chain();
+    let mutation = &chain
+        .iter()
+        .rfind(|(_, st)| st.predicate.step == "mutation")
+        .unwrap()
+        .1;
+    assert_eq!(mutation.subject[0].digest.git_commit, final_head);
+    let output = run.verify();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(!text.contains("Changed frozen file"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn mutation_change_to_a_frozen_line_of_the_run_owned_test_is_refused() {
+    if fixture::isolated("mutation_change_to_a_frozen_line_of_the_run_owned_test_is_refused") {
+        return;
+    }
+    let run = scoped_mutation_open(Run::default_static_checks());
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 43 - 1); }\n",
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], false, "{packet}");
+    assert_eq!(packet["refusal"]["code"], "not-ready", "{packet}");
+    let message = packet["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains("`tests/expected.rs`"), "{packet}");
+    assert!(message.contains("other than added lines"), "{packet}");
+}
+
+#[cfg(unix)]
+#[test]
 fn test_added_after_mutation_still_fails_verify_for_stale_patch_ids() {
     if fixture::isolated("test_added_after_mutation_still_fails_verify_for_stale_patch_ids") {
         return;
@@ -4715,4 +4782,154 @@ fn mutation_without_mutants_records_a_not_run_statement_before_it_asks() {
     assert_eq!(packet["step"], "review", "{packet}");
     // Continuing writes no second statement and no pass.
     assert_eq!(not_run(&run), recorded);
+}
+
+/// Sign the open plan approval as a core before approval schema 3 did, and open
+/// the next step as that core did. The approval holds the schema 2 digest, and
+/// its saved request has no `schema` field.
+fn approve_with_schema_2(run: &Run) {
+    let top = &run.repo.0;
+    let covered = adlc_core::planning::covered_plan(top, &run.id).unwrap();
+    let current = run
+        .dir()
+        .join(format!("approvals/{}.json", &covered.hash()[7..19]));
+    let saved: Value = serde_json::from_slice(&std::fs::read(&current).unwrap()).unwrap();
+    std::fs::remove_file(current).unwrap();
+    let digest = covered.hash_v2();
+    std::fs::write(
+        run.dir().join(format!("approvals/{}.json", &digest[7..19])),
+        json!({"hash":digest,"covered":saved["covered"]}).to_string(),
+    )
+    .unwrap();
+    let mut statement = adlc_core::planning::approval_statement(top, &run.id, &covered).unwrap();
+    let plan = statement
+        .predicate
+        .evidence
+        .iter_mut()
+        .find(|entry| entry.name == "approved-plan")
+        .unwrap();
+    plan.digest.clone_from(&digest);
+    adlc_evidence::append_person_from(
+        top,
+        &run.id,
+        statement,
+        &adlc_evidence::Signer::Git,
+        adlc_evidence::ApprovalSource::Terminal,
+    )
+    .unwrap();
+    let steps = step_ids(run);
+    let open = steps.iter().position(|id| id == "plan-approval").unwrap() + 1;
+    edit_state(run, |state| {
+        state["open"] = json!(open);
+        state["questions"] = json!([]);
+        state["waitingFor"] = json!("agent");
+        state["answers"].as_array_mut().unwrap().push(json!({
+            "question": format!("approval-{}", &digest[7..19]),
+            "text": "approve",
+            "by": "owner",
+            "at": 1
+        }));
+    });
+}
+
+/// Open `step`, as an older core left the run when it stopped there.
+fn open_step(run: &Run, step: &str) {
+    let open = step_ids(run).iter().position(|id| id == step).unwrap();
+    edit_state(run, |state| state["open"] = json!(open));
+}
+
+fn edit_state(run: &Run, edit: impl FnOnce(&mut Value)) {
+    let path = run.dir().join("state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    edit(&mut state);
+    std::fs::write(&path, state.to_string()).unwrap();
+}
+
+/// The steps of the documentation run, in order.
+fn step_ids(run: &Run) -> Vec<String> {
+    let signals: Value =
+        serde_json::from_slice(&std::fs::read(run.dir().join("signals.json")).unwrap()).unwrap();
+    serde_json::from_value(signals["steps"].clone()).unwrap()
+}
+
+#[test]
+fn a_schema_2_approval_reopens_plan_approval_at_each_later_step() {
+    if fixture::isolated("a_schema_2_approval_reopens_plan_approval_at_each_later_step") {
+        return;
+    }
+    // The documentation run has these steps after plan-approval.
+    let later = ["build", "static-checks"];
+    for step in later {
+        for op in ["done", "next", "status"] {
+            let run = Run::schema_2_open();
+            let steps = step_ids(&run);
+            let approval = steps.iter().position(|id| id == "plan-approval").unwrap();
+            assert_eq!(steps[approval + 1..], later, "{steps:?}");
+            open_step(&run, step);
+            let reply = run.call(&[op]);
+            assert_eq!(reply["step"], "plan-approval", "{step} {op}: {reply}");
+            let steps = step_ids(&run);
+            let open = steps.iter().position(|id| id == "plan-approval").unwrap();
+            assert_eq!(
+                steps.iter().filter(|id| *id == "plan-approval").count(),
+                2,
+                "{step} {op}: {steps:?}"
+            );
+            let reopened = steps.iter().rposition(|id| id == "plan-approval").unwrap();
+            assert!(open < reopened, "{steps:?}");
+            assert_eq!(steps[reopened + 1], step, "{step} {op}: {steps:?}");
+            let status = run.call(&["status"]);
+            assert_eq!(status["step"], "plan-approval", "{step} {op}: {status}");
+            assert_eq!(status["waitingFor"], "owner", "{step} {op}: {status}");
+            for op in ["next", "done"] {
+                let packet = run.call(&[op]);
+                assert_eq!(packet["step"], "plan-approval", "{step} {op}: {packet}");
+                let question = &packet["questions"][0];
+                let text = question["text"].as_str().unwrap();
+                // The request shows what changed since the schema 2 request.
+                assert!(
+                    question["id"].as_str().unwrap().starts_with("approval-")
+                        && text.starts_with("Approve this plan")
+                        && text.contains("\n\nUnchanged: Intent,"),
+                    "{step} {op}: {packet}"
+                );
+            }
+            // The new approval holds the schema 3 digest, and the run goes on.
+            support::signing::approve_signal_plan(&run.repo.0, &run.id);
+            let packet = run.call(&["done"]);
+            assert_eq!(packet["step"], step, "{step} {op}: {packet}");
+        }
+    }
+}
+
+#[test]
+fn a_run_reapproved_after_a_schema_2_approval_passes_verify() {
+    if fixture::isolated("a_run_reapproved_after_a_schema_2_approval_passes_verify") {
+        return;
+    }
+    let run = Run::schema_2_open();
+    assert_eq!(run.call(&["done"])["step"], "plan-approval");
+    support::signing::approve_signal_plan(&run.repo.0, &run.id);
+    assert_eq!(run.call(&["done"])["step"], "build");
+    run.finish(false);
+    let approval = run
+        .chain()
+        .into_iter()
+        .rfind(|(_, st)| st.predicate.step == "plan-approval")
+        .unwrap()
+        .1;
+    let covered = adlc_core::planning::covered_plan(&run.repo.0, &run.id).unwrap();
+    assert_eq!(
+        adlc_evidence::approval_evidence(&approval.predicate.evidence)
+            .unwrap()
+            .plan,
+        covered.hash()
+    );
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

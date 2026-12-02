@@ -120,6 +120,7 @@ impl Frozen {
                 }
             }
         }
+        self.save_copies(top, run_dir)?;
         let value = json!({"files":self.files.iter().map(|f| json!({"path":f.path,"sha256":f.sha256})).collect::<Vec<_>>()});
         let temp = run_dir.join("frozen.json.tmp");
         std::fs::write(&temp, format!("{value}\n"))
@@ -127,6 +128,53 @@ impl Frozen {
             .map_err(|e| error(format!("Cannot save frozen.json: {e}.")))?;
         if let Some((file, bytes)) = ticket {
             save_ticket_seal(run_dir, &file.path, &bytes, true, None)?;
+        }
+        self.prune_copies(run_dir)
+    }
+
+    /// Keep a copy of each frozen test's bytes under its digest. A later step compares a
+    /// grown test with these exact bytes (see [`adds_lines_only`]).
+    fn save_copies(&self, top: &Path, run_dir: &Path) -> Result<(), PackError> {
+        let dir = run_dir.join(COPIES);
+        for file in self.files.iter().filter(|file| has_copy(file)) {
+            let target = dir.join(&file.sha256);
+            if copy(run_dir, &file.sha256).is_some() {
+                continue;
+            }
+            let bytes = read(top, &file.path)?;
+            // A file that changed since the freeze gets no copy. Growth then fails closed.
+            if adlc_evidence::lower_hex(&Sha256::digest(&bytes)) != file.sha256 {
+                continue;
+            }
+            let temp = dir.join(format!("{}.tmp", file.sha256));
+            std::fs::create_dir_all(&dir)
+                .and_then(|()| std::fs::write(&temp, &bytes))
+                .and_then(|()| std::fs::rename(&temp, &target))
+                .map_err(|e| {
+                    error(format!(
+                        "Cannot save a copy of frozen test `{}`: {e}.",
+                        file.path
+                    ))
+                })?;
+        }
+        Ok(())
+    }
+
+    /// Remove the copies that no frozen file names any more.
+    fn prune_copies(&self, run_dir: &Path) -> Result<(), PackError> {
+        let Ok(entries) = std::fs::read_dir(run_dir.join(COPIES)) else {
+            return Ok(());
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let kept = self
+                .files
+                .iter()
+                .any(|file| has_copy(file) && name.to_str() == Some(file.sha256.as_str()));
+            if !kept {
+                std::fs::remove_file(entry.path())
+                    .map_err(|e| error(format!("Cannot remove an old frozen test copy: {e}.")))?;
+            }
         }
         Ok(())
     }
@@ -170,6 +218,48 @@ impl Frozen {
     }
 }
 
+/// The run-folder directory that keeps copies of frozen test bytes, named by digest.
+const COPIES: &str = "frozen-tests";
+
+fn has_copy(file: &FrozenFile) -> bool {
+    file.sha256 != "deleted" && !file.path.starts_with(".adlc/")
+}
+
+/// The frozen bytes with this digest, when the run kept a copy and the copy still matches.
+pub(crate) fn copy(run_dir: &Path, sha256: &str) -> Option<Vec<u8>> {
+    if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let bytes = std::fs::read(run_dir.join(COPIES).join(sha256)).ok()?;
+    (adlc_evidence::lower_hex(&Sha256::digest(&bytes)) == sha256).then_some(bytes)
+}
+
+/// True when `new` keeps every line of `old`, byte for byte and in the same order, and
+/// adds at least one byte. So the added lines are a suffix or hunks between untouched
+/// lines. The last line of `old` may gain the line end that it lacked.
+///
+/// This is the only change that mutation may make to a test file that the run created
+/// (contract §6, "Mutation: tests in run-owned files"). The gate applies the same rule.
+pub fn adds_lines_only(old: &[u8], new: &[u8]) -> bool {
+    if new.len() <= old.len() {
+        return false;
+    }
+    let mut old_lines = old.split_inclusive(|b| *b == b'\n');
+    let Some(mut want) = old_lines.next() else {
+        return true;
+    };
+    for line in new.split_inclusive(|b| *b == b'\n') {
+        let open_end = !want.ends_with(b"\n");
+        if line == want || open_end && line.strip_suffix(b"\n") == Some(want) {
+            match old_lines.next() {
+                Some(next) => want = next,
+                None => return true,
+            }
+        }
+    }
+    false
+}
+
 /// Keep both the hashes and the exact accepted record across command execution.
 pub(crate) struct Record {
     frozen: Frozen,
@@ -186,6 +276,18 @@ impl Record {
             std::str::from_utf8(&bytes).map_err(|e| error(format!("Invalid frozen.json: {e}.")))?;
         let frozen = Frozen::parse(text)?;
         Ok(Self { frozen, bytes })
+    }
+
+    pub(crate) fn frozen(&self) -> &Frozen {
+        &self.frozen
+    }
+
+    /// Accept new bytes for one frozen test for the rest of this call. The caller has
+    /// checked that the test only grew. `frozen.json` keeps its bytes until the freeze.
+    pub(crate) fn accept_growth(&mut self, path: &str, sha256: String) {
+        if let Some(file) = self.frozen.files.iter_mut().find(|file| file.path == path) {
+            file.sha256 = sha256;
+        }
     }
 
     pub(crate) fn verify(&self, top: &Path, run_dir: &Path) -> Result<(), PackError> {
@@ -365,7 +467,24 @@ impl Record {
                     continue;
                 }
                 let bytes = frozen_git(top, &["cat-file", "blob", &format!("{commit}:{path}")])?;
-                if adlc_evidence::lower_hex(&Sha256::digest(&bytes)) != cached.sha256 {
+                // Mutation may add tests to a test that the run created at test-first.
+                let grown = || {
+                    !base_proof
+                        && !path.starts_with(".adlc/")
+                        && diff.files.iter().any(|file| {
+                            file.path == path && file.status == adlc_signals::Status::Added
+                        })
+                        && copy(run_dir, &cached.sha256)
+                            .or_else(|| {
+                                // Mutation checks a grown test before its freeze keeps a copy.
+                                read(top, &path).ok().filter(|current| {
+                                    adlc_evidence::lower_hex(&Sha256::digest(current))
+                                        == cached.sha256
+                                })
+                            })
+                            .is_some_and(|grown| adds_lines_only(&bytes, &grown))
+                };
+                if adlc_evidence::lower_hex(&Sha256::digest(&bytes)) != cached.sha256 && !grown() {
                     // Statement blobs use Git's canonical bytes. Keep the same
                     // personal CRLF checkout exception as clean statements.
                     let (_, autocrlf) =
