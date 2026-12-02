@@ -827,7 +827,7 @@ fn refused_config_is_untouched() {
         r#"{"packs":["accessibility"]}"#,
         r#"{"packs":{"use":["accessibility","rust-lint","typescript-lint","visual-check"]}}"#,
         r#"{"packs":{"use":["accessibility","rust-lint","typescript-lint","storybook"]}}"#,
-        r#"{"packs":{"use":["rust-lint","typescript-lint"]}}"#,
+        r#"{"packs":{"use":["rust-lint","typescript-lint"],"off":[{"rule":"rust-lint/lint-off-blanket","reason":"This repository wants fewer findings from this rule here"}]}}"#,
     ] {
         let r = Repo::new();
         r.put(".adlc/config.json", original);
