@@ -2844,7 +2844,8 @@ network or a model. When its answer is not ready within 50 ms, it prints nothing
 
 #### Disable, enable or uninstall
 
-These commands take no arguments, `--session` or `--run`. Extra arguments are a usage error.
+These commands take no arguments, `--session` or `--run`, except `enable --project`. Extra arguments are a usage
+error.
 
 `adlc-next disable` removes the OpenCode `adlc-next` plugin files and the `adlc-next-report-issue` and
 `adlc-next-user-config` skills. It records the disabled state in `adlc-next.disabled` in the OpenCode config folder and
@@ -2858,6 +2859,32 @@ nor update reinstalls them.
 or run data. On a terminal it asks whether to remove the binary: `y` or `yes` opts in, and the default is no. Without a
 terminal it keeps the binary.
 For a package-managed binary, it uses the package manager when safe, or gives removal instructions instead.
+
+These commands also handle the [Claude Code adapter](#the-claude-code-adapter). The Claude Code folder is
+`CLAUDE_CONFIG_DIR`, or `.claude` in the home folder. The adapter files are `adlc-next/hook.mjs` and
+`commands/adlc-next.md` in that folder.
+
+| Command | Claude Code adapter |
+|---|---|
+| `enable` | Writes the adapter files. Merges the adapter's hooks into the user's `settings.json`. Skips Claude Code when its folder does not exist. |
+| `enable --project` | Also merges the hooks into `.claude/settings.json` of the current repository. Creates the folder for the adapter files when needed. |
+| `disable`, `uninstall` | Removes the adapter's hook entries from the user's `settings.json`, and from `.claude/settings.json` and `.claude/settings.local.json` of the current repository. Then removes the adapter files. |
+
+A hook entry is the adapter's when its command is exactly a command of
+[settings.json](../adapters/claude-code/settings.json). With `CLAUDE_CONFIG_DIR`, the command names that folder in
+place of `$HOME/.claude`. The rules for a settings file:
+
+- Every other key, hook group and hook entry stays.
+- Enable adds an adapter hook group only when no group that matches every call already runs its command. A second
+  enable changes nothing.
+- Removal also removes a group, an event list or `hooks` that becomes empty because of it.
+- A file that is not valid JSON, or whose `hooks` has a shape that cannot merge, is refused and stays as it is.
+- A change writes a new file and renames it over the old one, with the old permissions. A symlink stays, and its
+  target changes.
+- Before a change, the old text goes to `<file>.adlc-next.bak` next to the file, with the same permissions.
+- When the file changes while the command runs, the command refuses and the file keeps the newer text.
+
+Restart Claude Code after a change to its hooks. The command says so when one changed.
 
 Restart OpenCode after disabling, enabling or uninstalling. Existing sessions may continue with the loaded integration
 until the restart. These commands refuse when OpenCode reads a different config folder from doctor's install folder.
@@ -5398,8 +5425,8 @@ Local excludes still do not hide untracked paths. This rule does not change the 
 | `adlc-next verify` | The pull request gate, in CI |
 | `adlc-next doctor` | Checks and repairs what the core needs on a machine, respects the disabled state, lists model choices, and names the signing-key limit of §8 |
 | `adlc-next update` | Replaces the binary with a release or a branch build, then runs `doctor` (§7.1) |
-| `adlc-next disable` | Removes the OpenCode integration and records the disabled state (§7.1) |
-| `adlc-next enable` | Reinstalls and enables the OpenCode integration (§7.1) |
+| `adlc-next disable` | Removes the OpenCode integration and the Claude Code hooks, and records the disabled state (§7.1) |
+| `adlc-next enable` | Reinstalls and enables the OpenCode integration and the Claude Code hooks (§7.1) |
 | `adlc-next uninstall` | Removes the integration and disabled marker, and offers to remove the binary on a terminal (§7.1) |
 | `adlc-next report` | Prints a scrubbed report bundle without writing anything |
 

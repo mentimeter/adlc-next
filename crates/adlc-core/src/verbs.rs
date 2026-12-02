@@ -245,16 +245,17 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "enable",
         aliases: &[],
-        flags: &[],
+        flags: &[flag("--project")],
         args: &[],
-        help: "  enable                  enable the OpenCode integration",
+        help: "  enable                  enable the OpenCode integration and the Claude Code hooks
+  enable --project        also add the Claude Code hooks to this repository's .claude/settings.json",
     },
     Verb {
         name: "disable",
         aliases: &[],
         flags: &[],
         args: &[],
-        help: "  disable                 disable the OpenCode integration",
+        help: "  disable                 disable the OpenCode integration and remove the Claude Code hooks",
     },
     Verb {
         name: "uninstall",
