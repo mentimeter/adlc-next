@@ -51,6 +51,7 @@ mod publication;
 pub mod pull_request_step;
 pub mod refreeze;
 pub mod refusal;
+pub mod remote_decision;
 mod remote_run;
 mod removal_step;
 mod report;

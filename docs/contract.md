@@ -4056,7 +4056,59 @@ Stopping writes no certificate. A late answer is `unknown-question`. `start` beg
 
 The owner can instead confirm a stop in the chat. The confirmation shows the run, branch, step, request and
 consequences. A confirmed stop has the same state, `sessions` and `notice` as the terminal path. From a chat that
-does not hold the run, the owner uses a remote run action (§7.2, "Remote run actions").
+does not hold the run, the owner uses a remote run action (§7.2, "Remote run actions"). From another machine, the
+owner signs a remote stop ("Act on a run from another machine" below).
+
+#### Act on a run from another machine
+
+When the run state lives on another machine, such as a cloud agent's container, the owner signs a **remote
+decision** in a clone of the same repository. A remote decision approves one exact plan, stops a run or archives a
+stopped run. The agent's core reads it from origin and acts once (§7.2, "Remote decisions").
+
+| Command | What it signs |
+|---|---|
+| `adlc-next approve --remote BRANCH --run ID [--key PATH]` | An approval of the plan that `BRANCH` on origin holds for the run |
+| `adlc-next stop --remote --run ID [--key PATH]` | A stop of the run |
+| `adlc-next archive --remote --run ID [--key PATH]` | An archive of the stopped or finished run |
+
+- Each command needs a terminal: standard input and output must both be terminals. Without one, it refuses
+  `person-remote-required`, and nothing is written. The shell guard also refuses an agent command that runs one (§8).
+- `--key` names the SSH key that signs. Without it, the key is `user.signingkey` when `gpg.format` is `ssh`. The
+  run base must list the key's public half in `humanGates.grantKeys` (§12).
+- Every key in `humanGates.grantKeys` can sign remote decisions, which approve whole plans. List only keys of people
+  who may approve plans.
+- origin must name one GitHub repository. The decision is for that repository.
+- An eval run refuses, as for `approve`.
+
+`approve --remote` reads the plan from origin:
+
+1. It fetches origin's default branch and `BRANCH`. A branch that shares no history with the default branch refuses.
+2. It reads `.adlc/changes/<id>/spec.md` and `ticket.json` at the fetched tip. A missing or unreadable file refuses.
+   The next action asks the agent to push the run branch.
+3. It shows the covered plan text, the diff of those two files from the merge base, the list of all changed files,
+   the covered digest and the checks digest. Characters that a terminal can hide or that reorder text show as escapes:
+   controls, format and bidirectional characters, invisible fillers, variation selectors, tag characters and private
+   use characters.
+4. It asks the owner to type `approve`.
+
+`stop --remote` and `archive --remote` show the run, the repository and what the decision does. They ask the owner
+to type `stop` or `archive`.
+
+After the owner types the word, the command:
+
+- writes the decision file, with `issued` now and `expires` 24 hours later, and a new random `nonce`;
+- signs it with `ssh-keygen -Y sign -n adlc-next-remote`;
+- writes a commit with no parent whose tree holds only `decision.json` and `decision.json.sig`;
+- names it `refs/adlc/remote/<id>/<name>`, where `<name>` is the UTC issue time `YYYYMMDDTHHMMSSZ`, `-` and the
+  decision id. Names sort by time;
+- pushes that ref to origin. When origin refuses `refs/adlc/*`, it pushes to the branch mirror (§9.1) instead.
+
+The reply is JSON: `decision`, `action`, `run`, `ref` (the name on origin), `commit`, `expires` and `next`. `next`
+tells the owner to ask the agent to call `next`. When the key is not in `humanGates.grantKeys` on origin's default
+branch, or the command cannot read the key's public half, `notice` says so.
+
+`doctor` prints a `remote-key` line for the key that `--key` defaults to. It says whether `humanGates.grantKeys` on
+the local default branch ref lists it. Without such a key, doctor prints no line.
 ### 7.2 For the agent
 
 #### Agent verbs
@@ -4711,6 +4763,102 @@ Known limits:
 - `git worktree list` is not locked. A worktree change after the check under the run lock and before a stop restores
   a leftover mutant is not caught.
 - The trust limits of the page path apply: "Not a security boundary" in §8.
+
+#### Remote decisions
+
+A remote decision is a person's signed decision about one run, made on another machine (§7.1, "Act on a run from
+another machine"). An owner key signs it. The agent's core checks it against the run base and acts once.
+
+**The decision file** is strict JSON, at most 16 KiB:
+
+```json
+{"schema":"adlc.remote/1","repository":"acme/app","run":"T-…","action":"approve","question":"approval-0123456789ab",
+ "plan":"sha256:…","checks":"sha256:…","nonce":"<32 hex>","issued":"2026-12-02T10:00:00Z","expires":"2026-12-03T10:00:00Z"}
+```
+
+| Key | Value |
+|---|---|
+| `schema` | `adlc.remote/1` |
+| `repository` | `<owner>/<repo>`, compared without case |
+| `run` | The run id |
+| `action` | `approve`, `stop` or `archive` |
+| `question` | For `approve`, `approval-` and digits 8 to 19 of `plan`: the approval question of that plan. Otherwise the action |
+| `plan`, `checks` | For `approve` only, both required: the covered digest (`Covered::hash`, schema 3) and the checks digest (§9.3) |
+| `nonce` | 32 lowercase hex digits |
+| `issued`, `expires` | UTC times `YYYY-MM-DDTHH:MM:SSZ`. The decision holds from `issued` until before `expires`. `expires` is after `issued` and at most seven days later |
+
+- Unknown keys and invalid values make the file invalid.
+- The file's id is `remote-` and the first 12 hex digits of its SHA-256. The file's exact bytes count, so the
+  signature covers them.
+- The signature is an SSH signature in the namespace `adlc-next-remote`. A grant signature (namespace
+  `adlc-next-grant`) never verifies as a decision, and a decision signature never verifies as a grant.
+
+**When the core reads decisions.** At `next`, `done` and `status`, the core reads the run's decisions from origin when
+all of these hold:
+
+- The run is real, not eval.
+- The run is open and waits for the owner, or the run is stopped.
+- The run's harness reported neither `approvalPage` nor `approvalPrompt`. A chat run uses its pages and prompts.
+- The clone has origin.
+
+It lists `refs/adlc/remote/<id>/*` and `refs/heads/adlc/remote/<id>/*` on origin, with one `ls-remote` that may take
+30 s. It fetches the refs that `remote.json` in the run folder does not name yet: at most 32 in one call, newest first
+by name. Each fetch also has 30 s. When origin does not answer in time or git fails, the request goes on as if no
+decision were there, and the next call tries again.
+
+**The checks.** For each fetched ref, in that order, the core checks:
+
+1. The name is `<time>-remote-<12 hex>`. The commit has no parent. Its tree holds only `decision.json` and
+   `decision.json.sig`, each a regular file of at most 16 KiB. The name's hex digits are the decision's id.
+2. `remote.json` names no ref that held the same id. A decision counts once in a run.
+3. The file is a valid decision.
+4. The signature verifies with a key in `humanGates.grantKeys` of the run base's effective table (§12). The core never
+   reads the keys from the working tree.
+5. `repository` is origin's GitHub repository, and `run` is this run.
+6. The current time is from `issued` until before `expires`.
+7. For `approve`: `question` is the open plan approval question, and `plan` and `checks` are the digests of the current
+   plan in the working tree.
+
+**The action.** A decision that passes the checks acts once:
+
+- `approve` signs the plan approval as the terminal path does, under the run lock, with the same team review, clean
+  tree and answer checks. The statement carries `Adlc-Actor: person`, `Adlc-Approval-Source: remote` and the evidence
+  entry `remote-decision` (§9.3). The run log's `plan-approved` event has `source: remote` and `decision`. The agent
+  then calls `done`, as after any approval.
+- `stop` needs an open run. It stops the run as a terminal stop does. The log request has `source: remote-signed`,
+  `decision` and `holder`.
+- `archive` needs a run that is not open. It moves the state folder as a relayed archive does (§7.2, `confirm`). The
+  archived run log records `{"op":"confirm","kind":"archive","source":"remote-signed","decision":…}`. The request then
+  replies `status: archived` and does no other work for the run.
+
+**Records.** The core records each checked ref in `remote.json`, with its name, its decision id when the file was
+readable, and the outcome: `applied` or the refusal code. The log gets a `remote-decision` event with `name`,
+`decision`, `action`, `outcome` and `reason`. A ref that `remote.json` names is never checked again. A refused decision
+does not count; the owner signs a new one. The exception is `remote-not-yet`: the core does not record it, so a later
+call checks the decision again, for example after a clock on the signing machine ran ahead.
+
+The refusal codes are the codes of the
+[remote decision vectors](../conformance/vectors/signing/remote-decision.jsonl): `remote-invalid`, `remote-key`,
+`remote-repository`, `remote-run`, `remote-action`, `remote-question`, `remote-plan`, `remote-checks`,
+`remote-expired`, `remote-not-yet` and `remote-used`. A failed approval or stop under the checks of its path keeps the
+refusal code of that path.
+
+**The reply** of the request has `remoteDecisions`, a list with one entry for each ref that it checked: `decision`,
+`ref`, `action`, `outcome` and `reason`. Without a checked ref, the field is absent.
+
+Known limits:
+
+- An agent with push rights can push refs under the run's prefix. Each costs at most one check, and 32 refs at most
+  are checked in one call. A valid decision that is older than 32 newer refs waits for a later call.
+- An agent can ignore a remote stop, as it can ignore any stop. A stop does not end an agent that is running. The pull
+  request gate and the owner's merge stay the boundary.
+- The core reads decisions only while the run waits for the owner or is stopped. A run that works on a step reads them
+  at its next wait.
+- The agent's machine writes the approval statement and chooses its `time`. At the gate, the decision's time window
+  is a check against that time, not a proof of when the run used the decision. The decision's other bindings hold.
+- A signer in the agent's machine that the host accepts as a person can write any person approval, with or without a
+  remote decision. A base that sets `humanGates.remoteApproval` to `required` closes that route for plan approvals
+  (§10, "Remote approvals").
 
 #### Away answers
 
@@ -5628,6 +5776,20 @@ While `state` is `waiting` or `failed`, `approvalPrompt` and `approvalPage` are 
 - where to review;
 - to call `next` to check again;
 - that the owner can confirm `skip-team-review` in chat to continue without it.
+
+#### Packet field: `approveElsewhere`
+
+`approveElsewhere` is present only in `plan-approval`, in a real open run that waits for the owner's approval, when
+the packet has neither `approvalPage` nor `approvalPrompt`, the harness reported neither capability, and the clone has
+origin.
+
+- It holds `approve` and `stop`: the exact commands of §7.1, "Act on a run from another machine", for this run and
+  its branch. It also holds `branchPushed` and `text`.
+- Before the packet is built, the core pushes the run branch to the plan commit, fast-forward only, as team review
+  does (§9.3, "The run branch"). `branchPushed` says whether the push succeeded.
+- The instruction ends with `text`. It tells the agent to give the owner the commands word for word, to use them from
+  the owner's own clone, and to call `next` after the owner signs. When the push failed, it says why and asks the agent
+  to push the branch first.
 
 #### Refusals
 
@@ -7641,6 +7803,11 @@ The guard also refuses an agent command that runs `adlc-next grant`. The denial 
 the person." The terminal check of the verb (§7.1) holds even when the guard does not read a command. `start --grant`
 stays allowed: the agent may start a run with a grant that the person already signed.
 
+The guard also refuses an agent command that runs `adlc-next archive`. The denial says "Archiving a run from the
+command line is reserved for the person." `approve --remote` and `stop --remote` fall under the rules for `approve` and
+`stop`. The `tool-before.archive-verb` and `tool-before.remote-*` vectors pin these denials. The terminal check of each
+remote command (§7.1) holds even when the guard does not read a command.
+
 #### The launch environment under Claude Code
 
 Under Claude Code, the agent's own shell starts the core. That shell gets Claude Code's environment and the lines of
@@ -8808,15 +8975,20 @@ The core keeps one set of refs per ticket.
 | `refs/adlc/reviewed/<ticket id>` | Not built yet. The reviewed commit, so it stays fetchable after a squash merge |
 | `refs/adlc/evidence/<shard>/<ticket id>` | Raw evidence as content-addressed files |
 | `refs/adlc/runs/<ticket id>` | Not built yet. The state of a run in progress, for resuming on another machine |
+| `refs/adlc/remote/<ticket id>/<name>` | One remote decision of the owner (§7.2, "Remote decisions") |
 
 `<shard>` is the first two hex characters of the SHA-256 of the ticket id. A normal clone downloads none of these refs.
+
+Remote decision refs stay on origin as an audit trail. A maintainer may delete them after the run closes. The gate
+does not read them: it reads each decision from the statement's evidence (§10, "Remote approvals").
 
 #### The branch mirror
 
 Some remotes refuse every ref outside `refs/heads/*`. A run on such a remote publishes to the branch mirror instead.
 
 - The branch mirror of `refs/adlc/<rest>` on origin is `refs/heads/adlc/<rest>`. Examples are
-  `refs/heads/adlc/cert/<ticket id>` and `refs/heads/adlc/evidence/<shard>/<ticket id>`.
+  `refs/heads/adlc/cert/<ticket id>` and `refs/heads/adlc/evidence/<shard>/<ticket id>`. A remote decision's mirror
+  is `refs/heads/adlc/remote/<ticket id>/<name>`.
 - Local refs always stay under `refs/adlc/`. Only the name on origin changes.
 - A run's publication namespace is `refs/adlc/*` or the branch mirror. `start` chooses it once (§9.3). The run never
   changes it.
@@ -9389,9 +9561,11 @@ committer email is in the organisation's email domain. The project stores no key
 
 - Each statement commit carries `Adlc-Actor: run`. A statement written by an owner's approval carries
   `Adlc-Actor: person` instead. This is an owner approval.
-- An owner approval also carries `Adlc-Approval-Source: terminal` or `chat`, before `Adlc-Signer`. Agent-relayed
-  approval uses `chat`. An owner approval without this trailer is from the terminal.
-- The source is a record. The gate accepts both sources.
+- An owner approval also carries `Adlc-Approval-Source: terminal`, `chat` or `remote`, before `Adlc-Signer`.
+  Agent-relayed approval uses `chat`. An approval from a remote decision (§7.2) uses `remote`. An owner approval
+  without this trailer is from the terminal.
+- The sources `terminal` and `chat` are a record. The gate accepts both. The gate accepts `remote` only with a remote
+  decision that holds (§10, "Remote approvals").
 - When the same owner already approved the same plan with the same checks and the same signals, the existing statement
   and its first source stay.
 - The run log also gets a `plan-approved` event with `source`, `commit`, `planCommit` and `digest`. `planCommit` is
@@ -9405,6 +9579,9 @@ committer email is in the organisation's email domain. The project stores no key
 - The checks digest is [`checks_hash`](../crates/adlc-ticket/src/approval.rs) of `spec.md` at approval. It is SHA-256
   over `adlc.approved-checks/1`, the number of checks, and each check's number and command in number order. Each part
   is prefixed with its length.
+- An approval from a remote decision has a fourth entry, `{name: "remote-decision", digest: <record digest>}`. The
+  record is strict JSON in the run's evidence ref: `schema` `adlc.remote-record/1`, the decision's `id`, and the
+  decision file and its signature as text in `decision` and `signature`.
 - An approval written before `approved-checks` existed has only `approved-plan`. An approval written before
   `approval-schema` existed has `approved-plan` and `approved-checks`. Both older shapes stay valid. Any other evidence
   shape is not a plan approval of the current text.
@@ -9567,8 +9744,8 @@ be behind origin when the clone did not fetch. The run base would then count mer
 At close, the push also sets `refs/heads/<run branch>` to the certified commit. The exception is when origin's default
 branch is the run's branch.
 
-- Earlier publications never push the branch. The exception is team review (§6). It pushes the branch fast-forward
-  only, to the plan commit.
+- Earlier publications never push the branch. The exceptions are team review (§6) and the `approveElsewhere` packet
+  field (§7.2). Each pushes the branch fast-forward only, to the plan commit.
 - Run state's published tips cover only `refs/adlc/…`.
 - The core never forces the branch.
 - Origin's branch can exist without being contained in the certified commit. Then publication pushes nothing and names
@@ -10031,6 +10208,35 @@ the `paths` caps apply before the grant, so a grant never opens a gate that the 
 grant's `personalLevel` raises a gate to `grant` at most, within the same caps.
 
 The [gate tests](../crates/adlc-gate/tests/gate.rs) cover these rules.
+
+#### Remote approvals
+
+A plan approval with `Adlc-Approval-Source: remote` counts as an owner approval only when its remote decision holds
+against the trusted base. The gate checks each such approval:
+
+- Its evidence is exactly `approved-plan`, `approved-checks`, `approval-schema` and `remote-decision`. An approval that has one of the
+  source and the `remote-decision` entry without the other does not hold.
+- The record in the run's evidence ref has the digest of its entry, the schema `adlc.remote-record/1`, and the id of
+  its decision file.
+- The decision's signature verifies with a key in the trusted base's `humanGates.grantKeys`, for the namespace
+  `adlc-next-remote`.
+- The decision is an `approve` for the pull request's repository (`--repo` or `GITHUB_REPOSITORY`) and for this run.
+- Its `plan` and `checks` are the statement's `approved-plan` and `approved-checks`, and its `question` is the approval
+  question of that plan.
+- The statement's `time` is from `issued` until before `expires`.
+- No earlier plan approval of the chain used the same decision id.
+
+When the trusted base sets `humanGates.remoteApproval` to `required` (§12), every plan approval with
+`Adlc-Actor: person` must be a remote approval that holds. A terminal or chat approval is then a violation too. Use it
+when agents run on machines that hold a signer that the host accepts as a person.
+
+An approval that does not hold is a violation. It fails the check in `warn` and in `enforce`. The finding names the
+statement and the reason, and ends with "A person must approve the plan in a new run." The statement commit's own
+signature is judged as for any statement (§9.3). The
+[gate tests](../crates/adlc-gate/tests/gate.rs) `a_remote_approval_signed_by_a_listed_key_certifies_contract` and
+`a_forged_replayed_or_misbound_remote_approval_fails_contract`,
+`a_remote_approval_outside_its_time_window_fails_contract` and
+`a_base_that_requires_remote_approvals_refuses_other_person_approvals_contract` cover these rules.
 
 #### Waived steps
 
@@ -11459,8 +11665,9 @@ optional.
 | `gates` | An object that maps a human gate to `person`, `grant` or `policy` | None |
 | `paths` | At most 50 objects, each with only `paths` (a nonempty list of globs) and `gate` (a value) | None |
 | `floorPaths` | A list of repository-relative globs | None |
-| `grantKeys` | At most 20 distinct public keys, each one line of 1 to 1000 characters | None |
+| `grantKeys` | At most 20 distinct public keys, each one line of 1 to 1000 characters. They sign run grants and remote decisions (§7.2) | None |
 | `onPersonNeeded` | `wait` or `stop`: what a run does when a human gate needs a person | `wait` |
+| `remoteApproval` | `optional` or `required`. `required` lets the gate accept a person's plan approval only from a remote decision (§10, "Remote approvals"). Either file can require it | `optional` |
 
 Values, from the most to the least supervised:
 
@@ -11611,7 +11818,7 @@ can. The repository's value wins over the organisation's.
   issue, has no gate. The reason names the gates. The log gets `policy-stop`. The reply's notice says that the run stopped and that a new run can start when
   a person can answer. Use it for unattended runs.
 
-The `gates.on-person-needed-*` vectors pin the key.
+The `gates.on-person-needed-*` vectors pin the key. The `gates.remote-approval-*` vectors pin `remoteApproval`.
 
 #### Reading the config of the run base
 
@@ -11943,6 +12150,8 @@ config (§7.5). No repository strength or effort override applies to it.
 
 - The core keeps run state under the git directory that all worktrees share:
   `adlc-next/runs/<ticket id>/state.json` and `log.jsonl`.
+- `remote.json` in the same folder lists each remote decision ref that the core checked, with its outcome (§7.2,
+  "Remote decisions").
 - The log holds every request and its answer.
   - This includes a request that the core refuses after it finds the run and before it saves the state. The core
     logs that refusal and does not save the state.
