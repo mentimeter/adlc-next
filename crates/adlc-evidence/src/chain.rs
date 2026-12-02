@@ -537,6 +537,29 @@ pub fn append_person_from(
     signer: &Signer,
     source: ApprovalSource,
 ) -> Result<String, Error> {
+    append_person_with(repo, ticket, st, signer, source, true)
+}
+
+/// Records a person approval as [`append_person_from`] does, without publishing it. The
+/// caller publishes through the run's own namespace, which may be the branch mirror.
+pub fn append_person_local(
+    repo: &Path,
+    ticket: &str,
+    st: Statement,
+    signer: &Signer,
+    source: ApprovalSource,
+) -> Result<String, Error> {
+    append_person_with(repo, ticket, st, signer, source, false)
+}
+
+fn append_person_with(
+    repo: &Path,
+    ticket: &str,
+    st: Statement,
+    signer: &Signer,
+    source: ApprovalSource,
+    publish: bool,
+) -> Result<String, Error> {
     if st.predicate.step != "plan-approval" {
         return Err(Error::new(
             "Person statements are only plan approvals.",
@@ -563,11 +586,13 @@ pub fn append_person_from(
             && same_person(repo, commit)?
             && (!matches!(signer, Signer::Git) || sign::signature_shaped(repo, commit)?)
         {
-            crate::publish(repo, ticket)?;
+            if publish {
+                crate::publish(repo, ticket)?;
+            }
             return Ok(commit.clone());
         }
     }
-    append_actor(repo, ticket, st, signer, "person", Some(source), true)
+    append_actor(repo, ticket, st, signer, "person", Some(source), publish)
 }
 
 fn same_person(repo: &Path, commit: &str) -> Result<bool, Error> {

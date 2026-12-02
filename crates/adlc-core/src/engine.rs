@@ -4965,6 +4965,24 @@ impl Engine {
                     json!(instruction.replacen(RELAY_APPROVAL, NO_APPROVE_ACTION, 1));
             }
         }
+        // A signed plan approval whose push failed: say so, so the agent calls done, which
+        // publishes it again (contract §8, "Plan approval through the prompt").
+        if step == "plan-approval"
+            && st.status == RunStatus::Open
+            && !st.questions.iter().any(|q| q.id.starts_with("approval-"))
+            && st
+                .answers
+                .iter()
+                .any(|a| a.question.starts_with("approval-"))
+            && crate::publication::has_origin(repo).unwrap_or(false)
+            && adlc_evidence::local_refs(&repo.top, &st.run)
+                .is_ok_and(|local| local != st.published_refs)
+        {
+            let instruction = packet["instruction"].as_str().unwrap_or_default();
+            packet["instruction"] = json!(format!(
+                "The owner's plan approval is signed and recorded, but origin has not taken it yet. Do not ask the owner again. Call done: done publishes it again through the run's own publication route. {instruction}"
+            ));
+        }
         // Claude Code's own prompt for owner questions (contract §7.2, "Packet field:
         // `nativeQuestion`"). The hook submits its answers.
         if let Some(ask) =

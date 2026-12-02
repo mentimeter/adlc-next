@@ -408,7 +408,7 @@ pub(crate) fn approve_without_team_review(
     run: &str,
     confirm: &mut dyn Confirm,
 ) -> Result<String, Refusal> {
-    approve_person(repo, run, Source::Terminal, true, confirm)
+    approve_person(repo, run, Source::Terminal, true, confirm).and_then(published)
 }
 
 fn again(source: Source<'_>) -> &'static str {
@@ -479,7 +479,40 @@ pub fn approve_from(
     source: Source<'_>,
     confirm: &mut dyn Confirm,
 ) -> Result<String, Refusal> {
+    approve_person(repo, run, source, false, confirm).and_then(published)
+}
+
+/// A signed plan approval, and the refusal of its publication when origin did not take it.
+/// The approval stays signed and recorded; the next `done` publishes it again.
+pub(crate) struct Signed {
+    pub commit: String,
+    pub unpublished: Option<Refusal>,
+}
+
+/// Signs as [`approve_from`] does, and reports a failed publication apart from the
+/// signature, so the caller can say that the approval is signed.
+pub(crate) fn approve_signed(
+    repo: &Repo,
+    run: &str,
+    source: Source<'_>,
+    confirm: &mut dyn Confirm,
+) -> Result<Signed, Refusal> {
     approve_person(repo, run, source, false, confirm)
+}
+
+/// The commit of a signed approval, or a refusal that says it is signed but not published.
+fn published(signed: Signed) -> Result<String, Refusal> {
+    match signed.unpublished {
+        None => Ok(signed.commit),
+        Some(refusal) => Err(Refusal::new(
+            refusal.code,
+            format!(
+                "The plan approval is signed and recorded in commit {}, but publishing it failed: {}",
+                signed.commit, refusal.message
+            ),
+            "Call done to continue. done publishes the approval again, through the run's own publication route.",
+        )),
+    }
 }
 
 fn approve_person(
@@ -488,7 +521,7 @@ fn approve_person(
     source: Source<'_>,
     skip: bool,
     confirm: &mut dyn Confirm,
-) -> Result<String, Refusal> {
+) -> Result<Signed, Refusal> {
     if !crate::ids::is_ticket_id(run) {
         return Err(Refusal::new(
             "bad-request",
@@ -578,9 +611,12 @@ fn approve_person(
     }
     confirm.before_sign(&st, &id)?;
     let commit =
-        adlc_evidence::append_person_from(&repo.top, run, statement, &signer, source.signed())
+        adlc_evidence::append_person_local(&repo.top, run, statement, &signer, source.signed())
             .map_err(signing::evidence_error)?;
-    crate::publication::remember(repo, &mut st)?;
+    // Publish through the run's own namespace: refs/adlc/*, or the branch mirror when
+    // origin refused refs/adlc/* at start. A failed push leaves the approval signed; the
+    // run's published refs then lag, and the next done publishes again.
+    let unpublished = crate::publication::publish(repo, &mut st).err();
     st.answers.push(Answer {
         reply: None,
         question: id.clone(),
@@ -643,7 +679,10 @@ fn approve_person(
             "Make the approval folder writable, then call next.",
         )
     })?;
-    Ok(commit)
+    Ok(Signed {
+        commit,
+        unpublished,
+    })
 }
 
 fn check_team_review(

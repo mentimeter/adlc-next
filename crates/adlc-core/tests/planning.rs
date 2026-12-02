@@ -4197,3 +4197,115 @@ fn the_owner_stops_the_run_from_the_prompt_only_for_the_recorded_prompt() {
     let reply = model.one(Call::send("next"));
     assert!(reply.get("nativeQuestion").is_none(), "{reply}");
 }
+
+/// A bare origin for `model` that refuses `refused` ref prefixes, and marks the run as one
+/// that publishes to the branch mirror, as `start` does when origin refuses `refs/adlc/*`.
+fn mirror_origin(model: &Model, run: &str, refused: &[&str]) -> std::path::PathBuf {
+    let remote = model.repo.join(".git/mirror-remote.git");
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", model.repo.join("no-global"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    git(
+        &model.repo,
+        &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+    );
+    for prefix in refused {
+        git(&remote, &["config", "--add", "receive.hideRefs", prefix]);
+    }
+    git(
+        &model.repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let mut st: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    st["publication"] = json!("branches");
+    std::fs::write(&path, st.to_string()).unwrap();
+    remote
+}
+
+fn remote_ref(remote: &std::path::Path, name: &str) -> String {
+    let output = std::process::Command::new("git")
+        .current_dir(remote)
+        .args(["for-each-ref", "--format=%(objectname)", name])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+#[test]
+fn a_prompt_approval_lands_on_the_branch_mirror_when_origin_refuses_refs_adlc() {
+    let (model, run, reply) = prompt_approval_model(
+        "prompt-approval-mirror",
+        json!({"promptApproval":"allowed"}),
+    );
+    let remote = mirror_origin(&model, &run, &["refs/adlc/"]);
+    let questions = reply["nativeQuestion"]["args"]["questions"].clone();
+    // The guard lets the exact prompt through and the core records it.
+    model.hook("pre-tool-use", &pre_tool_use("call-1", &questions));
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Approve plan"),
+    ));
+    assert!(
+        context.contains("signed the owner's plan approval"),
+        "{context}"
+    );
+    assert!(!context.contains("publishing it failed"), "{context}");
+    let commit = plan_approved(&model, &run)[0]["commit"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        remote_ref(
+            &remote,
+            &adlc_evidence::mirror_name(&format!("refs/adlc/cert/{run}"))
+        ),
+        commit
+    );
+    assert_eq!(remote_ref(&remote, "refs/adlc/"), "");
+}
+
+#[test]
+fn a_prompt_approval_that_origin_refuses_says_it_is_signed_and_asks_for_done() {
+    let (mut model, run, reply) = prompt_approval_model(
+        "prompt-approval-unpublished",
+        json!({"promptApproval":"allowed"}),
+    );
+    let remote = mirror_origin(&model, &run, &["refs/adlc/", "refs/heads/adlc/"]);
+    let questions = reply["nativeQuestion"]["args"]["questions"].clone();
+    // The guard lets the exact prompt through and the core records it.
+    model.hook("pre-tool-use", &pre_tool_use("call-1", &questions));
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Approve plan"),
+    ));
+    assert!(
+        context.contains("signed the owner's plan approval"),
+        "{context}"
+    );
+    assert!(context.contains("publishing it failed"), "{context}");
+    assert!(context.contains("Call done"), "{context}");
+    assert!(!context.contains("signed nothing"), "{context}");
+    assert_eq!(plan_approved(&model, &run).len(), 1);
+    // next says the truth and offers no new prompt: the approval stands.
+    let reply = model.one(Call::send("next"));
+    assert!(reply.get("nativeQuestion").is_none(), "{reply}");
+    assert!(
+        reply["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("signed and recorded, but origin has not taken it yet"),
+        "{reply}"
+    );
+    assert_eq!(remote_ref(&remote, "refs/heads/adlc/"), "");
+}
