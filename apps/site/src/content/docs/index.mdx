@@ -1,0 +1,31 @@
+---
+title: adlc-next
+description: Takes a code change from request to reviewed pull request.
+template: splash
+hero:
+  tagline: A tool that takes a code change from request to reviewed pull request. The core owns the workflow and every check. Your agent does the work.
+  actions:
+    - text: Try a first change
+      link: /guides/getting-started/
+      icon: right-arrow
+    - text: Read the contract
+      link: /contract/
+      variant: minimal
+---
+
+import { Card, CardGrid } from "@astrojs/starlight/components";
+
+<CardGrid>
+  <Card title="Guides" icon="open-book">
+    Install the binary, set up signing and make a first change. See [how it works](/guides/how-it-works/).
+  </Card>
+  <Card title="Contract" icon="document">
+    The exact rules that the code and the conformance tests follow. See [the contract](/contract/).
+  </Card>
+  <Card title="Lint rules" icon="warning">
+    Every data-only lint rule, one page each, from the rule data. See [the lint rules](/rules/).
+  </Card>
+  <Card title="Decisions" icon="list-format">
+    The design decisions and their reasons. Each page comes from `docs/decisions`.
+  </Card>
+</CardGrid>

@@ -780,7 +780,8 @@ pub(crate) fn required_question_body(
 fn prompt_notices(repo: &Repo, st: &state::RunState) -> Result<String, Refusal> {
     Ok(crate::test_command::notice(repo, st)?
         + &crate::away::notice(st)
-        + &crate::signals::late_signal_notice(repo, st)?)
+        + &crate::signals::late_signal_notice(repo, st)?
+        + &crate::signals::why_person_notice(repo, st)?)
 }
 
 impl Confirm for ChatConfirm<'_> {
@@ -1494,6 +1495,7 @@ pub(crate) fn approve_eval(
 const EXPRESS_BLOCKERS: &[&str] = &[
     "sensitive-code",
     "trust-root-change",
+    "ownership-change",
     "unclear-request",
     "existing-work",
     "existing-test-change",
@@ -1968,6 +1970,7 @@ mod express_tests {
     }
     blocks_signal!(sensitive_code_is_ineligible, "sensitive-code");
     blocks_signal!(trust_root_change_is_ineligible, "trust-root-change");
+    blocks_signal!(ownership_change_is_ineligible, "ownership-change");
     blocks_signal!(unclear_request_is_ineligible, "unclear-request");
     blocks_signal!(existing_work_is_ineligible, "existing-work");
     blocks_signal!(existing_test_change_is_ineligible, "existing-test-change");

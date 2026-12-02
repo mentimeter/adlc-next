@@ -200,32 +200,7 @@ fn run_syntax(
     files: &[String],
     limits: &Limits,
 ) -> Result<command::Ran, PackError> {
-    let started = Instant::now();
-    let mut ran = None;
-    for run in crate::setup::syntax_runs(top, pack, label, syntax, files, limits)? {
-        let left = limits.timeout.saturating_sub(started.elapsed());
-        if ran.is_some() && left.is_zero() {
-            return Ok(command::Ran {
-                exit: Exit::TimedOut,
-                tail: String::new(),
-                took: started.elapsed(),
-            });
-        }
-        let limits = Limits {
-            kind: limits.kind,
-            id: limits.id.clone(),
-            timeout: left,
-            tail_bytes: limits.tail_bytes,
-            log: limits.log.clone(),
-        };
-        let next = command::run_args(&top.join(&run.dir), syntax, &run.files, &limits)
-            .map_err(|error| crate::setup::program(error, Some(pack), label, false))?;
-        if !next.passed() {
-            return Ok(next);
-        }
-        ran = Some(next);
-    }
-    Ok(ran.expect("syntax_runs plans at least one run"))
+    crate::setup::run_planned(top, pack, label, syntax, files, false, limits)
 }
 
 impl CommandRunner<'_> {

@@ -4090,6 +4090,13 @@ impl Engine {
                     " In the pull request description, add a section \"Decided without you\" that lists each decision of the human gate policy and each away answer: {items}."
                 ));
             }
+            // Last, as the block ends the instruction with its own lines.
+            let why = crate::signals::why_person_notice(repo, st).unwrap_or_default();
+            if !why.is_empty() {
+                instruction.push_str(&format!(
+                    " In the pull request description, add this \"Why a person decides\" block:{why}"
+                ));
+            }
         }
         // Plan approval belongs to the owner's exact prompt, not a relay child.
         let can_relay = |q: &Question| !st.eval && !q.id.starts_with("approval-");
@@ -5071,6 +5078,16 @@ fn new_run_dir(common_dir: &Path) -> Result<(String, PathBuf), Refusal> {
 /// the brief line that names the file. Refuses when the base cannot be read.
 fn team_rules_line(top: &Path, state_dir: &Path) -> Result<String, Refusal> {
     let path = adlc_review::rules::write_for_roles(top, state_dir).map_err(|message| {
+        Refusal::new(
+            "state-io",
+            message,
+            "Check that the run base commit is in the repository, then call next again.",
+        )
+    })?;
+    let base = adlc_packs::changes::base(state_dir)
+        .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+    crate::signals::check_rule_packs_at(top, &base)?;
+    adlc_review::external::append_for_roles(top, state_dir, &path).map_err(|message| {
         Refusal::new(
             "state-io",
             message,

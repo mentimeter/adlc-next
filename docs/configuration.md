@@ -124,6 +124,10 @@ You can add paths to the `sensitive-code` and `trust-root-change` signals. You c
 
 The `wide-change` limits can only be lower than the built-in defaults in [contract §5](contract.md#wide-change).
 
+A change to CODEOWNERS files only raises `ownership-change`, not `trust-root-change`. A person approves the plan, and
+the second opinion does not run. To keep the second opinion, add the CODEOWNERS path to `trust-root-change`. See
+[ownership-only changes](contract.md#ownership-only-changes).
+
 ### Model families
 
 Reviewers and `second-opinion` use a model from another **family** than the builder's. The family of a model is the

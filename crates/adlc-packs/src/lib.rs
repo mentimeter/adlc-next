@@ -5,6 +5,7 @@ pub mod changes;
 mod check_files;
 pub mod command;
 pub mod config;
+pub mod external;
 pub mod freeze;
 pub mod manifest;
 pub mod review_rerun;
@@ -160,6 +161,7 @@ impl std::fmt::Display for PackError {
 impl std::error::Error for PackError {}
 pub mod mutation;
 mod setup;
+pub use setup::nested_package_folders;
 
 #[cfg(all(test, unix))]
 #[path = "../tests/support/hostile_config_unit.rs"]
