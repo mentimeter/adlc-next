@@ -323,6 +323,9 @@ pub struct RunState {
     /// The active shared timer for each session, if any.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) turn_wakes: BTreeMap<String, TurnWake>,
+    /// The last nudge that a stop hook sent again, with its run of repeats, by session.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) stop_repeats: BTreeMap<String, (String, u32)>,
     /// Replies saved with their effects, until their log entry is durable.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) pending_turns: BTreeMap<String, Vec<PendingTurn>>,
@@ -1006,6 +1009,7 @@ mod tests {
             ended_turns: BTreeMap::new(),
             turn_epoch: 0,
             turn_wakes: BTreeMap::new(),
+            stop_repeats: BTreeMap::new(),
             pending_turns: BTreeMap::new(),
             signal_base: None,
             minimal_head: None,

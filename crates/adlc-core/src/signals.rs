@@ -1824,6 +1824,84 @@ fn reopens_approval(
     Ok(!late_signals(repo, st, run)?.is_empty())
 }
 
+/// In an open run past `plan-approval`, an approval with a schema 2 digest covers
+/// nothing (contract §4). Then `plan-approval` becomes the open step again, before
+/// the step that was open, and the owner approves again. Returns whether it did.
+pub(crate) fn reopen_for_schema_2_approval(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+) -> Result<bool, Refusal> {
+    if st.status != state::RunStatus::Open || table.index_of("plan-approval").is_none() {
+        return Ok(false);
+    }
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    if load_for_table(&dir, table)?.is_none() {
+        return Ok(false);
+    }
+    let steps = ids(&dir, table)?;
+    if st.open >= steps.len()
+        || steps[st.open] == "plan-approval"
+        || !steps[..st.open].iter().any(|id| id == "plan-approval")
+    {
+        return Ok(false);
+    }
+    if !latest_approval_is_schema_2(repo, st, &dir)? {
+        return Ok(false);
+    }
+    let mut run = if table.signal_driven() {
+        verified(&repo.top, &dir, st, &table.ids())?
+    } else {
+        load_for_table(&dir, table)?.expect("checked above")
+    };
+    let mut queued = run.derived.steps.split_off(st.open);
+    // The approval opens now, so a later reopened approval is not needed.
+    queued.retain(|id| id != "plan-approval");
+    run.derived.steps.push("plan-approval".into());
+    run.derived.steps.extend(queued);
+    save(&dir, &run, st)?;
+    crate::dispatch_state::clear_at_open(&dir, st.open).map_err(failure)?;
+    st.questions.clear();
+    st.waiting_for = state::WaitingFor::Agent;
+    Ok(true)
+}
+
+/// Whether the latest passing plan approval of the run holds a schema 2 digest.
+/// It does when the digest is the schema 2 digest of the current plan, or when
+/// the run's saved request with that digest has no `schema` field.
+fn latest_approval_is_schema_2(repo: &Repo, st: &RunState, dir: &Path) -> Result<bool, Refusal> {
+    let approval = adlc_evidence::read_chain(&repo.top, &st.run)
+        .map_err(|e| Refusal::new("evidence", e.message, e.next))?
+        .into_iter()
+        .rev()
+        .filter_map(|(_, bytes)| serde_json::from_slice::<adlc_evidence::Statement>(&bytes).ok())
+        .find(|statement| {
+            statement.predicate.step == "plan-approval"
+                && statement.predicate.eval == st.eval
+                && statement.predicate.result == adlc_evidence::StepResult::Pass
+        });
+    let Some(approval) = approval else {
+        return Ok(false);
+    };
+    let Some(evidence) = adlc_evidence::approval_evidence(&approval.predicate.evidence) else {
+        return Ok(false);
+    };
+    let digest = evidence.plan;
+    if let Ok(covered) = crate::planning::covered_plan(&repo.top, &st.run)
+        && digest != covered.hash()
+        && digest == covered.hash_v2()
+    {
+        return Ok(true);
+    }
+    let Some(suffix) = digest.get(7..19) else {
+        return Ok(false);
+    };
+    let request = std::fs::read(dir.join("approvals").join(format!("{suffix}.json")))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    Ok(request.is_some_and(|request| request.get("schema").is_none() && request["hash"] == digest))
+}
+
 /// The run's signals that need approval and that the latest passing plan
 /// approval does not record. Without a passing approval there are none.
 pub(crate) fn late_signals(
@@ -2291,14 +2369,12 @@ pub(crate) fn after_with_eval(
     run.derived.size = derived.size;
     // The gate recomputes signals and unions them with statement signals. Ticket
     // fields describe planning; live requirements stay in signals.json after it.
-    // A later approval must not refresh a ticket already used by checked steps.
+    // A later approval must not refresh a ticket already used by checked steps,
+    // nor a reopened approval the ticket that the first approval sealed.
     let initial_approval = step == "plan-approval"
-        && !run
-            .derived
-            .steps
-            .iter()
-            .take(st.open)
-            .any(|step| crate::statements::checked(step) || step == "minimal");
+        && !run.derived.steps.iter().take(st.open).any(|step| {
+            crate::statements::checked(step) || matches!(step.as_str(), "minimal" | "plan-approval")
+        });
     if matches!(step, "plan" | "questions") || initial_approval {
         let verified = if editable {
             adlc_packs::freeze::accept_planner_ticket(&repo.top, &st.run, &dir)

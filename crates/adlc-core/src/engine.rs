@@ -895,6 +895,13 @@ impl Engine {
             st.include_session(&repo.common_dir, &session);
             st.session.clone_from(&session);
         }
+        // A schema 2 approval covers nothing in an open run (contract §4).
+        let reopened = matches!(op, "next" | "done" | "status")
+            && crate::signals::reopen_for_schema_2_approval(&repo, &mut st, &self.table)
+                .map_err(logged)?;
+        if reopened && op == "status" {
+            self.probe(&mut st, &repo);
+        }
         let refresh_approval = matches!(op, "next" | "done")
             && !st
                 .questions
@@ -1949,6 +1956,7 @@ impl Engine {
                 ended_turns: BTreeMap::new(),
                 turn_epoch: 0,
                 turn_wakes: BTreeMap::new(),
+                stop_repeats: BTreeMap::new(),
                 pending_turns: BTreeMap::new(),
                 signal_base: None,
                 minimal_head: None,
