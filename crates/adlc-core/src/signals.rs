@@ -1726,7 +1726,20 @@ pub(crate) fn start(
     // A provider route wins. Without one, the harness answers when the adapter can dispatch it.
     let harness = harness.filter(|_| route.is_none());
     if route.is_none() && harness.is_none() {
-        adlc_signals::without_judge(&st.request, &mut request);
+        let scope = if request
+            .undecided
+            .iter()
+            .any(|u| u.id == SignalId::OutsideDependency)
+        {
+            scope_facts(
+                &repo.top,
+                &st.request,
+                branch.as_ref().map(|(diff, _)| diff),
+            )
+        } else {
+            adlc_signals::ScopeFacts::Read(vec![])
+        };
+        adlc_signals::without_judge(&st.request, &mut request, &scope);
     }
     let start_judge = (judge_request || judge_diff)
         .then(|| match (&route, harness) {
@@ -1816,6 +1829,103 @@ pub(crate) fn start(
     }
     crate::publication::publish(repo, st)?;
     Ok(notice)
+}
+
+/// The most files and bytes that the no-judge scope read takes. A larger scope fails closed.
+const SCOPE_FILES: usize = 2000;
+const SCOPE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Reads the code facts in a change's scope for the request judgment without a judge (§5,
+/// "`outside-dependency`"). The scope is each path that the request names and that exists, and the changed
+/// files of existing work. A named folder holds its tracked and untracked files that git does not ignore.
+/// Any read failure, a symbolic link or a scope over the limits makes the scope unreadable, so the signal
+/// is added.
+fn scope_facts(top: &Path, request: &str, existing: Option<&Diff>) -> adlc_signals::ScopeFacts {
+    use adlc_signals::ScopeFacts;
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut bytes = 0u64;
+    let mut take = |path: String, text: String| -> Result<(), String> {
+        bytes += text.len() as u64;
+        if files.len() >= SCOPE_FILES || bytes > SCOPE_BYTES {
+            return Err(format!(
+                "the scope holds more than {SCOPE_FILES} files or {SCOPE_BYTES} bytes"
+            ));
+        }
+        if !files.iter().any(|(p, _)| *p == path) {
+            files.push((path, text));
+        }
+        Ok(())
+    };
+    let read = |path: &str| -> Result<String, String> {
+        let full = top.join(path);
+        let meta = std::fs::symlink_metadata(&full).map_err(|e| format!("{path}: {e}"))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("{path} is a symbolic link"));
+        }
+        if !meta.is_file() {
+            return Err(format!("{path} is not a regular file"));
+        }
+        if meta.len() > SCOPE_BYTES {
+            return Err(format!("{path} is larger than {SCOPE_BYTES} bytes"));
+        }
+        std::fs::read(&full)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .map_err(|e| format!("{path}: {e}"))
+    };
+    let mut collect = || -> Result<(), String> {
+        for file in existing
+            .map(|diff| diff.files.as_slice())
+            .unwrap_or_default()
+        {
+            if file.binary || adlc_signals::ignored(&file.path) {
+                continue;
+            }
+            if let Some(text) = &file.new {
+                take(file.path.clone(), text.clone())?;
+            }
+        }
+        for path in adlc_signals::request_paths(request) {
+            let meta = match std::fs::symlink_metadata(top.join(&path)) {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                // A word such as `a.b/c` can name no path at all on some systems.
+                Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => continue,
+                Err(e) => return Err(format!("{path}: {e}")),
+            };
+            if !meta.is_dir() {
+                take(path.clone(), read(&path)?)?;
+                continue;
+            }
+            let mut command = adlc_evidence::git_read_command(top).map_err(|e| e.message)?;
+            command.args([
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "--",
+                &path,
+            ]);
+            let out = adlc_evidence::git_output(&mut command, &[])
+                .map_err(|e| format!("git ls-files {path}: {e}"))?;
+            if !out.status.success() {
+                return Err(format!("{path}: {}", git_stderr("ls-files", &out.stderr)));
+            }
+            for listed in out.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+                let listed = std::str::from_utf8(listed)
+                    .map_err(|_| format!("{path} holds a path that is not UTF-8"))?;
+                if adlc_signals::ignored(listed) {
+                    continue;
+                }
+                take(listed.to_string(), read(listed)?)?;
+            }
+        }
+        Ok(())
+    };
+    match collect() {
+        Ok(()) => ScopeFacts::Read(files),
+        Err(cause) => ScopeFacts::Unreadable(cause),
+    }
 }
 
 /// Names the local tracking ref of origin's default branch that `base_ref`

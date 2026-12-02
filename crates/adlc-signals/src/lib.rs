@@ -27,9 +27,9 @@ pub use diff::{
 };
 pub use rules::{Removed, RemovedName, code_file, definitions, removed, test_like};
 pub use rules::{
-    config_unavailable, dependency_only, diff_rules, done_when_list, ignored, manifest_dirs,
-    paths_raising, plan_rules, planner_signals, request_rules, spec_path_signals, wide_change,
-    without_judge,
+    ScopeFacts, config_unavailable, dependency_only, diff_rules, done_when_list, ignored,
+    manifest_dirs, paths_raising, plan_rules, planner_signals, request_paths, request_rules,
+    spec_path_signals, wide_change, without_judge,
 };
 use serde::{Deserialize, Serialize};
 

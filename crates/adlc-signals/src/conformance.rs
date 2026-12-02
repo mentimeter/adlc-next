@@ -136,7 +136,18 @@ pub fn rules_reply(v: &Value) -> Value {
         }
     };
     if v["judgeRoute"] == "none" {
-        without_judge(request, &mut outcome);
+        let scope = match v["scopeUnreadable"].as_str() {
+            Some(cause) => ScopeFacts::Unreadable(cause.into()),
+            None => ScopeFacts::Read(
+                v["scopeFiles"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(path, text)| (path.clone(), text.as_str().unwrap_or("").into()))
+                    .collect(),
+            ),
+        };
+        without_judge(request, &mut outcome, &scope);
     }
     let mut signals = SignalSet::default();
     signals.merge(outcome.raised);
