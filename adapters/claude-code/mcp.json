@@ -1,5 +1,10 @@
 {
   "mcpServers": {
-    "adlc-next": { "type": "stdio", "command": "adlc-next", "args": ["mcp"] }
+    "adlc-next": {
+      "type": "stdio",
+      "command": "adlc-next",
+      "args": ["mcp"],
+      "env": { "ADLC_NEXT_HARNESS": "claude-code" }
+    }
   }
 }

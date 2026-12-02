@@ -1365,16 +1365,25 @@ fn mcp_stdio() -> i32 {
         );
         return 2;
     };
+    // The server serves only Claude Code, whose server entry sets the harness.
+    let harness = std::env::var(crate::claude_code::HARNESS_ENV).ok();
+    if let Err(refusal) = crate::claude_mcp::check_harness(harness.as_deref()) {
+        eprintln!("adlc-next: {} {}", refusal.message, refusal.next);
+        return 2;
+    }
     let mut call = |request: &Value| -> Value {
         let session = request["session"].as_str().unwrap_or_default();
-        let checked = crate::launch_env::check(
-            crate::git::discover(&cwd)
-                .ok()
-                .map(|repo| repo.common_dir)
-                .as_deref(),
-            session,
-            std::env::var_os(crate::grant::VARIABLE).as_deref(),
-            crate::eval::process_env().as_deref(),
+        let common_dir = crate::git::discover(&cwd).ok().map(|repo| repo.common_dir);
+        // Each call needs the session-start record of its session, then the launch check.
+        let checked = crate::launch_env::require_record(common_dir.as_deref(), session).and_then(
+            |recorded| {
+                crate::launch_env::check(
+                    common_dir.as_deref(),
+                    &recorded,
+                    std::env::var_os(crate::grant::VARIABLE).as_deref(),
+                    crate::eval::process_env().as_deref(),
+                )
+            },
         );
         let engine = checked
             .and_then(|()| crate::eval::EvalMode::from_env(&cwd))

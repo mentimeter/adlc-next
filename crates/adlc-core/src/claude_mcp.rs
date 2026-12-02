@@ -98,6 +98,27 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
     Ok(request)
 }
 
+/// Refuses to serve unless `ADLC_NEXT_HARNESS` is `claude-code`. The adapter's server entry
+/// sets it, so another client that starts the server by hand gets a clear refusal.
+pub fn check_harness(harness: Option<&str>) -> Result<(), Refusal> {
+    if harness == Some(crate::claude_code::HARNESS) {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        "usage",
+        format!(
+            "adlc-next mcp serves only Claude Code, but {} is {}.",
+            crate::claude_code::HARNESS_ENV,
+            harness.map_or("unset".to_string(), |value| format!("`{value}`"))
+        ),
+        format!(
+            "Run adlc-next enable, which adds the server with {}={}, then restart Claude Code.",
+            crate::claude_code::HARNESS_ENV,
+            crate::claude_code::HARNESS
+        ),
+    ))
+}
+
 fn result(id: &Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
@@ -316,6 +337,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(unknown["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn the_server_serves_only_claude_code() {
+        assert!(check_harness(Some("claude-code")).is_ok());
+        for harness in [None, Some(""), Some("opencode")] {
+            let refusal = check_harness(harness).unwrap_err();
+            assert!(
+                refusal.message.contains("serves only Claude Code"),
+                "{harness:?}"
+            );
+            assert!(refusal.next.contains("adlc-next enable"), "{harness:?}");
+        }
     }
 
     #[test]

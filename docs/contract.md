@@ -3179,6 +3179,7 @@ place of `$HOME/.claude`. The rules for a settings file:
 The user's Claude Code config file is `.claude.json` in `CLAUDE_CONFIG_DIR`, or in the home folder. The adapter's
 MCP server is the `adlc-next` entry of [mcp.json](../adapters/claude-code/mcp.json). The rules for the config file:
 
+- The entry runs `adlc-next mcp` with `ADLC_NEXT_HARNESS=claude-code` in its `env`.
 - Enable adds the entry under `mcpServers` only when no server has the name `adlc-next`. A server of that name that
   differs is the user's, and stays.
 - Removal removes the entry only when it is exactly the adapter's entry. It also removes `mcpServers` when that
@@ -7718,9 +7719,12 @@ or an ancestor, as for any child session.
 
 #### The `adlc_next` MCP tool
 
-`adlc-next enable` adds an MCP server named `adlc-next` to Claude Code. Claude Code starts it as `adlc-next mcp`. The
-server speaks JSON-RPC over stdio and offers one tool, `adlc_next`. Claude Code names the tool
-`mcp__adlc-next__adlc_next`.
+`adlc-next enable` adds an MCP server named `adlc-next` to Claude Code. Claude Code starts it as `adlc-next mcp`, with
+`ADLC_NEXT_HARNESS=claude-code` from the server entry. The server speaks JSON-RPC over stdio and offers one tool,
+`adlc_next`. Claude Code names the tool `mcp__adlc-next__adlc_next`.
+
+The server refuses to start when `ADLC_NEXT_HARNESS` is not `claude-code`. It prints the reason and exits 2. The next
+action is to run `adlc-next enable` and restart Claude Code.
 
 The tool takes these text fields, and no others:
 
@@ -7750,10 +7754,17 @@ tool:
 The server checks the arguments again. An input that the hook would deny gets a `bad-request` refusal as an error
 result, and no core request.
 
+Each call needs a session-start record (see "The launch environment under Claude Code"):
+
+- The record of the session that the call names covers the call.
+- A subagent's child session `<session_id>:<agent_id>` has no record of its own. The record of `<session_id>` covers
+  it.
+- Without a covering record, or with an unusable one, the server replies with a `launch-environment` refusal, and no
+  verb runs.
+
 The server runs in Claude Code's environment, and an agent can add an `env` entry to the server's config. So for each
-call, the server applies the check of "The launch environment under Claude Code" to the session that the call names,
-before it reads a grant or an eval config. A failed check replies with the `launch-environment` refusal, and no verb
-runs.
+call, the server applies the check of "The launch environment under Claude Code" with the covering record, before it
+reads a grant or an eval config. A failed check replies with the `launch-environment` refusal, and no verb runs.
 
 The guard denies an agent command that runs `adlc-next mcp`, in the shell or in inline code. From a tool call, its
 requests could name any session. The denial says "`adlc-next mcp` is the MCP server that Claude Code starts, not an
@@ -8082,9 +8093,31 @@ The files are:
 - Claude Code settings, `settings.json` and `settings.local.json` in a `.claude` folder. Their `env` key sets the launch
   environment.
 
-The denial says "The launch environment is set only by the person who starts the harness." Other writes to these
-files stay allowed. The `claude-code.launch-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) pin these
+The denial says "The launch environment is set only by the person who starts the harness." Other writes to the shell
+files stay allowed. Writes to Claude Code's config files are denied by "Claude Code's config files" below. The `claude-code.launch-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) pin these
 rules.
+
+#### Claude Code's config files
+
+With or without an open run, the guard denies a tool call that names a write to a file that sets Claude Code's hooks,
+MCP servers or launch environment. An agent could otherwise rewire the hooks or the `adlc-next` MCP server. The files
+are:
+
+- each settings file that doctor reads: the user's `settings.json`, the project's `.claude/settings.json` and
+  `.claude/settings.local.json`, and the managed settings file;
+- `.claude/settings.local.json` in the home folder;
+- `.claude.json` in `CLAUDE_CONFIG_DIR` and in the home folder;
+- `.mcp.json` in the repository root and in `CLAUDE_PROJECT_DIR`.
+
+- The guard reads a write as it reads a write to the personal settings file. File tools name their target. In a shell
+  command, a redirect, a copy, a move, a link or a removal names it. A removal of a folder that holds one of the files
+  counts too.
+- Reads stay allowed. A `settings.json` outside a `.claude` folder stays writable.
+- The denial says "Agents must not write Claude Code's settings or MCP server config." Its next action asks the person
+  to change the file outside the agent.
+- In a step whose write scope also denies the call, the step's reason comes first.
+
+The `claude-code.config-write-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) pin this rule.
 
 #### Stopping a run and the dashboard
 

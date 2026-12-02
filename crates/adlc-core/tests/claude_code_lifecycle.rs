@@ -157,7 +157,7 @@ fn enable_adds_the_mcp_server_and_disable_removes_only_it() {
     assert_eq!(merged["mcpServers"]["mine"], mine["mcpServers"]["mine"]);
     assert_eq!(
         merged["mcpServers"]["adlc-next"],
-        json!({"type": "stdio", "command": "adlc-next", "args": ["mcp"]})
+        json!({"type": "stdio", "command": "adlc-next", "args": ["mcp"], "env": {"ADLC_NEXT_HARNESS": "claude-code"}})
     );
     let backup = bed.home.join(".claude.json.adlc-next.bak");
     assert_eq!(Bed::read(&backup), mine);

@@ -1405,6 +1405,19 @@ impl Engine {
             }
             None => {}
         }
+        let project = std::env::var_os("CLAUDE_PROJECT_DIR").map(std::path::PathBuf::from);
+        let projects: Vec<&std::path::Path> = std::iter::once(repo.top.as_path())
+            .chain(project.as_deref().filter(|dir| dir.is_absolute()))
+            .collect();
+        let claude_files =
+            crate::launch_env::claude_config_files(|name| std::env::var(name).ok(), &projects);
+        if let Some(denial) =
+            crate::launch_env::claude_config_write_denial(&repo.top, &claude_files, tool, args)
+        {
+            let mut reply = denial.to_json();
+            reply["ok"] = json!(true);
+            return Ok(reply);
+        }
         let main_tree = repo
             .common_dir
             .file_name()

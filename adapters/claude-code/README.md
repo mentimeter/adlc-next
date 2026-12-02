@@ -74,6 +74,10 @@ The agent runs the verbs `start`, `next`, `done`, `answer`, `status` and `why` t
   `update`, and a call that names another session.
 - The server checks a launch grant or eval mode against what Claude Code started with, as the command line does.
 - An agent command that starts `adlc-next mcp` itself is denied.
+- The server starts only with `ADLC_NEXT_HARNESS=claude-code`, which the server entry sets. Each call needs the
+  session-start record of its session, or of the parent session for a subagent.
+- The agent cannot write Claude Code's settings files, `.claude.json` or a project `.mcp.json`, with or without a run.
+  Change them yourself, then restart Claude Code.
 
 Without the tool, the agent runs the same verbs in the shell. The core treats a plain `adlc-next <verb>` command, with
 plain or single-quoted words only, as the agent's tool call. Other shell forms stay under the shell guard.

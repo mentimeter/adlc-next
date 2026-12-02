@@ -701,7 +701,7 @@ mod tests {
         assert_eq!(name, crate::claude_code::MCP_SERVER);
         assert_eq!(
             server,
-            json!({"type": "stdio", "command": "adlc-next", "args": ["mcp"]})
+            json!({"type": "stdio", "command": "adlc-next", "args": ["mcp"], "env": {"ADLC_NEXT_HARNESS": "claude-code"}})
         );
         let mut config = json!({"numStartups": 3, "mcpServers": {"mine": {"command": "mine"}}});
         let before = config.clone();

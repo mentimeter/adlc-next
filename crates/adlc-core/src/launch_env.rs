@@ -119,6 +119,106 @@ fn read_record(common_dir: &Path, session: &str) -> Result<Option<Value>, String
     Ok(Some(record))
 }
 
+/// The session whose session-start record covers a call of `adlc-next mcp` for `session`,
+/// or a refusal. The record is the proof that Claude Code started that session with the hooks
+/// in place. A subagent's child session `<session_id>:<agent_id>` has no record of its own: the
+/// record of `<session_id>` covers it, because the subagent runs in that Claude Code process.
+pub fn require_record(common_dir: Option<&Path>, session: &str) -> Result<String, Refusal> {
+    let refuse = |why: String| {
+        Refusal::new(
+            "launch-environment",
+            format!(
+                "The adlc_next tool runs only for a Claude Code session that the session-start hook recorded. {why}"
+            ),
+            "Check that `session` is the id that the adlc-next session context names. If it is, ask the person to run adlc-next doctor and restart Claude Code.",
+        )
+    };
+    let Some(common_dir) = common_dir else {
+        return Err(refuse(
+            "There is no Git repository here, so no session-start record can exist.".into(),
+        ));
+    };
+    let parent = session
+        .rsplit_once(':')
+        .map(|(parent, _)| parent)
+        .filter(|parent| !parent.is_empty());
+    for candidate in std::iter::once(session).chain(parent) {
+        match read_record(common_dir, candidate) {
+            Ok(Some(_)) => return Ok(candidate.to_string()),
+            Ok(None) => {}
+            Err(error) => {
+                return Err(refuse(format!(
+                    "The session-start record of session `{candidate}` is unusable: {error}."
+                )));
+            }
+        }
+    }
+    Err(refuse(format!(
+        "The session-start hook did not record session `{session}`."
+    )))
+}
+
+/// The Claude Code files that set its hooks, its MCP servers and its launch environment:
+/// every settings file, `.claude.json` in `CLAUDE_CONFIG_DIR` and in the home folder, and
+/// `.mcp.json` of each project folder.
+pub fn claude_config_files(
+    get: impl Fn(&str) -> Option<String>,
+    projects: &[&Path],
+) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for project in projects {
+        files.extend(crate::claude_code::settings_files(&get, Some(project)));
+        files.push(project.join(".mcp.json"));
+    }
+    if projects.is_empty() {
+        files.extend(crate::claude_code::settings_files(&get, None));
+    }
+    let user = |name: &str| {
+        get(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    for dir in [
+        user("CLAUDE_CONFIG_DIR"),
+        user("HOME").or_else(|| user("USERPROFILE")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        files.push(dir.join(".claude.json"));
+        files.push(dir.join(".claude").join("settings.local.json"));
+    }
+    let mut unique = Vec::new();
+    for file in files {
+        if file.is_absolute() && !unique.contains(&file) {
+            unique.push(file);
+        }
+    }
+    unique
+}
+
+/// Denies a tool call that names a write to a Claude Code config file, with or without an
+/// open run. An agent could otherwise rewire the hooks or the `adlc-next` MCP server.
+pub(crate) fn claude_config_write_denial(
+    root: &Path,
+    files: &[PathBuf],
+    tool: &str,
+    args: &Value,
+) -> Option<Decision> {
+    files
+        .iter()
+        .any(|file| {
+            matches!(
+                adlc_paths::decide::protected_file_write(root, file, tool, args),
+                Some(adlc_paths::decide::ProtectedWrite::Named)
+            )
+        })
+        .then(|| Decision::Deny {
+            reason: "Agents must not write Claude Code's settings or MCP server config. These files set the hooks and the adlc-next MCP server that guard the session.".into(),
+            next: "Leave the file as it is. Ask the person to change it outside the agent, then restart Claude Code.".into(),
+        })
+}
+
 /// The shell environment file that the session-start hook of `session` recorded.
 pub(crate) fn recorded_env_file(common_dir: &Path, session: &str) -> Option<PathBuf> {
     read_record(common_dir, session)
@@ -622,6 +722,85 @@ mod tests {
         ] {
             assert!(
                 startup_write_denial(root, tool, &args, &env_files).is_none(),
+                "{tool} {args}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tool_call_needs_the_record_of_its_session_or_of_its_parent() {
+        let dir = temp_dir("launch-require");
+        let refusal = require_record(Some(&*dir), "s-1").unwrap_err();
+        assert_eq!(refusal.code, "launch-environment");
+        assert!(refusal.message.contains("did not record session `s-1`"));
+        assert!(require_record(None, "s-1").is_err());
+        record(&dir, "s-1", &launch(None, None)).unwrap();
+        assert_eq!(require_record(Some(&*dir), "s-1").unwrap(), "s-1");
+        // A subagent's child session is covered by the record of its session.
+        assert_eq!(require_record(Some(&*dir), "s-1:a-1").unwrap(), "s-1");
+        assert!(require_record(Some(&*dir), "s-2:a-1").is_err());
+        assert!(require_record(Some(&*dir), ":a-1").is_err());
+        // An unusable record refuses rather than falling back.
+        std::fs::write(record_file(&dir, "s-3:a-1"), "not json").unwrap();
+        record(&dir, "s-3", &launch(None, None)).unwrap();
+        assert!(
+            require_record(Some(&*dir), "s-3:a-1")
+                .unwrap_err()
+                .message
+                .contains("unusable")
+        );
+    }
+
+    #[test]
+    fn claude_code_config_files_cover_every_level_and_the_mcp_config() {
+        let env = |name: &str| match name {
+            "HOME" => Some("/home/u".to_string()),
+            "CLAUDE_CONFIG_DIR" => Some("/cfg/claude".to_string()),
+            _ => None,
+        };
+        let files = claude_config_files(env, &[Path::new("/work/repo")]);
+        for file in [
+            "/cfg/claude/settings.json",
+            "/cfg/claude/.claude.json",
+            "/home/u/.claude.json",
+            "/home/u/.claude/settings.local.json",
+            "/work/repo/.claude/settings.json",
+            "/work/repo/.claude/settings.local.json",
+            "/work/repo/.mcp.json",
+        ] {
+            assert!(files.contains(&PathBuf::from(file)), "{file}: {files:?}");
+        }
+        let root = Path::new("/work/repo");
+        for (tool, args) in [
+            (
+                "write",
+                json!({"filePath": "/work/repo/.mcp.json", "content": "{}"}),
+            ),
+            ("edit", json!({"filePath": "/home/u/.claude.json"})),
+            (
+                "bash",
+                json!({"command": "echo '{}' > .claude/settings.local.json"}),
+            ),
+            (
+                "bash",
+                json!({"command": "cp /tmp/x /cfg/claude/settings.json"}),
+            ),
+        ] {
+            assert!(
+                claude_config_write_denial(root, &files, tool, &args).is_some(),
+                "{tool} {args}"
+            );
+        }
+        for (tool, args) in [
+            ("read", json!({"filePath": "/work/repo/.mcp.json"})),
+            ("bash", json!({"command": "cat .claude/settings.json"})),
+            (
+                "write",
+                json!({"filePath": "/work/repo/notes/settings.json", "content": "{}"}),
+            ),
+        ] {
+            assert!(
+                claude_config_write_denial(root, &files, tool, &args).is_none(),
                 "{tool} {args}"
             );
         }

@@ -227,6 +227,8 @@ fn mcp_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
         .arg("mcp")
         .current_dir(cwd)
         .env("CLAUDE_PROJECT_DIR", cwd)
+        // The adapter's server entry sets the harness.
+        .env("ADLC_NEXT_HARNESS", "claude-code")
         // What Claude Code itself was started with, or what an `env` entry of the server adds.
         .envs(step_env(step, cwd))
         .stdin(Stdio::piped())
@@ -247,6 +249,21 @@ fn mcp_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
     let _ = writer.join();
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let expect = &step["expect"];
+    if expect.get("exitIncludes").is_some() {
+        // The server must refuse to start, and say why.
+        if output.status.success() || !stdout.trim().is_empty() {
+            return Err(format!(
+                "the server should refuse to start, but exited with {} and printed {stdout:?}",
+                output.status
+            ));
+        }
+        return includes(
+            &String::from_utf8_lossy(&output.stderr),
+            expect,
+            "exitIncludes",
+        );
+    }
     let call = stdout
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
