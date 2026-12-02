@@ -1081,7 +1081,7 @@ pub const SPECS: &[Spec] = &[
         file: "packs/test-results.jsonl",
         id_prefix: "test-results.",
         fields: &[
-            req("format", Ty::OneOf(&["junit", "tap"])),
+            req("format", Ty::OneOf(&["junit", "tap", "libtest-json"])),
             req("frozen", Ty::StrList),
             // The lines of the results file. Absent: the command wrote no file.
             opt("results", Ty::StrList),

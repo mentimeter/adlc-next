@@ -48,7 +48,8 @@ Commit the file before you start a run.
   [The contract](contract.md#repository-test-settings) has the exact rule.
 - The core runs commands without a shell. Shell characters such as `|`, `&`, `;` and `>` are refused.
 - `test.results` is optional. It turns on per-test results for a shipped pack, for example
-  `"results": { "typescript": "junit" }`. The test command then writes JUnit XML to the file that
+  `"results": { "typescript": "junit" }`. The value is `"junit"`, `"tap"` or `"libtest-json"`. The test command then
+  writes results in that format to the file that
   `ADLC_NEXT_TEST_RESULTS` names, and `build` refuses when a frozen test has no passing case there. Without the
   setting, `build` trusts the exit code only. Each pack README shows a reporter setup, and
   [the contract](contract.md#per-test-results-at-build) has the exact rule.

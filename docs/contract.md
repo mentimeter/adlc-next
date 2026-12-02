@@ -10948,8 +10948,8 @@ The manifest:
 #### Test files and results
 
 - `test.command` is `null` in the shipped pack. The repository sets it.
-- `test.results` names the per-test result format: `junit`, `tap` or `null`. The core reads JUnit XML. It cannot
-  read TAP yet, so a frozen test whose pack names `tap` refuses `build`.
+- `test.results` names the per-test result format: `junit`, `tap`, `libtest-json` or `null`. The core reads all
+  three formats.
 - `testFiles` also names JavaScript tests, so they count for `test-first`. The pack's `files` stay TypeScript. A
   JavaScript-only project therefore runs no TypeScript checks at `static-checks`.
 - `testFocusSkipMarkers` is an optional list of nonempty literal strings. It is empty by default. The core checks
@@ -11013,15 +11013,50 @@ A repository opts in, per pack, with `test.results` in `.adlc/config.json`:
 { "test": { "command": "pnpm test:ci", "results": { "typescript": "junit" } } }
 ```
 
-- `test.results` is an object. Each key is the id of a shipped pack. Each value is `"junit"`, the only format the core
-  reads.
+- `test.results` is an object. Each key is the id of a shipped pack. Each value is `"junit"`, `"tap"` or
+  `"libtest-json"`, the formats the core reads.
 - The format replaces the pack's own `test.results` for that pack. A pack that the setting does not name keeps its
   own value.
 - The setting is part of `.adlc/config.json`, so the config freeze covers it. The core refuses an unknown pack id,
   another value, or a value that is not an object, and names the key.
-- The test command writes JUnit XML to the file that `ADLC_NEXT_TEST_RESULTS` names. Build fails closed. When the
+- The test command writes results in that format to the file that `ADLC_NEXT_TEST_RESULTS` names. Build fails closed. When the
   file is missing or empty, no case names a frozen test, so `build` refuses.
 - Without the setting, the default stays exit codes only.
+
+The core reads TAP (version 13 or 14) like this:
+
+| Part | Meaning |
+| --- | --- |
+| `ok` point | One test case that passed |
+| `not ok` point | One test case that did not pass |
+| `# SKIP`, `# SKIPPED` or `# TODO` directive | The case was skipped |
+| `file` or `location` key in the YAML block of a point | A path of the case, first. `file://` and a trailing `:line:column` are removed |
+| Description of the point | The next path of the case |
+| `# Subtest:` name that encloses the point | More paths of the case, inner subtest first |
+
+TAP has no file field, so a path comes from these parts only. `build` refuses TAP with no `TAP version 13` or
+`TAP version 14` line, a `Bail out!` line, a level of test points with no plan line, and a plan whose count differs
+from the points of its level. A nested point is a case, and so is the point of its parent.
+
+The core reads libtest JSON, one JSON object on each line, like this:
+
+| Part | Meaning |
+| --- | --- |
+| `test` event `ok` | One test case that passed |
+| `test` event `ignored` | The case was skipped |
+| Any other `test` event, such as `failed` or `timeout` | The case did not pass |
+| `file` or `source_path` of the event | The paths of the case, in this order |
+
+`build` refuses a line that is not JSON, a `test` event outside a suite, a test that starts and does not end, a suite
+that does not end, and a suite that ends another count of tests than its `test_count`.
+
+Libtest JSON applies only when the repository can run it:
+
+- Stable `cargo test` accepts `--format json` only with `-Z unstable-options`. That needs a nightly toolchain, or
+  `RUSTC_BOOTSTRAP=1`.
+- Libtest names the test, not its source file. The test command must add a `file` field to each `test` event, with the
+  path of the test file from the repository top. Without it, no case names a frozen test, so `build` refuses.
+- The command writes only the JSON lines to the results file. Other output, such as the `running` lines, refuses.
 
 A TypeScript command can use the vitest or jest JUnit reporter with that file as its output. A Rust command can run
 `cargo nextest run` and copy its JUnit output to that file. Nextest names the test binary, not the file. So the command

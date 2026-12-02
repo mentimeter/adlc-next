@@ -74,7 +74,7 @@
       "required": ["command", "results"],
       "properties": {
         "command": { "type": "null" },
-        "results": { "enum": [null, "junit", "tap"] }
+        "results": { "enum": [null, "junit", "tap", "libtest-json"] }
       }
     },
     "staticChecks": {
