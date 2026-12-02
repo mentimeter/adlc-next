@@ -271,7 +271,7 @@ fn request(work: &Work, deadline: Duration, reserve: Duration) -> Value {
         .collect::<Vec<_>>();
     #[allow(unused_mut)]
     let mut request = json!({
-        "version": crate::BINARY_VERSION,
+        "version": crate::binary_version(),
         "deadlineMs": deadline.as_millis() as u64,
         "reserveMs": reserve.as_millis() as u64,
         "groups": groups,
@@ -295,7 +295,7 @@ fn strings(value: &Value) -> Option<Vec<String>> {
 fn parse(input: &[u8], top: PathBuf) -> Result<(Work, Duration, Duration), PackError> {
     let bad = || worker_error("The lint worker received an unreadable request.");
     let request: Value = serde_json::from_slice(input).map_err(|_| bad())?;
-    if request["version"] != crate::BINARY_VERSION {
+    if request["version"] != crate::binary_version() {
         return Err(worker_error(
             "The lint worker is a different adlc-next version from the core that started it.",
         ));
