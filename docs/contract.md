@@ -9991,13 +9991,15 @@ A command list is a shell line whose commands are joined by `&&`, `||`, `;` or l
 command list as a whole, it judges each part on its own. The line then passes when every part passes alone.
 
 Each part must also be a read in the planning steps: a program from the read-only list, a read form or a proven
-read ("Planning steps", "Read-only substitutions and loops"). Such parts cannot change what the decision on a later
-part reads, such as a link, a folder, the working folder or a variable. `printf -v` is not such a read.
+read ("Planning steps", "Read-only substitutions and loops"). The part also writes nothing, not even through a
+redirect. Such parts cannot change what the decision on a later part reads, such as a file, a link, a folder, the
+working folder or a variable. `printf -v` is not such a read.
 
 A part of any other kind keeps the rule for the whole line. So do these lines:
 
 - a line with `$`, a backtick, a backslash, parentheses, braces, a comment, a here-document or a background job
   (`&`);
+- a line with more than 32 parts;
 - a line with a signing command or an update of the core anywhere in it. Its denial stays;
 - a line with a scoped commit form. A scoped commit runs alone, and the denial names the accepted form.
 

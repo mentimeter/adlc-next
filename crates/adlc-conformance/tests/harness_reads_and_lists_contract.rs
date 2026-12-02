@@ -64,6 +64,8 @@ fn contract_states_command_lists_and_the_new_read_forms() {
         "it judges each part on its own. The line then passes when every part passes alone.",
         "a line with a scoped commit form. A scoped commit runs alone",
         "A part of any other kind keeps the rule for the whole line.",
+        "The part also writes nothing, not even through a redirect.",
+        "a line with more than 32 parts;",
         "a background job",
         "a line with a signing command or an update of the core anywhere in it.",
     ] {
@@ -119,6 +121,8 @@ fn vectors_pin_each_new_rule() {
         "tool-before.plan-command-list-substitution-denied",
         "tool-before.questions-command-list-signing-denied",
         "tool-before.questions-command-list-printf-assign-denied",
+        "tool-before.questions-command-list-module-then-json-tool-denied",
+        "tool-before.plan-command-list-redirect-part-denied",
         "tool-before.questions-printf-assign-denied",
         "tool-before.read-form-json-tool-bare-extension-package-denied",
         "tool-before.build-send-message-signing-text-denied",

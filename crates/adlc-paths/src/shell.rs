@@ -8477,7 +8477,34 @@ pub(crate) fn python_modules_in(folder: &std::path::Path) -> bool {
 /// as text, for a guard that judges each part on its own. `None` when the line has fewer
 /// than two parts, or holds anything that could carry state or text across parts: `$`,
 /// backticks, `\`, parentheses, braces, a comment, a here-document or a background job.
+/// Whether `command` may write through a redirect: `>`, `>>`, `>|`, `&>` and a `>&` whose
+/// target is not a descriptor number. A line that the shell reader cannot read counts.
+pub(crate) fn has_write_redirect(command: &str) -> bool {
+    let Ok(tokens) = tokenise(command) else {
+        return true;
+    };
+    let mut tokens = tokens.iter().peekable();
+    while let Some(token) = tokens.next() {
+        match token {
+            Token::Redirect(Redirect::Write) => return true,
+            Token::Redirect(Redirect::Duplicate) => {
+                let descriptor = matches!(
+                    tokens.peek(),
+                    Some(Token::Word(word)) if !word.text.is_empty()
+                        && word.text.bytes().all(|b| b.is_ascii_digit())
+                );
+                if !descriptor {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 pub(crate) fn top_level_parts(command: &str) -> Option<Vec<String>> {
+    const MAX_LIST_PARTS: usize = 32;
     if command.contains(['\0', '\r']) {
         return None;
     }
@@ -8551,7 +8578,8 @@ pub(crate) fn top_level_parts(command: &str) -> Option<Vec<String>> {
         .into_iter()
         .map(|part| part.trim().to_string())
         .collect();
-    if parts.len() < 2 || parts.iter().any(String::is_empty) {
+    // Each part is judged on its own, so a long list costs one decision per part.
+    if parts.len() < 2 || parts.len() > MAX_LIST_PARTS || parts.iter().any(String::is_empty) {
         return None;
     }
     // The shell reader must see the same list.
@@ -9200,6 +9228,23 @@ mod gh_tests {
     }
 
     #[test]
+    fn write_redirects_are_found() {
+        for command in [
+            "cat a > b",
+            "cat a >> b",
+            "ls &> b",
+            "ls >& b",
+            "ls >| b",
+            "ls 2>&-x",
+        ] {
+            assert!(has_write_redirect(command), "{command}");
+        }
+        for command in ["cat a", "ls 2>&1", "cat < a", "echo '>'", "git status >&2"] {
+            assert!(!has_write_redirect(command), "{command}");
+        }
+    }
+
+    #[test]
     fn top_level_parts_split_only_plain_lists() {
         assert_eq!(
             top_level_parts("git add -- a && git commit -m 'x; y' -- a").unwrap(),
@@ -9226,6 +9271,7 @@ mod gh_tests {
             "ls && ",
             "case a in a) ls;; esac",
             "echo 'open && ls",
+            &"ls; ".repeat(33),
         ] {
             assert_eq!(top_level_parts(command), None, "{command}");
         }
