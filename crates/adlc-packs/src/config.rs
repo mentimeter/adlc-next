@@ -63,6 +63,61 @@ pub fn static_checks_from(
     Ok(commands)
 }
 
+/// The per-test result formats that the repository turns on, by pack id.
+/// A missing file or setting turns on none.
+pub fn test_results(
+    top: &Path,
+    packs: &[crate::manifest::Pack],
+) -> Result<std::collections::BTreeMap<String, String>, PackError> {
+    match std::fs::read_to_string(top.join(".adlc/config.json")) {
+        Ok(text) => test_results_from(&text, packs),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(e) => Err(results_error(format!("Cannot read the file: {e}."))),
+    }
+}
+
+fn results_error(message: String) -> PackError {
+    PackError::new(
+        format!(".adlc/config.json: {message}"),
+        "Set test.results to an object mapping a shipped pack id to \"junit\", then call done.",
+    )
+}
+
+/// Read `test.results` from config bytes already read by the caller.
+pub fn test_results_from(
+    text: &str,
+    packs: &[crate::manifest::Pack],
+) -> Result<std::collections::BTreeMap<String, String>, PackError> {
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return Ok(Default::default());
+    };
+    let Some(results) = value.get("test").and_then(|test| test.get("results")) else {
+        return Ok(Default::default());
+    };
+    let results = results
+        .as_object()
+        .ok_or_else(|| results_error("test.results must be an object.".into()))?;
+    let mut formats = std::collections::BTreeMap::new();
+    for (id, format) in results {
+        if !packs.iter().any(|pack| pack.id == *id) {
+            return Err(results_error(format!(
+                "Unknown pack `{id}` in test.results."
+            )));
+        }
+        match format.as_str() {
+            Some(format) if crate::test_results::readable(format) => {
+                formats.insert(id.clone(), format.to_owned());
+            }
+            _ => {
+                return Err(results_error(format!(
+                    "test.results.{id} must be \"junit\", the only format the core reads."
+                )));
+            }
+        }
+    }
+    Ok(formats)
+}
+
 pub fn test_command(top: &Path) -> Result<Option<String>, PackError> {
     Ok(test_config(top)?.map(|test| test.command))
 }
@@ -116,6 +171,9 @@ pub fn check_test_settings(text: &str) -> Result<(), PackError> {
                 }
             }
         }
+    }
+    if let Ok(packs) = crate::manifest::builtin() {
+        test_results_from(text, packs)?;
     }
     let Some(test) = parse_test_settings(text)? else {
         return Ok(());
@@ -421,10 +479,12 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
         .as_object()
         .ok_or_else(|| error("test must be an object.".into()))?;
     for key in test.keys() {
-        if !["command", "scopes"].contains(&key.as_str()) {
+        if !["command", "scopes", "results"].contains(&key.as_str()) {
             return Err(PackError::new(
                 format!(".adlc/config.json: Unknown test.{key}."),
-                format!("Remove test.{key}; test accepts only command and scopes, then call done."),
+                format!(
+                    "Remove test.{key}; test accepts only command, scopes and results, then call done."
+                ),
             ));
         }
     }

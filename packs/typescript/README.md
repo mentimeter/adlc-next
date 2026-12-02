@@ -184,3 +184,20 @@ Then run the pack scenarios from the repository root:
 ```sh
 cargo test -p adlc-packs
 ```
+
+## Per-test results
+
+By default, the pack reads test results from exit codes only. A repository can opt in to per-test results with
+`"test": { "results": { "typescript": "junit" } }` in `.adlc/config.json`. Then `build` refuses when a frozen test did
+not run, or was skipped or filtered out.
+
+The core runs `test.command` without a shell, so write the reporter setting in a package script. The core sets
+`ADLC_NEXT_TEST_RESULTS` to the file that the script must write. For example, with vitest:
+
+```json
+{ "scripts": { "test:ci": "vitest run --reporter=junit --outputFile.junit=$ADLC_NEXT_TEST_RESULTS" } }
+```
+
+Then set `test.command` to `pnpm test:ci`. With jest, use the `jest-junit` reporter. Set its `outputDirectory` and
+`outputName` from the file name, and set `suiteNameTemplate` to `{filepath}`, so each suite names its test file.
+[The contract](../../docs/contract.md#per-test-results-at-build) has the exact rule.

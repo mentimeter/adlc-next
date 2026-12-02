@@ -36,6 +36,12 @@ fn contract_describes_per_test_results_at_build() {
         "../conformance/vectors/packs/test-results.jsonl",
         "The shipped Rust and TypeScript packs name no format",
         "With no format, `build` proves the frozen tests only from the test command's exit code.",
+        "A repository opts in, per pack, with `test.results` in `.adlc/config.json`",
+        "Each key is the id of a shipped pack. Each value is `\"junit\"`",
+        "The format replaces the pack's own `test.results` for that pack.",
+        "When the\n  file is missing or empty, no case names a frozen test, so `build` refuses.",
+        "Without the setting, the default stays exit codes only.",
+        "`cargo nextest run`",
     ] {
         assert!(results.contains(text), "section must describe {text:?}");
     }

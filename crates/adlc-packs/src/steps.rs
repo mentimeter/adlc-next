@@ -1437,7 +1437,9 @@ fn build_checked<'a>(
     let selected = selected_test(ctx.top, if full { &[] } else { &changed.paths })?;
     crate::review_rerun::clear_reused(ctx.run_dir)?;
     // Frozen tests whose pack names a result format need per-test proof.
-    let needed = crate::test_results::needed(manifest::builtin()?, frozen.files());
+    let packs = manifest::builtin()?;
+    let chosen = crate::config::test_results(ctx.top, packs)?;
+    let needed = crate::test_results::needed(packs, &chosen, frozen.files());
     // The results folder lives until the results are read.
     let folder = if needed.is_empty() {
         None

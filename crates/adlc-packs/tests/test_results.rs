@@ -112,9 +112,9 @@ fn only_frozen_tests_of_a_pack_with_a_format_need_results() {
         frozen(".adlc/config.json", "00"),
         frozen("src/a.ts", "00"),
     ];
-    let needed = test_results::needed(&[typescript(r#""junit""#)], &files);
+    let needed = test_results::needed(&[typescript(r#""junit""#)], &Default::default(), &files);
     assert_eq!(needed, [("tests/a.test.ts".to_owned(), "junit".to_owned())]);
-    assert!(test_results::needed(&[typescript("null")], &files).is_empty());
+    assert!(test_results::needed(&[typescript("null")], &Default::default(), &files).is_empty());
 }
 
 #[test]
@@ -159,4 +159,81 @@ fn results_of_several_commands_count_together() {
 fn no_needed_test_reads_no_results() {
     let missing = PathBuf::from("/nonexistent/test.results");
     test_results::prove(Path::new("/repo"), &[], &[missing]).unwrap();
+}
+
+#[test]
+fn a_repository_turns_on_results_for_a_shipped_pack() {
+    let packs = manifest::builtin().unwrap();
+    let files = [
+        frozen("tests/a.test.ts", "00"),
+        frozen("tests/passing.rs", "00"),
+    ];
+    let text = r#"{"test":{"results":{"typescript":"junit"}}}"#;
+    let chosen = adlc_packs::config::test_results_from(text, packs).unwrap();
+    assert_eq!(
+        test_results::needed(packs, &chosen, &files),
+        [("tests/a.test.ts".to_owned(), "junit".to_owned())]
+    );
+    let text = r#"{"test":{"results":{"typescript":"junit","rust":"junit"}}}"#;
+    let chosen = adlc_packs::config::test_results_from(text, packs).unwrap();
+    assert_eq!(test_results::needed(packs, &chosen, &files).len(), 2);
+    assert!(test_results::needed(packs, &Default::default(), &files).is_empty());
+}
+
+#[test]
+fn the_results_setting_refuses_unknown_packs_and_formats() {
+    let packs = manifest::builtin().unwrap();
+    for (text, reason) in [
+        (
+            r#"{"test":{"results":{"cobol":"junit"}}}"#,
+            "Unknown pack `cobol`",
+        ),
+        (
+            r#"{"test":{"results":{"rust":"tap"}}}"#,
+            "must be \"junit\"",
+        ),
+        (r#"{"test":{"results":{"rust":null}}}"#, "must be \"junit\""),
+        (r#"{"test":{"results":"junit"}}"#, "must be an object"),
+    ] {
+        let error = adlc_packs::config::test_results_from(text, packs).unwrap_err();
+        assert!(error.message.contains(reason), "{text}: {}", error.message);
+        let error = adlc_packs::config::check_test_settings(text).unwrap_err();
+        assert!(error.message.contains(reason), "{text}: {}", error.message);
+    }
+    adlc_packs::config::check_test_settings(r#"{"test":{"results":{"rust":"junit"}}}"#).unwrap();
+}
+
+#[test]
+fn nextest_results_with_a_file_per_suite_prove_a_rust_test() {
+    // `cargo nextest` names the test binary. The repository maps it to the file.
+    let scratch = Scratch::new("nextest");
+    let file = scratch.0.to_path_buf().join("test.results");
+    let packs = manifest::builtin().unwrap();
+    let chosen =
+        adlc_packs::config::test_results_from(r#"{"test":{"results":{"rust":"junit"}}}"#, packs)
+            .unwrap();
+    let needed = test_results::needed(packs, &chosen, &[frozen("tests/passing.rs", "00")]);
+    assert_eq!(
+        needed,
+        [("tests/passing.rs".to_owned(), "junit".to_owned())]
+    );
+    let suite = |case: &str| {
+        format!(
+            r#"<testsuites><testsuite name="shipping::passing" file="tests/passing.rs">{case}</testsuite></testsuites>"#
+        )
+    };
+    let top = Path::new("/repo");
+    std::fs::write(&file, suite(r#"<testcase name="adds"/>"#)).unwrap();
+    test_results::prove(top, &needed, std::slice::from_ref(&file)).unwrap();
+    std::fs::write(
+        &file,
+        suite(r#"<testcase name="adds"><skipped/></testcase>"#),
+    )
+    .unwrap();
+    let error = test_results::prove(top, &needed, std::slice::from_ref(&file)).unwrap_err();
+    assert!(
+        error.message.contains("was skipped or filtered out"),
+        "{}",
+        error.message
+    );
 }

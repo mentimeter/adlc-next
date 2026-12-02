@@ -53,7 +53,20 @@ An inline `#[cfg(test)]` module also counts as a test. `testModules` in [`pack.j
   and says so.
 
 The exact rules are in [inline test modules](../../docs/contract.md#inline-test-modules).
-The pack reads test results from exit codes only (`results: null`).
+By default, the pack reads test results from exit codes only (`results: null`). A repository can opt in to per-test
+results with `"test": { "results": { "rust": "junit" } }` in `.adlc/config.json`. Then `build` refuses when a frozen
+test did not run, or was skipped or filtered out.
+
+With [cargo-nextest](https://nexte.st), set `test.command` to a repository script, for example `scripts/ci-test.sh`.
+The script does three things:
+
+1. It runs `cargo nextest run --profile ci`, where the `ci` profile in `.config/nextest.toml` sets `junit.path`.
+2. It adds a `file` attribute to each `testsuite`. Nextest names the test binary, such as `shipping::passing`, not the
+   file. The attribute holds the path from the repository top, such as `tests/passing.rs`.
+3. It copies the result to the path in `ADLC_NEXT_TEST_RESULTS`.
+
+The core reads a `file` attribute on a `testsuite`. [The contract](../../docs/contract.md#per-test-results-at-build)
+has the exact rule.
 
 ### Clippy at `test-first`
 

@@ -47,6 +47,11 @@ Commit the file before you start a run.
   Before re-review, the quick test rerun then also runs those scopes, and their dependents in turn.
   [The contract](contract.md#repository-test-settings) has the exact rule.
 - The core runs commands without a shell. Shell characters such as `|`, `&`, `;` and `>` are refused.
+- `test.results` is optional. It turns on per-test results for a shipped pack, for example
+  `"results": { "typescript": "junit" }`. The test command then writes JUnit XML to the file that
+  `ADLC_NEXT_TEST_RESULTS` names, and `build` refuses when a frozen test has no passing case there. Without the
+  setting, `build` trusts the exit code only. Each pack README shows a reporter setup, and
+  [the contract](contract.md#per-test-results-at-build) has the exact rule.
 
 If a run needs tests and no command is set, it asks you for one before you approve the plan.
 
