@@ -25,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub mod adapter;
 pub(crate) mod handover;
 mod notifier;
+mod remote;
 mod session_titles;
 
 /// How many refused `done` calls on one step before the run hands over to the owner.
@@ -47,7 +48,7 @@ pub const OPS: [&str; 9] = [
     "tool-before",
 ];
 
-const HANDOVER_PREFIX: &str = "handover-";
+pub(crate) const HANDOVER_PREFIX: &str = "handover-";
 const WAIT_FOR_DISPATCH: &str = "If it is still running, wait for it to return, commit its file, then call done. Dispatch it again only if it ended without writing the file.";
 const DISPATCH_DESCRIPTION: &str = " Pass dispatch.title as the subagent tool's description.";
 
@@ -894,6 +895,13 @@ impl Engine {
             st.include_session(&repo.common_dir, &session);
             st.session.clone_from(&session);
         }
+        // A schema 2 approval covers nothing in an open run (contract §4).
+        let reopened = matches!(op, "next" | "done" | "status")
+            && crate::signals::reopen_for_schema_2_approval(&repo, &mut st, &self.table)
+                .map_err(logged)?;
+        if reopened && op == "status" {
+            self.probe(&mut st, &repo);
+        }
         let refresh_approval = matches!(op, "next" | "done")
             && !st
                 .questions
@@ -1130,6 +1138,42 @@ impl Engine {
             reply["ok"] = json!(true);
             return Ok(reply);
         }
+        if let Some(tool) = obj.get("tool").and_then(Value::as_str) {
+            let args = obj.get("args").cloned().unwrap_or(Value::Null);
+            let main_session = obj
+                .get("parentSession")
+                .and_then(Value::as_str)
+                .filter(|parent| !parent.trim().is_empty())
+                .unwrap_or(session);
+            let env_files: Vec<_> = std::env::var_os("CLAUDE_ENV_FILE")
+                .map(std::path::PathBuf::from)
+                .into_iter()
+                .chain(crate::launch_env::recorded_env_file(
+                    &repo.common_dir,
+                    main_session,
+                ))
+                .chain(crate::launch_env::recorded_env_file(
+                    &repo.common_dir,
+                    session,
+                ))
+                .flat_map(|file| {
+                    // Compare the real folder too, as the core resolves tool paths.
+                    let real = file
+                        .parent()
+                        .and_then(|dir| dir.canonicalize().ok())
+                        .zip(file.file_name())
+                        .map(|(dir, name)| dir.join(name));
+                    std::iter::once(file).chain(real)
+                })
+                .collect();
+            if let Some(denial) =
+                crate::launch_env::startup_write_denial(&repo.top, tool, &args, &env_files)
+            {
+                let mut reply = denial.to_json();
+                reply["ok"] = json!(true);
+                return Ok(reply);
+            }
+        }
         let Some(tool) = obj.get("tool").and_then(Value::as_str) else {
             return Err(bad_request(
                 "tool-before needs a `tool`.",
@@ -1209,7 +1253,9 @@ impl Engine {
                 return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
             }
         }
-        if let Some(denial) = crate::signals::harness_judge::guard_denial(repo, tool, args) {
+        if let Some(denial) = crate::signals::harness_judge::guard_denial(repo, tool, args)
+            .or_else(|| crate::launch_env::record_write_denial(repo, tool, args))
+        {
             let mut reply = denial.to_json();
             // The step-scope or frozen reason comes first; the decision is deny either way.
             let step = decide_for_session(&runs, session, tool, args).to_json();
@@ -1910,6 +1956,7 @@ impl Engine {
                 ended_turns: BTreeMap::new(),
                 turn_epoch: 0,
                 turn_wakes: BTreeMap::new(),
+                stop_repeats: BTreeMap::new(),
                 pending_turns: BTreeMap::new(),
                 signal_base: None,
                 minimal_head: None,
@@ -1979,6 +2026,10 @@ impl Engine {
                     }
                 }
                 st.named_issue = Some(issue);
+            }
+            // Eval runs stay hermetic: they list no links, so no link rule applies.
+            if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
+                Self::save_links(&st, &dir)?;
             }
             let base_notice = crate::signals::start(
                 repo,
@@ -3395,6 +3446,13 @@ impl Engine {
                 reply: None,
             });
         }
+        if crate::links::is_question(&question.id) {
+            crate::links::validate_answer(text)?;
+            return Ok(crate::answer_choice::Chosen {
+                text: text.to_string(),
+                reply: None,
+            });
+        }
         crate::answer_choice::resolve(question, text)
     }
 
@@ -3476,6 +3534,9 @@ impl Engine {
         } else {
             None
         };
+        if crate::links::is_question(id) && crate::links::is_other_source(text) {
+            Self::add_to_request(st, repo, text)?;
+        }
         if (id.starts_with("not-run-")
             || id.starts_with(crate::advisory_step::QUESTION_PREFIX)
             || id == "pull-request-merged"
@@ -3527,9 +3588,7 @@ impl Engine {
     ) -> Result<Option<Question>, Refusal> {
         let dir = state::run_dir(&repo.common_dir, &st.run);
         if !retry {
-            st.request = format!("{}\n\n{}", st.request.trim_end(), text.trim());
-            let path = dir.join("request.txt");
-            std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
+            Self::add_to_request(st, repo, text)?;
             return Ok(None);
         }
         let Some(reference) = crate::named_issue::first(&st.request) else {
@@ -3544,7 +3603,26 @@ impl Engine {
         std::fs::write(&path, markdown).map_err(|e| state_io(&path, &e))?;
         let again = failure.map(|reason| crate::named_issue::question(&issue.reference, &reason));
         st.named_issue = Some(issue);
+        Self::save_links(st, &dir)?;
         Ok(again)
+    }
+
+    /// Add the owner's text to the request after a blank line, and list its links.
+    fn add_to_request(st: &mut RunState, repo: &Repo, text: &str) -> Result<(), Refusal> {
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        st.request = format!("{}\n\n{}", st.request.trim_end(), text.trim());
+        let path = dir.join("request.txt");
+        std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
+        Self::save_links(st, &dir)
+    }
+
+    /// Rewrite the run's link list. Eval runs list no links.
+    fn save_links(st: &RunState, dir: &std::path::Path) -> Result<(), Refusal> {
+        if st.eval {
+            return Ok(());
+        }
+        let issue_url = st.named_issue.as_ref().and_then(|i| i.url.as_deref());
+        crate::links::save(dir, &st.request, issue_url).map_err(|e| state_io(dir, &e))
     }
 
     /// Checks on open and after an answer may ask, but never pass or flail.
@@ -4219,18 +4297,29 @@ impl Engine {
                 } else {
                     ""
                 };
+                let links = if matches!(step.as_str(), Some("plan" | "questions"))
+                    && d.role == "planner"
+                    && !st.eval
+                {
+                    crate::links::brief_context(&state_dir)
+                } else {
+                    String::new()
+                };
                 let brief = if step.as_str() == Some("plan")
                     && d.role == "planner"
                     && st.named_issue.is_some()
                 {
-                    crate::planning::issue_brief(
+                    crate::planning::issue_brief_with_links(
                         d,
                         &st.run,
                         &st.request,
                         &state_dir,
                         &shape,
-                        &template,
-                        title_rule,
+                        crate::steps::BriefText {
+                            template: &template,
+                            context: &links,
+                            title_rule,
+                        },
                     )
                 } else if let Some(reference) =
                     (step.as_str() == Some("plan") && d.role == "planner" && st.eval)
@@ -4246,6 +4335,19 @@ impl Engine {
                         crate::steps::BriefText {
                             template: &template,
                             context: &crate::planning::eval_issue_context(&reference.label()),
+                            title_rule,
+                        },
+                    )
+                } else if !links.is_empty() {
+                    crate::planning::brief_with_issue_context(
+                        d,
+                        &st.run,
+                        &st.request,
+                        &state_dir.join("request.txt"),
+                        &shape,
+                        crate::steps::BriefText {
+                            template: &template,
+                            context: &links,
                             title_rule,
                         },
                     )

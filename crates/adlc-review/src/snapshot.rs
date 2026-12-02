@@ -146,6 +146,11 @@ pub(crate) fn added_paths(top: &Path, base: &str, tree: &str) -> Result<Vec<Stri
     diff_paths(top, base, tree, &["--diff-filter=A"])
 }
 
+/// The paths that `tree` adds or edits, compared with `base`.
+pub(crate) fn added_or_edited_paths(top: &Path, base: &str, tree: &str) -> Result<Vec<String>> {
+    diff_paths(top, base, tree, &["--diff-filter=AM"])
+}
+
 pub(crate) fn present_paths(top: &Path, tree: &str, paths: &[String]) -> Result<Vec<String>> {
     object(tree)?;
     if paths.is_empty() {
@@ -162,6 +167,41 @@ pub(crate) fn present_paths(top: &Path, tree: &str, paths: &[String]) -> Result<
                 tree,
                 "--",
             ])
+            .args(paths),
+    )?;
+    bytes
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            String::from_utf8(p.to_vec())
+                .map_err(|_| "A changed path is not UTF-8. Rename it and retry done.".to_string())
+        })
+        .collect()
+}
+
+/// The tree of `HEAD`, or `None` before the first commit.
+pub(crate) fn head_tree(top: &Path) -> Result<Option<String>> {
+    let head = command(top)?
+        .args(["rev-parse", "--verify", "--quiet", "HEAD^{tree}"])
+        .output()
+        .map_err(|_| "Cannot inspect HEAD for review. Check git and retry done.".to_string())?;
+    match head.status.code() {
+        Some(0) => String::from_utf8(head.stdout)
+            .map(|tree| Some(tree.trim().to_string()))
+            .map_err(|_| "Cannot inspect HEAD for review. Check git and retry done.".into()),
+        Some(1) => Ok(None),
+        _ => Err("Cannot inspect HEAD for review. Check git and retry done.".into()),
+    }
+}
+
+/// The given paths that the index holds.
+pub(crate) fn indexed_paths(top: &Path, paths: &[String]) -> Result<Vec<String>> {
+    if paths.is_empty() {
+        return Ok(vec![]);
+    }
+    let bytes = output(
+        command(top)?
+            .args(["--literal-pathspecs", "ls-files", "-z", "--cached", "--"])
             .args(paths),
     )?;
     bytes

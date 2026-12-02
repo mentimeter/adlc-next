@@ -1,0 +1,12 @@
+{"id":"growth.after","section":"10","issue":932,"note":"Tests added after the frozen lines.","old":"a\nb\n","new":"a\nb\nc\n","expect":true}
+{"id":"growth.between","section":"10","issue":932,"note":"A test added between frozen lines.","old":"a\nb\n","new":"a\nx\nb\n","expect":true}
+{"id":"growth.before","section":"10","issue":932,"note":"A test added before the frozen lines.","old":"a\nb\n","new":"x\na\nb\n","expect":true}
+{"id":"growth.open-last-line","section":"10","issue":932,"note":"The last frozen line may gain the line end it lacked.","old":"a\nb","new":"a\nb\nc\n","expect":true}
+{"id":"growth.many-hunks","section":"10","issue":932,"note":"Several hunks between untouched lines.","old":"a\nb\nc\n","new":"x\na\ny\nb\nc\nz\n","expect":true}
+{"id":"growth.unchanged","section":"10","issue":932,"note":"No added line is no growth.","old":"a\nb\n","new":"a\nb\n","expect":false}
+{"id":"growth.changed-line","section":"10","issue":932,"note":"A changed frozen line fails, even with an added line.","old":"a\nb\n","new":"a\nB\nc\n","expect":false}
+{"id":"growth.removed-line","section":"10","issue":932,"note":"A removed frozen line fails, even when the file grows.","old":"a\nb\n","new":"a\nc\nd\n","expect":false}
+{"id":"growth.reordered","section":"10","issue":932,"note":"Frozen lines in another order fail.","old":"a\nb\n","new":"b\na\nc\n","expect":false}
+{"id":"growth.line-ends","section":"10","issue":932,"note":"A changed line end is a changed line.","old":"a\nb\n","new":"a\r\nb\r\nc\n","expect":false}
+{"id":"growth.split-line","section":"10","issue":932,"note":"A frozen line split in two fails.","old":"assert(x);\n","new":"assert(\nx);\n","expect":false}
+{"id":"growth.joined-line","section":"10","issue":932,"note":"Text added inside a frozen line fails.","old":"assert(x);\n","new":"assert(x); return;\n","expect":false}

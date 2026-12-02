@@ -1130,7 +1130,23 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
                 (path, text)
             })
             .collect();
-    if let Some(line) = crate::claude_code::doctor_line(&claude_files) {
+    // A hook command sees the variables of this shell, and CLAUDE_PROJECT_DIR as the project.
+    let var = |name: &str| {
+        match name {
+            "CLAUDE_PROJECT_DIR" => project.as_ref().map(|top| top.display().to_string()),
+            "HOME" => std::env::var("HOME")
+                .or_else(|_| std::env::var("USERPROFILE"))
+                .ok(),
+            _ => std::env::var(name).ok(),
+        }
+        .filter(|value| !value.is_empty())
+    };
+    if let Some(line) = crate::claude_code::doctor_line(&claude_files, &var, &|path| path.is_file())
+    {
+        writeln!(out, "{line}")?;
+    }
+    // scratch: allow: doctor reads the real temporary folder and makes no folder
+    if let Some(line) = crate::machine_lock::probe(&std::env::temp_dir()) {
         writeln!(out, "{line}")?;
     }
     // A PATH failure fails doctor, but only after the other checks ran.
@@ -1223,6 +1239,15 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
                 error.message, error.next
             )?,
         }
+        for line in crate::run_attention::lines(&repo.top, &repo.common_dir, repo.branch.as_deref())
+        {
+            writeln!(out, "{line}")?;
+        }
+        writeln!(
+            out,
+            "{}",
+            crate::worktree::doctor_line(&repo.common_dir, crate::worktree::now_secs())
+        )?;
     }
     if let Some(value) = crate::eval::process_env() {
         writeln!(

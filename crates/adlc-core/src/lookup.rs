@@ -506,6 +506,17 @@ impl StoreLookup<'_> {
             frozen: frozen.into_iter().collect(),
             harness_owned,
         };
+        // A pending answer refusal lets the agent run the one restore it names.
+        let restore = if crate::second_opinion_step::review_like(step.id) {
+            adlc_review::step::pending_restore_kind(
+                &state_dir,
+                adlc_review::step::Kind::for_step(step.id),
+            )
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
         // An eval run's approval verifies only with the eval mode. Without it, list nothing.
         let existing_tests = if run.eval == self.eval.is_some() && self.table.signal_driven() {
             crate::signals::guarded_existing_tests(self.repo, run, self.table, step.id, self.eval)
@@ -515,6 +526,7 @@ impl StoreLookup<'_> {
         Some(GuardedStep {
             context,
             test_config_repair,
+            restore,
             existing_tests,
         })
     }

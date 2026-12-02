@@ -159,24 +159,71 @@ fn literal_words(command: &str) -> Option<Vec<String>> {
 }
 
 /// The agent verb of a shell command that is exactly
-/// `adlc-next [--session <session>] [--run <id>] <verb> …` with literal words.
-/// A `--session` value must name the calling Claude Code session.
-pub fn agent_verb(command: &str, session: &str) -> Option<&'static str> {
+/// `adlc-next [--session <session>] [--run <id>] <verb> …` with literal words, and the
+/// `--session` values it names.
+fn agent_command(command: &str) -> Option<(&'static str, Vec<String>)> {
     let words = literal_words(command)?;
     let (program, mut rest) = words.split_first()?;
     if program != "adlc-next" {
         return None;
     }
+    let mut sessions = Vec::new();
     while let [flag, value, more @ ..] = rest {
         match flag.as_str() {
-            "--session" if value == session => {}
+            "--session" => sessions.push(value.clone()),
             "--run" => {}
             _ => break,
         }
         rest = more;
     }
     let verb = rest.first()?;
-    AGENT_VERBS.iter().copied().find(|known| *known == verb)
+    let verb = AGENT_VERBS.iter().copied().find(|known| *known == verb)?;
+    Some((verb, sessions))
+}
+
+/// The agent verb of a shell command that is exactly
+/// `adlc-next [--session <session>] [--run <id>] <verb> …` with literal words.
+/// A `--session` value must name the calling Claude Code session. A subagent shares the
+/// shell environment of its parent, so its command must name its own child session.
+pub fn agent_verb(command: &str, session: &str, subagent: bool) -> Option<&'static str> {
+    let (verb, sessions) = agent_command(command)?;
+    let named = sessions.iter().all(|value| value == session);
+    (named && (!subagent || !sessions.is_empty())).then_some(verb)
+}
+
+/// An agent verb that `command` may run through the `adlc-next` program, in any shell form.
+/// A word names the program when its last path part is `adlc-next`, with or without a
+/// Windows program extension. Quotes and `+` joins do not hide a word.
+fn names_agent_verb(command: &str) -> Option<&'static str> {
+    if let Some((verb, _)) = agent_command(command) {
+        return Some(verb);
+    }
+    let text: String = command
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '+'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.'))
+        .collect();
+    let program = words.iter().any(|word| {
+        matches!(
+            word.trim_end_matches('.'),
+            "adlc-next"
+                | "adlc-next.exe"
+                | "adlc-next.cmd"
+                | "adlc-next.bat"
+                | "adlc-next.com"
+                | "adlc-next.ps1"
+        )
+    });
+    if !program {
+        return None;
+    }
+    AGENT_VERBS
+        .iter()
+        .copied()
+        .find(|verb| words.contains(verb))
 }
 
 /// What a hook prints and how it exits.
@@ -262,6 +309,9 @@ fn sessions(input: &Value) -> Option<(String, Option<String>)> {
 }
 
 /// Handles one hook. `handle` answers one core request, as `serve` would.
+/// The largest hook input the core judges, in bytes. Judging costs time per byte.
+pub const MAX_HOOK_INPUT: usize = 1024 * 1024;
+
 pub fn hook(
     event: &str,
     stdin: &str,
@@ -281,6 +331,15 @@ pub fn hook(
         };
     };
     let guard = event == "pre-tool-use";
+    if stdin.len() > MAX_HOOK_INPUT {
+        let reason = "The hook input is over the 1 MiB cap.";
+        let next = "Use a smaller tool input, such as a shorter command or a file write in parts.";
+        return if guard {
+            HookOutput::deny(reason, next)
+        } else {
+            HookOutput::notice(format!("{reason} {next}"))
+        };
+    }
     let input = match serde_json::from_str::<Value>(stdin) {
         Ok(input) if input.is_object() => input,
         _ => {
@@ -345,13 +404,26 @@ pub fn guard_call(input: &Value) -> Result<(String, Value), (String, String)> {
     let empty = json!({});
     let tool_input = input.get("tool_input").unwrap_or(&empty);
     // The shell form of an agent verb is the agent's tool call, as `adlc_next` is in OpenCode.
-    let main_session = input["session_id"].as_str().unwrap_or_default();
+    let (session, parent) = sessions(input).unwrap_or_default();
+    let subagent = parent.is_some();
     if tool == "Bash"
-        && let Some(verb) = tool_input["command"]
-            .as_str()
-            .and_then(|command| agent_verb(command, main_session))
+        && let Some(command) = tool_input["command"].as_str()
     {
-        return Ok(("adlc_next".to_string(), json!({"action": verb})));
+        if let Some(verb) = agent_verb(command, &session, subagent) {
+            return Ok(("adlc_next".to_string(), json!({"action": verb})));
+        }
+        if subagent && let Some(verb) = names_agent_verb(command) {
+            // Without its own id, the verb would run as the parent, which holds the run.
+            return Err((
+                format!(
+                    "A subagent runs adlc-next verbs as its own session `{session}`, not as the session that started it."
+                ),
+                format!(
+                    "Run `adlc-next --session {} {verb}` instead.",
+                    shell_quote(&session)
+                ),
+            ));
+        }
     }
     let (name, mut args) = tool_call(tool, tool_input);
     let (Some(cwd), Some(object)) = (cwd, args.as_object_mut()) else {
@@ -422,14 +494,17 @@ fn pre_tool_use(
             reply["next"].as_str().unwrap_or_default(),
         ),
         _ => HookOutput::deny(
-            reply["message"]
-                .as_str()
-                .unwrap_or("The core gave no decision for this call."),
-            reply["next"]
-                .as_str()
-                .unwrap_or("Run adlc-next doctor, then retry the call."),
+            refusal_text(&reply, "message").unwrap_or("The core gave no decision for this call."),
+            refusal_text(&reply, "next").unwrap_or("Run adlc-next doctor, then retry the call."),
         ),
     }
+}
+
+/// A refusal nests its text under `refusal`, as `Refusal::to_json` writes it. A flat field is the fallback.
+fn refusal_text<'a>(reply: &'a Value, field: &str) -> Option<&'a str> {
+    reply["refusal"][field]
+        .as_str()
+        .or_else(|| reply[field].as_str())
 }
 
 fn stop(input: &Value, session: String, handle: &mut dyn FnMut(&Value) -> Value) -> HookOutput {
@@ -437,14 +512,17 @@ fn stop(input: &Value, session: String, handle: &mut dyn FnMut(&Value) -> Value)
     if input["agent_id"].as_str().is_some_and(|a| !a.is_empty()) {
         return HookOutput::silent();
     }
-    let reply = handle(&json!({"op": "turn-ended", "session": session}));
+    let mut request = json!({"op": "turn-ended", "session": session});
+    if input["stop_hook_active"].as_bool() == Some(true) {
+        // The agent is already carrying an earlier block of this hook. The core caps repeats.
+        request["stopHookActive"] = json!(true);
+    }
+    let reply = handle(&request);
     if reply["ok"] != true {
         return HookOutput::notice(format!(
             "{} {}",
-            reply["message"]
-                .as_str()
-                .unwrap_or("turn-ended was refused."),
-            reply["next"].as_str().unwrap_or_default()
+            refusal_text(&reply, "message").unwrap_or("turn-ended was refused."),
+            refusal_text(&reply, "next").unwrap_or_default()
         ));
     }
     match reply["nudge"].as_str().filter(|n| !n.trim().is_empty()) {
@@ -485,7 +563,8 @@ fn session_start(input: &Value, session: &str, env_file: Option<&mut dyn EnvFile
     }}))
 }
 
-/// The Claude Code settings files that can hold hooks: the user's, then the project's.
+/// The Claude Code settings files that can hold hooks, at every level: the user's, the
+/// project's, the project's local file, then the managed file of the machine.
 pub fn settings_files(
     get: impl Fn(&str) -> Option<String>,
     project: Option<&Path>,
@@ -507,24 +586,220 @@ pub fn settings_files(
         files.push(project.join(".claude/settings.json"));
         files.push(project.join(".claude/settings.local.json"));
     }
+    files.push(managed_settings_file());
     files
 }
 
-/// True when a hook command runs `event` through `adlc-next hook` or the adapter's `hook.mjs`.
-fn runs_event(command: &str, event: &str) -> bool {
-    let words: Vec<&str> = command
-        .split_whitespace()
-        .map(|word| word.trim_matches(['"', '\'']))
-        .collect();
-    command.contains("adlc-next")
-        && words
-            .windows(2)
-            .any(|pair| pair[1] == event && (pair[0] == "hook" || pair[0].ends_with("hook.mjs")))
+/// The managed settings file that an administrator sets for every Claude Code user of the machine.
+fn managed_settings_file() -> std::path::PathBuf {
+    if cfg!(target_os = "macos") {
+        "/Library/Application Support/ClaudeCode/managed-settings.json".into()
+    } else if cfg!(windows) {
+        r"C:\Program Files\ClaudeCode\managed-settings.json".into()
+    } else {
+        "/etc/claude-code/managed-settings.json".into()
+    }
+}
+
+/// Splits a hook command into words as a POSIX shell does, and expands `~` and `$NAME`
+/// with `var`. Any other shell feature, such as a pipe, a list, a comment, a redirect or a
+/// substitution, gives an error: doctor cannot tell what such a command runs.
+fn shell_words(command: &str, var: &dyn Fn(&str) -> Option<String>) -> Result<Vec<String>, String> {
+    #[derive(PartialEq)]
+    enum Quote {
+        None,
+        Single,
+        Double,
+    }
+    let unsupported = || format!("command `{command}` uses a shell form that doctor cannot check");
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = Quote::None;
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Quote::Single => match c {
+                '\'' => quote = Quote::None,
+                _ => word.get_or_insert_with(String::new).push(c),
+            },
+            Quote::None | Quote::Double => match c {
+                '\'' if quote == Quote::None => {
+                    word.get_or_insert_with(String::new);
+                    quote = Quote::Single;
+                }
+                '"' => {
+                    word.get_or_insert_with(String::new);
+                    quote = if quote == Quote::Double {
+                        Quote::None
+                    } else {
+                        Quote::Double
+                    };
+                }
+                '~' if quote == Quote::None
+                    && word.is_none()
+                    && matches!(chars.peek(), None | Some('/') | Some(' ') | Some('\t')) =>
+                {
+                    let home = var("HOME").ok_or_else(|| {
+                        format!("command `{command}` uses `~`, and HOME is unset")
+                    })?;
+                    word = Some(home);
+                }
+                '$' => {
+                    let braced = chars.peek() == Some(&'{');
+                    if braced {
+                        chars.next();
+                    }
+                    let mut name = String::new();
+                    while let Some(&n) = chars.peek() {
+                        if n.is_ascii_alphanumeric() || n == '_' {
+                            name.push(n);
+                            chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    if braced && chars.next() != Some('}') {
+                        return Err(unsupported());
+                    }
+                    if name.is_empty() || name.starts_with(|n: char| n.is_ascii_digit()) {
+                        return Err(unsupported());
+                    }
+                    let value = var(&name).ok_or_else(|| {
+                        format!("command `{command}` uses ${name}, which doctor cannot resolve")
+                    })?;
+                    word.get_or_insert_with(String::new).push_str(&value);
+                }
+                ' ' | '\t' if quote == Quote::None => words.extend(word.take()),
+                '`' | '\\' | '\n' | '\r' => return Err(unsupported()),
+                ';' | '|' | '&' | '<' | '>' | '(' | ')' | '#' | '*' | '?' | '['
+                    if quote == Quote::None =>
+                {
+                    return Err(unsupported());
+                }
+                _ => word.get_or_insert_with(String::new).push(c),
+            },
+        }
+    }
+    if quote != Quote::None {
+        return Err(unsupported());
+    }
+    words.extend(word);
+    Ok(words)
+}
+
+/// The last part of a path, with either kind of separator.
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// Checks that a hook command runs `event` through `adlc-next hook <event>` or through
+/// `node <absolute path>/hook.mjs <event>`, and that the files it names exist. The error says
+/// why the hook cannot fire.
+fn check_command(
+    command: &str,
+    event: &str,
+    var: &dyn Fn(&str) -> Option<String>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Result<(), String> {
+    let words = shell_words(command, var)?;
+    let shape = || {
+        format!(
+            "command `{command}` is not `adlc-next hook {event}` or `node <absolute path>/hook.mjs {event}`"
+        )
+    };
+    let [program, argument, last] = words.as_slice() else {
+        return Err(shape());
+    };
+    if last != event {
+        return Err(shape());
+    }
+    let is_path = |word: &str| word.contains(['/', '\\']);
+    match (file_name(program), argument.as_str()) {
+        ("adlc-next" | "adlc-next.exe", "hook") => {
+            if is_path(program) && !exists(Path::new(program)) {
+                return Err(format!("the binary {program} does not exist"));
+            }
+            Ok(())
+        }
+        ("node" | "node.exe", script) if file_name(script) == "hook.mjs" => {
+            if !Path::new(script).is_absolute() {
+                return Err(format!(
+                    "the hook file {script} is not an absolute path, so it depends on the folder that Claude Code starts in"
+                ));
+            }
+            if !exists(Path::new(script)) {
+                return Err(format!(
+                    "the hook file {script} does not exist, so node fails and Claude Code passes every call"
+                ));
+            }
+            Ok(())
+        }
+        _ => Err(shape()),
+    }
+}
+
+/// True when a hook group's matcher selects every event: no matcher, an empty one or `*`.
+fn matches_all(group: &Value) -> bool {
+    match &group["matcher"] {
+        Value::Null => true,
+        Value::String(matcher) => matcher.is_empty() || matcher == "*",
+        _ => false,
+    }
+}
+
+/// Why no hook in `settings` runs `event` so that it fires for every call. `None` when one does.
+/// The reason is empty when no hook command names adlc-next for the event.
+fn event_problem(
+    settings: &[&Value],
+    claude_event: &str,
+    event: &str,
+    var: &dyn Fn(&str) -> Option<String>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Option<String> {
+    let mut problem = String::new();
+    for settings in settings {
+        for group in settings["hooks"][claude_event]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            for hook in group["hooks"].as_array().into_iter().flatten() {
+                let Some(command) = hook["command"].as_str() else {
+                    continue;
+                };
+                if !command.contains("adlc-next") {
+                    continue;
+                }
+                let checked = if hook["type"].as_str() != Some("command") {
+                    Err(format!("hook `{command}` is not of type `command`"))
+                } else if !matches_all(group) {
+                    Err(format!(
+                        "matcher {} does not match every event, so some calls pass unguarded",
+                        group["matcher"]
+                    ))
+                } else {
+                    check_command(command, event, var, exists)
+                };
+                match checked {
+                    Ok(()) => return None,
+                    Err(reason) if problem.is_empty() => problem = reason,
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+    Some(problem)
 }
 
 /// The `doctor` line for the Claude Code hooks, or `None` when no settings file mentions
-/// adlc-next. `files` pairs each settings file with its text, when it could be read.
-pub fn doctor_line(files: &[(std::path::PathBuf, Option<String>)]) -> Option<String> {
+/// adlc-next. `files` pairs each settings file with its text, when it could be read. `var`
+/// gives the value that a hook command sees for a shell variable, and `exists` tells if a
+/// file exists.
+pub fn doctor_line(
+    files: &[(std::path::PathBuf, Option<String>)],
+    var: &dyn Fn(&str) -> Option<String>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Option<String> {
     let mentioned: Vec<_> = files
         .iter()
         .filter(|(_, text)| text.as_deref().is_some_and(|t| t.contains("adlc-next")))
@@ -537,33 +812,49 @@ pub fn doctor_line(files: &[(std::path::PathBuf, Option<String>)]) -> Option<Str
         .map(|(path, _)| path.display().to_string())
         .collect::<Vec<_>>()
         .join(", ");
+    let parsed: Vec<(&std::path::PathBuf, Value)> = files
+        .iter()
+        .filter_map(|(path, text)| {
+            let settings = serde_json::from_str::<Value>(text.as_deref()?).ok()?;
+            Some((path, settings))
+        })
+        .collect();
+    // Claude Code runs no hook at all when any level sets disableAllHooks.
+    if let Some((path, _)) = parsed
+        .iter()
+        .find(|(_, settings)| settings["disableAllHooks"] == Value::Bool(true))
+    {
+        return Some(format!(
+            "claude-code-hooks: not active: disableAllHooks is true in {}, so Claude Code runs no hook and nothing is guarded. Fix: remove disableAllHooks from that file, then restart Claude Code",
+            path.display()
+        ));
+    }
+    let settings: Vec<&Value> = parsed.iter().map(|(_, settings)| settings).collect();
     let mut missing = Vec::new();
+    let mut broken = Vec::new();
     for (event, claude_event) in EVENTS {
-        let found = mentioned.iter().any(|(_, text)| {
-            let Some(settings) = text
-                .as_deref()
-                .and_then(|t| serde_json::from_str::<Value>(t).ok())
-            else {
-                return false;
-            };
-            settings["hooks"][claude_event]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .flat_map(|group| group["hooks"].as_array().into_iter().flatten())
-                .filter_map(|hook| hook["command"].as_str())
-                .any(|command| runs_event(command, event))
-        });
-        if !found {
-            missing.push(*claude_event);
+        match event_problem(&settings, claude_event, event, var, exists) {
+            None => {}
+            Some(reason) if reason.is_empty() => missing.push(*claude_event),
+            Some(reason) => broken.push(format!("{claude_event}: {reason}")),
         }
     }
-    Some(if missing.is_empty() {
+    Some(if missing.is_empty() && broken.is_empty() {
         format!("claude-code-hooks: ok ({where_})")
-    } else {
+    } else if broken.is_empty() {
         format!(
             "claude-code-hooks: missing: {} in {where_}. Fix: add the hooks of adapters/claude-code/settings.json, then restart Claude Code",
             missing.join(", ")
+        )
+    } else {
+        broken.extend(
+            missing
+                .iter()
+                .map(|claude_event| format!("{claude_event}: no hook runs adlc-next")),
+        );
+        format!(
+            "claude-code-hooks: not active: {} in {where_}. Fix: install hook.mjs and the hooks of adapters/claude-code/settings.json as adapters/claude-code/README.md says, then restart Claude Code",
+            broken.join("; ")
         )
     })
 }
@@ -596,6 +887,22 @@ mod tests {
 
     fn stdout(output: &HookOutput) -> Value {
         serde_json::from_str(output.stdout.as_deref().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn input_over_the_cap_is_denied_before_parsing() {
+        let big = format!(r#"{{"x":"{}"}}"#, "a".repeat(MAX_HOOK_INPUT));
+        let output = hook("pre-tool-use", &big, &mut |_| panic!("judged"), None);
+        let out = stdout(&output);
+        assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert!(
+            out["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap()
+                .contains("1 MiB cap")
+        );
+        let output = hook("stop", &big, &mut |_| panic!("judged"), None);
+        assert_eq!(output.code, 1);
     }
 
     #[test]
@@ -636,11 +943,23 @@ mod tests {
         let (output, _) = run(
             "pre-tool-use",
             json!({"session_id":"s-1","tool_name":"Bash","tool_input":{"command":"ls"}}),
-            json!({"ok":false,"code":"state-io","message":"Cannot read the run.","next":"Run adlc-next doctor."}),
+            json!({"ok":false,"refusal":{"code":"state-io","message":"Cannot read the run.",
+                "next":"Run adlc-next doctor.","audience":"agent"}}),
+        );
+        let out = stdout(&output);
+        assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert_eq!(
+            out["hookSpecificOutput"]["permissionDecisionReason"],
+            "adlc-next: Cannot read the run. Next: Run adlc-next doctor."
+        );
+        let (output, _) = run(
+            "pre-tool-use",
+            json!({"session_id":"s-1","tool_name":"Bash","tool_input":{"command":"ls"}}),
+            json!({"ok":false,"message":"Flat text.","next":"Flat next."}),
         );
         assert_eq!(
-            stdout(&output)["hookSpecificOutput"]["permissionDecision"],
-            "deny"
+            stdout(&output)["hookSpecificOutput"]["permissionDecisionReason"],
+            "adlc-next: Flat text. Next: Flat next."
         );
         let (output, sent) = run("pre-tool-use", json!({"tool_name":"Bash"}), json!({}));
         assert!(sent.is_empty());
@@ -867,6 +1186,15 @@ mod tests {
             stdout(&output),
             json!({"decision":"block","reason":"Call done."})
         );
+        let (_, sent) = run(
+            "stop",
+            json!({"session_id":"s-1","hook_event_name":"Stop","stop_hook_active":true}),
+            json!({"ok":true,"nudge":"Call done."}),
+        );
+        assert_eq!(
+            sent,
+            [json!({"op":"turn-ended","session":"s-1","stopHookActive":true})]
+        );
         let (output, _) = run(
             "stop",
             json!({"session_id":"s-1"}),
@@ -880,6 +1208,21 @@ mod tests {
         );
         assert!(sent.is_empty());
         assert_eq!(output, HookOutput::silent());
+    }
+
+    #[test]
+    fn a_refused_stop_shows_the_core_refusal() {
+        let (output, _) = run(
+            "stop",
+            json!({"session_id":"s-1"}),
+            json!({"ok":false,"refusal":{"code":"state-io","message":"Cannot read the run.",
+                "next":"Run adlc-next doctor.","audience":"agent"}}),
+        );
+        assert_eq!(output.code, 1);
+        assert_eq!(
+            output.stderr.as_deref(),
+            Some("adlc-next: Cannot read the run. Run adlc-next doctor.")
+        );
     }
 
     #[test]
@@ -931,6 +1274,20 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_stop_sent_to_the_stop_hook_is_a_notice_and_sends_nothing() {
+        let (output, sent) = run(
+            "stop",
+            json!({"session_id":"s-1","agent_id":"a-1","hook_event_name":"SubagentStop"}),
+            json!({"ok":true,"nudge":"Call done."}),
+        );
+        assert!(sent.is_empty());
+        assert_eq!(output.code, 1);
+        assert!(output.stdout.is_none());
+        let notice = output.stderr.unwrap();
+        assert!(notice.contains("SubagentStop"), "{notice}");
+    }
+
+    #[test]
     fn the_verb_table_lists_every_hook_event() {
         let verb = crate::verbs::find("hook").unwrap();
         let names: Vec<_> = EVENTS.iter().map(|(name, _)| *name).collect();
@@ -972,25 +1329,227 @@ mod tests {
         assert!(harness_report(None).get("sessionModel").is_none());
     }
 
+    const HOOK_FILE: &str = "/synthetic/home/.claude/adlc-next/hook.mjs";
+
+    fn synthetic_var(name: &str) -> Option<String> {
+        (name == "HOME").then(|| "/synthetic/home".to_string())
+    }
+
+    fn doctor_for(settings: &str) -> Option<String> {
+        let path = std::path::PathBuf::from("/synthetic/.claude/settings.json");
+        doctor_line(&[(path, Some(settings.into()))], &synthetic_var, &|file| {
+            file == Path::new(HOOK_FILE)
+        })
+    }
+
+    fn with_hook(claude_event: &str, group: Value) -> String {
+        let mut settings: Value =
+            serde_json::from_str(include_str!("../../../adapters/claude-code/settings.json"))
+                .unwrap();
+        settings["hooks"][claude_event] = json!([group]);
+        settings.to_string()
+    }
+
     #[test]
     fn doctor_names_missing_claude_code_hooks_only_when_adlc_next_is_configured() {
         let path = std::path::PathBuf::from("/synthetic/.claude/settings.json");
-        assert_eq!(doctor_line(&[(path.clone(), None)]), None);
+        let any = |_: &Path| true;
         assert_eq!(
-            doctor_line(&[(path.clone(), Some("{\"hooks\":{}}".into()))]),
+            doctor_line(&[(path.clone(), None)], &synthetic_var, &any),
             None
         );
+        assert_eq!(doctor_for("{\"hooks\":{}}"), None);
         let full = include_str!("../../../adapters/claude-code/settings.json");
         assert_eq!(
-            doctor_line(&[(path.clone(), Some(full.into()))]),
+            doctor_for(full),
             Some("claude-code-hooks: ok (/synthetic/.claude/settings.json)".into())
         );
         let partial = json!({"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"adlc-next hook pre-tool-use"}]}]}});
-        let line = doctor_line(&[(path, Some(partial.to_string()))]).unwrap();
+        let line = doctor_for(&partial.to_string()).unwrap();
         assert!(
             line.starts_with("claude-code-hooks: missing: SessionStart, Stop in "),
             "{line}"
         );
+    }
+
+    #[test]
+    fn doctor_reports_disabled_hooks_at_any_level_as_not_active() {
+        let user = std::path::PathBuf::from("/synthetic/home/.claude/settings.json");
+        let local = std::path::PathBuf::from("/synthetic/repo/.claude/settings.local.json");
+        let full = include_str!("../../../adapters/claude-code/settings.json");
+        let files = [
+            (user, Some(full.to_string())),
+            (local, Some("{\"disableAllHooks\": true}".to_string())),
+        ];
+        let line = doctor_line(&files, &synthetic_var, &|_| true).unwrap();
+        assert!(
+            line.starts_with(
+                "claude-code-hooks: not active: disableAllHooks is true in /synthetic/repo/.claude/settings.local.json"
+            ),
+            "{line}"
+        );
+        let off = json!({"disableAllHooks": false}).to_string();
+        let files = [
+            (files[0].0.clone(), files[0].1.clone()),
+            (files[1].0.clone(), Some(off)),
+        ];
+        let line = doctor_line(&files, &synthetic_var, &|_| true).unwrap();
+        assert!(line.starts_with("claude-code-hooks: ok ("), "{line}");
+    }
+
+    #[test]
+    fn doctor_reports_a_narrow_matcher_as_not_active() {
+        let command = "node \"$HOME/.claude/adlc-next/hook.mjs\" pre-tool-use";
+        for matcher in [json!("Read"), json!("Bash|Write"), json!(1)] {
+            let settings = with_hook(
+                "PreToolUse",
+                json!({"matcher": matcher, "hooks":[{"type":"command","command":command}]}),
+            );
+            let line = doctor_for(&settings).unwrap();
+            assert!(
+                line.starts_with("claude-code-hooks: not active: PreToolUse: matcher "),
+                "{line}"
+            );
+        }
+        for matcher in [json!("*"), json!("")] {
+            let settings = with_hook(
+                "PreToolUse",
+                json!({"matcher": matcher, "hooks":[{"type":"command","command":command}]}),
+            );
+            assert!(
+                doctor_for(&settings)
+                    .unwrap()
+                    .starts_with("claude-code-hooks: ok (")
+            );
+        }
+        let settings = with_hook(
+            "Stop",
+            json!({"matcher":"never", "hooks":[{"type":"command","command":"adlc-next hook stop"}]}),
+        );
+        let line = doctor_for(&settings).unwrap();
+        assert!(
+            line.starts_with("claude-code-hooks: not active: Stop: matcher \"never\""),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn doctor_reports_a_command_that_only_mentions_adlc_next_as_not_active() {
+        for command in [
+            "true # adlc-next hook pre-tool-use",
+            "echo adlc-next hook pre-tool-use",
+            "echo 'adlc-next hook pre-tool-use'",
+            "adlc-next hook pre-tool-use || true",
+            "adlc-next hook pre-tool-use; exit 0",
+            "adlc-next hook stop",
+            "adlc-next hook pre-tool-use extra",
+            "node /synthetic/adlc-next/other.mjs pre-tool-use",
+            "node \"$HOME/.claude/adlc-next/hook.mjs\" pre-tool-use $(true)",
+            "node \"$UNSET_SYNTHETIC/adlc-next/hook.mjs\" pre-tool-use",
+        ] {
+            let settings = with_hook(
+                "PreToolUse",
+                json!({"matcher":"*","hooks":[{"type":"command","command":command}]}),
+            );
+            let line = doctor_for(&settings).unwrap();
+            assert!(
+                line.starts_with("claude-code-hooks: not active: PreToolUse: "),
+                "{command}: {line}"
+            );
+        }
+        let settings = with_hook(
+            "PreToolUse",
+            json!({"matcher":"*","hooks":[{"type":"prompt","command":"adlc-next hook pre-tool-use"}]}),
+        );
+        assert!(
+            doctor_for(&settings)
+                .unwrap()
+                .starts_with("claude-code-hooks: not active: PreToolUse: ")
+        );
+        for command in [
+            "adlc-next hook pre-tool-use",
+            "'adlc-next' hook pre-tool-use",
+            "node ~/.claude/adlc-next/hook.mjs pre-tool-use",
+            "node ${HOME}/.claude/adlc-next/hook.mjs pre-tool-use",
+            "/usr/bin/node '/synthetic/home/.claude/adlc-next/hook.mjs' pre-tool-use",
+        ] {
+            let settings = with_hook(
+                "PreToolUse",
+                json!({"matcher":"*","hooks":[{"type":"command","command":command}]}),
+            );
+            let line = doctor_for(&settings).unwrap();
+            assert!(
+                line.starts_with("claude-code-hooks: ok ("),
+                "{command}: {line}"
+            );
+        }
+    }
+
+    #[test]
+    fn doctor_reports_a_missing_hook_file_as_not_active() {
+        let full = include_str!("../../../adapters/claude-code/settings.json");
+        let path = std::path::PathBuf::from("/synthetic/.claude/settings.json");
+        let line = doctor_line(&[(path, Some(full.into()))], &synthetic_var, &|_| false).unwrap();
+        assert!(
+            line.starts_with(
+                "claude-code-hooks: not active: SessionStart: the hook file /synthetic/home/.claude/adlc-next/hook.mjs does not exist"
+            ),
+            "{line}"
+        );
+        assert!(line.contains("; PreToolUse: the hook file "), "{line}");
+        assert!(line.contains("; Stop: the hook file "), "{line}");
+        let relative = with_hook(
+            "PreToolUse",
+            json!({"matcher":"*","hooks":[{"type":"command","command":"node adlc-next/hook.mjs pre-tool-use"}]}),
+        );
+        let line = doctor_for(&relative).unwrap();
+        assert!(
+            line.starts_with("claude-code-hooks: not active: PreToolUse: the hook file adlc-next/hook.mjs is not an absolute path"),
+            "{line}"
+        );
+        let binary = with_hook(
+            "PreToolUse",
+            json!({"matcher":"*","hooks":[{"type":"command","command":"/synthetic/bin/adlc-next hook pre-tool-use"}]}),
+        );
+        let line = doctor_for(&binary).unwrap();
+        assert!(
+            line.starts_with("claude-code-hooks: not active: PreToolUse: the binary /synthetic/bin/adlc-next does not exist"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn one_working_hook_is_enough_and_the_missing_events_are_named_with_broken_ones() {
+        let settings = json!({"hooks":{
+            "PreToolUse":[
+                {"matcher":"Read","hooks":[{"type":"command","command":"adlc-next hook pre-tool-use"}]},
+                {"hooks":[{"type":"command","command":"adlc-next hook pre-tool-use"}]}
+            ],
+            "Stop":[{"hooks":[{"type":"command","command":"echo adlc-next hook stop"}]}]
+        }});
+        let line = doctor_for(&settings.to_string()).unwrap();
+        assert!(
+            line.starts_with(
+                "claude-code-hooks: not active: Stop: command `echo adlc-next hook stop` is not "
+            ),
+            "{line}"
+        );
+        assert!(
+            line.contains("; SessionStart: no hook runs adlc-next in "),
+            "{line}"
+        );
+        assert!(!line.contains("PreToolUse"), "{line}");
+    }
+
+    #[test]
+    fn settings_files_include_the_managed_level() {
+        let files = settings_files(
+            |name| (name == "HOME").then(|| "/synthetic/home".to_string()),
+            Some(Path::new("/synthetic/repo")),
+        );
+        assert_eq!(files.len(), 4);
+        assert_eq!(files[3], managed_settings_file());
+        assert!(files[3].ends_with("managed-settings.json"));
     }
 
     #[test]
@@ -1030,8 +1589,98 @@ mod tests {
             ("adlc-next answer D1 it\\'s", None),
             ("adlc-next", None),
         ] {
-            assert_eq!(agent_verb(command, "s-1"), verb, "{command}");
+            assert_eq!(agent_verb(command, "s-1", false), verb, "{command}");
         }
+    }
+
+    #[test]
+    fn a_subagent_agent_verb_must_name_its_own_child_session() {
+        for (command, verb) in [
+            ("adlc-next --session s-1:a-1 done", Some("done")),
+            (
+                "adlc-next --run T-1 --session s-1:a-1 status",
+                Some("status"),
+            ),
+            ("adlc-next done", None),
+            ("adlc-next --run T-1 next", None),
+            ("adlc-next --session s-1 done", None),
+            ("adlc-next --session s-1:a-1 --session s-1 done", None),
+            ("adlc-next --session s-1:a-2 done", None),
+        ] {
+            assert_eq!(agent_verb(command, "s-1:a-1", true), verb, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_subagent_verb_as_the_parent_is_denied_and_as_the_child_reaches_the_guard() {
+        for command in ["adlc-next done", "adlc-next --session s-1 done"] {
+            let (output, sent) = run(
+                "pre-tool-use",
+                json!({"session_id":"s-1","agent_id":"a-1","tool_name":"Bash","tool_input":{"command":command}}),
+                json!({"ok":true,"decision":"allow"}),
+            );
+            assert!(sent.is_empty(), "{command}");
+            let out = stdout(&output);
+            assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+            assert!(
+                out["hookSpecificOutput"]["permissionDecisionReason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Run `adlc-next --session 's-1:a-1' done` instead."),
+                "{out}"
+            );
+        }
+        let (_, sent) = run(
+            "pre-tool-use",
+            json!({"session_id":"s-1","agent_id":"a-1","tool_name":"Bash","tool_input":{"command":"adlc-next --session s-1:a-1 done"}}),
+            json!({"ok":true,"decision":"allow"}),
+        );
+        assert_eq!(sent[0]["tool"], "adlc_next");
+        assert_eq!(sent[0]["session"], "s-1:a-1");
+        assert_eq!(sent[0]["parentSession"], "s-1");
+        // Any other shell form that runs an agent verb would run it as the parent.
+        for command in [
+            "adlc-next done 2>&1",
+            "adlc-next done | cat",
+            "adlc-next --session s-1:a-1 done; true",
+            "ADLC_NEXT_SESSION=s-1 adlc-next done",
+            "/usr/local/bin/adlc-next status",
+            "\"adlc-next\" next",
+            "cargo run -q --bin adlc-next -- done",
+            "sh -c 'adlc-next answer D1 yes'",
+        ] {
+            let (output, sent) = run(
+                "pre-tool-use",
+                json!({"session_id":"s-1","agent_id":"a-1","tool_name":"Bash","tool_input":{"command":command}}),
+                json!({"ok":true,"decision":"allow"}),
+            );
+            assert!(sent.is_empty(), "{command}");
+            assert_eq!(
+                stdout(&output)["hookSpecificOutput"]["permissionDecision"],
+                "deny",
+                "{command}"
+            );
+        }
+        // Commands that name no agent verb, or no adlc-next program, keep the shell guard.
+        for command in [
+            "cargo build --bin adlc-next",
+            "git status",
+            "adlc-next --version",
+        ] {
+            let (_, sent) = run(
+                "pre-tool-use",
+                json!({"session_id":"s-1","agent_id":"a-1","tool_name":"Bash","tool_input":{"command":command}}),
+                json!({"ok":true,"decision":"allow"}),
+            );
+            assert_eq!(sent[0]["tool"], "bash", "{command}");
+        }
+        // The main session keeps today's shell forms.
+        let (_, sent) = run(
+            "pre-tool-use",
+            json!({"session_id":"s-1","tool_name":"Bash","tool_input":{"command":"adlc-next done > x"}}),
+            json!({"ok":true,"decision":"allow"}),
+        );
+        assert_eq!(sent[0]["tool"], "bash");
     }
 
     #[test]

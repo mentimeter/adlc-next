@@ -3447,7 +3447,15 @@ fn stale_after_mutation(
     steps: &[&str],
     mutation: Mutation,
 ) -> Report {
-    let mut f = Fixture::standard();
+    stale_after_mutation_in(Fixture::standard(), late, steps, mutation)
+}
+
+fn stale_after_mutation_in(
+    mut f: Fixture,
+    late: &[(&str, Option<&str>)],
+    steps: &[&str],
+    mutation: Mutation,
+) -> Report {
     let built = f.head.clone();
     for (path, content) in late {
         f.head = match content {
@@ -3528,6 +3536,131 @@ fn test_added_after_build_passes_when_mutation_checked_final_tree() {
         "{}",
         report.text
     );
+}
+
+const FROZEN_TEST: &str = "#[test] fn behavior() { assert!(false); }\n";
+const MORE_TEST: &str = "#[test] fn more() { assert!(false); }\n";
+
+fn assert_changed_frozen_test(report: &Report) {
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(
+        report
+            .text
+            .contains("Changed frozen file `tests/behavior.rs`"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn run_owned_test_grown_at_mutation_passes_verify() {
+    // Added after the frozen lines, and between them.
+    for grown in [
+        format!("{FROZEN_TEST}{MORE_TEST}"),
+        format!("{MORE_TEST}{FROZEN_TEST}"),
+    ] {
+        let report = stale_after_mutation(
+            &[("tests/behavior.rs", Some(&grown))],
+            STEPS,
+            Mutation::Covers,
+        );
+        assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    }
+    // Two mutation rounds that each add a test.
+    let twice = format!("{FROZEN_TEST}{MORE_TEST}#[test] fn again() {{ assert!(false); }}\n");
+    let report = stale_after_mutation(
+        &[
+            (
+                "tests/behavior.rs",
+                Some(&format!("{FROZEN_TEST}{MORE_TEST}")),
+            ),
+            ("tests/behavior.rs", Some(&twice)),
+        ],
+        STEPS,
+        Mutation::Covers,
+    );
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+}
+
+#[test]
+fn run_owned_test_with_a_changed_frozen_line_still_fails_verify() {
+    for changed in [
+        format!("#[test] fn behavior() {{ assert!(true); }}\n{MORE_TEST}"),
+        MORE_TEST.to_string(),
+    ] {
+        let report = stale_after_mutation(
+            &[("tests/behavior.rs", Some(&changed))],
+            STEPS,
+            Mutation::Covers,
+        );
+        assert_changed_frozen_test(&report);
+    }
+    // A commit that changes a frozen line fails even when a later commit only adds.
+    let report = stale_after_mutation(
+        &[
+            ("tests/behavior.rs", Some(MORE_TEST)),
+            (
+                "tests/behavior.rs",
+                Some(&format!("{FROZEN_TEST}{MORE_TEST}")),
+            ),
+        ],
+        STEPS,
+        Mutation::Covers,
+    );
+    assert_changed_frozen_test(&report);
+}
+
+#[test]
+fn run_owned_test_grown_without_a_passing_mutation_still_fails_verify() {
+    let grown = format!("{FROZEN_TEST}{MORE_TEST}");
+    // The mutation statement names the build tree, which lacks the added test.
+    let report = stale_after_mutation(
+        &[("tests/behavior.rs", Some(&grown))],
+        STEPS,
+        Mutation::Stale,
+    );
+    assert_changed_frozen_test(&report);
+    // No mutation statement at all.
+    let steps = [
+        "test-first",
+        "build",
+        "static-checks",
+        "review",
+        "certificate",
+    ];
+    let report = stale_after_mutation(
+        &[("tests/behavior.rs", Some(&grown))],
+        &steps,
+        Mutation::Covers,
+    );
+    assert_changed_frozen_test(&report);
+}
+
+#[test]
+fn base_test_grown_at_mutation_still_fails_verify() {
+    let mut f = Fixture::standard();
+    // Rebuild the branch so that the base already holds the test that test-first edits.
+    let old_head = f.head.clone();
+    let ticket = format!("{}^", f.first);
+    git(&f.repo.0, &["checkout", "--quiet", "--detach", &f.base]);
+    std::fs::create_dir_all(f.repo.0.join("tests")).unwrap();
+    let at_base = "#[test] fn base() { assert!(true); }\n";
+    f.base = f.repo.commit("tests/behavior.rs", at_base);
+    git(&f.repo.0, &["cherry-pick", &ticket]);
+    f.first = f
+        .repo
+        .commit("tests/behavior.rs", &format!("{at_base}{FROZEN_TEST}"));
+    git(&f.repo.0, &["cherry-pick", &old_head]);
+    git(&f.repo.0, &["checkout", "--quiet", "-B", "main"]);
+    f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
+    let grown = format!("{at_base}{FROZEN_TEST}{MORE_TEST}");
+    let report = stale_after_mutation_in(
+        f,
+        &[("tests/behavior.rs", Some(&grown))],
+        STEPS,
+        Mutation::Covers,
+    );
+    assert_changed_frozen_test(&report);
 }
 
 #[test]
@@ -3945,6 +4078,47 @@ fn a_policy_decision_that_the_base_needs_a_person_for_fails_in_every_mode() {
             "{}",
             report.text
         );
+    }
+}
+
+#[test]
+fn a_bad_gate_record_decision_gets_its_own_reason() {
+    let cases = [
+        (
+            json!({"gate":"questions","question":"D1","answer":"CSV","approver":"person"}),
+            "- The gate-record decides `questions` for `D1` with the approver `person`, but the approver must be `rules`; a person must decide in a new run.\n",
+        ),
+        (
+            json!({"gate":"unknownGate","question":"D1","answer":"CSV","approver":"rules"}),
+            "- The gate-record decides `unknownGate` for `D1`, but `unknownGate` is not a human gate; a person must decide in a new run.\n",
+        ),
+        (
+            json!({"gate":"questions ","question":"D1","answer":"CSV","approver":"rules"}),
+            "but `questions ` is not a human gate;",
+        ),
+        (
+            json!({"gate":"PlanApproval.unclear-request","question":"D1","answer":"CSV","approver":"rules"}),
+            "but `PlanApproval.unclear-request` is not a human gate;",
+        ),
+    ];
+    for mode in [Mode::Warn, Mode::Enforce] {
+        for (decision, line) in &cases {
+            let report = policy_report(
+                POLICY_SIGNED,
+                "policy",
+                Some(gate_record(json!([decision]))),
+                mode,
+            );
+            assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
+            assert!(report.text.contains(line), "{line}: {}", report.text);
+            assert!(
+                !report
+                    .text
+                    .contains("the base policy needs a person for it"),
+                "{}",
+                report.text
+            );
+        }
     }
 }
 

@@ -927,7 +927,10 @@ pub fn prepare_without_test_first(ctx: &Ctx) -> Verdict {
 }
 
 enum CheckSource {
-    Test,
+    /// A test command. `results` is the fresh file it may write per-test results to.
+    Test {
+        results: Option<PathBuf>,
+    },
     Appendix,
     Static {
         pack: &'static manifest::Pack,
@@ -953,7 +956,7 @@ impl CheckCommand {
         } = self;
         let limits = limits(ctx, step, id)?;
         let ran = match source {
-            CheckSource::Test => command::run_test(ctx.top, command, &limits)
+            CheckSource::Test { results } => run_test(ctx, command, &limits, results.as_deref())
                 .map_err(|error| setup::program(error, None, label, false)),
             CheckSource::Appendix => command::run(ctx.top, command, &limits),
             CheckSource::Static {
@@ -1018,7 +1021,7 @@ impl Reruns {
         let Exit::Code(exit) = ran.exit else {
             return Rerun::None;
         };
-        if !matches!(check.source, CheckSource::Test) {
+        if !matches!(check.source, CheckSource::Test { .. }) {
             return Rerun::None;
         }
         let Some(failed) = crate::test_targets::cargo_failed_targets(&check.command, &ran.tail)
@@ -1033,7 +1036,8 @@ impl Reruns {
             id: format!("{}-rerun", check.id),
             label: format!("{} (rerun of the failed test files)", check.label),
             command: command.clone(),
-            source: CheckSource::Test,
+            // The rerun covers no frozen test, so the first run's results still prove them.
+            source: CheckSource::Test { results: None },
         };
         let log = |id: &str| {
             let path = ctx
@@ -1096,7 +1100,7 @@ fn run_checks_with(
                 crate::trace::cause(
                     if matches!(step, "static-checks" | "mutation-static-checks") {
                         "static-check-failed"
-                    } else if matches!(&check.source, CheckSource::Test) {
+                    } else if matches!(&check.source, CheckSource::Test { .. }) {
                         "test-failed"
                     } else {
                         "check-failed"
@@ -1152,6 +1156,30 @@ fn run_checks_with(
         Err(PackError::new(failures.join("\n"), next))
     }
 }
+/// Run a test command. With a results file, refuse one that already exists,
+/// then name the file to the command.
+fn run_test(
+    ctx: &Ctx,
+    command: &str,
+    limits: &Limits,
+    results: Option<&Path>,
+) -> Result<command::Ran, PackError> {
+    let Some(results) = results else {
+        return command::run_test(ctx.top, command, limits);
+    };
+    crate::test_results::prepare(results)?;
+    // The command runs from its own folder, so name the file by its full path.
+    let results = std::path::absolute(results).unwrap_or_else(|_| results.to_path_buf());
+    command::run_test_with_env(
+        ctx.top,
+        command,
+        limits,
+        &[(crate::test_results::RESULTS_ENV, results.as_os_str())],
+        &[],
+    )
+    .map(|(ran, _)| ran)
+}
+
 pub fn build(ctx: &Ctx) -> Verdict {
     verdict(build_check(ctx, false))
 }
@@ -1168,7 +1196,7 @@ pub fn review_tests(ctx: &Ctx, step: &str, commands: &[String]) -> Result<(), Pa
             id: format!("test-{}", i + 1),
             label: "Review test command".into(),
             command: command.clone(),
-            source: CheckSource::Test,
+            source: CheckSource::Test { results: None },
         })
         .collect();
     run_checks(ctx, step, checks)
@@ -1325,27 +1353,49 @@ fn build_checked<'a>(
     let changed = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
     let selected = selected_test(ctx.top, if full { &[] } else { &changed.paths })?;
     crate::review_rerun::clear_reused(ctx.run_dir)?;
-    // The last review rerun may already have run this full command on this tree.
-    let reused = if full && selected.paths.is_none() && selected.more.is_empty() {
-        let head = adlc_evidence::subject(ctx.top, "HEAD", None)
-            .map_err(|e| PackError::new(e.message, e.next))?;
-        crate::review_rerun::reusable(ctx.top, ctx.run_dir, &head.git_tree, &selected.command)?
-    } else {
+    // Frozen tests whose pack names a result format need per-test proof.
+    let needed = crate::test_results::needed(manifest::builtin()?, frozen.files());
+    // The results folder lives until the results are read.
+    let folder = if needed.is_empty() {
         None
+    } else {
+        Some(crate::test_results::Folder::create()?)
     };
+    // The last review rerun may already have run this full command on this tree.
+    // A reused run left no results, so it cannot prove the frozen tests.
+    let reused =
+        if full && needed.is_empty() && selected.paths.is_none() && selected.more.is_empty() {
+            let head = adlc_evidence::subject(ctx.top, "HEAD", None)
+                .map_err(|e| PackError::new(e.message, e.next))?;
+            crate::review_rerun::reusable(ctx.top, ctx.run_dir, &head.git_tree, &selected.command)?
+        } else {
+            None
+        };
     let mut checks: Vec<_> = selected
         .runs()
         .into_iter()
         .filter(|_| reused.is_none())
         .enumerate()
-        .map(|(index, (command, paths))| CheckCommand {
-            id: command_id("test", index),
-            label: paths.map_or_else(
-                || "Test command".into(),
-                |paths| format!("Test command (scope `{}`)", paths.join(", ")),
-            ),
-            command: command.into(),
-            source: CheckSource::Test,
+        .map(|(index, (command, paths))| {
+            let id = command_id("test", index);
+            CheckCommand {
+                label: paths.map_or_else(
+                    || "Test command".into(),
+                    |paths| format!("Test command (scope `{}`)", paths.join(", ")),
+                ),
+                command: command.into(),
+                source: CheckSource::Test {
+                    results: folder.as_ref().map(|folder| folder.file(&id)),
+                },
+                id,
+            }
+        })
+        .collect();
+    let results: Vec<PathBuf> = checks
+        .iter()
+        .filter_map(|check| match &check.source {
+            CheckSource::Test { results } => results.clone(),
+            _ => None,
         })
         .collect();
     let text = std::fs::read_to_string(change_dir(ctx).join("spec.md")).map_err(|e| {
@@ -1391,6 +1441,9 @@ fn build_checked<'a>(
             Err(error) if error.kind != crate::ErrorKind::Setup => return Err(error),
             result => result,
         };
+        if result.is_ok() {
+            crate::test_results::prove(ctx.top, &needed, &results)?;
+        }
         let after = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
         let paths = changes::differ(&before, &after.snapshot()?);
         if !paths.is_empty() {
@@ -1624,8 +1677,10 @@ fn static_check_plan(
 }
 
 /// Check only files changed since build without replacing static-checks evidence.
+/// `frozen` is mutation's record, with the run-owned tests that grew already accepted.
 pub(crate) fn mutation_static_checks(
     ctx: &Ctx,
+    frozen: &Record,
     base: &str,
     changed: &mut changes::ChangeSnapshot<'_>,
     paths: &[String],
@@ -1633,7 +1688,6 @@ pub(crate) fn mutation_static_checks(
     if paths.is_empty() {
         return Ok(());
     }
-    let frozen = Record::load(ctx.run_dir)?;
     frozen.verify_at(ctx)?;
     verify_config_freeze(ctx.top, ctx.run_dir)?;
     let plan = static_check_plan(ctx.top, base, paths)?;

@@ -87,7 +87,9 @@ This lint is not a security audit. The lint guide names the syntactic limits of 
 
 ## Write tests during mutation
 
-- Add stronger tests in new test files.
+- Add stronger tests to a test file that this run created at `test-first`, or in new test files. Keep every line
+  that `test-first` froze. See [contract 6](../../docs/contract.md#mutation-tests-in-run-owned-files).
+- Test files that were on the base stay unchanged.
 - Or explain intentional survivors in `.adlc/changes/{run}/mutation.json`.
 
 ## Mutation data

@@ -323,6 +323,11 @@ pub(crate) fn clear_for_open(dir: &Path, open: usize) -> io::Result<()> {
     clear_if(dir, |r| r.open != open)
 }
 
+/// Clear a dispatch record of the step at `open`, when another step takes its place.
+pub(crate) fn clear_at_open(dir: &Path, open: usize) -> io::Result<()> {
+    clear_if(dir, |r| r.open == open)
+}
+
 pub(crate) fn record_turn_end(dir: &Path, session: &str) -> io::Result<()> {
     record_turn_end_with_id(dir, session, None)
 }

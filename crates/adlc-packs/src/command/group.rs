@@ -223,6 +223,32 @@ pub fn end_recorded(dir: &Path) -> Vec<u32> {
     ended
 }
 
+/// The process group ids of recorded groups whose core is gone, so `done` or
+/// `stop` would end them. A record that cannot be read counts as `0`. Nothing
+/// is ended or removed.
+pub fn stale_recorded(dir: &Path) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir(dir.join(GROUPS_DIR)) else {
+        return Vec::new();
+    };
+    let mut stale = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let record = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        match record.as_ref().and_then(Parsed::read) {
+            Some(record) if core_lives(&record) => {}
+            Some(record) => stale.push(record.pgid),
+            None => stale.push(0),
+        }
+    }
+    stale.sort_unstable();
+    stale
+}
+
 struct Parsed<'a> {
     pgid: u32,
     token: &'a str,

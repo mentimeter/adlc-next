@@ -1,7 +1,9 @@
 //! The machine-wide lock for heavy steps: builds, test suites and mutation.
 //!
 //! The lock is best effort. When the lock file cannot be opened or locked, the
-//! step runs without it and the core prints a warning. A run that waits does so
+//! step runs without it and the core prints a warning. The lock is per user: the
+//! file names carry the user id, and the core opens both files without following
+//! a symbolic link and refuses a file that another user owns. A run that waits does so
 //! before its step budget starts, for at most [`WAIT_CAP`].
 use crate::refusal::Refusal;
 use std::fs::{File, OpenOptions};
@@ -12,10 +14,83 @@ use std::time::{Duration, Instant};
 /// single holder can finish its step before a waiter gives up.
 pub(crate) const WAIT_CAP: Duration = Duration::from_secs(30 * 60);
 const POLL: Duration = Duration::from_millis(100);
-const LOCK_FILE: &str = "adlc-next-heavy-step.lock";
-const HOLDER_FILE: &str = "adlc-next-heavy-step.holder";
 const HOLDER_LIMIT: usize = 120;
 
+/// The user id that scopes the lock, so users of one host do not share files.
+#[cfg(unix)]
+fn user() -> String {
+    euid().to_string()
+}
+
+/// The effective user id. This is a call into the C library, a boundary with
+/// the operating system; the standard library has no safe form of it.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn euid() -> u32 {
+    // SAFETY: `geteuid` takes no arguments, cannot fail and touches no memory.
+    unsafe { libc::geteuid() }
+}
+
+#[cfg(not(unix))]
+fn user() -> String {
+    "user".into()
+}
+
+fn lock_file() -> String {
+    format!("adlc-next-heavy-step-{}.lock", user())
+}
+
+fn holder_file() -> String {
+    format!("adlc-next-heavy-step-{}.holder", user())
+}
+
+/// Opens `path` for read and write: created with mode 0600 when missing, never
+/// through a symbolic link, and refused when another user owns it.
+fn open_private(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!(
+                "cannot open {} without following a link: {error}",
+                path.display()
+            ),
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if file.metadata()?.uid() != euid() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{} belongs to another user", path.display()),
+            ));
+        }
+    }
+    Ok(file)
+}
+
+/// Checks that this user can open the lock files, for `doctor`. A lock that
+/// another run holds is not a problem. Returns the warning text when it fails.
+pub(crate) fn probe(dir: &Path) -> Option<String> {
+    let opened = open_private(&dir.join(lock_file()))
+        .and_then(|file| match file.try_lock() {
+            Ok(()) | Err(std::fs::TryLockError::WouldBlock) => Ok(()),
+            Err(std::fs::TryLockError::Error(error)) => Err(error),
+        })
+        .and_then(|()| open_private(&dir.join(holder_file())).map(drop));
+    opened.err().map(|error| {
+        format!(
+            "machine-lock: warning: heavy steps would run without the machine lock: {error}. Fix: remove the file or link, or set TMPDIR to a folder that only you can write."
+        )
+    })
+}
 /// The steps whose core check runs builds, test suites or mutation.
 pub(crate) fn heavy(step: &str) -> bool {
     matches!(step, "test-first" | "base-proof" | "build" | "mutation")
@@ -30,7 +105,17 @@ pub(crate) struct Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = std::fs::write(&self.holder, "");
+        write_note(&self.holder, "");
+    }
+}
+
+/// Replaces the holder note. A failure is ignored: the note only informs waiters.
+fn write_note(path: &Path, text: &str) {
+    use std::io::Write;
+    if let Ok(mut file) = open_private(path)
+        && file.set_len(0).is_ok()
+    {
+        let _ = file.write_all(text.as_bytes());
     }
 }
 
@@ -47,23 +132,16 @@ pub(crate) fn acquire(
         eprintln!("Warning: continuing without the machine build lock: {error}.");
         Ok(None)
     };
-    let mut options = OpenOptions::new();
-    options.create(true).truncate(false).read(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = match options.open(dir.join(LOCK_FILE)) {
+    let file = match open_private(&dir.join(lock_file())) {
         Ok(file) => file,
         Err(error) => return warning(&error),
     };
-    let holder_path = dir.join(HOLDER_FILE);
+    let holder_path = dir.join(holder_file());
     let mut waited: Option<(Instant, String)> = None;
     loop {
         match file.try_lock() {
             Ok(()) => {
-                let _ = std::fs::write(&holder_path, holder);
+                write_note(&holder_path, holder);
                 return Ok(Some(Guard {
                     _file: file,
                     holder: holder_path,
@@ -139,7 +217,7 @@ impl Slot {
             let result = crate::timing::machine_wait(|| {
                 acquire(&self.dir, &self.holder, cap, &mut |text| {
                     if let Some(note) = note {
-                        write_note(note, text);
+                        write_wait_note(note, text);
                     }
                 })
             });
@@ -174,7 +252,7 @@ impl Slot {
 
 const WAIT_NOTE: &str = "machine-wait.json";
 
-fn write_note(path: &Path, text: &str) {
+fn write_wait_note(path: &Path, text: &str) {
     let note = serde_json::json!({"since": crate::engine::now_millis(), "holder": text});
     let _ = std::fs::write(path, note.to_string());
 }
@@ -200,7 +278,22 @@ pub(crate) fn waiting(run_dir: &Path, now: u64) -> Option<(u64, String)> {
 
 /// The holder note is free text from another process: keep one short line.
 fn read_holder(path: &Path) -> String {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
+    use std::io::Read;
+    let mut text = String::new();
+    // Not `open_private`: reading must not create the file.
+    let opened = {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        options.open(path)
+    };
+    if let Ok(mut file) = opened {
+        let _ = file.by_ref().take(4096).read_to_string(&mut text);
+    }
     let line: String = text
         .lines()
         .next()
@@ -254,11 +347,14 @@ mod tests {
         let dir = dir("free");
         let guard = take(&dir, "T-1");
         assert_eq!(
-            std::fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(),
+            std::fs::read_to_string(dir.join(holder_file())).unwrap(),
             "T-1 at build"
         );
         drop(guard);
-        assert_eq!(std::fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(), "");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(holder_file())).unwrap(),
+            ""
+        );
         drop(take(&dir, "T-2"));
     }
 
@@ -275,7 +371,7 @@ mod tests {
                 })
                 .unwrap()
                 .unwrap();
-                let note = std::fs::read_to_string(dir.join(HOLDER_FILE)).unwrap();
+                let note = std::fs::read_to_string(dir.join(holder_file())).unwrap();
                 drop(guard);
                 note
             })
@@ -315,7 +411,7 @@ mod tests {
     #[test]
     fn a_missing_or_odd_holder_note_reads_as_another_run() {
         let dir = dir("holder");
-        let path = dir.join(HOLDER_FILE);
+        let path = dir.join(holder_file());
         assert_eq!(read_holder(&path), "Another run");
         std::fs::write(
             &path,
@@ -325,5 +421,62 @@ mod tests {
         assert_eq!(read_holder(&path), "Run T-9[2J at build");
         std::fs::write(&path, "y".repeat(500)).unwrap();
         assert_eq!(read_holder(&path).len(), "Run ".len() + HOLDER_LIMIT);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pre_created_symlink_is_not_followed() {
+        let dir = dir("symlink");
+        let target = dir.join("victim");
+        std::fs::write(&target, "keep").unwrap();
+        std::os::unix::fs::symlink(&target, dir.join(holder_file())).unwrap();
+        let guard = take(&dir, "T-1");
+        drop(guard);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        let warning = probe(&dir).expect("a linked holder note warns");
+        assert!(warning.contains("machine-lock: warning"), "{warning}");
+        std::fs::remove_file(dir.join(holder_file())).unwrap();
+        std::fs::remove_file(dir.join(lock_file())).unwrap();
+        std::os::unix::fs::symlink(&target, dir.join(lock_file())).unwrap();
+        let guard = acquire(&dir, "T-2 at build", Duration::ZERO, &mut |_| {}).unwrap();
+        assert!(guard.is_none(), "a linked lock file is refused");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+    }
+
+    #[cfg(unix)]
+    #[allow(unsafe_code)]
+    #[test]
+    fn a_file_of_another_user_is_refused() {
+        // Only root can give a file away. Other users skip: the check is the same code.
+        if euid() != 0 {
+            return;
+        }
+        use std::os::unix::ffi::OsStrExt;
+        let dir = dir("foreign");
+        let path = dir.join(lock_file());
+        std::fs::write(&path, "").unwrap();
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c` is a valid NUL-ended path; -1 leaves the group unchanged.
+        assert_eq!(unsafe { libc::chown(c.as_ptr(), 12345, u32::MAX) }, 0);
+        let guard = acquire(&dir, "T-1 at build", Duration::ZERO, &mut |_| {}).unwrap();
+        assert!(guard.is_none());
+        let warning = probe(&dir).expect("a foreign file warns");
+        assert!(warning.contains("another user"), "{warning}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_files_are_private_and_probe_is_quiet_for_a_busy_lock() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = dir("mode");
+        let _guard = take(&dir, "T-1");
+        for name in [lock_file(), holder_file()] {
+            let mode = std::fs::metadata(dir.join(name))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert_eq!(probe(&dir), None);
     }
 }

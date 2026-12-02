@@ -6,6 +6,7 @@ use crate::decide::{
 };
 use crate::existing_tests::{ExistingTest, ExistingTests};
 use crate::glob;
+use crate::restore::PendingRestore;
 use serde_json::{Map, Value, json};
 
 /// A reply that says what is wrong with the input.
@@ -58,6 +59,21 @@ fn object_field<'a>(
         None => Err(format!("missing field `{key}`")),
         Some(Value::Object(inner)) => Ok(inner),
         Some(_) => Err(format!("field `{key}` must be an object")),
+    }
+}
+
+/// The optional `context.restore`: `{source, paths, add, commit}`.
+fn pending_restore(context: &Map<String, Value>) -> Result<Option<PendingRestore>, String> {
+    let place = "context.restore.";
+    match context.get("restore") {
+        None => Ok(None),
+        Some(Value::Object(restore)) => Ok(Some(PendingRestore {
+            source: string_field(restore, "source", place)?,
+            paths: list_field(restore, "paths", place)?,
+            add: list_field(restore, "add", place)?,
+            commit: list_field(restore, "commit", place)?,
+        })),
+        Some(_) => Err("field `context.restore` must be an object".into()),
     }
 }
 
@@ -126,7 +142,14 @@ pub fn tool_before_reply(input: &Value) -> Value {
         Err(reply) => return reply,
     };
     let object = input.as_object().expect("id_of checked that");
-    type Read = (StepContext, TestConfigRepair, ExistingTests, String, Value);
+    type Read = (
+        StepContext,
+        TestConfigRepair,
+        ExistingTests,
+        Option<PendingRestore>,
+        String,
+        Value,
+    );
     let read = || -> Result<Read, String> {
         let context = object_field(object, "context")?;
         let repair = match context.get("testConfigRepair") {
@@ -134,6 +157,7 @@ pub fn tool_before_reply(input: &Value) -> Value {
             Some(Value::Bool(true)) => TestConfigRepair::Writable,
             Some(_) => return Err("field `context.testConfigRepair` must be a boolean".into()),
         };
+        let restore = pending_restore(context)?;
         let tests = existing_tests(context)?;
         let request = object_field(object, "request")?;
         let place = "context.";
@@ -150,10 +174,10 @@ pub fn tool_before_reply(input: &Value) -> Value {
             .get("args")
             .cloned()
             .ok_or_else(|| "missing field `request.args`".to_string())?;
-        Ok((step, repair, tests, tool, args))
+        Ok((step, repair, tests, restore, tool, args))
     };
     match read() {
-        Ok((step, repair, tests, tool, args)) => {
+        Ok((step, repair, tests, restore, tool, args)) => {
             let folders: Vec<std::path::PathBuf> = input["evalFolders"]
                 .as_array()
                 .into_iter()
@@ -171,7 +195,12 @@ pub fn tool_before_reply(input: &Value) -> Value {
                         }
                     })
                     .unwrap_or_else(|| {
-                        match decide_guarded(&step, &[], &tool, &args, None, repair, false) {
+                        // The same order as the session guard.
+                        let decision = crate::restore::check(&step, restore.as_ref(), &tool, &args)
+                            .unwrap_or_else(|| {
+                                decide_guarded(&step, &[], &tool, &args, None, repair, false)
+                            });
+                        match decision {
                             Decision::Allow => {
                                 crate::existing_tests::check(&step.root, &tests, &tool, &args)
                                     .unwrap_or(Decision::Allow)
