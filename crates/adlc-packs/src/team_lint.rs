@@ -231,3 +231,115 @@ pub fn evidence(top: &Path, base: &str) -> Result<Option<Value>, PackError> {
         "source": if enabled(config.as_deref()) { "team-rules" } else { "off" },
     })))
 }
+
+/// The info string of a block of examples for team lint rules.
+pub const EXAMPLES_BLOCK: &str = "adlc-lint-examples";
+
+/// Must-match and must-not-match texts for one team lint rule.
+struct Examples {
+    path: String,
+    must_match: Vec<String>,
+    must_not_match: Vec<String>,
+}
+
+/// Parse `{"<rule id>": {"path": …, "match": […], "noMatch": […]}}`, refusing
+/// unknown keys and wrong types.
+fn parse_examples(block: &str) -> Option<Vec<(String, Examples)>> {
+    let value: Value = serde_json::from_str(block).ok()?;
+    let texts = |value: Option<&Value>| -> Option<Vec<String>> {
+        match value {
+            None => Some(vec![]),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|item| item.as_str().map(String::from))
+                .collect(),
+            Some(_) => None,
+        }
+    };
+    value
+        .as_object()?
+        .iter()
+        .map(|(id, cases)| {
+            let cases = cases.as_object()?;
+            if cases
+                .keys()
+                .any(|key| !["path", "match", "noMatch"].contains(&key.as_str()))
+            {
+                return None;
+            }
+            Some((
+                id.clone(),
+                Examples {
+                    path: cases.get("path")?.as_str()?.to_string(),
+                    must_match: texts(cases.get("match"))?,
+                    must_not_match: texts(cases.get("noMatch"))?,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// Run the `adlc-lint-examples` blocks of `examples` against the team lint rules
+/// of `rules`, with no model. Returns one line for each example that fails, and
+/// for each example block that cannot be read. A rule id in an example block is
+/// the id without the `team-` prefix.
+pub fn check_examples(rules: &TeamRules, examples: &TeamRules) -> Result<Vec<String>, PackError> {
+    let grammars = grammars(manifest::builtin()?)?;
+    let mut failures = vec![];
+    for (source, text) in &examples.guides {
+        for block in fenced(text, EXAMPLES_BLOCK) {
+            let parsed = match parse_examples(&block) {
+                Some(parsed) => parsed,
+                None => {
+                    failures.push(format!(
+                        "The {EXAMPLES_BLOCK} block in {source} is not a valid example object."
+                    ));
+                    continue;
+                }
+            };
+            for (id, cases) in parsed {
+                let rule = format!("{RULE_PREFIX}{id}");
+                let all = cases
+                    .must_match
+                    .iter()
+                    .map(|t| (t, true))
+                    .chain(cases.must_not_match.iter().map(|t| (t, false)));
+                for (case, wanted) in all {
+                    let lines = case.lines().count().max(1);
+                    let input = Input {
+                        renamed_from: None,
+                        path: cases.path.clone(),
+                        bytes: case.as_bytes().to_vec(),
+                        changed: Some((1..=lines).collect()),
+                        test: false,
+                    };
+                    let team = docs(rules, &grammars, std::slice::from_ref(&input))?;
+                    let found = match Linter::load_for(team.docs, std::slice::from_ref(&input)) {
+                        Ok(mut linter) => {
+                            let known = linter.ids();
+                            linter
+                                .lint(
+                                    std::slice::from_ref(&input),
+                                    &known,
+                                    &adlc_lint::Limits::default(),
+                                )
+                                .findings
+                                .iter()
+                                .any(|f| f.rule == rule)
+                        }
+                        Err(_) => false,
+                    };
+                    if found != wanted {
+                        failures.push(format!(
+                            "{rule} {} `{}` in {}, as {source} expects it to.",
+                            if wanted { "does not flag" } else { "flags" },
+                            case.lines().next().unwrap_or_default(),
+                            cases.path
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(failures)
+}

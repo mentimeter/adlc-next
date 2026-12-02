@@ -55,6 +55,7 @@ mod remote_run;
 mod removal_step;
 mod report;
 mod restart;
+pub mod review_eval;
 pub mod review_step;
 pub mod run_attention;
 mod run_documents;

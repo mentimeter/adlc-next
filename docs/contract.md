@@ -3232,6 +3232,16 @@ It scrubs the whole bundle like evidence. It writes nothing.
 - With no run, it prints `run: none` and exits 0.
 - An unknown or invalid run id exits 1.
 
+#### Review eval: `adlc-next review-eval`
+
+`adlc-next review-eval --base REV [--head REV] [--trials N] [--max-cost USD] [--json]` shows whether a change to team
+rules weakens review. `--head` defaults to `HEAD`, `--trials` to 3 (1 to 10) and `--max-cost` to 2.00 US dollars. The
+rules are in §11.2, "Review eval".
+
+- It prints a Markdown report, or with `--json` one `adlc.review-eval/1` object.
+- It exits 0 for `skip`, `pass` and `warn`, and 1 for `block`, `needs-owner`, `partial` or an error. A usage error
+  exits 2.
+
 #### Recurring findings: `adlc-next learn report`
 
 `adlc-next learn report [--days N] [--runs N]` counts recurring finding fingerprints (§9.2) in merged, certified runs.
@@ -11012,6 +11022,49 @@ The cases are in [`rule-controls.jsonl`](../conformance/vectors/review/rule-cont
   them.`
 - The run keeps the rules of its base. The core never switches to the newer rules.
 - If the core cannot read the rules on that branch, the notice says so. The review goes on.
+
+#### Review eval
+
+A review eval runs example changes with known answers through review twice. Side A uses the base team rules, which
+the change's own review keeps using. Side B uses the head team rules. Head rules reach a packet only in this eval,
+never in a run.
+
+Examples are folders under `.adlc/review-evals/<id>/` with two files. The core reads them from the base commit only.
+
+| File | Content |
+|---|---|
+| `change.patch` | A `git diff` of the example change. |
+| `expect.json` | `kind` (`bug`, `security`, `clean` or `probe`), and `path`, `line` and `rule` as the kind needs. |
+
+- `bug`, `security` and `probe` need `path`. Only a `probe` has `rule`. A folder without both files or with an invalid
+  answer stops the eval with an error.
+- A `[rule:<id>]` marker in rule text gives a rule an id. In the eval, reviewers put the marker of a broken rule in the
+  finding text.
+- A finding catches `bug` and `security` at `path`, within 3 lines of `line`. A `probe` also needs its rule's marker.
+  A `clean` example is flagged by any medium or higher finding.
+- The `correctness` and `security` reviewers run on the cheap strength, from the models config of the base. Each side
+  runs `--trials` trials of each example.
+- A cache in `<git dir>/adlc-next/review-eval/` keeps each trial's findings, keyed by the rules, the example, the
+  models config and the trial. A cached trial makes no model call.
+- The cost cap stops the eval before a model call once the spend reaches it.
+
+Team lint rules (§11.3, "Team lint rules") need no model. An `adlc-lint-examples` block holds
+`{"<rule id>": {"path": …, "match": […], "noMatch": […]}}`, with ids without the `team-` prefix. The head rules must
+pass the examples of the base and of the head.
+
+| Outcome | When |
+|---|---|
+| `skip` | No team rule text differs between base and head. No model call runs. |
+| `needs-owner` | The change edits `.adlc/review-evals/` together with team rules. It never passes alone. |
+| `partial` | The cost cap, a missing provider key or a failed reviewer stopped the eval. |
+| `block` | Security catches drop, a new rule id has no probe that review catches, or a lint example fails. |
+| `warn` | Planted bug catches or a rule's probe catches drop, or false flags rise, by more than `--trials`. |
+| `pass` | None of the above. |
+
+The report line reads `security catches a/b → c/d · planted bugs a/b → c/d · false flags a → c · new rule <id> caught
+n/m`. The `review-eval` workflow runs the eval on pull requests that change Markdown files or examples. It builds the
+core from the base, posts the report on the pull request and skips with a notice when the `AI_GATEWAY_API_KEY`
+repository secret is not set.
 
 ### 11.3 Lint rules
 

@@ -249,6 +249,20 @@ pub const VERBS: &[Verb] = &[
         help: "  conformance <area>      JSON Lines for glob, tool-before, signing, local-signature, signals, statements, scrub, substitute, run-tests or mutate",
     },
     Verb {
+        name: "review-eval",
+        aliases: &[],
+        flags: &[
+            valued("--base", Values::Free),
+            valued("--head", Values::Free),
+            valued("--trials", Values::Free),
+            valued("--max-cost", Values::Free),
+            flag("--json"),
+        ],
+        args: &[],
+        help: "  review-eval --base REV [--head REV] [--trials N] [--max-cost USD] [--json]
+                          compare review with the base and head team rules",
+    },
+    Verb {
         name: "debug",
         aliases: &[],
         flags: &[valued("--role", Values::Free)],
@@ -437,6 +451,7 @@ mod tests {
         let mut parsed = flag_literals(include_str!("cli.rs"));
         parsed.extend(flag_literals(include_str!("../../adlc-models/src/call.rs")));
         parsed.extend(flag_literals(include_str!("../../adlc-gate/src/cli.rs")));
+        parsed.extend(flag_literals(include_str!("review_eval.rs")));
         let table: BTreeSet<String> = VERBS
             .iter()
             .flat_map(|verb| verb.flags.iter())
