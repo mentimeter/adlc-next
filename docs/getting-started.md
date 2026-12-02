@@ -3,6 +3,9 @@
 This guide takes you from nothing to one pull request made by `adlc-next`.
 Plan about 15 minutes for setup. The run itself takes 15 to 50 minutes.
 
+The agent runs in [OpenCode](https://opencode.ai) or in [Claude Code](https://code.claude.com). Most steps are the
+same for both. Where they differ, the step has a part for each.
+
 Use a small repository and a small request for your first run.
 
 ## What you need
@@ -10,12 +13,13 @@ Use a small repository and a small request for your first run.
 | Need | Details |
 |---|---|
 | A computer | macOS on Apple silicon, or Linux (x64 or arm64). Windows and Intel Macs are not supported. |
-| Tools | git, curl 7.54 or newer, the [GitHub CLI](https://cli.github.com) (`gh`), and [OpenCode](https://opencode.ai) 2.x. |
+| Tools | git, curl 7.54 or newer and the [GitHub CLI](https://cli.github.com) (`gh`). |
+| An agent harness | [OpenCode](https://opencode.ai) 2.x, or [Claude Code](https://code.claude.com) with Node on `PATH`. |
 | A repository | A Rust or TypeScript repository on GitHub that you can push to. A fork is fine. |
 | For TypeScript | Node 24, with `typescript` and `@types/node` as development dependencies. |
 | For Rust | The repository's Rust toolchain, with `rustfmt` and `clippy`: `rustup component add rustfmt clippy`. |
 | A signing key | A GPG or SSH key that signs your git commits, which GitHub shows as **Verified**. |
-| An AI key (recommended) | A [Vercel AI Gateway](https://vercel.com/ai-gateway) key. Without it, reviewers run as OpenCode subagents, runs ask more questions, and you must agree to skip `second-opinion`. |
+| An AI key (recommended) | A [Vercel AI Gateway](https://vercel.com/ai-gateway) key. Without it, reviewers run as subagents of the harness, runs ask more questions, and you must agree to skip `second-opinion`. |
 
 You can also use OpenChamber connected to an OpenCode server.
 Install everything on the server, not in the client.
@@ -114,8 +118,8 @@ From chat, ask the agent to update the core. The core then shows a confirmation 
 release or the main-branch commit, and its checksum. Only your click on that page installs it. Agents cannot run
 `adlc-next update` themselves.
 
-After any update, restart every OpenCode instance that uses this adlc-next. Until then, a running instance keeps the
-old core and plugin.
+After any update, restart every OpenCode instance and start a new Claude Code session. Until then, a running
+instance keeps the old core and plugin.
 
 ## 2. Set up signing and keys
 
@@ -136,13 +140,28 @@ A key that needs a touch or a passphrase for each signature is safer. Then no ot
 gh auth login
 ```
 
-**AI key (recommended).** Set `AI_GATEWAY_API_KEY` in the environment of the shell or app that starts OpenCode.
-Set it in a safe way, for example from your password manager. Do not commit it.
+**AI key (recommended).** Set `AI_GATEWAY_API_KEY` in the environment of the shell or app that starts OpenCode or
+Claude Code. Set it in a safe way, for example from your password manager. Do not commit it.
 
 > An app that you start from the Dock or a launcher may not see your shell profile.
-> Start OpenCode from a terminal where the key is set.
+> Start OpenCode or Claude Code from a terminal where the key is set.
 
-## 3. Run doctor
+## 3. Connect the harness and run doctor
+
+**OpenCode.** Doctor installs the OpenCode plugin. Go on to [run doctor](#run-doctor).
+
+**Claude Code.** Claude Code loads hooks only when a session starts. So install them in a terminal, before you start
+the session:
+
+```sh
+adlc-next enable --only claude-code
+```
+
+This installs the hooks, the `/adlc-next` command and the `adlc_next` MCP tool. `adlc-next enable` without `--only`
+installs the OpenCode plugin too. Then start a new Claude Code session in your repository. For a cloud session, which
+you cannot restart, see [cloud sessions](../adapters/claude-code/README.md#cloud-sessions).
+
+### Run doctor
 
 In your repository, run:
 
@@ -156,6 +175,9 @@ Tab completion for your shell: zsh, bash or fish. Then it checks your machine.
 - Run doctor a second time. A healthy install ends with `OK`.
 - Read every line. A missing prerequisite or pack tool prints `missing` and a fix, but doctor still exits with zero.
 - Restart OpenCode after doctor installs or updates the plugin.
+- In Claude Code, ask the agent to run `adlc-next doctor`. Check three lines: `harness: claude-code`,
+  `claude-code-hooks: ok` and `claude-code-session: ok`. If `claude-code-session` says `missing`, the session started
+  before the hooks. Start a new session.
 
 [Troubleshooting](troubleshooting.md#read-doctors-output) explains each line.
 
@@ -188,7 +210,13 @@ run adds extra checks.
 
 ## 5. Ask for a change
 
-Make a new branch. Do not work on the default branch. Then, in OpenCode, type:
+Make a new branch. Do not work on the default branch.
+
+- Do not name the branch `adlc` or put it under `adlc/`. Those names belong to the
+  [branch mirror](contract.md#the-branch-mirror), so `start` can refuse on them.
+- Use a full clone. In a shallow clone, run `git fetch --unshallow origin` first.
+
+Then, in OpenCode or Claude Code, type:
 
 ```text
 /adlc-next <request>
@@ -204,13 +232,14 @@ While the run works:
 
 - The session title shows the request and the current step. `⏳` means the run waits for you.
 - Answer questions in the prompt that the chat shows. For plan approval, you can also reply in chat.
-- If the chat stops, or you close OpenCode, type `/adlc-next` on the same branch to continue.
+- If the chat stops, or you close the harness, type `/adlc-next` on the same branch to continue.
 
 ## 6. Approve the plan
 
 Some changes need your approval, for example sensitive code, changes to CI or agent instructions, and unclear
 requests.
-For these, OpenCode shows an approval prompt with the plan.
+For these, OpenCode shows an approval prompt with the plan. Claude Code has no such prompt: approve in a terminal
+with `adlc-next approve`.
 
 1. Read the plan. You approve all of `spec.md` above the `---` line:
    - **Intent**: why the change is needed.
@@ -256,8 +285,10 @@ See [how it works](how-it-works.md#the-pull-request-gate) for what it checks.
 ## Disable or uninstall
 
 Run `adlc-next disable` to remove the OpenCode plugin and the `adlc-next-report-issue` and `adlc-next-user-config`
-skills. It records that the integration is disabled; your settings and run data stay. Disabling is not `stop` and does
-not stop an existing run. Doctor and update leave the integration disabled. Run `adlc-next enable` to reinstall it.
+skills, and the Claude Code hooks, command and MCP server. It records that the integration is disabled; your settings
+and run data stay. Disabling is not `stop` and does not stop an existing run. Doctor and update leave the integration
+disabled. Run `adlc-next enable` to reinstall it, or `adlc-next enable --only claude-code` or `--only opencode` for one
+harness.
 
 Run `adlc-next uninstall` to remove the integration and disabled marker. Your settings and run data stay. On a terminal,
 it asks whether to remove the binary: enter `y` or `yes` to remove it. The default is no.
@@ -265,7 +296,7 @@ it asks whether to remove the binary: enter `y` or `yes` to remove it. The defau
 Without a terminal, uninstall keeps the binary. For a package-managed binary, it uses the package manager when safe,
 or gives removal instructions instead. These commands preserve unrelated files.
 
-Restart OpenCode after disabling, enabling or uninstalling. Existing sessions may continue with the loaded integration
+Restart OpenCode, and start a new Claude Code session, after disabling, enabling or uninstalling. Existing sessions may continue with the loaded integration
 until the restart. If OpenCode reads a different config folder from doctor's install folder, align the folders first.
 
 ## Useful commands

@@ -763,3 +763,79 @@ fn start_refuses_a_run_branch_inside_the_branch_mirror() {
         "{reply}"
     );
 }
+
+/// A clone of `remote` fetched with `--depth 1`, as cloud sessions clone, on a
+/// branch `work` with one commit on top of origin's `main`.
+fn shallow_clone(remote: &std::path::Path) -> Repo {
+    let clone = Repo::empty();
+    let path = remote.to_str().unwrap().replace('\\', "/");
+    // A file URL needs a third slash before a Windows drive letter.
+    let url = if path.starts_with('/') {
+        format!("file://{path}")
+    } else {
+        format!("file:///{path}")
+    };
+    git(&clone.0, &["remote", "add", "origin", &url]);
+    git(&clone.0, &["fetch", "--quiet", "--depth", "1", "origin"]);
+    git(
+        &clone.0,
+        &[
+            "switch",
+            "--quiet",
+            "-c",
+            "work",
+            "refs/remotes/origin/main",
+        ],
+    );
+    clone.commit("work.md", "Work\n");
+    clone
+}
+
+#[test]
+fn start_on_a_shallow_clone_refuses_with_the_fetch_and_then_starts() {
+    let repo = signal_start_repo();
+    let remote = repo.bare();
+    git(
+        &repo.0,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+    );
+    let clone = shallow_clone(&remote);
+    // Origin's main moves on, and the clone fetches it shallow again. The
+    // history that joins `work` to the new tip is now missing.
+    repo.commit("merged.md", "Merged\n");
+    git(
+        &repo.0,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+    );
+    git(&clone.0, &["fetch", "--quiet", "--depth", "1", "origin"]);
+    assert_eq!(
+        git(&clone.0, &["rev-parse", "--is-shallow-repository"]),
+        "true"
+    );
+    let engine = Engine::new(clone.0.clone(), adlc_core::steps::signals_fixture());
+    let reply = call(&engine, "start");
+    assert_eq!(reply["refusal"]["code"], "signals-diff", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("this clone is shallow"),
+        "{reply}"
+    );
+    assert_eq!(
+        reply["refusal"]["next"], "Run `git fetch --unshallow origin`, then call start again.",
+        "{reply}"
+    );
+    assert!(reply.get("step").is_none(), "{reply}");
+    // The refusal reads only local refs: it fetches and pushes nothing.
+    assert_eq!(
+        git(&clone.0, &["rev-parse", "--is-shallow-repository"]),
+        "true"
+    );
+    assert_eq!(git(&clone.0, &["for-each-ref", "refs/adlc/"]), "");
+    assert_eq!(git(&remote, &["for-each-ref", "refs/adlc/"]), "");
+
+    git(&clone.0, &["fetch", "--quiet", "--unshallow", "origin"]);
+    let reply = call(&engine, "start");
+    assert_eq!(reply["ok"], true, "{reply}");
+}

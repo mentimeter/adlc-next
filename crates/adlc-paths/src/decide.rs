@@ -409,7 +409,9 @@ pub(crate) fn decide_guarded(
             .get("command")
             .and_then(Value::as_str)
             .is_some_and(|command| {
-                !crate::shell::read_only_programs(command) || !root_workdir(&ctx.root, args)
+                !(crate::shell::read_only_programs(command)
+                    || crate::read_only::proven_without_assignments(command))
+                    || !root_workdir(&ctx.root, args)
             })
     {
         if scoped_commit_attempt(ctx, tool, args) {
@@ -838,6 +840,7 @@ fn signing_denial(denial: shell::SigningDenial) -> Decision {
         shell::SigningDenial::Grant => grant_denial(),
         shell::SigningDenial::GrantVerb => deny("Granting a run is reserved for the person.".into(), "Ask the owner to run adlc-next grant in their terminal.".into()),
         shell::SigningDenial::ReopenVerb => deny("Reopening a run for a feedback round is reserved for the person.".into(), "Show the person the items from adlc-next feedback, and ask them to run adlc-next reopen with the ids to address in their terminal.".into()),
+        shell::SigningDenial::RemoteAnswerVerb => deny("Answering an owner question from another machine is reserved for the person.".into(), "Show the owner the open question and the commands in answerElsewhere, and ask them to run one in their own terminal. Then call next.".into()),
         shell::SigningDenial::ArchiveVerb => deny("Archiving a run from the command line is reserved for the person.".into(), "Ask the owner to use the `confirm` action with kind `archive`, or to run adlc-next archive --remote in their terminal.".into()),
         shell::SigningDenial::TooDeep => deny("This command is nested too deeply to read.".into(), "Flatten the command: remove nested shells and wrappers, or run the commands separately.".into()),
         shell::SigningDenial::GitEnvironment => git_environment_denial(),
@@ -1542,6 +1545,17 @@ fn decide_unknown(
     } else {
         "has frozen files".to_string()
     };
+    // `git fetch` changes no tracked file, but it writes refs and `FETCH_HEAD` under `.git`.
+    if why == "git fetch" {
+        return deny(
+            format!(
+                "`git fetch` writes refs and `FETCH_HEAD` under `.git`, and step `{}` {limit}.",
+                ctx.step
+            ),
+            "Ask the owner to run git fetch in their terminal. Then read the fetched refs with git log or git diff."
+                .into(),
+        );
+    }
     if scoped_commit_attempt(ctx, tool, args) {
         return deny(
             format!(

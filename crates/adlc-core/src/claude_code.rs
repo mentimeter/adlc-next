@@ -80,6 +80,63 @@ pub fn cli_harness(get: impl Fn(&str) -> Option<String>) -> Result<Option<CliHar
     }
 }
 
+/// Claude Code sets this variable to `1` in the shell of every Bash tool call.
+pub const CLAUDE_CODE_ENV: &str = "CLAUDECODE";
+/// The id of the Claude Code session, which recent Claude Code versions set in the shell.
+const CLAUDE_SESSION_ENV: &str = "CLAUDE_CODE_SESSION_ID";
+
+/// Whether the shell belongs to a Claude Code session.
+pub fn inside_claude_code(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    get(CLAUDE_CODE_ENV).is_some_and(|value| !value.is_empty() && value != "0")
+}
+
+/// What a person does when the session-start hook did not run in a session.
+pub const SESSION_START_FIX: &str = "a person runs adlc-next enable before the Claude Code session starts, then starts a new session; a running session does not load new hooks. In a cloud session, install adlc-next and run adlc-next enable --only claude-code in the environment's setup script. See adapters/claude-code/README.md, section Cloud sessions";
+
+/// Why the core does not know the harness, when Claude Code runs the shell but the
+/// session-start hook left no `ADLC_NEXT_HARNESS`. `None` outside Claude Code, or when the
+/// hook named the harness.
+pub fn unknown_harness(get: &dyn Fn(&str) -> Option<String>) -> Option<Value> {
+    if !inside_claude_code(get) || get(HARNESS_ENV).is_some_and(|value| !value.is_empty()) {
+        return None;
+    }
+    Some(json!({
+        "reason": format!("Claude Code runs this shell, but {HARNESS_ENV} is not set: the adlc-next session-start hook did not run in this session. So the core does not know the harness, its agents or the session."),
+        "next": "Act as each role yourself, or start a subagent with the brief. Ask the person to run adlc-next doctor: its claude-code-session line says how to load the hooks.",
+    }))
+}
+
+/// Doctor's `claude-code-session` line: whether the session-start hook recorded the Claude
+/// Code session that runs doctor. `None` outside Claude Code.
+pub fn session_line(
+    get: &dyn Fn(&str) -> Option<String>,
+    common_dir: Option<&Path>,
+) -> Option<String> {
+    if !inside_claude_code(get) {
+        return None;
+    }
+    let text = |name: &str| get(name).filter(|value| !value.trim().is_empty());
+    let Some(session) = text(SESSION_ENV).or_else(|| text(CLAUDE_SESSION_ENV)) else {
+        return Some(format!(
+            "claude-code-session: missing: this shell has no {SESSION_ENV}, so the adlc-next session-start hook did not run in this Claude Code session, and start does not know the harness. Fix: {SESSION_START_FIX}"
+        ));
+    };
+    let Some(common_dir) = common_dir else {
+        return Some(format!(
+            "claude-code-session: skipped: no Git repository here, so doctor cannot read the session-start record of session `{session}`"
+        ));
+    };
+    Some(match crate::launch_env::read_record(common_dir, &session) {
+        Ok(Some(_)) => format!("claude-code-session: ok (session `{session}`)"),
+        Ok(None) => format!(
+            "claude-code-session: missing: the adlc-next session-start hook did not record session `{session}`, so start does not know the harness and the adlc_next tool refuses this session. Fix: {SESSION_START_FIX}"
+        ),
+        Err(error) => format!(
+            "claude-code-session: missing: the session-start record of session `{session}` is unusable: {error}. Fix: {SESSION_START_FIX}"
+        ),
+    })
+}
+
 /// Maps a Claude Code tool call to the tool names and argument names that the guard reads.
 /// A tool without a mapping keeps its name and arguments, so the guard reads them by
 /// argument names.

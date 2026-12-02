@@ -15,7 +15,7 @@
 //! The proof never names paths. A line that it accepts writes nothing, so the
 //! caller treats it as a read.
 
-use crate::shell::{DISCARDS, READ_ONLY};
+use crate::shell::{DISCARDS, READ_ONLY, READ_ONLY_FORMS, reads_only};
 
 /// The most nested substitutions and loops one line may hold.
 const MAX_DEPTH: usize = 8;
@@ -64,19 +64,31 @@ const SPECIAL_NAMES: &[&str] = &[
 /// True when the proof shows that `command` only runs read-only programs and
 /// writes no file.
 pub(crate) fn proven(command: &str) -> bool {
+    proof(command).is_some()
+}
+
+/// True when the proof holds and the line assigns no variable: no assignment
+/// and no `for` loop. The planning steps accept only such lines.
+pub(crate) fn proven_without_assignments(command: &str) -> bool {
+    proof(command).is_some_and(|assigned| !assigned)
+}
+
+/// Whether the line assigned a variable, when the proof holds.
+fn proof(command: &str) -> Option<bool> {
     if command.trim().is_empty()
         || command.contains(['\0', '\r'])
         || crate::broad::has_glob_markers(command)
     {
-        return false;
+        return None;
     }
     let mut parser = Parser {
         chars: command.chars().collect(),
         at: 0,
         depth: 0,
         pending: None,
+        assigned: false,
     };
-    parser.list(Stop::End).is_ok()
+    parser.list(Stop::End).ok().map(|()| parser.assigned)
 }
 
 type Proof<T> = Result<T, ()>;
@@ -145,6 +157,8 @@ struct Parser {
     at: usize,
     depth: usize,
     pending: Option<Token>,
+    /// The line assigned a variable or ran a `for` loop.
+    assigned: bool,
 }
 
 impl Parser {
@@ -223,6 +237,7 @@ impl Parser {
     /// which the lexer proves while it reads them.
     fn for_loop(&mut self) -> Proof<()> {
         self.nest()?;
+        self.assigned = true;
         let Token::Word(name) = self.token()? else {
             return Err(());
         };
@@ -284,7 +299,10 @@ impl Parser {
         match rest.split_first() {
             // A bare redirect or an empty command proves nothing.
             None if assignments == 0 => Err(()),
-            None => Ok(()),
+            None => {
+                self.assigned = true;
+                Ok(())
+            }
             // Assignments before a program reach its environment.
             Some(_) if assignments > 0 => Err(()),
             Some((program, args)) => read_only_program(program, args),
@@ -599,8 +617,21 @@ fn safe_redirect(kind: Redirect, target: &Word) -> bool {
 fn read_only_program(program: &Word, args: &[Word]) -> Proof<()> {
     let literal = program.plain && !program.dollar && !program.tilde;
     let glob_free = !program.glob || program.text == "[";
-    if !(literal && glob_free && READ_ONLY.contains(&program.text.as_str())) {
+    let name = program.text.as_str();
+    if !(literal && glob_free && (READ_ONLY.contains(&name) || READ_ONLY_FORMS.contains(&name))) {
         return Err(());
+    }
+    // `date` and `sed` only read in some forms, which need literal arguments.
+    if READ_ONLY_FORMS.contains(&name) {
+        let texts: Option<Vec<&str>> = args
+            .iter()
+            .map(|word| word.literal().then_some(word.text.as_str()))
+            .collect();
+        return if texts.is_some_and(|texts| reads_only(name, &texts)) {
+            Ok(())
+        } else {
+            Err(())
+        };
     }
     // `printf -v NAME` assigns a variable, which may be `PATH`.
     if program.text == "printf" {
@@ -681,6 +712,44 @@ mod tests {
             "",
         ] {
             assert!(!proven(command), "should be refused: {command}");
+        }
+    }
+
+    #[test]
+    fn read_forms_need_literal_reading_arguments() {
+        for command in [
+            "date -u +%s",
+            "echo \"$(date +%F)\"",
+            "sed -n 1,5p docs/a.md",
+            "cut -c1-3 a.txt",
+        ] {
+            assert!(proven(command), "{command}");
+        }
+        for command in [
+            "date -s $(cat t)",
+            "date $(cat t)",
+            "sed -n $(cat r) a.txt",
+            "sed -n 1,5p $(ls docs | head -1)",
+            "sed -i s/a/b/ $(ls)",
+            "sed -n 1w$(cat f) a",
+        ] {
+            assert!(!proven(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn notes_assignments_and_loops() {
+        use super::proven_without_assignments;
+        for command in ["echo \"$(pwd)\"", "grep -n x $(ls src) | head"] {
+            assert!(proven_without_assignments(command), "{command}");
+        }
+        for command in [
+            "n=$(ls | wc -l); echo $n",
+            "for x in a b; do cat $x; done",
+            "echo $(x=1)",
+            "touch a",
+        ] {
+            assert!(!proven_without_assignments(command), "{command}");
         }
     }
 

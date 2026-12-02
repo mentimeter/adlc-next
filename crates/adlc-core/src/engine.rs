@@ -834,7 +834,7 @@ impl Engine {
         // taken here, because it takes the lock itself (contract §7.2, "Remote decisions").
         if matches!(op, "next" | "done" | "status")
             && self.eval.is_none()
-            && crate::remote_decision::pickup(&repo, &st, &self.table)
+            && crate::remote_decision::pickup(self, &repo, &st)
         {
             return Ok(json!({
                 "ok": true,
@@ -4061,6 +4061,11 @@ impl Engine {
         if let Some(stop) = &st.stopped {
             reply["stopped"] = stop.clone();
         }
+        // The same commands as the packet, for an owner who asks for the run's state
+        // (contract §7.2, "Packet field: `answerElsewhere`").
+        if let Some(elsewhere) = crate::remote_decision::answer_elsewhere(repo, st) {
+            reply["answerElsewhere"] = elsewhere;
+        }
         if let Some(approval) = crate::approve::express_status(repo, st) {
             reply["planApproval"] = approval;
         }
@@ -4890,6 +4895,16 @@ impl Engine {
                 elsewhere["text"].as_str().unwrap_or_default()
             ));
             packet["approveElsewhere"] = elsewhere;
+        }
+        // An open handover can take a signed answer from the owner's own machine
+        // (contract §7.2, "Packet field: `answerElsewhere`").
+        if let Some(elsewhere) = crate::remote_decision::answer_elsewhere(repo, st) {
+            let instruction = packet["instruction"].as_str().unwrap_or_default();
+            packet["instruction"] = json!(format!(
+                "{instruction} {}",
+                elsewhere["text"].as_str().unwrap_or_default()
+            ));
+            packet["answerElsewhere"] = elsewhere;
         }
         if let Some(page) = question_page {
             packet["questionPage"] = page;

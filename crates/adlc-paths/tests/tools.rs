@@ -202,6 +202,26 @@ fn core_updates_are_denied_without_a_run() {
             "env -i script -qc '/tmp/t update' /dev/null",
             Some(CoreUpdateDenial::Update),
         ),
+        // A literal verb other than `update` cannot become an update through its arguments.
+        ("adlc-next start \"$(cat request.txt)\"", None),
+        ("adlc-next start $X", None),
+        ("adlc-next update $X", Some(CoreUpdateDenial::Update)),
+        (
+            "adlc-next update \"$(cat x)\"",
+            Some(CoreUpdateDenial::Unreadable),
+        ),
+        (
+            "adlc-next start \"$(adlc-next update)\"",
+            Some(CoreUpdateDenial::Unreadable),
+        ),
+        (
+            "adlc-next \"$(cat verb.txt)\" x",
+            Some(CoreUpdateDenial::Unreadable),
+        ),
+        (
+            "adlc-next --run \"$R\" update",
+            Some(CoreUpdateDenial::Unreadable),
+        ),
         ("adlc-next update --help", None),
         ("adlc-next help update", None),
         ("adlc-next status", None),

@@ -1230,6 +1230,12 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "evidence/mirror-branch.jsonl",
+        id_prefix: "mirror-branch.",
+        fields: &[req("branch", Ty::NonEmptyStr), req("expect", Ty::Bool)],
+        check: |_| Ok(()),
+    },
+    Spec {
         file: "evidence/refreeze.jsonl",
         id_prefix: "refreeze.",
         fields: &[
@@ -1845,7 +1851,7 @@ pub const SPECS: &[Spec] = &[
                     req("run", Ty::NonEmptyStr),
                     req(
                         "action",
-                        Ty::OneOf(&["approve", "stop", "archive", "reopen"]),
+                        Ty::OneOf(&["approve", "stop", "archive", "reopen", "answer"]),
                     ),
                     opt("question", Ty::Str),
                     opt("plan", Ty::Str),
@@ -1853,6 +1859,9 @@ pub const SPECS: &[Spec] = &[
                     opt("commit", Ty::Str),
                     opt("round", Ty::Count),
                     opt("items", Ty::StrList),
+                    opt("generation", Ty::Str),
+                    opt("answers", Ty::Count),
+                    opt("options", Ty::StrList),
                     req("at", Ty::NonEmptyStr),
                 ],
                 "expected",
@@ -1875,6 +1884,8 @@ pub const SPECS: &[Spec] = &[
                             "remote-commit",
                             "remote-round",
                             "remote-item",
+                            "remote-generation",
+                            "remote-answer",
                             "remote-expired",
                             "remote-not-yet",
                             "remote-used",
@@ -3410,7 +3421,11 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
             )?;
             check_fields(
                 &step["expect"],
-                &[req("ok", Ty::Bool), opt("includes", Ty::StrList)],
+                &[
+                    req("ok", Ty::Bool),
+                    opt("includes", Ty::StrList),
+                    opt("excludes", Ty::StrList),
+                ],
                 &format!("{what}.expect"),
             )?;
         }

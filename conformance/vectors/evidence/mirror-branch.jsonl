@@ -1,0 +1,8 @@
+{"id":"mirror-branch.prefix","section":"9.1","issue":1108,"note":"A branch under adlc/ is a branch mirror name.","branch":"adlc/work","expect":true}
+{"id":"mirror-branch.nested","section":"9.1","issue":1108,"note":"A deeper name under adlc/ is in the mirror too.","branch":"adlc/cert/work","expect":true}
+{"id":"mirror-branch.bare","section":"9.1","issue":1108,"note":"A branch named adlc would hold the mirror's folder, so it counts.","branch":"adlc","expect":true}
+{"id":"mirror-branch.word-prefix","section":"9.1","issue":1108,"note":"Only the folder adlc/ counts, not a name that starts with the word.","branch":"adlc-work","expect":false}
+{"id":"mirror-branch.joined","section":"9.1","issue":1108,"note":"A name that runs on from adlc without a slash is outside the mirror.","branch":"adlcwork","expect":false}
+{"id":"mirror-branch.inner","section":"9.1","issue":1108,"note":"adlc/ inside another folder is outside the mirror.","branch":"feature/adlc/work","expect":false}
+{"id":"mirror-branch.case","section":"9.1","issue":1108,"note":"Git ref names are case-sensitive; ADLC/ is not the mirror.","branch":"ADLC/work","expect":false}
+{"id":"mirror-branch.plain","section":"9.1","issue":1108,"note":"An ordinary branch is outside the mirror.","branch":"claude/issue-1108","expect":false}

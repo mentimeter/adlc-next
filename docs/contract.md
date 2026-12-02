@@ -3170,6 +3170,18 @@ first line of doctor is:
 - Any other probe result adds no remote line.
 - The line does not fail doctor.
 
+**A run branch inside the branch mirror.** When the probe chose the branch mirror (§9.1), and the current branch is
+`adlc` or lies under `adlc/`, doctor prints this line right after the `publication` line:
+
+`run-branch: warning: the current branch `<branch>` is inside the branch mirror refs/heads/adlc/*, where runs on this remote publish their evidence. So adlc-next start refuses on it with publication-refused. Fix: git branch -m <new name>, with a name outside adlc/`
+
+- Any other probe result, or a branch outside `adlc/`, adds no `run-branch` line.
+- The line does not fail doctor.
+
+**A shallow clone.** In a shallow clone, doctor prints
+`git-history: warning: this clone is shallow, so start can fail to find the run base. Fix: git fetch --unshallow origin`.
+A full clone, or a repository where git cannot say, adds no line. The line does not fail doctor.
+
 When `commit.gpgsign` is set, doctor prints a `git-signing: note:` line after the prerequisite checks.
 
 **Signing-email warning.** When `.adlc/config.json` has `signing.mode` `git` and a `signing.emailDomain`, doctor
@@ -3379,8 +3391,9 @@ network or a model. When its answer is not ready within 50 ms, it prints nothing
 
 #### Disable, enable or uninstall
 
-These commands take no arguments, `--session` or `--run`, except `enable --project`. Extra arguments are a usage
-error.
+These commands take no arguments, `--session` or `--run`, except `enable --project` and
+`enable --only claude-code|opencode`. Extra arguments are a usage error, and so is `--only opencode` with
+`--project`.
 
 `adlc-next disable` removes the OpenCode `adlc-next` plugin files and the `adlc-next-report-issue` and
 `adlc-next-user-config` skills. It records the disabled state in `adlc-next.disabled` in the OpenCode config folder and
@@ -3403,6 +3416,8 @@ These commands also handle the [Claude Code adapter](#the-claude-code-adapter). 
 |---|---|
 | `enable` | Writes the adapter files. Merges the adapter's hooks into the user's `settings.json`, and its MCP server into the user's Claude Code config file. Skips Claude Code when its folder does not exist. |
 | `enable --project` | Also merges the hooks into `.claude/settings.json` of the current repository. Creates the folder for the adapter files when needed. |
+| `enable --only claude-code` | Does the Claude Code part only, and creates the Claude Code folder when it does not exist. Reads no OpenCode folder, and leaves the OpenCode plugin, its skills and the disabled marker as they are. Prints `opencode: skipped (--only claude-code)`. |
+| `enable --only opencode` | Does the OpenCode part only, and leaves the Claude Code files as they are. Prints `claude-code: skipped (--only opencode)`. |
 | `disable`, `uninstall` | Removes the adapter's hook entries from the user's `settings.json`, and from `.claude/settings.json` and `.claude/settings.local.json` of the current repository. Removes the adapter's MCP server from the user's config file. Then removes the adapter files. |
 
 A hook entry is the adapter's when its command is exactly a command of
@@ -4862,8 +4877,8 @@ owner signs a remote stop ("Act on a run from another machine" below).
 
 When the run state lives on another machine, such as a cloud agent's container, the owner signs a **remote
 decision** in a clone of the same repository. A remote decision approves one exact plan, stops a run, archives a
-stopped run or reopens a finished run for a feedback round (§6). The agent's core reads it from origin and acts once
-(§7.2, "Remote decisions").
+stopped run, reopens a finished run for a feedback round (§6) or answers one open handover question. The agent's core
+reads it from origin and acts once (§7.2, "Remote decisions").
 
 | Command | What it signs |
 |---|---|
@@ -4871,6 +4886,7 @@ stopped run or reopens a finished run for a feedback round (§6). The agent's co
 | `adlc-next stop --remote --run ID [--key PATH]` | A stop of the run |
 | `adlc-next archive --remote --run ID [--key PATH]` | An archive of the stopped or finished run |
 | `adlc-next reopen --remote --run ID ITEM... [--key PATH]` | A reopen of the finished run for a feedback round on the items `ITEM...` |
+| `adlc-next answer --remote --run ID --generation G --answers N QUESTION ANSWER [--key PATH]` | The answer `ANSWER`, `retry` or `stop`, to the handover question `QUESTION` at generation `G` and answer count `N` |
 
 - Each command needs a terminal: standard input and output must both be terminals. Without one, it refuses
   `person-remote-required`, and nothing is written. The shell guard also refuses an agent command that runs one (§8).
@@ -4910,6 +4926,19 @@ to type `stop` or `archive`.
 
 The command does not read GitHub. The owner reads the items on the pull request, or in the output of `feedback` on
 the agent's machine.
+
+`answer --remote` answers one open handover question (§7.2, "Rules for `done`: tries and handover"):
+
+1. `QUESTION` is a handover question id, `handover-` and the step id. `ANSWER` is `retry` or `stop`. `G` is the
+   question's **generation**: 12 lowercase hex digits that the agent's core draws when it shows the open question. `N`
+   is the number of answers that the run held for that question id when the core showed it, from 0 to 1000. The
+   agent's packet gives the exact command in `answerElsewhere` (§7.2). Any other form is a usage error, and nothing is
+   written.
+2. It shows the run, the repository, the question id, the generation, the answer count, the answer and its effect. It says that the
+   command does not read the question's text, so the owner reads it in the agent's packet or chat first.
+3. It asks the owner to type the answer itself: `retry` or `stop`.
+
+The plan approval question has its own command, `approve --remote`. Other owner questions take no remote answer.
 
 After the owner types the word, the command:
 
@@ -5780,12 +5809,15 @@ another machine"). An owner key signs it. The agent's core checks it against the
 | `schema` | `adlc.remote/1` |
 | `repository` | `<owner>/<repo>`, compared without case |
 | `run` | The run id |
-| `action` | `approve`, `stop`, `archive` or `reopen` |
-| `question` | For `approve`, `approval-` and digits 8 to 19 of `plan`: the approval question of that plan. For `reopen`, `reopen-` and the first 12 hex digits of `commit`: the reopen question of that certificate. Otherwise the action |
+| `action` | `approve`, `stop`, `archive`, `reopen` or `answer` |
+| `question` | For `approve`, `approval-` and digits 8 to 19 of `plan`: the approval question of that plan. For `reopen`, `reopen-` and the first 12 hex digits of `commit`: the reopen question of that certificate. For `answer`, the handover question id: `handover-` and 1 to 64 lowercase letters, digits and hyphens. Otherwise the action |
 | `plan`, `checks` | For `approve` only, both required: the covered digest (`Covered::hash`, schema 3) and the checks digest (§9.3) |
 | `commit` | For `reopen` only, required: the certified commit, 40 or 64 lowercase hex digits |
 | `round` | For `reopen` only, required: the feedback round that the decision opens, a whole number from 1 to 20 |
 | `items` | For `reopen` only, required: 1 to 20 distinct feedback item ids (§6), such as `review-comment-61` |
+| `generation` | For `answer` only, required: the generation of the question, 12 lowercase hex digits |
+| `answers` | For `answer` only, required: the number of answers that the run held for the question id when the core showed the question, a whole number from 0 to 1000 |
+| `answer` | For `answer` only, required: `retry` or `stop` |
 | `nonce` | 32 lowercase hex digits |
 | `issued`, `expires` | UTC times `YYYY-MM-DDTHH:MM:SSZ`. The decision holds from `issued` until before `expires`. `expires` is after `issued` and at most seven days later |
 
@@ -5824,6 +5856,26 @@ decision were there, and the next call tries again.
 8. For `reopen`: `commit` is the subject of the certificate at the tip of the run's chain, `round` is the number of
    the chain's `feedback-round` statements plus one, and `question` is the reopen question of that commit. A chain
    that does not end with a certificate binds no reopen.
+9. For `answer`: the run is open, `question` is an open handover question, `generation` is the generation that the
+   core recorded for this instance of the question, `answers` is the number of answers that the run holds for the
+   question id, and the question offers `answer`. A question that has an away,
+   eval or policy answer under its id takes no remote answer. When any of these is unknown, the answer binds to
+   nothing and the core refuses it.
+
+**Question generations.** The core records the generation of each open handover question that offers `retry` or
+`stop` in `remote-questions.json` in the run folder. It does so when it builds a packet or a `status` reply for the
+run.
+
+- An entry names the question id, the number of answers that the run holds for that id, and the generation.
+- The core draws a new generation, 12 random hex digits, for an instance that has no entry.
+- At each save of the run state, and when it builds a packet, the core drops the entries of question instances that
+  are no longer open. So a question that closes, with or without an answer, and opens again gets a new generation.
+  No one can know a generation before its question opens.
+- An answer to the question adds one to the number of answers. The decision signs that number, so a decision never
+  matches a later instance, even when its generation does.
+- `remote-questions.json` and `remote.json` are core-owned run state, next to `state.json`. The guard denies agent
+  writes there, as for all of the git folder (§8). The `tool-before.remote-questions-*` and
+  `tool-before.remote-seen-*` vectors pin it.
 
 A reopen checks its items after the signature and these bindings, when it reads the pull request's feedback: each
 picked item must be in the current listing, or the reopen refuses `remote-item`. So an unsigned or wrongly bound
@@ -5845,6 +5897,12 @@ decision never makes the core read GitHub.
   pull request whose head did not move, and the items. It does not prompt. The round record holds the
   `remote-decision` record (`schema`, `id`, `decision`, `signature`) as `remote`. The statement carries
   `Adlc-Actor: person` and `Adlc-Approval-Source: remote`. The request then returns the round's `build` packet.
+- `answer` records the answer as the `answer` op does, with `by: owner`, under the run lock. Under the lock, the core
+  checks again that the run is open, that the same instance of the question is open at the same generation and answer
+  count, and that it offers the answer. Otherwise the decision refuses `remote-generation`. The run keeps its holder.
+  The log request has `op: answer`, `source: remote`, `decision`, `question`, `generation`, `answers` and `holder`.
+  `retry` and `stop` then act as in "Rules for `done`: tries and handover". A `stop` leaves the records of a local
+  stop answer: the `stopped` entry, the answer and the decision record (§7.2, "The decision record").
 
 **Records.** The core records each checked ref in `remote.json`, with its name, its decision id when the file was
 readable, and the outcome: `applied` or the refusal code. The log gets a `remote-decision` event with `name`,
@@ -5855,7 +5913,9 @@ call checks the decision again, for example after a clock on the signing machine
 The refusal codes are the codes of the
 [remote decision vectors](../conformance/vectors/signing/remote-decision.jsonl): `remote-invalid`, `remote-key`,
 `remote-repository`, `remote-run`, `remote-action`, `remote-question`, `remote-plan`, `remote-checks`,
-`remote-commit`, `remote-round`, `remote-item`, `remote-expired`, `remote-not-yet` and `remote-used`. A failed
+`remote-commit`, `remote-round`, `remote-item`, `remote-generation`, `remote-answer`, `remote-expired`,
+`remote-not-yet` and `remote-used`. `remote-generation` means that the decision is for another instance of the
+question: another generation or another answer count. `remote-answer` means that the open question does not offer the decision's answer. A failed
 approval, stop or reopen under the checks of its path keeps the refusal code of that path, such as `head-moved` or
 `pull-request-closed` (§6).
 
@@ -6936,6 +6996,20 @@ origin.
 - The instruction ends with `text`. It tells the agent to give the owner the commands word for word, to use them from
   the owner's own clone, and to call `next` after the owner signs. When the push failed, it says why and asks the agent
   to push the branch first.
+
+#### Packet field: `answerElsewhere`
+
+`answerElsewhere` is present in a real open run that has an open handover question offering `retry` or `stop`, when
+the harness reported neither `approvalPage` nor `approvalPrompt` and the clone has origin. It is absent when the core
+cannot record the question's generation.
+
+- `questions` lists each such question with `question`, `generation`, `answers` (§7.2, "Remote decisions") and
+  `commands`. `commands` maps each answer that the question offers, `retry` or `stop`, to the exact `answer --remote`
+  command of §7.1 for this run, question, generation and answer count.
+- `text` asks the agent to give the owner the command for their answer word for word, for the owner's own clone. It
+  says that a command holds only for this question at this generation, and asks the agent to call `next` after the
+  owner signs. The instruction ends with `text`.
+- The `status` reply holds the same `answerElsewhere` under the same conditions.
 
 #### Refusals
 
@@ -8796,6 +8870,47 @@ The line is one of:
   `adlc-next` for an event but cannot run it.
 - `claude-code-hooks: missing: <Claude Code events> in <files>. Fix: …` otherwise.
 
+Doctor names the harness whose shell runs it, in one `harness:` line after the `claude-code-hooks:` line. The line
+does not fail doctor.
+
+| Line | When |
+|---|---|
+| `harness: claude-code (CLAUDECODE is set)` | `CLAUDECODE` is set and is not `0`. |
+| `harness: openchamber (OPENCHAMBER_RUNTIME is set)` | Otherwise, `OPENCHAMBER_RUNTIME` is set. |
+| `harness: opencode (OPENCODE is set)` | Otherwise, `OPENCODE` is set. |
+| `harness: none detected (…)` | None of these is set. |
+
+When the harness is Claude Code, the `gateway` fix and the `gh-auth` fix name "the shell or app that starts Claude
+Code". Otherwise they name OpenCode.
+
+When the harness is Claude Code, doctor then prints one `claude-code-session:` line. It checks the session-start
+record of the current session. The line does not fail doctor, and doctor never writes a record.
+
+- The current session is `ADLC_NEXT_SESSION`, or `CLAUDE_CODE_SESSION_ID` when that is unset.
+- `claude-code-session: ok (session `<id>`)` when the record of that session exists and is valid.
+- `claude-code-session: missing: this shell has no ADLC_NEXT_SESSION, …. Fix: …` when neither variable is set.
+- `claude-code-session: missing: the adlc-next session-start hook did not record session `<id>`, …. Fix: …` when
+  the record does not exist.
+- `claude-code-session: missing: the session-start record of session `<id>` is unusable: …. Fix: …` when the file
+  is not a valid record.
+- `claude-code-session: skipped: no Git repository here, …` outside a repository.
+
+The fix says that a person runs `adlc-next enable` before the session starts and then starts a new session. In a
+cloud session, the environment's setup script installs the binary and runs `adlc-next enable --only claude-code`.
+
+When the command line runs `start` or `next` in a Claude Code shell without `ADLC_NEXT_HARNESS`, the reply says why
+the harness is unknown. This happens when the session-start hook did not run in the session.
+
+- An `ok` reply gets `harnessUnknown`, an object with `reason` and `next`. The reason says that the session-start
+  hook did not run. The next action says to act as each role or start a subagent, and to ask the person to run
+  doctor.
+- The `agent` entry of `dispatch.unmapped`, when there is one, takes the same `reason` and `next`.
+- A refusal, and a reply outside Claude Code, have no `harnessUnknown`.
+
+The `harness:` line, the `claude-code-session:` line and `harnessUnknown` only inform. The agent's shell can set
+`CLAUDECODE`, `OPENCODE`, `OPENCHAMBER_RUNTIME` and `CLAUDE_CODE_SESSION_ID`. So no gate, guard, grant, eval check or
+step decision reads these variables, and none of them changes what the core allows.
+
 #### Chat approval
 
 `approvalPrompt` means that the adapter gives every completed `question` call to `adlc-next approve --chat`. The call
@@ -9047,6 +9162,13 @@ The guard also refuses an agent command that runs `adlc-next reopen`. The denial
 round is reserved for the person." The `tool-before.reopen-*` vectors pin it. The terminal check of the verb (§6)
 holds even when the guard does not read a command.
 
+The guard also refuses an agent command that runs `adlc-next answer` with a word `--remote`, or a word that starts
+with `--remote=`, anywhere after the verb. The denial says "Answering an owner question from another machine is
+reserved for the person." Command text that names `adlc-next`, `answer` and `--remote` is also a signing marker, as
+`adlc-next` and `approve` are, so a renamed program or a wrapper does not get past the guard. The
+`tool-before.remote-answer-*` vectors pin these denials. A relayed `answer` without that word
+stays allowed. The terminal check of the command (§7.1) holds even when the guard does not read a command.
+
 #### The launch environment under Claude Code
 
 Under Claude Code, the agent's own shell starts the core. That shell gets Claude Code's environment and the lines of
@@ -9149,12 +9271,15 @@ The core denies these forms:
   The writing programs are `cp`, `mv`, `install`, `ln`, `tee`, `dd`, `curl`, `wget`, `tar`, `bsdtar`, `unzip`,
   `rsync`, `scp`, `gh`, `ditto`, `rename`, `truncate`, `sponge`, `sed`, `perl`, `patch`, `rm`, `unlink`, `chmod` and
   `cargo`. `~/`, `$HOME/` and `${HOME}/` count as the home folder, quoted or not. After a `cd` or `pushd`, a
-  writing program that names `adlc-next` or the folder below the home folder counts too. Running the core by its
-  path stays allowed.
+  writing program counts too when the command names the folder below the home folder, or a word whose last part is
+  `adlc-next` or the executable's file name. The folder that `cd` or `pushd` names is not such a word. So a
+  repository folder or a run folder whose path contains `adlc-next` does not count. Running the core by its path
+  stays allowed.
 - A named write to the executable's folder, when that folder is inside the working tree, or inside the main working
   tree of a linked worktree.
-- An `adlc-next` command with a dynamic verb, and a command that names `adlc-next` and `update` that the guard cannot
-  read.
+- An `adlc-next` command with a dynamic verb or a dynamic global option value before the verb, and a command that
+  names `adlc-next` and `update` that the guard cannot read. A literal verb other than `update` with dynamic
+  arguments is not an update. In a run, "Arguments to `adlc-next`" still denies it.
 
 Rules for the denials:
 
@@ -9171,7 +9296,8 @@ The guard denies a dynamic verb, a substitution, or an ambiguous global option v
 still apply.
 
 - For a verb not on the read-only list, the guard denies any non-literal argument. This includes an inherited
-  variable, and a variable with a known value.
+  variable, and a variable with a known value. The denial says "Cannot establish that this adlc-next command avoids
+  a reserved action." For the literal verb `update`, it says "Updating adlc-next is reserved for the owner."
 - Only the early-exit `help`, `--help`, `-h`, `--version` and `-V` options allow simple variable arguments. The
   variable must have no recorded value or an unknown value.
 - Known values that name a reserved action or signing text stay denied.
@@ -9292,7 +9418,8 @@ reads. A proven line is a read in every step. The proof accepts only these forms
 
 - commands joined by `;`, newlines, `&&`, `||`, `|` and `|&`;
 - a command whose program is a literal, unquoted name from the read-only list: `cat`, `grep`, `ls`, `head`, `tail`,
-  `wc`, `echo`, `printf`, `pwd`, `true`, `test`, `[` and `diff`;
+  `wc`, `echo`, `printf`, `pwd`, `true`, `test`, `[`, `diff` and `cut`;
+- a read form of `date` or `sed` ("Read forms"), with literal arguments;
 - a command made only of assignments, such as `f=$(ls)`;
 - `for NAME in WORDS; do LIST; done`, with a separator before `do`;
 - `$NAME`, `${NAME}`, special parameters such as `$?`, and `$(LIST)` in words, also inside double quotes;
@@ -9311,14 +9438,44 @@ The same rules apply to the commands inside each substitution and loop body. The
 - The working folder must resolve to the repository root.
 
 A line that the proof refuses keeps the rule for unknown commands. The signing check runs before the proof. The
-planning steps keep their own rule, which refuses assignments ("Planning steps"). The `tool-before.read-only-*`
-vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
+planning steps accept a proven line only when it has no assignment and no `for` loop ("Planning steps"). The
+`tool-before.read-only-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin
+this rule.
+
+#### Read forms
+
+Some programs only read in some forms. The guard treats these forms like the read-only list, in every step:
+
+| Program | Read form |
+| --- | --- |
+| `date` | Only a `+FORMAT` operand and these options: `-u`, `--utc`, `--universal`, `-R`, `--rfc-email`, `-I`, `-I` or `--iso-8601` with `=date`, `hours`, `minutes`, `seconds` or `ns`, `--rfc-3339=` with `date`, `seconds` or `ns`, and `-d`, `--date`, `-r` or `--reference` with a value. |
+| `sed` | `sed -n LINESp FILE…`, where `LINES` is `N`, `$`, `N,M` or `N,$`. `--quiet` and `--silent` may replace `-n`. No file may start with `-`. |
+
+- Every argument must be literal.
+- `date -s`, `date --set` and a bare `date` operand set the clock. They are not read forms.
+- Other `sed` scripts, such as `w`, `e` and `s///`, are not read forms. Outside the planning steps, `sed` keeps its
+  own rule.
+- A form that is not a read form keeps the rule for unknown commands.
+- The `tool-before.read-form-*` vectors pin these forms.
+
+#### `git fetch`
+
+`git fetch` changes no tracked file, but it writes refs and `FETCH_HEAD` under `.git`. So it is a write, not a read.
+
+- A narrow step, or a step with frozen files, denies it. The denial says "`git fetch` writes refs and `FETCH_HEAD`
+  under `.git`", and names the step's write limit.
+- The next action asks the owner to run `git fetch` in their terminal.
+- In `questions` and `plan-approval`, the denial of "Planning steps" comes first.
+- A fetch into `refs/adlc/` gets the signing denial.
+- The `tool-before.git-fetch-*` vectors pin this rule.
 
 #### Planning steps
 
 In `questions` and `plan-approval`, shell calls may run only programs from the core's read-only list. The scoped
 commit forms are the exception.
 
+- Programs from the read-only list and the read forms ("Read forms") may run. So may a line that "Read-only
+  substitutions and loops" proves, when it has no assignment and no `for` loop.
 - Known read-only Git commands may run. For `git worktree`, only `list` is read-only. `git branch --show-current`
   and `git branch --list` are read-only too. Git can run configured helpers even for inspection, so this is not a
   sandbox.
@@ -9487,8 +9644,9 @@ The signing check accepts these limits. The limit vectors live in
 `gh pr view`, `list`, `status`, `diff` and `checks` have no known local writes in any step. `gh issue view`, `list`
 and `status` have none either. A `gh api` read of one issue or pull request has none either.
 
-- A `gh api` read names exactly one endpoint: `repos/OWNER/REPO/issues/N`, `repos/OWNER/REPO/pulls/N`, or one of
-  them followed by `/comments`.
+- A `gh api` read names exactly one endpoint: `repos/OWNER/REPO/issues/N` or `repos/OWNER/REPO/pulls/N`. One of
+  these parts may follow: `/comments`, `/events` or `/timeline`, and for a pull request also `/files` or
+  `/commits`.
   - `OWNER` and `REPO` are plain names of letters, digits, `.`, `_` and `-`, or the `{owner}` and `{repo}`
     placeholders. `N` is digits. One leading `/` is accepted.
   - A query, a fragment, an escape such as `%2F`, a dot segment, a full URL and `graphql` stay unknown.
@@ -11052,6 +11210,18 @@ be behind origin when the clone did not fetch. The run base would then count mer
 - When the probe does not read origin, for example for an SSH push URL, `start` keeps the local base. The reply's
   `notice` says that the base may be stale and names `git fetch origin`.
 - When the run base does not come from a ref of origin, `start` does not check it.
+
+#### A shallow clone at `start`
+
+A shallow clone can lack the history that joins the run branch to origin's default branch. `start` never fetches that
+history by itself, so it makes no network read for it.
+
+- `start` reads `git rev-parse --is-shallow-repository` before it looks for the run base.
+- In a shallow clone, every `git merge-base` failure refuses with `signals-diff`. The message says that the clone is
+  shallow. The next action is `git fetch --unshallow origin`, then `start` again.
+- A shallow clone with origin and no local ref of origin's default branch refuses in the same way.
+- A shallow clone that holds the merge base starts as a full clone does.
+- Without origin, or in a full clone, a missing local ref of origin's default branch keeps `HEAD` as the run base.
 
 #### The run branch
 
@@ -14135,6 +14305,8 @@ config (§7.5). No repository strength or effort override applies to it.
   `adlc-next/runs/<ticket id>/state.json` and `log.jsonl`.
 - `remote.json` in the same folder lists each remote decision ref that the core checked, with its outcome (§7.2,
   "Remote decisions").
+- `remote-questions.json` in the same folder holds the generation of each open handover question that a remote
+  answer can answer (§7.2, "Remote decisions").
 - The log holds every request and its answer.
   - This includes a request that the core refuses after it finds the run and before it saves the state. The core
     logs that refusal and does not save the state.

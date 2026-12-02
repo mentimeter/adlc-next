@@ -190,7 +190,14 @@ fn wanted(before: &[String], current: &str) -> Want {
     }
     match verb.args.get(positional.len()) {
         Some(values) => Want::Values(*values, positional.last().map(|word| word.to_string())),
-        None => Want::Words(flag_names(verb.flags)),
+        // Owner flags wait for a typed `-`, as above.
+        None => Want::Words(
+            verb.flags
+                .iter()
+                .filter(|flag| !flag.owner)
+                .map(|flag| flag.name.to_string())
+                .collect(),
+        ),
     }
 }
 
