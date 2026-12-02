@@ -485,16 +485,7 @@ pub fn for_review_with(
         let bytes = read(&["show", &format!("{tree}:{path}")])?;
         inputs.push(input(path.clone(), bytes, Some(changed.clone()), packs));
     }
-    let mut docs = Vec::new();
-    for pack in packs {
-        if inputs.iter().any(|i| pack.owns(&i.path)) {
-            for check in &pack.static_checks {
-                if let Some(file) = &check.lint {
-                    docs.extend(document(pack, file, choice)?);
-                }
-            }
-        }
-    }
+    let mut docs = pack_documents(&inputs, choice)?;
     docs.extend(extra);
     let (mut linter, known) = load(docs, &inputs, None)?.expect("no lint deadline");
     // The reviewed tree's config, never the working file.
@@ -514,6 +505,47 @@ pub fn for_review_with(
         };
     let path_ignores = config_ignores(config.as_deref(), &known)?;
     Ok(linter.lint_with(&inputs, &known, &Limits::default(), &path_ignores))
+}
+
+/// The lint documents of the built-in packs that own one of `inputs`, as `choice` runs them.
+/// The always-on core is not here: [`load`] adds it to every lint, whatever the choice.
+fn pack_documents(
+    inputs: &[Input],
+    choice: &crate::rule_packs::Choice,
+) -> Result<Vec<Doc>, PackError> {
+    let mut docs = Vec::new();
+    for pack in manifest::builtin()? {
+        if inputs.iter().any(|i| pack.owns(&i.path)) {
+            for check in &pack.static_checks {
+                if let Some(file) = &check.lint {
+                    docs.extend(document(pack, file, choice)?);
+                }
+            }
+        }
+    }
+    Ok(docs)
+}
+
+/// One file for [`for_choice`]: its path, its bytes and its one-based changed lines. `None`
+/// changes every line.
+pub type MemoryFile = (String, Vec<u8>, Option<BTreeSet<usize>>);
+
+/// Lint `files` in memory.
+/// The built-in lint packs run as `choice` runs them, and the always-on core runs on every
+/// file. It reads no repository and no config, so a vector can state the result of one pack
+/// choice alone.
+pub fn for_choice(
+    files: &[MemoryFile],
+    choice: &crate::rule_packs::Choice,
+) -> Result<Report, PackError> {
+    let packs = manifest::builtin()?;
+    let inputs: Vec<Input> = files
+        .iter()
+        .map(|(path, bytes, changed)| input(path.clone(), bytes.clone(), changed.clone(), packs))
+        .collect();
+    let docs = pack_documents(&inputs, choice)?;
+    let (mut linter, known) = load(docs, &inputs, None)?.expect("no lint deadline");
+    Ok(linter.lint_with(&inputs, &known, &Limits::default(), &[]))
 }
 
 /// The rules that `choice` turns off in a built-in lint pack that owns one of `paths`. The

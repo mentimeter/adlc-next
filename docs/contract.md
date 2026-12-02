@@ -12141,8 +12141,8 @@ not opt-in.
 
 - An `off` rule is `<pack>/<rule-id>`. The pack must be in `use`, and the rule must be a rule of that pack.
 - An `off` rule appears once. Its `reason` passes the reason rule of ignore comments (§11.3).
-- A **floor rule** is an engine rule or a common rule of adlc-lint (§11.3), such as the secret, blanket-disable and
-  ignore-reason rules. An `off` entry that names a floor rule, under any pack name, refuses `config`. The refusal
+- A **floor rule** is an engine rule or a common rule of adlc-lint (§11.3, "Lint core"), such as the secret,
+  blanket-disable and ignore-reason rules. An `off` entry that names a floor rule, under any pack name, refuses `config`. The refusal
   names the rule.
 - Unknown keys, unknown packs, repeats and a wrong shape refuse `config`. The refusal names the key and the fix.
 - A config without `packs`, or no config, uses the recommended set.
@@ -12761,11 +12761,29 @@ Errors refuse static checks. Advice never fails them. The core does not lint sym
 
 #### Which rules run
 
-- A pack that owns changed files runs its lint data, unless that check has a repository replacement.
+- A pack that owns changed files runs its lint data, unless that check has a repository replacement, or the run
+  base's pack choice leaves out its `<language>-lint` rule pack (§11.2, "Choosing rule packs").
 - Replacements run as commands. The core records them under §9.2.
 - Common rules run on every changed file that still exists. This includes files that no pack owns, and run
   documents. A repository cannot replace common rules.
 - Known rule ids include the ids of every built-in pack, even a replaced one, and the engine ids.
+
+#### Lint core
+
+The **lint core** is the set of floor rules: the engine rules and the
+[common rules](../crates/adlc-lint/rules/common.json). It holds the secret rules, the disable-comment rules, the
+ignore rules and the workflow rules. Every other built-in lint rule is in a `<language>-lint` rule pack (§11.2).
+
+- The core runs at `test-first`, `static-checks`, `mutation` and in the review packet, on every changed file that
+  still exists.
+- The core has no pack id. `packs.use` cannot leave it out, and `packs.off` cannot name one of its rules.
+- A replaced lint check does not stop the core.
+- A repository that turns off every rule pack still gets every core finding.
+- No pack rule has the id of a core rule.
+- A pack rule can be turned off one at a time with `packs.off`. The closing statement records each one.
+- A reasoned ignore (see "Ignores" and "Path ignores") is the only way to keep one finding of a core rule.
+
+The cases are in [`lint-core.jsonl`](../conformance/vectors/packs/lint-core.jsonl).
 
 #### Disable comments of other tools
 
