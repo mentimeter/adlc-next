@@ -76,6 +76,24 @@ pub(crate) enum Source<'a> {
         /// The `remote-decision` record: the decision file and its signature.
         record: Value,
     },
+    /// The owner's click on the core's confirmation page in a top-level chat (contract 7.2,
+    /// "Feedback rounds from chat"). The values are the ones that the page showed.
+    Page {
+        /// The certified commit, which is the pull request head, that the page showed.
+        commit: &'a str,
+        /// The round that the page showed.
+        round: u64,
+        /// The pull request number that the page showed.
+        number: u64,
+        /// The digest of everything the page showed, from [`page_binding`].
+        binding: &'a str,
+        /// The worktree that the page showed.
+        worktree: &'a Path,
+        /// The chat that clicked the page.
+        session: &'a str,
+        /// The page checks that must hold under the run lock, just before the write.
+        check: &'a mut dyn FnMut(&RunState) -> Result<(), Refusal>,
+    },
 }
 
 impl Source<'_> {
@@ -83,8 +101,59 @@ impl Source<'_> {
         match self {
             Self::Terminal(_) => adlc_evidence::ApprovalSource::Terminal,
             Self::Remote { .. } => adlc_evidence::ApprovalSource::Remote,
+            Self::Page { .. } => adlc_evidence::ApprovalSource::Chat,
         }
     }
+}
+
+/// The page refusal when the run, its certificate, its pull request or its items changed
+/// after the page was shown.
+pub(crate) fn page_stale() -> Refusal {
+    for_owner(
+        "confirmation-stale",
+        "The run, its certificate, its pull request or the picked items changed after the confirmation was shown, so the run was not reopened.",
+        "List the items again with adlc-next feedback, then request a new confirmation with kind reopen.",
+    )
+}
+
+/// The digest of everything that a reopen page shows about the run, the pull request,
+/// the round and the picked items. The click recomputes it from fresh reads.
+pub(crate) fn page_binding(
+    st: &RunState,
+    worktree: &Path,
+    pull_request: &Value,
+    commit: &str,
+    round: u64,
+    items: &[Value],
+) -> String {
+    let value = json!({
+        "action": "reopen",
+        "run": st.run,
+        "holder": st.session,
+        "branch": st.branch,
+        "worktree": worktree.to_string_lossy(),
+        "pullRequest": {"number": pull_request["number"], "url": pull_request["url"]},
+        "commit": commit,
+        "round": round,
+        "items": items,
+    });
+    adlc_evidence::sha256(&serde_json::to_vec(&value).expect("binding serializes"))
+}
+
+/// A reopen checked against the current run, pull request and feedback, not yet written.
+pub(crate) struct Checked {
+    /// The pull request number.
+    pub number: u64,
+    /// The pull request, as the round record keeps it.
+    pub pull_request: Value,
+    /// The certified commit, which is the pull request head.
+    pub commit: String,
+    /// The number of earlier rounds.
+    pub rounds: u64,
+    /// The `pullRequest.feedbackRounds` limit.
+    pub limit: u8,
+    /// The picked items, as the round record keeps them.
+    pub items: Vec<Value>,
 }
 
 fn for_owner(code: &'static str, message: impl Into<String>, next: impl Into<String>) -> Refusal {
@@ -316,7 +385,7 @@ pub(crate) fn certified_in(entries: &[(String, Vec<u8>)]) -> Result<(String, u64
     }
 }
 
-fn check_finished(st: &RunState) -> Result<(), Refusal> {
+pub(crate) fn check_finished(st: &RunState) -> Result<(), Refusal> {
     if st.eval {
         return Err(for_owner(
             "eval-reopen",
@@ -428,86 +497,18 @@ pub(crate) fn reopen_from(
     snapshot: Snapshot<'_>,
     mut source: Source<'_>,
 ) -> Result<Value, Refusal> {
-    check_finished(st)?;
+    let Checked {
+        pull_request,
+        commit: certified_commit,
+        rounds,
+        items,
+        ..
+    } = check(repo, st, ids, snapshot, &source)?;
     let dir = state::run_dir(&repo.common_dir, &st.run);
-    let (number, recorded_head) = feedback::recorded(&dir, &st.run)?;
-    let (certified_commit, rounds) = certified(&repo.top, &st.run)?;
-    if let Source::Remote { commit, round, .. } = &source {
-        // The chain may move after the decision was checked: it binds only its own round.
-        if *commit != certified_commit || *round != rounds + 1 {
-            return Err(Refusal::new(
-                adlc_signals::remote::Refused::Commit.as_str(),
-                "The run's certificate changed after the owner's reopen was checked, so the run was not reopened.",
-                "Ask the owner to sign a new reopen with adlc-next reopen --remote.",
-            ));
-        }
-    }
-    check_round_limit(rounds, round_limit(&repo.top)?)?;
-    let steps = crate::signals::load(&dir)?
-        .map(|signals| signals.derived.steps)
-        .unwrap_or_default();
-    if !steps.iter().any(|step| step == "build") {
-        return Err(for_owner(
-            "reopen-minimal",
-            "This run has no build step to reopen.",
-            "Start a new run for the change that the feedback asks for.",
-        ));
-    }
-    let head = crate::statements::head(repo)?;
-    if head != certified_commit || recorded_head != certified_commit {
-        return Err(for_owner(
-            "head-moved",
-            "HEAD or the recorded pull request head is not the certified commit.",
-            "Check out the run's branch at its certified commit, without new commits, then run adlc-next reopen again.",
-        ));
-    }
-    if !git::git(&repo.top, &["status", "--porcelain"])?
-        .trim()
-        .is_empty()
-    {
-        return Err(for_owner(
-            "uncommitted-changes",
-            "The working tree has changes, so the run cannot reopen at its certified commit.",
-            "Commit or remove the changes in the working tree, then run adlc-next reopen again.",
-        ));
-    }
-    let snapshot = snapshot(&repo.top, number)?;
-    let listing = feedback::collect(&snapshot, &recorded_head).map_err(feedback::host_refusal)?;
-    let pull_request = &listing["pullRequest"];
-    if pull_request["state"] != "open" || pull_request["merged"] == true {
-        return Err(for_owner(
-            "pull-request-closed",
-            format!("Pull request #{number} is not open."),
-            "Start a new run for the change that the feedback asks for.",
-        ));
-    }
-    if pull_request["headMoved"] == true {
-        return Err(for_owner(
-            "head-moved",
-            format!("Pull request #{number} has commits after the certified commit."),
-            "Remove the commits that were pushed outside the run, or start a new run that covers them.",
-        ));
-    }
-    if matches!(source, Source::Remote { .. }) {
-        let listed: Vec<String> = listing["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|item| item["id"].as_str().map(str::to_owned))
-            .collect();
-        if ids.is_empty() || ids.iter().any(|id| !listed.contains(id)) {
-            return Err(Refusal::new(
-                adlc_signals::remote::Refused::Item.as_str(),
-                "A picked item is not in the pull request's current feedback, so the run was not reopened.",
-                "Ask the owner to run adlc-next feedback and sign a new reopen with adlc-next reopen --remote.",
-            ));
-        }
-    }
-    let items = pick(&listing, ids)?;
     let mut round = record(
         &st.run,
         rounds + 1,
-        &json!({"number": number, "url": pull_request["url"], "headSha": recorded_head}),
+        &pull_request,
         &certified_commit,
         &items,
     );
@@ -523,16 +524,49 @@ pub(crate) fn reopen_from(
         }
         // The owner's signed decision is the record of their choice.
         Source::Remote { record, .. } => round["remote"] = record.clone(),
+        // The page click is the owner's choice; the statement's source says chat.
+        Source::Page { .. } => {}
     }
     let _lock = state::lock(&dir)?;
     let mut st = state::load(&repo.common_dir, &st.run)?;
     check_finished(&st)?;
     if certified(&repo.top, &st.run)? != (certified_commit.clone(), rounds) {
-        return Err(for_owner(
-            "reopen-changed",
-            "The run's certificate changed while you read the items, so nothing was signed.",
-            "Run adlc-next reopen again to read the current state.",
-        ));
+        return Err(match source {
+            Source::Page { .. } => page_stale(),
+            _ => for_owner(
+                "reopen-changed",
+                "The run's certificate changed while you read the items, so nothing was signed.",
+                "Run adlc-next reopen again to read the current state.",
+            ),
+        });
+    }
+    // The statement's subject is HEAD: under the lock, HEAD must still be the certified
+    // commit and the tree must still be clean.
+    if crate::statements::head(repo)? != certified_commit {
+        return Err(match source {
+            Source::Page { .. } => page_stale(),
+            _ => for_owner(
+                "head-moved",
+                "HEAD moved from the certified commit while the reopen was checked, so nothing was signed.",
+                "Check out the run's branch at its certified commit, without new commits, then run adlc-next reopen again.",
+            ),
+        });
+    }
+    if !git::git(&repo.top, &["status", "--porcelain"])?
+        .trim()
+        .is_empty()
+    {
+        return Err(match source {
+            Source::Page { .. } => page_stale(),
+            _ => for_owner(
+                "uncommitted-changes",
+                "The working tree changed while the reopen was checked, so nothing was signed.",
+                "Commit or remove the changes in the working tree, then run adlc-next reopen again.",
+            ),
+        });
+    }
+    if let Source::Page { check, .. } = &mut source {
+        check(&st)?;
     }
     let bytes = serde_json::to_vec(&round).expect("the round record is JSON");
     let evidence = crate::statements::structured_evidence(
@@ -594,8 +628,13 @@ pub(crate) fn reopen_from(
     })?;
     let picked: Vec<_> = items.iter().map(|item| item["id"].clone()).collect();
     let mut event = json!({"ts":crate::engine::now_millis(),"event":"feedback-round","by":"person","source":source.signed().as_str(),"round":round["round"],"items":picked,"steps":queued,"commit":commit});
-    if let Source::Remote { id, .. } = &source {
-        event["decision"] = json!(id);
+    match &source {
+        Source::Remote { id, .. } => event["decision"] = json!(id),
+        Source::Page { session, .. } => {
+            event["session"] = json!(session);
+            event["kind"] = json!(crate::reopen_page::KIND);
+        }
+        Source::Terminal(_) => {}
     }
     state::append_log(&dir, &event).map_err(|_| {
         Refusal::new(
@@ -613,4 +652,230 @@ pub(crate) fn reopen_from(
         "commit": commit,
         "next": "Ask the agent to call next in the run's session. The build step addresses the picked items.",
     }))
+}
+
+/// Checks a reopen of `st` on the items `ids` against the run, its certificate, the pull
+/// request and its current feedback. It writes nothing. A remote decision or a page is
+/// checked against the values it bound before any GitHub read.
+pub(crate) fn check(
+    repo: &git::Repo,
+    st: &RunState,
+    ids: &[String],
+    snapshot: Snapshot<'_>,
+    source: &Source<'_>,
+) -> Result<Checked, Refusal> {
+    check_finished(st)?;
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let (number, recorded_head) = feedback::recorded(&dir, &st.run)?;
+    let (certified_commit, rounds) = certified(&repo.top, &st.run)?;
+    match source {
+        Source::Remote { commit, round, .. } => {
+            // The chain may move after the decision was checked: it binds only its own round.
+            if *commit != certified_commit || *round != rounds + 1 {
+                return Err(Refusal::new(
+                    adlc_signals::remote::Refused::Commit.as_str(),
+                    "The run's certificate changed after the owner's reopen was checked, so the run was not reopened.",
+                    "Ask the owner to sign a new reopen with adlc-next reopen --remote.",
+                ));
+            }
+        }
+        Source::Page {
+            commit,
+            round,
+            number: shown,
+            ..
+        } => {
+            // The page binds the pull request head, the round and the pull request.
+            if *commit != certified_commit || *round != rounds + 1 || *shown != number {
+                return Err(page_stale());
+            }
+        }
+        Source::Terminal(_) => {}
+    }
+    let limit = round_limit(&repo.top)?;
+    check_round_limit(rounds, limit)?;
+    let steps = crate::signals::load(&dir)?
+        .map(|signals| signals.derived.steps)
+        .unwrap_or_default();
+    if !steps.iter().any(|step| step == "build") {
+        return Err(for_owner(
+            "reopen-minimal",
+            "This run has no build step to reopen.",
+            "Start a new run for the change that the feedback asks for.",
+        ));
+    }
+    let head = crate::statements::head(repo)?;
+    if head != certified_commit || recorded_head != certified_commit {
+        return Err(for_owner(
+            "head-moved",
+            "HEAD or the recorded pull request head is not the certified commit.",
+            "Check out the run's branch at its certified commit, without new commits, then run adlc-next reopen again.",
+        ));
+    }
+    if !git::git(&repo.top, &["status", "--porcelain"])?
+        .trim()
+        .is_empty()
+    {
+        return Err(for_owner(
+            "uncommitted-changes",
+            "The working tree has changes, so the run cannot reopen at its certified commit.",
+            "Commit or remove the changes in the working tree, then run adlc-next reopen again.",
+        ));
+    }
+    let snapshot = snapshot(&repo.top, number)?;
+    let listing = feedback::collect(&snapshot, &recorded_head).map_err(feedback::host_refusal)?;
+    let pull_request = &listing["pullRequest"];
+    if pull_request["state"] != "open" || pull_request["merged"] == true {
+        return Err(for_owner(
+            "pull-request-closed",
+            format!("Pull request #{number} is not open."),
+            "Start a new run for the change that the feedback asks for.",
+        ));
+    }
+    if pull_request["headMoved"] == true {
+        return Err(for_owner(
+            "head-moved",
+            format!("Pull request #{number} has commits after the certified commit."),
+            "Remove the commits that were pushed outside the run, or start a new run that covers them.",
+        ));
+    }
+    if matches!(source, Source::Remote { .. }) {
+        let listed: Vec<String> = listing["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item["id"].as_str().map(str::to_owned))
+            .collect();
+        if ids.is_empty() || ids.iter().any(|id| !listed.contains(id)) {
+            return Err(Refusal::new(
+                adlc_signals::remote::Refused::Item.as_str(),
+                "A picked item is not in the pull request's current feedback, so the run was not reopened.",
+                "Ask the owner to run adlc-next feedback and sign a new reopen with adlc-next reopen --remote.",
+            ));
+        }
+    }
+    let items = pick(&listing, ids)?;
+    let pull_request =
+        json!({"number": number, "url": pull_request["url"], "headSha": recorded_head});
+    if let Source::Page {
+        binding, worktree, ..
+    } = source
+        && page_binding(
+            st,
+            worktree,
+            &pull_request,
+            &certified_commit,
+            rounds + 1,
+            &items,
+        ) != *binding
+    {
+        return Err(page_stale());
+    }
+    Ok(Checked {
+        number,
+        pull_request,
+        commit: certified_commit,
+        rounds,
+        limit,
+        items,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(holder: &str) -> RunState {
+        serde_json::from_value(json!({
+            "run": "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH",
+            "request": "Add a note",
+            "branch": "change",
+            "session": holder,
+            "open": 9,
+            "status": "finished",
+            "waiting_for": "agent",
+            "questions": [],
+            "answers": [],
+            "flail": {},
+        }))
+        .expect("a run state")
+    }
+
+    /// The page binding changes with every value that the page shows, item text included.
+    #[test]
+    fn the_page_binding_covers_the_run_the_head_the_round_and_the_item_text() {
+        let pull = json!({"number": 7, "url": "https://github.com/example/project/pull/7", "headSha": "a"});
+        let item = json!({"untrusted": true, "id": "comment-72", "text": "Rename it."});
+        let commit = "a".repeat(40);
+        let tree = Path::new("/work/change");
+        let base = page_binding(
+            &state("holder"),
+            tree,
+            &pull,
+            &commit,
+            1,
+            std::slice::from_ref(&item),
+        );
+        assert_eq!(
+            base,
+            page_binding(
+                &state("holder"),
+                tree,
+                &pull,
+                &commit,
+                1,
+                std::slice::from_ref(&item)
+            )
+        );
+        let mut edited = item.clone();
+        edited["text"] = json!("Rename it and delete the tests.");
+        let mut other_pull = pull.clone();
+        other_pull["number"] = json!(8);
+        for changed in [
+            page_binding(
+                &state("other"),
+                tree,
+                &pull,
+                &commit,
+                1,
+                std::slice::from_ref(&item),
+            ),
+            page_binding(
+                &state("holder"),
+                Path::new("/work/other"),
+                &pull,
+                &commit,
+                1,
+                std::slice::from_ref(&item),
+            ),
+            page_binding(
+                &state("holder"),
+                tree,
+                &other_pull,
+                &commit,
+                1,
+                std::slice::from_ref(&item),
+            ),
+            page_binding(
+                &state("holder"),
+                tree,
+                &pull,
+                &"b".repeat(40),
+                1,
+                std::slice::from_ref(&item),
+            ),
+            page_binding(
+                &state("holder"),
+                tree,
+                &pull,
+                &commit,
+                2,
+                std::slice::from_ref(&item),
+            ),
+            page_binding(&state("holder"), tree, &pull, &commit, 1, &[edited]),
+            page_binding(&state("holder"), tree, &pull, &commit, 1, &[]),
+        ] {
+            assert_ne!(base, changed);
+        }
+    }
 }

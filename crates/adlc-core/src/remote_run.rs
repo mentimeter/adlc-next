@@ -56,7 +56,7 @@ impl Action {
 }
 
 /// Shows text on one line: line breaks and other control characters become escapes.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -112,7 +112,7 @@ pub(crate) fn top_level(repo: &Repo, session: &str) -> bool {
 
 /// The worktree that has the run's branch checked out. `None` when no worktree
 /// has it. More than one, or a worktree that is not of this repository, refuses.
-fn worktree(repo: &Repo, st: &RunState) -> Result<Option<Repo>, Refusal> {
+pub(crate) fn worktree(repo: &Repo, st: &RunState) -> Result<Option<Repo>, Refusal> {
     let Some(branch) = st.branch.as_deref() else {
         return Ok(None);
     };

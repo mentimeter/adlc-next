@@ -432,6 +432,32 @@ fn reopen_vectors_pass() {
 }
 
 #[test]
+fn reopen_page_vectors_pass() {
+    let text = std::fs::read_to_string(format!(
+        "{}/../../conformance/vectors/feedback/reopen-page.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let mut count = 0;
+    for line in text.lines() {
+        count += 1;
+        let v: Value = serde_json::from_str(line).unwrap();
+        let id = &v["id"];
+        let result = adlc_core::reopen_page::parse(&v["params"]);
+        let expect = &v["expect"];
+        if let Some(code) = expect["error"].as_str() {
+            let refusal = result.err().unwrap_or_else(|| panic!("{id}: accepted"));
+            assert_eq!(refusal.code, code, "{id}");
+            continue;
+        }
+        let (run, items) = result.unwrap_or_else(|error| panic!("{id}: {}", error.message));
+        assert_eq!(json!(run), expect["run"], "{id}");
+        assert_eq!(json!(items), expect["items"], "{id}");
+    }
+    assert!(count >= 13);
+}
+
+#[test]
 fn the_round_build_instruction_holds_no_item_text_and_names_the_data_rule() {
     let text = adlc_core::reopen::BUILD_INSTRUCTION;
     assert!(text.contains("`feedback`"));
