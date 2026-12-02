@@ -75,6 +75,16 @@ impl Writer {
     }
 }
 
+/// The saved `state.json` at `path` as JSON, for the writer check. Only a
+/// regular file is read: the check never blocks on a pipe or follows a link.
+/// Anything else reads as no saved state, and the state load reports it.
+pub(crate) fn saved_state(path: &std::path::Path) -> Option<Value> {
+    if !std::fs::symlink_metadata(path).ok()?.file_type().is_file() {
+        return None;
+    }
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
 /// Refuses a run whose `state.json` a newer core saved. `state` is the whole
 /// state file. A state without `writer` comes from a core before the field
 /// existed and is accepted.

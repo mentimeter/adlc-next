@@ -670,9 +670,7 @@ pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
         adlc_packs::command::end_recorded_groups(dir);
     }
     let current = crate::writer::Writer::current();
-    let saved = std::fs::read_to_string(dir.join(STATE_FILE))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    let saved = crate::writer::saved_state(&dir.join(STATE_FILE));
     // Requests check the writer before they use a run. This keeps a path that
     // skips that check from replacing a newer core's state (§13).
     if let Some(saved) = &saved
