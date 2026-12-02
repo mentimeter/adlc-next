@@ -5814,6 +5814,8 @@ Only the process that starts the core can enable eval mode. That process sets
 - An unusable config exits 2 before the core accepts a request. The core never falls back to a real run.
 - No verb, serve op, request field or setting enables eval mode.
 - The core ignores the `eval` field of a `start` request.
+- Under Claude Code, the value must also be in Claude Code's launch environment (§8, "The launch environment under
+  Claude Code").
 
 #### The config
 
@@ -6519,7 +6521,7 @@ prints the core's output unchanged. The core holds the mapping:
 
 | Hook event | Claude Code event | Request to the core | Hook output |
 |---|---|---|---|
-| `session-start` | `SessionStart` | None | Context for the agent, and lines in `CLAUDE_ENV_FILE` |
+| `session-start` | `SessionStart` | None | Context for the agent, lines in `CLAUDE_ENV_FILE`, and the session-start record |
 | `pre-tool-use` | `PreToolUse` | `tool-before` | Nothing for `allow`; a `deny` decision with the reason and the next action |
 | `stop` | `Stop` | `turn-ended` | Nothing, or a `block` decision whose reason is the nudge |
 
@@ -6812,6 +6814,49 @@ Other guard rules may deny such commands on their own. The `tool-before.eval-*` 
 The guard refuses command text that names `ADLC_NEXT_GRANT` (§12, "Run grants"), as it does for `ADLC_NEXT_EVAL`. The
 same forms and limits apply. The denial says "A launch grant is set only by the process that starts the core." The
 `tool-before.grant-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin it.
+
+#### The launch environment under Claude Code
+
+Under Claude Code, the agent's own shell starts the core. That shell gets Claude Code's environment and the lines of
+`CLAUDE_ENV_FILE`. The agent can write that file, so its environment is not the launch environment.
+
+The session-start hook runs in Claude Code's own process environment. It writes a **session-start record** for its
+session to `<git common dir>/adlc-next/claude-code/`. The record holds:
+
+- the SHA-256 of the `ADLC_NEXT_GRANT` value, or null when the variable is unset or empty;
+- the SHA-256 of the `ADLC_NEXT_EVAL` value, or null;
+- the path that `CLAUDE_ENV_FILE` names.
+
+A later session-start of the same session replaces the record. With `ADLC_NEXT_HARNESS=claude-code`, the command line
+checks the record before it reads a grant or an eval config:
+
+- It reads the record of the call's session, from `--session` or `ADLC_NEXT_SESSION`.
+- Each of `ADLC_NEXT_GRANT` and `ADLC_NEXT_EVAL` that is set must have the digest that the record holds.
+- A missing, unreadable or invalid record holds no grant and no eval mode. No Git repository holds no record.
+- A failed check prints a `launch-environment` refusal for the owner and exits 2. No verb runs.
+
+To use a grant or eval mode under Claude Code, the person sets the variable before starting Claude Code.
+
+With or without an open run, the guard also denies these calls:
+
+- A write to the session-start record folder, by any tool. The denial says "Agents must not write the core's
+  session-start records."
+- A file write that names `ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION` or `ADLC_NEXT_HARNESS` in its
+  arguments, when its target is one of the files below.
+- A shell command, or a tool outside the known mappings, that names one of those variables and one of the files below.
+  This check is lexical. It reads the text also without quotes, backslashes, `+` and spaces, so simple joins count.
+
+The files are:
+
+- the file that `CLAUDE_ENV_FILE` names, in the core's environment or in the session-start record;
+- shell startup files, such as `.bashrc`, `.profile`, `.zshrc`, `.zshenv`, `config.fish`, `.envrc`, the files in
+  `profile.d` and `conf.d`, and the startup files in `/etc`;
+- Claude Code settings, `settings.json` and `settings.local.json` in a `.claude` folder. Their `env` key sets the launch
+  environment.
+
+The denial says "The launch environment is set only by the person who starts the harness." Other writes to these
+files stay allowed. The `claude-code.launch-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) pin these
+rules.
 
 #### Stopping a run and the dashboard
 
@@ -10143,6 +10188,8 @@ A **launch grant** is a grant that the process that starts the core names:
 - From then on, `status` has `grant`: `{id, scope, expires}`. So the owner sees that the run holds a grant before it
   closes. A run without a grant has no `grant` field.
 - A grant set after the process started does not reach the run. The agent cannot set it (§8, "Launch grants").
+- Under Claude Code, the grant must also be in Claude Code's launch environment (§8, "The launch environment under
+  Claude Code").
 
 In a run that holds a grant, the policy settles a human gate when its value is `grant` and the grant's scope names
 it, as it settles a `policy` gate (§7.2, "Policy answers"). The core checks the grant again before each decision, at

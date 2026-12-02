@@ -1130,6 +1130,44 @@ impl Engine {
             reply["ok"] = json!(true);
             return Ok(reply);
         }
+        if let Some(tool) = obj.get("tool").and_then(Value::as_str) {
+            let args = obj.get("args").cloned().unwrap_or(Value::Null);
+            let main_session = obj
+                .get("parentSession")
+                .and_then(Value::as_str)
+                .filter(|parent| !parent.trim().is_empty())
+                .unwrap_or(session);
+            let env_files: Vec<_> = std::env::var_os("CLAUDE_ENV_FILE")
+                .map(std::path::PathBuf::from)
+                .into_iter()
+                .chain(crate::launch_env::recorded_env_file(
+                    &repo.common_dir,
+                    main_session,
+                ))
+                .chain(crate::launch_env::recorded_env_file(
+                    &repo.common_dir,
+                    session,
+                ))
+                .flat_map(|file| {
+                    // Compare the real folder too, as the core resolves tool paths.
+                    let real = file
+                        .parent()
+                        .and_then(|dir| dir.canonicalize().ok())
+                        .zip(file.file_name())
+                        .map(|(dir, name)| dir.join(name));
+                    std::iter::once(file).chain(real)
+                })
+                .collect();
+            if let Some(denial) =
+                crate::launch_env::record_write_denial(repo, tool, &args).or_else(|| {
+                    crate::launch_env::startup_write_denial(&repo.top, tool, &args, &env_files)
+                })
+            {
+                let mut reply = denial.to_json();
+                reply["ok"] = json!(true);
+                return Ok(reply);
+            }
+        }
         let Some(tool) = obj.get("tool").and_then(Value::as_str) else {
             return Err(bad_request(
                 "tool-before needs a `tool`.",

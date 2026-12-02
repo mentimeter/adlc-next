@@ -1298,6 +1298,7 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             opt("binary", Ty::OneOf(&["missing"])),
             opt("setup", Ty::OneOf(&["open-run", "no-run"])),
+            opt("files", Ty::Obj),
             req("steps", Ty::List),
         ],
         check: check_claude_code,
@@ -1955,12 +1956,29 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
     if v.get("setup").is_some() != v.get("binary").is_some() {
         return Err("setup goes with binary: missing, and only with it".into());
     }
+    for (path, text) in v["files"].as_object().into_iter().flatten() {
+        if !text.is_string()
+            || path.is_empty()
+            || path.starts_with('/')
+            || path.split('/').any(|part| part == "..")
+        {
+            return Err(format!(
+                "files: {path:?} must be a relative path inside the scratch folder, with text"
+            ));
+        }
+    }
     let steps = v["steps"].as_array().map(Vec::as_slice).unwrap_or_default();
     if steps.is_empty() {
         return Err("steps must hold at least one step".into());
     }
     for (index, step) in steps.iter().enumerate() {
         let what = format!("steps[{index}]");
+        if step["env"]
+            .as_object()
+            .is_some_and(|env| env.values().any(|value| !value.is_string()))
+        {
+            return Err(format!("{what}.env: every value must be text"));
+        }
         if step.get("hook").is_some() {
             check_fields(
                 step,
@@ -1970,6 +1988,7 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
                         Ty::OneOf(&["session-start", "pre-tool-use", "stop"]),
                     ),
                     req("input", Ty::Obj),
+                    opt("env", Ty::Obj),
                     req("expect", Ty::Obj),
                 ],
                 &what,
@@ -1993,6 +2012,7 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
                     req("cli", Ty::StrList),
                     req("session", Ty::NonEmptyStr),
                     opt("claude", Ty::Bool),
+                    opt("env", Ty::Obj),
                     req("expect", Ty::Obj),
                 ],
                 &what,
