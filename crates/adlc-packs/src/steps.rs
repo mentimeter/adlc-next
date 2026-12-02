@@ -983,6 +983,99 @@ impl CheckCommand {
 }
 
 fn run_checks(ctx: &Ctx, step: &str, checks: Vec<CheckCommand>) -> Result<(), PackError> {
+    run_checks_with(ctx, step, checks, None)
+}
+
+/// The test files of this run that a rerun must never hide, and the flaky passes
+/// that the build check found (contract §6, "`build`: a failed test command").
+struct Reruns {
+    /// Cargo test targets of the frozen tests and of every test file the change touches.
+    protected: BTreeSet<String>,
+    flaky: Vec<adlc_evidence::FlakyRerun>,
+}
+
+enum Rerun {
+    /// The pack cannot select the failed test files, or one of them is protected.
+    None,
+    Passed(adlc_evidence::FlakyRerun),
+    Failed(String),
+}
+
+impl Reruns {
+    fn new(ctx: &Ctx, changed: &[String]) -> Result<Self, PackError> {
+        let protected = crate::freeze::frozen_paths(ctx.run_dir)?
+            .iter()
+            .chain(changed)
+            .filter_map(|path| crate::test_targets::cargo_target_of(path))
+            .collect();
+        Ok(Self {
+            protected,
+            flaky: Vec::new(),
+        })
+    }
+
+    /// Rerun only the failed test files of `check` once.
+    fn attempt(&self, ctx: &Ctx, step: &str, check: &CheckCommand, ran: &command::Ran) -> Rerun {
+        // A run that the core stopped at its time limit or by a signal named no failed
+        // test files, and the tests after the stop never ran.
+        let Exit::Code(exit) = ran.exit else {
+            return Rerun::None;
+        };
+        if !matches!(check.source, CheckSource::Test) {
+            return Rerun::None;
+        }
+        let Some(failed) = crate::test_targets::cargo_failed_targets(&check.command, &ran.tail)
+        else {
+            return Rerun::None;
+        };
+        if failed.iter().any(|target| self.protected.contains(target)) {
+            return Rerun::None;
+        }
+        let command = crate::test_targets::cargo_rerun(&check.command, &failed);
+        let rerun = CheckCommand {
+            id: format!("{}-rerun", check.id),
+            label: format!("{} (rerun of the failed test files)", check.label),
+            command: command.clone(),
+            source: CheckSource::Test,
+        };
+        let log = |id: &str| {
+            let path = ctx
+                .run_dir
+                .join("output")
+                .join(step)
+                .join(format!("{id}.log"));
+            std::fs::read(path).map_or_else(
+                |_| adlc_evidence::flaky_log(ran.tail.as_bytes()),
+                |bytes| adlc_evidence::flaky_log(&bytes),
+            )
+        };
+        let first_log = log(&check.id);
+        match rerun.run(ctx, step) {
+            Ok(second) if second.passed() => Rerun::Passed(adlc_evidence::FlakyRerun {
+                command: check.command.clone(),
+                exit,
+                failed,
+                rerun: command,
+                first_log,
+                rerun_log: log(&rerun.id),
+            }),
+            Ok(second) => Rerun::Failed(format!(
+                "The rerun of only the failed test files (`{command}`) failed too, so this is a real failure.\n{}",
+                second.tail
+            )),
+            Err(error) => Rerun::Failed(format!(
+                "The rerun of only the failed test files (`{command}`) did not run, so this counts as a real failure: {error}"
+            )),
+        }
+    }
+}
+
+fn run_checks_with(
+    ctx: &Ctx,
+    step: &str,
+    checks: Vec<CheckCommand>,
+    mut reruns: Option<&mut Reruns>,
+) -> Result<(), PackError> {
     let mut failures = Vec::new();
     let mut setup_error: Option<PackError> = None;
     for check in checks {
@@ -990,6 +1083,19 @@ fn run_checks(ctx: &Ctx, step: &str, checks: Vec<CheckCommand>) -> Result<(), Pa
         match check.run(ctx, step) {
             Ok(ran) if ran.passed() => {}
             Ok(ran) => {
+                let rerun = reruns.as_deref().map_or(Rerun::None, |reruns| {
+                    reruns.attempt(ctx, step, &check, &ran)
+                });
+                let rerun = match rerun {
+                    Rerun::Passed(flaky) => {
+                        if let Some(reruns) = reruns.as_deref_mut() {
+                            reruns.flaky.push(flaky);
+                        }
+                        continue;
+                    }
+                    Rerun::Failed(message) => Some(message),
+                    Rerun::None => None,
+                };
                 crate::trace::cause(
                     if matches!(step, "static-checks" | "mutation-static-checks") {
                         "static-check-failed"
@@ -1004,10 +1110,13 @@ fn run_checks(ctx: &Ctx, step: &str, checks: Vec<CheckCommand>) -> Result<(), Pa
                     Exit::Signal => "a signal".into(),
                     Exit::TimedOut => "a timeout".into(),
                 };
-                failures.push(format!(
-                    "{label} (`{command}`) failed with {exit}.\n{}",
-                    ran.tail
-                ));
+                let mut failure =
+                    format!("{label} (`{command}`) failed with {exit}.\n{}", ran.tail);
+                if let Some(rerun) = rerun {
+                    failure.push('\n');
+                    failure.push_str(&rerun);
+                }
+                failures.push(failure);
             }
             Err(mut e) if e.kind == crate::ErrorKind::Setup => {
                 if matches!(step, "review" | "second-opinion") {
@@ -1139,11 +1248,102 @@ fn approved_spec(ctx: &Ctx) -> Result<Option<(String, spec::Spec)>, PackError> {
     Ok(Some((commit, spec)))
 }
 fn build_check(ctx: &Ctx, full: bool) -> Result<(), PackError> {
-    let (built, _) = build_checked(ctx, full)?;
+    clear_flaky(ctx.run_dir)?;
+    let (built, _) = build_checked(ctx, "build", full)?;
     changes::save_built(ctx.run_dir, &built)
 }
+
+/// The run file that names the flaky passes of the last passing test run. The core
+/// records it as `flaky-test` evidence on the statement of `step` (contract §6).
+pub const FLAKY_FILE: &str = "flaky-tests.json";
+
+fn clear_flaky(run_dir: &Path) -> Result<(), PackError> {
+    match std::fs::remove_file(run_dir.join(FLAKY_FILE)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(PackError::new(
+            format!("Cannot remove the old {FLAKY_FILE}: {e}."),
+            "Make the run folder writable, then call done.",
+        )),
+    }
+}
+
+fn save_flaky(
+    ctx: &Ctx,
+    step: &str,
+    flaky: Vec<adlc_evidence::FlakyRerun>,
+) -> Result<(), PackError> {
+    if flaky.is_empty() {
+        return Ok(());
+    }
+    let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+        .map_err(|e| PackError::new(e.message, e.next))?
+        .git_tree;
+    let record = adlc_evidence::FlakyEvidence {
+        schema: adlc_evidence::FLAKY_SCHEMA.into(),
+        step: step.into(),
+        tree,
+        reruns: flaky,
+    };
+    let bytes = serde_json::to_vec(&record).map_err(|e| {
+        PackError::new(
+            format!("Cannot encode {FLAKY_FILE}: {e}."),
+            "Call done to rerun the tests.",
+        )
+    })?;
+    std::fs::write(ctx.run_dir.join(FLAKY_FILE), bytes).map_err(|e| {
+        PackError::new(
+            format!("Cannot write {FLAKY_FILE}: {e}."),
+            "Make the run folder writable, then call done.",
+        )
+    })
+}
+
+/// The flaky passes that the last check of `step` saved, for its statement. The record
+/// must name `step` and `tree`, the tree that the statement certifies.
+pub fn statement_flaky(
+    run_dir: &Path,
+    step: &str,
+    tree: &str,
+) -> Result<Option<Vec<u8>>, PackError> {
+    let bytes = match std::fs::read(run_dir.join(FLAKY_FILE)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(PackError::new(
+                format!("Cannot read {FLAKY_FILE}: {e}."),
+                format!("Make the run folder readable, then call done to rerun {step}."),
+            ));
+        }
+    };
+    let record: adlc_evidence::FlakyEvidence = serde_json::from_slice(&bytes).map_err(|e| {
+        PackError::new(
+            format!("Cannot read {FLAKY_FILE}: {e}."),
+            format!("Call done to rerun {step}."),
+        )
+    })?;
+    if record.step != step {
+        // Another step's check saved it; this statement ran no tests that flaked.
+        return Ok(None);
+    }
+    if let Some(problem) = record.shape_problem() {
+        return Err(PackError::new(
+            format!("{FLAKY_FILE} is not a valid flaky-pass record: {problem}."),
+            format!("Call done to rerun {step}."),
+        ));
+    }
+    if record.tree != tree {
+        return Err(PackError::new(
+            format!("{FLAKY_FILE} names another tree than the one {step} checked."),
+            format!("Call done to rerun {step}."),
+        ));
+    }
+    Ok(Some(bytes))
+}
+
 fn build_checked<'a>(
     ctx: &Ctx<'a>,
+    step: &str,
     full: bool,
 ) -> Result<(serde_json::Value, changes::ChangeSnapshot<'a>), PackError> {
     let frozen = Record::load(ctx.run_dir)?;
@@ -1232,7 +1432,8 @@ fn build_checked<'a>(
     // Still run every command when one program is missing. Keep coverage errors
     // too, so removing a Check cannot turn a broken Appendix into a pass.
     let before = changed.snapshot()?;
-    let result = run_checks(ctx, "build", checks);
+    let mut reruns = Reruns::new(ctx, &changed.paths)?;
+    let result = run_checks_with(ctx, "build", checks, Some(&mut reruns));
     frozen.verify_at(ctx)?;
     if issues.is_empty() {
         let result = match result {
@@ -1254,6 +1455,7 @@ fn build_checked<'a>(
         if let Some(reused) = &reused {
             crate::review_rerun::save_reused(ctx.run_dir, reused)?;
         }
+        save_flaky(ctx, step, reruns.flaky)?;
         // Only the fresh post-command read may feed the following static checks.
         Ok((before, after))
     } else {
@@ -1530,6 +1732,7 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
             ));
         }
     }
+    clear_flaky(ctx.run_dir)?;
     let record_path = ctx.run_dir.join("static-checks.json");
     match std::fs::remove_file(&record_path) {
         Ok(()) => {}
@@ -1549,7 +1752,7 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
     let base = changes::base(ctx.run_dir)?;
     // After review, a changed tree must get an explicit build statement.
     let (built, mut changed) = if !after_review && built_snapshot_moved(ctx)? {
-        let (built, changed) = build_checked(ctx, false)?;
+        let (built, changed) = build_checked(ctx, "static-checks", false)?;
         changes::save_built(ctx.run_dir, &built)?;
         (built, changed)
     } else {

@@ -92,26 +92,8 @@ impl Pack {
     }
     /// Returns the matching marker and its byte offset in `text`.
     pub fn find_test_focus_skip_marker(&self, text: &str) -> Option<(&str, usize)> {
-        self.test_focus_skip_markers.iter().find_map(|marker| {
-            let first = marker.chars().next()?;
-            let starts_identifier = is_identifier_char(first);
-            let ends_identifier = marker.chars().next_back().is_some_and(is_identifier_char);
-            text.match_indices(first).find_map(|(start, _)| {
-                let after = text[start..].strip_prefix(marker.as_str())?;
-                let at_boundary = (!starts_identifier
-                    || !text[..start]
-                        .chars()
-                        .next_back()
-                        .is_some_and(is_identifier_char))
-                    && (!ends_identifier || !after.chars().next().is_some_and(is_identifier_char));
-                at_boundary.then_some((marker.as_str(), start))
-            })
-        })
+        adlc_paths::focus_markers::find(text, &self.test_focus_skip_markers)
     }
-}
-
-fn is_identifier_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '$')
 }
 
 pub const PACK_SCHEMA: &str = include_str!("../schema/adlc.pack-1.schema.json");
