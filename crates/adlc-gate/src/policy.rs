@@ -79,6 +79,12 @@ pub fn allow_express(value: &Value) -> Result<Option<bool>, Error> {
     gate_boolean(value, "allowExpress")
 }
 fn parse(bytes: &[u8]) -> Result<Value, Error> {
+    if let Some(key) = adlc_ticket::json::duplicate_key(bytes) {
+        return Err(error(
+            format!("Duplicate `{key}` key in trusted base config or policy; remove all but one."),
+            HISTORY_NEXT,
+        ));
+    }
     let value: Value = serde_json::from_slice(bytes).map_err(|_| {
         error(
             "Cannot parse trusted base config or policy; fix its JSON.",

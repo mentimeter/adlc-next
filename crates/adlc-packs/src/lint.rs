@@ -514,11 +514,43 @@ pub(crate) fn failure(report: &Report) -> Option<String> {
     if findings.len() > 50 {
         lines.push(format!("and {} more", findings.len() - 50));
     }
+    if findings.iter().any(|f| f.rule.starts_with("secret-")) {
+        lines.push(
+            "Never rewrite a value only to avoid a scan. Do not split, join or encode it. \
+             For a synthetic test value, use an `adlc-lint-ignore` comment with a reason, or ask the owner."
+                .into(),
+        );
+    }
     Some(lines.join("\n"))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn secret_findings_tell_the_agent_not_to_hide_the_value() {
+        let finding = |rule: &str| adlc_lint::Finding {
+            rule: rule.into(),
+            severity: adlc_lint::Severity::Error,
+            path: "a.env".into(),
+            line: 1,
+            column: 1,
+            message: "m".into(),
+            fix: "f".into(),
+        };
+        let report = |rule: &str| adlc_lint::Report {
+            findings: vec![finding(rule)],
+            ignores: vec![],
+            listed: vec![],
+            skipped: vec![],
+            cut: None,
+        };
+        let secret = super::failure(&report("secret-assigned-value")).unwrap();
+        assert!(secret.contains("Never rewrite a value only to avoid a scan"));
+        assert!(secret.contains("`adlc-lint-ignore` comment with a reason, or ask the owner"));
+        let other = super::failure(&report("sample-call")).unwrap();
+        assert!(!other.contains("Never rewrite"));
+    }
+
     #[test]
     fn builtin_rule_ids_load_once_and_include_every_pack_and_engine_id() {
         let first = super::builtin_ids().unwrap();

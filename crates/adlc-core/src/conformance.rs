@@ -133,15 +133,21 @@ fn statements_reply(input: &Value) -> Value {
             .map(|head| serde_json::from_value(head.clone()))
             .transpose()
             .map_err(|_| "Use a head digest with gitCommit and gitTree.")?;
-        Ok(adlc_evidence::check_statements(
-            ticket,
-            &entries,
-            head.as_ref(),
+        let tip = if adlc_evidence::closed_tip(&entries) {
+            "closed"
+        } else {
+            "incomplete"
+        };
+        Ok((
+            adlc_evidence::check_statements(ticket, &entries, head.as_ref()),
+            tip,
         ))
     })();
     let mut reply = match result {
-        Ok(Ok(())) => json!({"id":input["id"], "outcome":"valid"}),
-        Ok(Err(error)) => json!({"id":input["id"], "outcome":error.message.split(':').next()}),
+        Ok((Ok(()), tip)) => json!({"id":input["id"], "outcome":"valid", "chainTip":tip}),
+        Ok((Err(error), tip)) => {
+            json!({"id":input["id"], "outcome":error.message.split(':').next(), "chainTip":tip})
+        }
         Err(error) => json!({"id":input["id"], "error":error}),
     };
     if let Some(repo) = input.get("usageRepo") {

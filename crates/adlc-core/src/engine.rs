@@ -25,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub mod adapter;
 pub(crate) mod handover;
 mod notifier;
+mod remote;
 mod session_titles;
 
 /// How many refused `done` calls on one step before the run hands over to the owner.
@@ -47,7 +48,7 @@ pub const OPS: [&str; 9] = [
     "tool-before",
 ];
 
-const HANDOVER_PREFIX: &str = "handover-";
+pub(crate) const HANDOVER_PREFIX: &str = "handover-";
 const WAIT_FOR_DISPATCH: &str = "If it is still running, wait for it to return, commit its file, then call done. Dispatch it again only if it ended without writing the file.";
 const DISPATCH_DESCRIPTION: &str = " Pass dispatch.title as the subagent tool's description.";
 
@@ -1135,6 +1136,42 @@ impl Engine {
             reply["ok"] = json!(true);
             return Ok(reply);
         }
+        if let Some(tool) = obj.get("tool").and_then(Value::as_str) {
+            let args = obj.get("args").cloned().unwrap_or(Value::Null);
+            let main_session = obj
+                .get("parentSession")
+                .and_then(Value::as_str)
+                .filter(|parent| !parent.trim().is_empty())
+                .unwrap_or(session);
+            let env_files: Vec<_> = std::env::var_os("CLAUDE_ENV_FILE")
+                .map(std::path::PathBuf::from)
+                .into_iter()
+                .chain(crate::launch_env::recorded_env_file(
+                    &repo.common_dir,
+                    main_session,
+                ))
+                .chain(crate::launch_env::recorded_env_file(
+                    &repo.common_dir,
+                    session,
+                ))
+                .flat_map(|file| {
+                    // Compare the real folder too, as the core resolves tool paths.
+                    let real = file
+                        .parent()
+                        .and_then(|dir| dir.canonicalize().ok())
+                        .zip(file.file_name())
+                        .map(|(dir, name)| dir.join(name));
+                    std::iter::once(file).chain(real)
+                })
+                .collect();
+            if let Some(denial) =
+                crate::launch_env::startup_write_denial(&repo.top, tool, &args, &env_files)
+            {
+                let mut reply = denial.to_json();
+                reply["ok"] = json!(true);
+                return Ok(reply);
+            }
+        }
         let Some(tool) = obj.get("tool").and_then(Value::as_str) else {
             return Err(bad_request(
                 "tool-before needs a `tool`.",
@@ -1214,7 +1251,9 @@ impl Engine {
                 return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
             }
         }
-        if let Some(denial) = crate::signals::harness_judge::guard_denial(repo, tool, args) {
+        if let Some(denial) = crate::signals::harness_judge::guard_denial(repo, tool, args)
+            .or_else(|| crate::launch_env::record_write_denial(repo, tool, args))
+        {
             let mut reply = denial.to_json();
             // The step-scope or frozen reason comes first; the decision is deny either way.
             let step = decide_for_session(&runs, session, tool, args).to_json();

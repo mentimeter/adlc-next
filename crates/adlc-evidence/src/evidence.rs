@@ -127,8 +127,53 @@ pub fn check_usage_entries(
     if !usage_ref_exists(repo, &reference)? {
         return Ok(UsageCheck::NotChecked);
     }
+    let (commit, blobs) = usage_tree(repo, &reference, &digests)?;
     let bad = || usage_error(&reference, "The usage evidence ref or tree is invalid.");
-    let commit = git::resolve(repo, &reference)?.ok_or_else(bad)?;
+    for hex in digests {
+        let missing = || {
+            usage_error(
+                &reference,
+                &format!("The usage evidence blob sha256:{hex} is missing."),
+            )
+        };
+        let oid = blobs
+            .get(hex.as_str())
+            .ok_or_else(|| UsageError::Missing(missing()))?;
+        let lookup = git::output(
+            repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{commit}:sha256/{hex}"),
+            ],
+            &[],
+        )?;
+        if !lookup.status.success() || String::from_utf8_lossy(&lookup.stdout).trim() != *oid {
+            return Err(bad().into());
+        }
+        let blob = git::output(repo, &["cat-file", "blob", oid], &[])?;
+        if !blob.status.success() {
+            return Err(UsageError::Missing(missing()));
+        }
+        if sha::hex(&blob.stdout) != hex {
+            return Err(UsageError::Mismatch(usage_error(
+                &reference,
+                &format!("The usage evidence blob sha256:{hex} does not match."),
+            )));
+        }
+    }
+    Ok(UsageCheck::Checked)
+}
+
+/// Reads and checks the evidence tree. It names each blob and its object id.
+fn usage_tree(
+    repo: &Path,
+    reference: &str,
+    digests: &[String],
+) -> Result<(String, BTreeMap<String, String>), UsageError> {
+    let bad = || usage_error(reference, "The usage evidence ref or tree is invalid.");
+    let commit = git::resolve(repo, reference)?.ok_or_else(bad)?;
     let kind = git::output(repo, &["cat-file", "-t", &commit], &[])?;
     if !kind.status.success() || kind.stdout != b"commit\n" {
         return Err(bad().into());
@@ -200,7 +245,7 @@ pub fn check_usage_entries(
         if !kind.status.success() {
             if digests.iter().any(|hex| hex == name) {
                 return Err(UsageError::Missing(usage_error(
-                    &reference,
+                    reference,
                     &format!("The usage evidence blob sha256:{name} is missing."),
                 )));
             }
@@ -210,41 +255,62 @@ pub fn check_usage_entries(
             return Err(bad().into());
         }
     }
-    for hex in digests {
-        let missing = || {
-            usage_error(
-                &reference,
-                &format!("The usage evidence blob sha256:{hex} is missing."),
-            )
-        };
-        let oid = blobs
-            .get(hex.as_str())
-            .ok_or_else(|| UsageError::Missing(missing()))?;
-        let lookup = git::output(
-            repo,
-            &[
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{commit}:sha256/{hex}"),
-            ],
-            &[],
-        )?;
-        if !lookup.status.success() || String::from_utf8_lossy(&lookup.stdout).trim() != *oid {
+    let blobs = blobs
+        .into_iter()
+        .map(|(name, oid)| (name.to_owned(), oid.to_owned()))
+        .collect();
+    Ok((commit, blobs))
+}
+
+/// Usage blobs are small; a larger blob is other evidence and is not read.
+const USAGE_BLOB_LIMIT: u64 = 1024 * 1024;
+
+/// Names each usage blob on the local evidence ref that no `usage` entry of
+/// the chain references, as `sha256:<hex>`. A chain whose closing statement
+/// was removed leaves its usage blob behind. An absent ref names none.
+pub fn unreferenced_usage(
+    repo: &Path,
+    ticket: &str,
+    entries: &[(String, Vec<u8>)],
+) -> Result<Vec<String>, UsageError> {
+    let mut digests = Vec::new();
+    for (commit, bytes) in entries {
+        let statement = crate::statement::decode(commit, bytes)?;
+        digests.extend(
+            statement
+                .predicate
+                .evidence
+                .into_iter()
+                .filter(|e| e.name == "usage")
+                .filter_map(|e| e.digest.strip_prefix("sha256:").map(str::to_owned)),
+        );
+    }
+    let reference = git::reference(&format!("evidence/{}", sha::shard(ticket)), ticket)?;
+    if !usage_ref_exists(repo, &reference)? {
+        return Ok(Vec::new());
+    }
+    let (_, blobs) = usage_tree(repo, &reference, &digests)?;
+    let bad = || usage_error(&reference, "The usage evidence ref or tree is invalid.");
+    let mut unreferenced = Vec::new();
+    for (name, oid) in blobs {
+        if digests.contains(&name) {
+            continue;
+        }
+        let size = git::text(repo, &["cat-file", "-s", &oid], &[]).map_err(|_| bad())?;
+        if size.trim().parse::<u64>().map_err(|_| bad())? > USAGE_BLOB_LIMIT {
+            continue;
+        }
+        let blob = git::output(repo, &["cat-file", "blob", &oid], &[])?;
+        if !blob.status.success() {
             return Err(bad().into());
         }
-        let blob = git::output(repo, &["cat-file", "blob", oid], &[])?;
-        if !blob.status.success() {
-            return Err(UsageError::Missing(missing()));
-        }
-        if sha::hex(&blob.stdout) != hex {
-            return Err(UsageError::Mismatch(usage_error(
-                &reference,
-                &format!("The usage evidence blob sha256:{hex} does not match."),
-            )));
+        let usage = serde_json::from_slice::<serde_json::Value>(&blob.stdout)
+            .is_ok_and(|value| value.is_object() && value["schema"] == "adlc.usage/1");
+        if usage {
+            unreferenced.push(format!("sha256:{name}"));
         }
     }
-    Ok(UsageCheck::Checked)
+    Ok(unreferenced)
 }
 
 /// Rebuilds a tree from parsed entries in git order and compares object ids.
