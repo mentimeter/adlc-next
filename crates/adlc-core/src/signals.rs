@@ -884,6 +884,7 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
     )
     .map_err(start_read_failure)?;
     if !base.status.success() {
+        let mut shallow_clone = false;
         let next = if base.status.code() == Some(1) {
             let shallow = adlc_evidence::git_output(
                 reader(top)?.args(["rev-parse", "--is-shallow-repository"]),
@@ -894,7 +895,10 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
                 return Err(start_read_failure(git_stderr("rev-parse", &shallow.stderr)));
             }
             match String::from_utf8_lossy(&shallow.stdout).trim() {
-                "true" => "Run `git fetch --unshallow origin`, then call start again.",
+                "true" => {
+                    shallow_clone = true;
+                    "Run `git fetch --unshallow origin`, then call start again."
+                }
                 "false" => {
                     "Rebase the run branch onto the origin default branch, or fetch the history that connects them, then call start again."
                 }
@@ -907,15 +911,19 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
         } else {
             "Fix the git error above, then call start again."
         };
-        return Err(Refusal::new(
-            "signals-diff",
+        let message = if shallow_clone {
+            format!(
+                "Cannot find the run's merge base with {reference}: this clone is shallow, so the history that joins the run branch to {reference} is missing (git merge-base exited with {}).",
+                base.status
+            )
+        } else {
             format!(
                 "Cannot find the run's merge base with {reference}: git merge-base exited with {}. {}",
                 base.status,
                 git_stderr("merge-base", &base.stderr)
-            ),
-            next,
-        ));
+            )
+        };
+        return Err(Refusal::new("signals-diff", message, next));
     }
     let base = String::from_utf8(base.stdout).map_err(start_read_failure)?;
     let base = base.trim();
@@ -2844,6 +2852,18 @@ mod planted_tests {
             run_base(&repo.0, &head).unwrap_err(),
             "Run `git fetch --unshallow origin`, then call start again.",
         );
+    }
+
+    #[test]
+    fn run_base_names_a_shallow_clone_in_the_message() {
+        let repo = fixture::Repo::new();
+        let base = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
+        fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
+        let head = repo.commit("branch.md", "Branch change\n");
+        std::fs::write(repo.0.join(".git/shallow"), format!("{head}\n")).unwrap();
+        let error = run_base(&repo.0, &head).unwrap_err();
+        assert!(error.message.contains("this clone is shallow"), "{error:?}");
+        assert!(!error.message.contains("said: "), "{error:?}");
     }
 
     #[test]
