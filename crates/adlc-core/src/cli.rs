@@ -214,6 +214,22 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     {
         session = id.clone();
     }
+    // Under Claude Code, the agent's shell starts the core. A grant or eval value counts only
+    // when the session-start hook saw it in Claude Code's launch environment (contract §8).
+    if claude.is_some()
+        && let Err(refusal) = crate::launch_env::check(
+            crate::git::discover(&cwd)
+                .ok()
+                .map(|repo| repo.common_dir)
+                .as_deref(),
+            &session,
+            std::env::var_os(crate::grant::VARIABLE).as_deref(),
+            crate::eval::process_env().as_deref(),
+        )
+    {
+        println!("{}", refusal.to_json());
+        return Ok(2);
+    }
     let eval = match crate::eval::EvalMode::from_env(&cwd) {
         Ok(eval) => eval,
         // A missing program is not a usage error: say what to do and skip the help text.
@@ -961,6 +977,9 @@ fn hook_stdio(
         Ok(engine) => engine.handle(request),
         Err(error) => error.to_json(),
     };
+    if event == "session-start" {
+        record_launch(&input);
+    }
     let env_path = std::env::var_os("CLAUDE_ENV_FILE").map(std::path::PathBuf::from);
     let mut env_file = env_path.as_deref().map(crate::claude_code::ClaudeEnvFile);
     let output = crate::claude_code::hook(
@@ -978,6 +997,31 @@ fn hook_stdio(
         eprintln!("{text}");
     }
     output.code
+}
+
+/// Records what the session-start hook sees in Claude Code's launch environment. Without a
+/// record, the command line accepts no launch grant and no eval mode, so a failure only warns.
+fn record_launch(input: &str) {
+    let Some(session) = serde_json::from_str::<Value>(input)
+        .ok()
+        .and_then(|input| input["session_id"].as_str().map(str::to_string))
+        .filter(|session| !session.trim().is_empty())
+    else {
+        return;
+    };
+    let cwd = std::env::var_os("CLAUDE_PROJECT_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|dir| dir.is_dir())
+        .or_else(|| std::env::current_dir().ok());
+    let Some(repo) = cwd.and_then(|cwd| crate::git::discover(&cwd).ok()) else {
+        return;
+    };
+    if let Err(error) = crate::launch_env::record_from_env(&repo.common_dir, &session) {
+        eprintln!(
+            "adlc-next: cannot record the launch environment in {}: {error}. A launch grant or eval mode will not apply in this session. Fix the folder, then restart Claude Code.",
+            crate::launch_env::records_dir(&repo.common_dir).display()
+        );
+    }
 }
 
 fn serve_stdio(

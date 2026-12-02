@@ -43,6 +43,7 @@ pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
         "ADLC_CURL",
         "ADLC_NEXT_STEP_TABLE",
         "ADLC_NEXT_EVAL",
+        "ADLC_NEXT_GRANT",
         "ADLC_NEXT_CARGO_TEST_WRAPPER",
         // A developer may run the suite inside Claude Code.
         "ADLC_NEXT_HARNESS",
