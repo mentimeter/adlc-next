@@ -1515,7 +1515,7 @@ pub const SPECS: &[Spec] = &[
                     &[
                         req(
                             "form",
-                            Ty::OneOf(&["review-rule", "agents-note", "lint-rule"]),
+                            Ty::OneOf(&["review-rule", "agents-note", "lint-rule", "skill"]),
                         ),
                         req("category", Ty::NonEmptyStr),
                         req("scope", Ty::NonEmptyStr),
@@ -1546,14 +1546,14 @@ pub const SPECS: &[Spec] = &[
             // A learning, the text of its target file (absent: no file) and where it stands.
             opt(
                 "form",
-                Ty::OneOf(&["review-rule", "lint-rule", "agents-note"]),
+                Ty::OneOf(&["review-rule", "lint-rule", "agents-note", "skill"]),
             ),
             opt("category", Ty::NonEmptyStr),
             opt("scope", Ty::NonEmptyStr),
             // The check of a lint rule.
             opt("check", Ty::NonEmptyStr),
-            // `{id}`, `{start}`, `{end}` and `{lint}` (the lint rule section) are filled in, then
-            // the first `replace` pair is swapped once.
+            // `{id}`, `{start}`, `{end}`, `{lint}` (the lint rule section) and `{skill}` (the skill
+            // file) are filled in, then the first `replace` pair is swapped once.
             opt("target", Ty::Str),
             opt("replace", Ty::StrList),
             opt("located", Ty::OneOf(&["intact", "edited", "gone"])),
@@ -1585,7 +1585,7 @@ pub const SPECS: &[Spec] = &[
                     (Some(learn), None) => check_fields(
                         learn,
                         &[
-                            req("form", Ty::OneOf(&["review-rule", "agents-note"])),
+                            req("form", Ty::OneOf(&["review-rule", "agents-note", "skill"])),
                             req("category", Ty::NonEmptyStr),
                             req("scope", Ty::NonEmptyStr),
                         ],
@@ -1685,7 +1685,7 @@ pub const SPECS: &[Spec] = &[
                         &[
                             req(
                                 "form",
-                                Ty::OneOf(&["review-rule", "lint-rule", "agents-note"]),
+                                Ty::OneOf(&["review-rule", "lint-rule", "agents-note", "skill"]),
                             ),
                             req("category", Ty::NonEmptyStr),
                             req("scope", Ty::NonEmptyStr),
@@ -1711,7 +1711,7 @@ pub const SPECS: &[Spec] = &[
                     &[
                         req(
                             "form",
-                            Ty::OneOf(&["review-rule", "lint-rule", "agents-note"]),
+                            Ty::OneOf(&["review-rule", "lint-rule", "agents-note", "skill"]),
                         ),
                         req("category", Ty::NonEmptyStr),
                         req("scope", Ty::NonEmptyStr),
@@ -1834,9 +1834,25 @@ pub const SPECS: &[Spec] = &[
                     "runs[]",
                 )?;
                 for fp in run["fingerprints"].as_array().into_iter().flatten() {
+                    // A fingerprint without a kind is a review fingerprint. A mutation survivor
+                    // has no check and no severity.
+                    if fp["kind"] == "mutation-survivor" {
+                        check_fields(
+                            fp,
+                            &[
+                                req("kind", Ty::OneOf(&["mutation-survivor"])),
+                                req("category", Ty::NonEmptyStr),
+                                req("bucket", Ty::NonEmptyStr),
+                                req("outcome", Ty::OneOf(&["survived"])),
+                            ],
+                            "runs[].fingerprints[]",
+                        )?;
+                        continue;
+                    }
                     check_fields(
                         fp,
                         &[
+                            opt("kind", Ty::OneOf(&["review"])),
                             req("category", Ty::NonEmptyStr),
                             req("bucket", Ty::NonEmptyStr),
                             // The fingerprint check, when the fingerprint has one.

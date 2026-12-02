@@ -9,7 +9,7 @@
 
 use super::propose::{self, ANY_SCOPE, Baseline, Form, Learning, learning_id};
 use super::retire::{self, Ledger, Located};
-use super::{Kind, fingerprint_id, sanitize};
+use super::{fingerprint_id, sanitize};
 use crate::refusal::Refusal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -84,6 +84,7 @@ fn form_code(form: Form) -> &'static str {
         Form::ReviewRule => "review-rule",
         Form::LintRule => "lint-rule",
         Form::AgentsNote => "agents-note",
+        Form::Skill => "skill",
     }
 }
 
@@ -172,14 +173,14 @@ fn learning_problem(learning: &Exported) -> Option<&'static str> {
         return Some("category");
     }
     let scope_ok = match learning.form {
-        Form::ReviewRule | Form::LintRule => sanitize::bucket_ok(&learning.scope),
+        Form::ReviewRule | Form::LintRule | Form::Skill => sanitize::bucket_ok(&learning.scope),
         Form::AgentsNote => learning.scope == ANY_SCOPE,
     };
     if !scope_ok {
         return Some("scope");
     }
     let check_ok = match (learning.form, learning.check.as_deref()) {
-        (Form::AgentsNote, check) => check.is_none(),
+        (Form::AgentsNote | Form::Skill, check) => check.is_none(),
         (Form::LintRule, check) => check.is_some_and(sanitize::check_ok),
         (Form::ReviewRule, check) => check.is_none_or(sanitize::check_ok),
     };
@@ -187,7 +188,7 @@ fn learning_problem(learning: &Exported) -> Option<&'static str> {
         return Some("check");
     }
     let fingerprint = fingerprint_id(
-        Kind::Review,
+        learning.form.kind(),
         &learning.category,
         &learning.scope,
         learning.check.as_deref(),
@@ -198,7 +199,7 @@ fn learning_problem(learning: &Exported) -> Option<&'static str> {
     if learning.id != learning_id(&learning.fingerprint) {
         return Some("id");
     }
-    if learning.target != propose::target(learning.form, &learning.scope) {
+    if learning.target != propose::target_of(learning.form, &learning.scope, &learning.id) {
         return Some("target");
     }
     if learning.baseline.recurring_runs == 0

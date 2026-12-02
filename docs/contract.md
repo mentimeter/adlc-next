@@ -3659,9 +3659,10 @@ The ledger (see "The ledger" below) of the default branch commit says which show
 | `review-rule` | The cluster whose `id` is the learning's `fingerprint` |
 | `lint-rule` | The cluster whose `id` is the learning's `fingerprint`. Its check is part of the id |
 | `agents-note` | Every `review` cluster of the learning's `category`, in any bucket |
+| `skill` | The `mutation-survivor` cluster whose `id` is the learning's `fingerprint` |
 
 No ledger means no learning. A retired learning (see "Retire learnings" below) covers no cluster. A
-`mutation-survivor` cluster has no form of learning yet, so it never has one.
+`mutation-survivor` cluster can only have a skill.
 
 **Certificate notice.** When a real run writes its certificate, the core counts the shown clusters without a learning,
 with the default window of `learn report`. When the count is 1 or more, the `done` reply's `notice` says
@@ -3691,9 +3692,10 @@ blocks. When the core cannot make the count, it shows no notice. Eval runs show 
 #### Propose learnings: `adlc-next learn propose`
 
 `adlc-next learn propose [--days N] [--runs N] [--open-pr] [--statement FILE]` turns recurring, confirmed review
-findings into a proposal: a pull request that a person reviews and merges. It never applies a learning, and it never
-merges. It chooses the most mechanical form that fits: a lint rule when the cluster has a learnable check (§9.2),
-else a review rule or an agents note.
+findings and recurring mutation survivors into a proposal: a pull request that a person reviews and merges. It never
+applies a learning, and it never merges. For review findings, it chooses the most mechanical form that fits: a lint
+rule when the cluster has a learnable check (§9.2), else a review rule or an agents note. A cluster of mutation
+survivors becomes an agent skill.
 
 - Without `--open-pr`, it is a dry run. It prints one JSON object and writes nothing, locally or on the host.
 - With `--open-pr`, it writes only through the host API. The local checkout and refs do not change.
@@ -3706,23 +3708,26 @@ the ledger from the default branch commit, never from the working tree.
 | Rule | Value |
 |---|---|
 | Counted run | Its merged pull request has an approving latest review from 2 or more distinct people, other than the author. A person who approved twice counts once. Bots do not count |
-| Counted fingerprint | A `review` fingerprint with outcome `confirmed`. Refutations and mutation survivors never count |
+| Counted fingerprint | A `review` fingerprint with outcome `confirmed`, or a `mutation-survivor` fingerprint with outcome `survived`. Refutations never count |
 | Rule | A fingerprint `id` in 3 or more counted runs across 2 or more tickets. 2 runs when a finding is high or critical |
 | Lint rule | A rule whose fingerprint `check` is learnable (§9.2). Every other rule is a review rule |
 | Agents note | A `category` with the same thresholds, in 3 or more buckets |
-| Learnings in one pull request | At most 3. Lint rules first, then review rules, then notes. Most runs first, then by fingerprint |
+| Skill | A `mutation-survivor` fingerprint `id` in 3 or more counted runs across 2 or more tickets. A survivor has no severity, so 2 runs are never enough |
+| Learnings in one pull request | At most 3. Lint rules first, then review rules, then notes, then skills. Most runs first, then by fingerprint |
 | Open learn pull requests | At most 1. Its head branch starts with `adlc-learn/`, or it has the label `adlc-learn` |
 
 The host finds a run's pull request from the commit that its certificate certified. Only a run with a confirmed review
-fingerprint asks the host. Such a run without 2 approvers counts in `runs.notApproved`.
+fingerprint or a survived mutation fingerprint asks the host. Such a run without 2 approvers counts in
+`runs.notApproved`.
 
-##### The three forms
+##### The forms
 
 | Form | Target | What it adds |
 |---|---|---|
 | `lint-rule` | `<bucket>/REVIEW.md`, or `REVIEW.md` for the bucket `.` | One section, `## Learned lint rule` with the learning id and one `adlc-lint` block, at the end of the file. No probes |
 | `review-rule` | `<bucket>/REVIEW.md`, or `REVIEW.md` for the bucket `.` | One section, `## Learned rule` with the learning id, at the end of the file. Probes in `.adlc/review-evals/probes/<id>/` |
 | `agents-note` | `AGENTS.md` at the root | One line in the learned section at the end of the file. Without the file, the note is skipped with `no-agents-file` |
+| `skill` | `.claude/skills/<id>/SKILL.md` at the root | A new file. When a file is at that path, the skill is skipped with `skill-exists` |
 
 - The learning id is `learn-` and the 16 hex digits of the fingerprint id. A note's fingerprint uses the bucket `*`.
 - The rule names its scope, its source counts, one fixed check sentence for the category and its probes.
@@ -3747,6 +3752,25 @@ A lint rule is a team lint rule (§11.3) of its folder:
 - The prose names the scope, the source counts and the check. It says plainly that merging the section makes the
   rule blocking. It passes the prose profile below.
 
+A skill is an agent skill that both Claude Code and OpenCode load from the repository:
+
+- Both harnesses read project skills from `.claude/skills/<name>/SKILL.md`. OpenCode reads that path as a
+  Claude-compatible location. So one file serves both, and no adapter installs it.
+- The file is at the root, not in the scope folder. Claude Code loads a skill in a folder below the start folder only
+  after it reads a file there, so a root skill is listed from the start.
+- The frontmatter holds only `name` and `description`, the fields that both harnesses read. `name` is the learning id,
+  which is also the folder name. The id is lowercase letters, digits and hyphens, and at most 64 characters, as both
+  harnesses require.
+- The description says when to use the skill: a change in the scope folder. The body names the scope, the mutation
+  rule and the source counts, then three fixed steps: find each changed line where the mutation applies, write a test
+  that fails when the mutation is made, and run the folder's tests.
+- The text comes from a fixed template and the mutation rule id, the bucket, the id and counts only. It never holds
+  finding text, a mutant's code or a command. It passes the prose profile below.
+- The proposal only creates the file. A person owns a file that is already at the path.
+- A skill is agent instruction. Its file is under the built-in trust root `.claude/**` (§5, "Exact rules for the
+  initial signals"). So a run that adds, changes or deletes a skill raises `trust-root-change`, and so does a change
+  under `.opencode/**`.
+
 ##### The ledger
 
 `.adlc/learnings/ledger.jsonl` holds one JSON line for each proposed learning, with the schema `adlc.learning/1`:
@@ -3754,16 +3778,17 @@ A lint rule is a team lint rule (§11.3) of its folder:
 | Field | Value |
 |---|---|
 | `id`, `fingerprint` | The learning id and its fingerprint id |
-| `check` | The fingerprint check, when it has one. Required for a lint rule; never on a note |
-| `form`, `category`, `scope`, `target` | The form, the reviewer id, the bucket (`*` for a note) and the target file |
-| `probes` | The probe folder of a review rule. `null` for a lint rule and a note |
+| `check` | The fingerprint check, when it has one. Required for a lint rule; never on a note or a skill |
+| `form`, `category`, `scope`, `target` | The form, the reviewer id (the mutation rule id for a skill), the bucket (`*` for a note) and the target file |
+| `probes` | The probe folder of a review rule. `null` for a lint rule, a note and a skill |
 | `evidence` | Up to 50 `{ticket, certificate}` references. Never a quote |
 | `baseline` | `recurringRuns` and `windowRuns`: the recurrence before the learning |
 | `window` | `days`, `runs` and `base` |
 | `inputDigest` | The SHA-256 of the base, the window and the sorted certificates of the counted runs |
 
 - A line has no other field. Each field must match the others: the id, the fingerprint with its check, the target and
-  the probes. A line without a check has no `check` key.
+  the probes. A line without a check has no `check` key. The fingerprint of a skill has the kind `mutation-survivor`;
+  every other form has the kind `review`.
 - A fingerprint already in the ledger, or an id already in the target file, is never proposed again. A retired
   fingerprint is skipped with `retired`, and any other one with `already-learned`.
 - The ledger also holds `retired` lines (see "Retire learnings" below). A retired learning is not active: `learn
@@ -3785,7 +3810,7 @@ Each finished text must then pass every check of its profile, or the learning is
 
 | Check | Prose | Probe diff | Lint block |
 |---|---|---|---|
-| `length`: a rule at most 12 lines and 1200 bytes, a note 300 bytes, a diff 2 KB, a lint block 8 KB | Yes | Yes | Yes |
+| `length`: a rule at most 12 lines and 1200 bytes, a note 300 bytes, a skill 20 lines and 1500 bytes, a diff 2 KB, a lint block 8 KB | Yes | Yes | Yes |
 | `control`: no control character other than a line break | Yes | Yes | Yes |
 | `url`: no URL scheme or web address | Yes | Yes | Yes |
 | `agent-instruction`: no text that steers an agent, such as "ignore previous" or a system prompt | Yes | Yes | Yes |
@@ -3799,7 +3824,8 @@ Each finished text must then pass every check of its profile, or the learning is
 
 ##### The pull request
 
-- Title: `chore(learn): propose <N> learning(s) from review evidence`.
+- Title: `chore(learn): propose <N> learning(s) from review evidence`. With skills only, the end is `from mutation
+  evidence`; with skills and other forms, it is `from review and mutation evidence`.
 - Branch: `adlc-learn/<base>-<digest>`, with the first 12 hex digits of the base commit and the first 8 of the input
   digest. The base in the name shows a stale proposal. Base: the default branch.
 - Label: `adlc-learn`.
@@ -3905,10 +3931,12 @@ The proposal checks each active learning of the ledger in this order. The first 
 | `floor` | The category is a security-floor reviewer: `security` or `contract` (§11.2, "Rule controls") | Nothing. The learning is skipped and never retired |
 | `target-gone` | The target file is gone, or it holds no line with the learning id | Deletes the probe files that are left |
 | `target-edited` | The learning's section or line no longer matches its template, appears twice, or is outside the learned section | Keeps the text, which a person now owns. It only adds the `retired` line |
-| `rot` | The text matches its template, and every file that its folders held at the learning's `window.base` was deleted. Or the check of a lint rule is no longer learnable (§9.2) | Removes the section or line and deletes the probe files |
-| `decayed` | The newest `quietRuns` runs in a row that held the learning have no recurrence of it | Removes the section or line and deletes the probe files |
+| `rot` | The text matches its template, and every file that its folders held at the learning's `window.base` was deleted. Or the check of a lint rule is no longer learnable (§9.2) | Removes the section or line and deletes the probe files. Deletes a skill file |
+| `decayed` | The newest `quietRuns` runs in a row that held the learning have no recurrence of it | Removes the section or line and deletes the probe files. Deletes a skill file |
 
-- A review rule and a lint rule name their scope folder. The root `.` never rots. A note names up to 3 folders. A
+- A skill is its whole file. It matches its template when every line matches, with any counts in the source line. The
+  id elsewhere in the file is an edit. A file without the id is gone.
+- A review rule, a lint rule and a skill name their scope folder. The root `.` never rots. A note names up to 3 folders. A
   note that names more folders than it shows never rots.
 - A folder still holds code when it holds a file other than a `REVIEW.md`. When no folder of a learning holds code,
   the core compares the learning's `window.base` with the base, with rename detection over the whole tree. A file
@@ -3920,13 +3948,13 @@ The proposal checks each active learning of the ledger in this order. The first 
   that wrote it. A lint rule whose check is no longer learnable is checked by its block only.
 - A learned lint rule is never a floor rule (§11.2): its id is a learning id, and a floor rule is never learnable.
 - A run held a learning when its certified commit's ledger holds it as active. A recurrence is the same as the rate
-  after in `stats`: a `confirmed` or `survived` entry for a rule's fingerprint, or a `confirmed` `review` entry of a
-  note's category.
+  after in `stats`: a `confirmed` or `survived` entry for the fingerprint of a rule or a skill, or a `confirmed`
+  `review` entry of a note's category.
 - The window is every merged, certified run (see `learn report`) within `days` days, up to 2000 runs. A learning
   with fewer held runs than `quietRuns` never decays. So a learning that no run held is kept: no data is not a quiet
   cluster.
-- A rule file that holds nothing after the removal is deleted. `AGENTS.md` is never deleted, and its learned section
-  keeps its markers.
+- A rule file that holds nothing after the removal is deleted, and so is a skill file. `AGENTS.md` is never deleted,
+  and its learned section keeps its markers.
 - At most 3 learnings go in one pull request: `target-gone`, then `rot`, then `target-edited`, then `decayed`, then by
   id. The others are skipped with `over-limit`.
 
@@ -3969,7 +3997,7 @@ The pull request appends one line to `.adlc/learnings/ledger.jsonl` for each ret
   `learn-sanitize`.
 - Each touched file other than the ledger only loses the learning's own lines, in order. It gains no line. The
   ledger only gains lines. Otherwise the proposal refuses `learn-not-subtractive`.
-- The pull request deletes only the files of the learning's probe folder and an emptied rule file.
+- The pull request deletes only the files of the learning's probe folder, an emptied rule file and a skill file.
 - An edited text is never removed. A floor learning is never retired.
 
 ##### The pull request
@@ -4080,7 +4108,7 @@ The recurrence rate is the number of recurring runs per 10 runs, rounded to 2 de
 | `learnings` | One `{id, form, before, afterRuns, afterRecurring, after, targetMet}` for each active learning of the ledger on the default branch, in ledger order |
 | `before` | The rate of the ledger line's `baseline` |
 | `afterRuns` | The runs of the window whose certified commit holds the learning id in its ledger. A learning takes effect only from a later run's base |
-| `afterRecurring` | Those runs with a `confirmed` entry for the fingerprint of a rule, or with a `confirmed` `review` entry of the category of a note |
+| `afterRecurring` | Those runs with a `confirmed` entry for the fingerprint of a rule, a `survived` entry for the fingerprint of a skill, or a `confirmed` `review` entry of the category of a note |
 | `after` | The rate of `afterRecurring` in `afterRuns` |
 | `targetMet` | `null` until `afterRuns` is 20. Then `true` when `after` is at most half of `before` |
 
@@ -8938,6 +8966,7 @@ or the current branch. So a learning shows from the first session start after it
 | Source | `.adlc/learnings/ledger.jsonl` and the target files of the default branch commit |
 | A rule holds | Its target `REVIEW.md` has the line `` ## Learned rule `<id>` `` |
 | A note holds | A line of the learned section of `AGENTS.md` starts with `` - `<id>`: `` |
+| A skill holds | Its `SKILL.md` has the line `` # Learned skill `<id>` `` |
 | Order | Ledger order. A repeated id shows once |
 | Cap | At most 10 learnings and 1200 bytes. One last line counts the learnings that do not fit |
 | Freshness | The first line names the first 12 hex digits of the default branch commit |
@@ -13544,7 +13573,7 @@ A team can write mechanical rules as lint rules, so they do not depend on a revi
   to pack rules.
 - Team lint rules are on by default. `"review": {"lintRules": false}` in the run base's `.adlc/config.json` turns them
   off. The working tree never changes this choice.
-- `learn propose` may propose a team lint block in a pull request (§7.1, "The three forms"). It runs only after a
+- `learn propose` may propose a team lint block in a pull request (§7.1, "The forms"). It runs only after a
   person merges it, from the base of a later run.
 
 The cases are in [`team-lint.jsonl`](../conformance/vectors/review/team-lint.jsonl).
