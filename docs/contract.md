@@ -7513,7 +7513,9 @@ This happens only when all of these hold:
 - the run waits for the agent;
 - no questions are open;
 - no owner confirmation is pending;
-- no planner or builder that this session's own dispatch record names for the open step is running.
+- no planner or builder that this session's own dispatch record names for the open step is running;
+- no subagent that this session dispatched for the open step is outstanding (see "a dispatched subagent of any role"
+  below).
 
 A builder that holds the run opens it the same way. A dispatch record of another session does not hold it back.
 
@@ -7629,6 +7631,46 @@ Other rules:
 
 The pinning tests are in [`dispatch_in_flight.rs`](../crates/adlc-core/tests/dispatch_in_flight.rs) and
 `running_child_turn_end_contract` in [`planning.rs`](../crates/adlc-conformance/tests/planning.rs).
+
+#### Rules for `done`: a dispatched subagent of any role
+
+A harness can run a subagent in the background, even when the agent asks it not to. The holder's turn then ends while
+the subagent works. A turn end of that kind is not a reminder.
+
+The core keeps a wait record apart from run state, in `dispatch-wait.json` in the run folder. It covers every role:
+
+- Each packet with a `dispatch` records the offer: the step, the role and the holder. The same offer keeps its record.
+- The holder's first allowed `task` or `subagent` call after the offer issues the dispatch and starts the wait.
+- A change of open step clears the record.
+
+The dispatch is outstanding at a turn end of the holder when all of these hold:
+
+- the run waits for the agent, and the record is the holder's own for the open step;
+- less than 30 minutes passed since the dispatch call (`WAIT_LIMIT_MS` in
+  [`dispatch_wait.rs`](../crates/adlc-core/src/dispatch_wait.rs));
+- the step's output file is not there yet. Only the `premortem` step names one: `.adlc/changes/<run>/premortem.json`;
+- no other session reported a turn end since the dispatch call;
+- no planner or builder dispatch record exists. While one exists, the rules for a running planner or builder apply.
+
+While the dispatch is outstanding, a turn end of the holder adds no try and spends no reminder:
+
+- The first such turn end nudges with `A subagent you dispatched is still working; wait for it, then call done.`
+- Later turn ends stay silent. So a harness that answers a nudge with a new turn does not loop.
+- The reply carries `wakeAfterMs`: the time left until the 30-minute limit, plus one second. A scheduled wake before
+  the limit stays silent and sets the timer again.
+
+The dispatch returns when its output file appears, or when another session reports a turn end. The holder's next turn
+end then clears the record and starts a new reminder count for the step.
+
+A subagent that never returns still reaches the owner:
+
+- After the 30-minute limit, the holder's turn ends count again. The count does not restart at the limit.
+- A scheduled wake after the limit is handled as an unscheduled turn end.
+- After the usual three reminders, the next turn end opens `handover-<step>`.
+
+The pinning tests are in [`dispatch_wait.rs`](../crates/adlc-core/tests/dispatch_wait.rs) and the conformance vector
+`serve.turn-ended-waits-for-a-dispatched-subagent` in
+[`serve.jsonl`](../conformance/vectors/adapter/serve.jsonl).
 
 #### Rules for `done`: mutation progress
 
@@ -9250,6 +9292,8 @@ prints the core's output unchanged. The core holds the mapping:
 - An unknown event exits 1 with a message. Claude Code passes over it. Exit 2 would block a call or a stop.
 - The core reads `CLAUDE_PROJECT_DIR` as its working folder, and the current folder when it is unset.
 - A one-shot hook cannot set a timer. So the adapter ignores `wakeAfterMs`, and the next stop reports the turn.
+- Claude Code can run an `Agent` call in the background. While that dispatch is outstanding (§7.2, a dispatched
+  subagent of any role), the first stop blocks once with the wait nudge, and later stops pass.
 - When the hook input has `stop_hook_active: true`, the request carries `stopHookActive: true`. The core counts
   identical nudges for each session while that flag stays true. After 3 identical nudges (`STOP_HOOK_REPEAT_LIMIT` in
   [adapter.rs](../crates/adlc-core/src/engine/adapter.rs)), the next identical nudge becomes `nudge: null`, so the

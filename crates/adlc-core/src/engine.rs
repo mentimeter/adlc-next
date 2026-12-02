@@ -84,8 +84,11 @@ pub struct Engine {
 
 fn record_dispatch(dir: &Path, st: &RunState, reply: &Value) -> Result<(), Refusal> {
     crate::dispatch_state::clear_for_open(dir, st.open).map_err(|e| state_io(dir, &e))?;
+    crate::dispatch_wait::clear_for_open(dir, st.open).map_err(|e| state_io(dir, &e))?;
     if let (Some(step), Some(role)) = (reply["step"].as_str(), reply["dispatch"]["role"].as_str()) {
         crate::dispatch_state::record_offer(dir, step, st.open, role, &st.session)
+            .map_err(|e| state_io(dir, &e))?;
+        crate::dispatch_wait::record_offer(dir, &st.run, step, st.open, role, &st.session)
             .map_err(|e| state_io(dir, &e))?;
     }
     Ok(())
@@ -1647,6 +1650,7 @@ impl Engine {
             for run in runs.governing_runs() {
                 let dir = state::run_dir(&repo.common_dir, &run.run);
                 let _ = crate::dispatch_state::record_holder_start(&dir, session, tool);
+                let _ = crate::dispatch_wait::record_issue(&dir, session, now_millis());
             }
         }
         Ok(reply)
