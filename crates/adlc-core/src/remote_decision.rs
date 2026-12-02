@@ -567,7 +567,9 @@ fn apply(
                     true
                 }
             }
-            crate::approve::approve_from(
+            // A signed approval whose push failed is still applied: the run's published
+            // refs lag, and the next done publishes it again.
+            crate::approve::approve_signed(
                 repo,
                 run,
                 crate::approve::Source::Remote {

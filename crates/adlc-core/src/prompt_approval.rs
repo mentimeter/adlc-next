@@ -466,16 +466,29 @@ pub fn complete(repo: &Repo, st: &RunState, session: &str, completed: &Value) ->
     let code = read(&state::run_dir(&repo.common_dir, &st.run))
         .map(|code| code.code)
         .unwrap_or_default();
-    match crate::approve::approve_from(
+    match crate::approve::approve_signed(
         repo,
         &st.run,
         crate::approve::Source::Prompt { code: &code },
         &mut confirm,
     ) {
-        Ok(commit) => format!(
+        Ok(crate::approve::Signed {
+            commit,
+            unpublished: None,
+        }) => format!(
             "adlc-next signed the owner's plan approval from this prompt in {}. Do not call approve. Call done.",
             &commit[..commit.len().min(12)]
         ),
+        // The approval stands; only its push failed. done publishes it again.
+        Ok(crate::approve::Signed {
+            commit,
+            unpublished: Some(refusal),
+        }) => format!(
+            "adlc-next signed the owner's plan approval from this prompt in {} and recorded it, but publishing it failed: {} Do not ask the owner again and do not call approve. Call done: done publishes the approval again through the run's own publication route.",
+            &commit[..commit.len().min(12)],
+            refusal.message
+        ),
+        // Signing itself failed. The code is spent, so the next packet offers a new prompt.
         Err(refusal) => {
             remember_refusal(repo, st, &refusal.message);
             format!(

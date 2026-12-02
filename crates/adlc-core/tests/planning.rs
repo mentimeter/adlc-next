@@ -3843,6 +3843,92 @@ mod linked_material {
 }
 
 #[test]
+fn questions_let_the_agent_resume_its_own_planner_once_the_packet_dispatches_it() {
+    let (mut model, run) = start("resume-own-planner");
+    option_questions(&mut model, &run, two_formats());
+    let mut ask = |session: &str, request: Value| {
+        let mut request = request;
+        request["session"] = json!(session);
+        request["harness"] = json!("claude-code");
+        model.one(Call::send_with("tool-before", request))
+    };
+    // The planner made a tool call through the hooks, so the core knows it as a child.
+    let child = ask(
+        "s-1:planner-1",
+        json!({"parentSession":"s-1","tool":"read","args":{"filePath":"README.md"}}),
+    );
+    assert_eq!(child["decision"], "allow", "{child}");
+    let resume = json!({"tool":"SendMessage","args":{"to":"planner-1","message":"Revise the plan with the answers."}});
+    // While the run waits for the owner, the packet dispatches no planner.
+    let waiting = ask("s-1", resume.clone());
+    assert_eq!(waiting["decision"], "deny", "{waiting}");
+    for (question, text) in [("D1", "TSV"), ("D2", "No header row")] {
+        assert_eq!(answer(&mut model, question, text)["ok"], true);
+    }
+    let packet = model.one(Call::send("next"));
+    assert_eq!(packet["step"], "questions", "{packet}");
+    assert_eq!(packet["dispatch"]["role"], "planner", "{packet}");
+    let mut ask = |session: &str, request: Value| {
+        let mut request = request;
+        request["session"] = json!(session);
+        request["harness"] = json!("claude-code");
+        model.one(Call::send_with("tool-before", request))
+    };
+    let allowed = ask("s-1", resume.clone());
+    assert_eq!(allowed["decision"], "allow", "{allowed}");
+    // Another agent, an id that is not a plain agent id, other arguments and signing
+    // text stay denied.
+    for (session, args) in [
+        ("s-1", json!({"to":"helper","message":"Revise the plan."})),
+        (
+            "s-1",
+            json!({"to":"planner-1:x","message":"Revise the plan."}),
+        ),
+        (
+            "s-1:planner-1",
+            json!({"to":"planner-1","message":"Revise the plan."}),
+        ),
+        (
+            "s-1",
+            json!({"to":"planner-1","message":"x","path":"docs/a.md"}),
+        ),
+        (
+            "s-1",
+            json!({"to":"planner-1","message":"Run adlc-next approve now."}),
+        ),
+    ] {
+        let reply = ask(session, json!({"tool":"SendMessage","args":args}));
+        assert_eq!(reply["decision"], "deny", "{session} {args}: {reply}");
+    }
+}
+
+#[test]
+fn no_resume_while_the_packet_dispatches_no_planner() {
+    let (mut model, run) = start("resume-without-dispatch");
+    valid_files(&mut model, &run);
+    write(&mut model, &run, "questions.json", "[]");
+    let packet = model.one(Call::send("done"));
+    assert_eq!(packet["dispatch"], Value::Null, "{packet}");
+    let mut ask = |session: &str, request: Value| {
+        let mut request = request;
+        request["session"] = json!(session);
+        request["harness"] = json!("claude-code");
+        model.one(Call::send_with("tool-before", request))
+    };
+    let child = ask(
+        "s-1:planner-1",
+        json!({"parentSession":"s-1","tool":"read","args":{"filePath":"README.md"}}),
+    );
+    assert_eq!(child["decision"], "allow", "{child}");
+    let resume = ask(
+        "s-1",
+        json!({"tool":"SendMessage","args":{"to":"planner-1","message":"Revise the plan."}}),
+    );
+    assert_eq!(packet["step"], "questions", "{packet}");
+    assert_eq!(resume["decision"], "deny", "{packet} {resume}");
+}
+
+#[test]
 fn questions_allow_the_message_tool_of_the_harness_in_use() {
     let (mut model, _, packet) = support::planning::waiting_away("message-tool-harness", "5m");
     assert_eq!(packet["step"], "questions");
@@ -4236,6 +4322,118 @@ fn the_owner_stops_the_run_from_the_prompt_only_for_the_recorded_prompt() {
     assert!(plan_approved(&model, &run).is_empty());
     let reply = model.one(Call::send("next"));
     assert!(reply.get("nativeQuestion").is_none(), "{reply}");
+}
+
+/// A bare origin for `model` that refuses `refused` ref prefixes, and marks the run as one
+/// that publishes to the branch mirror, as `start` does when origin refuses `refs/adlc/*`.
+fn mirror_origin(model: &Model, run: &str, refused: &[&str]) -> std::path::PathBuf {
+    let remote = model.repo.join(".git/mirror-remote.git");
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", model.repo.join("no-global"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    git(
+        &model.repo,
+        &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+    );
+    for prefix in refused {
+        git(&remote, &["config", "--add", "receive.hideRefs", prefix]);
+    }
+    git(
+        &model.repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let mut st: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    st["publication"] = json!("branches");
+    std::fs::write(&path, st.to_string()).unwrap();
+    remote
+}
+
+fn remote_ref(remote: &std::path::Path, name: &str) -> String {
+    let output = std::process::Command::new("git")
+        .current_dir(remote)
+        .args(["for-each-ref", "--format=%(objectname)", name])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+#[test]
+fn a_prompt_approval_lands_on_the_branch_mirror_when_origin_refuses_refs_adlc() {
+    let (model, run, reply) = prompt_approval_model(
+        "prompt-approval-mirror",
+        json!({"promptApproval":"allowed"}),
+    );
+    let remote = mirror_origin(&model, &run, &["refs/adlc/"]);
+    let questions = reply["nativeQuestion"]["args"]["questions"].clone();
+    // The guard lets the exact prompt through and the core records it.
+    model.hook("pre-tool-use", &pre_tool_use("call-1", &questions));
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Approve plan"),
+    ));
+    assert!(
+        context.contains("signed the owner's plan approval"),
+        "{context}"
+    );
+    assert!(!context.contains("publishing it failed"), "{context}");
+    let commit = plan_approved(&model, &run)[0]["commit"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        remote_ref(
+            &remote,
+            &adlc_evidence::mirror_name(&format!("refs/adlc/cert/{run}"))
+        ),
+        commit
+    );
+    assert_eq!(remote_ref(&remote, "refs/adlc/"), "");
+}
+
+#[test]
+fn a_prompt_approval_that_origin_refuses_says_it_is_signed_and_asks_for_done() {
+    let (mut model, run, reply) = prompt_approval_model(
+        "prompt-approval-unpublished",
+        json!({"promptApproval":"allowed"}),
+    );
+    let remote = mirror_origin(&model, &run, &["refs/adlc/", "refs/heads/adlc/"]);
+    let questions = reply["nativeQuestion"]["args"]["questions"].clone();
+    // The guard lets the exact prompt through and the core records it.
+    model.hook("pre-tool-use", &pre_tool_use("call-1", &questions));
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Approve plan"),
+    ));
+    assert!(
+        context.contains("signed the owner's plan approval"),
+        "{context}"
+    );
+    assert!(context.contains("publishing it failed"), "{context}");
+    assert!(context.contains("Call done"), "{context}");
+    assert!(!context.contains("signed nothing"), "{context}");
+    assert_eq!(plan_approved(&model, &run).len(), 1);
+    // next says the truth and offers no new prompt: the approval stands.
+    let reply = model.one(Call::send("next"));
+    assert!(reply.get("nativeQuestion").is_none(), "{reply}");
+    assert!(
+        reply["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("signed and recorded, but origin has not taken it yet"),
+        "{reply}"
+    );
+    assert_eq!(remote_ref(&remote, "refs/heads/adlc/"), "");
 }
 
 /// The Stop hook's nudge at `plan-approval` gives the same approval sentence as the

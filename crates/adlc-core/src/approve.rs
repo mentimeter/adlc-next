@@ -408,7 +408,7 @@ pub(crate) fn approve_without_team_review(
     run: &str,
     confirm: &mut dyn Confirm,
 ) -> Result<String, Refusal> {
-    approve_person(repo, run, Source::Terminal, true, confirm)
+    approve_person(repo, run, Source::Terminal, true, confirm).and_then(published)
 }
 
 fn again(source: Source<'_>) -> &'static str {
@@ -479,7 +479,105 @@ pub fn approve_from(
     source: Source<'_>,
     confirm: &mut dyn Confirm,
 ) -> Result<String, Refusal> {
+    approve_person(repo, run, source, false, confirm).and_then(published)
+}
+
+/// A signed plan approval, and the refusal of its publication when origin did not take it.
+/// The approval stays signed and recorded; the next `done` publishes it again.
+pub(crate) struct Signed {
+    pub commit: String,
+    pub unpublished: Option<Refusal>,
+}
+
+/// Signs as [`approve_from`] does, and reports a failed publication apart from the
+/// signature, so the caller can say that the approval is signed.
+pub(crate) fn approve_signed(
+    repo: &Repo,
+    run: &str,
+    source: Source<'_>,
+    confirm: &mut dyn Confirm,
+) -> Result<Signed, Refusal> {
     approve_person(repo, run, source, false, confirm)
+}
+
+/// The commit of a signed approval, or a refusal that says it is signed but not published.
+fn published(signed: Signed) -> Result<String, Refusal> {
+    match signed.unpublished {
+        None => Ok(signed.commit),
+        Some(refusal) => Err(Refusal::new(
+            refusal.code,
+            format!(
+                "The plan approval is signed and recorded in commit {}, but publishing it failed: {}",
+                signed.commit, refusal.message
+            ),
+            "Do not approve again. Run `adlc-next done`, or let the agent call done: done publishes the approval again, through the run's own publication route.",
+        )),
+    }
+}
+
+/// A retry after a failed push: the owner's approval of this plan is signed and
+/// recorded, but origin has not taken it. Publish it again and return its commit.
+/// Nothing new is signed. `None` when there is no such approval.
+fn publish_signed(
+    repo: &Repo,
+    run: &str,
+    dir: &std::path::Path,
+    id: &str,
+    digest: &str,
+) -> Result<Option<Signed>, Refusal> {
+    use adlc_evidence::{Statement, StepResult, actor, read_chain};
+    let _lock = lock_for_approval(dir)?;
+    let mut st = state::load(&repo.common_dir, run)?;
+    let approved = st
+        .answers
+        .iter()
+        .rev()
+        .find(|a| a.question.starts_with("approval-"))
+        .is_some_and(|a| a.question == id && a.by == state::AnswerBy::Owner && a.text == "approve");
+    if st.eval
+        || st.status != RunStatus::Open
+        || !approved
+        || !crate::publication::has_origin(repo)?
+        || adlc_evidence::local_refs(&repo.top, run).map_err(signing::evidence_error)?
+            == st.published_refs
+    {
+        return Ok(None);
+    }
+    let entries = read_chain(&repo.top, run).map_err(signing::evidence_error)?;
+    let Some((commit, bytes)) = entries.into_iter().rev().find(|(_, bytes)| {
+        serde_json::from_slice::<Statement>(bytes)
+            .is_ok_and(|s| s.predicate.step == "plan-approval")
+    }) else {
+        return Ok(None);
+    };
+    let statement: Statement = serde_json::from_slice(&bytes).map_err(|_| {
+        Refusal::new(
+            "evidence",
+            "The plan approval statement cannot be read.",
+            "Run adlc-next doctor and fix the run's evidence chain.",
+        )
+    })?;
+    if statement.predicate.result != StepResult::Pass
+        || adlc_evidence::approval_evidence(&statement.predicate.evidence)
+            .is_none_or(|e| e.plan != digest)
+        || actor(&repo.top, &commit).map_err(signing::evidence_error)? != "person"
+    {
+        return Ok(None);
+    }
+    let unpublished = crate::publication::publish(repo, &mut st).err();
+    if unpublished.is_none() {
+        state::save_atomic(dir, &st).map_err(|_| {
+            Refusal::new(
+                "state-io",
+                "The approval is published, but the run state cannot be saved.",
+                "Make the run folder writable, then call done.",
+            )
+        })?;
+    }
+    Ok(Some(Signed {
+        commit,
+        unpublished,
+    }))
 }
 
 fn approve_person(
@@ -488,7 +586,7 @@ fn approve_person(
     source: Source<'_>,
     skip: bool,
     confirm: &mut dyn Confirm,
-) -> Result<String, Refusal> {
+) -> Result<Signed, Refusal> {
     if !crate::ids::is_ticket_id(run) {
         return Err(Refusal::new(
             "bad-request",
@@ -505,6 +603,9 @@ fn approve_person(
     let id = format!("approval-{}", &covered.hash()[7..19]);
     check_relay(repo, &st, &id, source)?;
     if st.status != RunStatus::Open || !st.questions.iter().any(|q| q.id == id) {
+        if let Some(signed) = publish_signed(repo, run, &dir, &id, &covered.hash())? {
+            return Ok(signed);
+        }
         return Err(no_open_approval(source));
     }
     check_plan_and_answers(repo, &st)?;
@@ -578,9 +679,12 @@ fn approve_person(
     }
     confirm.before_sign(&st, &id)?;
     let commit =
-        adlc_evidence::append_person_from(&repo.top, run, statement, &signer, source.signed())
+        adlc_evidence::append_person_local(&repo.top, run, statement, &signer, source.signed())
             .map_err(signing::evidence_error)?;
-    crate::publication::remember(repo, &mut st)?;
+    // Publish through the run's own namespace: refs/adlc/*, or the branch mirror when
+    // origin refused refs/adlc/* at start. A failed push leaves the approval signed; the
+    // run's published refs then lag, and the next done publishes again.
+    let unpublished = crate::publication::publish(repo, &mut st).err();
     st.answers.push(Answer {
         reply: None,
         question: id.clone(),
@@ -643,7 +747,10 @@ fn approve_person(
             "Make the approval folder writable, then call next.",
         )
     })?;
-    Ok(commit)
+    Ok(Signed {
+        commit,
+        unpublished,
+    })
 }
 
 fn check_team_review(
@@ -1406,8 +1513,18 @@ fn chat_question(
     } else {
         Source::Chat
     };
-    match approve_from(repo, &st.run, source, &mut confirm) {
-        Ok(commit) => {
+    match approve_signed(repo, &st.run, source, &mut confirm) {
+        Ok(Signed {
+            commit,
+            unpublished: Some(refusal),
+        }) => text(format!(
+            "The core signed the owner's plan approval and recorded it in commit {commit}, but publishing it failed: {} Do not ask the owner again and do not call approve. Call adlc_next with action done: done publishes the approval again through the run's own publication route.",
+            refusal.message
+        )),
+        Ok(Signed {
+            commit,
+            unpublished: None,
+        }) => {
             let approved = if typed {
                 "The owner approved the plan with a typed answer in the chat."
             } else {
