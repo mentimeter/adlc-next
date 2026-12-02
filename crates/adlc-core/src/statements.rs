@@ -76,8 +76,22 @@ pub(crate) fn rule_pack_records(
     repo: &Repo,
     st: &RunState,
 ) -> Result<Vec<(String, Vec<u8>)>, Refusal> {
-    Ok(crate::signals::run_rule_packs(repo, st)?
-        .evidence()
+    let mut records = crate::signals::run_rule_packs(repo, st)?.evidence();
+    // Team lint rules from the run base's REVIEW.md files, after the built-in packs.
+    if let Some(base) = crate::signals::trusted_run_base(repo, st)?
+        && let Some(team) = adlc_packs::team_lint::evidence(&repo.top, &base)
+            .map_err(|e| Refusal::new("evidence", e.message, e.next))?
+    {
+        records.push((
+            format!(
+                "{}{}",
+                adlc_evidence::RULE_PACK_PREFIX,
+                adlc_packs::team_lint::PACK
+            ),
+            team,
+        ));
+    }
+    Ok(records
         .into_iter()
         .map(|(name, value)| {
             let bytes = serde_json::to_vec(&value).expect("rule pack evidence is JSON");

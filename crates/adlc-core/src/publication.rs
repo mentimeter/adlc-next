@@ -75,7 +75,7 @@ pub(crate) fn probe(
 ) -> Result<(Option<Vec<String>>, Option<String>), Refusal> {
     use adlc_evidence::PublicationProbe;
     let mirror = branch_mirror_allowed(&repo.top)?;
-    match adlc_evidence::probe_publication_with(&repo.top, false, mirror, branch)
+    match adlc_evidence::probe_publication_cache(&repo.top, false, mirror, branch, true)
         .map_err(failure)?
     {
         (PublicationProbe::Refused(error), _) => {

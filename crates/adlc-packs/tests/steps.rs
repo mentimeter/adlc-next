@@ -3,6 +3,8 @@ mod evidence_repo;
 #[path = "support/lint_step.rs"]
 mod lint_step;
 mod support;
+#[path = "support/team_lint_step.rs"]
+mod team_lint_step;
 use adlc_packs::{
     changes,
     steps::{self, Ctx, Verdict},
@@ -1672,4 +1674,70 @@ fn a_fail_fast_cargo_run_gets_no_rerun() {
     refusal(steps::build(&s.ctx()), "failed with exit code 101");
     assert!(!s.state.join("output/build/test-rerun.log").exists());
     assert!(!s.state.join(steps::FLAKY_FILE).exists());
+}
+
+/// Notices in the vectors are prefixes: the loader's own message follows them.
+#[test]
+fn team_lint_vectors_pass() {
+    use adlc_packs::team_rules::TeamRules;
+    for line in include_str!("../../../conformance/vectors/review/team-lint.jsonl").lines() {
+        let v: Value = serde_json::from_str(line).unwrap();
+        let to_map = |key: &str| {
+            v[key]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, t)| (k.clone(), t.as_str().unwrap().to_string()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let guides = to_map("guides");
+        let mut governed_by = to_map("governedBy");
+        for path in guides.keys() {
+            governed_by
+                .entry(path.clone())
+                .or_insert_with(|| path.clone());
+        }
+        let rules = TeamRules {
+            guides,
+            notices: vec![],
+            governed_by,
+        };
+        let path = v["path"].as_str().unwrap().to_string();
+        let text = v["text"].as_str().unwrap().as_bytes().to_vec();
+        let lines = (1..=text.split(|b| *b == b'\n').count()).collect();
+        let input = adlc_lint::Input {
+            renamed_from: None,
+            path,
+            bytes: text,
+            changed: Some(lines),
+            test: false,
+        };
+        let team = adlc_packs::team_lint::docs(&rules, &[], std::slice::from_ref(&input)).unwrap();
+        let expected: Vec<&str> = v["expect"]["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            team.notices.len(),
+            expected.len(),
+            "{}: {:?}",
+            v["id"],
+            team.notices
+        );
+        for (notice, prefix) in team.notices.iter().zip(&expected) {
+            assert!(notice.starts_with(prefix), "{}: {notice}", v["id"]);
+        }
+        let mut linter = adlc_lint::Linter::load(team.docs).unwrap();
+        let known = linter.ids();
+        let report = linter.lint(&[input], &known, &adlc_lint::Limits::default());
+        let found: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule.starts_with(adlc_packs::team_lint::RULE_PREFIX))
+            .map(|f| f.rule.clone())
+            .collect();
+        assert_eq!(json!(found), v["expect"]["findings"], "{}", v["id"]);
+    }
 }

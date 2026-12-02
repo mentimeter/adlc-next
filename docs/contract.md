@@ -8835,6 +8835,7 @@ Some remotes refuse every ref outside `refs/heads/*`. A run on such a remote pub
 - A workflow that runs on every push also runs on the mirror. Teams add `branches-ignore: ['adlc/**']` to such
   workflows. A workflow with a `branches` filter that leaves out `adlc/**` needs no change.
 - A local or remote branch named `adlc` blocks the mirror. The probe then refuses.
+- The mirror probe uses one ref per remote, `refs/heads/adlc/probe/<key>` (§9.3). It never adds a second one.
 
 A remote that accepts only one branch, such as a session branch, can hold neither namespace. A route that carries the
 evidence on the working branch is possible but not built. Its branch tip would be a commit with the change's tree and
@@ -9062,6 +9063,9 @@ A closing statement (`certificate` or `minimal`) has one evidence entry named `p
   `version` and `digest`. A refused pack adds `refused`, the reason, and has no digest.
 - The digest of an external pack is the SHA-256 over each file of the pack folder, sorted by path, as
   `<path>\n<byte length>\n<bytes>`. The path is relative to the pack folder.
+- When a base `REVIEW.md` or one of its imports holds an `adlc-lint` block, the statement also has `pack:team` (§11.3,
+  "Team lint rules"). Its `digest` covers each block with its path, and its `source` is `team-rules`, or `off` when the
+  run base's config turns team lint rules off.
 - The core builds the entries from the config of the run base, never from the working tree.
 - The core stores the entries only when it writes a new closing statement. A close that fails leaves no rule pack
   evidence.
@@ -9501,17 +9505,30 @@ Some remotes accept the run branch but refuse other refs. A git proxy that allow
 publication probe finds this before planning starts.
 
 - The probe reads each push URL of origin with `ls-remote`.
-- It pushes `HEAD` to a new ref `refs/adlc/probe/<nonce>` with the publication pins. Then it deletes that ref.
+- `<key>` is the first 16 hex digits of the SHA-256 of origin's push URLs, one per line. A remote has one probe ref,
+  so probes never pile up.
+- It pushes `HEAD` to `refs/adlc/probe/<key>` with the publication pins and a force-with-lease. The lease names the
+  object that the `ls-remote` read found at the ref, or no object when the ref is absent. When the push URLs of origin
+  hold different objects there, the probe forces its own ref. Then the probe deletes the ref.
 - It does not use `git push --dry-run`. A dry run never reaches the server's ref rules.
 - Each git call has 30 s. The core kills git when the limit passes.
 - The probe writes no local ref.
 - The probe tries to delete its ref after every push, also when the push was refused or did not finish. It tries
-  once. When origin keeps the ref, the probe result names the ref once and gives the command that deletes it.
+  once. When origin keeps the ref, the probe result names the ref once and gives the command that deletes it. The
+  next probe of that remote updates the kept ref and adds no second one.
+- The core keeps the result of an accepted probe, and of a mirror probe, in
+  `<git common dir>/adlc-next/publication-probe.json`. The file holds `<key>` and the time. A refused, unreachable or
+  kept-ref result is never kept.
+- `start` reuses that result for 10 minutes when `<key>` matches. It still reads origin with `ls-remote`, so the
+  stale-base check keeps its data, but it pushes nothing. A missing, unreadable, older or non-matching result means
+  `start` runs the full probe. A changed push URL changes `<key>`, so it invalidates the result. A kept mirror result
+  does not apply when the config turned the mirror off.
+- `init` and doctor never reuse the result. They probe in full and replace it.
 
 `start` runs the probe at its publication point when origin is configured, also when the run has no refs yet:
 
 - When origin refuses the probe push, and the branch mirror is allowed, the probe pushes a parentless commit with the
-  empty tree to `refs/heads/adlc/probe/<nonce>`, with the same pins. Then it deletes that ref. A branch push can start
+  empty tree to `refs/heads/adlc/probe/<key>`, with the same pins and a force-with-lease. Then it deletes that ref. A branch push can start
   push-triggered workflows, and they read the pushed tree, so the mirror probe never pushes `HEAD`.
 - The branch mirror is allowed unless `.adlc/config.json` in the working tree sets `publication.branchMirror` to
   `false` (§12).
@@ -10959,7 +10976,7 @@ Imports:
 - The core never follows a symlink. It skips a symlinked `REVIEW.md`, a symlinked import and a path through a
   symlinked folder.
 - The core never imports a path that the read rules block: `.adlc/`, `.git/` and the names of the secret file name
-  rules (§11.3, "Secret file names"). The list is `BLOCKED_READS` in [`rules.rs`](../crates/adlc-review/src/rules.rs).
+  rules (§11.3, "Secret file names"). The list is `BLOCKED_READS` in [`team_rules.rs`](../crates/adlc-packs/src/team_rules.rs).
 - The core skips a file that is not UTF-8 text.
 
 A skipped rule file or import gets one notice line, which names the file and the reason. A skip never blocks a review.
@@ -10995,7 +11012,7 @@ packs.
 - The core never follows a symlink. A symlinked folder on the path, a symlinked pack folder and a symlink in the
   folder refuse the pack.
 - A folder or file that the read rules of team rules block refuses the pack. The list is `BLOCKED_READS` in
-  [`rules.rs`](../crates/adlc-review/src/rules.rs).
+  [`team_rules.rs`](../crates/adlc-packs/src/team_rules.rs).
 - The folder holds at most 8 files and at most 150 KB in all. These are the import limits of team rules.
 
 **The pack file.** The folder holds `pack.json` with the schema `adlc.external-pack/1`:
@@ -11107,6 +11124,30 @@ The cases are in [`rule-controls.jsonl`](../conformance/vectors/review/rule-cont
 - If the core cannot read the rules on that branch, the notice says so. The review goes on.
 
 ### 11.3 Lint rules
+
+#### Team lint rules
+
+A team can write mechanical rules as lint rules, so they do not depend on a reviewer model noticing them.
+
+- A team lint block is a fenced code block with the info string `adlc-lint`, in a base `REVIEW.md` or one of its
+  imports (§11.2, "Team rules"). The block holds one `adlc.lint/1` document, the format of the built-in packs.
+- The core reads the blocks from the run's base commit only, with the import limits of team rules.
+- Each rule id gets the prefix `team-`. Rule `files` and `exclude` globs are relative to the folder of the governing
+  `REVIEW.md`: the file itself, or the rule file whose imports reached the block. A rule never checks a path outside
+  that folder.
+- The core loads each block alone. A block that does not load stays prose for the reviewers and gets a notice:
+  `Kept the adlc-lint block <n> in <path> as prose: <reason>`. The other blocks still run.
+- At `static-checks`, and at the static checks of `mutation`, the team rules run with the pack rules on the changed
+  lines. An `error` finding refuses the step like a pack lint finding, and the refusal names `team` under "Static
+  checks". `lint.json` lists the notices in `teamNotices`.
+- In review, `advice` findings of team rules join the packet's lint advice. Block notices join `ruleNotices`.
+- Team rules only add findings. A block cannot hold an ignore, and it never changes a pack rule, a reviewer finding or
+  the security floor of rule controls. Reasoned `adlc-lint-ignore` comments and `lint.ignore` apply to team rules as
+  to pack rules.
+- Team lint rules are on by default. `"review": {"lintRules": false}` in the run base's `.adlc/config.json` turns them
+  off. The working tree never changes this choice.
+
+The cases are in [`team-lint.jsonl`](../conformance/vectors/review/team-lint.jsonl).
 
 #### The `run-data-reference` rule
 

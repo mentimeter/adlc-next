@@ -794,6 +794,29 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "review/team-lint.jsonl",
+        id_prefix: "team-lint.",
+        fields: &[
+            req("guides", Ty::Obj),
+            opt("governedBy", Ty::Obj),
+            req("path", Ty::NonEmptyStr),
+            req("text", Ty::Str),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for key in ["guides", "governedBy"] {
+                for text in v[key].as_object().into_iter().flatten() {
+                    check_type(text.1, Ty::Str)?;
+                }
+            }
+            check_fields(
+                &v["expect"],
+                &[req("findings", Ty::StrList), req("notices", Ty::StrList)],
+                "expect",
+            )
+        },
+    },
+    Spec {
         file: "review/rule-controls.jsonl",
         id_prefix: "rule-controls.",
         fields: &[
