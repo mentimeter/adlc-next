@@ -192,9 +192,14 @@ impl BasePolicy {
             bot_accounts: bots,
             mode: selected,
             signing,
+            human_gates: (repository_gates.is_some() || organisation_gates.is_some()).then(|| {
+                let mut table = effective(repository_gates.as_ref(), organisation_gates.as_ref());
+                // A change to the policy file keeps every decision after the plan with a
+                // person, whichever file holds the humanGates section.
+                table.policy_files = rules.policy.clone();
+                table
+            }),
             rules,
-            human_gates: (repository_gates.is_some() || organisation_gates.is_some())
-                .then(|| effective(repository_gates.as_ref(), organisation_gates.as_ref())),
         })
     }
 }

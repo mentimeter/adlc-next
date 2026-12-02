@@ -5558,12 +5558,84 @@ fn floor_report_in(
     signals: &[&str],
     mode: Mode,
 ) -> Report {
-    let gates: serde_json::Map<String, serde_json::Value> = base_gates
-        .iter()
-        .map(|gate| ((*gate).to_string(), json!("grant")))
-        .collect();
-    let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"autonomous","gates":gates,"grantKeys":[public]}}).to_string();
-    let mut f = Fixture::new(&config);
+    floor_report_at(
+        FloorBase::Repository(base_gates),
+        None,
+        waiver,
+        public,
+        run_grant,
+        record,
+        signals,
+        mode,
+    )
+}
+
+/// Where the base keeps its `humanGates` section.
+enum FloorBase<'a> {
+    /// In `.adlc/config.json`, naming each gate at `grant`.
+    Repository(&'a [&'a str]),
+    /// Only in the organisation policy file [`ORG_POLICY`], with these extra keys.
+    Organisation(&'a [&'a str], serde_json::Value),
+}
+
+const ORG_POLICY: &str = "policy/org.json";
+
+/// Like [`floor_report_in`], where `base` says which file holds `humanGates`, and the
+/// pull request also writes `change` (a path and its text), when given.
+#[allow(clippy::too_many_arguments)]
+fn floor_report_at(
+    base: FloorBase<'_>,
+    change: Option<(&str, &str)>,
+    waiver: Option<&str>,
+    public: &str,
+    run_grant: Option<&serde_json::Value>,
+    record: serde_json::Value,
+    signals: &[&str],
+    mode: Mode,
+) -> Report {
+    let section = |names: &[&str]| {
+        let gates: serde_json::Map<String, serde_json::Value> = names
+            .iter()
+            .map(|gate| ((*gate).to_string(), json!("grant")))
+            .collect();
+        json!({"level":"autonomous","gates":gates,"grantKeys":[public]})
+    };
+    let signing = json!({"mode":"git","emailDomain":"example.org"});
+    let (config, organisation) = match base {
+        FloorBase::Repository(names) => {
+            (json!({"signing":signing,"humanGates":section(names)}), None)
+        }
+        FloorBase::Organisation(names, extra) => {
+            let mut org = section(names);
+            for (key, value) in extra.as_object().unwrap() {
+                org[key] = value.clone();
+            }
+            (
+                json!({"signing":signing,"policy":ORG_POLICY}),
+                Some(json!({"humanGates":org})),
+            )
+        }
+    };
+    let mut f = Fixture::new(&config.to_string());
+    if let Some(organisation) = organisation {
+        // The organisation policy is part of the trusted base.
+        git(
+            &f.repo.0,
+            &["checkout", "--quiet", "-b", "synthetic-base", &f.base],
+        );
+        std::fs::create_dir_all(f.repo.0.join("policy")).unwrap();
+        let base = f.repo.commit(ORG_POLICY, &organisation.to_string());
+        git(&f.repo.0, &["checkout", "--quiet", "main"]);
+        git(&f.repo.0, &["rebase", "--quiet", "--onto", &base, &f.base]);
+        f.first = git(&f.repo.0, &["rev-parse", "HEAD^"]);
+        f.base = base;
+    }
+    if let Some((path, text)) = change {
+        if let Some(parent) = std::path::Path::new(path).parent() {
+            std::fs::create_dir_all(f.repo.0.join(parent)).unwrap();
+        }
+        f.head = f.repo.commit(path, text);
+    }
     let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
     let covered = head_covered(&f.repo.0, spec);
@@ -6004,6 +6076,75 @@ fn a_policy_waiver_in_a_trust_root_change_needs_the_grant_to_open_trust_root() {
             report.text
         );
         assert!(!report.text.contains(TRUST_ROOT_LINE), "{}", report.text);
+    }
+}
+
+#[test]
+fn the_fixed_floor_holds_when_only_the_organisation_policy_opens_trust_root() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let opened = run_grant(
+        &key,
+        &grant_file(&["reviewDecision", "refreeze", "trustRoot"]),
+    );
+    let id = opened["id"].as_str().unwrap().to_string();
+    let decisions = json!([
+        {"gate":"reviewDecision","question":"handover-review","answer":"accept","approver":"model","grant":id,"reason":"Review reached its rounds limit."}
+    ]);
+    let extra = json!({"floorPaths": [".github/workflows/gate.yml"]});
+    let base = || FloorBase::Organisation(TRUST_ROOT_GATES, extra.clone());
+    // A workflow outside the floor: the organisation's trustRoot opens the decision.
+    let report = floor_report_at(
+        base(),
+        Some((".github/workflows/ci.yml", "on: push\n")),
+        None,
+        &public,
+        Some(&opened),
+        floor_record(decisions.clone()),
+        TRUST_ROOT_SIGNALS,
+        Mode::Enforce,
+    );
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    assert!(report.text.contains(TRUST_ROOT_LINE), "{}", report.text);
+    // The repository config, the organisation policy file and the organisation's
+    // floorPaths entry each keep the decision with a person, though the signals hold
+    // only trust-root-change.
+    for path in [
+        ".adlc/config.json",
+        ORG_POLICY,
+        ".github/workflows/gate.yml",
+    ] {
+        for mode in [Mode::Warn, Mode::Enforce] {
+            let report = floor_report_at(
+                base(),
+                Some((path, "{}\n")),
+                None,
+                &public,
+                Some(&opened),
+                floor_record(decisions.clone()),
+                TRUST_ROOT_SIGNALS,
+                mode,
+            );
+            assert_eq!(
+                report.verdict,
+                Verdict::Fail,
+                "{path} {mode:?}: {}",
+                report.text
+            );
+            assert!(
+                report
+                    .text
+                    .contains("but only a person's grant and then the model approver settle it"),
+                "{path} {mode:?}: {}",
+                report.text
+            );
+            assert!(
+                !report.text.contains(TRUST_ROOT_LINE),
+                "{path} {mode:?}: {}",
+                report.text
+            );
+        }
     }
 }
 

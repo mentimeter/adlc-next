@@ -87,6 +87,16 @@ const OWNERSHIP: &[&str] = &[
     "docs/codeowners",
     ".gitlab/codeowners",
 ];
+/// Whether `path` is a CODEOWNERS file, at any depth, by folded case and by the Windows
+/// name, as the built-in trust roots match. A change to one keeps every decision after
+/// the plan with a person (contract §7.2, "Decisions after the plan").
+pub fn is_codeowners(path: &str) -> bool {
+    let path = fold_case(path);
+    let windows = fold_windows_names(&path);
+    [path.as_str(), windows.as_str()]
+        .iter()
+        .any(|path| suffixes(path).any(|path| OWNERSHIP.contains(&path)))
+}
 /// Whether `path` is a trust root only as a CODEOWNERS file. A changed mode, another
 /// built-in root at the same path and a parent folder of a root fail closed: they stay
 /// `trust-root-change`.

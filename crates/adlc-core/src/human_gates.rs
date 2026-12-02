@@ -85,9 +85,10 @@ impl Policy {
 
     /// Who settles a decision after the plan in this run: the policy `answer` to
     /// `question` on the floor gate `gate`. Only the run's grant opens it, never in a run
-    /// that changes the trust root or the gate policy: its signals, the base's
-    /// `floorPaths` or a change under `.adlc/` outside the run's own folder. Any doubt,
-    /// such as an unreadable signal file, leaves it with a person.
+    /// that changes the gate policy: its signals, the base's `floorPaths` or a change
+    /// under `.adlc/` outside the run's own folder. A run that changes the trust root also
+    /// needs the grant to open `trustRoot` ([`adlc_signals::gates::Effective::keeps_decisions`]).
+    /// Any doubt, such as an unreadable signal file, leaves it with a person.
     pub(crate) fn settles_decision(
         &self,
         repo: &Repo,

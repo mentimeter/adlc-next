@@ -611,6 +611,11 @@ pub struct Effective {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub remote_approval_required: bool,
+    /// The organisation policy file that the base's `.adlc/config.json` names, as
+    /// written. A change to it keeps every decision after the plan with a person. Set by
+    /// the reader of the base policy; `effective` leaves it empty.
+    #[serde(skip)]
+    pub policy_files: Vec<String>,
 }
 
 /// The effective table. The repository's values win over the organisation's. The lower
@@ -704,6 +709,7 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
             .into_iter()
             .chain(organisation)
             .any(|g| g.remote_approval_required == Some(true)),
+        policy_files: Vec::new(),
     }
 }
 
@@ -785,21 +791,43 @@ impl Effective {
         }
     }
 
-    /// Whether these signals keep every decision after the plan with a person in a run
-    /// that changes `changed` and holds `grant`:
-    /// - `gate-policy-change` always does. That floor is fixed.
-    /// - `trust-root-change` does, unless the `trustRoot` gate is open: its value is
-    ///   `grant` and the valid grant names it. `trustRoot` never reaches `policy`, so
-    ///   the rules alone never open it.
+    /// Whether a run with these signals that changes `changed` and holds `grant` keeps
+    /// every decision after the plan with a person. These always do; that floor is fixed:
+    /// - the signal `gate-policy-change`, which covers the policy file and the grant keys;
+    /// - a changed path under `.adlc/` outside `.adlc/changes/`, under a `floorPaths`
+    ///   entry of either file, or the policy file ([`Self::policy_files`]). These hold
+    ///   even when the signals miss them, for example when only the organisation policy
+    ///   holds a `humanGates` section;
+    /// - the signal `ownership-change`, or a changed CODEOWNERS file.
+    ///
+    /// The signal `trust-root-change` also does, unless the `trustRoot` gate is open: its
+    /// value is `grant` and the valid grant names it. `trustRoot` never reaches `policy`,
+    /// so the rules alone never open it.
     pub fn keeps_decisions(
         &self,
         signals: &[crate::SignalId],
         changed: &[String],
         grant: Option<&crate::grants::Grant>,
     ) -> bool {
-        signals.contains(&crate::SignalId::GatePolicyChange)
-            || (signals.contains(&crate::SignalId::TrustRootChange)
-                && self.settles(TRUST_ROOT, changed, grant) != Some(Settles::Grant))
+        signals.iter().any(|id| {
+            matches!(
+                id,
+                crate::SignalId::GatePolicyChange | crate::SignalId::OwnershipChange
+            )
+        }) || changed.iter().any(|path| {
+            let folded = path.to_ascii_lowercase();
+            (folded.starts_with(".adlc/") && !folded.starts_with(".adlc/changes/"))
+                || crate::is_codeowners(path)
+                || self
+                    .policy_files
+                    .iter()
+                    .any(|policy| policy.eq_ignore_ascii_case(path))
+                || self
+                    .floor_paths
+                    .iter()
+                    .any(|pattern| adlc_paths::glob::matches(pattern, path))
+        }) || (signals.contains(&crate::SignalId::TrustRootChange)
+            && self.settles(TRUST_ROOT, changed, grant) != Some(Settles::Grant))
     }
 
     /// Who settles a decision after the plan without a person: the policy `answer` to
@@ -1190,6 +1218,33 @@ mod tests {
         let changed = [".github/workflows/ci.yml".to_string()];
         assert!(capped.keeps_decisions(&trust, &changed, Some(&with)));
         assert!(!capped.keeps_decisions(&trust, &[], Some(&with)));
+        // The fixed floor holds even when the signals miss it: `.adlc/` outside the run
+        // folders, a CODEOWNERS file, `ownership-change`, a floorPaths entry and the
+        // policy file.
+        let mut floored = opened.clone();
+        floored.floor_paths = vec![".github/workflows/gate.yml".into()];
+        floored.policy_files = vec!["policy/org.json".into()];
+        for path in [
+            ".adlc/config.json",
+            ".ADLC/config.json",
+            "CODEOWNERS",
+            "docs/codeowners",
+            ".github/workflows/gate.yml",
+            "policy/org.json",
+        ] {
+            let changed = [path.to_string()];
+            assert!(
+                floored.keeps_decisions(&trust, &changed, Some(&with)),
+                "{path}"
+            );
+        }
+        assert!(floored.keeps_decisions(
+            &[TrustRootChange, crate::SignalId::OwnershipChange],
+            &[],
+            Some(&with)
+        ));
+        let own = [".adlc/changes/run-1/spec.md".to_string()];
+        assert!(!floored.keeps_decisions(&trust, &own, Some(&with)));
         // The free function never opens a trust-root change.
         assert!(keeps_decisions(&trust));
         // Without a trust-root or policy signal, trustRoot plays no part.

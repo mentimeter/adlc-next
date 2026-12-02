@@ -819,11 +819,19 @@ pub(crate) fn check(
     }
     // Name the trust-root opening in the comment whenever the policy decided after the
     // plan in a run that changes the trust root.
+    // Only a decision that the gate accepts counts.
     let trust_root_opened = ids.contains(&SignalId::TrustRootChange)
         && (waived.iter().any(|waiver| waiver.grant.is_some())
             || gate_record.as_ref().is_some_and(|record| {
                 record.decisions.iter().any(|decision| {
                     adlc_signals::gates::DECISION_GATES.contains(&decision.gate.as_str())
+                        && decision_by_grant(
+                            policy,
+                            &changed,
+                            &ids,
+                            grant.as_ref().map(|(id, grant)| (id.as_str(), grant)),
+                            decision,
+                        )
                 })
             }))
         && policy.human_gates.as_ref().is_some_and(|table| {

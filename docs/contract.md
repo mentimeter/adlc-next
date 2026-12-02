@@ -5474,8 +5474,13 @@ Each is `person` until the run base names it (§12). Even then, only a person's 
 model approver. [`settles_decision`](../crates/adlc-signals/src/gates.rs) holds the rule that the core and the gate
 share.
 
-- A decision after the plan needs a person when the run changes the gate policy: the signal `gate-policy-change`, a
-  `floorPaths` entry of the base, or a change under `.adlc/` outside the run's own folder. This floor is fixed.
+- A decision after the plan needs a person when the run changes the gate policy or the code owners. This floor is
+  fixed. It holds when any of these hold, even when the signals miss the path:
+  - the signal `gate-policy-change` or `ownership-change`;
+  - a changed path under `.adlc/` outside `.adlc/changes/`, or outside the run's own folder for the core;
+  - a changed path under a `floorPaths` entry of the base's `.adlc/config.json` or of the organisation policy;
+  - a change to the organisation policy file, which holds the grant keys too;
+  - a change to a CODEOWNERS file.
 - A decision after the plan in a run that changes the trust root (`trust-root-change`) needs a person, unless the
   human gate `trustRoot` is open: the base names it at `grant` and the run's valid grant names it (§12). Then the
   decision's own gate must also be open, and the model approver must approve it.
@@ -8889,7 +8894,8 @@ The signing check accepts these limits. The limit vectors live in
     chooses its provider. It can only refuse a decision that the grant already allows.
   - A team that opens `trustRoot` lets a granted run decide after the plan on a change to its CI files, team rules or
     other trust roots. List a file that the gate itself runs from, such as the gate's workflow, in
-    `humanGates.floorPaths`. A change to it then keeps every decision with a person.
+    `humanGates.floorPaths` of either file. A change to it then keeps every decision after the plan with a person. The
+    gate checks the changed paths against that list, not only the signals.
 - **L11 — harness server reach:**
   - The agent's shell can hold the harness server's address and password. OpenCode puts `OPENCODE_SERVER_PASSWORD`
     in its environment.
@@ -10902,7 +10908,8 @@ The gate checks each decision of the human gate policy (§12) against the effect
   that the rules settle alone.
 - A decision on `waiver`, `waiverNotBuilt`, `reviewDecision` or `refreeze` needs the approver `model`, the run's valid
   grant, a grant that opens the gate and an answer that the gate covers (§7.2, "Decisions after the plan"). The gate's
-  signals must not hold `gate-policy-change`. They may hold `trust-root-change` only when the run's valid grant also
+  signals must not hold `gate-policy-change` or `ownership-change`, and the diff must not touch the fixed floor of
+  §7.2, "Decisions after the plan". The signals may hold `trust-root-change` only when the run's valid grant also
   opens `trustRoot`.
 
 A violation fails the check in `warn` and in `enforce`. The finding names the human gate and ends with "a person must
@@ -13002,8 +13009,8 @@ The effective table merges both files:
 Runs and the gate read the section from `.adlc/config.json`, at the run's base and in the working tree, as for
 `signals`. Only that section turns `gate-policy-change` on and supplies its `floorPaths`. Policy decisions read the
 effective table of the run's base only: `.adlc/config.json` and the policy file that it names. Its `max` caps those
-decisions. Not built yet: the organisation policy's own `floorPaths` in runs and in the gate. `doctor` and
-`settings` show the table (§7.1).
+decisions. The organisation policy's own `floorPaths` keep decisions after the plan with a person (§7.2). Not built
+yet: they do not raise `gate-policy-change`. `doctor` and `settings` show the table (§7.1).
 
 #### Run grants
 
@@ -13077,9 +13084,10 @@ the current time. A grant that no longer holds opens nothing. The run base's `ma
 `paths` caps apply first, so a grant never opens a gate whose value is `person`. The policy settles only questions,
 handovers and plan approvals, and under a person's grant the decisions after the plan: waivers, review decisions and
 re-freezes (§7.2, "Decisions after the plan"). In a run that changes the trust root, those decisions also need
-`trustRoot`: its value is `grant` and the grant names it. `trustRoot` decides no question of its own. The plan
-approval of such a run is `planApproval.trust-root-change`. A change to the gate policy keeps every decision after the
-plan with a person.
+`trustRoot`: its value is `grant` and the grant names it. `trustRoot` decides no question of its own, and only the
+run base's `.adlc/config.json` and its policy file can open it. The plan approval of such a run is
+`planApproval.trust-root-change`: opening `trustRoot` never approves a plan. A change to the gate policy, to the grant
+keys or to a CODEOWNERS file keeps every decision after the plan with a person (§7.2, "Decisions after the plan").
 
 The `grants.*` [vectors](../conformance/vectors/signals/grants.jsonl) pin which gate a grant opens, and when a grant
 binds: the expiry, the repository, the request, the listed keys and the personal level.

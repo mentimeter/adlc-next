@@ -1156,3 +1156,95 @@ fn a_trust_root_change_keeps_decisions_with_a_person_unless_every_condition_hold
         }
     }
 }
+
+/// The base gates of a team that opens `trustRoot` and the decisions after the plan, but
+/// leaves the plan approval of a trust-root change at its default `person`.
+fn trust_root_gates(trust_root: bool) -> Value {
+    let mut gates = json!({
+        "waiver":"grant","waiverNotBuilt":"grant","reviewDecision":"grant","refreeze":"grant",
+        "planApproval.sensitive-code":"grant"
+    });
+    if trust_root {
+        gates["trustRoot"] = json!("grant");
+    }
+    json!({"gates": gates})
+}
+
+#[test]
+fn opening_trust_root_never_approves_the_plan_of_a_trust_root_change() {
+    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
+    let Some((mut model, run, _keys)) = granted_with(
+        "trust-root-plan",
+        ALL_GATES,
+        approver_models(),
+        &stub,
+        trust_root_gates(true),
+    ) else {
+        return;
+    };
+    ask(&mut model, &run, &["sensitive-code", "trust-root-change"]);
+    let reply = link(&mut model, &run);
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    assert!(stub.requests().is_empty());
+    assert!(
+        !model
+            .log(&run)
+            .iter()
+            .any(|e| e["event"] == "plan-approved" || e["event"] == "policy-escalated")
+    );
+}
+
+#[test]
+fn a_run_that_names_trust_root_in_its_own_branch_stays_closed() {
+    for (label, committed) in [
+        // The run's working tree names trustRoot: the policy reads only the base.
+        ("trust-root-working-tree", false),
+        // The run commits it: a change under `.adlc/` keeps a person too.
+        ("trust-root-committed", true),
+    ] {
+        let stub =
+            adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
+        let Some((mut model, run, _keys)) = granted_with(
+            label,
+            ALL_GATES,
+            approver_models(),
+            &stub,
+            trust_root_gates(false),
+        ) else {
+            return;
+        };
+        let path = model.repo.join(".adlc/config.json");
+        let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        config["humanGates"]["gates"]["trustRoot"] = json!("grant");
+        std::fs::write(&path, config.to_string()).unwrap();
+        if committed {
+            git(&model.repo, &["add", "--", ".adlc/config.json"]);
+        }
+        commit_change(&model, ".github/workflows/ci.yml");
+        not_run_mutation(&model, &run);
+        model.one(Call::send("done"));
+        let status = model.one(Call::send("status"));
+        assert_eq!(status["waitingFor"], "owner", "{label}: {status}");
+        assert_eq!(waiver_actor(&model.repo, &run), None, "{label}");
+        assert!(stub.requests().is_empty(), "{label}");
+    }
+}
+
+#[test]
+fn a_codeowners_change_keeps_decisions_with_a_person_even_with_trust_root_open() {
+    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
+    let Some((mut model, run, _keys)) =
+        granted("trust-root-codeowners", ALL_GATES, approver_models(), &stub)
+    else {
+        return;
+    };
+    commit_change(&model, ".github/workflows/ci.yml");
+    commit_change(&model, ".github/CODEOWNERS");
+    not_run_mutation(&model, &run);
+    model.one(Call::send("done"));
+    let status = model.one(Call::send("status"));
+    assert_eq!(status["waitingFor"], "owner", "{status}");
+    assert_eq!(waiver_actor(&model.repo, &run), None);
+    assert!(stub.requests().is_empty());
+}
