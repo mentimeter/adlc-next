@@ -578,13 +578,22 @@ fn narrow_and_frozen_unknown_answers_do_not_change() {
 #[test]
 fn unknown_non_shell_tools_stay_allowed() {
     assert_eq!(
+        decide(&context(), "custom", &json!({"command":"ln -s .. up"})),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn an_unknown_tool_with_an_absolute_folder_outside_the_root_is_denied() {
+    // Path-like values of an unmapped tool are write targets (contract section 8).
+    assert!(matches!(
         decide(
             &context(),
             "custom",
             &json!({"command":"ln -s .. up", "workdir":"/outside"})
         ),
-        Decision::Allow
-    );
+        Decision::Deny { .. }
+    ));
 }
 
 #[test]
