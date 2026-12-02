@@ -36,7 +36,11 @@ fn related_vitest_command_runs_only_after_a_passing_baseline_with_tests() {
     .unwrap();
     fs::set_permissions(top.join("pnpm"), fs::Permissions::from_mode(0o755)).unwrap();
     for (command, expected, baselines) in [
-        ("./vitest run", "./vitest related src.ts --run --bail=1", 1),
+        (
+            "./vitest run",
+            "./vitest related src.ts --run --bail=1 --isolate",
+            1,
+        ),
         ("MODE=fail ./vitest run", "MODE=fail ./vitest run", 2),
         ("MODE=empty ./vitest run", "MODE=empty ./vitest run", 3),
         ("./unknown vitest run", "./unknown vitest run", 3),
@@ -47,7 +51,7 @@ fn related_vitest_command_runs_only_after_a_passing_baseline_with_tests() {
         ),
         (
             "./pnpm exec -- ./vitest run",
-            "./pnpm exec -- ./vitest related src.ts --run --bail=1",
+            "./pnpm exec -- ./vitest related src.ts --run --bail=1 --isolate",
             4,
         ),
     ] {
@@ -140,7 +144,8 @@ fn scoped_mutation_run(empty_baseline: bool) {
         fs::write(top.join("empty"), "").unwrap();
     }
     let selected = "./pnpm --dir packages/web exec vitest run";
-    let related = "./pnpm --dir packages/web exec vitest related src/rows.ts --run --bail=1";
+    let related =
+        "./pnpm --dir packages/web exec vitest related src/rows.ts --run --bail=1 --isolate";
     let result = mutate_reply(
         &json!({"repo":top,"pack":"typescript","testCommand":selected,
         "changed":[{"file":"packages/web/src/rows.ts","lines":null}]}),
@@ -177,7 +182,7 @@ fn scoped_mutation_run(empty_baseline: bool) {
     assert!(
         events
             .lines()
-            .any(|line| line == "related src/rows.ts --run --bail=1"),
+            .any(|line| line == "related src/rows.ts --run --bail=1 --isolate"),
         "{events}"
     );
 }

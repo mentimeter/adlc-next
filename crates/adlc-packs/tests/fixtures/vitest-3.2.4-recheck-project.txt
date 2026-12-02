@@ -1,0 +1,10 @@
+
+ RUN  v3.2.4 /synthetic/vitest
+
+ ✓ |unit| src/calc.test.ts (1 test) 0ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  00:00:00
+   Duration  0ms (transform 0ms, setup 0ms, collect 0ms, tests 0ms, environment 0ms, prepare 0ms)
+

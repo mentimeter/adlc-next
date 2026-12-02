@@ -1,0 +1,34 @@
+
+ RUN  v3.2.4 /synthetic/vitest
+
+ ❯ src/calc.test.ts (1 test | 1 failed) 0ms
+   × doubles 0ms
+     → expected 6 to be 4 // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/calc.test.ts > doubles
+AssertionError: expected 6 to be 4 // Object.is equality
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[32m- 4[39m
+[31m+ 6[39m
+
+ ❯ src/calc.test.ts:4:21
+      2| import { double } from "./calc";
+      3| test("doubles", () => {
+      4|   expect(double(2)).toBe(4);
+       |                     ^
+      5| });
+      6| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed (1)
+   Start at  00:00:00
+   Duration  0ms (transform 0ms, setup 0ms, collect 0ms, tests 0ms, environment 0ms, prepare 0ms)
+

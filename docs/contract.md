@@ -2301,7 +2301,9 @@ runner reports.
 
 The TypeScript pack names related tests when the selected test command's words end in exactly one of these:
 
-- `vitest run`. The pack runs `vitest related <file> --run --bail=1`, with the same words before `vitest`.
+- `vitest run`. The pack runs `vitest related <file> --run --bail=1 --isolate`, with the same words before `vitest`.
+  `--isolate` runs each test file in its own environment, also when the runner config turns isolation off. So a file's
+  result alone is its result inside the related run.
 - `jest`. The pack appends `--findRelatedTests <file> --bail`.
 
 The words before the runner must be nothing, or one of the pack's `mutation.relatedPrefixes`, such as `npx` or
@@ -2356,7 +2358,7 @@ The core saves the related baselines with `baselineMs` under the cache key. A fo
 
 This can add survivors. A kill needs a related command that passed on the unmutated tree, and its same-build checks.
 
-Each attempted mutant records `tests` (`related` or `selected`) and the command it ran.
+Each attempted mutant records `tests` (`related`, `selected` or `recheck`) and the command that decided its outcome.
 
 #### Mutation: carry-over
 
@@ -2384,6 +2386,60 @@ runs again for a new key.
 
 The saved result is run state under the path rules, not a signed record.
 
+#### Mutation: rechecking earlier kills
+
+A review fix gives a new cache key, so mutation runs again on the final head. A mutant whose line did not change can
+first run only the test file that killed it before. This is a recheck. A recheck kill is as strong as a related kill,
+because the related run would run that file in isolation too.
+
+The saved result of the earlier key gives hints only when its `schema`, `base`, `testCommand`, `binaryVersion` and
+`packAssets` match this call. Otherwise every mutant runs in full. A resumed call with the same key keeps the hints saved
+on its mutants.
+
+The core matches each new mutant with the earlier mutants by these fields:
+
+- `file`, `rule`, `original`, `replacement` and `column`,
+- `lineSha256`, the SHA-256 of the mutant's line without its line ending.
+
+The line number is not part of the match, so a moved line still matches. A changed line has a new hash, so its mutants
+match nothing and run in full. A match must be unique in both results. The mutant records `matched: true`.
+
+A matched mutant gets a recheck plan only when the earlier mutant is `killed` and records `killingFile`. The plan is
+saved on the mutant as `recheck`. Earlier survivors and `pending`, `timeout`, `unviable` and `invalid` mutants never
+give a plan. Neither does a kill without a killing file, such as a Jest kill.
+
+Before mutants run, a plan is used only when all of these hold on the unmutated tree:
+
+- The mutant's related baseline passed under this key, and its `testFiles` list the killing file with the same project.
+- The pack's related form has a `recheck` form. The recheck command is the same words before the runner, then the
+  form's `args` with the killing file. A file that names a project also gets the form's `project` words.
+- The recheck baseline passed. That is the recheck command alone: it exits 0, reports a passing test and lists exactly
+  the killing file.
+
+The core saves each recheck baseline in `recheckBaselines`, by command, with `baselineMs` and `passed`. A passing record
+also holds `key`, `command`, the `related` command and the killing `file`. Recheck baselines may use at most a quarter of
+the time left when they start. A plan without a passing recheck baseline runs in full.
+
+A mutant with a plan runs in two phases:
+
+1. The recheck command runs with `min(per-mutant limit, max(60000, 5 * recheck baselineMs))` milliseconds. Only a
+   complete vitest assertion report whose `FAIL` headers all name the killing file is a kill. The mutant records
+   `tests: recheck`, the recheck command and the killing file. Its `syntaxCheck` is `not-run`.
+2. Anything else runs the full command, as without a plan, with `min(per-mutant limit, time left)`. This covers a pass,
+   a timeout, a load or build error and a failure in another file.
+
+When the full command in phase 2 gets less than the per-mutant limit and times out, or gets no time, the mutant stays
+`pending`. A recheck never makes a survivor, a timeout or an unviable mutant.
+
+A saved recheck kill is reused only with its own evidence under the same key: the recheck baseline for its command and
+killing file, and a related baseline that lists that file. Otherwise the mutant runs again.
+
+The TypeScript pack has a recheck form for `vitest run` only: `vitest run <file> --isolate`, with `--project <name>`
+when vitest names a project. Jest and Rust kills run in full.
+
+The scenarios in [`mutation_recheck_steps.rs`](../crates/adlc-packs/tests/support/mutation_recheck_steps.rs) and the
+tests in [`recheck_tests.rs`](../crates/adlc-packs/src/mutation/recheck_tests.rs) pin these rules.
+
 Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 
 - `mutation.related`, with `endsWith`, `args` and `requireTest`. In `args`, `{file}` stands for the mutated file as one
@@ -2393,6 +2449,9 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 - `mutation.related[].sameBuild`, a list of checks with `selected` and `related` word lists and an optional
   `ignoreLinesEndingWith`. The core appends each list to the selected command's words up to its program. `related` may
   contain the form's placeholder once.
+- `mutation.related[].recheck`, with `args` and an optional `project` word list. `args` contains `{file}` once, as its
+  own word, for the killing file as the runner reports it. `project` contains `{project}` once, as its own word. A form
+  with `package` has no `recheck`.
 - `mutation.relatedPrefixes`. An entry can contain `{dir}` once, as a word after the first word, to bind the runner's
   folder.
 - `mutation.addedTestNames`,
@@ -2459,11 +2518,14 @@ The summary, `status` (`mutation`) and the passing statement's `mutation` eviden
 | `run` | The mutants attempted in this call |
 | `carriedOver` | The mutants carried over |
 | `cached` | The mutants finished by an earlier call of the same build and run, which this call reused |
+| `rechecked` | The mutants that a recheck killed |
+| `new` | The mutants that matched no earlier mutant |
 | `skipped` | The files skipped, by reason |
 | `ms` | Time spent in this step across calls, including a call that only reads a complete saved result |
 
 When no mutant is pending, `run` + `carriedOver` + `cached` = `selected`. A result saved by a different build is never
-reused or counted as `cached`: a new build starts a fresh run.
+reused or counted as `cached`: a new build starts a fresh run. `rechecked` and `new` count all mutants of the result, so
+they stay the same across resumes. Without usable hints, `new` = `selected`.
 
 Only a passing statement carries the evidence, from this call's totals. The cost rules do not change the hard deadline,
 the per-mutant limit or the `not-ready` progress rules. A carried mutant counts as finished before the call, not as
@@ -2471,6 +2533,8 @@ progress.
 
 #### Mutation: known limits
 
+- **Recheck hints.** Hints come only from the last saved result. A call cut on an intermediate key can lose older hints.
+  That costs time, not a kill.
 - **Carry-over.** A new test file can change how other tests run. Examples are a global setup file that a runner's
   config picks up by name, or a shared mock in a runner without test isolation. Such a file can keep a kill that would
   not happen now.

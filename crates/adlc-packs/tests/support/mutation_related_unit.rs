@@ -48,7 +48,7 @@ fn resume_runs_an_unrecorded_related_baseline_when_time_allows() {
     };
     assert!(prepare(&mut records, Duration::ZERO).is_empty());
     assert!(records.is_empty());
-    let command = "./vitest related src.ts --run --bail=1";
+    let command = "./vitest related src.ts --run --bail=1 --isolate";
     assert_eq!(
         prepare(&mut records, Duration::from_secs(15))
             .get("src.ts")
@@ -78,7 +78,7 @@ fn related_baseline_records_the_test_files_its_report_lists() {
         }])
         .unwrap()
         .mutants;
-    let command = "./vitest related src.ts --run --bail=1";
+    let command = "./vitest related src.ts --run --bail=1 --isolate";
     // A report whose file lines do not add up still passes, but lists no file.
     let partial = report.replace(" ✓ src/b.test.ts (1 test) 0ms\n", "");
     for (name, output, files) in [
@@ -157,7 +157,7 @@ fn resumed_related_baseline_must_belong_to_this_key_and_command() {
         .mutants;
     assert!(!mutants.is_empty());
     let packs = manifest::builtin().unwrap();
-    let command = "./vitest related src.ts --run --bail=1";
+    let command = "./vitest related src.ts --run --bail=1 --isolate";
     let key = "this-key";
     let prepare = |results: &mut serde_json::Map<String, Value>| {
         prepare(
@@ -257,7 +257,7 @@ fn scoped_related_prefixes_rewrite_the_file_and_keep_command_words() {
         "./pnpm --dir ./packages/web/ exec",
     ] {
         let command = format!("{prefix} vitest run");
-        let expected = format!("{prefix} vitest related src/rows.ts --run --bail=1");
+        let expected = format!("{prefix} vitest related src/rows.ts --run --bail=1 --isolate");
         let (commands, _) = scoped_candidates(&scratch.path, &command, "packages/web/src/rows.ts");
         assert_eq!(
             commands.get("packages/web/src/rows.ts"),
@@ -272,7 +272,7 @@ fn scoped_related_prefixes_rewrite_the_file_and_keep_command_words() {
     );
     assert_eq!(
         commands["packages/web app/src/rows.ts"],
-        "./pnpm --dir 'packages/web app' exec vitest related src/rows.ts --run --bail=1"
+        "./pnpm --dir 'packages/web app' exec vitest related src/rows.ts --run --bail=1 --isolate"
     );
     let (commands, _) = scoped_candidates(
         &scratch.path,
@@ -281,7 +281,7 @@ fn scoped_related_prefixes_rewrite_the_file_and_keep_command_words() {
     );
     assert_eq!(
         commands["packages/web/-entry.ts"],
-        "./pnpm --dir packages/web exec vitest related ./-entry.ts --run --bail=1"
+        "./pnpm --dir packages/web exec vitest related ./-entry.ts --run --bail=1 --isolate"
     );
     let (commands, _) = scoped_candidates(
         &scratch.path,
@@ -290,13 +290,13 @@ fn scoped_related_prefixes_rewrite_the_file_and_keep_command_words() {
     );
     assert_eq!(
         commands["packages/web/src/file name.ts"],
-        "./pnpm --dir packages/web exec vitest related 'src/file name.ts' --run --bail=1"
+        "./pnpm --dir packages/web exec vitest related 'src/file name.ts' --run --bail=1 --isolate"
     );
     let (commands, _) =
         scoped_candidates(&scratch.path, "./vitest run", "packages/web/src/rows.ts");
     assert_eq!(
         commands["packages/web/src/rows.ts"],
-        "./vitest related packages/web/src/rows.ts --run --bail=1"
+        "./vitest related packages/web/src/rows.ts --run --bail=1 --isolate"
     );
 }
 

@@ -15,7 +15,10 @@
       ["yarn", "exec"], ["yarn", "exec", "--"]
     ],
     "related": [
-      { "endsWith": ["vitest", "run"], "args": ["related", "{file}", "--run", "--bail=1"], "requireTest": true },
+      {
+        "endsWith": ["vitest", "run"], "args": ["related", "{file}", "--run", "--bail=1", "--isolate"], "requireTest": true,
+        "recheck": { "args": ["run", "{file}", "--isolate"], "project": ["--project", "{project}"] }
+      },
       { "endsWith": ["jest"], "args": ["--findRelatedTests", "{file}", "--bail"], "requireTest": true }
     ]
   },
