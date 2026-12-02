@@ -56,6 +56,7 @@ Some vectors run through a library or the core, not through a binary area. This 
 | Fixture marker | `cargo test -p adlc-packs --test steps fixture_marker_vectors_pass` |
 | Finding fingerprints, their checks and `learn report` clusters | `cargo test -p adlc-core --test learn findings_vectors_pass` |
 | `learn propose` fields, sanitizer and candidates | `cargo test -p adlc-core --test learn_propose propose_vectors_pass` |
+| The learn workflow's safety check | `cargo test -p adlc-core --test learn_ci ci_vectors_pass` |
 | Re-freeze evidence and digest | `cargo test -p adlc-evidence --test evidence refreeze_vectors_match_the_evidence_rules` |
 | Visual-check compare | `cargo test -p adlc-evidence --test visual compare_vectors_pass` |
 | Visual-check ladder | `cargo test -p adlc-packs --test visual_check_vectors ladder_vectors_pass` |

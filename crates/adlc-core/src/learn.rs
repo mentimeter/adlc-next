@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+pub mod ci;
 pub mod learned;
 pub mod propose;
 pub mod sanitize;

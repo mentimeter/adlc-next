@@ -264,11 +264,12 @@ pub const VERBS: &[Verb] = &[
             valued("--days", Values::Free),
             valued("--runs", Values::Free),
             flag("--open-pr"),
+            valued("--statement", Values::Free),
         ],
         args: &[Values::Fixed(&["report", "propose"])],
         help: "  learn report [--days N] [--runs N]
                           count recurring finding fingerprints in merged, certified runs (read-only)
-  learn propose [--days N] [--runs N] [--open-pr]
+  learn propose [--days N] [--runs N] [--open-pr] [--statement FILE]
                           propose lint rules, review rules and agent notes from approved runs; a dry run unless --open-pr",
     },
     Verb {
@@ -359,9 +360,10 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "init",
         aliases: &[],
-        flags: &[],
+        flags: &[flag("--learn-ci")],
         args: &[],
-        help: "  init                    add missing repository test, signing and model settings",
+        help: "  init [--learn-ci]       add missing repository test, signing and model settings;
+                          --learn-ci also adds the weekly learn job to CI",
     },
     Verb {
         name: "settings",

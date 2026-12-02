@@ -260,6 +260,14 @@ impl Repo {
     }
 
     fn propose(&self, open_pr: bool) -> Result<Value, Refusal> {
+        self.propose_with(open_pr, None)
+    }
+
+    fn propose_with(
+        &self,
+        open_pr: bool,
+        statement: Option<std::path::PathBuf>,
+    ) -> Result<Value, Refusal> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -269,7 +277,15 @@ impl Repo {
             runs: learn::DEFAULT_RUNS,
             now,
         };
-        propose::propose(&self.dir, Options { window, open_pr }, &self.host)
+        propose::propose(
+            &self.dir,
+            Options {
+                window,
+                open_pr,
+                statement,
+            },
+            &self.host,
+        )
     }
 
     fn state(&self) -> (String, String) {
@@ -571,6 +587,10 @@ fn the_cli_checks_flags_and_needs_a_base() {
         &["propose", "--days", "0"],
         &["propose", "--other"],
         &["apply"],
+        &["report", "--statement", "s.json"],
+        &["propose", "--statement"],
+        &["propose", "--statement", "--open-pr"],
+        &["propose", "--statement", "a.json", "--statement", "b.json"],
     ] {
         assert_eq!(run(args).status.code(), Some(2), "{args:?}");
     }
@@ -721,4 +741,68 @@ fn a_check_that_is_not_learnable_stays_a_review_rule() {
         .collect();
     assert_eq!(forms, ["review-rule", "review-rule"], "{reply}");
     assert!(!reply.to_string().contains("adlc-lint"), "{reply}");
+}
+
+#[test]
+fn the_statement_binds_what_the_job_read_and_is_written_outside_the_checkout() {
+    let mut repo = Repo::new("learn-propose-statement");
+    three_runs(&mut repo, "security", "src/api");
+    let before = repo.state();
+    let outside = support::scratch_repo("learn-propose-statement-out");
+    let path = outside.path.join("statement.json");
+
+    let reply = repo.propose_with(true, Some(path.clone())).unwrap();
+    let stored = std::fs::read_to_string(&path).unwrap();
+    assert!(stored.ends_with("}\n") && !stored.trim_end().contains('\n'));
+    assert_eq!(
+        reply["statementDigest"],
+        adlc_evidence::sha256(stored.as_bytes())
+    );
+    let statement: Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(statement, reply["statement"]);
+    assert_eq!(statement["_type"], adlc_evidence::STATEMENT_TYPE);
+    assert_eq!(
+        statement["predicateType"],
+        adlc_core::learn::ci::PREDICATE_TYPE
+    );
+    let digest = reply["inputDigest"].as_str().unwrap();
+    assert_eq!(
+        statement["subject"],
+        json!([{"name": "learn-input", "digest": {"sha256": digest.strip_prefix("sha256:").unwrap()}}])
+    );
+    let predicate = &statement["predicate"];
+    assert_eq!(predicate["base"], reply["window"]["base"]);
+    assert_eq!(predicate["inputDigest"], digest);
+    assert_eq!(predicate["ledger"], Value::Null, "the base has no ledger");
+    assert_eq!(predicate["windowRuns"], 3);
+    assert_eq!(predicate["countedRuns"], 3);
+    assert_eq!(
+        predicate["proposal"]["branch"],
+        reply["pullRequest"]["branch"]
+    );
+    assert!(!stored.contains(FINDING_TEXT));
+    assert_eq!(repo.state(), before, "the checkout and refs do not change");
+
+    // An existing file is never overwritten, and nothing opens.
+    let opened = repo.host.opened.borrow().len();
+    let refused = repo.propose_with(true, Some(path.clone())).unwrap_err();
+    assert_eq!(refused.code, "learn-statement");
+    assert_eq!(repo.host.opened.borrow().len(), opened);
+
+    // A file in the working tree is refused.
+    let inside = repo.dir.join("statement.json");
+    let refused = repo.propose_with(false, Some(inside.clone())).unwrap_err();
+    assert_eq!(refused.code, "learn-statement");
+    assert!(!inside.exists());
+
+    // A ledger on the base changes the statement.
+    let ledger_reply = {
+        repo.commit_base(".adlc/learnings/ledger.jsonl", "");
+        repo.propose(false).unwrap()
+    };
+    assert_ne!(
+        ledger_reply["statement"]["predicate"]["ledger"],
+        Value::Null
+    );
+    assert_ne!(ledger_reply["statementDigest"], reply["statementDigest"]);
 }
