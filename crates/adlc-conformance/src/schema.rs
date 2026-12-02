@@ -77,6 +77,7 @@ pub struct Spec {
 }
 
 const DECISION: Ty = Ty::OneOf(&["allow", "deny"]);
+const SEVERITY: Ty = Ty::OneOf(&["low", "medium", "high", "critical"]);
 const OUTCOME: Ty = Ty::OneOf(&["killed", "survives"]);
 const STEP_TABLE: Ty = Ty::OneOf(&[
     "builtin",
@@ -793,6 +794,50 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "review/rule-controls.jsonl",
+        id_prefix: "rule-controls.",
+        fields: &[
+            req("guides", Ty::Obj),
+            req("findings", Ty::List),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for text in v["guides"].as_object().into_iter().flatten() {
+                check_type(text.1, Ty::Str)?;
+            }
+            for finding in v["findings"].as_array().into_iter().flatten() {
+                check_fields(
+                    finding,
+                    &[
+                        req("id", Ty::NonEmptyStr),
+                        req("reviewer", Ty::NonEmptyStr),
+                        req("severity", SEVERITY),
+                        req("path", Ty::NonEmptyStr),
+                        opt("merged", Ty::StrList),
+                    ],
+                    "finding",
+                )?;
+            }
+            check_fields(
+                &v["expect"],
+                &[
+                    req("findings", Ty::List),
+                    req("actions", Ty::StrList),
+                    req("notices", Ty::StrList),
+                ],
+                "expect",
+            )?;
+            for finding in v["expect"]["findings"].as_array().into_iter().flatten() {
+                check_fields(
+                    finding,
+                    &[req("id", Ty::NonEmptyStr), req("severity", SEVERITY)],
+                    "expect.findings",
+                )?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "review/team-rules.jsonl",
         id_prefix: "team-rules.",
         fields: &[
@@ -964,6 +1009,65 @@ pub const SPECS: &[Spec] = &[
         check: |v| {
             for parts in v["known"].as_array().into_iter().flatten() {
                 check_type(parts, Ty::StrList)?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "evidence/findings.jsonl",
+        id_prefix: "findings.",
+        fields: &[
+            // A fingerprint's id and bucket.
+            opt("fingerprint", Ty::Obj),
+            opt("expectBucket", Ty::NonEmptyStr),
+            opt("expectId", Ty::NonEmptyStr),
+            // The record rules of the `findings` evidence entry.
+            opt("record", Ty::Obj),
+            opt("valid", Ty::Bool),
+            // The clusters of `learn report` over a window of runs.
+            opt("runs", Ty::List),
+            opt("clusters", Ty::StrList),
+            opt("noisy", Ty::StrList),
+            opt("belowThreshold", Ty::Count),
+        ],
+        check: |v| {
+            let has = |names: &[&str]| names.iter().all(|name| v.get(*name).is_some());
+            let none = |names: &[&str]| names.iter().all(|name| v.get(*name).is_none());
+            let id = ["fingerprint", "expectBucket", "expectId"];
+            let record = ["record", "valid"];
+            let runs = ["runs", "clusters", "noisy", "belowThreshold"];
+            let shapes = [
+                has(&id) && none(&record) && none(&runs),
+                has(&record) && none(&id) && none(&runs),
+                has(&runs) && none(&id) && none(&record),
+            ];
+            if shapes.iter().filter(|shape| **shape).count() != 1 {
+                return Err("a vector has exactly one of: fingerprint with expectBucket and expectId; record with valid; runs with clusters, noisy and belowThreshold".into());
+            }
+            if let Some(fingerprint) = v.get("fingerprint") {
+                check_fields(
+                    fingerprint,
+                    &[
+                        req("kind", Ty::OneOf(&["review", "mutation-survivor"])),
+                        req("category", Ty::NonEmptyStr),
+                        req("path", Ty::NonEmptyStr),
+                        req("check", Ty::Null),
+                        // Folders that hold a package manifest.
+                        opt("packages", Ty::StrList),
+                    ],
+                    "fingerprint",
+                )?;
+            }
+            for run in v["runs"].as_array().into_iter().flatten() {
+                check_fields(
+                    run,
+                    &[
+                        req("ticket", Ty::NonEmptyStr),
+                        req("issue", Ty::NonEmptyStr),
+                        req("fingerprints", Ty::List),
+                    ],
+                    "runs[]",
+                )?;
             }
             Ok(())
         },

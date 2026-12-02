@@ -479,6 +479,8 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         granted_rounds: 0,
         accepted: false,
         restart: false,
+        controls: vec![],
+        rule_actions: vec![],
     })
 }
 fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
@@ -539,6 +541,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         state.round,
         &state.documents_from,
     )?;
+    state.controls = packet.controls.clone();
     let mut approved_packet = if let Some(plan) = ctx.approved_plan {
         let mut variant = packet.clone();
         variant.add_changed_tests(plan);
@@ -1044,7 +1047,12 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
     {
         return Ok(Action::Failed);
     }
-    let findings = state.round_findings();
+    let (findings, actions) = state.ruled_findings();
+    for action in actions {
+        if !state.rule_actions.contains(&action) {
+            state.rule_actions.push(action);
+        }
+    }
     for finding in findings.iter().filter(|f| f.severity == Severity::Low) {
         if !state.follow_ups.iter().any(|f| f.id == finding.id) {
             state.follow_ups.push(finding.clone());

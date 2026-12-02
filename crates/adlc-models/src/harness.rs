@@ -145,6 +145,11 @@ fn normalize_base(base: &str) -> Option<String> {
 /// The next action of the unmapped model without `modelPerDispatch`. It is not a repair.
 pub const MODEL_PER_DISPATCH_NEXT: &str = "No repair is needed. Dispatch without a model: the harness uses its own model, and the run records it when the adapter reports it.";
 
+/// The note on a packet without a harness report, as in the plain CLI.
+fn self_dispatch_note(role: &str) -> String {
+    format!("No harness agents: act as the {role} yourself, or start a subagent with this brief.")
+}
+
 /// Build a harness-ready packet. Missing naming facts always name a repair action.
 pub fn harness_dispatch(
     harness: Option<&Harness>,
@@ -221,13 +226,30 @@ pub fn harness_dispatch(
     } else {
         format!("Act as the {role} for this run. {brief}")
     };
-    json!({"role":role,"gatewayModel":gateway_model,"model":model,"agent":agent,
-        "effort":effort,"brief":brief,"unmapped":if unmapped.is_empty() { None } else { Some(unmapped) }})
+    let mut dispatch = json!({"role":role,"gatewayModel":gateway_model,"model":model,"agent":agent,
+        "effort":effort,"brief":brief,"unmapped":if unmapped.is_empty() { None } else { Some(unmapped) }});
+    if harness.is_none() {
+        dispatch["selfDispatch"] = json!(self_dispatch_note(role));
+    }
+    dispatch
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn self_dispatch_note_only_without_a_harness_report() {
+        let none = harness_dispatch(None, "planner", None, None, "Plan.");
+        assert_eq!(
+            none["selfDispatch"],
+            "No harness agents: act as the planner yourself, or start a subagent with this brief."
+        );
+        let harness =
+            Harness::parse(&json!({"modelNaming":"gateway","agents":["planner"]})).unwrap();
+        let some = harness_dispatch(Some(&harness), "planner", None, None, "Plan.");
+        assert!(some.get("selfDispatch").is_none(), "{some}");
+    }
 
     #[test]
     fn provider_prefix_encodes_effort_as_variant() {

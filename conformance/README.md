@@ -37,6 +37,7 @@ Some vectors run through a library or the core, not through a binary area. This 
 | Lint | `cargo test -p adlc-lint --test engine` |
 | Reviewer choice | `cargo test -p adlc-review --test choice reviewer_choice_vectors_pass` |
 | Team rules | `cargo test -p adlc-review --test team_rules team_rule_vectors_pass` |
+| Rule controls | `cargo test -p adlc-review --test team_rules rule_control_vectors_pass` |
 | Dispatch, in process | `cargo test -p adlc-core --test adapter_ops dispatch_vectors` |
 | Dispatch, over Serve | `cargo test -p adlc-core --test dispatch_vectors` |
 | Existing work | `cargo test -p adlc-core --test existing_work_vectors` |
@@ -50,6 +51,7 @@ Some vectors run through a library or the core, not through a binary area. This 
 | Config-only classifier | `cargo test -p adlc-signals --test config_only_vectors config_only_vectors_pass` |
 | Base proof | `cargo test -p adlc-packs --test base_proof base_proof_vectors_run_in_process` |
 | Fixture marker | `cargo test -p adlc-packs --test steps fixture_marker_vectors_pass` |
+| Finding fingerprints and `learn report` clusters | `cargo test -p adlc-core --test learn findings_vectors_pass` |
 | Re-freeze evidence and digest | `cargo test -p adlc-evidence --test evidence refreeze_vectors_match_the_evidence_rules` |
 | TypeScript pack scenarios | `cargo test -p adlc-packs` |
 

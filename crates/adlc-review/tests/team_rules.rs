@@ -142,3 +142,175 @@ fn roles_get_every_base_rule_file_and_never_the_working_tree() {
     assert!(!text.contains("Uncommitted"), "{text}");
     assert!(!text.contains("Untracked"), "{text}");
 }
+
+#[test]
+fn rule_control_vectors_pass() {
+    use adlc_review::{controls, findings::Finding};
+    let vectors = include_str!("../../../conformance/vectors/review/rule-controls.jsonl");
+    for line in vectors.lines() {
+        let v: Value = serde_json::from_str(line).unwrap();
+        let guides = v["guides"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(path, text)| (path.clone(), text.as_str().unwrap().to_string()))
+            .collect();
+        let (found, notices) = controls::read(&guides);
+        let findings: Vec<Finding> = v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                let merged: Vec<Value> = f["merged"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .map(|(i, r)| json!({"id":format!("{}-m{i}", f["id"].as_str().unwrap()),"reviewer":r}))
+                    .collect();
+                serde_json::from_value(json!({"id":f["id"],"reviewer":f["reviewer"],"severity":f["severity"],"path":f["path"],"line":1,"text":"Synthetic finding.","merged":merged})).unwrap()
+            })
+            .collect();
+        let (kept, actions) = controls::apply(&found, findings);
+        let kept: Vec<Value> = kept
+            .iter()
+            .map(|f| json!({"id":f.id,"severity":f.severity}))
+            .collect();
+        assert_eq!(json!(kept), v["expect"]["findings"], "{}", v["id"]);
+        assert_eq!(json!(actions), v["expect"]["actions"], "{}", v["id"]);
+        assert_eq!(json!(notices), v["expect"]["notices"], "{}", v["id"]);
+    }
+}
+
+#[test]
+fn rule_controls_reach_the_packet() {
+    let repo = Repo::default();
+    repo.write(
+        "REVIEW.md",
+        "Base rules only.\n```adlc-review\n{\"severity\":[{\"paths\":[\"**\"],\"set\":\"low\"}]}\n```\n",
+    );
+    commit(&repo, "Controls");
+    let base = git(&repo.top, &["rev-parse", "HEAD"]);
+    repo.write("src/a.rs", "changed\n");
+    let packet = Packet::build(&repo.top, &base, &base, RUN, 1).unwrap();
+    assert_eq!(packet.controls.len(), 1);
+    assert!(packet.rule_notices.is_empty());
+    let rendered = packet.render().unwrap();
+    assert!(
+        rendered.contains(
+            r#""ruleControls":[{"severity":[{"paths":["**"],"set":"low"}],"source":"REVIEW.md"}]"#
+        ),
+        "{rendered}"
+    );
+}
+
+/// Point `origin/HEAD` at `origin/main`, set to `commit`.
+fn remote_default(repo: &Repo, commit: &str) {
+    git(
+        &repo.top,
+        &["update-ref", "refs/remotes/origin/main", commit],
+    );
+    git(
+        &repo.top,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+}
+
+#[test]
+fn newer_rules_on_the_default_branch_add_a_notice_and_never_apply() {
+    let repo = Repo::default();
+    let base = repo.base.clone();
+    repo.write("REVIEW.md", "Newer rules on main.\n");
+    commit(&repo, "Newer rules");
+    let newer = git(&repo.top, &["rev-parse", "HEAD"]);
+    git(&repo.top, &["reset", "-q", "--hard", &base]);
+    remote_default(&repo, &newer);
+    repo.write("src/a.rs", "changed\n");
+    let packet = Packet::build(&repo.top, &base, &base, RUN, 1).unwrap();
+    assert_eq!(packet.guides["REVIEW.md"], "Base rules only.\n");
+    assert_eq!(
+        packet.rule_notices,
+        ["Rules changed on origin/main since this run's base; rebase to use them."]
+    );
+    assert_eq!(packet.manifest().unwrap()["rulesFrom"], base);
+}
+
+#[test]
+fn an_older_or_equal_default_branch_adds_no_notice() {
+    let repo = Repo::default();
+    remote_default(&repo, &repo.base);
+    repo.write("src/a.rs", "changed\n");
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    assert!(packet.rule_notices.is_empty());
+    // A default branch behind the base is older, even when its rules differ.
+    let older = repo.base.clone();
+    repo.write("REVIEW.md", "Rules after the default branch.\n");
+    commit(&repo, "Later rules");
+    let base = git(&repo.top, &["rev-parse", "HEAD"]);
+    remote_default(&repo, &older);
+    let packet = Packet::build(&repo.top, &base, &base, RUN, 1).unwrap();
+    assert!(packet.rule_notices.is_empty(), "{:?}", packet.rule_notices);
+}
+
+#[test]
+fn a_later_round_names_the_rules_commit() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "first\n");
+    commit(&repo, "First round");
+    let from = git(&repo.top, &["rev-parse", "HEAD"]);
+    repo.write("src/a.rs", "fixed\n");
+    let packet = Packet::build(&repo.top, &repo.base, &from, RUN, 2).unwrap();
+    assert_eq!(packet.rules_from.as_deref(), Some(repo.base.as_str()));
+    assert!(
+        packet
+            .render()
+            .unwrap()
+            .contains(&format!("\"rulesFrom\":\"{}\"", repo.base))
+    );
+}
+
+#[test]
+fn a_control_lowers_a_correctness_finding_to_a_follow_up_and_records_it() {
+    use adlc_models::ModelsConfig;
+    use adlc_review::step::{self, Action, Context};
+    let mut repo = Repo::default();
+    repo.write(
+        "REVIEW.md",
+        "Base rules only.\n```adlc-review\n{\"severity\":[{\"paths\":[\"src/**\"],\"set\":\"low\"}]}\n```\n",
+    );
+    commit(&repo, "Controls");
+    repo.base = git(&repo.top, &["rev-parse", "HEAD"]);
+    std::fs::write(repo.dir.join("base"), &repo.base).unwrap();
+    repo.write("src/a.rs", "changed\n");
+    let provider = support::StandIn {
+        finding: true,
+        ..Default::default()
+    };
+    let action = step::advance(&Context {
+        top: &repo.top,
+        run_dir: &repo.dir,
+        run: RUN,
+        base: &repo.base,
+        reviewers: vec!["correctness".into(), "tests".into()],
+        may_write: vec!["src/**".into()],
+        frozen: vec![],
+        signals: vec!["behavior-change".into()],
+        config: &ModelsConfig::builtin(),
+        provider: Some(&provider),
+    })
+    .unwrap();
+    assert_eq!(action, Action::Pass);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(state.follow_ups.len(), 1);
+    assert_eq!(
+        state.rule_actions,
+        [format!(
+            "{}: severity high -> low by REVIEW.md.",
+            state.follow_ups[0].id
+        )]
+    );
+}

@@ -62,6 +62,12 @@ pub struct State {
     /// new review at round 1 on the current tree.
     #[serde(default, skip_serializing_if = "is_false")]
     pub restart: bool,
+    /// The rule controls of this round, from the base `REVIEW.md` files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<crate::controls::Controls>,
+    /// One line for each finding that a rule control changed, in every round.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rule_actions: Vec<String>,
 }
 fn is_false(value: &bool) -> bool {
     !*value
@@ -98,13 +104,21 @@ impl State {
 }
 impl State {
     /// This round's findings, with each claim that several reviewers raised merged into one.
+    /// Rule controls then apply; they never lower or drop a security or contract finding.
     pub fn round_findings(&self) -> Vec<Finding> {
-        crate::findings::merge_duplicates(
-            self.results
-                .iter()
-                .flat_map(|r| &r.findings)
-                .cloned()
-                .collect(),
+        self.ruled_findings().0
+    }
+    /// This round's findings after rule controls, and one line per finding that a control changed.
+    pub fn ruled_findings(&self) -> (Vec<Finding>, Vec<String>) {
+        crate::controls::apply(
+            &self.controls,
+            crate::findings::merge_duplicates(
+                self.results
+                    .iter()
+                    .flat_map(|r| &r.findings)
+                    .cloned()
+                    .collect(),
+            ),
         )
     }
     /// The findings the verifier judges this round: the merged findings of medium or higher severity.

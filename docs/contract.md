@@ -3286,6 +3286,50 @@ It scrubs the whole bundle like evidence. It writes nothing.
 - With no run, it prints `run: none` and exits 0.
 - An unknown or invalid run id exits 1.
 
+#### Recurring findings: `adlc-next learn report`
+
+`adlc-next learn report [--days N] [--runs N]` counts recurring finding fingerprints (§9.2) in merged, certified runs.
+It prints one JSON object. It writes nothing, calls no model and opens no pull request.
+
+The report reads the local `refs/adlc/cert/*` chains. A run counts when all of these are true:
+
+- Its chain passes the chain check without a signer identity check. Use `verify --chain` for identities (§7.3).
+- The last statement is a passing real `certificate`, not an eval statement, for the ticket of the ref.
+- The run merged: the default branch (§9.3) holds `.adlc/changes/<ticket id>/ticket.json`, or the certified commit is
+  an ancestor of the default branch.
+
+The window is the newest `--runs` runs (default 50) whose certificate `time` is within `--days` days (default 60).
+
+| Rule | Value |
+|---|---|
+| Cluster key | The exact fingerprint `id` |
+| A run's ticket | The `request.source.ref` of the merged ticket when its kind is `issue`. Otherwise the ticket id |
+| Recurrence | A run with a `confirmed` or `survived` entry for the `id` |
+| Shown cluster | 3 or more recurring runs across 2 or more tickets. 2 runs when a `confirmed` entry is high or critical |
+| Refutations | `refutedRuns` counts runs with a `refuted` entry for the `id`. They never make a cluster |
+| Narrowing candidate | A `kind` and `category` with `refuted` entries in 3 or more runs, in `noisy` |
+
+The reply has these fields:
+
+- `ok`: `true`.
+- `window`: `days`, `runs` and `base`, the default branch commit.
+- `runs`: counts of `scanned`, `withFingerprints`, `noFindings`, `withoutFingerprints`, `badEvidence` and
+  `notMergedOrNotCertified`.
+- `clusters`: one object for each shown cluster with `id`, `kind`, `category`, `bucket`, `check`, `severity`, `runs`,
+  `tickets`, `refutedRuns`, `threshold` and `refs`. Each ref is `{ticket, certificate}`. Most runs first, then by `id`.
+- `belowThreshold`: the number of other clusters with a recurring run.
+- `noisy`: one `{kind, category, refutedRuns}` for each narrowing candidate.
+
+A certificate without a `findings` entry counts in `withoutFingerprints` when a `review` or `second-opinion`
+statement of its chain has a confirmed or dismissed finding. Otherwise it counts in `noFindings`. The report never
+reads raw review evidence to fill in a missing entry. A `findings` entry that is missing locally, repeated, or not
+valid counts in `badEvidence`. These runs add no cluster.
+
+- The report shows structured fields and references only, never finding text. It scrubs its output like evidence.
+- No default branch refuses `learn-no-base` and exits 1. A bad flag exits 2.
+- Fetch the certificate and evidence refs first, for example
+  `git fetch origin '+refs/adlc/*:refs/adlc/*'`.
+
 #### The chat command
 
 One command, `/adlc-next`, drives the core from the chat. Not built yet: after the final switch, the command is
@@ -4977,7 +5021,8 @@ The core finds the reference by these rules:
 
 The core reads the issue by these rules:
 
-- It calls `gh issue view` without prompts and caps the read.
+- It calls `gh api repos/<owner>/<repo>/issues/<N>` and `.../comments` without prompts and caps the read. These are
+  REST calls. It does not use `gh issue view`, which needs GraphQL.
 - It finds `gh` through the trusted lookup (§7.3, trusted programs). `ADLC_NEXT_GH` selects the executable instead, as for the
   credential lookup.
 - When no trusted `gh` is found, the reason keeps the lookup's own message and next action. These name the skipped
@@ -5444,6 +5489,8 @@ name.
 - `unmapped` lists `{field, reason, next}` for each missing `model` or `agent`. When both map, `unmapped` is `null`.
 - The agent repairs the named mapping before it dispatches. The one exception is the model entry without
   `modelPerDispatch`, below.
+- Without a `harness` report, as in the plain CLI, `dispatch` also has `selfDispatch`: `No harness agents: act as the
+  <role> yourself, or start a subagent with this brief.` With a report, `selfDispatch` is absent.
 - Without `modelPerDispatch`, `gatewayModel` and `model` are `null`, with an explicit unmapped-model entry. There is
   no silent default.
   - The entry's next action is not a repair. The agent dispatches without a model, and the harness uses its own model.
@@ -9160,6 +9207,38 @@ The `statements.eval-record` and `statements.usage` [vectors](../conformance/vec
 references. The [lifecycle tests](../crates/adlc-core/tests/full_lifecycle.rs) check the stored records and their
 digests.
 
+#### Finding fingerprints
+
+A fingerprint names one kind of finding with structured fields only. A real run's closing statement carries one
+`findings` evidence entry when the run has at least one fingerprint. A run without one, and an eval run, has no entry,
+so its statement keeps its bytes.
+
+The entry's JSON is `{"schema": "adlc.findings/1", "fingerprints": [...]}`. Each fingerprint has these fields:
+
+| Field | Value |
+|---|---|
+| `id` | `fp:` and the first 16 hex digits of the SHA-256 of `kind`, `category`, `bucket` and `check`, joined by NUL bytes. A null `check` is an empty field |
+| `kind` | `review` or `mutation-survivor` |
+| `category` | For `review`, the reviewer id. For `mutation-survivor`, the mutation rule id |
+| `bucket` | The nearest folder above the path, below the repository root, that holds `Cargo.toml` or `package.json` in the certified tree. Without one, the path's parent folder. `/` separators, `.` for a file at the root |
+| `check` | Null |
+| `outcome` | `confirmed` or `refuted` for `review`, from the verifier verdict. `survived` for `mutation-survivor` |
+| `severity` | The highest severity of the counted findings. Only `review` has it |
+| `count` | The number of findings or mutants with this `id` and `outcome`. At least 1 |
+
+- The core builds the entry at close from the verdicts of `review` and `second-opinion` and from the mutation result.
+  It does not call a model.
+- A low finding without a verdict has no fingerprint. A path with `..` or a control character has none.
+- The entry holds no finding text, line, finding id, command or model output.
+- `category`, `bucket` and `check` are at most 200 bytes and have no control character. Each `id` and `outcome` pair
+  is unique. The fingerprints are sorted by `kind` (`review` first), then `category`, `bucket` and `outcome`
+  (`confirmed`, `refuted`, `survived`).
+- The core stores the entry like `gate-record`, through the evidence writer. The gate does not act on it.
+
+The `statements.findings` [vector](../conformance/vectors/evidence/statements.jsonl) pins the reference. The
+[fingerprint vectors](../conformance/vectors/evidence/findings.jsonl) pin the ids, the record rules and the clusters of
+`learn report` (§7.1).
+
 #### A clean tree at start
 
 Signal-driven `start` requires a clean working tree before it records the run's starting HEAD. The start check uses
@@ -10925,6 +11004,51 @@ A skipped rule file or import gets one notice line, which names the file and the
 The review packet lists the notices in `ruleNotices`, and leaves the field out when there are none. `team-rules.md`
 lists them under `## Notices`. The cases are in
 [`team-rules.jsonl`](../conformance/vectors/review/team-rules.jsonl).
+
+#### Rule controls
+
+A `REVIEW.md` in the base can hold one rule control block. It is a fenced code block with the info string
+`adlc-review` and a JSON object:
+
+```json
+{"severity": [{"paths": ["docs/**"], "set": "low"}], "exclude": ["vendor/**"], "maxLow": 5}
+```
+
+| Key | Effect |
+|---|---|
+| `severity` | Sets the severity of each finding on a path that matches one of `paths`. `set` is `low`, `medium`, `high` or `critical`. |
+| `exclude` | Drops each finding on a matching path. |
+| `maxLow` | Keeps at most this many low findings under the folder of the `REVIEW.md`, in reviewer order. |
+
+- Globs are relative to the folder of the `REVIEW.md`. A glob that starts with `/` or holds `..` or `.` is invalid.
+- Only a `REVIEW.md` holds controls. A block in an imported file is prose only.
+- Controls apply from the root folder down. A later severity rule wins over an earlier one.
+- The order is: severity rules, then `exclude`, then `maxLow`. Then low findings become follow-ups and the others go
+  to the verifier (§6, "Review: rounds").
+- An invalid block, an unknown key or a second block in one file applies nothing. It gets a notice in `ruleNotices`.
+- The review packet lists the controls that apply, as the core read them, in `ruleControls`. Each entry names its
+  `source` file, and its globs are from the repository root.
+- The review state lists one line in `rule_actions` for each finding that a control changed. The reviewer answers in
+  the evidence keep every finding as the reviewer wrote it.
+
+The security floor is fixed in [`controls.rs`](../crates/adlc-review/src/controls.rs):
+
+- No control changes the severity of, excludes or caps a finding that the `security` or `contract` reviewer raised.
+  This includes a finding that such a reviewer raised as a merged duplicate.
+- So a control only changes the severity of other findings, and an excluded path never hides a security finding.
+
+The cases are in [`rule-controls.jsonl`](../conformance/vectors/review/rule-controls.jsonl).
+
+#### Rule freshness
+
+- The review packet manifest names the commit of the rules in `rulesFrom`. The statement's `review-packet` evidence
+  binds the manifest. The packet itself has `rulesFrom` only when the rules commit is not the packet's `from`.
+- `refs/remotes/origin/HEAD` names the remote default branch. The core reads this local ref and never fetches.
+- When that branch is not the base and not an ancestor of the base, the core reads its rules for the same paths. If
+  they differ from the base rules, `ruleNotices` gets: `Rules changed on <branch> since this run's base; rebase to use
+  them.`
+- The run keeps the rules of its base. The core never switches to the newer rules.
+- If the core cannot read the rules on that branch, the notice says so. The review goes on.
 
 ### 11.3 Lint rules
 
