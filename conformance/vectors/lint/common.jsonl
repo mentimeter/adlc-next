@@ -271,3 +271,4 @@
 {"section":"11.3","issue":182,"id":"common.file.env-local-is-error-only","for":"secret-named-file-maybe","file":".env.local","text":"","changed":null,"expect":[{"rule":"secret-named-file","line":1}]}
 {"section":"11.3","issue":182,"id":"common.file.envrc","for":"secret-named-file-maybe","file":".envrc","text":"","changed":null,"expect":[]}
 {"section":"11.3","issue":182,"id":"common.file.pem-suffix-only","for":"secret-named-file-maybe","file":"docs/poem.md","text":"","changed":null,"expect":[]}
+{"section":"11.3","issue":182,"id":"common.secret.fix-names-honest-routes","for":"secret-assigned-value","file":"settings.env","text":["SERVICE_TOKEN=",{"gen":24}],"changed":null,"expect":[{"rule":"secret-assigned-value","line":1}],"fixContains":["adlc-lint-ignore","ask the owner","Never split or encode"]}

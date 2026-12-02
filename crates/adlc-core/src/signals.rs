@@ -994,6 +994,7 @@ fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
 
 fn repository_rules(text: Option<&str>, eval: bool) -> Result<RepoRules, Refusal> {
     let rules = RepoRules::from_config_json(text).map_err(config_error)?;
+    adlc_packs::rule_packs::choice(text).map_err(|e| Refusal::new("config", e.message, e.next))?;
     if let Some(text) = text {
         let config = serde_json::from_str(text).map_err(config_error)?;
         if !eval {
@@ -1009,6 +1010,35 @@ pub(crate) fn run_base_config(repo: &Repo, st: &RunState) -> Result<Option<Value
     base_config(&repo.top, base.as_deref())?
         .map(|bytes| serde_json::from_slice(&bytes).map_err(config_error))
         .transpose()
+}
+
+/// The rule packs of a run: the `packs` choice of the run base's config (§11.2).
+pub(crate) fn run_rule_packs(
+    repo: &Repo,
+    st: &RunState,
+) -> Result<adlc_packs::rule_packs::Choice, Refusal> {
+    let base = trusted_run_base(repo, st)?;
+    rule_packs_at(&repo.top, base.as_deref())
+}
+
+/// The rule packs of the config at `base`. The working tree never changes them.
+fn rule_packs_at(
+    top: &Path,
+    base: Option<&str>,
+) -> Result<adlc_packs::rule_packs::Choice, Refusal> {
+    let bytes = base_config(top, base)?;
+    let text = bytes
+        .as_deref()
+        .map(std::str::from_utf8)
+        .transpose()
+        .map_err(|_| {
+            Refusal::new(
+                "config",
+                "The run base's .adlc/config.json is not UTF-8.",
+                "Save .adlc/config.json as UTF-8 JSON on the base branch, then start a new run.",
+            )
+        })?;
+    adlc_packs::rule_packs::choice(text).map_err(|e| Refusal::new("config", e.message, e.next))
 }
 
 pub(crate) fn trusted_run_base(repo: &Repo, st: &RunState) -> Result<Option<String>, Refusal> {
@@ -1670,9 +1700,13 @@ fn missing(
             signer: &crate::signing::for_run(repo, st, mode)?.signer,
         })
         .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
+        // Premortem only advises, so its absence never asks a person or stops a run.
+        if not_run.step == "premortem" {
+            continue;
+        }
         // Let planning finish before asking about unavailable execution checks.
         // Missing risk reviews still ask upfront, before their plan can be approved.
-        if planning && !["premortem", "second-opinion"].contains(&not_run.step.as_str()) {
+        if planning && not_run.step != "second-opinion" {
             continue;
         }
         let id = format!("not-run-{}", not_run.step);
@@ -2208,7 +2242,7 @@ pub(crate) fn after_with_eval(
         && let Some(at) = derived
             .steps
             .iter()
-            .position(|id| id == "test-first" || id == "build")
+            .position(|id| matches!(id.as_str(), "premortem" | "test-first" | "build"))
         && table.index_of("plan-approval").is_some()
         && crate::planning::covered_plan(&repo.top, &st.run)
             .is_ok_and(|plan| plan.changed_tests.is_some() || plan.outside_states.is_some())
@@ -2521,10 +2555,29 @@ mod existing_test_change_tests {
     }
 
     #[test]
+    fn appended_marker_spellings_count_as_an_existing_test_change() {
+        for appended in [
+            "it . only('focused', checkFocused);",
+            "it. only('focused', checkFocused);",
+            "it['only']('focused', checkFocused);",
+            "const {only} = it; only('focused', checkFocused);",
+            "describe [ \"skip\" ]('skipped', checkSkipped);",
+        ] {
+            let diff = appended_test("ready.test.ts", appended);
+            assert_eq!(
+                existing_test_changes(&diff).unwrap(),
+                ["ready.test.ts"],
+                "{appended}"
+            );
+        }
+    }
+
+    #[test]
     fn appended_text_without_a_matching_pack_marker_does_not_count() {
         for (path, appended) in [
             ("ready.test.js", "it('new', checkNew);"),
             ("ready.test.js", "exit(1);"),
+            ("ready.test.js", "it['onlyOnce']('new', checkNew);"),
             ("ready.test.js", "// #[ignore] is a Rust attribute"),
             ("ready.js", "it.only('focused', checkFocused);"),
         ] {
@@ -3178,6 +3231,48 @@ mod planted_tests {
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn rule_packs_come_from_the_base_commit_only() {
+        use adlc_packs::rule_packs::Source;
+        let repo = fixture::Repo::new();
+        std::fs::create_dir(repo.0.join(".adlc")).unwrap();
+        let base = repo.commit(".adlc/config.json", r#"{"test":{"command":"cargo test"}}"#);
+        // The change edits the pack list, then leaves an invalid working edit.
+        let mut listed = adlc_packs::rule_packs::recommended().unwrap();
+        listed.reverse();
+        repo.commit(
+            ".adlc/config.json",
+            &serde_json::json!({"packs": {"use": listed}}).to_string(),
+        );
+        std::fs::write(
+            repo.0.join(".adlc/config.json"),
+            r#"{"packs":{"use":["storybook"]}}"#,
+        )
+        .unwrap();
+        let choice = rule_packs_at(&repo.0, Some(&base)).unwrap();
+        assert_eq!(choice.source, Source::Recommended);
+        assert_eq!(choice, adlc_packs::rule_packs::choice(None).unwrap());
+        let edited = rule_packs_at(&repo.0, Some("HEAD")).unwrap();
+        assert_eq!(edited.source, Source::Config);
+        assert_eq!(
+            rule_packs_at(&repo.0, None).unwrap().source,
+            Source::Recommended
+        );
+    }
+
+    #[test]
+    fn rule_packs_refuse_an_invalid_base_choice() {
+        let repo = fixture::Repo::new();
+        std::fs::create_dir(repo.0.join(".adlc")).unwrap();
+        let base = repo.commit(".adlc/config.json", r#"{"packs":{"use":["rust-lint"]}}"#);
+        let error = rule_packs_at(&repo.0, Some(&base)).unwrap_err();
+        assert_eq!(error.code, "config");
+        assert!(
+            error.message.contains("leaves out `accessibility`"),
+            "{error:?}"
         );
     }
 

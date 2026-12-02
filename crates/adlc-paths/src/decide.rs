@@ -41,6 +41,8 @@ pub struct StepContext {
 pub struct GuardedStep {
     pub context: StepContext,
     pub test_config_repair: TestConfigRepair,
+    /// The restore that an open review refusal asks for, if any.
+    pub restore: Option<crate::restore::PendingRestore>,
     /// Existing tests that `done` refuses to see changed in this step.
     pub existing_tests: crate::existing_tests::ExistingTests,
 }
@@ -420,7 +422,13 @@ pub(crate) fn decide_guarded(
         return deny(format!("Step `{}` allows only listed read-only shell programs at the repository root, without environment assignments.", ctx.step), "Use read, write, edit or apply_patch for the plan files, or a listed read-only command such as cat, from the repository root without assignments.".into());
     }
     let pull_request = (ctx.step == "pull-request").then_some(shell::PullRequest { number });
-    let mut access = crate::tools::classify_for_step(&ctx.harness, tool, args, pull_request);
+    let mut access = crate::tools::classify_for_step(
+        &ctx.harness,
+        tool,
+        args,
+        pull_request,
+        Some(std::path::Path::new(&ctx.root)),
+    );
     // A line that the shell reader cannot read may still be proven read-only:
     // substitutions, plain assignments and loops around listed reads.
     if matches!(access, Access::Unknown { .. })
@@ -825,6 +833,7 @@ fn git_environment_denial() -> Decision {
 fn signing_denial(denial: shell::SigningDenial) -> Decision {
     match denial {
         shell::SigningDenial::Eval => eval_denial(EVAL_VARIABLE_NEXT),
+        shell::SigningDenial::Grant => grant_denial(),
         shell::SigningDenial::TooDeep => deny("This command is nested too deeply to read.".into(), "Flatten the command: remove nested shells and wrappers, or run the commands separately.".into()),
         shell::SigningDenial::GitEnvironment => git_environment_denial(),
         shell::SigningDenial::Stop => deny("Stopping a run is reserved for the person.".into(), "Ask the owner to use the `confirm` action with kind `stop` to stop the run.".into()),
@@ -1039,7 +1048,7 @@ fn unresolved_link_path(path: &str) -> Decision {
     )
 }
 
-fn root_workdir(root: &str, args: &Value) -> bool {
+pub(crate) fn root_workdir(root: &str, args: &Value) -> bool {
     let cwd = match args.get("workdir") {
         None | Some(Value::Null) => "",
         Some(Value::String(cwd)) => cwd,
@@ -1303,27 +1312,13 @@ fn check_commit_paths(
     next: &str,
     test_config_repair: TestConfigRepair,
 ) -> Decision {
-    let frozen = frozen_spellings(ctx, true);
     for path in paths {
         let resolved = match resolve(&ctx.root, None, path) {
             Ok(paths) => paths,
             Err(error) => return resolution_denial(ctx, error),
         };
-        for path in frozen_paths(ctx, &resolved) {
-            if crate::broad::is_git_dir(&path)
-                || frozen
-                    .iter()
-                    .any(|pattern| glob::may_match_below(pattern, &path))
-            {
-                return deny(
-                    format!(
-                        "{} is frozen or may contain frozen paths in step `{}`.",
-                        place_first(&path),
-                        ctx.step
-                    ),
-                    next.into(),
-                );
-            }
+        if let Some(denial) = frozen_resolved_denial(ctx, &resolved, next) {
+            return denial;
         }
         match repair_path(ctx, &resolved, test_config_repair) {
             Ok(true) => continue,
@@ -1349,6 +1344,40 @@ fn check_commit_paths(
         }
     }
     Decision::Allow
+}
+
+/// A denial when `path`, or anything below it, is frozen or in `.git`.
+pub(crate) fn frozen_or_git_denial(ctx: &StepContext, path: &str, next: &str) -> Option<Decision> {
+    match resolve(&ctx.root, None, path) {
+        Ok(resolved) => frozen_resolved_denial(ctx, &resolved, next),
+        Err(error) => Some(resolution_denial(ctx, error)),
+    }
+}
+
+fn frozen_resolved_denial(
+    ctx: &StepContext,
+    resolved: &crate::resolve::Paths,
+    next: &str,
+) -> Option<Decision> {
+    let frozen = frozen_spellings(ctx, true);
+    frozen_paths(ctx, resolved)
+        .into_iter()
+        .find(|path| {
+            crate::broad::is_git_dir(path)
+                || frozen
+                    .iter()
+                    .any(|pattern| glob::may_match_below(pattern, path))
+        })
+        .map(|path| {
+            deny(
+                format!(
+                    "{} is frozen or may contain frozen paths in step `{}`.",
+                    place_first(&path),
+                    ctx.step
+                ),
+                next.into(),
+            )
+        })
 }
 
 fn decide_minimal_commit(ctx: &StepContext, args: &Value, plan: &shell::CommitPlan) -> Decision {
@@ -1947,6 +1976,7 @@ pub trait RunLookup {
                         GuardedStep {
                             context,
                             test_config_repair: TestConfigRepair::Inactive,
+                            restore: None,
                             existing_tests: Default::default(),
                         },
                     )
@@ -2016,6 +2046,7 @@ pub fn decide_for_session(
         GuardedStep {
             context,
             test_config_repair,
+            restore,
             existing_tests,
         },
     ) in steps
@@ -2035,15 +2066,19 @@ pub fn decide_for_session(
             && args["command"].as_str().is_some_and(|command| {
                 runs.confirmed_hook_command(&run, session).as_deref() == Some(command)
             });
-        let decision = decide_guarded(
-            &context,
-            &listed,
-            tool,
-            args,
-            number,
-            test_config_repair,
-            hooks_confirmed,
-        );
+        // The pending review restore is an exact line; existing-test checks still apply.
+        let decision = crate::restore::check(&context, restore.as_ref(), tool, args)
+            .unwrap_or_else(|| {
+                decide_guarded(
+                    &context,
+                    &listed,
+                    tool,
+                    args,
+                    number,
+                    test_config_repair,
+                    hooks_confirmed,
+                )
+            });
         let decision = match decision {
             Decision::Allow => {
                 crate::existing_tests::check(&context.root, &existing_tests, tool, args)
@@ -2070,6 +2105,14 @@ pub fn decide_for_session(
 
 const EVAL_VARIABLE_NEXT: &str =
     "Run the command without ADLC_NEXT_EVAL; only the eval harness sets it.";
+
+fn grant_denial() -> Decision {
+    deny(
+        "A launch grant is set only by the process that starts the core.".into(),
+        "Run the command without ADLC_NEXT_GRANT; ask the person who starts the harness to set it."
+            .into(),
+    )
+}
 
 fn eval_denial(next: &str) -> Decision {
     deny(
@@ -2153,6 +2196,9 @@ pub fn eval_boundary_at(
     if commands.iter().any(|s| shell::names_eval_variable(s)) {
         return Some(eval_denial(EVAL_VARIABLE_NEXT));
     }
+    if commands.iter().any(|s| shell::names_grant_variable(s)) {
+        return Some(grant_denial());
+    }
     if folders.is_empty() {
         return None;
     }
@@ -2170,10 +2216,38 @@ pub fn eval_boundary_at(
         tool.to_ascii_lowercase().as_str(),
         "write" | "edit" | "multiedit"
     );
-    let reached = scan
-        .folders
-        .iter()
-        .any(|cwd| names(args, cwd, folders, unknown, 0, file_content));
+    // Compare the shell parser's quote-removed words too, so that quotes and
+    // escapes around whole path segments do not hide a folder.
+    let (simple, overflow) = crate::eval_folders::simple_commands(&commands);
+    let quote_removed = Value::Array(
+        simple
+            .iter()
+            .flatten()
+            .map(|(word, _)| Value::String(word.clone()))
+            .collect(),
+    );
+    // A recursive reader, or the grep, glob or list tool, reads every eval
+    // folder under its root. A root that the scan cannot name fails closed.
+    let mut roots = crate::eval_folders::command_roots(&simple);
+    let tool_roots = crate::eval_folders::tool_roots(tool, args);
+    roots.unknown |= tool_roots.unknown;
+    roots.roots.extend(tool_roots.roots);
+    let walks_a_folder = roots.unknown
+        || roots.roots.iter().any(|root| {
+            (unknown && !std::path::Path::new(root).has_root())
+                || scan.folders.iter().any(|cwd| {
+                    let root = crate::eval_folders::fold(&cwd.join(root));
+                    folders
+                        .iter()
+                        .any(|folder| crate::eval_folders::holds(&root, folder))
+                })
+        });
+    let reached = overflow
+        || walks_a_folder
+        || scan.folders.iter().any(|cwd| {
+            names(args, cwd, folders, unknown, 0, file_content)
+                || names(&quote_removed, cwd, folders, unknown, 0, false)
+        });
     reached.then(|| {
         eval_denial("Leave the eval folders unchanged and continue the step without them.")
     })

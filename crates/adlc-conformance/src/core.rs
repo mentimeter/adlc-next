@@ -43,6 +43,7 @@ pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
         "ADLC_CURL",
         "ADLC_NEXT_STEP_TABLE",
         "ADLC_NEXT_EVAL",
+        "ADLC_NEXT_GRANT",
         "ADLC_NEXT_CARGO_TEST_WRAPPER",
         // A developer may run the suite inside Claude Code.
         "ADLC_NEXT_HARNESS",
@@ -444,6 +445,18 @@ fn check_serve_reply(step: &Value, reply: &Value) -> Option<String> {
     if expect["textNonEmpty"] == Value::Bool(true) && !non_empty_str(&reply["text"]) {
         return Some("text should be a non-empty string".into());
     }
+    for needle in expect["textIncludes"].as_array().into_iter().flatten() {
+        let needle = needle.as_str().unwrap();
+        if !reply["text"].as_str().unwrap_or("").contains(needle) {
+            return Some(format!("text should include {needle:?}"));
+        }
+    }
+    for field in expect["absent"].as_array().into_iter().flatten() {
+        let field = field.as_str().unwrap();
+        if reply.get(field).is_some() {
+            return Some(format!("the reply should have no {field:?}"));
+        }
+    }
     if expect["refusal"] == Value::Bool(true) && !is_refusal(reply) {
         return Some(
             "a refusal needs ok false and a non-empty refusal.code, .message and .next".into(),
@@ -460,4 +473,13 @@ fn check_serve_reply(step: &Value, reply: &Value) -> Option<String> {
         }
     }
     None
+}
+
+/// The gateway completion a stub sends for one `premortem` call: a valid answer with no items.
+pub fn premortem_completion() -> serde_json::Value {
+    serde_json::json!({
+        "model": "synthetic/premortem",
+        "choices": [{"message": {"content": serde_json::json!({"items": []}).to_string()}}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+    })
 }

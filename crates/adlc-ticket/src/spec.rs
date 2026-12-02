@@ -471,22 +471,64 @@ impl Spec {
             })
             .collect()
     }
-    /// The new test files that `### Test plan` names, as ``Test: `<path>` ``, with their lines.
-    pub fn test_plan_paths(&self) -> Vec<(usize, &str)> {
+    /// The lines of `### Test plan`, with their line numbers.
+    fn test_plan_lines(&self) -> Vec<(usize, &str)> {
         let Some(appendix) = self.section(Section::Appendix) else {
             return Vec::new();
         };
         let start = self.starts[&Section::Appendix];
         let mut in_test_plan = false;
-        let mut paths = Vec::new();
+        let mut lines = Vec::new();
         for (offset, line) in appendix.lines().enumerate() {
             if let Some(name) = line.strip_prefix("### ") {
                 in_test_plan = name == "Test plan";
                 continue;
             }
-            if !in_test_plan {
-                continue;
+            if in_test_plan {
+                lines.push((start + offset, line));
             }
+        }
+        lines
+    }
+
+    /// The test files that the entries of `## Changed tests` name.
+    pub fn changed_test_paths(&self) -> Vec<&str> {
+        self.section(Section::ChangedTests)
+            .into_iter()
+            .flat_map(str::lines)
+            .filter_map(changed_test_entry)
+            .map(|(path, _)| path)
+            .collect()
+    }
+
+    /// The existing test files that `### Test plan` says stay unchanged, as
+    /// ``Unchanged: `<path>`: <reason>``. A line without a reason names no file.
+    pub fn unchanged_test_paths(&self) -> Vec<&str> {
+        let mut paths = Vec::new();
+        for (_, line) in self.test_plan_lines() {
+            let mut rest = line;
+            while let Some(index) = rest.find("Unchanged: `") {
+                rest = &rest[index + "Unchanged: `".len()..];
+                let Some(end) = rest.find('`') else { break };
+                let path = &rest[..end];
+                rest = &rest[end + 1..];
+                let reason = rest
+                    .strip_prefix(':')
+                    .map(|after| after.split("Unchanged: `").next().unwrap_or_default());
+                if reason.is_some_and(|reason| !reason.trim().is_empty())
+                    && !(path.starts_with('<') && path.ends_with('>'))
+                {
+                    paths.push(path);
+                }
+            }
+        }
+        paths
+    }
+
+    /// The new test files that `### Test plan` names, as ``Test: `<path>` ``, with their lines.
+    pub fn test_plan_paths(&self) -> Vec<(usize, &str)> {
+        let mut paths = Vec::new();
+        for (line_number, line) in self.test_plan_lines() {
             let mut rest = line;
             while let Some(index) = rest.find("Test: `") {
                 rest = &rest[index + "Test: `".len()..];
@@ -494,7 +536,7 @@ impl Spec {
                 let path = &rest[..end];
                 // An unfilled `<path>` placeholder names no file.
                 if !(path.starts_with('<') && path.ends_with('>')) {
-                    paths.push((start + offset, path));
+                    paths.push((line_number, path));
                 }
                 rest = &rest[end + 1..];
             }

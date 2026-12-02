@@ -784,14 +784,36 @@ fn present_owned_values_and_this_repository_are_unchanged() {
     let own =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.adlc/config.json"))
             .unwrap();
-    for original in [own, "{\"models\":{},\"test\":{\"command\":\"custom test\"},\"signing\":{\"mode\":\"unsigned\"}}".into()] {
+    for original in [own, "{\"models\":{},\"test\":{\"command\":\"custom test\"},\"signing\":{\"mode\":\"unsigned\"},\"packs\":{\"use\":[\"typescript-lint\",\"accessibility\",\"rust-lint\"]}}".into()] {
         let r = Repo::new(); r.put(".adlc/config.json", &original);
         let path = r.0.join(".adlc/config.json"); let modified = fs::metadata(&path).unwrap().modified().unwrap();
         let text = r.success();
         assert_eq!(r.config(), original);
         assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), modified);
-        for key in ["test", "signing", "models"] { assert!(text.contains(&format!("{key}: kept")), "{text}"); }
+        for key in ["test", "signing", "models", "rule packs"] { assert!(text.contains(&format!("{key}: kept")), "{text}"); }
     }
+}
+
+#[test]
+fn init_writes_the_recommended_rule_packs_once() {
+    let r = Repo::new();
+    let text = r.success();
+    let recommended = adlc_packs::rule_packs::recommended().unwrap();
+    assert!(
+        text.contains(&format!("rule packs: added ({})", recommended.join(", "))),
+        "{text}"
+    );
+    let config = r.config();
+    let v: Value = serde_json::from_str(&config).unwrap();
+    assert_eq!(v["packs"], serde_json::json!({"use": recommended}));
+    // The written set is the set a run without pack config gets, so the choice is the same.
+    let written = adlc_packs::rule_packs::choice(Some(&config)).unwrap();
+    let default = adlc_packs::rule_packs::choice(None).unwrap();
+    assert_eq!(written.packs, default.packs);
+    assert_eq!(written.source.as_str(), "config");
+    let text = r.success();
+    assert!(text.contains("rule packs: kept"), "{text}");
+    assert_eq!(r.config(), config);
 }
 
 #[test]
@@ -802,6 +824,9 @@ fn refused_config_is_untouched() {
         r#"{"test":{"command":42}}"#,
         r#"{"signing":false}"#,
         r#"{"models":false}"#,
+        r#"{"packs":["accessibility"]}"#,
+        r#"{"packs":{"use":["accessibility","rust-lint","typescript-lint","storybook"]}}"#,
+        r#"{"packs":{"use":["rust-lint","typescript-lint"]}}"#,
     ] {
         let r = Repo::new();
         r.put(".adlc/config.json", original);

@@ -477,6 +477,13 @@ fn check_with_ticket_write(
     {
         return Outcome::Refused(error);
     }
+    // Before approval, each existing test that uses a name in the spec is listed or kept (contract §4).
+    if checked.is_ok()
+        && !is_approval
+        && let Err(error) = crate::affected_tests::check(ctx.top, ctx.run)
+    {
+        return Outcome::Refused(error);
+    }
     // The planner reports each listed link; the owner decides about each unreadable one.
     let link_questions = if checked.is_ok() && !is_approval {
         let spec = std::fs::read_to_string(

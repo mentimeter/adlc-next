@@ -13,6 +13,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod group;
+pub use group::{
+    GROUPS_DIR, TOKEN_ENV as GROUP_TOKEN_ENV, end_recorded as end_recorded_groups,
+    recording_in as recording_groups_in,
+};
+pub(crate) use group::{Record as GroupRecord, spawn as spawn_group};
+
 pub(crate) const LOG_BYTES: usize = 1024 * 1024;
 pub const CARGO_TEST_WRAPPER_ENV: &str = "ADLC_NEXT_CARGO_TEST_WRAPPER";
 pub struct Limits {
@@ -419,11 +426,6 @@ fn execute(
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE");
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        child.process_group(0);
-    }
     let log = limits
         .log
         .as_ref()
@@ -450,7 +452,8 @@ fn execute(
     // Reap those readers before the person's program starts.
     adlc_evidence::reset_request_reads();
     let started = Instant::now();
-    let mut child = child.spawn().map_err(|e| {
+    // A fresh process group, so a kill reaches cargo and its children together.
+    let (mut child, _group) = spawn_group(&mut child).map_err(|e| {
         let message = if wrapped {
             format!("Cannot start the Cargo test wrapper: {e}.")
         } else {

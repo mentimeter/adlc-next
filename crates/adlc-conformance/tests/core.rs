@@ -113,6 +113,8 @@ fn mutation_rebuild_contract(
         200,
         json!({"model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
     )];
+    // The behavior change runs one premortem call after planning.
+    responses.push(Response::json(200, core::premortem_completion()));
     if test_review || not_run_second_opinion {
         responses.extend((0..2).map(|_| Response::json(
             200,
@@ -161,6 +163,8 @@ fn mutation_rebuild_contract(
         scheduling_repo::git(&repo.0, &["commit", "-qm", "Run fields", "--", &folder]);
         planned = ask("done", json!({}));
     }
+    assert_eq!(planned["step"], "premortem", "{planned}");
+    let planned = ask("done", json!({}));
     assert_eq!(planned["step"], "test-first", "{planned}");
     repo.commit(
         "tests/expected.rs",
@@ -314,9 +318,15 @@ fn statements_vectors() {
         &bin,
         "statements",
         "evidence/statements.jsonl",
-        &["expect"],
+        &["expect", "chainTip"],
         |case, reply| {
-            (reply["outcome"] != case.value["expect"]).then(|| "statement outcome differs".into())
+            if reply["outcome"] != case.value["expect"] {
+                return Some("statement outcome differs".into());
+            }
+            case.value
+                .get("chainTip")
+                .is_some_and(|tip| reply["chainTip"] != *tip)
+                .then(|| "chain tip differs".into())
         },
     );
 }
@@ -631,34 +641,50 @@ fn path_rules_tool_before() {
         "tool-before",
         "path-rules/tool-before.jsonl",
         &["expect"],
-        |case, reply| {
-            let want = case.get("expect")["decision"].as_str().unwrap_or("");
-            if reply["decision"].as_str() != Some(want) {
-                return Some(format!("decision should be {want:?}"));
-            }
-            // Contract 7.2 and 8: a denial names a reason and the next action.
-            if want == "deny"
-                && !(core::non_empty_str(&reply["reason"]) && core::non_empty_str(&reply["next"]))
-            {
-                return Some("a denial needs a non-empty reason and next".into());
-            }
-            if let Some(reason) = case.get("expect")["reasonContains"].as_str()
-                && !reply["reason"]
-                    .as_str()
-                    .is_some_and(|text| text.contains(reason))
-            {
-                return Some(format!("reason should contain {reason:?}"));
-            }
-            if let Some(next) = case.get("expect")["nextContains"].as_str()
-                && !reply["next"]
-                    .as_str()
-                    .is_some_and(|text| text.contains(next))
-            {
-                return Some(format!("next should contain {next:?}"));
-            }
-            None
-        },
+        tool_before_check,
     );
+}
+
+#[test]
+fn adapter_claude_code_cwd() {
+    let Some(bin) = core::bin_or_skip("adapter_claude_code_cwd") else {
+        return;
+    };
+    run_area(
+        &bin,
+        "tool-before",
+        "adapter/claude-code-cwd.jsonl",
+        &["expect"],
+        tool_before_check,
+    );
+}
+
+fn tool_before_check(case: &Case, reply: &Value) -> Option<String> {
+    let want = case.get("expect")["decision"].as_str().unwrap_or("");
+    if reply["decision"].as_str() != Some(want) {
+        return Some(format!("decision should be {want:?}"));
+    }
+    // Contract 7.2 and 8: a denial names a reason and the next action.
+    if want == "deny"
+        && !(core::non_empty_str(&reply["reason"]) && core::non_empty_str(&reply["next"]))
+    {
+        return Some("a denial needs a non-empty reason and next".into());
+    }
+    if let Some(reason) = case.get("expect")["reasonContains"].as_str()
+        && !reply["reason"]
+            .as_str()
+            .is_some_and(|text| text.contains(reason))
+    {
+        return Some(format!("reason should contain {reason:?}"));
+    }
+    if let Some(next) = case.get("expect")["nextContains"].as_str()
+        && !reply["next"]
+            .as_str()
+            .is_some_and(|text| text.contains(next))
+    {
+        return Some(format!("next should contain {next:?}"));
+    }
+    None
 }
 
 #[test]

@@ -64,6 +64,10 @@ impl BuilderRun {
             support::signing::approve_signal_plan(&fixture.top, &fixture.run);
             planned = fixture.ask("s", "done", json!({}));
         }
+        if test_first || second_signal {
+            assert_eq!(planned["step"], "premortem", "{planned}");
+            planned = fixture.ask("s", "done", json!({}));
+        }
         assert_eq!(
             planned["step"],
             if test_first { "test-first" } else { "build" },
@@ -128,11 +132,15 @@ impl BuilderRun {
         commit(&top);
         let settings = top.join(".git/settings.json");
         std::fs::write(&settings, r#"{"pullRequest":{"hold":true}}"#).unwrap();
-        let stub = Stub::start(vec![
-            reply(json!({"verdicts":[
-                {"signal":"behavior-change","verdict":if test_first {"add"} else {"none"},"reason":"Synthetic behavior"},
-                {"signal":"unclear-request","verdict":"none","reason":"Clear outcome"}
-            ]})),
+        let mut replies = vec![reply(json!({"verdicts":[
+            {"signal":"behavior-change","verdict":if test_first {"add"} else {"none"},"reason":"Synthetic behavior"},
+            {"signal":"unclear-request","verdict":"none","reason":"Clear outcome"}
+        ]}))];
+        // Behavior and sensitive code each schedule one premortem call after planning.
+        if test_first || second_signal {
+            replies.push(reply(json!({"items": []})));
+        }
+        let stub = Stub::start([replies, vec![
             reply(if !second_signal && !test_first {
                 json!({"verdicts":[{"signal":"behavior-change","verdict":"none","reason":"Synthetic docs"}]})
             } else {
@@ -140,7 +148,7 @@ impl BuilderRun {
             }),
             reply(json!({"findings":[]})),
             reply(json!({"findings":[]})),
-        ]);
+        ]].concat());
         let token = ["synthetic", "fixture", "key"].join("-");
         let serve = Serve::start_with_env(
             Path::new(support::BIN),

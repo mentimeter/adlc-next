@@ -26,6 +26,8 @@ pub enum Ty {
     OneOf(&'static [&'static str]),
     /// Only `null`.
     Null,
+    /// A whole number, zero or more, or `null`.
+    CountOrNull,
 }
 
 /// One field of an object.
@@ -327,6 +329,30 @@ pub const SPECS: &[Spec] = &[
                 None if !missing => Ok(()),
                 _ => Err("a missing check names outcome 1 or 2; an acceptance names none".into()),
             }
+        },
+    },
+    Spec {
+        file: "run-state/spend-line.jsonl",
+        id_prefix: "spend-line.",
+        fields: &[
+            // The role that answers: `premortem` is a judgment check, `judge` is not.
+            req("role", Ty::OneOf(&["judge", "premortem"])),
+            // The model's answer.
+            req("answer", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    // Every key of the spend line, in any order.
+                    req("keys", Ty::StrList),
+                    opt("check", Ty::NonEmptyStr),
+                    // A count, or null for an unusable answer.
+                    opt("items", Ty::CountOrNull),
+                ],
+                "expect",
+            )
         },
     },
     Spec {
@@ -681,6 +707,7 @@ pub const SPECS: &[Spec] = &[
             req("expect", Ty::List),
             opt("config", Ty::Obj),
             opt("refused", Ty::Bool),
+            opt("fixContains", Ty::StrList),
         ],
         check: check_lint,
     },
@@ -846,6 +873,31 @@ pub const SPECS: &[Spec] = &[
         check: |_| Ok(()),
     },
     Spec {
+        file: "packs/test-results.jsonl",
+        id_prefix: "test-results.",
+        fields: &[
+            req("format", Ty::OneOf(&["junit", "tap"])),
+            req("frozen", Ty::StrList),
+            // The lines of the results file. Absent: the command wrote no file.
+            opt("results", Ty::StrList),
+            // `pre-existing`: the file exists before the command runs.
+            // `symlink`: the results path is a symlink to the results.
+            opt("setup", Ty::OneOf(&["pre-existing", "symlink"])),
+            req("expect", Ty::OneOf(&["pass", "refuse"])),
+            // Text that the refusal must contain.
+            opt("reason", Ty::NonEmptyStr),
+        ],
+        check: |v| {
+            if v.get("setup").is_some() && v.get("results").is_none() {
+                return Err("a setup vector needs results".into());
+            }
+            if (v["expect"] == "refuse") != v.get("reason").is_some() {
+                return Err("a refuse vector names its reason, and only a refuse vector".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "evidence/scrub.jsonl",
         id_prefix: "scrub.",
         fields: &[
@@ -868,6 +920,7 @@ pub const SPECS: &[Spec] = &[
             req("statements", Ty::StrList),
             opt("head", Ty::Obj),
             opt("usageFixture", Ty::Obj),
+            opt("chainTip", Ty::OneOf(&["closed", "incomplete"])),
             req(
                 "expect",
                 Ty::OneOf(&[
@@ -912,6 +965,31 @@ pub const SPECS: &[Spec] = &[
                 if v["statements"].as_array().is_none_or(|s| s.len() != 1) {
                     return Err("usageFixture needs exactly one statement".into());
                 }
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "signing/approval-digest.jsonl",
+        id_prefix: "signing.approval-digest.",
+        fields: &[
+            req("schema", Ty::OneOf(&["adlc.approval/2", "adlc.approval/3"])),
+            opt("tests", Ty::Obj),
+            req("expect", Ty::NonEmptyStr),
+        ],
+        check: |v| {
+            let tests = &v["tests"];
+            if !tests.is_null()
+                && (!tests["required"].is_boolean()
+                    || !(tests["skipReason"].is_null() || tests["skipReason"].is_string()))
+            {
+                return Err("tests needs a bool required and a null or string skipReason".into());
+            }
+            if !v["expect"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("sha256:"))
+            {
+                return Err("expect must be a sha256: digest".into());
             }
             Ok(())
         },
@@ -1053,6 +1131,72 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "signals/grants.jsonl",
+        id_prefix: "grants.",
+        fields: &[
+            opt("repository", Ty::Obj),
+            opt("grant", Ty::Obj),
+            opt("gate", Ty::Str),
+            opt("changed", Ty::StrList),
+            opt("binding", Ty::Obj),
+            opt("signature", Ty::Str),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("settles", Ty::OneOf(&["rules", "grant", "person"])),
+                    opt("bound", Ty::Bool),
+                    opt(
+                        "error",
+                        Ty::OneOf(&[
+                            "config-invalid",
+                            "grant-invalid",
+                            "grant-request",
+                            "grant-expired",
+                            "grant-unknown-repository",
+                            "grant-repository",
+                            "grant-key",
+                        ]),
+                    ),
+                ],
+                "expect",
+            )?;
+            let answers = ["error", "settles", "bound"]
+                .iter()
+                .filter(|key| v["expect"].get(**key).is_some())
+                .count();
+            if answers != 1 {
+                return Err("expect exactly one of error, settles or bound".into());
+            }
+            if v["expect"].get("settles").is_some() && v.get("gate").is_none() {
+                return Err("a settles vector needs gate".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "packs/rule-packs.jsonl",
+        id_prefix: "rule-packs.",
+        fields: &[
+            opt("config", Ty::Obj),
+            opt("configText", Ty::Str),
+            opt("shape", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            if v.get("config").is_some() && v.get("configText").is_some() {
+                return Err("set at most one of config and configText".into());
+            }
+            check_rule_pack_result(&v["expect"], "expect")?;
+            match v.get("shape") {
+                Some(shape) => check_rule_pack_result(shape, "shape"),
+                None => Ok(()),
+            }
+        },
+    },
+    Spec {
         file: "signals/approval.jsonl",
         id_prefix: "approval.",
         fields: &[
@@ -1181,9 +1325,21 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             opt("binary", Ty::OneOf(&["missing"])),
             opt("setup", Ty::OneOf(&["open-run", "no-run"])),
+            opt("files", Ty::Obj),
             req("steps", Ty::List),
         ],
         check: check_claude_code,
+    },
+    Spec {
+        file: "adapter/claude-code-cwd.jsonl",
+        id_prefix: "claude-code-cwd.",
+        fields: &[
+            opt("evalFolders", Ty::StrList),
+            req("context", Ty::Obj),
+            req("hook", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: check_claude_code_cwd,
     },
     Spec {
         file: "adapter/binary-missing.jsonl",
@@ -1381,6 +1537,31 @@ const SIGNAL_IDS: &[&str] = &[
     "gate-policy-change",
 ];
 
+/// A rule pack choice: either the active packs or a refusal.
+fn check_rule_pack_result(value: &Value, what: &str) -> Result<(), String> {
+    check_fields(
+        value,
+        &[
+            opt("source", Ty::OneOf(&["recommended", "config"])),
+            opt("packs", Ty::StrList),
+            opt("off", Ty::StrList),
+            opt("evidence", Ty::StrList),
+            opt("refused", Ty::NonEmptyStr),
+        ],
+        what,
+    )?;
+    let refused = value.get("refused").is_some();
+    let chosen = ["source", "packs", "off"]
+        .iter()
+        .all(|key| value.get(*key).is_some());
+    if refused == chosen || (refused && value.get("evidence").is_some()) {
+        return Err(format!(
+            "{what} needs either refused or source, packs and off"
+        ));
+    }
+    Ok(())
+}
+
 fn check_signal_ids(value: &Value) -> Result<(), String> {
     let ids = value.as_array().ok_or("signal ids must be a list")?;
     if ids
@@ -1504,6 +1685,7 @@ fn check_type(value: &Value, ty: Ty) -> Result<(), String> {
         Ty::NonEmptyStr => value.as_str().is_some_and(|s| !s.is_empty()),
         Ty::Bool => value.is_boolean(),
         Ty::Count => value.as_u64().is_some(),
+        Ty::CountOrNull => value.is_null() || value.as_u64().is_some(),
         Ty::Obj => value.is_object(),
         Ty::List => value.is_array(),
         Ty::LintText => {
@@ -1569,6 +1751,7 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
             req("harness", Ty::NonEmptyStr),
             opt("eval", Ty::Bool),
             opt("testConfigRepair", Ty::Bool),
+            opt("restore", Ty::Obj),
             opt("existingTests", Ty::Obj),
             req("step", Ty::NonEmptyStr),
             req("root", Ty::NonEmptyStr),
@@ -1578,6 +1761,18 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
         ],
         "context",
     )?;
+    if let Some(restore) = v["context"].get("restore") {
+        check_fields(
+            restore,
+            &[
+                req("source", Ty::NonEmptyStr),
+                req("paths", Ty::StrList),
+                req("add", Ty::StrList),
+                req("commit", Ty::StrList),
+            ],
+            "context.restore",
+        )?;
+    }
     if let Some(tests) = v["context"].get("existingTests") {
         check_fields(
             tests,
@@ -1772,6 +1967,7 @@ fn check_test_repo(v: &Value) -> Result<(), String> {
                     opt("survivorsMin", Ty::Count),
                     opt("survivorsMax", Ty::Count),
                     opt("unviableMin", Ty::Count),
+                    opt("syntaxCheckRecorded", Ty::Bool),
                     opt("killedMin", Ty::Count),
                     opt("invalidBelowPercent", Ty::Count),
                     opt("linesWithinChanged", Ty::Bool),
@@ -1812,12 +2008,29 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
     if v.get("setup").is_some() != v.get("binary").is_some() {
         return Err("setup goes with binary: missing, and only with it".into());
     }
+    for (path, text) in v["files"].as_object().into_iter().flatten() {
+        if !text.is_string()
+            || path.is_empty()
+            || path.starts_with('/')
+            || path.split('/').any(|part| part == "..")
+        {
+            return Err(format!(
+                "files: {path:?} must be a relative path inside the scratch folder, with text"
+            ));
+        }
+    }
     let steps = v["steps"].as_array().map(Vec::as_slice).unwrap_or_default();
     if steps.is_empty() {
         return Err("steps must hold at least one step".into());
     }
     for (index, step) in steps.iter().enumerate() {
         let what = format!("steps[{index}]");
+        if step["env"]
+            .as_object()
+            .is_some_and(|env| env.values().any(|value| !value.is_string()))
+        {
+            return Err(format!("{what}.env: every value must be text"));
+        }
         if step.get("hook").is_some() {
             check_fields(
                 step,
@@ -1827,6 +2040,7 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
                         Ty::OneOf(&["session-start", "pre-tool-use", "stop"]),
                     ),
                     req("input", Ty::Obj),
+                    opt("env", Ty::Obj),
                     req("expect", Ty::Obj),
                 ],
                 &what,
@@ -1850,6 +2064,7 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
                     req("cli", Ty::StrList),
                     req("session", Ty::NonEmptyStr),
                     opt("claude", Ty::Bool),
+                    opt("env", Ty::Obj),
                     req("expect", Ty::Obj),
                 ],
                 &what,
@@ -1862,6 +2077,28 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A `tool-before` vector whose call is a Claude Code `PreToolUse` hook input.
+fn check_claude_code_cwd(v: &Value) -> Result<(), String> {
+    // `cwd` may hold any value: the vectors pin how the core treats each kind.
+    let mut hook = v["hook"].clone();
+    if let Some(object) = hook.as_object_mut() {
+        object.remove("cwd");
+    }
+    check_fields(
+        &hook,
+        &[
+            req("session_id", Ty::NonEmptyStr),
+            req("hook_event_name", Ty::OneOf(&["PreToolUse"])),
+            req("tool_name", Ty::NonEmptyStr),
+            req("tool_input", Ty::Obj),
+        ],
+        "hook",
+    )?;
+    let mut as_request = v.clone();
+    as_request["request"] = serde_json::json!({"tool": "hook", "args": {}});
+    check_tool_before(&as_request)
 }
 
 fn check_serve(v: &Value) -> Result<(), String> {
@@ -1914,6 +2151,8 @@ fn check_serve(v: &Value) -> Result<(), String> {
                     },
                 ),
                 opt("textNonEmpty", Ty::Bool),
+                opt("textIncludes", Ty::StrList),
+                opt("absent", Ty::StrList),
                 opt("refusal", Ty::Bool),
                 opt("nextIncludes", Ty::StrList),
                 opt("idNull", Ty::Bool),
@@ -1994,6 +2233,15 @@ mod tests {
         let mut bad_config = base;
         bad_config["config"] = serde_json::json!("not an object");
         assert!(super::check_vector(file, &bad_config).is_err());
+    }
+
+    #[test]
+    fn lint_vectors_accept_a_fix_text_list_only() {
+        let file = "lint/synthetic.jsonl";
+        let mut vector = serde_json::json!({"id":"lint.fix","section":"11.3","issue":182,"for":"sample-call","file":"src/x.txt","text":"BAD","changed":null,"expect":[{"rule":"sample-call","line":1}],"fixContains":["Use checked input."]});
+        super::check_vector(file, &vector).unwrap();
+        vector["fixContains"] = serde_json::json!("Use checked input.");
+        assert!(super::check_vector(file, &vector).is_err());
     }
 
     #[test]

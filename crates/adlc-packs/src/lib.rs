@@ -8,8 +8,10 @@ pub mod config;
 pub mod freeze;
 pub mod manifest;
 pub mod review_rerun;
+pub mod rule_packs;
 pub mod static_commands;
 pub mod steps;
+pub mod test_results;
 pub mod test_targets;
 pub mod trace;
 

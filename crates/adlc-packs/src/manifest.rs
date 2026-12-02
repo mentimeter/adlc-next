@@ -36,6 +36,9 @@ pub struct Setup {
     /// The file that marks a package folder. `syntaxCheck` resolves `tools` from
     /// the nearest package of each file when it is set.
     pub package_file: Option<String>,
+    /// The folder next to `package_file` where the package's dependencies are
+    /// installed. Base-proof exports get a copy of it from the checkout.
+    pub dependencies: Option<String>,
 }
 #[derive(Debug, Clone)]
 pub(crate) struct RelatedForm {
@@ -92,26 +95,8 @@ impl Pack {
     }
     /// Returns the matching marker and its byte offset in `text`.
     pub fn find_test_focus_skip_marker(&self, text: &str) -> Option<(&str, usize)> {
-        self.test_focus_skip_markers.iter().find_map(|marker| {
-            let first = marker.chars().next()?;
-            let starts_identifier = is_identifier_char(first);
-            let ends_identifier = marker.chars().next_back().is_some_and(is_identifier_char);
-            text.match_indices(first).find_map(|(start, _)| {
-                let after = text[start..].strip_prefix(marker.as_str())?;
-                let at_boundary = (!starts_identifier
-                    || !text[..start]
-                        .chars()
-                        .next_back()
-                        .is_some_and(is_identifier_char))
-                    && (!ends_identifier || !after.chars().next().is_some_and(is_identifier_char));
-                at_boundary.then_some((marker.as_str(), start))
-            })
-        })
+        adlc_paths::focus_markers::find(text, &self.test_focus_skip_markers)
     }
-}
-
-fn is_identifier_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '$')
 }
 
 pub const PACK_SCHEMA: &str = include_str!("../schema/adlc.pack-1.schema.json");
@@ -351,6 +336,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         missing: strings(&setup["missing"]),
         fix: setup["fix"].as_str().unwrap().to_owned(),
         package_file: setup["packageFile"].as_str().map(String::from),
+        dependencies: setup["dependencies"].as_str().map(String::from),
     });
     if let Some(setup) = &setup
         && setup.tools.iter().any(|tool| {
@@ -368,6 +354,20 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         return Err(error(
             "/setup/packageFile must be a plain file name, such as package.json.".into(),
         ));
+    }
+    if let Some(setup) = &setup
+        && let Some(folder) = &setup.dependencies
+    {
+        if folder.contains(['/', '\\', ':']) || matches!(folder.as_str(), "" | "." | "..") {
+            return Err(error(
+                "/setup/dependencies must be a plain folder name.".into(),
+            ));
+        }
+        if setup.package_file.is_none() {
+            return Err(error(
+                "/setup/dependencies needs /setup/packageFile, the file that marks the package folder.".into(),
+            ));
+        }
     }
     Ok(Pack {
         id: source.into(),
