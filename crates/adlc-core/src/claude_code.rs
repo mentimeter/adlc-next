@@ -262,6 +262,9 @@ fn sessions(input: &Value) -> Option<(String, Option<String>)> {
 }
 
 /// Handles one hook. `handle` answers one core request, as `serve` would.
+/// The largest hook input the core judges, in bytes. Judging costs time per byte.
+pub const MAX_HOOK_INPUT: usize = 1024 * 1024;
+
 pub fn hook(
     event: &str,
     stdin: &str,
@@ -281,6 +284,15 @@ pub fn hook(
         };
     };
     let guard = event == "pre-tool-use";
+    if stdin.len() > MAX_HOOK_INPUT {
+        let reason = "The hook input is over the 1 MiB cap.";
+        let next = "Use a smaller tool input, such as a shorter command or a file write in parts.";
+        return if guard {
+            HookOutput::deny(reason, next)
+        } else {
+            HookOutput::notice(format!("{reason} {next}"))
+        };
+    }
     let input = match serde_json::from_str::<Value>(stdin) {
         Ok(input) if input.is_object() => input,
         _ => {
@@ -815,6 +827,22 @@ mod tests {
 
     fn stdout(output: &HookOutput) -> Value {
         serde_json::from_str(output.stdout.as_deref().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn input_over_the_cap_is_denied_before_parsing() {
+        let big = format!(r#"{{"x":"{}"}}"#, "a".repeat(MAX_HOOK_INPUT));
+        let output = hook("pre-tool-use", &big, &mut |_| panic!("judged"), None);
+        let out = stdout(&output);
+        assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert!(
+            out["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap()
+                .contains("1 MiB cap")
+        );
+        let output = hook("stop", &big, &mut |_| panic!("judged"), None);
+        assert_eq!(output.code, 1);
     }
 
     #[test]
