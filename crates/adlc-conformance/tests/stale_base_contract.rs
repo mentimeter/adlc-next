@@ -23,3 +23,28 @@ fn publication_contract_states_the_stale_base_check_at_start() {
         assert!(section.contains(text), "§9.3 must say {text}");
     }
 }
+
+#[test]
+fn publication_contract_states_the_run_branch_base_refusal_at_start() {
+    let contract = fs::read_to_string(vectors::repo_root().join("docs/contract.md")).unwrap();
+    let start = contract
+        .find("#### A run base that is the run branch")
+        .expect("contract has the run branch base subsection");
+    let end = contract[start..]
+        .find("#### The run branch\n")
+        .map(|at| start + at)
+        .expect("subsection ends before the run branch subsection");
+    let section = contract[start..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for text in [
+        "`start` refuses with `base-is-run-branch`.",
+        "`git remote set-branches origin '*'`, `git fetch origin` and `git remote set-head origin --auto`, then `start` again.",
+        "A clone that tracks every branch is not refused",
+        "In a shallow clone, the fetch is `git fetch --unshallow origin`.",
+        "`git fetch --unshallow origin` alone does not fix this refusal.",
+    ] {
+        assert!(section.contains(text), "the subsection must say {text}");
+    }
+}

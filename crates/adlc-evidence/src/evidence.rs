@@ -1489,7 +1489,7 @@ fn push_probe(
         Err(_) => "origin refused deleting it".to_owned(),
     };
     Ok(PublicationProbe::Left(format!(
-        "Origin kept the probe ref {probe}: {left}. Ask a maintainer to delete it, or run `git push origin :{probe}`."
+        "Origin kept the probe ref {probe}: {left}. The ref stays and is harmless: it is one commit, the next probe reuses it, and no run reads it. No action is needed."
     )))
 }
 

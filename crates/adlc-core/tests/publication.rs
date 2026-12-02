@@ -763,3 +763,85 @@ fn start_refuses_a_run_branch_inside_the_branch_mirror() {
         "{reply}"
     );
 }
+
+/// A real `git clone --depth 1 --branch feature` of a bare origin.
+fn single_branch_clone() -> (Repo, Repo) {
+    let source = signal_start_repo();
+    let remote = source.bare();
+    git(&source.0, &["push", "--quiet", "origin", "main"]);
+    git(&source.0, &["checkout", "--quiet", "-b", "feature"]);
+    source.commit("feature.txt", "synthetic feature\n");
+    git(&source.0, &["push", "--quiet", "origin", "feature"]);
+    let clone = Repo(source.0.join(".git/single-branch-clone"));
+    git(
+        &source.0,
+        &[
+            "clone",
+            "--quiet",
+            "--no-local",
+            "--depth",
+            "1",
+            "--branch",
+            "feature",
+            remote.to_str().unwrap(),
+            clone.0.to_str().unwrap(),
+        ],
+    );
+    for (key, value) in [
+        ("user.name", "Test Author"),
+        ("user.email", "author@example.org"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(&clone.0, &["config", key, value]);
+    }
+    (source, clone)
+}
+
+#[test]
+fn start_refuses_a_base_that_is_the_run_branch_in_a_single_branch_shallow_clone() {
+    let (_source, clone) = single_branch_clone();
+    assert_eq!(
+        git(&clone.0, &["rev-parse", "--is-shallow-repository"]),
+        "true"
+    );
+    // Some clone setups, for example a tool that runs `git remote set-head`, leave
+    // `origin/HEAD` on the cloned branch. Plain git 2.43 sets no `origin/HEAD` here.
+    git(&clone.0, &["remote", "set-head", "origin", "feature"]);
+    assert_eq!(
+        git(&clone.0, &["symbolic-ref", "refs/remotes/origin/HEAD"]),
+        "refs/remotes/origin/feature"
+    );
+    let engine = Engine::new(clone.0.clone(), adlc_core::steps::signals_fixture());
+    let reply = call(&engine, "start");
+    assert_eq!(reply["refusal"]["code"], "base-is-run-branch", "{reply}");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(
+        next.starts_with("Run `git remote set-branches origin '*'`, `git fetch origin`"),
+        "{reply}"
+    );
+    assert!(reply.get("step").is_none(), "{reply}");
+
+    // The named next action fixes the clone.
+    git(&clone.0, &["remote", "set-branches", "origin", "*"]);
+    git(&clone.0, &["fetch", "--quiet", "--unshallow", "origin"]);
+    git(&clone.0, &["remote", "set-head", "origin", "--auto"]);
+    let reply = call(&engine, "start");
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
+fn start_keeps_a_default_branch_that_is_the_run_branch_in_a_full_clone() {
+    let repo = signal_start_repo();
+    let remote = repo.bare();
+    git(&repo.0, &["push", "--quiet", "origin", "main"]);
+    git(&repo.0, &["fetch", "--quiet", "origin"]);
+    git(&repo.0, &["remote", "set-head", "origin", "main"]);
+    assert!(
+        git(&repo.0, &["config", "--get-all", "remote.origin.fetch"]).contains('*'),
+        "{}",
+        remote.display()
+    );
+    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let reply = call(&engine, "start");
+    assert_eq!(reply["ok"], true, "{reply}");
+}
