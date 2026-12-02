@@ -176,6 +176,9 @@ pub(crate) struct Record {
     bytes: Vec<u8>,
 }
 impl Record {
+    pub(crate) fn files(&self) -> &[FrozenFile] {
+        &self.frozen.files
+    }
     pub(crate) fn load(run_dir: &Path) -> Result<Self, PackError> {
         let bytes = std::fs::read(run_dir.join("frozen.json"))
             .map_err(|e| error(format!("Cannot read required frozen.json: {e}.")))?;
