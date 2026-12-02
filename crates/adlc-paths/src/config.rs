@@ -40,6 +40,29 @@ pub fn normalize_skip_text(text: &str) -> String {
         .collect()
 }
 
+/// The feedback rounds a run may take when `pullRequest.feedbackRounds` is absent.
+pub const FEEDBACK_ROUNDS_DEFAULT: u8 = 5;
+/// The most feedback rounds that `pullRequest.feedbackRounds` may allow.
+pub const FEEDBACK_ROUNDS_MAX: u8 = 20;
+
+/// `pullRequest.feedbackRounds`: how many feedback rounds one run may take.
+pub fn pull_request_feedback_rounds(config: &Value) -> Result<u8, ConfigError> {
+    // The section's other keys and its shape are checked with the skip tokens.
+    pull_request_skip_tokens(config)?;
+    match config.get("pullRequest").and_then(|section| section.get("feedbackRounds")) {
+        None => Ok(FEEDBACK_ROUNDS_DEFAULT),
+        Some(value) => value
+            .as_u64()
+            .filter(|n| (1..=u64::from(FEEDBACK_ROUNDS_MAX)).contains(n))
+            .map(|n| n as u8)
+            .ok_or_else(|| {
+                error(format!(
+                    "{FILE}: set pullRequest.feedbackRounds to an integer from 1 to {FEEDBACK_ROUNDS_MAX}, or remove it."
+                ))
+            }),
+    }
+}
+
 pub fn pull_request_skip_tokens(config: &Value) -> Result<Vec<String>, ConfigError> {
     let Some(section) = config.get("pullRequest") else {
         return Ok(Vec::new());
@@ -51,9 +74,12 @@ pub fn pull_request_skip_tokens(config: &Value) -> Result<Vec<String>, ConfigErr
     })?;
     let mut tokens = Vec::new();
     for (key, value) in fields {
+        if key == "feedbackRounds" {
+            continue;
+        }
         if key != "skipTokens" {
             return Err(error(format!(
-                "{FILE}: unknown key pullRequest.{key}. Remove it; use only skipTokens."
+                "{FILE}: unknown key pullRequest.{key}. Remove it; use only skipTokens and feedbackRounds."
             )));
         }
         let invalid = || {

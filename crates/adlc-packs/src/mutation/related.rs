@@ -190,6 +190,30 @@ pub(crate) struct Planned {
     pub command: String,
     pub require_test: bool,
     pub same_build: Vec<SameBuild>,
+    /// The rendered words before the form's arguments, and the form's recheck, when it has one.
+    pub recheck: Option<(Vec<String>, manifest::RecheckForm)>,
+}
+
+impl Planned {
+    /// The command that runs `file` alone, after the same words as the related command.
+    /// A name that could read as an option, or a project without a project form, gives none.
+    pub(crate) fn recheck_command(&self, file: &adlc_mutator::TestFile) -> Option<String> {
+        let (prefix, form) = self.recheck.as_ref()?;
+        if file.file.starts_with('-') || file.project.as_deref().is_some_and(|p| p.starts_with('-'))
+        {
+            return None;
+        }
+        let mut command = prefix.clone();
+        for word in &form.args {
+            command.push(literal(if word == "{file}" { &file.file } else { word })?);
+        }
+        if let Some(project) = &file.project {
+            for word in form.project.as_ref()? {
+                command.push(literal(if word == "{project}" { project } else { word })?);
+            }
+        }
+        Some(command.join(" "))
+    }
 }
 
 /// One pair of commands whose outputs must agree, with the lines that both ignore.
@@ -262,6 +286,7 @@ pub(crate) fn planned(
                     command: render(&rule.args)?,
                     require_test: rule.require_test,
                     same_build,
+                    recheck: rule.recheck.clone().map(|form| (prefix.clone(), form)),
                 },
             ))
         })
@@ -273,7 +298,7 @@ pub(crate) struct Baselines<'a> {
     pub records: &'a mut serde_json::Map<String, Value>,
 }
 
-fn passed(record: &Value, key: &str, command: &str) -> bool {
+pub(crate) fn passed(record: &Value, key: &str, command: &str) -> bool {
     record["passed"] == true
         && record["key"] == key
         && record["command"] == command
@@ -281,6 +306,9 @@ fn passed(record: &Value, key: &str, command: &str) -> bool {
 }
 
 pub(crate) fn verified_kill(result: &Value, mutant: &Value) -> bool {
+    if mutant["tests"] == "recheck" && mutant["outcome"] == "killed" && mutant["carried"] != true {
+        return super::incremental::verified_recheck(result, mutant);
+    }
     // A carried kill was established under its source key, not this one.
     mutant["outcome"] != "killed"
         || mutant["tests"] != "related"
@@ -339,6 +367,7 @@ fn same_build(top: &Path, same: &SameBuild, deadline: Instant, outputs: &mut Out
         .is_some_and(|(selected, related)| !related.is_empty() && related.is_subset(&selected))
 }
 
+/// The related command for each file whose related baseline passed.
 pub(crate) fn prepare(
     top: &Path,
     packs: &[Pack],
@@ -346,8 +375,22 @@ pub(crate) fn prepare(
     mutants: &[Mutant],
     deadline: Instant,
     baselines: Baselines<'_>,
-    mut verify: impl FnMut() -> Result<(), PackError>,
+    verify: impl FnMut() -> Result<(), PackError>,
 ) -> Result<BTreeMap<String, String>, PackError> {
+    prepare_plans(top, packs, selected, mutants, deadline, baselines, verify)
+        .map(|prepared| prepared.related)
+}
+
+/// As `prepare`, and also the plan of every candidate file.
+pub(crate) fn prepare_plans(
+    top: &Path,
+    packs: &[Pack],
+    selected: &str,
+    mutants: &[Mutant],
+    deadline: Instant,
+    baselines: Baselines<'_>,
+    mut verify: impl FnMut() -> Result<(), PackError>,
+) -> Result<Prepared, PackError> {
     let candidates = planned(top, packs, selected, mutants);
     // Commands that serve more than one file need the strongest requirement.
     let require_test: BTreeSet<_> = candidates
@@ -399,7 +442,7 @@ pub(crate) fn prepare(
                 record["key"] = json!(baselines.key);
                 record["command"] = json!(command);
                 // The files the run itself reported, when its whole report can be read.
-                // Provenance only: no outcome depends on it.
+                // A recheck may run only a file listed here.
                 if let Some(files) = ran
                     .as_ref()
                     .and_then(|ran| test_report::executed_files(&ran.tail))
@@ -417,5 +460,14 @@ pub(crate) fn prepare(
             related.insert(file.clone(), command.clone());
         }
     }
-    Ok(related)
+    Ok(Prepared {
+        related,
+        plans: candidates,
+    })
+}
+
+/// The related command for each file whose baseline passed, and the plan of every candidate file.
+pub(crate) struct Prepared {
+    pub related: BTreeMap<String, String>,
+    pub plans: BTreeMap<String, Planned>,
 }

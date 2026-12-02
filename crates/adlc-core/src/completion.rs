@@ -472,7 +472,7 @@ mod tests {
         assert!(found.contains(&"start".to_string()));
         assert!(found.contains(&"completion".to_string()));
         assert!(!found.iter().any(|word| word.starts_with("__")));
-        assert_eq!(complete(&["st"]), ["start", "status", "stop"]);
+        assert_eq!(complete(&["st"]), ["start", "status", "stop", "stats"]);
         assert_eq!(complete(&["--r"]), ["--run"]);
     }
 

@@ -47,6 +47,8 @@ libc = "0.2"
 signal-hook = "0.3"
 
 [dev-dependencies]
+# Synthetic PNG files for the visual-check scenarios; the same pinned version as adlc-evidence.
+png = "=0.18.1"
 adlc-evidence = { path = "../adlc-evidence", features = ["test-trace"] }
 # Enable fixture step tables for tests, not normal builds.
 adlc-core = { path = ".", features = ["fixture-tables"] }

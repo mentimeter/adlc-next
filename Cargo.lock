@@ -37,6 +37,7 @@ dependencies = [
  "adlc-ticket",
  "jiff",
  "libc",
+ "png",
  "serde",
  "serde_json",
  "sha2 0.11.3",

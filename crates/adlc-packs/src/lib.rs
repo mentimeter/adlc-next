@@ -19,6 +19,7 @@ pub mod test_modules;
 pub mod test_results;
 pub mod test_targets;
 pub mod trace;
+pub mod visual_capture;
 pub mod visual_check;
 
 /// The identity of this build, for cache keys: the crate version plus the

@@ -357,6 +357,67 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "run-state/stats.jsonl",
+        id_prefix: "stats.",
+        fields: &[
+            // The spend files of the runs, in order: each is a list of lines, as text.
+            req("runs", Ty::List),
+            // `rows` for a tally, or `bad` for a refusal.
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for run in v["runs"].as_array().into_iter().flatten() {
+                let lines = run.as_array().ok_or("each run is a list of lines")?;
+                if !lines.iter().all(Value::is_string) {
+                    return Err("each spend line is a string".into());
+                }
+            }
+            check_fields(
+                &v["expect"],
+                &[
+                    // One row per check id, sorted by id.
+                    opt("rows", Ty::List),
+                    // The run, from 1, and its line, from 1, that refuses.
+                    opt("bad", Ty::Obj),
+                ],
+                "expect",
+            )?;
+            match (v["expect"].get("rows"), v["expect"].get("bad")) {
+                (Some(rows), None) => {
+                    for row in rows.as_array().into_iter().flatten() {
+                        // A cost is a number, which no field type holds: check it apart.
+                        let mut rest = row.clone();
+                        let cost = rest.as_object_mut().and_then(|o| o.remove("costUsd"));
+                        if !cost.and_then(|n| n.as_f64()).is_some_and(|n| n >= 0.0) {
+                            return Err(
+                                "expect.rows[].costUsd must be a number, zero or more".into()
+                            );
+                        }
+                        check_fields(
+                            &rest,
+                            &[
+                                req("check", Ty::NonEmptyStr),
+                                req("runs", Ty::Count),
+                                req("calls", Ty::Count),
+                                req("costComplete", Ty::Bool),
+                                req("items", Ty::Count),
+                                req("unusable", Ty::Count),
+                            ],
+                            "expect.rows[]",
+                        )?;
+                    }
+                    Ok(())
+                }
+                (None, Some(bad)) => check_fields(
+                    bad,
+                    &[req("run", Ty::Count), req("line", Ty::Count)],
+                    "expect.bad",
+                ),
+                _ => Err("expect holds rows or bad, not both".into()),
+            }
+        },
+    },
+    Spec {
         file: "run-state/decision-record.jsonl",
         id_prefix: "decision-record.",
         fields: &[
@@ -696,6 +757,32 @@ pub const SPECS: &[Spec] = &[
                     opt("omitted", Ty::Count),
                     opt("items", Ty::Obj),
                     opt("error", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            if v["expect"].get("error").is_some() == v["expect"].get("ids").is_some() {
+                return Err("expect needs exactly one of ids and error".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "feedback/reopen.jsonl",
+        id_prefix: "feedback.reopen.",
+        fields: &[
+            req("listing", Ty::Obj),
+            req("pick", Ty::StrList),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_type(&v["listing"]["items"], Ty::List)?;
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("ids", Ty::StrList),
+                    opt("items", Ty::Obj),
+                    opt("error", Ty::NonEmptyStr),
+                    opt("messageExcludes", Ty::NonEmptyStr),
                 ],
                 "expect",
             )?;
@@ -1301,6 +1388,7 @@ pub const SPECS: &[Spec] = &[
                     "bad-result",
                     "mixed-eval-chain",
                     "bad-waiver",
+                    "bad-feedback-round",
                 ]),
             ),
         ],
@@ -1796,6 +1884,8 @@ pub const SPECS: &[Spec] = &[
             opt("head", Ty::List),
             opt("tolerance", Ty::Obj),
             opt("masks", Ty::List),
+            // compare: retakes of each side; the default is the longer side.
+            opt("retakes", Ty::Count),
             // ladder: packs.visual-check, whether the storybook pack is on, and the tree.
             opt("settings", Ty::Obj),
             opt("storybook", Ty::Bool),
@@ -2932,7 +3022,7 @@ fn check_visual_image(image: &Value) -> Result<(), String> {
 
 fn check_visual_check_vector(v: &Value) -> Result<(), String> {
     let has = |name: &str| v.get(name).is_some();
-    let compare: &[&str] = &["base", "head", "tolerance", "masks"];
+    let compare: &[&str] = &["base", "head", "tolerance", "masks", "retakes"];
     let ladder: &[&str] = &["settings", "storybook", "files", "changed", "working"];
     let (own, other) = if v["kind"] == "compare" {
         (compare, ladder)

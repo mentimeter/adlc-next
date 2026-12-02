@@ -1322,6 +1322,30 @@ pub fn grant_round_kind(dir: &Path, kind: Kind, granted: usize) -> Result<bool> 
     state::save_kind(dir, &state, kind)?;
     Ok(true)
 }
+/// A person's feedback round grants a passed step one more round, so the round's
+/// new diff gets its own review instead of an owner handover at the rounds limit.
+/// Returns whether the limit was raised.
+pub fn grant_feedback_round(dir: &Path, kind: Kind) -> Result<bool> {
+    let Some(mut state) = state::load_kind(dir, kind)? else {
+        return Ok(false);
+    };
+    if state.phase != Phase::Passed {
+        return Ok(false);
+    }
+    let Some(limit) = state.round.checked_add(1) else {
+        return Err(format!(
+            "{} cannot grant more rounds. Start a new run for the change that the feedback asks for.",
+            kind.title()
+        ));
+    };
+    if state.limit >= limit {
+        return Ok(false);
+    }
+    state.limit = limit;
+    state::save_kind(dir, &state, kind)?;
+    Ok(true)
+}
+
 /// An owner's answer to an owner handover, other than `another round` or `stop`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnerDecision {

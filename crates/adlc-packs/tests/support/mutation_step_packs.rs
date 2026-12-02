@@ -11,6 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "mutation_recheck_steps.rs"]
+mod recheck_steps;
+
 const RUN: &str = "T-00000000000000000000000000";
 const PLAIN: &str = r#"{"schema":"adlc.pack/1","id":"plain","files":["**/*.unit"],"testFiles":["tests/**"],"test":{"command":null,"results":null},"staticChecks":[],"grammars":[{"files":["**/*.other"],"wasm":"syntax.wasm"}],"rules":"rules.json"}"#;
 

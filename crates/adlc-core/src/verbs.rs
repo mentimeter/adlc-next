@@ -244,6 +244,14 @@ pub const VERBS: &[Verb] = &[
         help: "  feedback [--run ID]     list CI failures, review comments and bot findings on the run's pull request, with reply drafts",
     },
     Verb {
+        name: "reopen",
+        aliases: &[],
+        flags: &[valued("--run", Values::Runs)],
+        args: &[],
+        help: "  reopen [--run ID] ITEM...
+                          reopen a finished run to address feedback items, in a person's terminal",
+    },
+    Verb {
         name: "learn",
         aliases: &[],
         flags: &[
@@ -256,6 +264,13 @@ pub const VERBS: &[Verb] = &[
                           count recurring finding fingerprints in merged, certified runs (read-only)
   learn propose [--days N] [--runs N] [--open-pr]
                           propose review rules and agent notes from approved runs; a dry run unless --open-pr",
+    },
+    Verb {
+        name: "stats",
+        aliases: &[],
+        flags: &[flag("--json")],
+        args: &[],
+        help: "  stats [--json]          show cost and items raised per judgment check in this repository's runs (read-only)",
     },
     Verb {
         name: "verify",

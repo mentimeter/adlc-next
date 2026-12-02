@@ -274,10 +274,12 @@ pub struct Shot {
     pub head: Vec<String>,
 }
 
-/// Compare every capture. `masks` gives the masks of a shot by name. The shots come back
-/// sorted by name.
+/// Compare every capture of `retakes` retakes per side. `masks` gives the masks of a shot by
+/// name. A shot that only some retakes of a side hold is `flaky`. The shots come back sorted
+/// by name.
 pub fn compare(
     captures: &[Capture],
+    retakes: usize,
     tolerance: Tolerance,
     masks: impl Fn(&str) -> Vec<Mask>,
 ) -> Result<Vec<Shot>, Error> {
@@ -305,12 +307,22 @@ pub fn compare(
                 .map(|b| format!("sha256:{}", crate::sha::hex(b)))
                 .collect()
         };
-        let (outcome, changed_pixels) = compare_shot(
+        if capture.base.len().max(capture.head.len()) > retakes {
+            return Err(shot_error(format!(
+                "Shot `{}` has more images than the {retakes} retakes.",
+                capture.name
+            )));
+        }
+        let (mut outcome, changed_pixels) = compare_shot(
             &decode(&capture.base)?,
             &decode(&capture.head)?,
             tolerance,
             &masks(&capture.name),
         );
+        let partial = |side: &[Vec<u8>]| !side.is_empty() && side.len() != retakes;
+        if partial(&capture.base) || partial(&capture.head) {
+            outcome = ShotOutcome::Flaky;
+        }
         shots.push(Shot {
             name: capture.name.clone(),
             outcome,
@@ -381,8 +393,11 @@ impl VisualEvidence {
             Some("its shots are not sorted and unique")
         } else if self.shots.iter().any(|shot| {
             !valid_shot_name(&shot.name)
-                || ![0, retakes].contains(&shot.base.len())
-                || ![0, retakes].contains(&shot.head.len())
+                || shot.base.len() > retakes
+                || shot.head.len() > retakes
+                || (shot.outcome != ShotOutcome::Flaky
+                    && (![0, retakes].contains(&shot.base.len())
+                        || ![0, retakes].contains(&shot.head.len())))
                 || shot.base.len() + shot.head.len() == 0
                 || !shot.base.iter().chain(&shot.head).all(digest)
         }) {
@@ -462,6 +477,14 @@ pub fn store_record(
         name: VISUAL_EVIDENCE.into(),
         digest: entry.digest,
     })
+}
+
+/// The commit at the tip of the run's evidence ref, when the ref exists. A link that names
+/// it stays valid: later commits of the ref keep every earlier file.
+pub fn evidence_commit(repo: &Path, ticket: &str) -> Result<Option<String>, Error> {
+    let reference =
+        crate::git::reference(&format!("evidence/{}", crate::sha::shard(ticket)), ticket)?;
+    crate::git::resolve(repo, &reference)
 }
 
 /// The web link of one stored image, for the pull request description.

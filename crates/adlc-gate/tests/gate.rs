@@ -2398,6 +2398,16 @@ fn visual_check_statements_are_accepted_but_never_required() {
     });
     let r = f.report(Mode::Enforce);
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+
+    // A stable difference is a finding for the reviewer and the owner, not a gate failure.
+    let f = Fixture::standard();
+    f.chain_steps(&steps, true, |_, st| {
+        if st.predicate.step == "visual-check" {
+            st.predicate.result = StepResult::NeedsAttention;
+        }
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
 }
 
 #[test]

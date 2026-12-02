@@ -1,0 +1,226 @@
+//! Rechecking an earlier kill with its killing file alone, after a review fix.
+//!
+//! A recheck stands in for the full command only when the evidence of this call proves both:
+//! the related command on the unmutated tree runs the killing file, and that file alone passes
+//! on the unmutated tree. Anything else runs the full command.
+use super::*;
+use adlc_mutator::TestFile;
+use serde_json::Map;
+
+/// What identifies a mutant across a review fix, without its line number.
+type MatchKey = (String, String, String, String, u64, String);
+
+fn key_of(mutant: &Mutant) -> Option<MatchKey> {
+    (!mutant.line_sha256.is_empty()).then(|| {
+        (
+            mutant.file.clone(),
+            mutant.rule.clone(),
+            mutant.original.clone(),
+            mutant.replacement.clone(),
+            mutant.column as u64,
+            mutant.line_sha256.clone(),
+        )
+    })
+}
+
+fn key_of_saved(mutant: &Value) -> Option<MatchKey> {
+    let text = |name: &str| mutant[name].as_str().map(str::to_owned);
+    Some((
+        text("file")?,
+        text("rule")?,
+        text("original")?,
+        text("replacement")?,
+        mutant["column"].as_u64()?,
+        text("lineSha256").filter(|hash| !hash.is_empty())?,
+    ))
+}
+
+/// True when the saved result of an earlier key can give hints for this one: the same
+/// schema, base, selected test command, binary and pack assets.
+pub(crate) fn usable(saved: &Value, base: &str, command: &str, assets: &str) -> bool {
+    saved["schema"] == "adlc.mutation-result/1"
+        && saved["base"] == base
+        && saved["testCommand"] == command
+        && saved["binaryVersion"] == crate::binary_version()
+        && saved["packAssets"] == assets
+        && saved["mutants"].is_array()
+}
+
+/// Marks each mutant that matches exactly one mutant of `earlier`, which must also match only
+/// this mutant. A pending match of an earlier kill with a recorded killing file gets that file
+/// as its recheck plan. Every other mutant runs the full command.
+pub(crate) fn plan(earlier: &Value, mutants: &mut [Mutant]) {
+    let mut saved = BTreeMap::<MatchKey, Vec<&Value>>::new();
+    for mutant in earlier["mutants"].as_array().into_iter().flatten() {
+        if let Some(key) = key_of_saved(mutant) {
+            saved.entry(key).or_default().push(mutant);
+        }
+    }
+    let mut current = BTreeMap::<MatchKey, usize>::new();
+    for key in mutants.iter().filter_map(key_of) {
+        *current.entry(key).or_default() += 1;
+    }
+    for mutant in mutants.iter_mut() {
+        let Some(key) = key_of(mutant) else {
+            continue;
+        };
+        let (Some(1), Some([old])) = (
+            current.get(&key).copied(),
+            saved.get(&key).map(Vec::as_slice),
+        ) else {
+            continue;
+        };
+        mutant.matched = true;
+        if mutant.outcome == "pending" && old["outcome"] == "killed" {
+            mutant.recheck = serde_json::from_value::<TestFile>(old["killingFile"].clone()).ok();
+        }
+    }
+}
+
+/// One planned recheck: the command that runs the killing file alone, and its limit.
+#[derive(Debug, Clone)]
+pub(crate) struct Recheck {
+    pub command: String,
+    pub file: TestFile,
+    pub limit: Duration,
+}
+
+/// The rechecks of one call, by mutant id, with the full per-mutant limit and the deadline.
+#[derive(Debug, Default)]
+pub(crate) struct Rechecks {
+    pub by_id: BTreeMap<String, Recheck>,
+    pub limit: Duration,
+    pub deadline: Option<Instant>,
+}
+
+/// The recheck baselines of one call may use at most this share of the time left.
+const BASELINE_SHARE: u32 = 4;
+
+fn listed(record: &Value, file: &TestFile) -> bool {
+    serde_json::from_value::<Vec<TestFile>>(record["testFiles"].clone())
+        .is_ok_and(|files| files.contains(file))
+}
+
+fn recheck_passed(
+    record: &Value,
+    key: &str,
+    command: &str,
+    related: &str,
+    file: &TestFile,
+) -> bool {
+    related::passed(record, key, command)
+        && record["related"] == related
+        && serde_json::from_value::<TestFile>(record["file"].clone()).is_ok_and(|f| f == *file)
+}
+
+/// The recheck baselines on the unmutated tree, and the rechecks they allow. A mutant gets a
+/// recheck only when its related baseline passed under `key` and listed the killing file, and
+/// the killing file alone passed, reported a passing test and ran no other file.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare(
+    top: &Path,
+    prepared: &related::Prepared,
+    mutants: &[Mutant],
+    deadline: Instant,
+    key: &str,
+    related_records: &Map<String, Value>,
+    records: &mut Map<String, Value>,
+    mut verify: impl FnMut() -> Result<(), PackError>,
+) -> Result<BTreeMap<String, Recheck>, PackError> {
+    let share = super::time_left(deadline) / BASELINE_SHARE;
+    let cap = Instant::now() + share;
+    let mut rechecks = BTreeMap::new();
+    for mutant in mutants.iter().filter(|m| m.outcome == "pending") {
+        let Some(file) = &mutant.recheck else {
+            continue;
+        };
+        let Some(related) = prepared.related.get(&mutant.file) else {
+            continue;
+        };
+        if !related_records
+            .get(related)
+            .is_some_and(|record| related::passed(record, key, related) && listed(record, file))
+        {
+            continue;
+        }
+        let Some(command) = prepared
+            .plans
+            .get(&mutant.file)
+            .and_then(|plan| plan.recheck_command(file))
+        else {
+            continue;
+        };
+        if !records.contains_key(&command) {
+            let left = cap
+                .saturating_duration_since(Instant::now())
+                .min(super::time_left(deadline));
+            if left.is_zero() {
+                continue;
+            }
+            let started = Instant::now();
+            let ran = crate::trace::without_causes(|| {
+                run_tests(top, &command, left, Kind::Baseline, None)
+            })
+            .ok();
+            let passed = ran.as_ref().is_some_and(|ran| {
+                ran.passed()
+                    && test_report::reports_passing_test(&ran.tail)
+                    && test_report::executed_files(&ran.tail).as_deref()
+                        == Some(std::slice::from_ref(file))
+            });
+            let ms = started.elapsed().as_millis();
+            verify()?;
+            let mut record = json!({"baselineMs":ms,"passed":passed});
+            // Only a passing run vouches for this key, command, related command and file.
+            if passed {
+                record["key"] = json!(key);
+                record["command"] = json!(command);
+                record["related"] = json!(related);
+                record["file"] = json!(file);
+            }
+            records.insert(command.clone(), record);
+        }
+        let record = &records[&command];
+        if recheck_passed(record, key, &command, related, file) {
+            let baseline = Duration::from_millis(record["baselineMs"].as_u64().unwrap_or(u64::MAX));
+            rechecks.insert(
+                mutant.id.clone(),
+                Recheck {
+                    command,
+                    file: file.clone(),
+                    limit: super::timeout(baseline),
+                },
+            );
+        }
+    }
+    Ok(rechecks)
+}
+
+/// True when a kill made by a recheck has the evidence of its own key: the recheck baseline
+/// for its exact command and killing file, and a related baseline that listed that file.
+pub(crate) fn verified_recheck(result: &Value, mutant: &Value) -> bool {
+    let (Some(key), Some(command)) = (result["key"].as_str(), mutant["command"].as_str()) else {
+        return false;
+    };
+    let Ok(file) = serde_json::from_value::<TestFile>(mutant["killingFile"].clone()) else {
+        return false;
+    };
+    let record = &result["recheckBaselines"][command];
+    let Some(related) = record["related"].as_str() else {
+        return false;
+    };
+    let related_record = &result["relatedBaselines"][related];
+    recheck_passed(record, key, command, related, &file)
+        && related::passed(related_record, key, related)
+        && listed(related_record, &file)
+}
+
+/// The mutants that matched no earlier mutant, and the kills that a recheck made.
+pub(crate) fn counts(mutants: &[Value]) -> (usize, usize) {
+    let new = mutants.iter().filter(|m| m["matched"] != true).count();
+    let rechecked = mutants
+        .iter()
+        .filter(|m| m["outcome"] == "killed" && m["tests"] == "recheck")
+        .count();
+    (new, rechecked)
+}

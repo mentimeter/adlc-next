@@ -102,8 +102,11 @@ struct CommandRunner<'a> {
     setup_error: Option<PackError>,
     killing_file: Option<adlc_mutator::TestFile>,
     syntax_check: Option<adlc_mutator::SyntaxCheck>,
+    rechecks: incremental::Rechecks,
+    decided_by: Option<(String, TestSelection)>,
 }
 pub(crate) mod carry;
+pub(crate) mod incremental;
 pub mod lint_worker;
 pub(crate) mod related;
 pub(crate) mod test_report;
@@ -252,6 +255,10 @@ impl Runner for CommandRunner<'_> {
         self.syntax_check.take()
     }
 
+    fn take_command(&mut self) -> Option<(String, TestSelection)> {
+        self.decided_by.take()
+    }
+
     fn test_command(&self, file: &str) -> Option<(&str, TestSelection)> {
         Some(
             self.related
@@ -267,14 +274,49 @@ impl Runner for CommandRunner<'_> {
         mutant: &Mutant,
         timeout: Duration,
     ) -> Result<RunResult, MutatorError> {
-        self.classify(
-            &mutant.file,
-            mutant.command.as_deref().unwrap_or(self.command),
-            timeout,
-        )
+        self.decided_by = None;
+        let command = mutant.command.as_deref().unwrap_or(self.command);
+        let Some(recheck) = self.rechecks.by_id.get(&mutant.id).cloned() else {
+            return self.classify(&mutant.file, command, timeout);
+        };
+        if let Some(killed) = self.recheck(&recheck, timeout)? {
+            return Ok(killed);
+        }
+        // Anything but a proven kill by the killing file runs the full command with its full limit.
+        let deadline = self.rechecks.deadline.unwrap_or_else(Instant::now);
+        let full = self.rechecks.limit.min(time_left(deadline));
+        if full.is_zero() {
+            return Ok(RunResult::Cut);
+        }
+        Ok(match self.classify(&mutant.file, command, full)? {
+            RunResult::TimedOut if full < self.rechecks.limit => RunResult::Cut,
+            ran => ran,
+        })
     }
 }
 impl CommandRunner<'_> {
+    /// Runs the killing file alone against the mutant. Only a verified assertion report that names
+    /// that file in every failure header is a kill; anything else gives `None`.
+    fn recheck(
+        &mut self,
+        recheck: &incremental::Recheck,
+        timeout: Duration,
+    ) -> Result<Option<RunResult>, MutatorError> {
+        self.killing_file = None;
+        self.syntax_check = None;
+        let ran = self.run_tests(&recheck.command, recheck.limit.min(timeout))?;
+        let killed = matches!(ran.exit, Exit::Code(code) if code != 0)
+            && test_report::reports_failed_test(&ran.tail)
+            && test_report::killing_file(&ran.tail).as_ref() == Some(&recheck.file);
+        if !killed {
+            return Ok(None);
+        }
+        self.killing_file = Some(recheck.file.clone());
+        self.syntax_check = Some(adlc_mutator::SyntaxCheck::not_run());
+        self.decided_by = Some((recheck.command.clone(), TestSelection::Recheck));
+        Ok(Some(RunResult::Failed))
+    }
+
     fn classify(
         &mut self,
         file: &str,
@@ -595,6 +637,8 @@ pub fn mutate_reply(input: &Value) -> Value {
             setup_error: None,
             killing_file: None,
             syntax_check: None,
+            rechecks: incremental::Rechecks::default(),
+            decided_by: None,
         };
         adlc_mutator::run(
             top,
@@ -1018,12 +1062,18 @@ pub fn recover_leftover(top: &Path, run_dir: &Path) -> Result<(), MutatorError> 
 pub fn totals(run_dir: &Path) -> Option<Value> {
     let totals: Value =
         serde_json::from_slice(&fs::read(run_dir.join("mutation/totals.json")).ok()?).ok()?;
-    // `cached` is optional: a saved totals file from before it existed has five fields.
+    // `cached`, `rechecked` and `new` are optional: a saved totals file from before they existed
+    // lacks them.
+    let optional = ["cached", "rechecked", "new"];
+    let present = optional
+        .iter()
+        .filter(|field| totals.get(**field).is_some())
+        .collect::<Vec<_>>();
     let fields = totals.as_object()?.len();
-    (fields == 5 + usize::from(totals.get("cached").is_some())
+    (fields == 5 + present.len()
         && ["selected", "run", "carriedOver", "ms"]
             .iter()
-            .chain(totals.get("cached").map(|_| &"cached"))
+            .chain(present)
             .all(|field| totals[field].is_u64())
         && totals["skipped"].as_object()?.values().all(Value::is_u64))
     .then_some(totals)
@@ -1043,7 +1093,7 @@ fn skipped(ctx: &Ctx, started: Instant) -> Result<Value, PackError> {
     summary(
         ctx,
         &format!(
-            "Mutation skipped: the sealed ticket and verified run evidence do not require tests. 0 selected, 0 run, 0 carried over, 0 cached, {} ms. Skipped files by reason: {{}}.",
+            "Mutation skipped: the sealed ticket and verified run evidence do not require tests. 0 selected, 0 run, 0 carried over, 0 cached, 0 rechecked, 0 new, {} ms. Skipped files by reason: {{}}.",
             totals["ms"]
         ),
     )?;
@@ -1069,8 +1119,9 @@ pub(crate) fn report(result: &Value, run: usize) -> Value {
         .filter(|m| m["outcome"] != "pending" && m["carried"] != true)
         .count();
     let cached = finished.saturating_sub(run);
+    let (new, rechecked) = incremental::counts(mutants);
     json!({"selected":mutants.len(), "run":run, "carriedOver":carried_over, "cached":cached,
-        "skipped":skipped, "ms":result["ms"].as_u64().unwrap_or(0)})
+        "rechecked":rechecked, "new":new, "skipped":skipped, "ms":result["ms"].as_u64().unwrap_or(0)})
 }
 
 const LINT_HANDOFF_RESERVE: Duration = Duration::from_secs(60);
@@ -1757,6 +1808,31 @@ fn mutation_check(
                 }
             }
         }
+        if reuse {
+            // A resumed call keeps the match and recheck plan saved under this key, also for a
+            // mutant whose saved outcome it cannot reuse.
+            let saved = cached.as_ref().unwrap()["mutants"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|mutant| Some((mutant["id"].as_str()?, mutant)))
+                .collect::<BTreeMap<_, _>>();
+            for mutant in &mut generated.mutants {
+                if let Some(old) = saved.get(mutant.id.as_str()) {
+                    mutant.matched = old["matched"] == true;
+                    mutant.recheck = serde_json::from_value(old["recheck"].clone()).ok();
+                }
+            }
+        }
+        // Hints come only from the saved result of an earlier key with the same base, test
+        // command, binary and pack assets. Anything else runs every mutant in full.
+        if !reuse
+            && let Some(earlier) = cached
+                .as_ref()
+                .filter(|saved| incremental::usable(saved, &base, &command, &assets))
+        {
+            incremental::plan(earlier, &mut generated.mutants);
+        }
         completed_before = generated
             .mutants
             .iter()
@@ -1777,7 +1853,7 @@ fn mutation_check(
             }
             Ok(())
         };
-        let related = related::prepare(
+        let prepared = related::prepare_plans(
             ctx.top,
             packs,
             &command,
@@ -1789,12 +1865,37 @@ fn mutation_check(
             },
             verify_related,
         )?;
+        let mut recheck_baselines = cached
+            .as_ref()
+            .filter(|_| reuse)
+            .and_then(|v| v["recheckBaselines"].as_object())
+            .cloned()
+            .unwrap_or_default();
+        let rechecks = incremental::prepare(
+            ctx.top,
+            &prepared,
+            &generated.mutants,
+            ctx.deadline,
+            &key,
+            &related_baselines,
+            &mut recheck_baselines,
+            || {
+                frozen.verify(ctx.top, ctx.run_dir)?;
+                if changes::snapshot(ctx.top, ctx.run_dir)? != before {
+                    return Err(error(
+                        "The recheck baseline test command changed files. Restore them and stop the command from editing files.",
+                    ).with_cause("code-changed"));
+                }
+                Ok(())
+            },
+        )?;
         if !reuse {
             keep_previous(&state, cached.as_ref())?;
         }
         let value = json!({
             "schema":"adlc.mutation-result/1","key":key,"base":base,"binaryVersion":crate::binary_version(),
             "baselineMs":baseline.as_millis(),"testCommand":command,"relatedBaselines":related_baselines,
+            "recheckBaselines":recheck_baselines,
             "packAssets":assets,"carry":carry,"ms":previous_ms,"mutants":generated.mutants,
             "skipped":generated.skipped,"unmatched":generated.unmatched,"noMutants":no_mutants
         });
@@ -1807,12 +1908,18 @@ fn mutation_check(
         let mut runner = CommandRunner {
             top: ctx.top,
             command: &command,
-            related,
+            related: prepared.related,
             packs,
             log: Some(ctx.run_dir.join("output/mutation/test.log")),
             setup_error: None,
             killing_file: None,
             syntax_check: None,
+            rechecks: incremental::Rechecks {
+                by_id: rechecks,
+                limit: timeout(baseline),
+                deadline: Some(ctx.deadline),
+            },
+            decided_by: None,
         };
         let ran = adlc_mutator::run(
             ctx.top,
@@ -1920,11 +2027,13 @@ fn mutation_check(
     summary(
         ctx,
         &format!(
-            "{verdict} {} selected, {} run, {} carried over, {} cached, {} ms total. {} killed, {} survived (explained), {} invalid, {} unviable, {} timeout. Unmatched: {}. Skipped files by reason: {}. Skipped: {}.{}",
+            "{verdict} {} selected, {} run, {} carried over, {} cached, {} rechecked, {} new, {} ms total. {} killed, {} survived (explained), {} invalid, {} unviable, {} timeout. Unmatched: {}. Skipped files by reason: {}. Skipped: {}.{}",
             totals["selected"],
             totals["run"],
             totals["carriedOver"],
             totals["cached"],
+            totals["rechecked"],
+            totals["new"],
             totals["ms"],
             count("killed"),
             count("survived"),
@@ -1986,6 +2095,9 @@ fn no_mutants_reason(generated: &Generated) -> Option<String> {
 
 #[cfg(test)]
 mod command_runner_tests;
+
+#[cfg(test)]
+mod recheck_tests;
 
 #[cfg(test)]
 mod name_tests;

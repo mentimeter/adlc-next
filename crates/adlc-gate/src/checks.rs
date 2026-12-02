@@ -25,7 +25,13 @@ const RECORDED_ONLY: &[&str] = &["advisory-check", "visual-check"];
 fn statement_kind(step: &str) -> bool {
     CHECKED_STEPS.contains(&step)
         || RECORDED_ONLY.contains(&step)
-        || matches!(step, "minimal" | "certificate" | adlc_evidence::WAIVER_STEP)
+        || matches!(
+            step,
+            "minimal"
+                | "certificate"
+                | adlc_evidence::WAIVER_STEP
+                | adlc_evidence::FEEDBACK_ROUND_STEP
+        )
 }
 
 /// A required step that did not run and that a person, or the human gate policy under

@@ -201,3 +201,36 @@ fn the_scratch_helper_folder_is_removed_when_the_test_fails() {
     let path = held.lock().unwrap().take().unwrap();
     assert!(!path.exists());
 }
+
+#[test]
+fn feedback_rounds_default_to_five_and_take_one_to_twenty() {
+    use adlc_paths::config::{FEEDBACK_ROUNDS_DEFAULT, pull_request_feedback_rounds};
+    use serde_json::json;
+    assert_eq!(FEEDBACK_ROUNDS_DEFAULT, 5);
+    assert_eq!(pull_request_feedback_rounds(&json!({})), Ok(5));
+    assert_eq!(
+        pull_request_feedback_rounds(&serde_json::Value::Null),
+        Ok(5)
+    );
+    for rounds in [1, 3, 20] {
+        let config = json!({"pullRequest":{"feedbackRounds":rounds,"skipTokens":["[hold]"]}});
+        assert_eq!(pull_request_feedback_rounds(&config), Ok(rounds as u8));
+    }
+    for bad in [json!(0), json!(21), json!("5"), json!(2.5), json!(null)] {
+        let error = pull_request_feedback_rounds(&json!({"pullRequest":{"feedbackRounds":bad}}))
+            .unwrap_err();
+        assert!(
+            error.message.contains("pullRequest.feedbackRounds"),
+            "{}",
+            error.message
+        );
+    }
+    // The skip tokens reader accepts the key, and still refuses others.
+    let both = json!({"pullRequest":{"feedbackRounds":2,"skipTokens":["[hold]"]}});
+    assert_eq!(
+        adlc_paths::config::pull_request_skip_tokens(&both).unwrap(),
+        ["[hold]"]
+    );
+    let unknown = json!({"pullRequest":{"rounds":2}});
+    assert!(pull_request_feedback_rounds(&unknown).is_err());
+}

@@ -1,6 +1,7 @@
 //! The command line of `adlc-next`:
 //! `adlc-next [--session S] [--run ID] start <request…> | next | done [--step ID]
 //! | answer <qid> <text…> | status | runs | why [signal | step | reviewer.<id>] | report [--run ID] | feedback [--run ID]
+//! | reopen [--run ID] ITEM…
 //! | serve | conformance <area>
 //! | update [v<version> | <branch>]`.
 //! `adlc-next -V | --version` prints the version.
@@ -122,6 +123,53 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         println!("{}", adlc_evidence::scrub(&reply.to_string(), &known));
         return Ok(if reply["ok"] == true { 0 } else { 1 });
     }
+    if verb == "reopen" {
+        const FORM: &str = "Use adlc-next reopen [--run ID] ITEM..., without --session.";
+        if explicit_session || repeated_run {
+            return Err(usage(FORM));
+        }
+        let mut run = run_id.clone();
+        let mut items = Vec::new();
+        let mut words = rest.iter();
+        while let Some(word) = words.next() {
+            match word.as_str() {
+                "--run" if run.is_none() => {
+                    run = Some(words.next().ok_or_else(|| usage(FORM))?.clone());
+                }
+                word if word.starts_with('-') => return Err(usage(FORM)),
+                word => items.push(word.to_owned()),
+            }
+        }
+        if items.is_empty() {
+            return Err(usage(FORM));
+        }
+        let result = (|| {
+            if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+                return Err(crate::refusal::Refusal::new(
+                    "person-reopen-required",
+                    "Only a person can reopen a run for a feedback round.",
+                    "Show the person the items from adlc-next feedback. The person runs adlc-next reopen with the ids to address, in a terminal.",
+                ));
+            }
+            let table = select_table(
+                std::env::var_os("ADLC_NEXT_STEP_TABLE").as_deref(),
+                cfg!(feature = "fixture-tables"),
+            )
+            .map_err(|Usage(message)| {
+                crate::refusal::Refusal::new(
+                    "config",
+                    format!("Cannot load the step table: {message}"),
+                    "Unset ADLC_NEXT_STEP_TABLE, then run adlc-next reopen again.",
+                )
+            })?;
+            crate::reopen::reopen(&cwd, run.as_deref(), &items, &table, &mut TerminalReopen)
+        })();
+        let reply = result.unwrap_or_else(|refusal| refusal.to_json());
+        let known = adlc_evidence::known_from_env();
+        let known: Vec<_> = known.iter().map(String::as_str).collect();
+        println!("{}", adlc_evidence::scrub(&reply.to_string(), &known));
+        return Ok(if reply["ok"] == true { 0 } else { 1 });
+    }
     if verb == "runs" {
         if explicit_session || run_id.is_some() || !rest.is_empty() {
             return Err(usage(
@@ -172,6 +220,38 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         let known: Vec<_> = known.iter().map(String::as_str).collect();
         println!("{}", adlc_evidence::scrub(&reply.to_string(), &known));
         return Ok(if reply["ok"] == true { 0 } else { 1 });
+    }
+    if verb == "stats" {
+        let json = match rest.as_slice() {
+            [] => false,
+            [flag] if flag == "--json" => true,
+            _ => return Err(usage(STATS_FORM)),
+        };
+        if explicit_session || run_id.is_some() {
+            return Err(usage(STATS_FORM));
+        }
+        // No eval setup, no engine, no run lock and no model. Stats only reads.
+        let reply = crate::stats::stats(&cwd).unwrap_or_else(|refusal| refusal.to_json());
+        let known = adlc_evidence::known_from_env();
+        let known: Vec<_> = known.iter().map(String::as_str).collect();
+        let ok = reply["ok"] == true;
+        if json {
+            println!("{}", adlc_evidence::scrub(&reply.to_string(), &known));
+        } else if ok {
+            print!(
+                "{}",
+                adlc_evidence::scrub(&crate::stats::render(&reply), &known)
+            );
+        } else {
+            let refusal = &reply["refusal"];
+            let text = format!(
+                "adlc-next: {} {}",
+                refusal["message"].as_str().unwrap_or_default(),
+                refusal["next"].as_str().unwrap_or_default()
+            );
+            eprintln!("{}", adlc_evidence::scrub(&text, &known));
+        }
+        return Ok(if ok { 0 } else { 1 });
     }
     if verb == "update" {
         if explicit_session || run_id.is_some() {
@@ -891,6 +971,22 @@ impl crate::remote_decision::Ask for TerminalAsk {
     }
 }
 
+struct TerminalReopen;
+impl crate::reopen::Confirm for TerminalReopen {
+    fn confirm(&mut self, text: &str) -> bool {
+        // Keep stdout for the JSON reply.
+        eprintln!(
+            "{text}\n\nType {} to reopen this run:",
+            crate::reopen::CONFIRM_WORD
+        );
+        if io::stderr().flush().is_err() {
+            return false;
+        }
+        let mut line = String::new();
+        io::stdin().read_line(&mut line).is_ok() && line.trim() == crate::reopen::CONFIRM_WORD
+    }
+}
+
 struct TerminalConfirm;
 impl crate::stop::Confirm for TerminalConfirm {
     fn confirm(&mut self, text: &str) -> bool {
@@ -946,6 +1042,7 @@ impl crate::approve::Confirm for TerminalConfirm {
     }
 }
 
+const STATS_FORM: &str = "Use adlc-next stats [--json], without --session or --run.";
 const LEARN_FORM: &str = "Use adlc-next learn report [--days N] [--runs N], or adlc-next learn propose [--days N] [--runs N] [--open-pr], without --session or --run.";
 
 /// The subcommand, `--open-pr` and the window of `learn`. Each flag at most once, each

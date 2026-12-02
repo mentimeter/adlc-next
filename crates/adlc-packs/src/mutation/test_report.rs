@@ -384,6 +384,26 @@ mod tests {
     }
 
     #[test]
+    fn a_recheck_report_names_its_one_file() {
+        // Real vitest 3.2.4 `run <file> --isolate` output from a synthetic project. Only the
+        // project root, timestamps and durations have been normalized.
+        let pass = include_str!("../../tests/fixtures/vitest-3.2.4-recheck-pass.txt");
+        let project = include_str!("../../tests/fixtures/vitest-3.2.4-recheck-project.txt");
+        let kill = include_str!("../../tests/fixtures/vitest-3.2.4-recheck-kill.txt");
+        assert_eq!(
+            executed_files(pass),
+            Some(vec![file("src/calc.test.ts", None)])
+        );
+        assert_eq!(
+            executed_files(project),
+            Some(vec![file("src/calc.test.ts", Some("unit"))])
+        );
+        assert!(reports_failed_test(kill));
+        assert_eq!(killing_file(kill), Some(file("src/calc.test.ts", None)));
+        assert_eq!(executed_files(kill), None);
+    }
+
+    #[test]
     fn vitest_summary_parsing() {
         for (report, failed) in [
             (

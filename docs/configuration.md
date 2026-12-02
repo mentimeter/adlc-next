@@ -129,7 +129,9 @@ the screenshots as PNG files; the core compares the pixels and stores the files 
 - `preview` captures pages of a running preview. `masks` hides animated areas from the comparison.
 - A shot that differs between its own retakes is flaky. It gives a warning, not a failure.
 - When no capture applies, the run records that the check did not run, with the reason. It asks no person.
-- Running the capture commands is not built yet, so each run records that the check did not run.
+- The core runs the command for the run base and for the change. It sets `ADLC_VISUAL_OUT`, the folder for the
+  `<shot>.png` files, and `ADLC_VISUAL_TARGETS`, the file with the stories or pages.
+- The pull request description links the images of each changed shot.
 - [Contract §11.2, "Visual-check pack"](contract.md#visual-check-pack) has the exact rules.
 
 ### Signals
@@ -184,6 +186,7 @@ the alias prefix in `models.virtualFamilies`. Each alias under it is then its ow
 | `review.rounds` | How many review rounds a run gets, from 1 to 5. The default is 2. |
 | `review.reviewers` | Extra paths for the `contract` and `accessibility` reviewers, and lower limits for `spec-diff`. |
 | `pullRequest.skipTokens` | Extra CI-skip markers that a pull request title or description must not contain. |
+| `pullRequest.feedbackRounds` | The most feedback rounds that one run may take, from 1 to 20. The default is 5. See [a feedback round](contract.md#pull-request-a-feedback-round). |
 | `publication.branchMirror` | `false` stops a run from publishing to the [branch mirror](contract.md#the-branch-mirror) when origin refuses `refs/adlc/*`. Then such a remote refuses `start`. The default allows the mirror. It steers only the core; the gate accepts either name. |
 | `planReview.team` | `true` opens each plan for team review before approval. |
 | `gate.mode` | `off`, `warn` or `enforce` for the pull request gate. It takes precedence over the `--mode` flag. |

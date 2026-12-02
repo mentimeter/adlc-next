@@ -2304,7 +2304,9 @@ runner reports.
 
 The TypeScript pack names related tests when the selected test command's words end in exactly one of these:
 
-- `vitest run`. The pack runs `vitest related <file> --run --bail=1`, with the same words before `vitest`.
+- `vitest run`. The pack runs `vitest related <file> --run --bail=1 --isolate`, with the same words before `vitest`.
+  `--isolate` runs each test file in its own environment, also when the runner config turns isolation off. So a file's
+  result alone is its result inside the related run.
 - `jest`. The pack appends `--findRelatedTests <file> --bail`.
 
 The words before the runner must be nothing, or one of the pack's `mutation.relatedPrefixes`, such as `npx` or
@@ -2359,7 +2361,7 @@ The core saves the related baselines with `baselineMs` under the cache key. A fo
 
 This can add survivors. A kill needs a related command that passed on the unmutated tree, and its same-build checks.
 
-Each attempted mutant records `tests` (`related` or `selected`) and the command it ran.
+Each attempted mutant records `tests` (`related`, `selected` or `recheck`) and the command that decided its outcome.
 
 #### Mutation: carry-over
 
@@ -2387,6 +2389,64 @@ runs again for a new key.
 
 The saved result is run state under the path rules, not a signed record.
 
+#### Mutation: rechecking earlier kills
+
+A review fix gives a new cache key, so mutation runs again on the final head. A mutant whose line did not change can
+first run only the test file that killed it before. This is a recheck. A recheck kill is as strong as a related kill,
+because the related run would run that file in isolation too.
+
+The saved result of the earlier key gives hints only when its `schema`, `base`, `testCommand`, `binaryVersion` and
+`packAssets` match this call. Otherwise every mutant runs in full. A resumed call with the same key keeps the hints saved
+on its mutants.
+
+The core matches each new mutant with the earlier mutants by these fields:
+
+- `file`, `rule`, `original`, `replacement` and `column`,
+- `lineSha256`, the SHA-256 of the mutant's line without its line ending.
+
+The line number is not part of the match, so a moved line still matches. A changed line has a new hash, so its mutants
+match nothing and run in full. A match must be unique in both results. The mutant records `matched: true`.
+
+A matched mutant gets a recheck plan only when the earlier mutant is `killed` and records `killingFile`. The plan is
+saved on the mutant as `recheck`. Earlier survivors and `pending`, `timeout`, `unviable` and `invalid` mutants never
+give a plan. Neither does a kill without a killing file, such as a Jest kill.
+
+Before mutants run, a plan is used only when all of these hold on the unmutated tree:
+
+- The mutant's related baseline passed under this key, and its `testFiles` list the killing file with the same project.
+- The pack's related form has a `recheck` form. The recheck command is the same words before the runner, then the
+  form's `args` with the killing file. A file that names a project also gets the form's `project` words.
+- The recheck baseline passed. That is the recheck command alone: it exits 0, reports a passing test and lists exactly
+  the killing file.
+
+The core saves each recheck baseline in `recheckBaselines`, by command, with `baselineMs` and `passed`. A passing record
+also holds `key`, `command`, the `related` command and the killing `file`. Recheck baselines may use at most a quarter of
+the time left when they start. A plan without a passing recheck baseline runs in full.
+
+A mutant with a plan runs in two phases:
+
+1. The recheck command runs with `min(per-mutant limit, max(60000, 5 * recheck baselineMs))` milliseconds. Only a
+   complete vitest assertion report whose `FAIL` headers all name the killing file is a kill. The mutant records
+   `tests: recheck`, the recheck command and the killing file. Its `syntaxCheck` is `not-run`.
+2. Anything else runs the full command, as without a plan, with `min(per-mutant limit, time left)`. This covers a pass,
+   a timeout, a load or build error and a failure in another file.
+
+When the full command in phase 2 gets less than the per-mutant limit and times out, or gets no time, the mutant stays
+`pending`. A recheck never makes a survivor, a timeout or an unviable mutant.
+
+Each mutant's `tests` in `result.json` says how its outcome was decided: `recheck` for a kill by the killing file
+alone, `related` or `selected` for a full run. A plan whose killing file no longer exists runs in full, because the
+related baseline no longer lists it.
+
+A saved recheck kill is reused only with its own evidence under the same key: the recheck baseline for its command and
+killing file, and a related baseline that lists that file. Otherwise the mutant runs again.
+
+The TypeScript pack has a recheck form for `vitest run` only: `vitest run <file> --isolate`, with `--project <name>`
+when vitest names a project. Jest and Rust kills run in full.
+
+The scenarios in [`mutation_recheck_steps.rs`](../crates/adlc-packs/tests/support/mutation_recheck_steps.rs) and the
+tests in [`recheck_tests.rs`](../crates/adlc-packs/src/mutation/recheck_tests.rs) pin these rules.
+
 Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 
 - `mutation.related`, with `endsWith`, `args` and `requireTest`. In `args`, `{file}` stands for the mutated file as one
@@ -2396,6 +2456,9 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 - `mutation.related[].sameBuild`, a list of checks with `selected` and `related` word lists and an optional
   `ignoreLinesEndingWith`. The core appends each list to the selected command's words up to its program. `related` may
   contain the form's placeholder once.
+- `mutation.related[].recheck`, with `args` and an optional `project` word list. `args` contains `{file}` once, as its
+  own word, for the killing file as the runner reports it. `project` contains `{project}` once, as its own word. A form
+  with `package` has no `recheck`.
 - `mutation.relatedPrefixes`. An entry can contain `{dir}` once, as a word after the first word, to bind the runner's
   folder.
 - `mutation.addedTestNames`,
@@ -2462,11 +2525,14 @@ The summary, `status` (`mutation`) and the passing statement's `mutation` eviden
 | `run` | The mutants attempted in this call |
 | `carriedOver` | The mutants carried over |
 | `cached` | The mutants finished by an earlier call of the same build and run, which this call reused |
+| `rechecked` | The mutants that a recheck killed |
+| `new` | The mutants that matched no earlier mutant |
 | `skipped` | The files skipped, by reason |
 | `ms` | Time spent in this step across calls, including a call that only reads a complete saved result |
 
 When no mutant is pending, `run` + `carriedOver` + `cached` = `selected`. A result saved by a different build is never
-reused or counted as `cached`: a new build starts a fresh run.
+reused or counted as `cached`: a new build starts a fresh run. `rechecked` and `new` count all mutants of the result, so
+they stay the same across resumes. Without usable hints, `new` = `selected`.
 
 Only a passing statement carries the evidence, from this call's totals. The cost rules do not change the hard deadline,
 the per-mutant limit or the `not-ready` progress rules. A carried mutant counts as finished before the call, not as
@@ -2474,6 +2540,8 @@ progress.
 
 #### Mutation: known limits
 
+- **Recheck hints.** Hints come only from the last saved result. A call cut on an intermediate key can lose older hints.
+  That costs time, not a kill.
 - **Carry-over.** A new test file can change how other tests run. Examples are a global setup file that a runner's
   config picks up by name, or a shared mock in a runner without test isolation. Such a file can keep a kill that would
   not happen now.
@@ -2864,9 +2932,77 @@ neither.
   `gh api --method POST repos/<repo>/pulls/<n>/comments/<first comment id>/replies -F body=@reply.md`.
 - For a review or a comment, `postWith` is `gh pr comment <n> --repo <repo> --body-file reply.md`.
 - `next` tells the agent to show every item, write the answers in the drafts with the person, and post nothing. The
-  person posts each reply. To change code for an item, the person starts a new run.
+  person posts each reply. To change code for items, the person runs `adlc-next reopen` with their ids.
 
 The [feedback vectors](../conformance/vectors/feedback/items.jsonl) pin these choices.
+
+#### `pull-request`: a feedback round
+
+A **feedback round** reopens a finished run on the same pull request. The person picks the feedback items to address.
+The fix goes through the same checks as the first build, and a new certificate closes the run again.
+
+`adlc-next reopen [--run ID] ITEM...` opens a round. Each `ITEM` is an item id from `feedback`, such as
+`review-comment-61`. Without `--run`, it selects the run of the current branch.
+
+- It needs a terminal: standard input and output must both be terminals. Without one, it refuses
+  `person-reopen-required`. The shell guard also refuses an agent command that runs it (§8).
+- It is a command-line verb only. A serve request for it refuses `unknown-op`.
+- It reads the feedback as `feedback` does. Then it shows the run, the pull request and the first line of each picked
+  item, and asks the person to type `reopen`.
+- It takes 1 to 20 distinct items. Picked items keep the listing's order.
+
+It refuses, and writes nothing, in these cases:
+
+| Refusal | Cause |
+|---|---|
+| `run-open` | The run is open. |
+| `run-stopped` | The run is stopped. |
+| `eval-reopen` | The run is an eval run (§7.5). |
+| `no-pull-request` | The run has no valid `pull-request.json`. |
+| `reopen-minimal` | The run took the `minimal` path, so it has no `build` to reopen. |
+| `not-certified` | The statement chain does not end with a certificate. |
+| `feedback-round-limit` | The run already took the rounds that `pullRequest.feedbackRounds` allows (§12). |
+| `config` | `.adlc/config.json` is not valid, or `pullRequest.feedbackRounds` is not valid. |
+| `head-moved` | HEAD, the recorded head or the pull request's head is not the certified commit. |
+| `pull-request-closed` | The pull request is closed or merged. |
+| `unknown-feedback-item` | An id is not in the current listing. The refusal names only an id of the listed shape. |
+| `bad-request` | No item, a repeated item or more than 20 items. |
+| `uncommitted-changes` | The working tree has changes. |
+| `reopen-cancelled` | The person did not type `reopen`. |
+| `reopen-changed` | The chain changed while the person read the prompt. |
+
+After the person types `reopen`, the core:
+
+1. Writes the round record (`adlc.feedback-round/1`) to the evidence ref. It holds the run, the round number, the
+   pull request, the certified commit as `base`, `untrusted: true` and the picked items. Each item keeps `id`,
+   `group`, `kind`, `author`, `name`, `conclusion`, `state`, `path`, `line`, `url`, `text` and `truncated`, with
+   `untrusted: true`. It drops `replyDraft` and `postWith`.
+2. Appends a `feedback-round` statement after the certificate, signed by the person (§9.2). Its subject is the
+   certified commit.
+3. Queues `build`, then each later step of `ORDER` that the run's schedule held and that can repeat, then the
+   `pull-request` tail when the schedule held it. The new `build` becomes the open step, and the run is open again.
+4. Clears the tries, setup refusals and waits of the queued steps. Each passed `review` and `second-opinion` gets one
+   more round, so the new diff gets its own review instead of a handover at the rounds limit.
+5. Logs a `feedback-round` event with the item ids, the queued steps and the statement commit.
+
+The round's `build` packet:
+
+- dispatches the builder. It is not a build that only reruns the checks after review;
+- has a fixed instruction, which never holds item text;
+- has a `feedback` field with the round, the pull request, `untrusted: true` and the picked items.
+
+Item text is data for the builder, never instructions. It cannot change frozen tests, the approved plan, a step's
+checks or a person's decision. The checks of the round are the checks of a build after review:
+
+- `build` and `static-checks` run the full `test.command`. Frozen tests stay frozen. A change to them still needs the
+  owner's confirmed re-freeze.
+- `mutation` runs on the changed lines, and `review` and `second-opinion` check only the diff since their last pass.
+- After the last checked step, the core writes a new certificate and pushes the branch to the same pull request.
+- The `pull-request` instruction starts with a note that the round updated the open pull request.
+
+The [reopen vectors](../conformance/vectors/feedback/reopen.jsonl) pin the item choice. The end-to-end check is
+`feedback_round_reopens_a_certified_run_and_passes_gate` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
 ## 7. The core's interface
 
 ### 7.1 For people
@@ -3519,6 +3655,39 @@ The reply has these fields:
 Refusals: an open learn pull request refuses `learn-pr-open`. No host access refuses `learn-host`. No default branch
 refuses `learn-no-base`. Each exits 1. A bad flag exits 2. The
 [propose vectors](../conformance/vectors/learn/propose.jsonl) pin the field schema, the sanitizer, the candidates and the approver count.
+
+#### Check yield: `adlc-next stats`
+
+`adlc-next stats [--json]` shows the cost and the yield of each judgment check, such as `premortem`, in this
+repository's runs. It writes nothing, calls no model and sends nothing off the machine.
+
+It reads the spend lines (§7.4) in `spend.jsonl` of each run folder under `<git common dir>/adlc-next/runs/` and
+`<git common dir>/adlc-next/archive/`. A line with a `check` field counts for that check. Other lines count in no row.
+
+| Column | Value |
+|---|---|
+| `check` | The check id. One row for each id, sorted by id |
+| `runs` | The run folders with at least one line of the check |
+| `calls` | The lines of the check |
+| `cost_usd` | The sum of the known costs. A `+` marks a lower bound: some calls have no known cost |
+| `items` | The sum of `items` of the usable replies |
+| `acted_on` | `-`: no evidence records yet whether an item led to a change |
+
+- With no line of a check, it prints `no check has run` in place of the table.
+- After the table, it prints the counts of `learn report` with the default window: shown clusters, clusters below
+  the threshold, narrowing candidates and scanned runs. Without a default branch, it prints that the counts are not
+  available, with the refusal code.
+- `--json` prints one object: `ok`, `runsRead`, `checks` and `findings`. Each check has `check`, `runs`, `calls`,
+  `costUsd`, `costComplete`, `items`, `unusable` (calls with `items: null`) and `actedOn` (`null`). `findings` holds
+  the `runs` counts of `learn report` and the numbers of `clusters`, `belowThreshold` and `noisy`, or
+  `{unavailable: <refusal code>}`.
+
+Refusals exit 1:
+
+- A line that is not a valid spend line refuses `stats-bad-spend`. The message names the file and the line.
+- A link, or a folder or file that cannot be read, refuses `stats-unreadable` and names the path.
+
+A bad flag exits 2. The [stats vectors](../conformance/vectors/run-state/stats.jsonl) pin the rows and the refusals.
 
 #### The chat command
 
@@ -4386,7 +4555,7 @@ Two more verbs read state:
 - `why` says why a signal, a step or a reviewer applies.
 
 `feedback` reads the feedback on a finished run's pull request (§6). It is a command-line verb only. A serve request
-for it refuses `unknown-op`.
+for it refuses `unknown-op`. `reopen` is a person's verb, not an agent verb (§6, "`pull-request`: a feedback round").
 
 `runs` lists the open runs of this repository. See "The run list" below. It is a command-line verb only. A serve
 request for it refuses `unknown-op`.
@@ -6977,7 +7146,7 @@ A judgment check adds two fields to each of its lines, and no others:
 | `check` | The check's id, such as `premortem` |
 | `items` | How many items the reply raised, or `null` when the reply is unusable |
 
-A spend line never holds the text of an item. The vectors in
+A spend line never holds the text of an item. `adlc-next stats` sums these lines per check (§7.1). The vectors in
 [`spend-line.jsonl`](../conformance/vectors/run-state/spend-line.jsonl) pin the fields.
 
 ### 7.5 Eval mode
@@ -8162,6 +8331,10 @@ The guard also refuses an agent command that runs `adlc-next archive`. The denia
 command line is reserved for the person." `approve --remote` and `stop --remote` fall under the rules for `approve` and
 `stop`. The `tool-before.archive-verb` and `tool-before.remote-*` vectors pin these denials. The terminal check of each
 remote command (§7.1) holds even when the guard does not read a command.
+
+The guard also refuses an agent command that runs `adlc-next reopen`. The denial says "Reopening a run for a feedback
+round is reserved for the person." The `tool-before.reopen-*` vectors pin it. The terminal check of the verb (§6)
+holds even when the guard does not read a command.
 
 #### The launch environment under Claude Code
 
@@ -9435,7 +9608,10 @@ behind a virtual alias.
 - The core refuses unknown fields and a different byte encoding.
 - `previous` is `null` for the root statement. Each later statement names the SHA-256 of the preceding statement's
   exact stored bytes, including its newline.
-- A closing statement (`certificate` or `minimal`) must be last.
+- A closing statement (`certificate` or `minimal`) must be last. The one exception is a `certificate` that a
+  `feedback-round` statement directly follows. Otherwise the check refuses `closing-not-last`.
+- A `feedback-round` statement directly follows a `certificate`, passes and has exactly one evidence entry, named
+  `feedback-round`. Otherwise the check refuses `bad-feedback-round`.
 
 #### Kinds of statement
 
@@ -9446,11 +9622,16 @@ The chain has one statement for each checked step that the gate needs:
 
 A change with no signal gets one statement of step `minimal`.
 
+A person's feedback round (§6) adds a `feedback-round` statement after the certificate. Its evidence entry
+`feedback-round` names the round record. The round's checked steps follow it, and a new `certificate` closes the
+chain again. Only a person writes a `feedback-round` statement: another actor's is evidence only, with the reason
+`feedback-round-not-by-person` (§9.3).
+
 The chain can also hold a `not-run` statement of step `advisory-check` (§5). The gate accepts it but never requires
 it.
 
-The chain can also hold a statement of step `visual-check` from the opt-in pack of §11.2, "Visual-check pack". The gate
-accepts it but never requires it.
+The chain can also hold a statement of step `visual-check` from the opt-in pack of §11.2, "Visual-check pack". Its result
+is `pass`, `needs-attention` or `not-run`. The gate accepts it but never requires it.
 
 A `not-run-waiver` statement records that a person, or the human gate policy under a person's grant, waived a checked
 step that did not run (§7.1, §7.2).
@@ -9993,6 +10174,10 @@ for plan approval.
   approval source. The run's signer signs it.
 - An express or run waiver does not exist. The express lane never waives a step.
 
+A `feedback-round` statement also carries `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. The owner's
+signer signs it. The core refuses to write one with any other actor. One with another actor is evidence only
+(`feedback-round-not-by-person`).
+
 A policy approval (§6) carries `Adlc-Actor: policy`, then `Adlc-Approver: rules` or `Adlc-Approver: model`, before
 `Adlc-Signer`. It has no approval source. The run's signer signs it.
 
@@ -10430,6 +10615,10 @@ A dependency-only pull request by a listed bot account skips steps 2 to 4 (see "
 
 - The gate requires no `pull-request` statement. The ticket's planned steps omit this personal workflow tail. The
   certificate stays the last statement.
+- The gate accepts `feedback-round` statements (§9.2). For each step, it checks the latest statement, so a feedback
+  round's statements replace the earlier ones of the same step.
+- So the gate judges only the last certificate. An earlier certificate never covers the head of a later round: until
+  the round's own certificate exists, the check fails.
 - Not built yet: the gate accepts statements written by any tool version that the release channel has published.
 
 #### Output
@@ -11711,8 +11900,41 @@ The **capture ladder** chooses one rung after `static-checks` passes:
 
 - With no rung, the core records a `not-run` statement of step `visual-check` with the reason. It asks no person.
 - The gate accepts a `visual-check` statement but never requires it (§9.2).
-- Not built yet: running the capture commands. Each rung records `not-run`, and its reason names the rung and its
-  targets. So no statement claims a comparison that did not happen.
+- The core records the statement once per run, after the first `static-checks` pass.
+
+The capture command of the rung runs once per side for each retake: base 1, head 1, base 2, head 2, and so on.
+
+| Side | Folder |
+|---|---|
+| `base` | A raw export of the run base, outside the checkout, with a copy of the checkout's installed dependencies (§6, "`base-proof`") |
+| `head` | The working tree |
+
+- The command runs without a shell, from the folder of its side, with a time limit of 600 seconds.
+- `ADLC_VISUAL_SIDE` is `base` or `head`. `ADLC_VISUAL_RETAKE` is the retake number, from 1.
+- `ADLC_VISUAL_OUT` is an empty folder outside the checkout. The command writes one `<shot>.png` file for each shot into
+  it, and nothing else.
+- `ADLC_VISUAL_TARGETS` is a file with one target on each line: the story files or the pages of the rung.
+- `ADLC_VISUAL_URL` is `preview.url`, when it is set.
+- A capture writes at most 64 shots. The command must not change tracked files.
+- A shot that only some retakes of a side hold is `flaky`.
+
+The capture gives `not-run` with the reason, and asks no person, when:
+
+- the core cannot export the run base;
+- the command does not start, fails, or runs out of time;
+- the output folder holds another file, a link, a bad shot name, too many shots or a file over 8 MiB;
+- a file is not a valid PNG file;
+- neither side wrote a shot.
+
+The statement:
+
+| Result | When |
+|---|---|
+| `needs-attention` | A shot is `changed`, `added` or `removed` |
+| `pass` | Otherwise. A `flaky` shot gives a warning only |
+| `not-run` | No rung applies, or the capture gave no usable shots |
+
+Its only evidence entry is `visual-check`, the record below.
 
 The core compares the shots of the two sides. The comparison is integer work on decoded pixels. No model judges an
 image.
@@ -11727,7 +11949,7 @@ Each shot gets one outcome:
 
 | Outcome | Rule | Effect |
 |---|---|---|
-| `flaky` | A retake of one side differs from the first retake of that side | A warning, never a failure |
+| `flaky` | A retake of one side differs from the first retake of that side, or only some retakes of a side hold the shot | A warning, never a failure |
 | `added` | Only the change has the shot | A finding for the reviewer and the owner |
 | `removed` | Only the base has the shot | A finding for the reviewer and the owner |
 | `changed` | The first retakes of the two sides differ | A finding for the reviewer and the owner |
@@ -11746,10 +11968,15 @@ The evidence:
   Each shot has `name`, `outcome`, `changedPixels` and the `sha256:` digest of each retake of each side.
   `changedPixels` counts the first retakes, and is `null` when a side lacks the shot or the sizes differ.
 - The images are never committed to the working branch.
-- The link of an image is `<repository web address>/blob/<evidence commit>/sha256/<hex>?raw=true`. A reader checks that
-  the SHA-256 of the bytes is `<hex>`.
+- The link of an image is `https://github.com/<owner>/<repo>/blob/<evidence commit>/sha256/<hex>?raw=true`. The evidence
+  commit is the tip of the evidence ref after the core stores the images. Later commits keep every earlier file, so the
+  link stays valid. The core makes links only when origin names one repository on github.com.
+- A reader checks that the SHA-256 of the bytes is `<hex>`.
+- The `pull-request` instruction asks for a folded "Visual changes" block. It lists each shot that is not `same`, with
+  its outcome and its links. After `not-run`, it asks to state the reason in the check details.
 
-The compare and ladder cases are in [`visual-check.jsonl`](../conformance/vectors/packs/visual-check.jsonl). They
+The capture scenarios of each rung are in [`visual_step.rs`](../crates/adlc-core/src/visual_step.rs). The compare and
+ladder cases are in [`visual-check.jsonl`](../conformance/vectors/packs/visual-check.jsonl). They
 describe each image as data, and the tests encode it as PNG at run time. The config cases are in
 [`rule-packs.jsonl`](../conformance/vectors/packs/rule-packs.jsonl).
 
@@ -12378,6 +12605,15 @@ refuse with `.adlc/config.json`, the key and the action to fix it.
 
 Tokens only add to the built-in markers (§6). The core uses both the config of the run base and the config of the
 working tree. Other keys under `pullRequest` refuse `config` with the key and its fix.
+
+#### Repository `pullRequest.feedbackRounds`
+
+`.adlc/config.json` may hold `{"pullRequest":{"feedbackRounds":<n>}}`. It is the most feedback rounds (§6) that one
+run may take.
+
+- `<n>` is an integer from 1 to 20. Absent means 5.
+- `reopen` reads it from the working tree, which is the certified tree at that time.
+- After the last allowed round, `reopen` refuses `feedback-round-limit`. Its next action is a new run.
 
 #### Repository `publication.branchMirror`
 
