@@ -1335,10 +1335,11 @@ fn push_probe(
     let left = match run(format!(":{probe}")) {
         Ok(Some(_)) => return Ok(PublicationProbe::Accepted),
         Ok(None) => format!("the delete did not finish within {limit} s"),
-        Err(error) => error.message,
+        // Raw git output is noise here. One clean line says what to do.
+        Err(_) => "origin refused deleting it".to_owned(),
     };
     Ok(PublicationProbe::Left(format!(
-        "Origin kept the probe ref {probe}: {left}. Delete it with `git push origin :{probe}`."
+        "Origin kept the probe ref {probe}: {left}. Ask a maintainer to delete it, or run `git push origin :{probe}`."
     )))
 }
 
