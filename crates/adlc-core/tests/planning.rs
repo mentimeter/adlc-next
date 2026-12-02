@@ -4066,7 +4066,15 @@ fn a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fres
     let questions = ask["args"]["questions"].clone();
     assert_eq!(questions[0]["header"], "Approve plan");
     let text = questions[0]["question"].as_str().unwrap().to_string();
-    assert!(text.contains("Approve this plan?"), "{text}");
+    // A short question; the short digest and the code sit in the approve option.
+    assert_eq!(text, "Approve this plan?");
+    let approve = questions[0]["options"][0]["description"].as_str().unwrap();
+    assert!(
+        approve.starts_with("Signs plan sha256:")
+            && approve.contains("…")
+            && approve.contains("(code "),
+        "{approve}"
+    );
     let instruction = reply["instruction"].as_str().unwrap();
     assert!(
         instruction.contains("allows plan approval through the prompt"),
@@ -4092,11 +4100,18 @@ fn a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fres
         &post_tool_use("call-1", &questions, "Approve plan"),
     ));
     assert!(context.contains("did not record this prompt"), "{context}");
-    // The guard lets the exact prompt through and the core records it.
-    assert_eq!(
-        model.hook("pre-tool-use", &pre_tool_use("call-1", &questions)),
-        ""
+    // The guard lets the exact prompt through and the core records it. The hook shows the
+    // person the core's own plan text, with the full digest, beside the prompt.
+    let shown: Value =
+        serde_json::from_str(&model.hook("pre-tool-use", &pre_tool_use("call-1", &questions)))
+            .unwrap();
+    let message = shown["systemMessage"].as_str().unwrap();
+    assert!(
+        message.starts_with("adlc-next: the plan that this prompt approves"),
+        "{message}"
     );
+    assert!(message.contains("sha256:"), "{message}");
+    assert_eq!(shown.as_object().unwrap().len(), 1, "{shown}");
     // Another call id, a changed prompt, or another answer signs nothing.
     let context = hook_context(&model.hook(
         "post-tool-use",
@@ -4104,6 +4119,18 @@ fn a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fres
     ));
     assert!(
         context.contains("not the one that the adlc-next PreToolUse hook let through"),
+        "{context}"
+    );
+    // The binding covers the descriptions too: another code or digest there signs nothing.
+    let mut described = questions.clone();
+    described[0]["options"][0]["description"] =
+        json!("Signs plan sha256:00000000…0000 (code 000000000000) as you, from this prompt.");
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &described, "Approve plan"),
+    ));
+    assert!(
+        context.contains("not the core's approval prompt"),
         "{context}"
     );
     let mut changed = questions.clone();
@@ -4203,9 +4230,10 @@ fn a_stale_code_or_a_code_for_another_plan_or_base_signs_nothing() {
     let (model, run, reply) =
         prompt_approval_model("prompt-approval-stale", json!({"promptApproval":"allowed"}));
     let questions = reply["nativeQuestion"]["args"]["questions"].clone();
-    assert_eq!(
-        model.hook("pre-tool-use", &pre_tool_use("call-1", &questions)),
-        ""
+    assert!(
+        model
+            .hook("pre-tool-use", &pre_tool_use("call-1", &questions))
+            .contains("\"systemMessage\"")
     );
     let file = model
         .repo
@@ -4259,8 +4287,8 @@ fn the_owner_stops_the_run_from_the_prompt_only_for_the_recorded_prompt() {
         .iter()
         .map(|option| option["label"].as_str().unwrap())
         .collect();
-    // The first option acts on nothing.
-    assert_eq!(labels, ["Change the plan", "Stop the run", "Approve plan"]);
+    // The owner's order: approve first (contract §8, "Known limits": auto-resolve).
+    assert_eq!(labels, ["Approve plan", "Change the plan", "Stop the run"]);
     // Without the PreToolUse record, the run keeps going.
     let context = hook_context(&model.hook(
         "post-tool-use",
@@ -4268,9 +4296,10 @@ fn the_owner_stops_the_run_from_the_prompt_only_for_the_recorded_prompt() {
     ));
     assert!(context.contains("did not record this prompt"), "{context}");
     assert_eq!(run_state(&model, &run)["status"], "open");
-    assert_eq!(
-        model.hook("pre-tool-use", &pre_tool_use("call-1", &questions)),
-        ""
+    assert!(
+        model
+            .hook("pre-tool-use", &pre_tool_use("call-1", &questions))
+            .contains("\"systemMessage\"")
     );
     let context = hook_context(&model.hook(
         "post-tool-use",

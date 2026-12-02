@@ -204,12 +204,17 @@ When adlc-next needs you, the agent asks with Claude Code's own `AskUserQuestion
   `adlc-next approve` in a terminal, or with the `approve --remote` command that the agent gives you.
 - If you have no terminal and no signing key, for example in a cloud session from the Claude app, the run's trusted
   base can set `"humanGates": {"promptApproval": "allowed"}` in `.adlc/config.json` or in the organisation policy
-  file. An `off` in either file wins. Then `Approve plan` in the prompt signs
-  the plan approval as you, and `Stop the run` stops the run. In a cloud container whose signing email is outside
-  `signing.emailDomain`, the gate still reports the approval, like the run's other statements, as evidence-only. Each prompt holds a one-time code for one plan and 30 minutes. The record is weaker than
-  `approve --remote`: it shows that the prompt was answered, not that a person answered it. A process in the container
-  that the guard does not see could forge it. See
-  [plan approval through the prompt](../../docs/contract.md#plan-approval-through-the-prompt).
+  file. An `off` in either file wins. Then:
+  - The prompt asks `Approve this plan?`. Beside it, Claude Code's terminal shows you the core's own text of the
+    plan, with its full digest. Whether the Claude app shows that message is not verified; if it does not, read the
+    plan in the chat and match the short digest in the `Approve plan` option.
+  - `Approve plan` signs the plan approval as you, and `Stop the run` stops the run.
+  - Each prompt holds a one-time code for one plan and 30 minutes.
+  - In a cloud container whose signing email is outside `signing.emailDomain`, the gate reports the approval as
+    evidence-only, like the run's other statements.
+  - The record is weaker than `approve --remote`: it shows that the prompt was answered, not that a person answered
+    it. A process in the container that the guard does not see could forge it.
+  - See [plan approval through the prompt](../../docs/contract.md#plan-approval-through-the-prompt).
 
 See [owner questions under Claude Code](../../docs/contract.md#owner-questions-under-claude-code) for the exact rules.
 

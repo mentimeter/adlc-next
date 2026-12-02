@@ -7307,9 +7307,13 @@ order, within the tool's limits:
 - A question needs 2 to 4 options, none empty. Other questions go to `chat`. Free-text questions are among them.
 - The tool keys answers by question text. A question whose text repeats an earlier entry goes to `chat`.
 - The header is the question id when the id has at most 12 characters. A longer handover id gets the header
-  `Handover`, and the question text ends with a blank line and `Question id: <id>`.
-- Otherwise the question text is the core's text, byte for byte.
-- Each option's label is the option text, byte for byte. Its description is as in `questionPrompt`.
+  `Handover`.
+- A planner question's text is the planner's text, byte for byte. Each option's description is as in
+  `questionPrompt`.
+- The client shows the question as a headline, so a handover's question is short: the first paragraph of the core's
+  text, followed by ` Retry or stop?` when the options are `retry` and `stop`. Each option's description is
+  `Option <n> · question <id>`, so the id stays in the prompt.
+- Each option's label is the option text, byte for byte.
 
 The instruction tells the agent to:
 
@@ -9238,15 +9242,27 @@ folder. Only the core writes it.
   base, while it is unused, for 30 minutes. A move onto a newer base (`rebase`, §7.2) voids it.
 - The agent can read the code. It is not a secret. It binds one prompt to one plan, one use and a short time.
 
-**The prompt.** The packet's `nativeQuestion` carries the approval prompt (§7.2). Its one entry has the header
-`Approve plan`, the text of the chat approval question (§7.2, "Packet field: `approvalPrompt`"), then
-`Plan <the full plan digest> · code <code>. Approve this plan?`, and the options `Change the plan`, `Stop the run` and
-`Approve plan`, in that order. The owner can match the digest against the plan in chat. The first option acts on
-nothing, so a prompt that picks its first option by itself never approves or stops.
+**The prompt.** The packet's `nativeQuestion` carries the approval prompt (§7.2). The client shows its question as a
+headline, so the question is short. Its one entry has:
+
+- the header `Approve plan` and the question `Approve this plan?`;
+- the options `Approve plan`, `Change the plan` and `Stop the run`, in that order;
+- for `Approve plan`, the description `Signs plan sha256:<first 8 hex>…<last 4 hex> (code <code>) as you, from this
+  prompt.` The code file holds the full digest.
+
+The prompt holds only while the core can render the current plan text and notices.
 
 **Before the call.** When the guard allows the harness's question call, the hook gives the core the call's id and its
-questions. The core records them in `allowed` only when the questions are exactly the current approval prompt, the
-code holds, and the session holds the run. A call with an `answers` field never gets this far: the guard denies it.
+questions. The core records them in `allowed` only when the questions are exactly the current approval prompt, with
+every description, the code holds, and the session holds the run. A call with an `answers` field never gets this far:
+the guard denies it.
+
+**The plan beside the prompt.** When the core records the prompt, the hook also returns the core's text of the plan:
+the text of the chat approval question (§7.2, "Packet field: `approvalPrompt`"), then `Plan <the full plan digest> ·
+code <code>.` Under Claude Code this is the hook's `systemMessage`, which Claude Code shows to the person and does not
+give to the agent. The core renders it from the plan that the approval covers, so its sections are the planner's
+words; the core drops control characters from them. The agent cannot change or hide the message. The hook's reply then holds only that message and no permission decision, so Claude Code's own
+permission check still applies.
 
 **After the call.** The core signs only when all of these hold. It checks them before signing and again under the run
 lock:
@@ -9293,6 +9309,15 @@ and `Adlc-Approval-Source: prompt`. The run log entry `plan-approved` has `sourc
 - A harness permission handler without a prompt can answer in place of the person (see "Owner questions under Claude
   Code").
 - The gate accepts the source only where the trusted base allows it (§10, "Prompt approvals").
+- `Approve plan` is the first option. If a Claude Code build or host turns on auto-resolve for this prompt, the prompt
+  picks the first option after its countdown, and that approves the plan. The tool's result and the hook input are
+  the same as for a person's pick, so the hook cannot tell them apart, and no setting shows that auto-resolve is on.
+- The person reads the plan in the hook's message and in the agent's chat. Claude Code's terminal shows hook messages.
+  Whether the Claude app shows them in a cloud session is not verified. If a client does not show them, only the
+  chat shows the plan, and the agent writes the chat. The short digest in the approve option is then the only text
+  from the core. The agent can also print text in chat that looks like the hook's message.
+- Claude Code's hook input carries the permission mode. The core does not refuse an approval by mode, because a cloud
+  session often runs in an automatic mode while a person still answers the prompt.
 
 The planning [tests](../crates/adlc-core/tests/planning.rs)
 `a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fresh_code`,
@@ -9481,9 +9506,13 @@ Claude Code implements "Native owner questions" with its `AskUserQuestion` tool 
 - A permission handler without a prompt, such as an SDK host's `canUseTool` or a permission prompt tool, can answer
   in place of a person, and can pass on the agent's input unchanged. Its answer counts as the person's. The owner
   configures that handler, and the guard denies agent writes to Claude Code's settings files.
-- Claude Code's question prompt has an auto-resolve timer. When a session sets it, the prompt submits each question's
-  first option after the delay, and the core records that as the person's answer. For a handover, the first option is
-  `retry`.
+- Claude Code's question prompt has an auto-resolve timer. When a permission result sets it, the prompt submits each
+  question's first option after a countdown through the same path as a person's pick. The core records that as the
+  person's answer. For a handover, the first option is `retry`; for plan approval, it is `Approve plan`. No setting
+  shows it, so doctor cannot report it.
+- The tool guard's reply to an `AskUserQuestion` call that the core recorded as the approval prompt holds only a
+  `systemMessage`. `hook.mjs` passes that reply on; any other reply that is not empty or a deny still counts as a
+  failed core.
 
 The guard has these rules for this route, in every step:
 

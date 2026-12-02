@@ -62,12 +62,19 @@ process.stdout.write(
 );
 process.exit(0);
 
-// True for empty output or one PreToolUse deny decision, the only replies the core gives the tool guard.
+// True for the only replies the core gives the tool guard: empty output, one PreToolUse deny
+// decision, or a message for the person alone. A message carries no permission decision, so
+// Claude Code's own permission check still applies to the call.
 function guardReply(stdout) {
   const text = (stdout ?? "").trim();
   if (text === "") return true;
   try {
-    const out = JSON.parse(text)?.hookSpecificOutput;
+    const reply = JSON.parse(text);
+    const keys = Object.keys(reply ?? {});
+    if (keys.length === 1 && keys[0] === "systemMessage" && typeof reply.systemMessage === "string") {
+      return true;
+    }
+    const out = reply?.hookSpecificOutput;
     return out?.hookEventName === "PreToolUse" && out.permissionDecision === "deny";
   } catch {
     return false;
