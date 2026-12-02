@@ -192,9 +192,11 @@ struct Seen {
     severity: Option<Severity>,
 }
 
+/// Kind, category, bucket and outcome.
+type GroupKey = (Kind, String, String, Outcome);
+
 fn record_of(seen: Vec<Seen>) -> Record {
-    let mut grouped: BTreeMap<(Kind, String, String, Outcome), (u32, Option<Severity>)> =
-        BTreeMap::new();
+    let mut grouped: BTreeMap<GroupKey, (u32, Option<Severity>)> = BTreeMap::new();
     for item in seen {
         let entry = grouped
             .entry((item.kind, item.category, item.bucket, item.outcome))
