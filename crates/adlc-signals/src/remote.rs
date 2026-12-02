@@ -1,6 +1,7 @@
 //! Remote decisions (contract §7.2, "Remote decisions"). A person signs a decision file
 //! with an owner key on another machine: an approval of one exact plan, a stop or an
-//! archive of one run. Runs and the gate share these checks.
+//! archive of one run, or a reopen of one certified run for a feedback round. Runs and
+//! the gate share these checks.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
@@ -20,12 +21,20 @@ pub const MAX_LIFETIME_SECONDS: u64 = 7 * 24 * 60 * 60;
 /// The most unseen decision refs that one call checks.
 pub const MAX_UNSEEN: usize = 32;
 
+/// The most items that one reopen decision names, as for a feedback round.
+pub const MAX_ITEMS: usize = 20;
+
+/// The highest feedback round that a reopen decision may open.
+pub const MAX_ROUND: u64 = 20;
+
 /// What a decision asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Approve,
     Stop,
     Archive,
+    /// Reopen a certified run for a feedback round on picked pull request items.
+    Reopen,
 }
 
 impl Action {
@@ -34,11 +43,12 @@ impl Action {
             Self::Approve => "approve",
             Self::Stop => "stop",
             Self::Archive => "archive",
+            Self::Reopen => "reopen",
         }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        [Self::Approve, Self::Stop, Self::Archive]
+        [Self::Approve, Self::Stop, Self::Archive, Self::Reopen]
             .into_iter()
             .find(|action| action.as_str() == text)
     }
@@ -52,12 +62,20 @@ pub struct Decision {
     /// The run id, a ticket id.
     pub run: String,
     pub action: Action,
-    /// `approval-<12 hex>` for an approval; `stop` or `archive` otherwise.
+    /// `approval-<12 hex>` for an approval, `reopen-<12 hex>` for a reopen; `stop` or
+    /// `archive` otherwise.
     pub question: String,
     /// The approved plan digest (`Covered::hash`), for an approval only.
     pub plan: Option<String>,
     /// The approved checks digest, for an approval only.
     pub checks: Option<String>,
+    /// The certified commit that the round starts from, for a reopen only.
+    pub commit: Option<String>,
+    /// The number of the feedback round that the reopen opens, for a reopen only.
+    pub round: Option<u64>,
+    /// The picked pull request item ids, for a reopen only. At most [`MAX_ITEMS`], each
+    /// once.
+    pub items: Option<Vec<String>>,
     /// 32 lowercase hex digits.
     pub nonce: String,
     /// UTC times `YYYY-MM-DDTHH:MM:SSZ`. The decision holds from `issued` until before
@@ -96,6 +114,12 @@ pub enum Refused {
     Plan,
     /// The checks changed after the decision was signed.
     Checks,
+    /// The run's certified commit is not the commit that the reopen names.
+    Commit,
+    /// The run is not at the feedback round that the reopen names.
+    Round,
+    /// A picked item is not in the pull request's current feedback.
+    Item,
     /// The decision expired.
     Expired,
     /// The decision is not valid yet.
@@ -115,6 +139,9 @@ impl Refused {
             Self::Question => "remote-question",
             Self::Plan => "remote-plan",
             Self::Checks => "remote-checks",
+            Self::Commit => "remote-commit",
+            Self::Round => "remote-round",
+            Self::Item => "remote-item",
             Self::Expired => "remote-expired",
             Self::NotYet => "remote-not-yet",
             Self::Used => "remote-used",
@@ -132,6 +159,35 @@ pub fn id(bytes: &[u8]) -> String {
 /// The question id of the plan approval that `plan` names.
 pub fn approval_question(plan: &str) -> Option<String> {
     sha256_digest(plan).then(|| format!("approval-{}", &plan[7..19]))
+}
+
+/// The question id of the reopen of the certified commit `commit`: `reopen-` and the
+/// first 12 hex digits of the commit.
+pub fn reopen_question(commit: &str) -> Option<String> {
+    commit_id(commit).then(|| format!("reopen-{}", &commit[..12]))
+}
+
+/// Whether `text` is a full git object id: 40 or 64 lowercase hex digits.
+fn commit_id(text: &str) -> bool {
+    matches!(text.len(), 40 | 64)
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Whether `id` has the shape of a pull request feedback item id: `check-`, `status-`,
+/// `review-comment-`, `review-` or `comment-` and 1 to 20 digits.
+pub fn item_id(id: &str) -> bool {
+    [
+        "check-",
+        "status-",
+        "review-comment-",
+        "review-",
+        "comment-",
+    ]
+    .iter()
+    .find_map(|prefix| id.strip_prefix(prefix))
+    .is_some_and(|n| !n.is_empty() && n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn sha256_digest(text: &str) -> bool {
@@ -210,7 +266,7 @@ pub fn seconds(time: &str) -> Option<u64> {
 
 fn invalid(what: &str) -> String {
     format!(
-        "The decision file's {what}. Sign a new decision with adlc-next approve, stop or archive and --remote."
+        "The decision file's {what}. Sign a new decision with adlc-next approve, stop, archive or reopen and --remote."
     )
 }
 
@@ -235,6 +291,9 @@ impl Decision {
                     | "question"
                     | "plan"
                     | "checks"
+                    | "commit"
+                    | "round"
+                    | "items"
                     | "nonce"
                     | "issued"
                     | "expires"
@@ -254,7 +313,7 @@ impl Decision {
             .ok_or_else(|| invalid("run is not a run id"))?;
         let action = text("action")
             .and_then(Action::parse)
-            .ok_or_else(|| invalid("action is not approve, stop or archive"))?;
+            .ok_or_else(|| invalid("action is not approve, stop, archive or reopen"))?;
         let question = text("question").ok_or_else(|| invalid("question is missing"))?;
         let digest = |key: &str| match value.get(key) {
             None => Ok(None),
@@ -268,8 +327,58 @@ impl Decision {
         };
         let plan = digest("plan")?;
         let checks = digest("checks")?;
+        let commit = match value.get("commit") {
+            None => None,
+            Some(commit) => Some(
+                commit
+                    .as_str()
+                    .filter(|commit| commit_id(commit))
+                    .ok_or_else(|| invalid("commit is not 40 or 64 lowercase hex digits"))?
+                    .to_string(),
+            ),
+        };
+        let round = match value.get("round") {
+            None => None,
+            Some(round) => Some(
+                round
+                    .as_u64()
+                    .filter(|round| (1..=MAX_ROUND).contains(round))
+                    .ok_or_else(|| {
+                        invalid(&format!(
+                            "round is not a whole number from 1 to {MAX_ROUND}"
+                        ))
+                    })?,
+            ),
+        };
+        let items = match value.get("items") {
+            None => None,
+            Some(items) => {
+                let list = items
+                    .as_array()
+                    .filter(|list| (1..=MAX_ITEMS).contains(&list.len()))
+                    .ok_or_else(|| {
+                        invalid(&format!("items is not a list of 1 to {MAX_ITEMS} item ids"))
+                    })?;
+                let mut ids: Vec<String> = Vec::with_capacity(list.len());
+                for item in list {
+                    let id = item
+                        .as_str()
+                        .filter(|id| item_id(id))
+                        .ok_or_else(|| invalid("items holds a value that is not an item id"))?;
+                    if ids.iter().any(|seen| seen == id) {
+                        return Err(invalid("items names an item twice"));
+                    }
+                    ids.push(id.to_string());
+                }
+                Some(ids)
+            }
+        };
+        let reopen_fields = commit.is_some() || round.is_some() || items.is_some();
         match action {
             Action::Approve => {
+                if reopen_fields {
+                    return Err(invalid("approval names a commit, round or items"));
+                }
                 let (Some(plan), Some(_)) = (&plan, &checks) else {
                     return Err(invalid("approval does not name both plan and checks"));
                 };
@@ -277,9 +386,22 @@ impl Decision {
                     return Err(invalid("question is not the approval question of its plan"));
                 }
             }
-            Action::Stop | Action::Archive => {
+            Action::Reopen => {
                 if plan.is_some() || checks.is_some() {
-                    return Err(invalid("stop or archive names a plan or checks"));
+                    return Err(invalid("reopen names a plan or checks"));
+                }
+                let (Some(commit), Some(_), Some(_)) = (&commit, &round, &items) else {
+                    return Err(invalid("reopen does not name commit, round and items"));
+                };
+                if reopen_question(commit).as_deref() != Some(question) {
+                    return Err(invalid("question is not the reopen question of its commit"));
+                }
+            }
+            Action::Stop | Action::Archive => {
+                if plan.is_some() || checks.is_some() || reopen_fields {
+                    return Err(invalid(
+                        "stop or archive names a plan, checks, commit, round or items",
+                    ));
                 }
                 if question != action.as_str() {
                     return Err(invalid("question is not the action"));
@@ -313,6 +435,9 @@ impl Decision {
             question: question.into(),
             plan,
             checks,
+            commit,
+            round,
+            items,
             nonce: nonce_text.into(),
             issued: issued.into(),
             expires: expires.into(),
@@ -333,6 +458,11 @@ impl Decision {
         if let (Some(plan), Some(checks)) = (&self.plan, &self.checks) {
             fields.push(("plan", quote(plan)));
             fields.push(("checks", quote(checks)));
+        }
+        if let (Some(commit), Some(round), Some(items)) = (&self.commit, self.round, &self.items) {
+            fields.push(("commit", quote(commit)));
+            fields.push(("round", round.to_string()));
+            fields.push(("items", Value::from(items.clone()).to_string()));
         }
         fields.push(("nonce", quote(&self.nonce)));
         fields.push(("issued", quote(&self.issued)));
@@ -369,6 +499,13 @@ pub struct Expected<'a> {
     /// The current plan and checks digests, for an approval.
     pub plan: Option<&'a str>,
     pub checks: Option<&'a str>,
+    /// The run's certified commit, for a reopen.
+    pub commit: Option<&'a str>,
+    /// The feedback round that a reopen would open now, for a reopen.
+    pub round: Option<u64>,
+    /// The ids of the pull request's current feedback items, for a reopen. Every picked
+    /// item must be one of them.
+    pub items: Option<&'a [String]>,
     /// The time of the check, `YYYY-MM-DDTHH:MM:SSZ`.
     pub at: &'a str,
 }
@@ -409,6 +546,26 @@ impl Decision {
                 ),
             ));
         }
+        // A reopen names its certificate before its question, which the commit derives.
+        if let Some(commit) = expected.commit
+            && self.commit.as_deref() != Some(commit)
+        {
+            return Err((
+                Refused::Commit,
+                "The run's certified commit is not the commit that the decision names. Read the run's current certificate and sign a new reopen.".into(),
+            ));
+        }
+        if let Some(round) = expected.round
+            && self.round != Some(round)
+        {
+            return Err((
+                Refused::Round,
+                format!(
+                    "The decision opens feedback round {}, but the run's next round is {round}. Sign a new reopen.",
+                    self.round.unwrap_or_default()
+                ),
+            ));
+        }
         if let Some(question) = expected.question
             && self.question != question
         {
@@ -435,6 +592,15 @@ impl Decision {
                 Refused::Checks,
                 "The Appendix checks changed after the decision was signed. Read the current plan and sign a new approval.".into(),
             ));
+        }
+        if let Some(listed) = expected.items {
+            let picked = self.items.as_deref().unwrap_or_default();
+            if picked.is_empty() || picked.iter().any(|id| !listed.contains(id)) {
+                return Err((
+                    Refused::Item,
+                    "A picked item is not in the pull request's current feedback. Run adlc-next feedback, then sign a new reopen with current ids.".into(),
+                ));
+            }
         }
         if !crate::grants::utc_time(expected.at) || expected.at < self.issued.as_str() {
             return Err((
@@ -536,6 +702,65 @@ mod tests {
         stop.as_object_mut().unwrap().remove("plan");
         stop.as_object_mut().unwrap().remove("checks");
         assert!(Decision::parse(stop.to_string().as_bytes()).is_ok());
+    }
+
+    fn reopen() -> Value {
+        json!({"schema":DECISION_SCHEMA,"repository":"acme/app","run":RUN,"action":"reopen",
+            "question":"reopen-0123456789ab","commit":format!("0123456789ab{}", "c".repeat(28)),
+            "round":2,"items":["review-comment-61","check-31"],
+            "nonce":"0123456789abcdef0123456789abcdef","issued":"2026-12-01T00:00:00Z","expires":"2026-12-02T00:00:00Z"})
+    }
+
+    #[test]
+    fn a_valid_reopen_parses_and_round_trips_in_contract_order() {
+        let decision = Decision::parse(reopen().to_string().as_bytes()).unwrap();
+        assert_eq!(decision.action, Action::Reopen);
+        assert_eq!(decision.round, Some(2));
+        let bytes = decision.to_bytes();
+        assert_eq!(Decision::parse(&bytes).unwrap(), decision);
+        let text = String::from_utf8(bytes).unwrap();
+        let order = [
+            "\"question\"",
+            "\"commit\"",
+            "\"round\":2",
+            "\"items\"",
+            "\"nonce\"",
+        ];
+        let at: Vec<_> = order.iter().map(|key| text.find(key).unwrap()).collect();
+        assert!(at.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
+    }
+
+    #[test]
+    fn invalid_reopens_are_refused() {
+        for (key, value) in [
+            ("commit", json!("0123456789ab")),
+            ("commit", json!(format!("0123456789AB{}", "c".repeat(28)))),
+            ("round", json!(0)),
+            ("round", json!(21)),
+            ("round", json!("2")),
+            ("items", json!([])),
+            ("items", json!(["check-31", "check-31"])),
+            ("items", json!(["check-"])),
+            ("items", json!(["comment-123456789012345678901"])),
+            ("items", json!("check-31")),
+            ("question", json!("reopen")),
+            ("plan", json!(format!("sha256:{}", "a".repeat(64)))),
+        ] {
+            let mut decision = reopen();
+            decision[key] = value;
+            assert!(
+                Decision::parse(decision.to_string().as_bytes()).is_err(),
+                "{key}"
+            );
+        }
+        for key in ["commit", "round", "items"] {
+            let mut decision = reopen();
+            decision.as_object_mut().unwrap().remove(key);
+            assert!(
+                Decision::parse(decision.to_string().as_bytes()).is_err(),
+                "{key}"
+            );
+        }
     }
 
     #[test]

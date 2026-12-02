@@ -2877,6 +2877,10 @@ The fix goes through the same checks as the first build, and a new certificate c
   item, and asks the person to type `reopen`.
 - It takes 1 to 20 distinct items. Picked items keep the listing's order.
 
+When the run lives on another machine, the owner signs the reopen there with `adlc-next reopen --remote` (§7.1, "Act
+on a run from another machine"). The run's core then reopens the run through the same checks and steps as below. It
+does not ask anyone to type `reopen`: the signed decision is the person's choice.
+
 It refuses, and writes nothing, in these cases:
 
 | Refusal | Cause |
@@ -2904,12 +2908,14 @@ After the person types `reopen`, the core:
    `group`, `kind`, `author`, `name`, `conclusion`, `state`, `path`, `line`, `url`, `text` and `truncated`, with
    `untrusted: true`. It drops `replyDraft` and `postWith`.
 2. Appends a `feedback-round` statement after the certificate, signed by the person (§9.2). Its subject is the
-   certified commit.
+   certified commit. A round from a remote decision carries `Adlc-Approval-Source: remote` (§9.3), and its round
+   record also holds the decision as `remote` (§7.2, "Remote decisions").
 3. Queues `build`, then each later step of `ORDER` that the run's schedule held and that can repeat, then the
    `pull-request` tail when the schedule held it. The new `build` becomes the open step, and the run is open again.
 4. Clears the tries, setup refusals and waits of the queued steps. Each passed `review` and `second-opinion` gets one
    more round, so the new diff gets its own review instead of a handover at the rounds limit.
-5. Logs a `feedback-round` event with the item ids, the queued steps and the statement commit.
+5. Logs a `feedback-round` event with `source` (`terminal` or `remote`), the item ids, the queued steps and the
+   statement commit. A remote round's event also has `decision`.
 
 The round's `build` packet:
 
@@ -4357,14 +4363,16 @@ owner signs a remote stop ("Act on a run from another machine" below).
 #### Act on a run from another machine
 
 When the run state lives on another machine, such as a cloud agent's container, the owner signs a **remote
-decision** in a clone of the same repository. A remote decision approves one exact plan, stops a run or archives a
-stopped run. The agent's core reads it from origin and acts once (§7.2, "Remote decisions").
+decision** in a clone of the same repository. A remote decision approves one exact plan, stops a run, archives a
+stopped run or reopens a finished run for a feedback round (§6). The agent's core reads it from origin and acts once
+(§7.2, "Remote decisions").
 
 | Command | What it signs |
 |---|---|
 | `adlc-next approve --remote BRANCH --run ID [--key PATH]` | An approval of the plan that `BRANCH` on origin holds for the run |
 | `adlc-next stop --remote --run ID [--key PATH]` | A stop of the run |
 | `adlc-next archive --remote --run ID [--key PATH]` | An archive of the stopped or finished run |
+| `adlc-next reopen --remote --run ID ITEM... [--key PATH]` | A reopen of the finished run for a feedback round on the items `ITEM...` |
 
 - Each command needs a terminal: standard input and output must both be terminals. Without one, it refuses
   `person-remote-required`, and nothing is written. The shell guard also refuses an agent command that runs one (§8).
@@ -4388,6 +4396,22 @@ stopped run. The agent's core reads it from origin and acts once (§7.2, "Remote
 
 `stop --remote` and `archive --remote` show the run, the repository and what the decision does. They ask the owner
 to type `stop` or `archive`.
+
+`reopen --remote` reads the run's certificate from origin:
+
+1. It takes 1 to 20 distinct item ids, each of the shape that `feedback` lists. Otherwise it refuses, and nothing is
+   written.
+2. It fetches origin's `refs/adlc/cert/<id>`, or its branch mirror, to the local ref `refs/adlc/remote-cert/<id>`.
+   The clone's own certificate ref of the run does not change. When origin holds no such ref, or both names with
+   different commits, it refuses.
+3. The fetched chain must pass the chain rules (§9.2), without signatures, and end with a `certificate`. Its subject
+   is the **certified commit**. The round is the number of `feedback-round` statements in the chain, plus one, at most
+   20.
+4. It shows the run, the repository, the round, the certified commit and the item ids. It says that the core reads the
+   items' text from the pull request when it acts, as data. It asks the owner to type `reopen`.
+
+The command does not read GitHub. The owner reads the items on the pull request, or in the output of `feedback` on
+the agent's machine.
 
 After the owner types the word, the command:
 
@@ -5076,13 +5100,17 @@ another machine"). An owner key signs it. The agent's core checks it against the
 | `schema` | `adlc.remote/1` |
 | `repository` | `<owner>/<repo>`, compared without case |
 | `run` | The run id |
-| `action` | `approve`, `stop` or `archive` |
-| `question` | For `approve`, `approval-` and digits 8 to 19 of `plan`: the approval question of that plan. Otherwise the action |
+| `action` | `approve`, `stop`, `archive` or `reopen` |
+| `question` | For `approve`, `approval-` and digits 8 to 19 of `plan`: the approval question of that plan. For `reopen`, `reopen-` and the first 12 hex digits of `commit`: the reopen question of that certificate. Otherwise the action |
 | `plan`, `checks` | For `approve` only, both required: the covered digest (`Covered::hash`, schema 3) and the checks digest (§9.3) |
+| `commit` | For `reopen` only, required: the certified commit, 40 or 64 lowercase hex digits |
+| `round` | For `reopen` only, required: the feedback round that the decision opens, a whole number from 1 to 20 |
+| `items` | For `reopen` only, required: 1 to 20 distinct feedback item ids (§6), such as `review-comment-61` |
 | `nonce` | 32 lowercase hex digits |
 | `issued`, `expires` | UTC times `YYYY-MM-DDTHH:MM:SSZ`. The decision holds from `issued` until before `expires`. `expires` is after `issued` and at most seven days later |
 
-- Unknown keys and invalid values make the file invalid.
+- Unknown keys and invalid values make the file invalid. A key of another action makes the file invalid too.
+- The canonical file holds the keys in the order of the table, compact, and ends with one newline.
 - The file's id is `remote-` and the first 12 hex digits of its SHA-256. The file's exact bytes count, so the
   signature covers them.
 - The signature is an SSH signature in the namespace `adlc-next-remote`. A grant signature (namespace
@@ -5092,7 +5120,7 @@ another machine"). An owner key signs it. The agent's core checks it against the
 all of these hold:
 
 - The run is real, not eval.
-- The run is open and waits for the owner, or the run is stopped.
+- The run is open and waits for the owner, the run is stopped, or the run is finished.
 - The run's harness reported neither `approvalPage` nor `approvalPrompt`. A chat run uses its pages and prompts.
 - The clone has origin.
 
@@ -5113,6 +5141,13 @@ decision were there, and the next call tries again.
 6. The current time is from `issued` until before `expires`.
 7. For `approve`: `question` is the open plan approval question, and `plan` and `checks` are the digests of the current
    plan in the working tree.
+8. For `reopen`: `commit` is the subject of the certificate at the tip of the run's chain, `round` is the number of
+   the chain's `feedback-round` statements plus one, and `question` is the reopen question of that commit. A chain
+   that does not end with a certificate binds no reopen.
+
+A reopen checks its items after the signature and these bindings, when it reads the pull request's feedback: each
+picked item must be in the current listing, or the reopen refuses `remote-item`. So an unsigned or wrongly bound
+decision never makes the core read GitHub.
 
 **The action.** A decision that passes the checks acts once:
 
@@ -5125,6 +5160,11 @@ decision were there, and the next call tries again.
 - `archive` needs a run that is not open. It moves the state folder as a relayed archive does (§7.2, `confirm`). The
   archived run log records `{"op":"confirm","kind":"archive","source":"remote-signed","decision":…}`. The request then
   replies `status: archived` and does no other work for the run.
+- `reopen` needs a finished run. It opens a feedback round as a terminal reopen does (§6), under the run lock, with
+  the same checks: the run, the pull request record, the rounds limit, the certified head, the clean tree, an open
+  pull request whose head did not move, and the items. It does not prompt. The round record holds the
+  `remote-decision` record (`schema`, `id`, `decision`, `signature`) as `remote`. The statement carries
+  `Adlc-Actor: person` and `Adlc-Approval-Source: remote`. The request then returns the round's `build` packet.
 
 **Records.** The core records each checked ref in `remote.json`, with its name, its decision id when the file was
 readable, and the outcome: `applied` or the refusal code. The log gets a `remote-decision` event with `name`,
@@ -5135,8 +5175,9 @@ call checks the decision again, for example after a clock on the signing machine
 The refusal codes are the codes of the
 [remote decision vectors](../conformance/vectors/signing/remote-decision.jsonl): `remote-invalid`, `remote-key`,
 `remote-repository`, `remote-run`, `remote-action`, `remote-question`, `remote-plan`, `remote-checks`,
-`remote-expired`, `remote-not-yet` and `remote-used`. A failed approval or stop under the checks of its path keeps the
-refusal code of that path.
+`remote-commit`, `remote-round`, `remote-item`, `remote-expired`, `remote-not-yet` and `remote-used`. A failed
+approval, stop or reopen under the checks of its path keeps the refusal code of that path, such as `head-moved` or
+`pull-request-closed` (§6).
 
 **The reply** of the request has `remoteDecisions`, a list with one entry for each ref that it checked: `decision`,
 `ref`, `action`, `outcome` and `reason`. Without a checked ref, the field is absent.
@@ -5147,8 +5188,10 @@ Known limits:
   are checked in one call. A valid decision that is older than 32 newer refs waits for a later call.
 - An agent can ignore a remote stop, as it can ignore any stop. A stop does not end an agent that is running. The pull
   request gate and the owner's merge stay the boundary.
-- The core reads decisions only while the run waits for the owner or is stopped. A run that works on a step reads them
-  at its next wait.
+- The core reads decisions only while the run waits for the owner, is stopped or is finished. A run that works on a
+  step reads them at its next wait.
+- A reopen binds the ids of the items, not their text. The core reads the text from GitHub when it acts, so an item's
+  author can edit it after the owner signed. The text is data for the builder, never instructions (§6).
 - The agent's machine writes the approval statement and chooses its `time`. At the gate, the decision's time window
   is a check against that time, not a proof of when the run used the decision. The decision's other bindings hold.
 - A signer in the agent's machine that the host accepts as a person can write any person approval, with or without a
@@ -10570,6 +10613,33 @@ signature is judged as for any statement (§9.3). The
 `a_forged_replayed_or_misbound_remote_approval_fails_contract`,
 `a_remote_approval_outside_its_time_window_fails_contract` and
 `a_base_that_requires_remote_approvals_refuses_other_person_approvals_contract` cover these rules.
+
+#### Remote reopens
+
+A `feedback-round` statement (§6) with `Adlc-Approval-Source: remote` counts only when its remote decision holds
+against the trusted base. The gate checks each such round:
+
+- Its round record (`feedback-round` evidence) holds the decision as `remote`: the schema `adlc.remote-record/1`, the
+  id, the decision file and its signature. A round that has one of the source and the `remote` record without the
+  other does not hold.
+- The record's id is the id of its decision file.
+- The decision's signature verifies with a key in the trusted base's `humanGates.grantKeys`, for the namespace
+  `adlc-next-remote`.
+- The decision is a `reopen` for the pull request's repository and for this run.
+- Its `commit` is the subject of the certificate right before the round, and its `question` is the reopen question of
+  that commit.
+- Its `round` is the round's number in the chain, and the round record's `round` is the same number.
+- Its `items` are exactly the ids of the round record's items.
+- The statement's `time` is from `issued` until before `expires`.
+- No earlier round of the chain used the same decision id.
+
+A round that does not hold is a violation. It fails the check in `warn` and in `enforce`. The finding names the
+statement and the reason, and ends with "The owner must reopen the run again." A round from the terminal has no
+`remote` record, and the gate judges its signature as for any person statement (§9.3). The
+[gate tests](../crates/adlc-gate/tests/gate.rs) `a_remote_reopen_signed_by_a_listed_key_certifies_contract` and
+`a_forged_replayed_or_misbound_remote_reopen_fails_contract`, and the end-to-end check
+`remote_reopen_binds_to_the_certificate_and_items_and_acts_once` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs), cover these rules.
 
 #### Waived steps
 

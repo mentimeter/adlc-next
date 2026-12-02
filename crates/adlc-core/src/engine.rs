@@ -817,7 +817,7 @@ impl Engine {
         // taken here, because it takes the lock itself (contract §7.2, "Remote decisions").
         if matches!(op, "next" | "done" | "status")
             && self.eval.is_none()
-            && crate::remote_decision::pickup(&repo, &st)
+            && crate::remote_decision::pickup(&repo, &st, &self.table)
         {
             return Ok(json!({
                 "ok": true,
