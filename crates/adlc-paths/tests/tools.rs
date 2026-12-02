@@ -165,6 +165,31 @@ fn core_updates_are_denied_without_a_run() {
             "echo v1.2.3 | xargs adlc-next update",
             Some(CoreUpdateDenial::Unreadable),
         ),
+        (
+            "bun add -g @mentimeter/adlc-next",
+            Some(CoreUpdateDenial::Update),
+        ),
+        (
+            "yes | script -qc '/tmp/t update main' /dev/null",
+            Some(CoreUpdateDenial::Update),
+        ),
+        (
+            "p=adlc; script -qc \"${p}-next update\" /dev/null",
+            Some(CoreUpdateDenial::Update),
+        ),
+        (
+            "unbuffer -p /tmp/t update v1.2.3",
+            Some(CoreUpdateDenial::Update),
+        ),
+        (
+            "tmux new -d '/tmp/t update'",
+            Some(CoreUpdateDenial::Update),
+        ),
+        ("git commit -m 'update the script docs'", None),
+        (
+            "env -i script -qc '/tmp/t update' /dev/null",
+            Some(CoreUpdateDenial::Update),
+        ),
         ("adlc-next update --help", None),
         ("adlc-next help update", None),
         ("adlc-next status", None),

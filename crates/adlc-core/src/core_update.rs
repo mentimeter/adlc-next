@@ -125,13 +125,9 @@ pub(crate) fn request(params: &Value, reason: &str) -> Result<Prepared, Refusal>
             format!("{next} Ask the owner to run it in their terminal."),
         ));
     }
-    let installed = format!(
-        "Executable: {}\nInstalled now: {}\nSHA-256 now: {}",
-        probe.path.display(),
-        probe.line,
-        probe.sha256
-    );
-    let (plan, shown) = match target {
+    let mut tools = vec![Tool::resolve("gh").map_err(refusal)?];
+    let _pinned = update::Pinned::new(&tools_map(&tools));
+    let mut plan = match target {
         "release" => {
             let release = match tag {
                 Some(tag) => update::release_by_tag(tag),
@@ -166,28 +162,19 @@ pub(crate) fn request(params: &Value, reason: &str) -> Result<Prepared, Refusal>
                 ));
             }
             let (asset, sha256) = update::release_checksum(&release).map_err(refusal)?;
-            let kind = if release.prerelease {
-                "pre-release"
-            } else {
-                "stable"
-            };
-            let shown = format!(
-                "New core: release {} ({kind}), version {}\nDownload: {asset}\nSHA-256 of the download: {sha256}\nThe install refuses a download with any other checksum.",
-                release.tag, release.version
-            );
-            let plan = json!({"target":"release","tag":release.tag,"version":release.version,"asset":asset,"sha256":sha256});
-            (plan, shown)
+            if asset.ends_with(".tar.gz") {
+                tools.push(Tool::resolve("tar").map_err(refusal)?);
+            }
+            json!({"target":"release","tag":release.tag,"version":release.version,"prerelease":release.prerelease,"asset":asset,"sha256":sha256})
         }
         "main" => {
+            tools.push(Tool::resolve("cargo").map_err(refusal)?);
+            let _pinned = update::Pinned::new(&tools_map(&tools));
             update::cargo_ready().map_err(refusal)?;
             let commit = update::branch_commit("main").map_err(refusal)?;
-            let time = crate::build_info::local_time(commit.time, &crate::build_info::local_zone());
-            let shown = format!(
-                "New core: a build of the main branch at commit {} ({time})\nWarning: this is a branch build, not a release. Its code may not be reviewed or tested like a release. The install builds exactly this commit, even if main moves.",
-                commit.sha
-            );
-            let plan = json!({"target":"main","commit":commit.sha,"time":commit.time});
-            (plan, shown)
+            let shown =
+                crate::build_info::local_time(commit.time, &crate::build_info::local_zone());
+            json!({"target":"main","commit":commit.sha,"time":commit.time,"timeShown":shown})
         }
         _ => {
             return Err(bad_request(
@@ -195,14 +182,12 @@ pub(crate) fn request(params: &Value, reason: &str) -> Result<Prepared, Refusal>
             ));
         }
     };
-    let mut plan = plan;
     plan["executable"] = json!(probe.path.to_string_lossy());
     plan["installedSha256"] = json!(probe.sha256);
     plan["installedLine"] = json!(probe.line);
-    let detail = format!(
-        "Install a new adlc-next core.\n{installed}\n{shown}\nReason: {reason}\nAfter the install: {}",
-        update::RESTART_NOTICE
-    );
+    plan["tools"] = json!(tools);
+    plan["reason"] = json!(one_line(reason));
+    let detail = describe(&plan).ok_or_else(|| bad_request("The target cannot be shown."))?;
     let snapshot = digest(&plan);
     Ok(Prepared {
         detail,
@@ -211,13 +196,114 @@ pub(crate) fn request(params: &Value, reason: &str) -> Result<Prepared, Refusal>
     })
 }
 
+/// A program the install runs, bound by its canonical path and content.
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Debug)]
+struct Tool {
+    name: String,
+    path: String,
+    sha256: String,
+}
+
+impl Tool {
+    fn resolve(name: &'static str) -> Result<Self, Failure> {
+        let path = update::find_program(name)?;
+        Ok(Self {
+            name: name.into(),
+            sha256: update::sha256_file(&path)?,
+            path: path.to_string_lossy().into_owned(),
+        })
+    }
+}
+
+fn tools_map(tools: &[Tool]) -> Vec<(&'static str, PathBuf)> {
+    tools
+        .iter()
+        .filter_map(|tool| {
+            let name = match tool.name.as_str() {
+                "gh" => "gh",
+                "cargo" => "cargo",
+                "tar" => "tar",
+                _ => return None,
+            };
+            Some((name, PathBuf::from(&tool.path)))
+        })
+        .collect()
+}
+
+/// The agent's reason on one line, without control characters, so it cannot add lines to the page.
+fn one_line(reason: &str) -> String {
+    let flat: String = reason
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if flat.chars().count() > 300 {
+        format!("{}…", flat.chars().take(299).collect::<String>())
+    } else {
+        flat
+    }
+}
+
+/// The page text, made only from the plan. The click finds this text on the page it confirms, so what is
+/// installed is what was shown.
+fn describe(plan: &Value) -> Option<String> {
+    let text = |key: &str| plan[key].as_str();
+    let tools: Vec<Tool> = serde_json::from_value(plan["tools"].clone()).ok()?;
+    let mut lines = vec![
+        "Install a new adlc-next core.".to_owned(),
+        format!("Executable: {}", text("executable")?),
+        format!("Installed now: {}", text("installedLine")?),
+        format!("SHA-256 now: {}", text("installedSha256")?),
+    ];
+    match text("target")? {
+        "release" => {
+            let kind = if plan["prerelease"].as_bool()? {
+                "pre-release"
+            } else {
+                "stable"
+            };
+            lines.push(format!(
+                "New core: release {} ({kind}), version {}",
+                text("tag")?,
+                text("version")?
+            ));
+            lines.push(format!("Download: {}", text("asset")?));
+            lines.push(format!("SHA-256 of the download: {}", text("sha256")?));
+            lines.push("The install refuses a download with any other checksum.".into());
+        }
+        "main" => {
+            lines.push(format!(
+                "New core: a build of the main branch at commit {} ({})",
+                text("commit")?,
+                text("timeShown")?
+            ));
+            lines.push("Warning: this is a branch build, not a release. Its code may not be reviewed or tested like a release. The install builds exactly this commit, even if main moves.".into());
+        }
+        _ => return None,
+    }
+    for tool in &tools {
+        lines.push(format!(
+            "Runs {}: {} (SHA-256 {})",
+            tool.name, tool.path, tool.sha256
+        ));
+    }
+    lines.push(format!(
+        "Reason given by the agent, not checked by the core: {}",
+        text("reason")?
+    ));
+    lines.push(format!("After the install: {}", update::RESTART_NOTICE));
+    Some(lines.join("\n"))
+}
+
 fn digest(plan: &Value) -> String {
     adlc_evidence::sha256(&serde_json::to_vec(plan).expect("plan serializes"))
 }
 
 fn stale(message: impl Into<String>) -> Refusal {
     Refusal::new(
-        "confirmation-stale",
+        "update-stale",
         message,
         "Nothing changed. Call confirm with kind update-core again to see the current core.",
     )
@@ -226,7 +312,15 @@ fn stale(message: impl Into<String>) -> Refusal {
 /// Install the target of a clicked, current page. The caller has consumed the page and checked the session.
 pub(crate) fn confirmed(pending: &Value) -> Result<Value, Refusal> {
     let plan = &pending["params"]["plan"];
-    if pending["snapshot"].as_str() != Some(digest(plan).as_str()) {
+    // The page must show exactly what the plan installs.
+    let shown = describe(plan)
+        .map(|text| crate::confirm::html_escape(&text))
+        .ok_or_else(|| stale("The confirmation does not match its page."))?;
+    if pending["snapshot"].as_str() != Some(digest(plan).as_str())
+        || !pending["page"]["parameters"]["html"]
+            .as_str()
+            .is_some_and(|html| html.contains(&shown))
+    {
         return Err(stale("The confirmation does not match its page."));
     }
     let text = |key: &str| {
@@ -265,6 +359,19 @@ pub(crate) fn confirmed(pending: &Value) -> Result<Value, Refusal> {
             executable.display()
         )));
     }
+    // The install runs exactly the programs that the page named.
+    let tools: Vec<Tool> = serde_json::from_value(plan["tools"].clone())
+        .map_err(|_| stale("The page names no programs."))?;
+    for tool in &tools {
+        if update::sha256_file(Path::new(&tool.path)).ok().as_deref() != Some(tool.sha256.as_str())
+        {
+            return Err(stale(format!(
+                "{} changed after the page was shown.",
+                tool.path
+            )));
+        }
+    }
+    let _pinned = update::Pinned::new(&tools_map(&tools));
     let folder = TempFolder::new().map_err(refusal)?;
     let unchanged = |failure: Failure| {
         Refusal::new(
@@ -277,7 +384,7 @@ pub(crate) fn confirmed(pending: &Value) -> Result<Value, Refusal> {
             ),
         )
     };
-    let (binary, line) = match text("target")?.as_str() {
+    let (binary, expected, line) = match text("target")?.as_str() {
         "release" => {
             let tag = text("tag")?;
             let version = text("version")?;
@@ -300,7 +407,7 @@ pub(crate) fn confirmed(pending: &Value) -> Result<Value, Refusal> {
                 )));
             }
             let line = update::check_version(&fetched.binary, Some(&version)).map_err(unchanged)?;
-            (fetched.binary, line)
+            (fetched.binary, fetched.binary_sha256, line)
         }
         "main" => {
             let sha = text("commit")?;
@@ -313,6 +420,8 @@ pub(crate) fn confirmed(pending: &Value) -> Result<Value, Refusal> {
             let commit = Commit { sha, time };
             let binary = update::build_commit("main", &commit, &folder.0, Some(BUILD_LIMIT))
                 .map_err(unchanged)?;
+            // Hash the build output at once; the install copies only these bytes.
+            let built = update::sha256_file(&binary).map_err(unchanged)?;
             let line = update::check_version(&binary, None).map_err(unchanged)?;
             if !line.contains(&format!("(main {}", &commit.sha[..8])) {
                 return Err(unchanged(Failure::new(
@@ -323,22 +432,31 @@ pub(crate) fn confirmed(pending: &Value) -> Result<Value, Refusal> {
                     "Nothing changed. Report this with the commit.",
                 )));
             }
-            (binary, line)
+            (binary, built, line)
         }
         _ => return Err(stale("The page names no target.")),
     };
-    update::swap(&binary, &executable).map_err(unchanged)?;
-    installed(&executable, &line, &folder.0)
+    update::swap_checked(&binary, &executable, &expected).map_err(unchanged)?;
+    let commit = plan["commit"].as_str();
+    installed(&executable, &line, commit, &folder.0)
 }
 
 /// After the swap: the new binary is in place, so every reply from here says so.
-fn installed(executable: &Path, line: &str, folder: &Path) -> Result<Value, Refusal> {
+fn installed(
+    executable: &Path,
+    line: &str,
+    commit: Option<&str>,
+    folder: &Path,
+) -> Result<Value, Refusal> {
+    let built = commit
+        .map(|commit| format!(" Built from main at commit {commit}."))
+        .unwrap_or_default();
     let (passed, output) = update::doctor_quiet(executable, folder, DOCTOR_LIMIT);
     if !passed {
         return Err(Refusal::new(
             "update-doctor-failed",
             format!(
-                "The new core {line} is installed at {}, but doctor reported a problem: {output}",
+                "The new core {line} is installed at {}.{built} But doctor reported a problem: {output}",
                 executable.display()
             ),
             format!(
@@ -353,8 +471,9 @@ fn installed(executable: &Path, line: &str, folder: &Path) -> Result<Value, Refu
         "executable": executable.to_string_lossy(),
         "version": line,
         "doctor": "passed",
+        "commit": commit,
         "text": format!(
-            "Installed {line} at {}. Doctor passed. {}",
+            "Installed {line} at {}.{built} Doctor passed. {}",
             executable.display(),
             update::RESTART_NOTICE
         ),
@@ -363,8 +482,8 @@ fn installed(executable: &Path, line: &str, folder: &Path) -> Result<Value, Refu
 
 /// Only the owner updates the installed core: on the core's confirmation page or in a terminal. This holds
 /// with or without an open run, for shell calls and for command-like arguments of unmapped tools. A named
-/// write to the running executable counts as an update, unless the executable is inside the working tree,
-/// where a step may rebuild it.
+/// write to the running executable, or to a link on PATH that leads to it, counts as an update. So does a
+/// named write to the executable's folder when that folder is inside the working tree.
 pub(crate) fn tool_denial(
     tool: &str,
     args: &Value,
@@ -382,17 +501,144 @@ pub(crate) fn tool_denial(
         }
     }
     let executable = crate::update::running_exe().ok()?;
-    if roots.iter().any(|root| {
+    let named = |protected: &Path| {
+        matches!(
+            adlc_paths::decide::protected_file_write(roots[0], protected, tool, args),
+            Some(adlc_paths::decide::ProtectedWrite::Named)
+        )
+    };
+    let in_tree = roots.iter().any(|root| {
         root.canonicalize()
             .is_ok_and(|root| executable.starts_with(root))
-    }) {
-        return None;
+    });
+    let folder = executable.parent().filter(|_| in_tree);
+    let started = if cfg!(test) {
+        None
+    } else {
+        std::env::current_exe().ok()
+    };
+    let paths = protected_paths(&executable, started, std::env::var_os("PATH"));
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && let Some(command) = args["command"].as_str()
+        && writes_core(command, &paths, home.as_deref())
+    {
+        return Some(adlc_paths::decide::core_update_denial(
+            adlc_paths::shell::CoreUpdateDenial::Update,
+        ));
     }
-    matches!(
-        adlc_paths::decide::protected_file_write(roots[0], &executable, tool, args),
-        Some(adlc_paths::decide::ProtectedWrite::Named)
-    )
-    .then(|| adlc_paths::decide::core_update_denial(adlc_paths::shell::CoreUpdateDenial::Update))
+    (paths.iter().any(|path| named(path)) || folder.is_some_and(named)).then(|| {
+        adlc_paths::decide::core_update_denial(adlc_paths::shell::CoreUpdateDenial::Update)
+    })
+}
+
+/// Whether a shell command may write the core: a writing program, or a redirect, that names the executable, a
+/// link to it, or their folder. `~` and `$HOME` count as the home folder. The guard's write scan reads only
+/// the forms it knows, so this text check covers downloads, archives, copies and redirects as well.
+fn writes_core(command: &str, paths: &[PathBuf], home: Option<&Path>) -> bool {
+    let mut text = command.to_owned();
+    if let Some(home) = home.and_then(Path::to_str) {
+        for form in ["${HOME}", "$HOME", "~"] {
+            text = text.replace(&format!("{form}/"), &format!("{home}/"));
+        }
+    }
+    let mut targets: Vec<String> = Vec::new();
+    for path in paths {
+        targets.push(path.to_string_lossy().into_owned());
+        if let Some(folder) = path.parent() {
+            targets.push(folder.to_string_lossy().into_owned());
+        }
+    }
+    let names = |rest: &str| {
+        let rest = rest.trim_start_matches(['\'', '"']);
+        targets.iter().any(|target| {
+            rest.strip_prefix(target.as_str()).is_some_and(|after| {
+                after.is_empty()
+                    || after.starts_with(|c: char| {
+                        c == '/' || c == '\'' || c == '"' || c.is_whitespace() || c == ';'
+                    })
+            })
+        })
+    };
+    // A redirect into a protected path.
+    let redirect = text.match_indices('>').any(|(at, _)| {
+        names(
+            text[at + 1..]
+                .trim_start_matches(['>', '|', '&'])
+                .trim_start(),
+        )
+    });
+    if redirect {
+        return true;
+    }
+    let words: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '`'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mentioned = words
+        .iter()
+        .any(|word| names(word) || word.split_once('=').is_some_and(|(_, value)| names(value)));
+    let writer = words.iter().any(|word| {
+        let program = word
+            .trim_matches(|c| c == '\'' || c == '"')
+            .rsplit('/')
+            .next()
+            .unwrap_or(word);
+        matches!(
+            program,
+            "cp" | "mv"
+                | "install"
+                | "ln"
+                | "tee"
+                | "dd"
+                | "curl"
+                | "wget"
+                | "tar"
+                | "bsdtar"
+                | "unzip"
+                | "rsync"
+                | "scp"
+                | "gh"
+                | "ditto"
+                | "rename"
+                | "truncate"
+                | "sponge"
+                | "sed"
+                | "perl"
+                | "patch"
+                | "rm"
+                | "unlink"
+                | "chmod"
+                | "cargo"
+        )
+    });
+    mentioned && writer
+}
+
+/// The executable, and every path that leads to it: the path it was started by, and an `adlc-next` on PATH
+/// that is a link to it. A write through such a link replaces the executable.
+fn protected_paths(
+    executable: &Path,
+    started: Option<PathBuf>,
+    search: Option<std::ffi::OsString>,
+) -> Vec<PathBuf> {
+    let mut paths = vec![executable.to_path_buf()];
+    let on_path = search
+        .map(|value| {
+            std::env::split_paths(&value)
+                .map(|folder| folder.join("adlc-next"))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    for path in started.into_iter().chain(on_path) {
+        if path.is_absolute()
+            && !paths.contains(&path)
+            && path.canonicalize().is_ok_and(|real| real == executable)
+        {
+            paths.push(path);
+        }
+    }
+    paths
 }
 
 #[cfg(test)]

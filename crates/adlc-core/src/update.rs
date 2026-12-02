@@ -180,11 +180,32 @@ fn run(target: Target) -> Result<i32, Failure> {
             next,
         ));
     }
+    // Only the owner updates the core. Without a person at a terminal, the core's confirmation page is the
+    // way, so this command installs nothing. A program started under another name, such as a link, could
+    // hide the command from the agent's shell guard.
     let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+    if !terminal {
+        return Err(Failure::new(
+            "Updating adlc-next needs a person at a terminal. Nothing changed.",
+            OWNER_WAYS,
+        ));
+    }
+    if !started_as_core() {
+        return Err(Failure::new(
+            "adlc-next update runs only under the name adlc-next. Nothing changed.",
+            "Run adlc-next update by its own name in your terminal.",
+        ));
+    }
     match target {
         Target::Branch(branch) => install_branch(&installed, &branch, terminal),
         Target::Release(tag) => {
             let release = release_by_tag(&tag)?;
+            // The installed release asks its own question below.
+            let again = installed.release && release.version == installed.version;
+            if !again && !confirm_release(&installed, &release) {
+                println!("Nothing changed.");
+                return Ok(0);
+            }
             install_release(&installed, &release, terminal)
         }
         Target::Newest => {
@@ -195,8 +216,12 @@ fn run(target: Target) -> Result<i32, Failure> {
                     "Check gh auth status, then retry.",
                 ));
             };
-            let interactive = terminal && std::env::var("TERM").map_or(true, |term| term != "dumb");
+            let interactive = std::env::var("TERM").map_or(true, |term| term != "dumb");
             if !interactive {
+                if !confirm_release(&installed, newest) {
+                    println!("Nothing changed.");
+                    return Ok(0);
+                }
                 return install_release(&installed, newest, terminal);
             }
             let shown = &releases[..releases.len().min(PICKER_RELEASES)];
@@ -210,6 +235,31 @@ fn run(target: Target) -> Result<i32, Failure> {
             }
         }
     }
+}
+
+/// The owner's ways to update when this command cannot.
+const OWNER_WAYS: &str = "Ask the owner to confirm it on the core's page (confirm kind update-core), or to run adlc-next update in their terminal.";
+
+/// Whether this program was started under the name `adlc-next`, so the command names the core.
+fn started_as_core() -> bool {
+    std::env::args_os()
+        .next()
+        .and_then(|first| {
+            Path::new(&first)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .is_some_and(|name| matches!(name.as_str(), "adlc-next" | "adlc-next.exe"))
+}
+
+/// Ask before a release that the person named or did not pick.
+fn confirm_release(installed: &Installed, release: &Release) -> bool {
+    let question = format!(
+        "Install adlc-next {} into {}? [y/N] ",
+        release.tag,
+        installed.path.display()
+    );
+    ask(&mut io::stdin().lock(), &mut io::stdout().lock(), &question).unwrap_or(false)
 }
 
 // --- Releases ---
@@ -485,7 +535,10 @@ pub(crate) fn release_checksum(release: &Release) -> Result<(String, String), Fa
 pub(crate) struct Fetched {
     pub binary: PathBuf,
     pub asset: String,
+    /// The download's SHA-256, checked against the release's checksum files.
     pub sha256: String,
+    /// The SHA-256 of the binary to install: the download itself, or the file unpacked from it.
+    pub binary_sha256: String,
 }
 
 /// Download a release's binary for this computer into `folder`, check it against the release's checksum
@@ -510,10 +563,12 @@ pub(crate) fn fetch_release(
             "Nothing changed. Retry; if it fails again, report it with the release name.",
         ));
     }
-    let binary = if asset.ends_with(".tar.gz") {
-        extract(&downloaded, &folder.join("unpacked"))?
+    let (binary, binary_sha256) = if asset.ends_with(".tar.gz") {
+        let binary = extract(&downloaded, &folder.join("unpacked"))?;
+        let sum = sha256_file(&binary)?;
+        (binary, sum)
     } else {
-        downloaded
+        (downloaded, actual.clone())
     };
     // A raw download arrives without the execute bit; the version check must run it.
     #[cfg(unix)]
@@ -530,6 +585,7 @@ pub(crate) fn fetch_release(
         binary,
         asset,
         sha256: actual,
+        binary_sha256,
     })
 }
 
@@ -569,7 +625,7 @@ fn extract(archive: &Path, into: &Path) -> Result<PathBuf, Failure> {
         )
     };
     let tar = |args: &[&std::ffi::OsStr]| {
-        Command::new("tar")
+        Command::new(program("tar"))
             .args(args)
             .stdin(Stdio::null())
             .output()
@@ -728,6 +784,39 @@ pub(crate) fn build_commit(
     limit: Option<std::time::Duration>,
 ) -> Result<PathBuf, Failure> {
     let mut command = Command::new(program("cargo"));
+    if limit.is_some() {
+        // A build from the owner's page must not take its toolchain, cargo config, wrappers or cached
+        // checkouts from places that an agent can write: the agent's worktree and the user's cargo home.
+        let home = folder.join("cargo-home");
+        fs::create_dir_all(&home).map_err(|error| {
+            Failure::new(
+                format!("Cannot create {}: {error}.", home.display()),
+                "Nothing changed. Set TMPDIR to a writable folder, then retry.",
+            )
+        })?;
+        command
+            .current_dir(folder)
+            .env("CARGO_HOME", &home)
+            .env("RUSTUP_TOOLCHAIN", "stable");
+        for name in [
+            "RUSTC",
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "RUSTDOC",
+            "RUSTFLAGS",
+            "RUSTDOCFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_TARGET_DIR",
+            "CARGO_BUILD_RUSTC",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_BUILD_RUSTFLAGS",
+            "CARGO_INSTALL_ROOT",
+        ] {
+            command.env_remove(name);
+        }
+    }
     command
         .args(["install", "--locked", "--git"])
         .arg(format!("https://github.com/{REPOSITORY}"))
@@ -1094,15 +1183,63 @@ pub(crate) fn check_version(binary: &Path, expected: Option<&str>) -> Result<Str
 /// Copy the new binary beside the installed one, then rename it over the installed one. The rename is atomic,
 /// so the installed path always holds a whole program, and doctor's pin stays valid.
 pub(crate) fn swap(new: &Path, target: &Path) -> Result<(), Failure> {
+    replace(new, target, None)
+}
+
+/// [`swap`], but only when the new binary's bytes have the SHA-256 `expected`. The bytes are read once:
+/// the hash and the staged copy come from the same read, so a file changed after its check is not installed.
+pub(crate) fn swap_checked(new: &Path, target: &Path, expected: &str) -> Result<(), Failure> {
+    replace(new, target, Some(expected))
+}
+
+fn replace(new: &Path, target: &Path, expected: Option<&str>) -> Result<(), Failure> {
+    use sha2::{Digest, Sha256};
     let folder = target.parent().unwrap_or(Path::new("."));
-    let staged = folder.join(format!(".adlc-next.update-{}", std::process::id()));
+    let bytes = fs::read(new).map_err(|error| {
+        Failure::new(
+            format!("Cannot read the new adlc-next {}: {error}.", new.display()),
+            "Nothing changed. Retry.",
+        )
+    })?;
+    if let Some(expected) = expected {
+        let actual: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        if actual != expected {
+            return Err(Failure::new(
+                format!(
+                    "The new adlc-next changed after it was checked: SHA-256 {actual}, not {expected}."
+                ),
+                "Nothing changed. Check what else writes to the temporary folder, then retry.",
+            ));
+        }
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    // A new file with an unpredictable name: create_new refuses an existing file or link.
+    let staged = folder.join(format!(
+        ".adlc-next.update-{}-{nanos:x}",
+        std::process::id()
+    ));
     let result = (|| {
-        fs::copy(new, &staged)?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o755);
+        }
+        let mut file = options.open(&staged)?;
+        file.write_all(&bytes)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
+            file.set_permissions(fs::Permissions::from_mode(0o755))?;
         }
+        file.sync_all()?;
+        drop(file);
         fs::rename(&staged, target)
     })();
     if let Err(error) = result {
@@ -1240,9 +1377,12 @@ impl UpdateLock {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         }
         let file = options.open(&path).map_err(cannot)?;
+        if !file.metadata().map_err(cannot)?.is_file() {
+            return Err(cannot(io::Error::other("it is not a regular file")));
+        }
         match file.try_lock() {
             Ok(()) => Ok(Self(file)),
             Err(fs::TryLockError::WouldBlock) => Err(Failure::new(
@@ -1257,13 +1397,90 @@ impl UpdateLock {
     }
 }
 
-/// The program to run for `gh` or `cargo`. Tests replace them with scripts.
+thread_local! {
+    static PINNED: std::cell::RefCell<std::collections::BTreeMap<&'static str, PathBuf>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Programs that this thread must run by an exact path while the guard lives: the ones that an owner's
+/// confirmation page named. The previous paths come back on drop.
+pub(crate) struct Pinned(Vec<(&'static str, Option<PathBuf>)>);
+
+impl Pinned {
+    pub(crate) fn new(programs: &[(&'static str, PathBuf)]) -> Self {
+        PINNED.with(|pinned| {
+            let mut pinned = pinned.borrow_mut();
+            Self(
+                programs
+                    .iter()
+                    .map(|(name, path)| (*name, pinned.insert(name, path.clone())))
+                    .collect(),
+            )
+        })
+    }
+}
+
+impl Drop for Pinned {
+    fn drop(&mut self) {
+        PINNED.with(|pinned| {
+            let mut pinned = pinned.borrow_mut();
+            for (name, old) in self.0.drain(..).rev() {
+                match old {
+                    Some(path) => pinned.insert(name, path),
+                    None => pinned.remove(name),
+                };
+            }
+        });
+    }
+}
+
+/// The program to run for `gh`, `cargo` or `tar`: a pinned path, else the name for PATH. Tests replace
+/// them with scripts.
 fn program(name: &'static str) -> PathBuf {
+    if let Some(path) = PINNED.with(|pinned| pinned.borrow().get(name).cloned()) {
+        return path;
+    }
     #[cfg(test)]
     if let Some(path) = test_hooks::program(name) {
         return path;
     }
     PathBuf::from(name)
+}
+
+/// The canonical path of the program that PATH finds for `name`.
+pub(crate) fn find_program(name: &'static str) -> Result<PathBuf, Failure> {
+    let missing = || {
+        Failure::new(
+            format!("Cannot find {name} on PATH."),
+            match name {
+                "gh" => "Install gh from https://cli.github.com, run gh auth login, then retry.",
+                "cargo" => "Install Rust with rustup (https://rustup.rs), then retry.",
+                _ => "Install it and put it on PATH, then retry.",
+            },
+        )
+    };
+    #[cfg(test)]
+    if let Some(path) = test_hooks::program(name) {
+        return path.canonicalize().map_err(|_| missing());
+    }
+    let search = std::env::var_os("PATH").ok_or_else(missing)?;
+    std::env::split_paths(&search)
+        .filter(|folder| folder.is_absolute())
+        .map(|folder| folder.join(name))
+        .find(|path| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::metadata(path)
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(not(unix))]
+            {
+                path.is_file()
+            }
+        })
+        .and_then(|path| path.canonicalize().ok())
+        .ok_or_else(missing)
 }
 
 #[cfg(test)]

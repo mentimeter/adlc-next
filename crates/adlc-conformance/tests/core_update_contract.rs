@@ -22,6 +22,10 @@ fn the_contract_states_the_page_confirmed_core_install() {
         "A doctor failure refuses `update-doctor-failed`. It says that the new core is installed",
         "A second install of the same binary refuses while the lock is held, and changes nothing.",
         "Nothing restarts on its own. A restart of one child session does not reload the plugin or other instances.",
+        "Without one, every form refuses, exits one and installs nothing.",
+        "It refuses `update-stale` unless the clicked page holds the text that the bound values give.",
+        "It sets `RUSTUP_TOOLCHAIN=stable` and a new `CARGO_HOME` in that folder.",
+        "labelled as the agent's words that the core did not check",
         "| The core came from npm. The next action is the `npm install -g` command, for the owner's terminal | `update-npm` |",
     ] {
         assert!(contract.contains(rule), "the contract must state: {rule}");
@@ -37,6 +41,8 @@ fn the_contract_reserves_every_agent_update_form() {
         "`cargo install` that names `adlc-core` or the core's repository.",
         "The denial says \"Updating adlc-next is reserved for the owner.\"",
         "`adlc-next update --help` and `adlc-next help update` stay allowed.",
+        "when the command names `update`. `adlc-next update` reads a terminal as proof of a person.",
+        "`~/`, `$HOME/` and `${HOME}/` count as the home folder.",
     ] {
         assert!(contract.contains(rule), "the contract must state: {rule}");
     }

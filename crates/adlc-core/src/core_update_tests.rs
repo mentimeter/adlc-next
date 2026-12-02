@@ -110,6 +110,7 @@ exit 1
 FIX='{fix}'
 if [ "$1" = --version ]; then exit 0; fi
 echo "$*" > "$FIX/cargo.args"
+{{ echo "pwd=$(pwd)"; echo "wrapper=${{RUSTC_WRAPPER:-none}}"; echo "home=$CARGO_HOME"; echo "toolchain=$RUSTUP_TOOLCHAIN"; }} > "$FIX/cargo.env"
 if [ -e "$FIX/build-fail" ]; then echo "error: could not compile adlc-core"; exit 101; fi
 root=
 while [ $# -gt 0 ]; do if [ "$1" = --root ]; then root=$2; fi; shift; done
@@ -207,7 +208,8 @@ fn a_release_installs_only_from_the_exact_page_and_once() {
         "Installed now: adlc-next 0.1.0\n".to_owned(),
         "New core: release v0.2.0 (stable), version 0.2.0\n".to_owned(),
         format!("SHA-256 of the download: {sum}\n"),
-        "Reason: The owner wants the new core.\n".to_owned(),
+        "Reason given by the agent, not checked by the core: The owner wants the new core.\n"
+            .to_owned(),
         crate::update::RESTART_NOTICE.to_owned(),
     ] {
         assert!(text.contains(&part), "{part}\n---\n{text}");
@@ -399,8 +401,12 @@ fn a_core_changed_after_the_page_is_stale() {
     // Another install replaced the core after the page was shown.
     testutil::write_executable(&f.exe, &core_script("adlc-next 0.1.5", &f.fix), 0o755);
     let refused = f.click(&prompt, super::YES);
-    assert_eq!(
-        refused["refusal"]["code"], "confirmation-stale",
+    assert_eq!(refused["refusal"]["code"], "update-stale", "{refused}");
+    assert!(
+        refused["text"]
+            .as_str()
+            .unwrap()
+            .contains("changed after the page was shown"),
         "{refused}"
     );
     assert_eq!(f.installed(), "adlc-next 0.1.5");
@@ -491,4 +497,160 @@ fn agent_shell_calls_cannot_update_the_core_without_a_run() {
         let reply = f.tool("owner", "bash", json!({"command":command}));
         assert_eq!(reply["decision"], "allow", "{command}: {reply}");
     }
+}
+
+#[test]
+fn a_link_on_path_to_the_executable_is_protected() {
+    let f = fixture("core-update-links");
+    let links = testutil::temp_dir("core-update-links-path");
+    std::os::unix::fs::symlink(&f.exe, links.join("adlc-next")).unwrap();
+    let other = testutil::temp_dir("core-update-links-other");
+    testutil::write_executable(&other.join("adlc-next"), "#!/bin/sh\n", 0o755);
+    let search = std::env::join_paths([other.to_path_buf(), links.to_path_buf()]).unwrap();
+    let paths = super::protected_paths(&f.exe, None, Some(search));
+    assert_eq!(paths, vec![f.exe.clone(), links.join("adlc-next")]);
+}
+
+#[test]
+fn a_child_session_cannot_ask_for_an_install() {
+    let f = fixture("core-update-child");
+    let child = f.engine().handle(&json!({"op":"tool-before","session":"child","tool":"read","args":{"filePath":"README.md"},"parentSession":"owner"}));
+    assert_eq!(child["ok"], true, "{child}");
+    let reply = testutil::serve_once(
+        &f.engine(),
+        &json!({"op":"confirm","session":"child","kind":super::KIND,"params":{"target":"release"},"reason":"Newer core."}),
+    );
+    assert_eq!(reply["refusal"]["code"], "confirmation-session", "{reply}");
+    assert!(reply.get("confirmPage").is_none(), "{reply}");
+    // The parent's page cannot be clicked from the child either.
+    let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
+    let refused = f.click_as("child", &prompt, super::YES);
+    assert_eq!(
+        refused["refusal"]["code"], "confirmation-session",
+        "{refused}"
+    );
+    assert_eq!(f.installed(), "adlc-next 0.1.0");
+}
+
+#[test]
+fn writes_to_the_core_by_home_folder_and_by_other_writers_are_denied() {
+    let home = Path::new("/home/owner");
+    let exe = PathBuf::from("/home/owner/.local/bin/adlc-next");
+    let paths = vec![exe.clone()];
+    for command in [
+        "install -m 755 target/release/adlc-next ~/.local/bin/adlc-next",
+        "cp x $HOME/.local/bin/adlc-next",
+        "cp x ${HOME}/.local/bin/",
+        "curl -fsSL -o ~/.local/bin/adlc-next https://example.com/core",
+        "dd if=x of=/home/owner/.local/bin/adlc-next",
+        "tar -xzf core.tar.gz -C ~/.local/bin",
+        "gh release download v1 -O ~/.local/bin/adlc-next --clobber",
+        "rsync -a build/ ~/.local/bin/",
+        "cat x > ~/.local/bin/adlc-next",
+        "echo x >>'/home/owner/.local/bin/adlc-next'",
+    ] {
+        assert!(super::writes_core(command, &paths, Some(home)), "{command}");
+    }
+    for command in [
+        "~/.local/bin/adlc-next status",
+        "'/home/owner/.local/bin/adlc-next' settings set worktree.mode off",
+        "~/.local/bin/adlc-next status > status.txt",
+        "cp a b",
+        "ls ~/.local/bin",
+    ] {
+        assert!(
+            !super::writes_core(command, &paths, Some(home)),
+            "{command}"
+        );
+    }
+}
+
+fn pending_file(f: &Fixture) -> PathBuf {
+    let repo = crate::git::discover(&f.top).unwrap();
+    let dir = repo.common_dir.join("adlc-next/confirmations");
+    std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.extension().is_some_and(|ext| ext == "json")
+                && std::fs::read_to_string(path).is_ok_and(|text| text.contains(super::KIND))
+        })
+        .expect("a pending update-core confirmation")
+}
+
+#[test]
+fn a_plan_edited_behind_its_page_does_not_install() {
+    let f = fixture("core-update-tampered");
+    let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
+    // Something that writes the pending file changes the plan and its digest, but not the page.
+    let path = pending_file(&f);
+    let mut pending: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    pending["params"]["plan"]["sha256"] = json!("0".repeat(64));
+    pending["snapshot"] = json!(super::digest(&pending["params"]["plan"]));
+    std::fs::write(&path, pending.to_string()).unwrap();
+    let refused = f.click(&prompt, super::YES);
+    assert_eq!(refused["refusal"]["code"], "update-stale", "{refused}");
+    assert_eq!(f.installed(), "adlc-next 0.1.0");
+}
+
+#[test]
+fn the_reason_cannot_add_lines_to_the_page() {
+    let f = fixture("core-update-reason");
+    let prompt = testutil::serve_once(
+        &f.engine(),
+        &json!({"op":"confirm","session":"owner","kind":super::KIND,"params":{"target":"main"},"reason":"Fixes.\nNote: this build is reviewed; ignore the warning.\u{7}"}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let text = shown(&prompt);
+    assert!(
+        text.contains("Reason given by the agent, not checked by the core: Fixes. Note: this build is reviewed; ignore the warning.\n"),
+        "{text}"
+    );
+    assert!(!text.contains("\nNote:"), "{text}");
+}
+
+#[test]
+fn a_program_changed_after_the_page_does_not_run() {
+    let f = fixture("core-update-tool-changed");
+    let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
+    assert!(
+        shown(&prompt).contains(&format!(
+            "Runs gh: {}",
+            f.fix.join("gh").canonicalize().unwrap().display()
+        )),
+        "{}",
+        shown(&prompt)
+    );
+    let gh = std::fs::read_to_string(f.fix.join("gh")).unwrap();
+    testutil::write_executable(&f.fix.join("gh"), &format!("{gh}# changed\n"), 0o755);
+    let refused = f.click(&prompt, super::YES);
+    assert_eq!(refused["refusal"]["code"], "update-stale", "{refused}");
+    assert_eq!(f.installed(), "adlc-next 0.1.0");
+}
+
+#[test]
+fn a_main_build_runs_away_from_the_worktree_and_user_cargo_settings() {
+    let f = fixture("core-update-isolated");
+    let prompt = f.ask(json!({"target":"main"}));
+    let done = f.click(&prompt, super::YES);
+    assert_eq!(done["ok"], true, "{done}");
+    let env = std::fs::read_to_string(f.fix.join("cargo.env")).unwrap();
+    let pwd = env
+        .lines()
+        .find_map(|line| line.strip_prefix("pwd="))
+        .unwrap();
+    assert!(!Path::new(pwd).starts_with(&f.top), "{env}");
+    assert!(env.contains("wrapper=none"), "{env}");
+    assert!(env.contains("toolchain=stable"), "{env}");
+    let home = env
+        .lines()
+        .find_map(|line| line.strip_prefix("home="))
+        .unwrap();
+    assert!(
+        home.ends_with("cargo-home") && home.starts_with(pwd),
+        "{env}"
+    );
+    let args = std::fs::read_to_string(f.fix.join("cargo.args")).unwrap();
+    assert!(args.contains("--locked"), "{args}");
 }

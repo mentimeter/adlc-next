@@ -2932,10 +2932,16 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 | Command | What it installs | Asks first |
 |---|---|---|
 | `adlc-next update` on a terminal | A release that the person picks from the three newest, or a branch typed in the picker | Picker |
-| `adlc-next update` without a terminal | The newest release | No |
-| `adlc-next update v<version>` | That release | No |
+| `adlc-next update` on a terminal with `TERM=dumb` | The newest release | Yes or no |
+| `adlc-next update v<version>` on a terminal | That release | Yes or no |
 | `adlc-next update <branch>` on a terminal | A build of the branch's commit | Yes or no |
 
+- Update needs a person at a terminal: stdin and stdout must both be terminals. Without one, every form refuses,
+  exits one and installs nothing. The next action names the `update-core` page and the owner's terminal.
+- Update refuses when the program was started under a name other than `adlc-next`, such as a link. The shell guard
+  reads that name.
+- The question for a release is `Install adlc-next <tag> into <path>? [y/N]`, with the yes-or-no rules of a branch
+  build. The installed release asks its own question instead (below).
 - An argument that starts with `v` and a digit is a release tag. Any other argument names a branch.
 - "Newest" counts pre-releases. Drafts do not count.
 - Two arguments, an empty argument, `--session` or `--run` are usage errors. They exit two.
@@ -2952,12 +2958,11 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
   when a release has no archive. The archive must hold exactly one regular file, `adlc-next`.
 - A `SHA256SUMS` file of the release must list the download, and the download must match it.
 - The new binary must report `adlc-next <version>` before it replaces anything.
-- When the chosen release has the installed version and the installed binary has no build info, update says so.
-  Without a terminal, it changes nothing. On a terminal, it asks
+- When the chosen release has the installed version and the installed binary has no build info, update asks
   `adlc-next <version> is already installed. Install it again? [y/N]`, with the yes-or-no rules of a branch build.
   A build without build info, such as a local `cargo build`, looks like the release of its version, so a person can
   replace it with the release.
-- Without a terminal, update refuses a release older than the installed one. A person on a terminal may pick it.
+- A person on a terminal may pick a release older than the installed one.
 
 **Branches.**
 
@@ -2975,8 +2980,9 @@ release or a main-branch build from chat, on the core's confirmation page (`conf
 It holds the lock from the download or build to the end of doctor. A second install of the same binary refuses while
 the lock is held, and changes nothing.
 
-**Replacement.** Update copies the new binary beside the installed one and renames it into place. The rename is
-atomic, and doctor's pin stays valid when the integration is enabled. Then update runs the new binary's `doctor`. A
+**Replacement.** Update writes the new binary to a new file with an unpredictable name beside the installed one, and
+renames it into place. The new file must not exist before, so a link there refuses. The rename is atomic, and
+doctor's pin stays valid when the integration is enabled. Then update runs the new binary's `doctor`. A
 disabled integration stays disabled. When doctor fails, update exits one and says that the new binary is installed.
 
 **Restart.** A successful install says that every OpenCode instance that uses this binary must restart to load the
@@ -4283,27 +4289,52 @@ Core installs (kind `update-core`, §7.1 "Update the core"):
 - For a release, the page shows the tag, the version, the download for this computer and the download's SHA-256 from
   the release's checksum files.
 - For `main`, the page shows the full commit, its time, and a warning that a branch build is not a release.
-- The page also shows the reason and the restart notice of §7.1.
+- The page names each program that the install runs, `gh` and, when needed, `cargo` or `tar`. It shows each
+  program's canonical path from PATH and its SHA-256.
+- The page shows the agent's reason on one line, labelled as the agent's words that the core did not check. Control
+  characters and line breaks become spaces, and the reason is cut at 300 characters.
+- The page ends with the restart notice of §7.1.
 - The buttons are `Yes, install this core` and `Keep the current core`.
-- Only the page confirms. The agent cannot relay a chat go-ahead for this kind. The requesting session follows the
-  rule for a request without a run.
+- Only the page confirms. The agent cannot relay a chat go-ahead for this kind.
+- Only a top-level chat can ask, and only the chat that asked can click. A child session refuses
+  `confirmation-session`, and so does any other chat, an ancestor included.
 
-The confirmation binds every value that the page shows. A click then acts in this order:
+The confirmation binds every value that the page shows. The core builds the page text from the bound values only. A
+click then acts in this order:
 
-1. It refuses `confirmation-stale` when the running executable is another path.
-2. It takes the install lock of §7.1. A held lock refuses `update-failed`.
-3. Under the lock, it refuses `confirmation-stale` when the executable's SHA-256 changed after the page was shown.
-4. For a release, it downloads and checks the file as `adlc-next update` does. The download's SHA-256 must also equal
+1. It refuses `update-stale` unless the clicked page holds the text that the bound values give.
+2. It refuses `update-stale` when the running executable is another path.
+3. It takes the install lock of §7.1. A held lock refuses `update-failed`.
+4. Under the lock, it refuses `update-stale` when the executable's SHA-256 changed after the page was shown, or when
+   a named program's SHA-256 changed. It then runs each program by the path that the page named.
+5. For a release, it downloads and checks the file as `adlc-next update` does. The download's SHA-256 must also equal
    the one on the page. For `main`, it builds exactly the shown commit, even if `main` moved.
-5. The new binary must report the release's version, or a `main` build of the shown commit.
-6. It replaces the binary atomically and runs the new binary's `doctor`.
+6. The new binary must report the release's version, or a `main` build of the shown commit.
+7. It replaces the binary as §7.1 says, from one read of the new file. That read must have the SHA-256 that was
+   checked: the download's, the unpacked file's, or the build output's right after the build.
+8. It runs the new binary's `doctor`.
+
+A `main` build does not read settings from places that an agent writes:
+
+- It runs in the install's private temporary folder, not in the worktree, so no `rust-toolchain.toml` there applies.
+- It sets `RUSTUP_TOOLCHAIN=stable` and a new `CARGO_HOME` in that folder. A cached checkout or a cargo config of the
+  user does not apply.
+- It removes `RUSTC`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `RUSTDOC`, `RUSTFLAGS`, `RUSTDOCFLAGS`,
+  `CARGO_ENCODED_RUSTFLAGS`, `CARGO_TARGET_DIR`, `CARGO_INSTALL_ROOT` and the matching `CARGO_BUILD_*` variables.
+
+Limits:
 
 - A build stops after 450 seconds, and doctor after 60 seconds, within the adapter's limit for a page result.
+- The page binds the programs by path and content. A program that an agent replaced before the request is the one
+  that the page names.
+- The agent runs as the same user. It can still change a file in the temporary folder in the short time between its
+  check and its read.
 - A refusal before the replacement is `update-failed`. It says that the installed core did not change.
+- A refusal for a changed executable, program, release or page is `update-stale`. It keeps its own message.
 - A doctor failure refuses `update-doctor-failed`. It says that the new core is installed, with doctor's last
   output.
-- A success replies `installed: true`, the executable, the new version line and `doctor: passed`. Its text holds the
-  restart notice.
+- A success replies `installed: true`, the executable, the new version line, `doctor: passed` and, for `main`, the
+  built `commit`. Its text names that commit and holds the restart notice.
 
 Commits with git hooks (kind `commit-with-hooks`, §8 "Hooks and filters in commit forms"):
 
@@ -7280,9 +7311,16 @@ The core denies these forms:
 - Inline code in another language that names `adlc-next` and `update`.
 - `cargo install` that names `adlc-core` or the core's repository.
 - `npm`, `pnpm`, `yarn` or `bun` with an install word that names the core's npm package.
-- A named write to the running executable, such as `cp`, `mv` or a redirect. This does not apply when the
-  executable is inside the working tree, or the main working tree of a linked worktree, because a step may rebuild it
-  there.
+- A command whose program gives another program a terminal, such as `script`, `unbuffer`, `expect`, `tmux` or
+  `screen`, when the command names `update`. `adlc-next update` reads a terminal as proof of a person.
+- A named write to the running executable, such as `cp`, `mv` or a redirect. A named write to an `adlc-next` on
+  PATH that is a link to the executable counts too.
+- A shell command that names one of those paths, or its folder, with a writing program or as a redirect target.
+  The writing programs are `cp`, `mv`, `install`, `ln`, `tee`, `dd`, `curl`, `wget`, `tar`, `bsdtar`, `unzip`,
+  `rsync`, `scp`, `gh`, `ditto`, `rename`, `truncate`, `sponge`, `sed`, `perl`, `patch`, `rm`, `unlink`, `chmod` and
+  `cargo`. `~/`, `$HOME/` and `${HOME}/` count as the home folder. Running the core by its path stays allowed.
+- A named write to the executable's folder, when that folder is inside the working tree, or inside the main working
+  tree of a linked worktree.
 - An `adlc-next` command with a dynamic verb, and a command that names `adlc-next` and `update` that the guard cannot
   read.
 

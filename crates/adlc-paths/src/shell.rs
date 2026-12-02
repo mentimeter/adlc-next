@@ -355,7 +355,7 @@ fn names_core_package(args: &[Word]) -> bool {
 pub fn core_update_denial(command: &str) -> Option<CoreUpdateDenial> {
     let (_, state) = signing_read(command);
     let markers = update_markers(command);
-    if state.update {
+    if state.update || pty_update(command) {
         Some(CoreUpdateDenial::Update)
     } else if state.variable_verb
         || markers && (state.parse_error || state.too_deep || state.hidden_code)
@@ -364,6 +364,57 @@ pub fn core_update_denial(command: &str) -> Option<CoreUpdateDenial> {
     } else {
         None
     }
+}
+
+/// A program that gives another program a terminal, in a command that names `update`. A terminal is what
+/// `adlc-next update` asks for to prove a person, and the core may run under another name or a variable.
+fn pty_update(command: &str) -> bool {
+    let named = command
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '\'' | '"' | '`')
+        })
+        .any(|word| word == "update");
+    // The program of each command segment, past assignments and plain wrappers.
+    let pty = command
+        .split([';', '|', '&', '\n', '(', ')', '`'])
+        .filter_map(|segment| {
+            segment
+                .split_whitespace()
+                .map(|word| word.trim_matches(|c| c == '\'' || c == '"'))
+                .find(|word| {
+                    !word.contains('=')
+                        && !word.starts_with('-')
+                        && !matches!(
+                            *word,
+                            "sudo"
+                                | "env"
+                                | "nohup"
+                                | "exec"
+                                | "command"
+                                | "nice"
+                                | "setsid"
+                                | "time"
+                        )
+                })
+        })
+        .any(|program| {
+            matches!(
+                program.rsplit('/').next().unwrap_or(program),
+                "script"
+                    | "unbuffer"
+                    | "expect"
+                    | "empty"
+                    | "socat"
+                    | "tmux"
+                    | "screen"
+                    | "dtach"
+                    | "abduco"
+                    | "ttyd"
+                    | "zpty"
+                    | "faketty"
+            )
+        });
+    named && pty
 }
 
 /// Why [`core_update_denial`] denies a command.
@@ -1794,6 +1845,19 @@ fn signing_read(command: &str) -> (bool, SigningRead) {
                 state.hidden_code |= hidden;
                 hidden
             };
+        }
+        // Bun is a package manager too; read its install words before its code.
+        if matches!(name.as_str(), "npm" | "pnpm" | "yarn" | "bun")
+            && args.iter().any(|word| {
+                matches!(
+                    word.text.as_str(),
+                    "install" | "i" | "add" | "update" | "upgrade" | "up" | "link" | "ln"
+                )
+            })
+            && names_core_package(args)
+        {
+            state.update = true;
+            return true;
         }
         if let Some(kind) = code_runner(&name) {
             let name = runner_base(&name).to_string();
