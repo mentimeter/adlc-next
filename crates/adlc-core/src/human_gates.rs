@@ -30,6 +30,9 @@ pub(crate) const APPROVER: &str = "rules";
 pub(crate) struct Policy {
     table: Effective,
     changed: Vec<String>,
+    /// The signals that the base's rules raise on the run's diff, as the gate computes
+    /// them. They do not depend on the run folder.
+    diff_signals: Vec<adlc_signals::SignalId>,
     grant: Option<crate::grant::Held>,
 }
 
@@ -42,12 +45,19 @@ impl Policy {
             return None;
         }
         let base = crate::signals::trusted_run_base(repo, st).ok()??;
-        let table = adlc_gate::policy::BasePolicy::read(&repo.top, &base, None)
-            .ok()?
-            .human_gates?;
+        let policy = adlc_gate::policy::BasePolicy::read(&repo.top, &base, None).ok()?;
+        let table = policy.human_gates?;
         let diff = adlc_signals::diff_between(&repo.top, &base, "HEAD").ok()?;
+        let rules = adlc_signals::diff_rules(&diff, &policy.rules);
+        let diff_signals = rules
+            .raised
+            .iter()
+            .map(|signal| signal.id)
+            .chain(rules.undecided.iter().map(|unsure| unsure.id))
+            .collect();
         Some(Self {
             table,
+            diff_signals,
             changed: diff.files.into_iter().map(|file| file.path).collect(),
             grant: crate::grant::held(repo, st),
         })
@@ -97,13 +107,16 @@ impl Policy {
         }) {
             return None;
         }
-        let signals = crate::signals::load(&state::run_dir(&repo.common_dir, &st.run))
+        // The run's recorded signals and the signals that the base's rules raise on the
+        // diff, so an edited signal file never hides a trust-root change.
+        let mut signals = crate::signals::load(&state::run_dir(&repo.common_dir, &st.run))
             .ok()??
             .signals
             .ids()
             .iter()
             .map(|id| adlc_signals::SignalId::parse(id))
             .collect::<Option<Vec<_>>>()?;
+        signals.extend(self.diff_signals.iter().copied());
         self.table.settles_decision(
             gate,
             question,
@@ -168,19 +181,34 @@ pub(crate) fn decisions(repo: &Repo, st: &RunState) -> Vec<Value> {
             ))
         })
         .collect();
-    st.answers
+    let policy: Vec<_> = st
+        .answers
         .iter()
         .filter(|answer| answer.by == AnswerBy::Policy)
-        .flat_map(|answer| {
-            // The latest logged decision on this question with this answer, so that a
-            // handover's `another round` and a later `accept` keep their own gates. A
-            // question such as a re-freeze stage can be decided more than once in a run.
+        .collect();
+    policy
+        .iter()
+        .enumerate()
+        .flat_map(|(position, answer)| {
+            // The logged decision on this question with this answer, so that a handover's
+            // `another round` and a later `accept` keep their own gates. A question such
+            // as a re-freeze stage can be decided more than once in a run: the n-th such
+            // answer takes the n-th such event, or the latest one when the log has fewer.
             let on_question = |(question, ..): &&Logged| *question == answer.question;
+            let same = |logged: &&Logged| {
+                on_question(logged) && logged.5.as_deref() == Some(answer.text.as_str())
+            };
+            let nth = policy[..position]
+                .iter()
+                .filter(|earlier| {
+                    earlier.question == answer.question && earlier.text == answer.text
+                })
+                .count();
             let (gate, grant, approvers, reason) = gates
                 .iter()
-                .rev()
-                .filter(on_question)
-                .find(|logged| logged.5.as_deref() == Some(answer.text.as_str()))
+                .filter(same)
+                .nth(nth)
+                .or_else(|| gates.iter().rev().find(same))
                 .or_else(|| gates.iter().rev().find(on_question))
                 .map_or(
                     ("unknown", None, &[][..], None),
@@ -896,8 +924,10 @@ pub(crate) fn refreeze(
     // Apply the stage under the run lock, as the owner's confirmation does.
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let _lock = state::lock(&dir)?;
+    let shown = crate::confirm::state_digest(st);
     let mut st = state::load(&repo.common_dir, &st.run)?;
-    if st.status != RunStatus::Open
+    if crate::confirm::state_digest(&st) != shown
+        || st.status != RunStatus::Open
         || Policy::of_run(repo, &st)
             .and_then(|policy| policy.settles_decision(repo, &st, REFREEZE, question, answer))
             != Some(Settles::Grant)
@@ -1041,6 +1071,30 @@ mod tests {
             by,
             at,
         }
+    }
+
+    #[test]
+    fn repeated_policy_decisions_keep_their_own_reasons() {
+        let (_top, repo, mut st) = run("repeated-decisions", json!({}));
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        for (at, reason) in [(10, "First fixture."), (20, "Second fixture.")] {
+            st.answers.push(answer(
+                adlc_signals::gates::REFREEZE_UNLOCK,
+                "unlock",
+                AnswerBy::Policy,
+                at,
+            ));
+            state::append_log(
+                &dir,
+                &json!({"ts":at,"event":"policy-decision","gate":"refreeze","question":"refreeze-unlock","answer":"unlock","by":"policy","approver":"model","grant":"grant-0123456789ab","reason":reason}),
+            )
+            .unwrap();
+        }
+        let reasons: Vec<Value> = decisions(&repo, &st)
+            .iter()
+            .map(|decision| decision["reason"].clone())
+            .collect();
+        assert_eq!(reasons, [json!("First fixture."), json!("Second fixture.")]);
     }
 
     #[test]

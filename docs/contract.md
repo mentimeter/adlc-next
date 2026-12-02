@@ -5189,7 +5189,8 @@ share.
 
 - A decision after the plan needs a person when the run changes the trust root or the gate policy: the signals
   `trust-root-change` or `gate-policy-change`, a `floorPaths` entry of the base, or a change under `.adlc/` outside the
-  run's own folder. An unreadable signal file also needs a person.
+  run's own folder. The core takes the run's signals and the signals that the base's rules raise on the diff from the
+  base to HEAD, as the gate does. An unreadable signal file also needs a person.
 - The model approver's packet holds the decision and its reason. On `approve`, the decision logs `policy-decision` with
   `reason`, `approver: "model"` and `grant`. Its `automated` entry and its `gate-record` decision carry the same
   `reason`.

@@ -821,6 +821,9 @@ fn any_doubt_keeps_a_waiver_with_a_person() {
         // A change under `.adlc/` outside the run's folder keeps every decision after
         // the plan with a person: no model call.
         ("waiver-config-change", ALL_GATES.to_vec(), false, true),
+        // A trust-root change that the run's signal file does not record: the core reads
+        // the signals from the diff too, so no model call.
+        ("waiver-workflow-change", ALL_GATES.to_vec(), false, true),
     ] {
         let answer = if escalate { "escalate" } else { "approve" };
         let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":answer}))]);
@@ -828,8 +831,14 @@ fn any_doubt_keeps_a_waiver_with_a_person() {
             return;
         };
         if floor_change {
-            std::fs::write(model.repo.join(".adlc/extra.json"), "{}\n").unwrap();
-            git(&model.repo, &["add", "--", ".adlc/extra.json"]);
+            let path = if label == "waiver-workflow-change" {
+                ".github/workflows/ci.yml"
+            } else {
+                ".adlc/extra.json"
+            };
+            std::fs::create_dir_all(model.repo.join(path).parent().unwrap()).unwrap();
+            std::fs::write(model.repo.join(path), "{}\n").unwrap();
+            git(&model.repo, &["add", "--", path]);
             git(
                 &model.repo,
                 &["commit", "-q", "--no-gpg-sign", "-m", "Config"],
