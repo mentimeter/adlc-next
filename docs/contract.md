@@ -3564,7 +3564,8 @@ A refusal exits one. The refusals are:
 Stopping writes no certificate. A late answer is `unknown-question`. `start` begins a new run from its first step.
 
 The owner can instead confirm a stop in the chat. The confirmation shows the run, branch, step, request and
-consequences. A confirmed stop has the same state, `sessions` and `notice` as the terminal path.
+consequences. A confirmed stop has the same state, `sessions` and `notice` as the terminal path. From a chat that
+does not hold the run, the owner uses a remote run action (§7.2, "Remote run actions").
 ### 7.2 For the agent
 
 #### Agent verbs
@@ -3582,7 +3583,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. |
 | `answer <question id> <text>` | Submit an owner's answer. Over the adapter, an optional `reply` keeps the owner's own words. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
-| `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, change to frozen tests, archive, blocked resume or review decision. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
+| `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, change to frozen tests, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
 
 When qualifying unchecked commits exist, `start <request>` checks whether the request is about those commits. A
 related request selects existing work with intent source `request`. An unrelated request is refused. When the relation
@@ -4058,6 +4059,83 @@ Commits with git hooks (kind `commit-with-hooks`, §8 "Hooks and filters in comm
   that command once while every hook, the branch and HEAD are unchanged. The allow removes the permission and appends
   `{"event":"commit-with-hooks-used"}` to the log.
 - An unused permission expires after 24 hours. A newer confirmed page replaces it.
+
+#### Remote run actions
+
+A remote run action (kind `remote-run`) lets the owner act on a run from any chat of the repository. The chat does not
+need to hold the run. The actions are a stop, an offered retry and an answer to an open planner question. Only the
+core's confirmation page confirms them.
+
+**The request.** `params` holds only these fields. Any other field refuses `bad-request`.
+
+| Field | Meaning |
+|---|---|
+| `run` | Required. The run id, as `adlc-next runs` lists it. The id selects the run, not its place in a list. |
+| `action` | Required. `stop`, `retry` or `answer`. |
+| `question` | For `answer`, required: the open planner question id. For `retry`, optional: the handover id. |
+| `answer` | For `answer`, required: the answer text, at most 2,000 characters. It passes the normal answer check. |
+| `commonDir` | Optional. When present, it must name this repository's shared git folder. Otherwise the request refuses `remote-repository`. |
+
+**What qualifies.**
+
+- `answer` covers an open planner question (`D<n>`) that has no away, eval or policy answer.
+- `retry` covers an open handover question (`handover-<step>`) that offers `retry`. Without `question`, exactly one
+  such handover must be open.
+- `stop` has the effect of a terminal stop.
+- Plan approval, review decisions, `not-run-*`, the test-command question, the named-issue question and any other
+  question refuse `remote-question-unsupported`. A `stop` through a handover answer is not a remote answer; use the
+  `stop` action.
+- An eval run refuses, as for `stop` (§7.5). A finished or stopped run refuses `run-finished` or `run-stopped`.
+
+**Who.**
+
+- The requesting chat must be a top-level session: the adapter reported no parent for it. A child session or a session
+  of unknown ancestry refuses `confirmation-session`.
+- Only the requesting chat can answer the page. The holder and its ancestors cannot answer it.
+- The request does not need the holder or an ancestor. The ancestry rules of the other kinds do not change.
+
+**The worktree.** The core finds the worktree that has the run's branch checked out, with `git worktree list`. That
+worktree must belong to the same shared git folder and have the same branch.
+
+- More than one such worktree refuses `remote-worktree-ambiguous`. A worktree that does not match refuses
+  `remote-worktree-changed`.
+- `answer` and `retry` need the worktree. Without one, they refuse `remote-worktree-missing`.
+- `stop` does not need it. A leftover mutant follows "Mutation: restoring the source", as for a terminal stop.
+
+**The page** shows the action, the run, the shared git folder, the branch, the worktree, the open step, `waitingFor`,
+the request, the holder chat, the question with its options, the answer as it will be recorded, the reason and the
+consequences. A stop says that it does not end an agent that is already running.
+
+| Action | Buttons |
+|---|---|
+| `stop` | `Yes, stop this run`, `Keep the run going` |
+| `answer` | `Yes, send this answer`, `Do not answer` |
+| `retry` | `Yes, retry this step`, `Do not retry` |
+
+**The click.** The page follows the rules of `confirm` above: one current page for each session, a forwarded nonce,
+single use and expiry. The relay path does not accept this kind. A question form, a synthetic message or a page note
+confirms nothing. Away answers must be off at the request and at the click.
+
+Under the run lock, the core checks again that the run, the question, the answer, the branch, the worktree and the
+holder are as the page showed. Any difference refuses `confirmation-stale` and changes nothing. Then it acts once:
+
+- `stop` saves the stop as a terminal stop does, with the same reply. The log request has `source: remote-page` and
+  the clicking session.
+- `answer` and `retry` record the answer through the same path as the `answer` action, with `by: owner`. The run keeps
+  its holder: the clicking chat does not adopt the run.
+- The log request is `{"op":"answer","session":…,"run":…,"source":"remote-page","kind":"remote-run","question":…}`.
+- The reply is a summary, not a step packet. It has `run`, `action`, `question`, `answer`, `status`, `waitingFor`,
+  `openQuestions` and `holder`: `{session, scheduledWake}`.
+
+**The holder continues.** The core cannot send a message to another chat. `scheduledWake` is true when the holder
+chat has a wake that its adapter set. The reply text tells the owner to send any message in the holder chat. It tells
+the agent not to call `next` for the run in the clicking chat, because that would move the run there.
+
+Known limits:
+
+- The worktree is found before the run lock. A worktree change between the search and the lock is caught only when
+  the branch or folder differs at the click.
+- The trust limits of the page path apply: "Not a security boundary" in §8.
 
 #### Away answers
 

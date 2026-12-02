@@ -713,6 +713,7 @@ pub(crate) fn request(
     let snapshot;
     let mut plan_digest = None;
     let mut review_digest = None;
+    let mut binding = None;
     // A shorter detail to show when the first one cannot be shown safely.
     let mut fallback = None;
     let (detail, yes, no) = match kind {
@@ -1014,6 +1015,14 @@ pub(crate) fn request(
                 KEEP_ARCHIVE,
             )
         }
+        crate::remote_run::KIND => {
+            let prepared = crate::remote_run::request(repo, &params, reason, session)?;
+            params = prepared.params;
+            run = Some(prepared.run);
+            snapshot = Some(prepared.snapshot);
+            binding = Some(prepared.binding);
+            (prepared.detail, prepared.yes, prepared.no)
+        }
         crate::commit_hooks::KIND => {
             let st = get_run(repo, run_id(obj, &params))?;
             if st.eval {
@@ -1080,7 +1089,7 @@ pub(crate) fn request(
         .ok_or_else(|| io_error("confirmation generation exhausted"))?;
     // Advance first: a failed pending write must not leave an older action valid.
     save_confirmation(&dir, &generation_name(session), &generation)?;
-    let pending = json!({"session":session,"generation":generation,"kind":kind,"params":params,"run":run,"snapshot":snapshot,"planDigest":plan_digest,"reviewDigest":review_digest,"question":question,"page":rendered,"yes":yes,"no":no,"time":crate::engine::now_millis()});
+    let pending = json!({"session":session,"generation":generation,"kind":kind,"params":params,"run":run,"snapshot":snapshot,"planDigest":plan_digest,"reviewDigest":review_digest,"binding":binding,"question":question,"page":rendered,"yes":yes,"no":no,"time":crate::engine::now_millis()});
     save_confirmation(&dir, &name(session), &pending)?;
     let instruction = if matches!(kind, "stop" | "archive" | "skip-team-review") {
         format!(
@@ -1469,6 +1478,9 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
                     .as_str()
                     .is_some_and(|session| st.includes_session(&repo.common_dir, session)));
         allowed_session_with_state(repo, &pending, answerer, Some(&st))
+    } else if pending["kind"] == crate::remote_run::KIND {
+        // Bound to the requesting chat, not to the run's holder or its ancestors.
+        crate::remote_run::allowed(repo, &pending, answerer)
     } else {
         allowed_session(repo, &pending, answerer)
     };
@@ -1592,6 +1604,10 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         }
         Some("archive") => archive(repo, &pending, answerer, words)?,
         Some(crate::commit_hooks::KIND) => commit_with_hooks(repo, &pending, answerer)?,
+        // The reply already says how the holder chat continues.
+        Some(crate::remote_run::KIND) => {
+            return crate::remote_run::confirmed(repo, &pending, answerer);
+        }
         _ => return Err(io_error("unknown confirmation kind")),
     };
     let mut reply = result;

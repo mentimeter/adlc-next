@@ -124,6 +124,12 @@ pub(crate) enum StopSource<'a> {
         pending: &'a Value,
         words: Option<&'a str>,
     },
+    /// A confirmed remote run action page (contract §7.2, "Remote run actions").
+    /// `check` runs under the run lock and refuses a stale page.
+    Remote {
+        session: &'a str,
+        check: &'a mut dyn FnMut(&RunState) -> Result<(), Refusal>,
+    },
 }
 
 pub(crate) fn stop_confirmed(
@@ -155,6 +161,10 @@ pub(crate) fn stop_confirmed(
     require_open(&st)?;
     let (source, session, confirmation, words) = match source {
         StopSource::Terminal | StopSource::Dashboard => ("terminal", "cli", None, None),
+        StopSource::Remote { session, check } => {
+            check(&st)?;
+            ("remote-page", session, None, None)
+        }
         StopSource::Chat {
             session,
             snapshot,
@@ -205,7 +215,8 @@ pub(crate) fn stop_confirmed(
         crate::confirm::check_generation(repo, pending)?;
     }
     if let Err(error) = persist(dir, &st, &request, &reply, None) {
-        if words.is_some()
+        // A relayed or remote stop must say that the stop is saved even when its log entry is not.
+        if (words.is_some() || source == "remote-page")
             && state::load(&repo.common_dir, run)
                 .is_ok_and(|saved| saved.status == RunStatus::Stopped)
         {
