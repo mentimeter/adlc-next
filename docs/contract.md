@@ -1933,7 +1933,7 @@ A deadline cut returns one of two results:
   The core returns a counted `not-ready` refusal that names the test. It asks the builder to split or simplify the test.
 - **Progress.** In every other case, the cut returns progress and asks the builder to call done again.
 
-The run remembers each clean file by the digest of its bytes, the lint assets and the binary version. The core checks a
+The run remembers each clean file by the digest of its bytes, the lint assets and the build identity. The core checks a
 file again when the file is edited or the key changes.
 
 Lint checks the deadline before each file, document, rule, linter preparation and lint file read. A call can record at
@@ -2093,7 +2093,9 @@ that limit.
 `result.json` saves `baselineMs` under the same cache key as the outcomes, before mutants run. So later `done` calls
 reuse the unchanged passing baseline and give mutants nearly the whole budget. The cache key includes:
 
-- the binary version,
+- the build identity of the binary: its crate version with the build commit, or with a fingerprint of the running binary when
+  the build has no commit. A release build sets the commit in `ADLC_BUILD_COMMIT`. The crate version alone is never the
+  identity,
 - the source snapshot,
 - the selected test command (§11.1),
 - the pack assets.
@@ -2259,7 +2261,7 @@ Each attempted mutant records `tests` (`related` or `selected`) and the command 
 
 When the cache key changes, a `killed` outcome from the saved result carries over only when all of these hold:
 
-- The binary version, the selected test command and the pack assets are the same.
+- The build identity, the selected test command and the pack assets are the same.
 - The snapshot of every Git-visible file is the same, with the run base and file modes. The snapshot leaves out pack
   test files and the run's `mutation.json`. So the mutated file is unchanged too.
 - Every test file in the saved snapshot still exists, with the same bytes. New test files may be added.
@@ -2355,8 +2357,12 @@ The summary, `status` (`mutation`) and the passing statement's `mutation` eviden
 | `selected` | The mutants generated |
 | `run` | The mutants attempted in this call |
 | `carriedOver` | The mutants carried over |
+| `cached` | The mutants finished by an earlier call of the same build and run, which this call reused |
 | `skipped` | The files skipped, by reason |
 | `ms` | Time spent in this step across calls, including a call that only reads a complete saved result |
+
+When no mutant is pending, `run` + `carriedOver` + `cached` = `selected`. A result saved by a different build is never
+reused or counted as `cached`: a new build starts a fresh run.
 
 Only a passing statement carries the evidence, from this call's totals. The cost rules do not change the hard deadline,
 the per-mutant limit or the `not-ready` progress rules. A carried mutant counts as finished before the call, not as
@@ -3033,7 +3039,8 @@ network or a model. When its answer is not ready within 50 ms, it prints nothing
 
 #### Disable, enable or uninstall
 
-These commands take no arguments, `--session` or `--run`. Extra arguments are a usage error.
+These commands take no arguments, `--session` or `--run`, except `enable --project`. Extra arguments are a usage
+error.
 
 `adlc-next disable` removes the OpenCode `adlc-next` plugin files and the `adlc-next-report-issue` and
 `adlc-next-user-config` skills. It records the disabled state in `adlc-next.disabled` in the OpenCode config folder and
@@ -3048,6 +3055,32 @@ or run data. On a terminal it asks whether to remove the binary: `y` or `yes` op
 terminal it keeps the binary.
 For a package-managed binary, it uses the package manager when safe, or gives removal instructions instead.
 
+These commands also handle the [Claude Code adapter](#the-claude-code-adapter). The Claude Code folder is
+`CLAUDE_CONFIG_DIR`, or `.claude` in the home folder. The adapter files are `adlc-next/hook.mjs` and
+`commands/adlc-next.md` in that folder.
+
+| Command | Claude Code adapter |
+|---|---|
+| `enable` | Writes the adapter files. Merges the adapter's hooks into the user's `settings.json`. Skips Claude Code when its folder does not exist. |
+| `enable --project` | Also merges the hooks into `.claude/settings.json` of the current repository. Creates the folder for the adapter files when needed. |
+| `disable`, `uninstall` | Removes the adapter's hook entries from the user's `settings.json`, and from `.claude/settings.json` and `.claude/settings.local.json` of the current repository. Then removes the adapter files. |
+
+A hook entry is the adapter's when its command is exactly a command of
+[settings.json](../adapters/claude-code/settings.json). With `CLAUDE_CONFIG_DIR`, the command names that folder in
+place of `$HOME/.claude`. The rules for a settings file:
+
+- Every other key, hook group and hook entry stays.
+- Enable adds an adapter hook group only when no group that matches every call already runs its command. A second
+  enable changes nothing.
+- Removal also removes a group, an event list or `hooks` that becomes empty because of it.
+- A file that is not valid JSON, or whose `hooks` has a shape that cannot merge, is refused and stays as it is.
+- A change writes a new file and renames it over the old one, with the old permissions. A symlinked user file
+  stays a link, and its target changes. A symlinked repository file or `.claude` folder is refused.
+- Before a change, the old text goes to `<file>.adlc-next.bak` next to the file, with the same permissions.
+- When the file changes while the command runs, the command refuses and the file keeps the newer text.
+
+Restart Claude Code after a change to its hooks. The command says so when one changed.
+
 Restart OpenCode after disabling, enabling or uninstalling. Existing sessions may continue with the loaded integration
 until the restart. These commands refuse when OpenCode reads a different config folder from doctor's install folder.
 Align the folders and retry. These commands and doctor refuse symlinks in the integration folders or managed files. Move
@@ -3061,10 +3094,16 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 | Command | What it installs | Asks first |
 |---|---|---|
 | `adlc-next update` on a terminal | A release that the person picks from the three newest, or a branch typed in the picker | Picker |
-| `adlc-next update` without a terminal | The newest release | No |
-| `adlc-next update v<version>` | That release | No |
+| `adlc-next update` on a terminal with `TERM=dumb` | The newest release | Yes or no |
+| `adlc-next update v<version>` on a terminal | That release | Yes or no |
 | `adlc-next update <branch>` on a terminal | A build of the branch's commit | Yes or no |
 
+- Update needs a person at a terminal: stdin and stdout must both be terminals. Without one, every form refuses,
+  exits one and installs nothing. The next action names the `update-core` page and the owner's terminal.
+- Update refuses when the program was started under a name other than `adlc-next`, such as a link. The shell guard
+  reads that name.
+- The question for a release is `Install adlc-next <tag> into <path>? [y/N]`, with the yes-or-no rules of a branch
+  build. The installed release asks its own question instead (below).
 - An argument that starts with `v` and a digit is a release tag. Any other argument names a branch.
 - "Newest" counts pre-releases. Drafts do not count.
 - Two arguments, an empty argument, `--session` or `--run` are usage errors. They exit two.
@@ -3081,12 +3120,13 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
   when a release has no archive. The archive must hold exactly one regular file, `adlc-next`.
 - A `SHA256SUMS` file of the release must list the download, and the download must match it.
 - The new binary must report `adlc-next <version>` before it replaces anything.
-- When the chosen release has the installed version and the installed binary has no build info, update says so.
-  Without a terminal, it changes nothing. On a terminal, it asks
+- Every yes-or-no question reads the answer from the controlling terminal, `/dev/tty`, not from stdin. Without a
+  controlling terminal, the answer is no.
+- When the chosen release has the installed version and the installed binary has no build info, update asks
   `adlc-next <version> is already installed. Install it again? [y/N]`, with the yes-or-no rules of a branch build.
   A build without build info, such as a local `cargo build`, looks like the release of its version, so a person can
   replace it with the release.
-- Without a terminal, update refuses a release older than the installed one. A person on a terminal may pick it.
+- A person on a terminal may pick a release older than the installed one.
 
 **Branches.**
 
@@ -3095,11 +3135,26 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 - `y`, `yes`, `n` and `no` count in any case. Enter and end of input mean no. Other input asks again.
 - On yes, `cargo install --locked --git <repository> --rev <commit> adlc-core` builds exactly that commit. A push
   after the answer changes nothing.
-- Without a terminal, update refuses and builds nothing. The agent's shell guard denies this form too (§8).
+- Without a terminal, update refuses and builds nothing.
 
-**Replacement.** Update copies the new binary beside the installed one and renames it into place. The rename is
-atomic, and doctor's pin stays valid when the integration is enabled. Then update runs the new binary's `doctor`. A
+The agent's shell guard denies every form of `adlc-next update` except its help (§8). The owner can also install a
+release or a main-branch build from chat, on the core's confirmation page (`confirm` kind `update-core`, §7.2).
+
+**One install at a time.** An install holds an exclusive lock, `.adlc-next.update.lock`, beside the installed binary.
+It holds the lock from the download or build to the end of doctor. A second install of the same binary refuses while
+the lock is held, and changes nothing.
+
+**Replacement.** Update writes the new binary to a new file with an unpredictable name beside the installed one, and
+renames it into place. The new file must not exist before, so a link there refuses. The rename is atomic, and
+doctor's pin stays valid when the integration is enabled. Then update runs the new binary's `doctor`. A
 disabled integration stays disabled. When doctor fails, update exits one and says that the new binary is installed.
+
+**Restart.** A successful install says that every OpenCode instance that uses this binary must restart to load the
+new core and plugin.
+
+- Until an instance restarts, it keeps the old core and plugin in memory, while new commands run the new binary.
+  The two versions can disagree about run state and rules.
+- Nothing restarts on its own. A restart of one child session does not reload the plugin or other instances.
 
 **Refusals.** Each refusal exits one, keeps the installed binary and names the next action.
 
@@ -3856,6 +3911,23 @@ Paths follow these rules:
 - The stored repository list stays strict. Registration skips a shared git folder that Unicode cannot represent.
 - On Windows, canonical drive and UNC paths lose the verbatim `\\?\` prefix before storage or git calls.
 
+#### Grant a run: `adlc-next grant`
+
+`adlc-next grant --scope GATES|all --expires DURATION [--standing]` signs a terminal grant (§12, "Run grants").
+
+- It needs a terminal: standard input and output must both be terminals. Without one, it refuses
+  `person-grant-required`, and nothing is written. The guard also refuses an agent command that runs it (§8).
+- `--scope` takes human gate names separated by commas, or `all` for every human gate except `policyChange`.
+- `--expires` takes hours or days, such as `8h` or `7d`. It is at most `30d`.
+- origin must name one GitHub repository. The grant is for that repository.
+- The person's git signer signs the grant, as for a plan approval (§9.3), unless `signing.mode` is `unsigned`.
+- The reply is JSON: the grant's id, commit, repository, scope and expiry, and the next step.
+- A grant without `--standing` is for one run at a time: `adlc-next start --grant <id> <request>` (§7.2).
+- A grant with `--standing` is a **standing grant**. It carries the personal `humanGates.level` (§12) as
+  `personalLevel`. Each later `start` in this clone uses it, until it expires. A newer standing grant replaces it.
+- `doctor` prints `standing-grant: ok (<id> for <repository>, scope <gates>, <personal level>, until <time>)`. For an
+  expired or invalid standing grant, it prints a warning that says that runs ignore it, and how to make a new one.
+
 #### Stop a run: `adlc-next stop`
 
 The owner stops a run with `adlc-next stop`. It selects the run of this branch. `--run ID` selects a run from any
@@ -3914,6 +3986,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | Verb | Meaning |
 |---|---|
 | `start <request>` | Begin a run. See the existing-work rules below for how the core picks the kind of run. |
+| `start --grant <id> <request>` | Begin a run that holds the person's terminal grant `<id>` (§12, "Run grants"). Over the adapter, the `grant` field names it. |
 | `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. |
 | `next` | Return the open step again. Safe to call at any time. |
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. |
@@ -4273,8 +4346,8 @@ there.
 #### `confirm`
 
 To request confirmation, call `confirm` with `kind`, `params` and `reason`. It asks the owner to approve a stop,
-setting change, team-review skip, change to frozen tests, run archive, blocked resume, review decision or commit with
-git hooks. The request
+setting change, team-review skip, change to frozen tests, run archive, blocked resume, review decision, commit with
+git hooks or core install. The request
 does not act.
 
 For a pending `stop`, `archive` or `skip-team-review`, the agent can relay the owner's go-ahead in a second `confirm`
@@ -4379,6 +4452,72 @@ Review decisions (kind `review-handover`, §6 "Review: rounds"):
   shown.
 - A confirmed decision records the answer `accept` or `restart` to `handover-<step>`, with `by: owner`. It closes the
   question and appends `{"op":"confirm","kind":"review-handover","step":…,"answer":…}` to the log.
+
+Core installs (kind `update-core`, §7.1 "Update the core"):
+
+- `params` holds `target`: `release` or `main`, and nothing else but an optional `tag` for a release. A tag must be a
+  release tag such as `v1.2.3`. Without a tag, the newest release counts. Anything else refuses `bad-request`.
+- The request reads the target and installs nothing. It refuses before a page in these cases:
+
+| Situation | Code |
+|---|---|
+| The core came from npm. The next action is the `npm install -g` command, for the owner's terminal | `update-npm` |
+| The release is the installed version, and the installed core is a release build | `update-current` |
+| The release is older than the installed core. The next action is the owner's terminal | `update-older` |
+| `gh` or `cargo` fails, the release or its download is missing, or the platform is not macOS or Linux | `update-failed` |
+
+- The page shows the running executable, its version line and its SHA-256. The running executable is the program
+  that the adapter started.
+- For a release, the page shows the tag, the version, the download for this computer and the download's SHA-256 from
+  the release's checksum files.
+- For `main`, the page shows the full commit, its time, and a warning that a branch build is not a release.
+- The page names each program that the install runs, `gh` and, when needed, `cargo` or `tar`. It shows each
+  program's path on PATH and its SHA-256. The install runs that path unresolved, because a rustup proxy or a BusyBox
+  tool chooses what it does by its name.
+- The page shows the agent's reason on one line, labelled as the agent's words that the core did not check. Control
+  characters and line breaks become spaces, and the reason is cut at 300 characters.
+- The page ends with the restart notice of §7.1.
+- The buttons are `Yes, install this core` and `Keep the current core`.
+- Only the page confirms. The agent cannot relay a chat go-ahead for this kind.
+- Only a top-level chat can ask, and only the chat that asked can click. A child session refuses
+  `confirmation-session`, and so does any other chat, an ancestor included.
+
+The confirmation binds every value that the page shows. The core builds the page text from the bound values only. A
+click then acts in this order:
+
+1. It refuses `update-stale` unless the clicked page holds the text that the bound values give.
+2. It refuses `update-stale` when the running executable is another path.
+3. It takes the install lock of §7.1. A held lock refuses `update-failed`.
+4. Under the lock, it refuses `update-stale` when the executable's SHA-256 changed after the page was shown, or when
+   a named program's SHA-256 changed. It then runs each program by the path that the page named.
+5. For a release, it downloads and checks the file as `adlc-next update` does. The download's SHA-256 must also equal
+   the one on the page. For `main`, it builds exactly the shown commit, even if `main` moved.
+6. The new binary must report the release's version, or a `main` build of the shown commit.
+7. It replaces the binary as §7.1 says, from one read of the new file. That read must have the SHA-256 that was
+   checked: the download's, the unpacked file's, or the build output's right after the build.
+8. It runs the new binary's `doctor`.
+
+A `main` build does not read settings from places that an agent writes:
+
+- It runs in the install's private temporary folder, not in the worktree, so no `rust-toolchain.toml` there applies.
+- It sets `RUSTUP_TOOLCHAIN=stable` and a new `CARGO_HOME` in that folder. A cached checkout or a cargo config of the
+  user does not apply.
+- It removes `RUSTC`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `RUSTDOC`, `RUSTFLAGS`, `RUSTDOCFLAGS`,
+  `CARGO_ENCODED_RUSTFLAGS`, `CARGO_TARGET_DIR`, `CARGO_INSTALL_ROOT` and the matching `CARGO_BUILD_*` variables.
+
+Limits:
+
+- A build stops after 450 seconds, and doctor after 60 seconds, within the adapter's limit for a page result.
+- The page binds the programs by path and content. A program that an agent replaced before the request is the one
+  that the page names.
+- The agent runs as the same user. It can still change a file in the temporary folder in the short time between its
+  check and its read.
+- A refusal before the replacement is `update-failed`. It says that the installed core did not change.
+- A refusal for a changed executable, program, release or page is `update-stale`. It keeps its own message.
+- A doctor failure refuses `update-doctor-failed`. It says that the new core is installed, with doctor's last
+  output.
+- A success replies `installed: true`, the executable, the new version line, `doctor: passed` and, for `main`, the
+  built `commit`. Its text names that commit and holds the restart notice.
 
 Commits with git hooks (kind `commit-with-hooks`, §8 "Hooks and filters in commit forms"):
 
@@ -5790,9 +5929,9 @@ after the check (§11.1, "Check outputs").
 | `adlc-next hook <event>` | One shot, JSON on stdin, for harnesses that run hooks as shell commands (Claude Code, §8) |
 | `adlc-next verify` | The pull request gate, in CI |
 | `adlc-next doctor` | Checks and repairs what the core needs on a machine, respects the disabled state, lists model choices, and names the signing-key limit of §8 |
-| `adlc-next update` | Replaces the binary with a release or a branch build, then runs `doctor` (§7.1) |
-| `adlc-next disable` | Removes the OpenCode integration and records the disabled state (§7.1) |
-| `adlc-next enable` | Reinstalls and enables the OpenCode integration (§7.1) |
+| `adlc-next update` | Replaces the binary with a release or a branch build, then runs `doctor`. Reserved for the owner's terminal or the core's confirmation page (§7.1) |
+| `adlc-next disable` | Removes the OpenCode integration and the Claude Code hooks, and records the disabled state (§7.1) |
+| `adlc-next enable` | Reinstalls and enables the OpenCode integration and the Claude Code hooks (§7.1) |
 | `adlc-next uninstall` | Removes the integration and disabled marker, and offers to remove the binary on a terminal (§7.1) |
 | `adlc-next report` | Prints a scrubbed report bundle without writing anything |
 
@@ -6938,6 +7077,35 @@ comparison, not a judgment of the requests' meaning.
 - With several runs, a denial names the run that denied it.
 - A loop, or more than 32 parent links, denies the call.
 
+A session outside the tree of a run that is open in its worktree cannot write. Its worktree is the one that the core
+runs in. Examples of such a session are a Claude Code session after `/clear` or in a second terminal, and a new
+OpenCode chat in the same folder.
+
+A run is open in a worktree in these cases:
+
+- Its branch is the branch checked out there.
+- The worktree has a detached HEAD, and no other worktree has the run's branch checked out.
+- The worktree has a detached HEAD, and git cannot list the worktrees.
+
+The rule covers the session's subagents too:
+
+- The guard judges the call as in a step where no path is writable and no step exception applies. It ignores
+  harness-owned paths and listed commands. Reads pass. So do the `adlc_next` tool, questions and pages that pass the
+  other guard checks.
+- Every write is denied, shell commands with unknown writes included. The reason names the run and its open step.
+  The next action is to resume the run in this session with `next`, to ask the owner to stop it with
+  `adlc-next stop`, or to use another worktree.
+- After `next` adopts the session, or after a confirmed resume and `next`, the session is in the run's tree. The open
+  step's normal rules then apply.
+- A run whose branch is checked out only in another worktree does not apply. With no open run in the worktree, the
+  normal rules apply.
+- A literal settings command keeps the rules of "The shell guard for settings" (§7.1). Personal settings are not
+  files of the run.
+
+The `claude-code.other-session-write-denied` and `claude-code.detached-head-fails-closed`
+[vectors](../conformance/vectors/adapter/claude-code.jsonl) and the `serve.unrelated-session-write-denied`
+[vector](../conformance/vectors/adapter/serve.jsonl) pin this rule.
+
 #### When the core cannot start
 
 When the core cannot start or fails, known reads (`read`, `glob`, `grep`, `list`) still pass. Other tools pass or block
@@ -6989,10 +7157,8 @@ prints the core's output unchanged. The core holds the mapping:
 - The adapter has no `PostToolUse` hook. The core records no completed tool call.
 - `SubagentStop` has no hook. The `stop` hook refuses any input whose `hook_event_name` is not `Stop`. It exits 1 with
   a message that names both events, and it sends nothing to the core.
-- The guard covers the holder's session and its child sessions. `/clear` and a second terminal start a session id
-  that has no recorded parent and no run. For that session `tool-before` finds no governing run, so the core allows
-  the call. This holds for writes that the holder's step forbids. Claude Code's own permission rules still apply.
-  The session is held to the run only after it calls `start` or `next`.
+- `/clear` and a second terminal start a session id that has no recorded parent. While a run is open in the
+  worktree, that session can read but not write ("Guarded sessions").
 - `allow` prints nothing, so Claude Code still applies its own permission rules.
 - On `pre-tool-use`, input that is not one JSON object, a missing session or tool name, a wrong event name and a core
   refusal all deny the call.
@@ -7349,6 +7515,10 @@ The guard refuses command text that names `ADLC_NEXT_GRANT` (§12, "Run grants")
 same forms and limits apply. The denial says "A launch grant is set only by the process that starts the core." The
 `tool-before.grant-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin it.
 
+The guard also refuses an agent command that runs `adlc-next grant`. The denial says "Granting a run is reserved for
+the person." The terminal check of the verb (§7.1) holds even when the guard does not read a command. `start --grant`
+stays allowed: the agent may start a run with a grant that the person already signed.
+
 #### The launch environment under Claude Code
 
 Under Claude Code, the agent's own shell starts the core. That shell gets Claude Code's environment and the lines of
@@ -7408,13 +7578,42 @@ The live dashboard can stop a run. So agent tool calls cannot launch it interact
 The run list only reads, so agent tool calls can run `adlc-next runs` with literal words. The rules in "Arguments to
 `adlc-next`" still deny a variable or a substitution in its arguments.
 
-A branch build replaces the core with code that may not be reviewed. So agent tool calls cannot run
-`adlc-next update <branch>`.
+#### Updating the core
 
-- The denial says "Installing a branch build of adlc-next is reserved for the person." Its next action asks the owner
-  to run the command in their terminal.
-- `adlc-next update` and `adlc-next update v<version>` stay allowed.
-- Inline code in another language that names `adlc-next` and `update` is denied, even with a release tag.
+Only the owner updates the installed core: on the core's confirmation page (`confirm` kind `update-core`, §7.2) or
+in their terminal. So the core denies agent tool calls that update it. This holds with or without an open run, for
+shell calls and for command-like arguments of unmapped tools.
+
+The core denies these forms:
+
+- `adlc-next update` with any arguments, a release tag included. This holds through the shell and environment
+  wrappers of "The signing check".
+- Inline code in another language that names `adlc-next` and `update`.
+- `cargo install` that names `adlc-core` or the core's repository.
+- `npm`, `pnpm`, `yarn` or `bun` with an install word that names the core's npm package.
+- A command whose program gives another program a terminal, such as `script`, `unbuffer`, `expect`, `tmux` or
+  `screen`, when the command names `update`. `adlc-next update` reads a terminal as proof of a person.
+- A named write to the running executable, such as `cp`, `mv` or a redirect. A named write to an `adlc-next` on
+  PATH that is a link to the executable counts too.
+- A shell command that names one of those paths, or its folder, with a writing program or as a redirect target.
+  The writing programs are `cp`, `mv`, `install`, `ln`, `tee`, `dd`, `curl`, `wget`, `tar`, `bsdtar`, `unzip`,
+  `rsync`, `scp`, `gh`, `ditto`, `rename`, `truncate`, `sponge`, `sed`, `perl`, `patch`, `rm`, `unlink`, `chmod` and
+  `cargo`. `~/`, `$HOME/` and `${HOME}/` count as the home folder, quoted or not. After a `cd` or `pushd`, a
+  writing program that names `adlc-next` or the folder below the home folder counts too. Running the core by its
+  path stays allowed.
+- A named write to the executable's folder, when that folder is inside the working tree, or inside the main working
+  tree of a linked worktree.
+- An `adlc-next` command with a dynamic verb, and a command that names `adlc-next` and `update` that the guard cannot
+  read.
+
+Rules for the denials:
+
+- The denial says "Updating adlc-next is reserved for the owner." Its next action names the `confirm` kind
+  `update-core` and the owner's `adlc-next update`.
+- An unreadable form says "Cannot establish that this command does not update adlc-next."
+- `adlc-next update --help` and `adlc-next help update` stay allowed. So does `update` as an argument of another verb,
+  such as `answer handover-build update`.
+- The guard reads command text. An agent that runs as the same user can still replace the file by other means.
 
 #### Arguments to `adlc-next`
 
@@ -8788,8 +8987,9 @@ section (§12), or when the human gate policy decided for the run. Its JSON has 
   omitted when the grant did not.
 
 A run that holds a grant (§12, "Run grants") also gets one `run-grant` evidence entry on its closing statement. Its
-JSON is `{schema: "adlc.run-grant/1", id, grant, signature}`: the grant's id, and the grant file and its signature as
-text.
+JSON is `{schema: "adlc.run-grant/1", id, grant, signature, commit}`: the grant's id, the grant file, the SSH signature
+of a launch grant, and the raw commit of a terminal grant, as text. A terminal grant has an empty `signature`. A launch
+grant has no `commit`.
 
 A run without the section and without a policy decision has no `gate-record`, so its statements keep their bytes.
 A record without a grant decision keeps the bytes that it had before grants existed.
@@ -9573,8 +9773,11 @@ The gate checks the `run-grant` of the closing statement (§9.2) against the tru
 all of these hold:
 
 - Its id is the id of its grant file, and the grant file is valid (§12, "Run grants").
-- Its signature verifies with a key in the trusted base's `humanGates.grantKeys`, for the namespace
+- A launch grant's signature verifies with a key in the trusted base's `humanGates.grantKeys`, for the namespace
   `adlc-next-grant`.
+- A terminal grant's commit holds the grant file as its only file, has no parent and carries exactly one
+  `Adlc-Actor: person`. The host verifies the commit's signature, and its committer email is in the allowed domain, as
+  for a person's approval (§9.3). In unsigned mode, the gate checks no signature.
 - Its `repository` is the pull request's repository (`--repo` or `GITHUB_REPOSITORY`).
 - Its `request`, when present, is the digest of the ticket's request text.
 - It expires after the time of the closing statement.
@@ -9582,7 +9785,8 @@ all of these hold:
 A `run-grant` that does not hold is a violation. It fails the check in `warn` and in `enforce`. The finding names the
 grant and the reason, and ends with "A person must decide in a new run." A decision that names a grant that does
 not hold, or a grant that does not name its gate, is also a violation. The base's `max`, the organisation's `max` and
-the `paths` caps apply before the grant, so a grant never opens a gate that the base keeps at `person`.
+the `paths` caps apply before the grant, so a grant never opens a gate that the base keeps at `person`. A standing
+grant's `personalLevel` raises a gate to `grant` at most, within the same caps.
 
 The [gate tests](../crates/adlc-gate/tests/gate.rs) cover these rules.
 
@@ -10881,6 +11085,7 @@ settles the others.
 | `paths` | At most 50 objects, each with only `paths` (a nonempty list of globs) and `gate` (a value) | None |
 | `floorPaths` | A list of repository-relative globs | None |
 | `grantKeys` | At most 20 distinct public keys, each one line of 1 to 1000 characters | None |
+| `onPersonNeeded` | `wait` or `stop`: what a run does when a human gate needs a person | `wait` |
 
 Values, from the most to the least supervised:
 
@@ -10981,11 +11186,34 @@ A **launch grant** is a grant that the process that starts the core names:
   - the repository: origin must name one GitHub repository, and it must be the grant's.
 - A failed check refuses `start` with `grant`. The refusal names the reason. An eval run ignores the grant.
 - A valid grant binds to the run: the run folder keeps a copy as `grant.json`, and the log gets a `grant` event.
-- From then on, `status` has `grant`: `{id, scope, expires}`. So the owner sees that the run holds a grant before it
-  closes. A run without a grant has no `grant` field.
+- From then on, `status` has `grant`: `{id, scope, expires, source, personalLevel}`. `source` is `launch`,
+  `terminal` or `standing`. `personalLevel` is present only when the grant carries one. So the owner sees that the
+  run holds a grant, and which one, before it closes. A run without a grant has no `grant` field.
 - A grant set after the process started does not reach the run. The agent cannot set it (§8, "Launch grants").
 - Under Claude Code, the grant must also be in Claude Code's launch environment (§8, "The launch environment under
   Claude Code").
+
+A **terminal grant** is a grant that a person signs with `adlc-next grant` in a terminal (§7.1):
+
+- It is a commit whose tree holds the grant file as `grant.json`. The person's git signer signs it, with
+  `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. `refs/adlc/grants/<id>` names it. The core pushes that
+  ref to origin, so the host can verify the signature.
+- `start --grant <id>` binds it to the new run. The core checks that the commit holds the grant file, is a person's
+  and carries a signature header, unless the repository is unsigned. It checks the request, the expiry and the
+  repository as for a launch grant. A failed check refuses `start` with `grant`.
+- A terminal grant lasts at most 30 days.
+- `--grant` together with `ADLC_NEXT_GRANT` refuses `start`.
+
+A **standing grant** is a terminal grant made with `--standing`. `refs/adlc/grants/standing` names the latest one in
+the clone.
+
+- Each `start` without `--grant` and without a launch grant uses the standing grant. When it does not apply, for
+  example because it expired, the run starts without a grant, and the reply's notice says why.
+- It carries the personal setting `humanGates.level` as `personalLevel`. That is the only way that a personal setting
+  loosens a human gate. Without a standing grant, the personal level has no effect.
+- `personalLevel` raises a human gate whose preset at that level is above the base value. It raises it to `grant` at
+  most, and never above the cap of the base's `max`. Then the `paths` caps apply. So the grant still has to name the
+  gate, and a floor gate never moves.
 
 In a run that holds a grant, the policy settles a human gate when its value is `grant` and the grant's scope names
 it, as it settles a `policy` gate (§7.2, "Policy answers"). The core checks the grant again before each decision, at
@@ -10994,8 +11222,21 @@ the current time. A grant that no longer holds opens nothing. The run base's `ma
 handovers and plan approvals. A grant does not waive a step or decide another floor gate in this version.
 
 The `grants.*` [vectors](../conformance/vectors/signals/grants.jsonl) pin which gate a grant opens, and when a grant
-binds: the expiry, the repository, the request and the listed keys. Not built yet:
-the terminal grant (`adlc-next grant`) and standing personal grants.
+binds: the expiry, the repository, the request, the listed keys and the personal level.
+
+#### When a person is needed
+
+`humanGates.onPersonNeeded` says what a real run does when a question needs a person after the policy settled what it
+can. The repository's value wins over the organisation's.
+
+- `wait`, the default: the run waits, and the regular prompts appear. A `grant` gate without a grant is such a case.
+- `stop`: the run stops instead. `status` shows `stopped` with `by: "policy"`, `moment: "person-needed"`, the
+  question, and `gates`: the human gates that needed a person. For a plan approval, these are the plan-approval gates
+  that neither the rules nor the grant settle. A question that no human gate covers, such as an unreadable named
+  issue, has no gate. The reason names the gates. The log gets `policy-stop`. The reply's notice says that the run stopped and that a new run can start when
+  a person can answer. Use it for unattended runs.
+
+The `gates.on-person-needed-*` vectors pin the key.
 
 #### Reading the config of the run base
 
@@ -11160,6 +11401,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 | `session.titleRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` |
 | `questions.level` | `default`, `close-calls`, `every-choice` | `default` |
 | `notify.waiting` | boolean | `false` |
+| `humanGates.level` | `off`, `strict`, `standard`, `autonomous` | `off` |
 
 - `pullRequest.draft`: `true` makes the `pull-request` step name `gh pr create --draft`. For a draft that team review
   opened (§6), `false` names `gh pr ready`, and `true` leaves it a draft. The check already accepts a draft.
@@ -11174,6 +11416,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
     in the spec.
   - `every-choice`: the planner asks about each choice that the spec makes.
 - `notify.waiting`: turns on notifications, below.
+- `humanGates.level`: the level that a standing grant carries (§12, "Run grants"). On its own, it loosens no gate.
 
 A text value is one line of at most 200 characters, with no control characters. For the other text rules, an empty
 value clears the rule.
@@ -11346,7 +11589,10 @@ config (§7.5). No repository strength or effort override applies to it.
     start. The second run gets a full step budget, so the wait does not count against it.
   - A `build` that re-freezes its tests waits for the lock before the re-freeze.
   - A waiting run says what it waits for in its work frame (§7.3). The text names the holder's run and step when the
-    holder recorded them.
+    holder recorded them and the holder's process still runs.
+  - The holder note has the holder text on its first line. Its second line holds the process id and start time of the
+    holding core. A note whose process has ended, or that has no second line, names no holder: a killed core left it.
+    The wait text then says "Another run".
   - The wait does not count as `check` time. The log and `status` report it apart (§7.2 timing, "Timing in the log"),
     and the dashboard shows it while it lasts (§7.1).
   - A wait stops after 30 minutes. The `done` then refuses `machine-busy`. The refusal does not count as a try.
@@ -11377,6 +11623,8 @@ request can end it.
   ends.
 - A `done` of an open run, and the save of a stopped run, end each recorded group that is still alive. Then the core
   removes the record. The `done` does this before its check.
+- A `status` does the same for the run it reads, whatever the run's state. An older core does not know the records, so
+  a killed newer core can leave one after the older core ends the run.
 - The core ends a group only when it can show that the group is the recorded one. Otherwise it removes the record
   and ends no process.
   - On Linux and other Unix systems, a living member of the group must have the recorded token.
@@ -11384,7 +11632,9 @@ request can end it.
     then ends its process tree.
   - A record whose core still runs stays. That core ends its own groups.
 - These tests pin the rules: [`process_groups.rs`](../crates/adlc-packs/tests/process_groups.rs) and
-  `done_and_stop_end_a_check_group_that_a_killed_core_left` in [`engine.rs`](../crates/adlc-core/src/engine.rs).
+  `done_and_stop_end_a_check_group_that_a_killed_core_left` and `status_clears_a_check_group_record_of_a_dead_core` in
+  [`engine.rs`](../crates/adlc-core/src/engine.rs). `a_note_of_a_dead_or_unrecorded_process_names_no_holder` in
+  [`machine_lock.rs`](../crates/adlc-core/src/machine_lock.rs) pins the holder note.
 
 #### Step table
 

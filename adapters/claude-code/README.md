@@ -7,16 +7,23 @@ logic. Each hook runs `adlc-next hook <event>`, and the core decides. The exact 
 ## Install
 
 Install the `adlc-next` binary first, and put it on `PATH`. Claude Code needs Node on `PATH` to run the hook file.
+Then run `adlc-next enable`.
 
-| File | Copy it to |
+| What `enable` installs | Where |
 |---|---|
 | [`hook.mjs`](hook.mjs) | `~/.claude/adlc-next/hook.mjs` |
 | [`commands/adlc-next.md`](commands/adlc-next.md) | `~/.claude/commands/adlc-next.md` |
-| The `hooks` of [`settings.json`](settings.json) | Merge them into `~/.claude/settings.json` |
+| The `hooks` of [`settings.json`](settings.json) | Merged into `~/.claude/settings.json` |
 
-Then restart Claude Code and run `adlc-next doctor`. Its `claude-code-hooks` line says whether all three hooks are
-in place and can run. It reports `not active` when a setting turns the hooks off, a matcher is too narrow, a command
-has another shape, or `hook.mjs` is not at the path that the settings name.
+- `adlc-next enable --project` also merges the hooks into `.claude/settings.json` of the current repository.
+- `adlc-next disable` and `adlc-next uninstall` remove only these files and hook entries. Your own hooks stay.
+- Before a change to a settings file, the old file goes to `<file>.adlc-next.bak`.
+- With `CLAUDE_CONFIG_DIR`, that folder replaces `~/.claude`.
+
+The rules are in [the contract](../../docs/contract.md#disable-enable-or-uninstall). Then restart Claude Code and run
+`adlc-next doctor`. Its `claude-code-hooks` line says whether all three hooks are in place and can run. It reports
+`not active` when a setting turns the hooks off, a matcher is too narrow, a command has another shape, or `hook.mjs`
+is not at the path that the settings name.
 
 ## What the hooks do
 
@@ -36,11 +43,13 @@ Two Claude Code events have no hook:
 ## Sessions that do not hold the run
 
 The guard binds the session that holds the run and the subagents inside it. Claude Code gives a new `session_id` to
-`/clear` and to a second terminal. Such a session is not the holder, so the core finds no run for it. It allows its
-calls, including writes that the holder's current step forbids. Claude Code's own permission rules still apply.
+`/clear` and to a second terminal. While a run is open in the worktree, such a session can read but not write.
 
-- Keep one Claude Code session for a run. Do not `/clear` in the middle of a run.
-- A session that calls `adlc-next start` or `adlc-next next` on the branch is held to the run's rules.
+- To work on the run from that session, run `adlc-next next` there. The session then holds the run.
+- To stop the run, run `adlc-next stop` in a terminal.
+- For other work, use another worktree.
+
+See [Guarded sessions](../../docs/contract.md#guarded-sessions) for the exact rule.
 
 ## Commands
 

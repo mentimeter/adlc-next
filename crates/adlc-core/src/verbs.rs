@@ -89,9 +89,10 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "start",
         aliases: &[],
-        flags: &[],
+        flags: &[valued("--grant", Values::Free)],
         args: &[Values::Free],
-        help: "  start <request…>        begin a run on this branch",
+        help: "  start [--grant ID] <request…>
+                          begin a run on this branch, with a person's grant",
     },
     Verb {
         name: "next",
@@ -180,6 +181,18 @@ pub const VERBS: &[Verb] = &[
   approve --chat          for harness plugins: sign a plan the person approved in the chat prompt",
     },
     Verb {
+        name: "grant",
+        aliases: &[],
+        flags: &[
+            valued("--scope", Values::Free),
+            valued("--expires", Values::Fixed(&["8h", "1d", "7d", "30d"])),
+            flag("--standing"),
+        ],
+        args: &[],
+        help: "  grant --scope GATES|all --expires DURATION [--standing]
+                          let runs settle the named grant gates, in a person's terminal",
+    },
+    Verb {
         name: "stop",
         aliases: &[],
         flags: &[valued("--run", Values::Runs), flag("--json")],
@@ -245,16 +258,17 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "enable",
         aliases: &[],
-        flags: &[],
+        flags: &[flag("--project")],
         args: &[],
-        help: "  enable                  enable the OpenCode integration",
+        help: "  enable                  enable the OpenCode integration and the Claude Code hooks
+  enable --project        also add the Claude Code hooks to this repository's .claude/settings.json",
     },
     Verb {
         name: "disable",
         aliases: &[],
         flags: &[],
         args: &[],
-        help: "  disable                 disable the OpenCode integration",
+        help: "  disable                 disable the OpenCode integration and remove the Claude Code hooks",
     },
     Verb {
         name: "uninstall",

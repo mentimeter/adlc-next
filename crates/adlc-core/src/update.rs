@@ -34,12 +34,12 @@ pub(crate) enum Target {
 /// A refusal: what went wrong and the next action. Nothing was replaced.
 #[derive(Debug)]
 pub(crate) struct Failure {
-    message: String,
-    next: String,
+    pub(crate) message: String,
+    pub(crate) next: String,
 }
 
 impl Failure {
-    fn new(message: impl Into<String>, next: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>, next: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             next: next.into(),
@@ -80,7 +80,7 @@ pub(crate) fn is_release_tag(text: &str) -> bool {
 }
 
 /// The Rust target of the release asset for this computer.
-fn platform() -> Option<&'static str> {
+pub(crate) fn platform() -> Option<&'static str> {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some("aarch64-apple-darwin")
     } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
@@ -103,14 +103,12 @@ struct Installed {
 
 impl Installed {
     fn current() -> Result<Self, Failure> {
-        let path = std::env::current_exe()
-            .and_then(|path| path.canonicalize())
-            .map_err(|error| {
-                Failure::new(
-                    format!("Cannot find the running adlc-next: {error}."),
-                    "Run adlc-next update from an installed adlc-next, then retry.",
-                )
-            })?;
+        let path = running_exe().map_err(|error| {
+            Failure::new(
+                format!("Cannot find the running adlc-next: {error}."),
+                "Run adlc-next update from an installed adlc-next, then retry.",
+            )
+        })?;
         Ok(Self {
             path,
             version: crate::version(),
@@ -118,17 +116,49 @@ impl Installed {
         })
     }
 
-    /// The npm platform packages put the binary at `@mentimeter/adlc-next-<platform>/bin/adlc-next`.
     fn installed_by_npm(&self) -> bool {
-        let name = |path: Option<&Path>| {
-            path.and_then(Path::file_name)
-                .map(|name| name.to_string_lossy().into_owned())
-        };
-        let bin = self.path.parent();
-        let package = bin.and_then(Path::parent);
-        name(bin).as_deref() == Some("bin")
-            && name(package).is_some_and(|name| name.starts_with("adlc-next-"))
-            && name(package.and_then(Path::parent)).as_deref() == Some("@mentimeter")
+        installed_by_npm(&self.path)
+    }
+}
+
+/// The npm platform packages put the binary at `@mentimeter/adlc-next-<platform>/bin/adlc-next`.
+pub(crate) fn installed_by_npm(path: &Path) -> bool {
+    let name = |path: Option<&Path>| {
+        path.and_then(Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned())
+    };
+    let bin = path.parent();
+    let package = bin.and_then(Path::parent);
+    name(bin).as_deref() == Some("bin")
+        && name(package).is_some_and(|name| name.starts_with("adlc-next-"))
+        && name(package.and_then(Path::parent)).as_deref() == Some("@mentimeter")
+}
+
+/// The canonical path of the running executable: the program the adapter or the terminal started.
+/// Linux names a replaced or removed program `<path> (deleted)`; that is no install target.
+pub(crate) fn running_exe() -> io::Result<PathBuf> {
+    #[cfg(test)]
+    if let Some(path) = test_hooks::exe() {
+        return Ok(path);
+    }
+    let path = std::env::current_exe()?;
+    if path.to_string_lossy().ends_with(" (deleted)") {
+        return Err(io::Error::other(
+            "the running program was replaced or removed",
+        ));
+    }
+    path.canonicalize()
+}
+
+/// The npm refusal's next action for a target.
+pub(crate) fn npm_next(target: &Target) -> String {
+    match target {
+        Target::Newest => "Run npm install -g @mentimeter/adlc-next@next instead.".to_owned(),
+        Target::Release(tag) => format!(
+            "Run npm install -g @mentimeter/adlc-next@{} instead.",
+            tag.trim_start_matches('v')
+        ),
+        Target::Branch(_) => "Branch builds need a binary outside npm: run npm uninstall -g @mentimeter/adlc-next, install a release binary as docs/getting-started.md shows, then retry.".to_owned(),
     }
 }
 
@@ -141,14 +171,7 @@ fn run(target: Target) -> Result<i32, Failure> {
     }
     let installed = Installed::current()?;
     if installed.installed_by_npm() {
-        let next = match &target {
-            Target::Newest => "Run npm install -g @mentimeter/adlc-next@next instead.".to_owned(),
-            Target::Release(tag) => format!(
-                "Run npm install -g @mentimeter/adlc-next@{} instead.",
-                tag.trim_start_matches('v')
-            ),
-            Target::Branch(_) => "Branch builds need a binary outside npm: run npm uninstall -g @mentimeter/adlc-next, install a release binary as docs/getting-started.md shows, then retry.".to_owned(),
-        };
+        let next = npm_next(&target);
         return Err(Failure::new(
             format!(
                 "This adlc-next came from npm: {}.",
@@ -157,11 +180,32 @@ fn run(target: Target) -> Result<i32, Failure> {
             next,
         ));
     }
+    // Only the owner updates the core. Without a person at a terminal, the core's confirmation page is the
+    // way, so this command installs nothing. A program started under another name, such as a link, could
+    // hide the command from the agent's shell guard.
     let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+    if !terminal {
+        return Err(Failure::new(
+            "Updating adlc-next needs a person at a terminal. Nothing changed.",
+            OWNER_WAYS,
+        ));
+    }
+    if !started_as_core() {
+        return Err(Failure::new(
+            "adlc-next update runs only under the name adlc-next. Nothing changed.",
+            "Run adlc-next update by its own name in your terminal.",
+        ));
+    }
     match target {
         Target::Branch(branch) => install_branch(&installed, &branch, terminal),
         Target::Release(tag) => {
             let release = release_by_tag(&tag)?;
+            // The installed release asks its own question below.
+            let again = installed.release && release.version == installed.version;
+            if !again && !confirm_release(&installed, &release) {
+                println!("Nothing changed.");
+                return Ok(0);
+            }
             install_release(&installed, &release, terminal)
         }
         Target::Newest => {
@@ -172,8 +216,12 @@ fn run(target: Target) -> Result<i32, Failure> {
                     "Check gh auth status, then retry.",
                 ));
             };
-            let interactive = terminal && std::env::var("TERM").map_or(true, |term| term != "dumb");
+            let interactive = std::env::var("TERM").map_or(true, |term| term != "dumb");
             if !interactive {
+                if !confirm_release(&installed, newest) {
+                    println!("Nothing changed.");
+                    return Ok(0);
+                }
                 return install_release(&installed, newest, terminal);
             }
             let shown = &releases[..releases.len().min(PICKER_RELEASES)];
@@ -187,6 +235,31 @@ fn run(target: Target) -> Result<i32, Failure> {
             }
         }
     }
+}
+
+/// The owner's ways to update when this command cannot.
+const OWNER_WAYS: &str = "Ask the owner to confirm it on the core's page (confirm kind update-core), or to run adlc-next update in their terminal.";
+
+/// Whether this program was started under the name `adlc-next`, so the command names the core.
+fn started_as_core() -> bool {
+    std::env::args_os()
+        .next()
+        .and_then(|first| {
+            Path::new(&first)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .is_some_and(|name| matches!(name.as_str(), "adlc-next" | "adlc-next.exe"))
+}
+
+/// Ask before a release that the person named or did not pick.
+fn confirm_release(installed: &Installed, release: &Release) -> bool {
+    let question = format!(
+        "Install adlc-next {} into {}? [y/N] ",
+        release.tag,
+        installed.path.display()
+    );
+    ask_person(&question)
 }
 
 // --- Releases ---
@@ -243,7 +316,7 @@ pub(crate) fn releases_from_json(bytes: &[u8]) -> Option<Vec<Release>> {
     )
 }
 
-fn list_releases() -> Result<Vec<Release>, Failure> {
+pub(crate) fn list_releases() -> Result<Vec<Release>, Failure> {
     let path = format!("repos/{REPOSITORY}/releases?per_page=20");
     let bytes = gh(&["api", &path]).map_err(GhError::into_failure)?;
     releases_from_json(&bytes).ok_or_else(|| {
@@ -254,7 +327,7 @@ fn list_releases() -> Result<Vec<Release>, Failure> {
     })
 }
 
-fn release_by_tag(tag: &str) -> Result<Release, Failure> {
+pub(crate) fn release_by_tag(tag: &str) -> Result<Release, Failure> {
     let path = format!("repos/{REPOSITORY}/releases/tags/{tag}");
     let bytes = gh(&["api", &path]).map_err(|error| {
         if error.not_found() {
@@ -332,7 +405,7 @@ fn install_release(
         }
         let question =
             format!("adlc-next {version} is already installed. Install it again? [y/N] ");
-        if !ask(&mut io::stdin().lock(), &mut io::stdout().lock(), &question).unwrap_or(false) {
+        if !ask_person(&question) {
             println!("Nothing changed.");
             return Ok(0);
         }
@@ -349,10 +422,28 @@ fn install_release(
             ),
         ));
     }
-    let page = format!(
+    let lock = UpdateLock::take(&installed.path)?;
+    let folder = TempFolder::new()?;
+    let fetched = fetch_release(release, &folder.0, &mut |line| println!("{line}"))?;
+    let line = check_version(&fetched.binary, Some(version))?;
+    swap(&fetched.binary, &installed.path)?;
+    let code = finish(&installed.path, &line);
+    drop(lock);
+    code
+}
+
+/// The release page, for next actions.
+fn release_page(release: &Release) -> String {
+    format!(
         "https://github.com/{REPOSITORY}/releases/tag/{}",
         release.tag
-    );
+    )
+}
+
+/// The download for this computer and the checksum files of a release.
+pub(crate) fn release_asset(release: &Release) -> Result<(String, Vec<String>), Failure> {
+    let page = release_page(release);
+    let version = release.version.as_str();
     let Some(platform) = platform() else {
         return Err(Failure::new(
             "No release download exists for this kind of computer.",
@@ -374,10 +465,11 @@ fn install_release(
             format!("Pick another release, or build from source; the files are listed at {page}."),
         ));
     };
-    let sums: Vec<&String> = release
+    let sums: Vec<String> = release
         .assets
         .iter()
         .filter(|name| name.starts_with("SHA256SUMS"))
+        .cloned()
         .collect();
     if sums.is_empty() {
         return Err(Failure::new(
@@ -388,8 +480,11 @@ fn install_release(
             format!("Pick another release; the files are listed at {page}."),
         ));
     }
-    let folder = TempFolder::new()?;
-    let dir = folder.0.to_string_lossy().into_owned();
+    Ok((asset, sums))
+}
+
+fn download(release: &Release, dir: &Path, patterns: &[&str]) -> Result<(), Failure> {
+    let dir = dir.to_string_lossy().into_owned();
     let mut args = vec![
         "release",
         "download",
@@ -398,25 +493,69 @@ fn install_release(
         REPOSITORY,
         "--dir",
         &dir,
-        "--pattern",
-        &asset,
     ];
-    for name in &sums {
-        args.extend(["--pattern", name.as_str()]);
+    for name in patterns {
+        args.extend(["--pattern", name]);
     }
-    println!("Downloading adlc-next {version} ({asset}).");
-    gh(&args).map_err(GhError::into_failure)?;
-    let downloaded = folder.0.join(&asset);
-    let expected = sums
-        .iter()
-        .filter_map(|name| fs::read_to_string(folder.0.join(name)).ok())
-        .find_map(|text| checksum_for(&text, &asset));
-    let Some(expected) = expected else {
-        return Err(Failure::new(
-            format!("The checksum files of {} do not list {asset}.", release.tag),
-            format!("Nothing changed. Pick another release; the files are listed at {page}."),
-        ));
-    };
+    gh(&args).map(drop).map_err(GhError::into_failure)
+}
+
+/// The SHA-256 that the release's checksum files list for `asset`, read from the files in `dir`.
+fn listed_checksum(
+    release: &Release,
+    dir: &Path,
+    sums: &[String],
+    asset: &str,
+) -> Result<String, Failure> {
+    sums.iter()
+        .filter_map(|name| fs::read_to_string(dir.join(name)).ok())
+        .find_map(|text| checksum_for(&text, asset))
+        .ok_or_else(|| {
+            Failure::new(
+                format!("The checksum files of {} do not list {asset}.", release.tag),
+                format!(
+                    "Nothing changed. Pick another release; the files are listed at {}.",
+                    release_page(release)
+                ),
+            )
+        })
+}
+
+/// The SHA-256 that a release lists for this computer's download, without the download itself.
+pub(crate) fn release_checksum(release: &Release) -> Result<(String, String), Failure> {
+    let (asset, sums) = release_asset(release)?;
+    let folder = TempFolder::new()?;
+    let patterns: Vec<&str> = sums.iter().map(String::as_str).collect();
+    download(release, &folder.0, &patterns)?;
+    let sum = listed_checksum(release, &folder.0, &sums, &asset)?;
+    Ok((asset, sum))
+}
+
+/// A checked release download, ready to replace the installed binary.
+pub(crate) struct Fetched {
+    pub binary: PathBuf,
+    pub asset: String,
+    /// The download's SHA-256, checked against the release's checksum files.
+    pub sha256: String,
+    /// The SHA-256 of the binary to install: the download itself, or the file unpacked from it.
+    pub binary_sha256: String,
+}
+
+/// Download a release's binary for this computer into `folder`, check it against the release's checksum
+/// files, and unpack it. Nothing is replaced.
+pub(crate) fn fetch_release(
+    release: &Release,
+    folder: &Path,
+    say: &mut dyn FnMut(&str),
+) -> Result<Fetched, Failure> {
+    let version = release.version.as_str();
+    let (asset, sums) = release_asset(release)?;
+    say(&format!("Downloading adlc-next {version} ({asset})."));
+    let mut patterns = vec![asset.as_str()];
+    patterns.extend(sums.iter().map(String::as_str));
+    download(release, folder, &patterns)?;
+    let downloaded = folder.join(&asset);
+    let expected = listed_checksum(release, folder, &sums, &asset)?;
     let actual = sha256_file(&downloaded)?;
     if actual != expected {
         return Err(Failure::new(
@@ -424,10 +563,12 @@ fn install_release(
             "Nothing changed. Retry; if it fails again, report it with the release name.",
         ));
     }
-    let binary = if asset.ends_with(".tar.gz") {
-        extract(&downloaded, &folder.0.join("unpacked"))?
+    let (binary, binary_sha256) = if asset.ends_with(".tar.gz") {
+        let binary = extract(&downloaded, &folder.join("unpacked"))?;
+        let sum = sha256_file(&binary)?;
+        (binary, sum)
     } else {
-        downloaded
+        (downloaded, actual.clone())
     };
     // A raw download arrives without the execute bit; the version check must run it.
     #[cfg(unix)]
@@ -440,9 +581,12 @@ fn install_release(
             )
         })?;
     }
-    let line = check_version(&binary, Some(version))?;
-    swap(&binary, &installed.path)?;
-    finish(&installed.path, &line)
+    Ok(Fetched {
+        binary,
+        asset,
+        sha256: actual,
+        binary_sha256,
+    })
 }
 
 /// The SHA-256 that a `SHA256SUMS` text lists for `name`, in lowercase hex.
@@ -455,7 +599,7 @@ pub(crate) fn checksum_for(text: &str, name: &str) -> Option<String> {
     })
 }
 
-fn sha256_file(path: &Path) -> Result<String, Failure> {
+pub(crate) fn sha256_file(path: &Path) -> Result<String, Failure> {
     use sha2::{Digest, Sha256};
     let bytes = fs::read(path).map_err(|error| {
         Failure::new(
@@ -481,7 +625,7 @@ fn extract(archive: &Path, into: &Path) -> Result<PathBuf, Failure> {
         )
     };
     let tar = |args: &[&std::ffi::OsStr]| {
-        Command::new("tar")
+        Command::new(program("tar"))
             .args(args)
             .stdin(Stdio::null())
             .output()
@@ -521,9 +665,9 @@ fn extract(archive: &Path, into: &Path) -> Result<PathBuf, Failure> {
 
 // --- Branches ---
 
-struct Commit {
-    sha: String,
-    time: i64,
+pub(crate) struct Commit {
+    pub sha: String,
+    pub time: i64,
 }
 
 pub(crate) fn commit_from_json(bytes: &[u8]) -> Option<(String, i64)> {
@@ -540,7 +684,7 @@ pub(crate) fn commit_from_json(bytes: &[u8]) -> Option<(String, i64)> {
     Some((sha.to_ascii_lowercase(), time))
 }
 
-fn branch_commit(branch: &str) -> Result<Commit, Failure> {
+pub(crate) fn branch_commit(branch: &str) -> Result<Commit, Failure> {
     let path = format!("repos/{REPOSITORY}/commits/{branch}");
     let bytes = gh(&["api", &path]).map_err(|error| {
         if error.not_found() {
@@ -559,6 +703,22 @@ fn branch_commit(branch: &str) -> Result<Commit, Failure> {
         )
     })?;
     Ok(Commit { sha, time })
+}
+
+/// Ask the person at the controlling terminal, `/dev/tty`, not stdin: piped input does not answer. Without a
+/// controlling terminal the answer is no.
+fn ask_person(question: &str) -> bool {
+    let Ok(tty) = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+    else {
+        return false;
+    };
+    let Ok(mut output) = tty.try_clone() else {
+        return false;
+    };
+    ask(&mut io::BufReader::new(tty), &mut output, question).unwrap_or(false)
 }
 
 /// Ask until the answer is yes or no. `y`, `yes`, `n` and `no` count in any case; Enter and end of input
@@ -591,7 +751,31 @@ fn install_branch(installed: &Installed, branch: &str, terminal: bool) -> Result
             format!("Ask the owner to run adlc-next update {branch} in their terminal."),
         ));
     }
-    let cargo = Command::new("cargo")
+    cargo_ready()?;
+    let commit = branch_commit(branch)?;
+    let time = build_info::local_time(commit.time, &build_info::local_zone());
+    let question = format!(
+        "Install adlc-next from branch {branch} at {} ({time})? This builds code that may not be reviewed. [y/N] ",
+        &commit.sha[..8]
+    );
+    let yes = ask_person(&question);
+    if !yes {
+        println!("Nothing changed.");
+        return Ok(0);
+    }
+    let lock = UpdateLock::take(&installed.path)?;
+    let folder = TempFolder::new()?;
+    let binary = build_commit(branch, &commit, &folder.0, None)?;
+    let line = check_version(&binary, None)?;
+    swap(&binary, &installed.path)?;
+    let code = finish(&installed.path, &line);
+    drop(lock);
+    code
+}
+
+/// Refuse when cargo, which builds a branch, does not run.
+pub(crate) fn cargo_ready() -> Result<(), Failure> {
+    let cargo = Command::new(program("cargo"))
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -603,50 +787,153 @@ fn install_branch(installed: &Installed, branch: &str, terminal: bool) -> Result
             "Install Rust with rustup (https://rustup.rs), then retry.",
         ));
     }
-    let commit = branch_commit(branch)?;
-    let time = build_info::local_time(commit.time, &build_info::local_zone());
-    let question = format!(
-        "Install adlc-next from branch {branch} at {} ({time})? This builds code that may not be reviewed. [y/N] ",
-        &commit.sha[..8]
-    );
-    let yes = ask(&mut io::stdin().lock(), &mut io::stdout().lock(), &question).unwrap_or(false);
-    if !yes {
-        println!("Nothing changed.");
-        return Ok(0);
+    Ok(())
+}
+
+/// Build exactly `commit` of the core into `folder` and return the new binary. A push after the commit was
+/// read changes nothing. With a `limit`, the build's output goes to a file in `folder` instead of the
+/// terminal, and a build that runs longer is stopped.
+pub(crate) fn build_commit(
+    branch: &str,
+    commit: &Commit,
+    folder: &Path,
+    limit: Option<std::time::Duration>,
+) -> Result<PathBuf, Failure> {
+    let mut command = Command::new(program("cargo"));
+    if limit.is_some() {
+        // A build from the owner's page must not take its toolchain, cargo config, wrappers or cached
+        // checkouts from places that an agent can write: the agent's worktree and the user's cargo home.
+        let home = folder.join("cargo-home");
+        fs::create_dir_all(&home).map_err(|error| {
+            Failure::new(
+                format!("Cannot create {}: {error}.", home.display()),
+                "Nothing changed. Set TMPDIR to a writable folder, then retry.",
+            )
+        })?;
+        command
+            .current_dir(folder)
+            .env("CARGO_HOME", &home)
+            .env("RUSTUP_TOOLCHAIN", "stable");
+        for name in [
+            "RUSTC",
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "RUSTDOC",
+            "RUSTFLAGS",
+            "RUSTDOCFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_TARGET_DIR",
+            "CARGO_BUILD_RUSTC",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_BUILD_RUSTFLAGS",
+            "CARGO_INSTALL_ROOT",
+        ] {
+            command.env_remove(name);
+        }
     }
-    let folder = TempFolder::new()?;
-    // Build the commit shown above, so a push after the answer changes nothing.
-    let status = Command::new("cargo")
+    command
         .args(["install", "--locked", "--git"])
         .arg(format!("https://github.com/{REPOSITORY}"))
         .args(["--rev", &commit.sha, "--root"])
-        .arg(&folder.0)
+        .arg(folder)
         .arg("adlc-core")
         .env("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
         .env("ADLC_BUILD_BRANCH", branch)
         .env("ADLC_BUILD_COMMIT", &commit.sha)
         .env("ADLC_BUILD_COMMIT_TIME", commit.time.to_string())
-        .stdin(Stdio::null())
-        .status()
-        .map_err(|error| {
-            Failure::new(
-                format!("Cannot run cargo: {error}."),
-                "Install Rust with rustup (https://rustup.rs), then retry.",
-            )
-        })?;
+        .stdin(Stdio::null());
+    let cannot = |error: io::Error| {
+        Failure::new(
+            format!("Cannot run cargo: {error}."),
+            "Install Rust with rustup (https://rustup.rs), then retry.",
+        )
+    };
+    let short = &commit.sha[..8];
+    let status = match limit {
+        None => command.status().map_err(cannot)?,
+        Some(limit) => {
+            let output = folder.join("build.log");
+            match run_limited(&mut command, &output, limit).map_err(cannot)? {
+                Some(status) => {
+                    if !status.success() {
+                        return Err(Failure::new(
+                            format!(
+                                "The build of {branch} at {short} failed. Nothing changed. Last cargo output: {}",
+                                output_tail(&output)
+                            ),
+                            "Fix the branch or the toolchain, then ask again.",
+                        ));
+                    }
+                    status
+                }
+                None => {
+                    return Err(Failure::new(
+                        format!(
+                            "The build of {branch} at {short} did not finish within {} minutes. Nothing changed.",
+                            limit.as_secs() / 60
+                        ),
+                        format!(
+                            "Ask the owner to run adlc-next update {branch} in their terminal, which has no time limit."
+                        ),
+                    ));
+                }
+            }
+        }
+    };
     if !status.success() {
         return Err(Failure::new(
-            format!(
-                "The build of {branch} at {} failed. Nothing changed.",
-                &commit.sha[..8]
-            ),
+            format!("The build of {branch} at {short} failed. Nothing changed."),
             "Read the cargo output above, fix the branch or the toolchain, then retry.",
         ));
     }
-    let binary = folder.0.join("bin").join("adlc-next");
-    let line = check_version(&binary, None)?;
-    swap(&binary, &installed.path)?;
-    finish(&installed.path, &line)
+    Ok(folder.join("bin").join("adlc-next"))
+}
+
+/// Run `command` with its output in `output`, and stop it after `limit`. `None` means it was stopped.
+fn run_limited(
+    command: &mut Command,
+    output: &Path,
+    limit: std::time::Duration,
+) -> io::Result<Option<std::process::ExitStatus>> {
+    // The log is new in the install's own private folder; create_new refuses a planted file or link.
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)?;
+    let mut child = command.stdout(file.try_clone()?).stderr(file).spawn()?;
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// The last lines of a command's output file, without control characters, for a refusal.
+fn output_tail(path: &Path) -> String {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let tail = lines[lines.len().saturating_sub(5)..].join(" | ");
+    let clean: String = tail.chars().filter(|c| !c.is_control()).collect();
+    let count = clean.chars().count();
+    if count > 600 {
+        clean.chars().skip(count - 600).collect()
+    } else if clean.is_empty() {
+        "none".into()
+    } else {
+        clean
+    }
 }
 
 // --- Picker ---
@@ -878,7 +1165,7 @@ impl Drop for RawTerminal {
 // --- Shared steps ---
 
 /// Run the new binary's `--version` before it replaces anything. A release must report its own version.
-fn check_version(binary: &Path, expected: Option<&str>) -> Result<String, Failure> {
+pub(crate) fn check_version(binary: &Path, expected: Option<&str>) -> Result<String, Failure> {
     let output = Command::new(binary)
         .arg("--version")
         .stdin(Stdio::null())
@@ -915,16 +1202,64 @@ fn check_version(binary: &Path, expected: Option<&str>) -> Result<String, Failur
 
 /// Copy the new binary beside the installed one, then rename it over the installed one. The rename is atomic,
 /// so the installed path always holds a whole program, and doctor's pin stays valid.
-fn swap(new: &Path, target: &Path) -> Result<(), Failure> {
+pub(crate) fn swap(new: &Path, target: &Path) -> Result<(), Failure> {
+    replace(new, target, None)
+}
+
+/// [`swap`], but only when the new binary's bytes have the SHA-256 `expected`. The bytes are read once:
+/// the hash and the staged copy come from the same read, so a file changed after its check is not installed.
+pub(crate) fn swap_checked(new: &Path, target: &Path, expected: &str) -> Result<(), Failure> {
+    replace(new, target, Some(expected))
+}
+
+fn replace(new: &Path, target: &Path, expected: Option<&str>) -> Result<(), Failure> {
+    use sha2::{Digest, Sha256};
     let folder = target.parent().unwrap_or(Path::new("."));
-    let staged = folder.join(format!(".adlc-next.update-{}", std::process::id()));
+    let bytes = fs::read(new).map_err(|error| {
+        Failure::new(
+            format!("Cannot read the new adlc-next {}: {error}.", new.display()),
+            "Nothing changed. Retry.",
+        )
+    })?;
+    if let Some(expected) = expected {
+        let actual: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        if actual != expected {
+            return Err(Failure::new(
+                format!(
+                    "The new adlc-next changed after it was checked: SHA-256 {actual}, not {expected}."
+                ),
+                "Nothing changed. Check what else writes to the temporary folder, then retry.",
+            ));
+        }
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    // A new file with an unpredictable name: create_new refuses an existing file or link.
+    let staged = folder.join(format!(
+        ".adlc-next.update-{}-{nanos:x}",
+        std::process::id()
+    ));
     let result = (|| {
-        fs::copy(new, &staged)?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o755);
+        }
+        let mut file = options.open(&staged)?;
+        file.write_all(&bytes)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
+            file.set_permissions(fs::Permissions::from_mode(0o755))?;
         }
+        file.sync_all()?;
+        drop(file);
         fs::rename(&staged, target)
     })();
     if let Err(error) = result {
@@ -940,13 +1275,36 @@ fn swap(new: &Path, target: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
+/// What every successful install says: the restart that loads the new core, and the risk until then.
+pub(crate) const RESTART_NOTICE: &str = "Restart every OpenCode instance that uses this adlc-next to load the new core and plugin. Until an instance restarts, it keeps the old core and plugin in memory, while new commands run the new binary; the two versions can disagree about run state and rules. Restart when no step is running. Nothing restarts on its own.";
+
+/// Run the new binary's `doctor` with its output in a file, and stop it after `limit`. Returns whether it
+/// passed, and the last lines of its output.
+pub(crate) fn doctor_quiet(
+    target: &Path,
+    folder: &Path,
+    limit: std::time::Duration,
+) -> (bool, String) {
+    let output = folder.join("doctor.log");
+    let mut command = Command::new(target);
+    command.arg("doctor").stdin(Stdio::null());
+    match run_limited(&mut command, &output, limit) {
+        Ok(Some(status)) => (status.success(), output_tail(&output)),
+        Ok(None) => (
+            false,
+            format!("doctor did not finish within {} s", limit.as_secs()),
+        ),
+        Err(error) => (false, format!("doctor did not start: {error}")),
+    }
+}
+
 fn finish(target: &Path, line: &str) -> Result<i32, Failure> {
     println!("Installed {line} at {}.", target.display());
     println!("Running adlc-next doctor:");
     let _ = io::stdout().flush();
     match Command::new(target).arg("doctor").status() {
         Ok(status) if status.success() => {
-            println!("Restart OpenCode to load the updated plugin.");
+            println!("{RESTART_NOTICE}");
             Ok(0)
         }
         result => {
@@ -963,10 +1321,10 @@ fn finish(target: &Path, line: &str) -> Result<i32, Failure> {
 }
 
 /// A private temporary folder, removed on drop.
-struct TempFolder(PathBuf);
+pub(crate) struct TempFolder(pub(crate) PathBuf);
 
 impl TempFolder {
-    fn new() -> Result<Self, Failure> {
+    pub(crate) fn new() -> Result<Self, Failure> {
         // scratch: allow: production code; TempFolder removes its folder on drop.
         let base = std::env::temp_dir();
         let nanos = std::time::SystemTime::now()
@@ -1007,6 +1365,171 @@ impl TempFolder {
 impl Drop for TempFolder {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+// --- Serializing updates ---
+
+/// An exclusive lock beside the installed binary. Every update of that binary holds it from the first
+/// download or build to the end of doctor, so two updates never run at once. A second update refuses and
+/// changes nothing.
+pub(crate) struct UpdateLock(#[allow(dead_code)] fs::File);
+
+impl UpdateLock {
+    pub(crate) fn take(target: &Path) -> Result<Self, Failure> {
+        let folder = target.parent().unwrap_or(Path::new("."));
+        let path = folder.join(".adlc-next.update.lock");
+        let cannot = |error: io::Error| {
+            Failure::new(
+                format!("Cannot lock {} for the install: {error}.", path.display()),
+                format!(
+                    "Nothing changed. Make {} writable for you, then retry.",
+                    folder.display()
+                ),
+            )
+        };
+        // A link could point the lock at another file.
+        if fs::symlink_metadata(&path).is_ok_and(|meta| !meta.file_type().is_file()) {
+            return Err(cannot(io::Error::other("it is not a regular file")));
+        }
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = options.open(&path).map_err(cannot)?;
+        if !file.metadata().map_err(cannot)?.is_file() {
+            return Err(cannot(io::Error::other("it is not a regular file")));
+        }
+        match file.try_lock() {
+            Ok(()) => Ok(Self(file)),
+            Err(fs::TryLockError::WouldBlock) => Err(Failure::new(
+                format!(
+                    "Another install of adlc-next into {} is running.",
+                    target.display()
+                ),
+                "Nothing changed. Wait for it to finish, check adlc-next --version, then retry if needed.",
+            )),
+            Err(fs::TryLockError::Error(error)) => Err(cannot(error)),
+        }
+    }
+}
+
+thread_local! {
+    static PINNED: std::cell::RefCell<std::collections::BTreeMap<&'static str, PathBuf>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Programs that this thread must run by an exact path while the guard lives: the ones that an owner's
+/// confirmation page named. The previous paths come back on drop.
+pub(crate) struct Pinned(Vec<(&'static str, Option<PathBuf>)>);
+
+impl Pinned {
+    pub(crate) fn new(programs: &[(&'static str, PathBuf)]) -> Self {
+        PINNED.with(|pinned| {
+            let mut pinned = pinned.borrow_mut();
+            Self(
+                programs
+                    .iter()
+                    .map(|(name, path)| (*name, pinned.insert(name, path.clone())))
+                    .collect(),
+            )
+        })
+    }
+}
+
+impl Drop for Pinned {
+    fn drop(&mut self) {
+        PINNED.with(|pinned| {
+            let mut pinned = pinned.borrow_mut();
+            for (name, old) in self.0.drain(..).rev() {
+                match old {
+                    Some(path) => pinned.insert(name, path),
+                    None => pinned.remove(name),
+                };
+            }
+        });
+    }
+}
+
+/// The program to run for `gh`, `cargo` or `tar`: a pinned path, else the name for PATH. Tests replace
+/// them with scripts.
+fn program(name: &'static str) -> PathBuf {
+    if let Some(path) = PINNED.with(|pinned| pinned.borrow().get(name).cloned()) {
+        return path;
+    }
+    #[cfg(test)]
+    if let Some(path) = test_hooks::program(name) {
+        return path;
+    }
+    PathBuf::from(name)
+}
+
+/// The path of the program that PATH finds for `name`. It is not resolved: a rustup proxy or a BusyBox tool
+/// chooses what it does by the name it was started with. Its content is bound by hash elsewhere.
+pub(crate) fn find_program(name: &'static str) -> Result<PathBuf, Failure> {
+    let missing = || {
+        Failure::new(
+            format!("Cannot find {name} on PATH."),
+            match name {
+                "gh" => "Install gh from https://cli.github.com, run gh auth login, then retry.",
+                "cargo" => "Install Rust with rustup (https://rustup.rs), then retry.",
+                _ => "Install it and put it on PATH, then retry.",
+            },
+        )
+    };
+    #[cfg(test)]
+    if let Some(path) = test_hooks::program(name) {
+        return path.is_file().then_some(path).ok_or_else(missing);
+    }
+    let search = std::env::var_os("PATH").ok_or_else(missing)?;
+    std::env::split_paths(&search)
+        .filter(|folder| folder.is_absolute())
+        .map(|folder| folder.join(name))
+        .find(|path| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::metadata(path)
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(not(unix))]
+            {
+                path.is_file()
+            }
+        })
+        .ok_or_else(missing)
+}
+
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    thread_local! {
+        static PROGRAMS: RefCell<BTreeMap<&'static str, PathBuf>> = const { RefCell::new(BTreeMap::new()) };
+        static EXE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    }
+
+    /// Replace `gh` or `cargo` on this thread.
+    pub(crate) fn set_program(name: &'static str, path: PathBuf) {
+        PROGRAMS.with(|programs| programs.borrow_mut().insert(name, path));
+    }
+
+    pub(super) fn program(name: &'static str) -> Option<PathBuf> {
+        PROGRAMS.with(|programs| programs.borrow().get(name).cloned())
+    }
+
+    /// Replace the running executable on this thread.
+    pub(crate) fn set_exe(path: Option<PathBuf>) {
+        EXE.with(|exe| *exe.borrow_mut() = path);
+    }
+
+    pub(super) fn exe() -> Option<PathBuf> {
+        EXE.with(|exe| exe.borrow().clone())
     }
 }
 
@@ -1053,7 +1576,7 @@ impl GhError {
 
 fn gh(args: &[&str]) -> Result<Vec<u8>, GhError> {
     let action = args.iter().take(2).copied().collect::<Vec<_>>().join(" ");
-    let output = Command::new("gh")
+    let output = Command::new(program("gh"))
         .args(args)
         .env("GH_HOST", "github.com")
         .env("GH_PROMPT_DISABLED", "1")

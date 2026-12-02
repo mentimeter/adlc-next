@@ -44,6 +44,9 @@ pub struct Settings {
     pub session_title_rule: String,
     pub questions_level: QuestionsLevel,
     pub notify_waiting: bool,
+    /// The personal human gate level. Only a standing grant carries it into a run
+    /// (contract §12, "Run grants"): on its own it loosens no gate.
+    pub human_gates_level: Option<adlc_signals::gates::Level>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -59,6 +62,7 @@ impl Default for Settings {
             session_title_rule: DEFAULT_SESSION_TITLE_RULE.into(),
             questions_level: QuestionsLevel::default(),
             notify_waiting: false,
+            human_gates_level: None,
         }
     }
 }
@@ -268,6 +272,34 @@ fn definitions() -> Vec<Definition> {
                 ),
             ],
         },
+        Definition {
+            key: "humanGates.level",
+            title: "Personal human gate level",
+            meaning: "The level that your standing grant carries. Without a standing grant, it loosens no gate.",
+            default: json!("off"),
+            options: vec![
+                option(
+                    json!("off"),
+                    "Off",
+                    "Standing grants carry no personal level; the repository level applies.",
+                ),
+                option(
+                    json!("strict"),
+                    "Strict",
+                    "Standing grants carry the strict level.",
+                ),
+                option(
+                    json!("standard"),
+                    "Standard",
+                    "Standing grants open the low-risk gates that they name.",
+                ),
+                option(
+                    json!("autonomous"),
+                    "Autonomous",
+                    "Standing grants also open the risky gates that they name.",
+                ),
+            ],
+        },
     ]
 }
 /// The setting keys, for shell completion.
@@ -333,7 +365,7 @@ fn invalid(path: &Path, key: &str) -> Refusal {
         "settings-invalid",
         format!("Cannot read settings at {} ({key}).", path.display()),
         format!(
-            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, 5m, 10m, 30m or 1h for owner.away, and default, close-calls or every-choice for questions.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
+            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, 5m, 10m, 30m or 1h for owner.away, default, close-calls or every-choice for questions.level, and off, strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
             path.display()
         ),
     )
@@ -633,6 +665,9 @@ impl Settings {
                     questions_level: serde_json::from_value(get("questions.level")?)
                         .expect("validated questions level"),
                     notify_waiting: boolean("notify.waiting")?,
+                    human_gates_level: adlc_signals::gates::Level::parse(&text(
+                        "humanGates.level",
+                    )?),
                     ..Self::default()
                 }
             }
