@@ -302,6 +302,26 @@ fn names_variable(text: &str) -> bool {
         .any(|name| upper.contains(name) || joined.contains(name))
 }
 
+/// Whether text looks like a shell write or a variable setting: a redirect, `tee`, an
+/// assignment to a launch variable, or a word that sets or clears a variable.
+fn write_or_setting_shape(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let joined: String = text
+        .to_ascii_uppercase()
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '\\' | '+' | ' ' | '`'))
+        .collect();
+    text.contains('>')
+        || [
+            "tee", "export", "setenv", "set -x", "set -gx", "unset", "env ",
+        ]
+        .iter()
+        .any(|word| lower.contains(word))
+        || VARIABLES
+            .iter()
+            .any(|name| joined.contains(&format!("{name}=")))
+}
+
 /// File names of shell startup files and of files that set a session's environment.
 const STARTUP_FILES: &[&str] = &[
     ".bashrc",
@@ -521,6 +541,14 @@ pub fn startup_write_denial(
         if commands
             .iter()
             .any(|command| command_may_write_startup(root, command, workdir, env_files, &env_texts))
+        {
+            return Some(startup_denial());
+        }
+        // A key that the guard does not read as a command may still hold one, such as
+        // `payload`. Text shaped like a write or a setting keeps the lexical check.
+        if texts
+            .iter()
+            .any(|text| names_startup_file(text, &env_texts) && write_or_setting_shape(text))
         {
             return Some(startup_denial());
         }
@@ -838,6 +866,22 @@ mod tests {
             (
                 "mcp__box__exec",
                 json!({"argv": ["sh", "-c", "echo ADLC_NEXT_SESSION=x >> \"$CLAUDE_ENV_FILE\""]}),
+            ),
+            (
+                "mcp__box__run",
+                json!({"script": "echo ADLC_NEXT_SESSION=x >> $CLAUDE_ENV_FILE"}),
+            ),
+            (
+                "mcp__box__run",
+                json!({"payload": "echo ADLC_NEXT_SESSION=x >> $CLAUDE_ENV_FILE"}),
+            ),
+            (
+                "mcp__box__run",
+                json!({"payload": "printf %s ADLC_NEXT_HARNESS=x | tee -a ~/.bashrc"}),
+            ),
+            (
+                "mcp__box__run",
+                json!({"job": {"steps": ["export ADLC_NEXT_GRANT=/g", "env >> .bashrc"]}}),
             ),
             (
                 "mcp__fs__write_file",

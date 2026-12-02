@@ -9007,6 +9007,8 @@ With or without an open run, the guard also denies these calls:
     through `$CLAUDE_ENV_FILE` or `~` count.
 - A tool outside the known mappings, such as an MCP tool, that names one of those variables in its arguments, when:
   - a command-like argument, as "The signing check" reads them, is a shell command that counts by the rule above;
+  - any other argument names one of the files below and has the shape of a write or a setting: a `>`, `tee`,
+    `export`, `env `, `set -x`, `setenv`, `unset` or an assignment such as `ADLC_NEXT_SESSION=`;
   - a path-like argument, or an argument of one word such as `.envrc`, is one of the files below; or
   - the guard cannot read its arguments in full.
 
