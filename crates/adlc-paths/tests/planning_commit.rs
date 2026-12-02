@@ -68,6 +68,9 @@ fn build_steps_accept_only_literal_scoped_forms() {
         for command in [
             format!("git add -- {own}"),
             format!("git commit -m 'Step files' -- {own}"),
+            // A command list passes when each part passes alone.
+            format!("git add -- {own} && git commit -m 'Step files' -- {own}"),
+            format!("git add -- {own}; true"),
         ] {
             assert_eq!(
                 decide(
@@ -99,8 +102,9 @@ fn build_steps_accept_only_literal_scoped_forms() {
             "git commit -S -m x -- tests/new.rs",
             "git -C . add -- tests/new.rs",
             "X=y git add -- tests/new.rs",
-            "git add -- tests/new.rs; true",
-            "git add -- tests/new.rs && git commit -m x -- tests/new.rs",
+            "touch tests/new.rs; git add -- tests/new.rs",
+            "git add -- tests/new.rs && git commit -m \"$(cat msg)\" -- tests/new.rs",
+            "git add -- tests/new.rs & git commit -m x -- tests/new.rs",
             "git add -- tests/new.rs > tests/log",
             "git add -- $VAR",
             "git add -- tests/old.rs",
@@ -201,6 +205,9 @@ fn planning_commits_accept_only_literal_scoped_forms() {
             "git add -- .adlc/changes/T-x/ticket.json .adlc/changes/T-x/spec.md",
             "git commit -m 'Plan files' -- .adlc/changes/T-x",
             "git commit -m 'Plan files' -- .adlc/changes/T-x/ticket.json .adlc/changes/T-x/spec.md",
+            // A command list passes when each part passes alone.
+            "git add -- .adlc/changes/T-x && git commit -m 'Plan files' -- .adlc/changes/T-x",
+            "git add -- .adlc/changes/T-x; true",
         ] {
             assert_eq!(
                 decide(&ctx, "bash", &json!({"command":command})),
@@ -227,7 +234,8 @@ fn planning_commits_accept_only_literal_scoped_forms() {
             "git commit --no-verify -m x -- .adlc/changes/T-x",
             "git -C . add -- .adlc/changes/T-x",
             "X=y git add -- .adlc/changes/T-x",
-            "git add -- .adlc/changes/T-x; true",
+            "touch .adlc/changes/T-x/a; git add -- .adlc/changes/T-x",
+            "git add -- $(cat list) && true",
             "git add -- .adlc/changes/T-x > .adlc/changes/T-x/log",
             "git add -- $FOLDER",
             "git add -- '.adlc/changes/T-x/:(top)'",

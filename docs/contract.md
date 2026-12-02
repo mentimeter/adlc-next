@@ -10015,13 +10015,13 @@ In `minimal`, `plan`, `questions`, `plan-approval`, `test-first`, `build`, `stat
 
 The forms qualify only when:
 
-- each command runs alone, from the repository root;
+- each command runs alone or as a part of a command list ("Command lists"), from the repository root;
 - the command has `--` and at least one literal relative path;
 - every path is inside the step's `mayWrite`, or is the exact path that the test-command repair allows (§6);
 - no frozen path is at or below any named path.
 
 These do not qualify: other options, globs (even quoted), pathspec magic, parent components, `git -C`, leading
-assignments, redirects and chained commands. The signing denial still runs first.
+assignments, redirects, pipes and background jobs. The signing denial still runs first.
 
 - Name changed files, not a folder that holds a frozen file.
 - A folder path qualifies only when `mayWrite` covers everything below it.
@@ -10153,18 +10153,30 @@ Some programs only read in some forms. The guard treats these forms like the rea
 A command list is a shell line whose commands are joined by `&&`, `||`, `;` or line breaks. When the guard denies a
 command list as a whole, it judges each part on its own. The line then passes when every part passes alone.
 
-Each part must also be a read in the planning steps: a program from the read-only list, a read form or a proven
-read ("Planning steps", "Read-only substitutions and loops"). The part also writes nothing, not even through a
-redirect. Such parts cannot change what the decision on a later part reads, such as a file, a link, a folder, the
-working folder or a variable. `printf -v` is not such a read.
+Each part must also be one of these:
+
+- a read in the planning steps: a program from the read-only list, a read form or a proven read ("Planning steps",
+  "Read-only substitutions and loops"), that writes nothing, not even through a redirect;
+- a scoped commit form, `git add -- <path>…` or `git commit -m <message> -- <path>…` ("Scoped commit forms").
+
+A read part cannot change what the decision on a later part reads, such as a file, a link, a folder, the working
+folder or a variable. `printf -v` is not such a read. Without hooks, `git add` and `git commit` change only the index,
+objects and refs, which no later decision reads.
+
+Known gap: the guard judges every part before any part runs. A commit part can run git hooks, clean filters and
+`core.fsmonitor` ("Plain commits in `minimal`"). A later part is judged without the effects of those programs. When the
+same commands run as separate calls, each later call is judged after them. This has the reach of the known gaps of
+"Plain commits in `minimal`".
 
 A part of any other kind keeps the rule for the whole line. So do these lines:
 
 - a line with `$`, a backtick, a backslash, parentheses, braces, a comment, a here-document or a background job
   (`&`);
 - a line with more than 32 parts;
-- a line with a signing command or an update of the core anywhere in it. Its denial stays;
-- a line with a scoped commit form. A scoped commit runs alone, and the denial names the accepted form.
+- a line with a signing command or an update of the core anywhere in it. Its denial stays.
+
+So `git add -- P && git commit -m M -- P` passes when each command passes alone. `touch P && git add -- P` and
+`echo x > P && git add -- P` keep the rule for the whole line.
 
 The `tool-before.*-command-list-*` vectors pin these rules.
 
