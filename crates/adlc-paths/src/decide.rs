@@ -1829,18 +1829,27 @@ fn repair_path(
     Ok(false)
 }
 
+/// The next action for a write outside the repository. Agents often reach for a scratch folder
+/// such as the system temp folder, so the action names where notes may go instead.
+fn outside_next(ctx: &StepContext) -> String {
+    format!(
+        "Use a path inside {}. For notes, use a folder that `harnessOwned` in .adlc/config.json lists, or keep them in your reply.",
+        ctx.root
+    )
+}
+
 fn resolution_denial(ctx: &StepContext, error: ResolveError) -> Decision {
     match error {
         ResolveError::Path(PathError::OutsideRoot { raw }) => deny(
             format!("`{raw}` is outside the repository {}.", ctx.root),
-            format!("Use a path inside {}.", ctx.root),
+            outside_next(ctx),
         ),
         ResolveError::Path(PathError::Home { raw }) => deny(
             format!(
                 "`{raw}` starts with `~`, which the core does not expand, so it is not known to be inside the repository {}.",
                 ctx.root
             ),
-            format!("Use a path inside {}.", ctx.root),
+            outside_next(ctx),
         ),
         ResolveError::Path(error @ PathError::DotsOnly { .. }) => deny(
             format!("{error}."),

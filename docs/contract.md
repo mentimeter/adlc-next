@@ -8861,6 +8861,20 @@ guard reads its path-like values as write targets and judges them by the normal 
 - Arguments nested more than 8 levels deep, or with more than 1,024 strings, deny the call.
 - Tools on the read list of the map stay reads. The eval-folder check applies to every tool.
 
+#### Agent notes
+
+The guard denies every write outside the repository. This includes the system temp folder and a harness's own
+scratch folder. An agent keeps notes, such as a friction log, in one of these places:
+
+- its reply in the chat;
+- a path that the open step may write;
+- a folder that the owner lists under `harnessOwned` in `.adlc/config.json`. Every step may write it.
+
+The owner adds the folder to the committed `.gitignore` too, so notes stay out of the change. A `..` part or a link
+that leads out of the folder gets the normal rules for its real place. The denial of a write outside the repository
+names these places in its next action. The `tool-before.notes-*`
+[vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
+
 #### The signing check
 
 For governed tool calls in every step, the core makes a best-effort check. It denies:
@@ -9108,14 +9122,28 @@ With or without an open run, the guard also denies these calls:
   session-start records."
 - A file write that names `ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION` or `ADLC_NEXT_HARNESS` in its
   arguments, when its target is one of the files below.
-- A shell command, or a tool outside the known mappings, that names one of those variables and one of the files below.
-  This check is lexical. It reads the text also without quotes, backslashes, `+` and spaces, so simple joins count.
+- A shell command that names one of those variables in its arguments and may write one of the files below:
+  - When the shell scan knows every write of the command, the command counts only when a write target is one of the
+    files, names one of them, or holds `$`, `%`, `` ` `` or `~`.
+  - Any other command counts when its text names one of the files. So `export`, `env`, unknown programs and writes
+    through `$CLAUDE_ENV_FILE` or `~` count.
+- A tool outside the known mappings, such as an MCP tool, that names one of those variables in its arguments, when:
+  - a command-like argument, as "The signing check" reads them, is a shell command that counts by the rule above;
+  - any argument that is not message text names one of the files below. The tool may name a folder and a file under
+    separate keys, or its working folder under `cwd`. Message text is a string directly under `message`, `body`,
+    `title`, `subject`, `description`, `comment`, `summary`, `note`, `reply`, `prompt`, `question` or `caption`;
+  - a path-like argument, or an argument of one word such as `.envrc`, is one of the files below; or
+  - the guard cannot read its arguments in full.
+
+The variable check is lexical. It reads the text also without quotes, backslashes, `+` and spaces, so simple joins
+count. Message text does not count unless it is a path. So a message to another session, or an issue comment, that
+names the variables and a file below passes.
 
 The files are:
 
 - the file that `CLAUDE_ENV_FILE` names, in the core's environment or in the session-start record;
-- shell startup files, such as `.bashrc`, `.profile`, `.zshrc`, `.zshenv`, `config.fish`, `.envrc`, the files in
-  `profile.d` and `conf.d`, and the startup files in `/etc`;
+- shell startup files, such as `.bashrc`, `.profile`, `.zshrc`, `.zshenv`, `config.fish`, `.envrc`, PowerShell
+  profiles whose name ends in `profile.ps1`, the files in `profile.d` and `conf.d`, and the startup files in `/etc`;
 - Claude Code settings, `settings.json` and `settings.local.json` in a `.claude` folder. Their `env` key sets the launch
   environment.
 
