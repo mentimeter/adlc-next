@@ -619,6 +619,18 @@ fn a_mechanical_cluster_proposes_a_lint_rule_that_static_checks_enforce() {
         "{rules}"
     );
     assert!(!reply.to_string().contains("deploy key"), "{reply}");
+    // The reviewer reads plainly that merging makes the rule block.
+    assert!(
+        rules.contains("Merging this section makes the rule blocking"),
+        "{rules}"
+    );
+    assert!(
+        reply["pullRequest"]["body"]
+            .as_str()
+            .unwrap()
+            .contains("Merging a lint rule makes it blocking"),
+        "{reply}"
+    );
     let ledger: Learning =
         serde_json::from_str(added(".adlc/learnings/ledger.jsonl").trim()).unwrap();
     assert_eq!(ledger.problem(), None);
@@ -674,6 +686,17 @@ fn a_mechanical_cluster_proposes_a_lint_rule_that_static_checks_enforce() {
         before,
         "--open-pr writes only through the host"
     );
+    // The proposal is a pull request only: nothing is applied to the checkout or the base.
+    assert_eq!(drafts.len(), 1);
+    assert!(drafts[0].branch.starts_with(propose::BRANCH_PREFIX));
+    assert!(!repo.dir.join("src/api/REVIEW.md").exists());
+    assert!(!repo.dir.join(propose::LEDGER_PATH).exists());
+    let base_tree = git(
+        &repo.dir,
+        &["ls-tree", "-r", "--name-only", "refs/remotes/origin/master"],
+    );
+    assert!(!base_tree.contains("REVIEW.md"), "{base_tree}");
+    assert!(!base_tree.contains("ledger.jsonl"), "{base_tree}");
 }
 
 #[test]

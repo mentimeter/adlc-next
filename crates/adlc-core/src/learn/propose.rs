@@ -372,7 +372,7 @@ pub fn lint_text(candidate: &Candidate) -> Option<(String, String)> {
         format!("files under `{}/`.", candidate.scope)
     };
     let prose = format!(
-        "## Learned lint rule `{id}`\n\n- Scope: {scope}\n- Source: reviewers confirmed `{}` findings next to `{check}` advice here in {} across {}.\n- The block below runs that built-in advice rule as an error at static checks, for this folder only.\n",
+        "## Learned lint rule `{id}`\n\n- Scope: {scope}\n- Source: reviewers confirmed `{}` findings next to `{check}` advice here in {} across {}.\n- The block below raises that built-in advice rule to an error, for this folder only.\n- Merging this section makes the rule blocking: from the base of a later run, each finding of the rule refuses static checks.\n",
         candidate.category,
         plural(candidate.runs.len(), "merged run", "merged runs"),
         plural(candidate.tickets, "ticket", "tickets"),
@@ -1081,7 +1081,7 @@ fn pull_body(
         window.days,
         plural(window.runs, "run", "runs"),
     ));
-    body.push_str("\n## Review checklist\n\n- [ ] Each rule's scope fits the folder.\n- [ ] Each probe in `trips.diff` breaks the rule, and each `clean.diff` does not.\n- [ ] Each lint rule fits its folder: its advice is worth an error there.\n- [ ] Each note helps in every change that it names.\n- [ ] Close this pull request if a learning does not help. Retiring a learning is a separate pull request.\n");
+    body.push_str("\n## Review checklist\n\n- [ ] Each rule's scope fits the folder.\n- [ ] Each probe in `trips.diff` breaks the rule, and each `clean.diff` does not.\n- [ ] Each lint rule fits its folder: its advice is worth an error there. Merging a lint rule makes it blocking: each of its findings refuses static checks in later runs.\n- [ ] Each note helps in every change that it names.\n- [ ] Close this pull request if a learning does not help. Retiring a learning is a separate pull request.\n");
     body
 }
 

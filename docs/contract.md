@@ -3668,7 +3668,8 @@ A lint rule is a team lint rule (§11.3) of its folder:
   skipped with `lint-load`.
 - The block holds no ignore. A team rule only adds findings, and its id has the `team-` prefix, so a lint rule can
   never replace, shadow or turn off a pack rule or a floor rule (§11.2).
-- The prose names the scope, the source counts and the check. It passes the prose profile below.
+- The prose names the scope, the source counts and the check. It says plainly that merging the section makes the
+  rule blocking. It passes the prose profile below.
 
 ##### The ledger
 
