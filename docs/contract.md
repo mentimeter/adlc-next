@@ -7214,7 +7214,9 @@ When `refused` is present, the instruction starts with it and asks the agent to 
 approval through the prompt (§8, "Plan approval through the prompt"). It has `answeredBy: "hook"`, `approval: true`,
 `questionIds` with the approval question id, and `refused` when the last approval prompt signed nothing. The
 instruction asks the agent to show the approval request in chat, then to call the tool with `args` exactly, and never
-to answer it or call `approve` for it.
+to answer it or call `approve` for it. It also asks the agent to tell the owner that the approval moves the run forward and that,
+where the run's signer is outside `signing.emailDomain`, as in a cloud container, the gate records it as evidence-only,
+like the run's other statements.
 
 **The approval notice** is present in `plan-approval` when the approval question is open, the packet has neither
 `approvalPage` nor `approvalPrompt`, team review does not block the approval, and the trusted base does not allow plan

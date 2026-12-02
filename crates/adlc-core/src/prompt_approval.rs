@@ -203,7 +203,7 @@ pub fn instruction(field: &Value) -> String {
             "The last approval prompt signed nothing: {reason} "
         ));
     }
-    text.push_str("The trusted base allows plan approval through the prompt. Show the approval request in chat, then call the tool in nativeQuestion.tool with nativeQuestion.args exactly, with no change and no answers field. The adlc-next hook signs the approval only when the owner picks `Approve plan` in that prompt; never answer it yourself and never call approve or answer for it. On `Change the plan` or other words, use the change flow. Then call next.");
+    text.push_str("The trusted base allows plan approval through the prompt. Show the approval request in chat, then call the tool in nativeQuestion.tool with nativeQuestion.args exactly, with no change and no answers field. The adlc-next hook signs the approval only when the owner picks `Approve plan` in that prompt; never answer it yourself and never call approve or answer for it. On `Change the plan` or other words, use the change flow. Then call next. Tell the owner once: the approval moves the run forward, and where the run's signer is outside signing.emailDomain, as in a cloud container, the gate records it as evidence-only, like the run's other statements.");
     text
 }
 

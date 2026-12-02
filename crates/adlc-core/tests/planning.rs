@@ -3975,6 +3975,10 @@ fn a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fres
         instruction.contains("allows plan approval through the prompt"),
         "{instruction}"
     );
+    assert!(
+        instruction.contains("the gate records it as evidence-only"),
+        "{instruction}"
+    );
     // The adlc_next tool has no approve action under Claude Code.
     assert!(
         instruction.contains("The adlc_next tool has no approve action"),
