@@ -11401,6 +11401,8 @@ Before the core uses a run for a request, it compares `writer` with its own buil
 - The core makes this check before the step table check. So an older core never moves a newer core's run to its own
   step table.
 - A save does not replace a `state.json` whose writer is newer. It fails with the same text.
+- A save that would change only `writer` leaves `state.json` as it is. So the rollback of a refused request changes no
+  file, whichever build of the same version wrote the run last.
 - The conformance checks are `each_save_records_the_core_version_and_build_contract` and
   `a_core_older_than_the_run_writer_refuses_contract` in
   [`run_writer.rs`](../crates/adlc-core/tests/run_writer.rs).

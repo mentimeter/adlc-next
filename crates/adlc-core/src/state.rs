@@ -669,13 +669,14 @@ pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
     if state.status == RunStatus::Stopped {
         adlc_packs::command::end_recorded_groups(dir);
     }
+    let current = crate::writer::Writer::current();
+    let saved = std::fs::read_to_string(dir.join(STATE_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
     // Requests check the writer before they use a run. This keeps a path that
     // skips that check from replacing a newer core's state (§13).
-    if let Some(saved) = std::fs::read_to_string(dir.join(STATE_FILE))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        && let Err(refusal) =
-            crate::writer::check(&saved, &state.run, &crate::writer::Writer::current())
+    if let Some(saved) = &saved
+        && let Err(refusal) = crate::writer::check(saved, &state.run, &current)
         && refusal.code == "core-too-old"
     {
         return Err(io::Error::other(format!(
@@ -688,10 +689,19 @@ pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
         harness.remove("modelBaseURL");
     }
     if let Some(object) = value.as_object_mut() {
-        object.insert(
-            crate::writer::FIELD.into(),
-            crate::writer::Writer::current().json(),
-        );
+        // A save that changes nothing but the writer, such as the rollback of
+        // a refused request by another build, leaves the file as it is.
+        if let Some(mut saved) = saved
+            && let Some(saved_object) = saved.as_object_mut()
+        {
+            let saved_writer = saved_object.remove(crate::writer::FIELD);
+            if saved_writer.is_some_and(|writer| writer != current.json())
+                && *saved_object == *object
+            {
+                return Ok(());
+            }
+        }
+        object.insert(crate::writer::FIELD.into(), current.json());
     }
     save_json_atomic(dir, STATE_FILE, &value)
 }
@@ -1220,6 +1230,34 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, vec!["state.json".to_string()], "no temporary file");
+    }
+
+    #[test]
+    fn a_save_that_changes_only_the_writer_leaves_the_file() {
+        let common = temp_dir("state-writer-only");
+        let state = sample();
+        let dir = run_dir(&common, &state.run);
+        std::fs::create_dir_all(&dir).unwrap();
+        save_atomic(&dir, &state).unwrap();
+        // Another build of the same version saved the same state.
+        let mut value: Value =
+            serde_json::from_slice(&std::fs::read(dir.join(STATE_FILE)).unwrap()).unwrap();
+        value["writer"]["build"] = "other-build".into();
+        let other = serde_json::to_string_pretty(&value).unwrap();
+        std::fs::write(dir.join(STATE_FILE), &other).unwrap();
+        save_atomic(&dir, &state).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(STATE_FILE)).unwrap(),
+            other
+        );
+        // A real change records this build as the writer.
+        let mut changed = state.clone();
+        changed.open = 2;
+        save_atomic(&dir, &changed).unwrap();
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(dir.join(STATE_FILE)).unwrap()).unwrap();
+        assert_eq!(saved["writer"], crate::writer::Writer::current().json());
+        assert_eq!(saved["open"], 2);
     }
 
     #[test]
