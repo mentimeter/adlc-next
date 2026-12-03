@@ -38,6 +38,9 @@ fn contract_states_the_run_friction_rules() {
             "The agent commits that file in a scoped commit form (§8) and calls `done`.",
             "While the file is untracked or changed, `done` refuses `uncommitted-changes`.",
             "An accepted harness answer appends one spend line with `model` and `family` `harness`, zero tokens and `cost_usd` `null` (§7.4). An invalid answer appends none.",
+            "When the check makes no model call, the core runs it in the `done` that opened the step.",
+            "When the harness subagent answers, the first reply already holds the premortem dispatch.",
+            "The model call gets a reply time of its own, so it runs in the next `done`. The reply that opens the step has a `notice` that says so, and that the next `done` needs no other work.",
         ],
     );
     assert_says(

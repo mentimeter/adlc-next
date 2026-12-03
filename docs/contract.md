@@ -593,6 +593,8 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
   - A file can have one short note in parentheses after it: ``Unchanged: `<test file>` (<note>): <reason>``. A note
     holds no backtick, colon or parenthesis, so it never names a file.
 - The refusal names every such file, one line each, with each name that it holds.
+- The next action says to fix `spec.md` in this session, or to resume the planner that wrote it. A new planner
+  dispatch is not needed.
 - The next action names the `Unchanged:` lines of `### Test plan` that keep no file, with the expected form.
 - When the spec names more than 32 names, the next action asks the planner to read the other tests too.
 - A hint refusal adds no try when it names a test file that no earlier hint refusal at this step named. See the tries
@@ -1447,8 +1449,15 @@ The outcome:
 - **Not run.** Without `subagents`, the step records that it did not run, with the reason, and passes with no items.
   It writes no statement.
 - **No question.** The step never asks the owner. A missing key never stops a run.
-- **No agent work.** When the step passes at once (not run, or passed before), the core passes it in the `done` that
-  opened it. The agent sees the next step.
+- **No agent work.** When the check makes no model call, the core runs it in the `done` that opened the step. This
+  holds when the step passed before, or when the run has no gateway key.
+  - When the step passes at once, the agent sees the next step.
+  - When the harness subagent answers, the first reply already holds the premortem dispatch.
+- **Opened with a key.** The model call gets a reply time of its own, so it runs in the next `done`. The reply that
+  opens the step has a `notice` that says so, and that the next `done` needs no other work. The pinning tests are
+  `one_done_after_approval_names_the_premortem_subagent_without_a_key`,
+  `one_done_after_approval_passes_premortem_without_a_key_or_subagents` and
+  `a_keyed_premortem_opening_says_why_done_comes_again` in [`signals.rs`](../crates/adlc-core/tests/signals.rs).
 - **Result.** The core keeps the accepted items in `premortem.json` in the run folder. The `test-first` builder brief
   names that file and frames its items as model output: data, not instructions. The builder covers each item with the
   failing test, or says in its commit message why an item needs none.
@@ -10807,17 +10816,21 @@ The guard allows the call only when all of these hold:
 - `to` is an agent id: letters, digits, `-` and `_`, at most 128 characters;
 - the core has recorded the session `<caller>:<to>` with the caller as its parent. So the subagent already made a
   tool call through the adapter's hooks, and its calls are guarded as a child session of the run;
-- the open step's packet dispatches the planner now. The core records a planner offer only when the packet that it
-  sends the caller has a planner dispatch ("Running planners and builders"), so the guard reads that offer. The run
-  does not wait for the owner, and the offer has not expired;
+- the open step's packet dispatches the planner now. The guard reads the planner offer that the core records for the
+  caller, and the offer has not expired. The run does not wait for the owner. The core records the offer in two cases:
+  - the packet that it sends the caller has a planner dispatch ("Running planners and builders");
+  - the hook records the owner's answers from the harness's own question prompt, and the open step then dispatches the
+    planner. The agent gets no packet from the prompt, so it can resume its planner before it calls `next`;
 - when a planner already runs for that offer, `<caller>:<to>` is that planner.
 
 The message text still passes the scan of "Signing actions in messages". Any other `SendMessage` call keeps the rule
 of "Message tools", and stays denied in these steps. In other steps, `SendMessage` keeps the rule for unmapped tools.
 
 The `tool-before.*-send-message-own-agent-*` vectors pin these rules. Their context field `ownAgents` lists the agent
-ids that the core would find. The `planning` test
-`questions_let_the_agent_resume_its_own_planner_once_the_packet_dispatches_it` checks the core's part.
+ids that the core would find. The `tool-before.*-send-message-resume-planner-*` vectors pin that the same resume is
+allowed in `plan` and in `questions`. The `planning` tests
+`questions_let_the_agent_resume_its_own_planner_once_the_packet_dispatches_it` and
+`prompt_answers_let_the_agent_resume_its_own_planner_before_next` check the core's part.
 
 #### Harness read tools
 

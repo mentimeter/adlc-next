@@ -201,15 +201,17 @@ fn subagents(state_dir: &Path) -> bool {
         .is_some_and(|state| state["capabilities"]["subagents"] == true)
 }
 
-/// Whether the step passes at once, with no model call and no subagent: it already passed, or
-/// the run has no key and its harness has no subagents.
-pub(crate) fn runs_inline(
-    state_dir: &Path,
-    capabilities: &std::collections::BTreeMap<String, bool>,
-) -> bool {
-    state_dir.join(ITEMS_FILE).is_file()
-        || (GatewayProvider::from_env().is_err() && capabilities.get("subagents") != Some(&true))
+/// Whether the `done` that opens the step also runs its check, because the check makes no
+/// model call: the step already passed, or the run has no gateway key. Without a key the
+/// check records that it did not run, or names the harness subagent, so the first reply
+/// already holds the pass or the premortem dispatch.
+pub(crate) fn runs_inline(state_dir: &Path) -> bool {
+    state_dir.join(ITEMS_FILE).is_file() || GatewayProvider::from_env().is_err()
 }
+
+/// The notice of the reply that opens the step when its check makes a model call. That
+/// call has its own reply time, so it runs in the next `done`.
+pub const OPENED_NOTICE: &str = "Premortem is open. Its check makes one model call, and that call gets a reply time of its own, so it runs in the next done. Call done now. No other work is needed first.";
 
 /// The step's check with an injected provider; `None` means no gateway key.
 pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> Outcome {

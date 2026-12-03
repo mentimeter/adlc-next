@@ -144,6 +144,13 @@ impl Engine {
         if failed.is_empty() && !recorded.is_empty() {
             ask::clear_refusal(&dir);
         }
+        // The agent gets no packet from the prompt. When the answers let the run go on,
+        // record the step's planner offer, as the packet of `next` would.
+        if !recorded.is_empty()
+            && let Ok(now) = state::load(&repo.common_dir, &st.run)
+        {
+            self.reoffer_open_dispatch(&dir, &now, &repo);
+        }
         if !failed.is_empty()
             && let Ok(_lock) = state::lock(&dir)
         {

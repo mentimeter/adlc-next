@@ -85,8 +85,13 @@ fn contract_states_when_send_message_resumes_the_run_s_subagent() {
             "the arguments are `to`, `message` and an optional `summary`, all text;",
             "`to` is an agent id: letters, digits, `-` and `_`, at most 128 characters;",
             "the core has recorded the session `<caller>:<to>` with the caller as its parent.",
-            "The core records a planner offer only when the packet that it sends the caller has a planner dispatch",
+            "The guard reads the planner offer that the core records for the caller, and the offer has not expired.",
+            "the packet that it sends the caller has a planner dispatch (\"Running planners and builders\");",
+            "the hook records the owner's answers from the harness's own question prompt, and the open step then dispatches the planner.",
+            "so it can resume its planner before it calls `next`;",
             "when a planner already runs for that offer, `<caller>:<to>` is that planner.",
+            "The `tool-before.*-send-message-resume-planner-*` vectors pin that the same resume is allowed in `plan` and in `questions`.",
+            "`prompt_answers_let_the_agent_resume_its_own_planner_before_next`",
             "The message text still passes the scan of \"Signing actions in messages\".",
             "Their context field `ownAgents` lists the agent ids that the core would find.",
         ],
@@ -209,4 +214,19 @@ fn vectors_pin_each_rule_of_issue_1165() {
             .any(|id| id == "claude-code.subagent-grep-names-no-verb"),
         "missing vector claude-code.subagent-grep-names-no-verb"
     );
+}
+
+#[test]
+fn vectors_pin_the_planner_resume_in_plan_and_questions() {
+    let tool_before = ids("path-rules/tool-before.jsonl");
+    for id in [
+        "tool-before.plan-send-message-resume-planner-allowed",
+        "tool-before.questions-send-message-resume-planner-allowed",
+        "tool-before.questions-send-message-resume-planner-not-found-denied",
+    ] {
+        assert!(
+            tool_before.iter().any(|known| known == id),
+            "missing vector {id}"
+        );
+    }
 }
