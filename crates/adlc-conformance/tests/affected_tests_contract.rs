@@ -171,6 +171,17 @@ pub fn run_affected_tests_contract(bin: &Path) {
         "{refused}"
     );
     assert!(!next.contains("also read the other tests"), "{refused}");
+    // The agent fixes the plan itself or resumes its planner: no new planner dispatch.
+    assert!(
+        next.starts_with("Fix spec.md in this session, or resume the planner that wrote it. A new planner dispatch is not needed."),
+        "{refused}"
+    );
+    let edit = ask(
+        &mut serve,
+        "tool-before",
+        json!({"tool":"write","args":{"filePath":format!(".adlc/changes/{run}/spec.md")}}),
+    );
+    assert_eq!(edit["decision"], "allow", "{edit}");
 
     // An `Unchanged:` line without a reason keeps nothing, and the refusal names the format.
     write_spec(&repo, &run, "", "- Unchanged: `tests/rows.rs`\n");
@@ -310,4 +321,15 @@ fn run_hint_scope_and_tries(bin: &Path) {
             .contains("The existing-tests hint did not check `shared_store`"),
         "{planned}"
     );
+}
+
+#[test]
+fn contract_says_the_hint_needs_no_new_planner() {
+    let contract =
+        std::fs::read_to_string(adlc_conformance::vectors::repo_root().join("docs/contract.md"))
+            .unwrap();
+    let joined = contract.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(joined.contains(
+        "The next action says to fix `spec.md` in this session, or to resume the planner that wrote it. A new planner dispatch is not needed."
+    ));
 }

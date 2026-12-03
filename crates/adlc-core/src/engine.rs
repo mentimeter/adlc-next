@@ -1304,7 +1304,7 @@ impl Engine {
             crate::decision_record::after_stop(&repo, &mut st);
         }
         if op == "done" && reply["ok"] == false {
-            self.reoffer_after_refusal(&dir, &st, &repo);
+            self.reoffer_open_dispatch(&dir, &st, &repo);
         }
         let _ = record_dispatch(&dir, &st, &reply);
         Ok(reply)
@@ -3423,17 +3423,27 @@ impl Engine {
                 if may_settle_express && self.settle_express(st, repo)? {
                     return self.done(st, repo, &Map::new(), announce, false);
                 }
-                // A premortem that needs neither a model call nor a subagent passes at once.
-                if st.status == RunStatus::Open
+                // A premortem without a model call runs in the done that opened it: it passes
+                // or names its subagent. A model call waits for a done of its own, and the
+                // reply says so (contract 6, "`premortem`").
+                let opens_premortem = st.status == RunStatus::Open
                     && st.waiting_for == WaitingFor::Agent
                     && self
                         .open_step(st, repo)
-                        .is_some_and(|step| step.id == "premortem")
-                    && crate::premortem_step::runs_inline(&dir, &st.capabilities)
-                {
+                        .is_some_and(|step| step.id == "premortem");
+                if opens_premortem && crate::premortem_step::runs_inline(&dir) {
                     return self.done(st, repo, &Map::new(), announce, false);
                 }
                 let mut reply = packet(st)?;
+                if opens_premortem {
+                    let notice = match reply["notice"].as_str() {
+                        Some(earlier) if !earlier.is_empty() => {
+                            format!("{earlier} {}", crate::premortem_step::OPENED_NOTICE)
+                        }
+                        _ => crate::premortem_step::OPENED_NOTICE.to_string(),
+                    };
+                    reply["notice"] = json!(notice);
+                }
                 if let Some(text) = learn_notice {
                     let notice = match reply["notice"].as_str() {
                         Some(earlier) if !earlier.is_empty() => format!("{earlier} {text}"),
@@ -3528,10 +3538,12 @@ impl Engine {
         }
     }
 
-    /// #613: a refused `done` tracks the step's planner or builder dispatch
-    /// again, so a child the holder resumes in the background counts as running.
-    /// It only records an offer; it builds no packet and resolves no model.
-    fn reoffer_after_refusal(&self, dir: &Path, st: &RunState, repo: &Repo) {
+    /// Records the open step's planner or builder offer without a packet. A refused
+    /// `done` calls it, so a child the holder resumes in the background counts as
+    /// running. Answers from a native question prompt call it too, so the holder can
+    /// resume its own planner before it calls `next` (contract 8, "Resuming the run's
+    /// subagent"). It builds no packet and resolves no model.
+    pub(crate) fn reoffer_open_dispatch(&self, dir: &Path, st: &RunState, repo: &Repo) {
         let now = now_millis();
         if st.status != RunStatus::Open
             || st.waiting_for != WaitingFor::Agent

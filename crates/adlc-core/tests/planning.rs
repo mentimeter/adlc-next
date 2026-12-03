@@ -3902,6 +3902,54 @@ fn questions_let_the_agent_resume_its_own_planner_once_the_packet_dispatches_it(
     }
 }
 
+/// A guarded tool call from `session` under Claude Code.
+fn claude_tool(model: &mut Model, session: &str, mut request: Value) -> Value {
+    request["session"] = json!(session);
+    request["harness"] = json!("claude-code");
+    model.one(Call::send_with("tool-before", request))
+}
+
+#[test]
+fn prompt_answers_let_the_agent_resume_its_own_planner_before_next() {
+    let (mut model, _) = form_model("resume-after-prompt", json!({"nativeQuestion":true}), None);
+    let asked = model.one(Call::send("next"))["nativeQuestion"]["args"]["questions"].clone();
+    // The planner made a tool call through the hooks, so the core knows it as a child.
+    let child = claude_tool(
+        &mut model,
+        "s-1:planner-1",
+        json!({"parentSession":"s-1","tool":"read","args":{"filePath":"README.md"}}),
+    );
+    assert_eq!(child["decision"], "allow", "{child}");
+    let resume = json!({"tool":"SendMessage","args":{"to":"planner-1","message":"Revise the plan with the answers."}});
+    let waiting = claude_tool(&mut model, "s-1", resume.clone());
+    assert_eq!(waiting["decision"], "deny", "{waiting}");
+    // The owner answers in Claude Code's own prompt; the hook records the answers.
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &completed_prompt(
+            &asked,
+            json!({"Which format?":"TSV","Add a header row?":"No header row"}),
+        ),
+    ));
+    assert!(context.contains("D1: TSV"), "{context}");
+    // The agent resumes its planner at once, without a call to next first.
+    let allowed = claude_tool(&mut model, "s-1", resume.clone());
+    assert_eq!(allowed["decision"], "allow", "{allowed}");
+    // Another agent stays denied.
+    let other = claude_tool(
+        &mut model,
+        "s-1",
+        json!({"tool":"SendMessage","args":{"to":"helper","message":"Revise the plan."}}),
+    );
+    assert_eq!(other["decision"], "deny", "{other}");
+    // The packet still dispatches the planner, and the resume stays allowed.
+    let packet = model.one(Call::send("next"));
+    assert_eq!(packet["step"], "questions", "{packet}");
+    assert_eq!(packet["dispatch"]["role"], "planner", "{packet}");
+    let again = claude_tool(&mut model, "s-1", resume);
+    assert_eq!(again["decision"], "allow", "{again}");
+}
+
 #[test]
 fn no_resume_while_the_packet_dispatches_no_planner() {
     let (mut model, run) = start("resume-without-dispatch");
