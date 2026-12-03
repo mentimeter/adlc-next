@@ -1990,7 +1990,8 @@ with `base-proof` refuses `refreeze-unavailable`; the owner stops it and starts 
 
 The fix takes two owner confirmations, both with `confirm` kind `refreeze-tests` (§7.2). Under a person's grant that
 opens `refreeze` (§12), the human gate policy can confirm a stage instead of the owner (§7.2, "Decisions after the
-plan"):
+plan"). A harness without a page, such as Claude Code, asks the owner in its native question prompt instead (§8,
+"Re-freeze through the prompt"):
 
 1. **Unlock.** The request has a reason and `params.files`, the frozen test files to change. Each file must be a frozen
    test, not the config or the ticket. The page shows the files and the reason. After the owner confirms, the guard
@@ -5913,6 +5914,10 @@ Changes to frozen tests (kind `refreeze-tests`, §6 "Re-freezing at build"):
 - The buttons are `Yes, allow changing these frozen tests` or `Yes, freeze the changed tests`, and
   `Keep the frozen tests`.
 - Each confirmed stage appends `{"op":"confirm","kind":"refreeze-tests","stage":"unlock"|"accept",…}` to the log.
+  Its `source` is `chat` for the page and `prompt` for the native question prompt.
+- When the run's adapter reported `nativeQuestion`, the reply has `nativeQuestion` in place of `confirmPage` (§8,
+  "Re-freeze through the prompt"). When the trusted base does not allow that, the request refuses
+  `refreeze-prompt-off`, because such a harness cannot show the page.
 
 Review decisions (kind `review-handover`, §6 "Review: rounds"):
 
@@ -9439,6 +9444,88 @@ Known limits:
 - The prompt notifies the person only as the harness does. Without either capability, the packet keeps the chat path,
   and the core's own notifications (§12, "Notifications") apply when the owner turns on `notify.waiting`.
 
+##### Re-freeze through the prompt
+
+A re-freeze at `build` needs the owner's confirmation of each stage (§6, "Re-freezing at build"). Claude Code shows no
+confirmation page, so its owner confirms in the native question prompt. This is off by default. It needs all of these:
+
+- The run's trusted base sets `humanGates.promptRefreeze` to `allowed`, no file of the base sets it to `off`, and
+  `humanGates.remoteApproval` is not `required` (§12). `promptApproval` does not cover it.
+- The adapter reported `nativeQuestion`, and the run is open and outside eval mode.
+
+**The request.** The agent asks with the `adlc_next` tool's `refreeze` action (see "The `adlc_next` MCP tool"). The
+core runs every check of the `confirm` request of kind `refreeze-tests` (§7.2) and saves it as a pending
+confirmation, as for the page. The human gate policy can still confirm it first, under a person's grant (§7.2,
+"Decisions after the plan"). Then the reply carries `nativeQuestion` in place of `confirmPage`. Without the opt-in,
+the request refuses `refreeze-prompt-off`.
+
+**The code.** For each such request, the core draws one code in `prompt-refreeze.json` in the run's state folder. It
+has the fields of the approval code (see "Plan approval through the prompt"), with these differences:
+
+| Field | Value |
+|---|---|
+| `stage` | `unlock` or `accept` |
+| `requester` | The session that made the pending request |
+| `generation` | The generation of that request |
+| `digest` | The SHA-256 of what the request binds: the run, the requester, the generation, `params` (the files and the reason), the accepted change digest, the state snapshot and the text the core rendered |
+
+A code holds for its digest and base, while it is unused, for 30 minutes.
+
+**The prompt.** Its one entry has the header `Re-freeze` and the question `Allow changes to these frozen tests?` for
+unlock, or `Freeze the changed tests again?` for accept. The options are, in this order:
+
+- `Refuse`: changes nothing. It comes first, so a prompt that resolves without the person changes nothing.
+- `Re-freeze`: for unlock, `Lets the agent change <n> frozen test files as you, from this prompt: <files> (request
+  <short digest>, code <code>).`, with the file names cut at 300 characters; for accept, `Accepts change <short change digest> as you, from this prompt (code
+  <code>).`, then a sentence on the test-first proof.
+- `Stop the run`.
+
+**Before the call.** As for the approval prompt, the hook gives the core the call's id and its questions. The core
+records them in `allowed` only when they are exactly the current re-freeze prompt, the code holds, the pending request
+is the one the code names, and the session holds the run. The guard denies a call with an `answers` field. When the
+core records the prompt, the hook's `systemMessage` holds the core's text of the request: the page's text, with the
+files and the reason, and at accept the change digest and the diff, cut as on the page. The core drops control
+characters from it.
+
+**After the call.** The core acts only when all the checks of the approval prompt hold, with the pending request in
+place of the open approval: the base still allows it, the session holds the run, the code is unused, current and less
+than 30 minutes old, the pending request still matches the code, the questions are exactly the core's prompt, and
+`allowed` holds the same call, session and questions. Before it acts, it rechecks this under the run lock and marks
+the code used.
+
+- `Re-freeze` confirms the stage through the page's own path: the same session, snapshot and change digest checks.
+  A frozen test that changed after the prompt was shown makes the accept stale, and nothing changes. The log entry has
+  `source: prompt`. The run's re-freeze then records `source: prompt` in its evidence (§9.2).
+- `Refuse` drops the pending request. The tests stay frozen.
+- `Stop the run` stops the run as for the approval prompt, with `source: prompt`.
+- Any other answer, and any failed check, changes nothing. The text for the agent says why and asks it to request
+  again. A used code never acts again.
+
+The re-freeze rules do not change: the core freezes the tests again at `done build` only if they still fail on the
+code frozen at `test-first`. The next `test-first` statement publishes through the run's own namespace, the branch
+mirror included (§9.1). The `refreeze` floor gate (§12) does not change either: the prompt is the owner's answer, not
+a policy decision.
+
+**Known limits.** The limits of the approval prompt apply (see "Plan approval through the prompt"): the source is a
+record and not a proof, and the Claude app may not show the hook's message. Auto-resolve picks `Refuse`, so it
+changes nothing. One limit is stronger here:
+
+- At `plan-approval` the agent runs only reads. At `build` it writes code and runs the test command and other shell
+  commands. The guard denies a command that names the hook, but a test or a script that the agent wrote can read the
+  code and run both hooks with a forged input. The core then confirms the stage. So at `build` the opt-in lets the
+  agent confirm its own re-freeze, if it tries.
+- What still holds: the core freezes the changed tests again only if they still fail on the code frozen at
+  `test-first`, review and mutation see the final tests, and the gate's status comment names the prompt as the source.
+- Allow `promptRefreeze` only where that risk is acceptable. The separate key lets a team allow plan approval through
+  the prompt without it.
+
+The gate accepts the source only where the trusted base allows it (§10, "Re-frozen tests").
+
+The [tests](../crates/adlc-core/tests/run_passes_gate.rs)
+`owner_refreeze_through_the_prompt_is_bound_to_its_request_and_passes_gate` and
+`refreeze_through_the_prompt_needs_the_base_opt_in_and_refuse_keeps_the_tests_frozen` cover these rules. The
+`claude-code.mcp-refreeze-only-asks` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins the tool action.
+
 ##### A Cursor adapter
 
 There is no Cursor adapter. This is what one would need for the hook-submitted way, from Cursor's public hook
@@ -9710,10 +9797,15 @@ The tool takes these text fields, and no others:
 | Field | Use |
 |---|---|
 | `session` | Required. The Claude Code session id of the caller. |
-| `action` | Required. An agent verb. |
+| `action` | Required. An agent verb, or `refreeze`. |
 | `run`, `request`, `step`, `question`, `text` | As in the OpenCode tool. |
+| `files` | Only for `refreeze`: the frozen test files to change, one path per line. |
 
 - The action is the core op of the same name, as in the OpenCode tool. The other fields go to the core unchanged.
+- `refreeze` is not a shell verb. It becomes the core's `confirm` request of kind `refreeze-tests` (§7.2): `text` is
+  the reason, `run` goes to `params.run`, and `files` makes it the unlock stage. Without `files`, it asks to accept
+  the committed change. It never carries a reply, so it only asks: the owner answers in the prompt (§8, "Re-freeze
+  through the prompt"). It takes no `request`, `step` or `question`, and no other action takes `files`.
 - `start` reports the Claude Code capabilities. `start` and `next` report the `harness` object, without
   `sessionModel`. The server does not see `ADLC_NEXT_HARNESS_MODEL`, which only shell commands get.
 - The tool has no owner action: no `approve`, `confirm`, `stop`, `grant`, `update` or `archive`. It has no `grant`
@@ -9724,7 +9816,7 @@ An MCP call carries no session id, so the input names its session. The `pre-tool
 tool:
 
 - It sends the call to the guard as the `adlc_next` tool, with `{"action": <verb>}`, only when the input has only the
-  fields above, all as text, the action is an agent verb, and `session` names the calling session.
+  fields above, all as text, the action is an agent verb or `refreeze`, and `session` names the calling session.
 - A call with `agent_id` must name its child session `<session_id>:<agent_id>`. The denial names that session.
 - It denies any other input before the core. Such an input never reaches the reading of unmapped tools.
 - It denies any other tool of the `adlc-next` server. An MCP tool of another server stays an unmapped tool.
@@ -12012,6 +12104,7 @@ A `test-first` statement that the core records at `build`, after the owner's con
 | `files` | The frozen tests that changed, sorted and unique, at least one |
 | `digest` | The change digest of those files between `previous` and `head` |
 | `policy` | Only when the human gate policy accepted the change (§7.2, "Decisions after the plan"): exactly `grant`, the id of the run grant, and `diff`, the nonempty diff of `files` from `previous` to `head` that the model approver read, cut at 6000 characters |
+| `source` | Only `prompt`, and only when the owner confirmed a stage of the re-freeze in the native question prompt (§8, "Re-freeze through the prompt"). The page leaves it out |
 
 The [re-freeze vectors](../conformance/vectors/evidence/refreeze.jsonl) pin the shape. No other statement carries this
 entry.
@@ -13272,6 +13365,12 @@ ref and checks them against the statement digest. It then checks, against the st
   grant that passes "Human gate decisions" above.
 - A failed check of evidence that holds a `policy` key, a missing decision, and a `refreeze-accept` decision without
   any re-freeze evidence that names the policy are violations. They fail in `warn` too.
+- A record with `source: prompt` holds only when the trusted base's effective `humanGates.promptRefreeze` is `allowed`
+  and `humanGates.remoteApproval` is not `required` (§12). Otherwise it is a violation, in `warn` too, and it names
+  `humanGates.promptRefreeze`. As for a prompt plan approval (see "Prompt approvals"), the source is a record of how
+  the owner confirmed, not a proof of a person.
+- The core writes `source` from the run's state folder, which the agent can also write. So a record without `source`
+  shows that the core used the page, not that a person clicked it.
 - [`refreeze_cut_diff`](../crates/adlc-evidence/src/refreeze.rs) fixes every option that shapes the diff text, so the
   repository's own git config and attributes do not change it.
 
@@ -13284,9 +13383,13 @@ For each valid re-freeze, the status comment says:
 Frozen tests changed at build with the owner's confirmation. Reason: `<reason>`
 ```
 
+For a record with `source: prompt`, it says `with the owner's confirmation from the harness's question prompt`.
+
 The reason is scrubbed and cut at 200 characters. The pinning tests are `only_latest_test_first_freezes_files`,
 `a_later_test_first_without_refreeze_evidence_fails`, `refreeze_evidence_must_match_the_change` and
-`refreeze_evidence_cannot_cover_a_config_change` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+`refreeze_evidence_cannot_cover_a_config_change` and
+`a_prompt_refreeze_holds_only_where_the_trusted_base_allows_it_contract` in
+[`gate.rs`](../crates/adlc-gate/tests/gate.rs).
 
 The evidence is local run data, like other statement evidence. It shows that the core recorded the owner's
 confirmation, not that a person signed it.
@@ -15084,6 +15187,7 @@ optional.
 | `onPersonNeeded` | `wait` or `stop`: what a run does when a human gate needs a person | `wait` |
 | `remoteApproval` | `optional` or `required`. `required` lets the gate accept a person's plan approval only from a remote decision (§10, "Remote approvals"). Either file can require it | `optional` |
 | `promptApproval` | `off` or `allowed`. `allowed` lets a person approve a plan in the harness's native question prompt (§8, "Plan approval through the prompt"; §10, "Prompt approvals"). It holds only when one file sets `allowed` and no file sets `off`, so the organisation policy can forbid it | `off` |
+| `promptRefreeze` | `off` or `allowed`. `allowed` lets a person confirm a re-freeze in the harness's native question prompt (§8, "Re-freeze through the prompt"; §10, "Re-frozen tests"). It holds as `promptApproval` does. `promptApproval` does not cover it | `off` |
 
 Values, from the most to the least supervised:
 
@@ -15244,7 +15348,7 @@ can. The repository's value wins over the organisation's.
   a person can answer. Use it for unattended runs.
 
 The `gates.on-person-needed-*` vectors pin the key. The `gates.remote-approval-*` vectors pin `remoteApproval`. The
-`gates.prompt-approval-*` vectors pin `promptApproval`.
+`gates.prompt-approval-*` vectors pin `promptApproval`, and the `gates.prompt-refreeze-*` vectors pin `promptRefreeze`.
 
 #### Reading the config of the run base
 

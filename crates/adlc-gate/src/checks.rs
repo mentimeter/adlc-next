@@ -732,8 +732,19 @@ pub(crate) fn check(
     .map(|refrozen| crate::refreeze::Refrozen {
         reason: secret.scrub(&refrozen.reason),
         grant: refrozen.grant,
+        prompt: refrozen.prompt,
     })
     .collect::<Vec<_>>();
+    // A re-freeze that the owner confirmed through the harness's prompt holds only when the
+    // trusted base allows it. Like a prompt plan approval, it fails in `warn` too.
+    let prompt_refreeze = policy
+        .human_gates
+        .as_ref()
+        // As in the core: a base that requires remote approvals offers no prompt re-freeze.
+        .is_some_and(|table| table.prompt_refreeze_allowed && !table.remote_approval_required);
+    if refrozen.iter().any(|refrozen| refrozen.prompt) && !prompt_refreeze {
+        violations.push("Frozen tests changed at build with the owner's confirmation from the harness's question prompt, and the trusted base does not allow that (humanGates.promptRefreeze). A person must confirm the re-freeze on its page in a new run.".into());
+    }
     // A re-freeze that the policy accepted needs its own valid `refreeze-accept` decision
     // in the gate-record, under the same grant.
     for refrozen in &refrozen {

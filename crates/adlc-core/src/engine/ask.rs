@@ -29,6 +29,9 @@ impl Engine {
             return None;
         }
         let repo = crate::git::discover(self.cwd()).ok()?;
+        if crate::prompt_refreeze::is_refreeze_prompt(questions) {
+            return crate::prompt_refreeze::record_allowed(&repo, session, call, questions);
+        }
         crate::prompt_approval::record_allowed(&repo, session, call, questions)
     }
 
@@ -46,6 +49,12 @@ impl Engine {
         // An approval prompt signs or refuses on its own path.
         if crate::prompt_approval::is_approval_prompt(&completed["questions"]) {
             return Some(crate::prompt_approval::complete(
+                &repo, &st, session, completed,
+            ));
+        }
+        // So does a re-freeze prompt.
+        if crate::prompt_refreeze::is_refreeze_prompt(&completed["questions"]) {
+            return Some(crate::prompt_refreeze::complete(
                 &repo, &st, session, completed,
             ));
         }

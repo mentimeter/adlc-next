@@ -780,6 +780,17 @@ pub(crate) fn request(
             )? {
                 return Ok(reply);
             }
+            // A harness with a native prompt, such as Claude Code, has no page tool. Its
+            // owner confirms through the prompt, which the trusted base must allow.
+            if crate::native_question::reported(&st)
+                && !crate::prompt_refreeze::allowed_by_base(repo, &st)
+            {
+                return Err(refused(
+                    "refreeze-prompt-off",
+                    "This harness cannot show the confirmation page, and the run's trusted base does not allow a re-freeze through the prompt (humanGates.promptRefreeze).",
+                    "Tell the owner: to fix the frozen test in this run, a maintainer sets humanGates.promptRefreeze to allowed in .adlc/config.json on the base branch, then the run moves onto that base with rebase. Otherwise the owner stops the run and starts a new one with the corrected tests.",
+                ));
+            }
             run = Some(st.run.clone());
             snapshot = Some(state_digest(&st));
             (detail, yes, KEEP_FROZEN)
@@ -1129,6 +1140,26 @@ pub(crate) fn request(
     save_confirmation(&dir, &generation_name(session), &generation)?;
     let pending = json!({"session":session,"generation":generation,"kind":kind,"params":params,"run":run,"snapshot":snapshot,"planDigest":plan_digest,"reviewDigest":review_digest,"binding":binding,"question":question,"page":rendered,"yes":yes,"no":no,"time":crate::engine::now_millis()});
     save_confirmation(&dir, &name(session), &pending)?;
+    drop(_lock);
+    // A harness with a native prompt confirms a re-freeze there, not on the page.
+    if kind == crate::refreeze::KIND
+        && let Some(run) = &run
+        && let Ok(st) = state::load(&repo.common_dir, run)
+        && crate::native_question::reported(&st)
+    {
+        let Some(field) = crate::prompt_refreeze::offer(repo, &st, &pending) else {
+            return Err(refused(
+                "refreeze-prompt-off",
+                "The core could not offer the re-freeze prompt.",
+                "Check that the run is open and its folder is writable, then ask again with the adlc_next action refreeze.",
+            ));
+        };
+        return Ok(json!({
+            "ok": true,
+            "nativeQuestion": field,
+            "instruction": crate::prompt_refreeze::instruction(),
+        }));
+    }
     let instruction = if matches!(kind, "stop" | "archive" | "skip-team-review") {
         format!(
             "If the owner already gave a go-ahead for this exact action in chat, call confirm with kind {kind:?} and their words verbatim in reply. Otherwise ask the owner in chat for a go-ahead, or show confirmPage unchanged. Relay only a clear chat go-ahead for this current request, not a question form selection; if unsure, ask again. A child request must be answered by an eligible ancestor."
@@ -1258,6 +1289,42 @@ enum Answer<'a> {
         run: Option<&'a str>,
         words: &'a str,
     },
+    /// The owner's answer to a re-freeze from the harness's native question prompt. The
+    /// prompt module checked the prompt's binding; this names the exact pending request.
+    Prompt {
+        requester: &'a str,
+        generation: u64,
+        accept: bool,
+    },
+}
+
+/// The pending `refreeze-tests` request of `requester`, when it has one.
+pub(crate) fn pending_refreeze(repo: &Repo, requester: &str) -> Option<Value> {
+    let dir = folder(repo).ok()?;
+    let path = dir.join(name(requester));
+    let (pending, _) = read_pending(&path).ok()?;
+    (pending["kind"] == crate::refreeze::KIND && pending["session"] == requester).then_some(pending)
+}
+
+/// Answers `requester`'s pending re-freeze request with the owner's pick from the native
+/// question prompt: `accept` confirms the stage, otherwise the request is dropped. It runs
+/// the page's checks and records `source: prompt`.
+pub(crate) fn prompt_refreeze(
+    repo: &Repo,
+    requester: &str,
+    generation: u64,
+    accept: bool,
+    answerer: &str,
+) -> Result<Value, Refusal> {
+    consume(
+        repo,
+        answerer,
+        Answer::Prompt {
+            requester,
+            generation,
+            accept,
+        },
+    )
 }
 
 pub(crate) fn relay(
@@ -1437,6 +1504,15 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
             Answer::Relay { kind, run, .. } => {
                 pending["kind"] == *kind && run.is_none_or(|run| pending["run"] == run)
             }
+            Answer::Prompt {
+                requester,
+                generation,
+                ..
+            } => {
+                pending["kind"] == crate::refreeze::KIND
+                    && pending["session"] == *requester
+                    && pending["generation"] == *generation
+            }
         };
         if expire_pending(&dir, &path, &pending, identity, &paths, now)? {
             expired_match |= same;
@@ -1447,6 +1523,15 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
             return Err(io_error("too many pending confirmations"));
         }
         if same {
+            if let Answer::Prompt {
+                requester,
+                generation,
+                ..
+            } = &answer
+                && read_generation(&dir, requester)?.is_some_and(|current| current > *generation)
+            {
+                continue;
+            }
             if matches!(&answer, Answer::Relay { .. }) {
                 let (session, generation, _) =
                     pending_fields(&pending).ok_or_else(damaged_refusal)?;
@@ -1475,7 +1560,9 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
             found = Some((path, pending, identity));
         }
     }
-    if expired_match && (found.is_none() || matches!(&answer, Answer::Page { .. })) {
+    if expired_match
+        && (found.is_none() || matches!(&answer, Answer::Page { .. } | Answer::Prompt { .. }))
+    {
         return Err(expired_refusal());
     }
     let Some((path, pending, identity)) = found else {
@@ -1569,6 +1656,7 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
     #[cfg(test)]
     run_after_consume_hook();
     if matches!(&answer, Answer::Page { choice, .. } if choice.is_none_or(|choice| choice == pending["no"]))
+        || matches!(&answer, Answer::Prompt { accept: false, .. })
     {
         let code = if pending["kind"] == "stop" {
             "stop-cancelled"
@@ -1581,9 +1669,14 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
             "If needed, call confirm again with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.",
         ));
     }
+    let source = if matches!(&answer, Answer::Prompt { .. }) {
+        "prompt"
+    } else {
+        "chat"
+    };
     let words = match answer {
         Answer::Relay { words, .. } => Some(words),
-        Answer::Page { .. } => None,
+        Answer::Page { .. } | Answer::Prompt { .. } => None,
     };
     let result = match pending["kind"].as_str() {
         Some("stop") => {
@@ -1639,7 +1732,7 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         }
         Some("skip-team-review") => skip_team_review(repo, &pending, answerer, words)?,
         Some("resume-run") => resume_run(repo, &pending, answerer)?,
-        Some(crate::refreeze::KIND) => refreeze_tests(repo, &pending, answerer)?,
+        Some(crate::refreeze::KIND) => refreeze_tests(repo, &pending, answerer, source)?,
         Some(crate::second_opinion_step::CONFIRM_KIND) => {
             review_handover(repo, &pending, answerer)?
         }
@@ -1867,7 +1960,12 @@ fn review_handover(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value
     Ok(reply)
 }
 
-fn refreeze_tests(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusal> {
+fn refreeze_tests(
+    repo: &Repo,
+    pending: &Value,
+    answerer: &str,
+    source: &str,
+) -> Result<Value, Refusal> {
     let run = pending_run(pending)?.ok_or_else(|| io_error("missing run"))?;
     let dir = state::run_dir(&repo.common_dir, run);
     let _lock = state::lock(&dir)?;
@@ -1887,11 +1985,17 @@ fn refreeze_tests(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value,
         ));
     }
     let reply = crate::refreeze::confirmed(repo, &mut st, pending)?;
+    // A stage from the native prompt marks the whole re-freeze, so its evidence says so.
+    if source == "prompt"
+        && let Some(refreeze) = st.refreeze.as_mut()
+    {
+        refreeze.source = Some(adlc_evidence::REFREEZE_SOURCE_PROMPT.into());
+    }
     check_generation(repo, pending)?;
     crate::engine::persist(
         &dir,
         &st,
-        &json!({"op":"confirm","kind":crate::refreeze::KIND,"stage":reply["refreeze"]["stage"],"session":answerer,"source":"chat"}),
+        &json!({"op":"confirm","kind":crate::refreeze::KIND,"stage":reply["refreeze"]["stage"],"session":answerer,"source":source}),
         &reply,
         None,
     )?;

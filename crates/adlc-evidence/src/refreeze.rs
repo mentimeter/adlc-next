@@ -28,7 +28,14 @@ pub struct RefreezeEvidence {
     /// its bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<RefreezePolicy>,
+    /// `prompt` when the owner confirmed a stage of the re-freeze through the harness's
+    /// native question prompt. Omitted for the page, so its bytes stay the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
+
+/// The only [`RefreezeEvidence::source`] value: a stage came from the native prompt.
+pub const REFREEZE_SOURCE_PROMPT: &str = "prompt";
 
 /// What the human gate policy accepted in a re-freeze (contract §9.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +117,12 @@ impl RefreezeEvidence {
             .is_some_and(|policy| !policy.grant.starts_with("grant-") || policy.diff.is_empty())
         {
             Some("it has a policy record without a grant or a diff")
+        } else if self
+            .source
+            .as_deref()
+            .is_some_and(|source| source != REFREEZE_SOURCE_PROMPT)
+        {
+            Some("it has an unknown source")
         } else {
             None
         }
@@ -207,8 +220,14 @@ mod tests {
             files: vec!["tests/a.rs".into(), "tests/b.rs".into()],
             digest: "sha256:0".into(),
             policy: None,
+            source: None,
         };
         assert_eq!(good.shape_problem(), None);
+        let prompt = RefreezeEvidence {
+            source: Some(REFREEZE_SOURCE_PROMPT.into()),
+            ..good.clone()
+        };
+        assert_eq!(prompt.shape_problem(), None);
         for bad in [
             RefreezeEvidence {
                 reason: " ".into(),
@@ -228,6 +247,10 @@ mod tests {
             },
             RefreezeEvidence {
                 schema: "adlc.refreeze/0".into(),
+                ..good.clone()
+            },
+            RefreezeEvidence {
+                source: Some("page".into()),
                 ..good.clone()
             },
         ] {

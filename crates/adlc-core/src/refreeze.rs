@@ -36,6 +36,9 @@ pub struct Refreeze {
     /// The grant and the cut diff, when the human gate policy accepted the change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<adlc_evidence::RefreezePolicy>,
+    /// `prompt` when the owner confirmed a stage through the native question prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 fn refused(code: &'static str, message: impl Into<String>, next: impl Into<String>) -> Refusal {
@@ -91,7 +94,7 @@ pub(crate) fn report_text(repo: &Repo, st: &RunState, report: &str) -> Result<St
                 "The owner already allowed changing these frozen tests: {}.",
                 refreeze.files.join(", ")
             ),
-            "Change only those tests, commit them, then call done. Ask the owner to accept the change with the `confirm` action, kind `refreeze-tests`, when done refuses refreeze-pending.",
+            "Change only those tests, commit them, then call done. When done refuses refreeze-pending, ask the owner to accept the change.",
         ));
     }
     let dir = state::run_dir(&repo.common_dir, &st.run);
@@ -236,6 +239,7 @@ pub(crate) fn unlock(
             previous,
             accepted: None,
             policy: None,
+            source: None,
         },
     ))
 }
@@ -396,6 +400,7 @@ pub(crate) fn apply(
         files: files.clone(),
         digest,
         policy: refreeze.policy.clone(),
+        source: refreeze.source.clone(),
     };
     let write = |path: &Path, bytes: &[u8]| {
         std::fs::write(path, bytes).map_err(|error| {

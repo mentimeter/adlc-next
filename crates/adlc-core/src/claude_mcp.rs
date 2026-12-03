@@ -3,7 +3,7 @@
 //! the core request of the same action, as the OpenCode tool sends it. Only the agent verbs
 //! are actions. The `pre-tool-use` hook judges every call before Claude Code sends it here.
 
-use crate::claude_code::{AGENT_VERBS, MCP_FIELDS, MCP_SERVER, MCP_TOOL};
+use crate::claude_code::{MCP_FIELDS, MCP_REFREEZE, MCP_SERVER, MCP_TOOL, mcp_actions};
 use crate::refusal::Refusal;
 use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, Write};
@@ -20,18 +20,19 @@ pub fn tool() -> Value {
     let text = |description: &str| json!({"type": "string", "description": description});
     let mut tool = json!({
         "name": MCP_TOOL,
-        "description": "Use only for owner /adlc-next requests or runs already open in this session. Follow the core's step packet. Relay owner questions and refusals word for word; fix agent ones privately. Set `session` to the session id that the adlc-next session context names. A subagent uses its own id, which a denial names.",
+        "description": "Use only for owner /adlc-next requests or runs already open in this session. Follow the core's step packet. Relay owner questions and refusals word for word; fix agent ones privately. Where the core says confirm with kind `refreeze-tests`, use the action refreeze. Set `session` to the session id that the adlc-next session context names. A subagent uses its own id, which a denial names.",
     });
     let schema = json!({
         "type": "object",
         "properties": {
             "session": text("The Claude Code session id of the caller."),
-            "action": {"type": "string", "enum": AGENT_VERBS},
+            "action": {"type": "string", "enum": mcp_actions()},
             "run": text("A run id, when more than one run could match."),
             "request": text("The request text for start, word for word."),
             "step": text("A step id, for done or why."),
             "question": text("The question id, for answer."),
-            "text": text("The answer text, for answer. For done at build: the builder's report that a frozen test is wrong, which asks the owner."),
+            "text": text("The answer text, for answer. For done at build: the builder's report that a frozen test is wrong, which asks the owner. For refreeze, the reason (unlock) or a short note (accept)."),
+            "files": text("For refreeze at build: the frozen test files to change, one path per line. Leave it out to ask the owner to accept the committed change."),
         },
         "required": ["session", "action"],
         "additionalProperties": false,
@@ -72,17 +73,24 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
     }
     let action = request.get("op").and_then(Value::as_str).unwrap_or("");
     // A second check behind the hook: owner actions never reach the core from here.
-    let Some(verb) = AGENT_VERBS.iter().copied().find(|verb| *verb == action) else {
+    let Some(verb) = mcp_actions().into_iter().find(|verb| *verb == action) else {
         return Err(refuse(
             format!(
                 "The adlc_next tool has no action `{action}`. Owner actions, such as approve, confirm, stop, grant and update, are reserved for the person."
             ),
             format!(
-                "Use one of the actions {}. Relay an owner action to the owner, who runs it in a terminal.",
-                AGENT_VERBS.join(", ")
+                "Use one of the actions {}. Relay an owner action to the owner, who runs it in a terminal. {}",
+                mcp_actions().join(", "),
+                crate::claude_code::REFREEZE_HINT
             ),
         ));
     };
+    if request.contains_key("files") && verb != MCP_REFREEZE {
+        return Err(refuse(
+            "Only the refreeze action takes `files`.".into(),
+            format!("Call adlc_next with action `{verb}` without `files`."),
+        ));
+    }
     if request
         .get("session")
         .and_then(Value::as_str)
@@ -93,6 +101,9 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
             "Set `session` to the session id that the adlc-next session context names.".into(),
         ));
     }
+    if verb == MCP_REFREEZE {
+        return refreeze_request(request);
+    }
     let mut request = Value::Object(request);
     if verb == "start" {
         request["capabilities"] = crate::claude_code::capabilities();
@@ -100,6 +111,42 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
     if matches!(verb, "start" | "next") {
         // The server does not see the session model, which only shell commands get.
         request["harness"] = crate::claude_code::harness_report(None);
+    }
+    Ok(request)
+}
+
+/// The core's `confirm` request of kind `refreeze-tests` for a `refreeze` call: `text` is
+/// the reason, and `files`, one path per line, makes it the unlock stage. It never carries
+/// a reply, so it only asks; the owner answers in the core's prompt.
+fn refreeze_request(mut fields: Map<String, Value>) -> Result<Value, Refusal> {
+    let refuse = |message: &str, next: &str| Refusal::new("bad-request", message, next);
+    for key in ["request", "step", "question"] {
+        if fields.contains_key(key) {
+            return Err(refuse(
+                &format!("The refreeze action takes no `{key}`."),
+                "Call adlc_next with action refreeze, text and, for the unlock stage, files.",
+            ));
+        }
+    }
+    let mut request = json!({
+        "op": "confirm",
+        "kind": crate::refreeze::KIND,
+        "session": fields.remove("session").unwrap_or(Value::Null),
+        "reason": fields.remove("text").unwrap_or(Value::Null),
+        "params": {},
+    });
+    if let Some(run) = fields.remove("run") {
+        request["params"]["run"] = run;
+    }
+    if let Some(files) = fields.remove("files") {
+        let files: Vec<&str> = files
+            .as_str()
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        request["params"]["files"] = json!(files);
     }
     Ok(request)
 }
@@ -218,6 +265,7 @@ pub fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::claude_code::AGENT_VERBS;
 
     fn call_tool(arguments: Value) -> (Value, Vec<Value>) {
         let mut sent = Vec::new();
@@ -246,6 +294,40 @@ mod tests {
                 serde_json::from_str::<Value>(text).unwrap()["text"],
                 "Synthetic packet"
             );
+        }
+    }
+
+    #[test]
+    fn refreeze_asks_for_a_refreeze_confirmation_and_never_answers_it() {
+        let (_, sent) = call_tool(json!({"session":"s-1","action":"refreeze",
+            "text":"The fixture did not run.","files":"tests/a.rs\n\n tests/b.rs \n"}));
+        assert_eq!(
+            sent,
+            vec![
+                json!({"op":"confirm","kind":"refreeze-tests","session":"s-1",
+                "reason":"The fixture did not run.","params":{"files":["tests/a.rs","tests/b.rs"]}})
+            ]
+        );
+        // Without files, it asks to accept the committed change.
+        let (_, sent) = call_tool(
+            json!({"session":"s-1","action":"refreeze","text":"Fixed the fixture.","run":"T-1"}),
+        );
+        assert_eq!(
+            sent,
+            vec![
+                json!({"op":"confirm","kind":"refreeze-tests","session":"s-1",
+                "reason":"Fixed the fixture.","params":{"run":"T-1"}})
+            ]
+        );
+        // Other fields and files on other actions never reach the core.
+        for arguments in [
+            json!({"session":"s-1","action":"refreeze","text":"x","question":"Q1"}),
+            json!({"session":"s-1","action":"refreeze","text":"x","step":"build"}),
+            json!({"session":"s-1","action":"next","files":"tests/a.rs"}),
+            json!({"session":"s-1","action":"refreeze","text":"x","reply":"yes"}),
+        ] {
+            let (_, sent) = call_tool(arguments.clone());
+            assert!(sent.is_empty(), "{arguments}");
         }
     }
 
@@ -327,9 +409,12 @@ mod tests {
         let tools = list["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0]["name"], "adlc_next");
+        // The actions are the agent verbs and refreeze, which only asks for the prompt.
+        let mut actions = AGENT_VERBS.to_vec();
+        actions.push(MCP_REFREEZE);
         assert_eq!(
             tools[0][INPUT_SCHEMA]["properties"]["action"]["enum"],
-            json!(AGENT_VERBS)
+            json!(actions)
         );
         let other = answer(
             &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"approve","arguments":{}}}),
