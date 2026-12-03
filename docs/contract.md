@@ -7923,8 +7923,11 @@ For every step, another session's turn end and a change of open step also end th
 
 While the dispatch is outstanding, a turn end of the holder adds no try and spends no reminder:
 
-- The first such turn end nudges with `A subagent you dispatched is still working; wait for it, then call done.`
-- Later turn ends stay silent. So a harness that answers a nudge with a new turn does not loop.
+- The first such turn end nudges with `A subagent you dispatched is still working. To wait for it, end your turn now:
+  this hook lets the next turn end pass, and the subagent's return wakes you. Do not poll it with a shell loop. When it
+  returns, call done.`
+- Later turn ends stay silent. So a harness that answers a nudge with a new turn does not loop, and ending the turn is
+  the agent's way to wait. The guard does not need to allow a polling loop for it.
 - The reply carries `wakeAfterMs`: the time left until the 30-minute limit, plus one second. A scheduled wake before
   the limit stays silent and sets the timer again.
 
@@ -10886,7 +10889,13 @@ it still names its own child session. The `tool-before.*-agent-verb-*` vectors p
 
 - A narrow step, or a step with frozen files, denies it. The denial says "`git fetch` writes refs and `FETCH_HEAD`
   under `.git`", and names the step's write limit.
-- The next action asks the owner to run `git fetch` in their terminal.
+- The guard allows no form of `git fetch`, also not a plain one. A fetch can run repository hooks and the remote
+  helper that the remote's URL names. The refspecs in the repository config can write local branches or `refs/adlc/`,
+  with no word on the command line.
+- The next action names the refs that are already in the clone, such as `origin/main`, and the read commands `git log`,
+  `git show` and `git diff`. When `start` can read origin, it refuses a stale run base (§9.3, "A stale default branch at
+  `start`"). The next action then asks the owner to run `git fetch` in their terminal when newer commits are needed.
+  `GIT_FETCH_NEXT` in [decide.rs](../crates/adlc-paths/src/decide.rs) holds the text.
 - In `questions` and `plan-approval`, the denial of "Planning steps" comes first.
 - A fetch into `refs/adlc/` gets the signing denial.
 - The `tool-before.git-fetch-*` vectors pin this rule.
@@ -11086,12 +11095,22 @@ The guard allows the call only when all of these hold:
     planner. The agent gets no packet from the prompt, so it can resume its planner before it calls `next`;
 - when a planner already runs for that offer, `<caller>:<to>` is that planner.
 
-The message text still passes the scan of "Signing actions in messages". Any other `SendMessage` call keeps the rule
-of "Message tools", and stays denied in these steps. In other steps, `SendMessage` keeps the rule for unmapped tools.
+The message text still passes the scan of "Signing actions in messages". In other steps, `SendMessage` keeps the rule
+for unmapped tools.
 
-A call that has the resume form, but fails a rule above, gets the step's denial. Its reason starts with
-``SendMessage cannot resume `<to>` here:`` and names the first rule that fails, such as a run that waits for the
-owner, a packet that does not dispatch the planner, or an agent that this session did not start.
+The arguments may also hold `notify_when_idle` set to `false`. It asks for no notice, so it changes nothing.
+
+Every other `SendMessage` call in these steps gets the step's denial. Its reason starts with
+``SendMessage cannot resume `<to>` here:`` and names the first rule that fails. Examples:
+
+- an argument other than `to`, `message` and `summary`, or one that is not text;
+- no `message`, or no `to`. Without `to`, the reason says ``SendMessage cannot resume an agent here:``;
+- a `to` that is not an agent id, such as a name with a ` [ref]` or a session;
+- a run that waits for the owner, a packet that does not dispatch the planner, or an agent that this session did not
+  start.
+
+The next action says how to resume the planner: `to` is the agent id from the planner's dispatch result, not its name.
+A message that holds a signing action keeps the denial of "Signing actions in messages".
 
 The `tool-before.*-send-message-own-agent-*` vectors pin these rules. Their context field `ownAgents` lists the agent
 ids that the core would find. The `tool-before.*-send-message-resume-planner-*` vectors pin that the same resume is
