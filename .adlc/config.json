@@ -74,7 +74,8 @@
     "emailDomain": "mentimeter.com"
   },
   "humanGates": {
-    "promptApproval": "allowed"
+    "promptApproval": "allowed",
+    "promptRefreeze": "allowed"
   },
   "models": {
     "strengths": {
