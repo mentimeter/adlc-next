@@ -10967,6 +10967,8 @@ early. The agent then does not spend a try on a change that `done` refuses.
   - Without the base text, the guard cannot prove an append, and it denies the write.
 - This rule never denies a restore. A restore puts back the file's committed text, so `done` sees no change that
   `HEAD` does not already hold. The other guard rules still apply.
+  - A restore to `HEAD` can bring back a change to a base test that is already committed. `done` still refuses that
+    change.
   - A `write`, `edit` or `multiedit` whose result equals the base text, the `HEAD` text or the worktree text passes.
   - A shell command passes when it is one of these exact lines, run in the repository root:
     `git checkout <rev> -- <path>...`, `git restore --source=<rev> [--staged] [--worktree] [--] <path>...` (or
