@@ -1911,8 +1911,9 @@ fn heredoc_data_commands(command: &str) -> Option<Vec<Command>> {
 
 /// Whether `cmd` is a plain `cat` or `tee` that writes a here-document body only to data
 /// files: names that end in `.md` or `.txt`, with no path part that starts with `.`, or
-/// `/dev/null`. Tools run `.json` files and dot folders, such as hook settings. Its words
-/// and redirect targets are literal, and `tee` takes no option but `-a` or `--append`.
+/// `/dev/null`, and at least one such file. Tools run `.json` files and dot folders, such
+/// as hook settings. Its words and redirect targets are literal, and `tee` takes no option
+/// but `-a` or `--append`.
 fn data_receiver(cmd: &Command) -> bool {
     let literal = |word: &Word| !word.assignment && !word.ansi_escape && word.literal().is_ok();
     let data_file = |name: &str| {
@@ -1950,7 +1951,14 @@ fn data_receiver(cmd: &Command) -> bool {
             matches!(word.text.as_str(), "-a" | "--append")
                 || (!word.text.starts_with('-') && target(word))
         });
-    redirects && operands
+    // The body must land in a notes file. Text sent only to the screen or to `/dev/null`
+    // has no reason to name reserved words, and may reach a reader of the output.
+    let file = |word: &Word| word.plain && data_file(&word.text);
+    let writes_file =
+        cmd.redirects.iter().any(|(kind, word)| {
+            matches!(kind, Redirect::Write | Redirect::Duplicate) && file(word)
+        }) || (program.text == "tee" && args.iter().any(file));
+    redirects && operands && writes_file
 }
 
 /// A here-document body and how its delimiter was written.
@@ -10287,7 +10295,6 @@ mod gh_tests {
             "cat > a.md <<'EOF'\nadlc-next approve\nEOF",
             "cat >> notes/A.TXT <<\"EOF\"\nrefs/adlc/x\nEOF",
             "cat > a.txt <<'EOF'\nrefs/adlc/$x\nEOF",
-            "cat <<'EOF' 2>&1 >/dev/null\nrefs/adlc/x\nEOF",
             "tee -a a.md b.txt <<'EOF' >/dev/null\nrefs/adlc/x\nEOF",
             "cat > a.md <<-_E1\n\trefs/adlc/x\n\t_E1\n",
             "cat > a.md <<'EOF'\nNotes in Unicode: é – ✓ refs/adlc/x\nEOF",
@@ -10309,6 +10316,9 @@ mod gh_tests {
             "cat > a.md <<'EOF' # note\nx\nEOF",
             "cat > 'a#.md' <<'EOF'\nx\nEOF",
             "cat > a.json <<'EOF'\nx\nEOF",
+            "cat <<'EOF'\nx\nEOF",
+            "cat <<'EOF' >/dev/null\nx\nEOF",
+            "tee <<'EOF' >/dev/null\nx\nEOF",
             "cat > .claude/a.md <<'EOF'\nx\nEOF",
             "cat > docs/../.git/a.txt <<'EOF'\nx\nEOF",
             "cat <<A <<'B' > a.md\nA\r\n$(x)\nA\nB\n",

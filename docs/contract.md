@@ -10376,7 +10376,7 @@ These verbs are not on the read-only list:
   - each here-document goes to a plain `cat` or `tee`, with literal words and redirect targets, and no assignment
     or wrapper;
   - that command writes only data files: names that end in `.md` or `.txt`, with no path part that starts with
-    `.`, or `/dev/null`. Tools run what `.json` files and dot folders name, such as hooks. `tee` takes no option but
+    `.`, or `/dev/null`. It writes at least one such file, so the body does not only go to the screen. Tools run what `.json` files and dot folders name, such as hooks. `tee` takes no option but
     `-a` or `--append`;
   - the line has exactly one here-document and no carriage return. Bash compares a delimiter line with its carriage
     return;
