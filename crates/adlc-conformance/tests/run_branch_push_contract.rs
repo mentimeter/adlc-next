@@ -35,6 +35,7 @@ fn contract_states_the_run_branch_push() {
             "The agent never pushes (§8). So the core pushes the run branch after `done`",
             "After each `done` reply of an open run, whatever its result: a pass, a refusal or a wait. Eval runs do not push.",
             "`\"cloud\"`, the default, pushes only in a Claude Code cloud session (§8). `true` pushes in every session. `false` never pushes.",
+            "The core finds a cloud session from environment values, which any process can set. So the check only decides whether the core pushes. No check, statement or gate treats it as proof of where the run took place.",
             "HEAD differs from the last head that the core pushed.",
             "One spec, `<HEAD>:refs/heads/<run branch>`, to every push URL of origin, in either publication namespace. No other ref, no `+` spec and no force.",
             "When origin's run branch is not in HEAD's history, the core pushes nothing. It never replaces origin's branch.",

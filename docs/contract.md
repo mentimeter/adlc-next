@@ -11611,6 +11611,9 @@ container is reclaimed.
   not push. Other verbs and the turn end do not push.
 - **Setting.** `publication.pushRunBranch` (§12) chooses the sessions. `"cloud"`, the default, pushes only in a
   Claude Code cloud session (§8). `true` pushes in every session. `false` never pushes.
+- **The cloud check is not proof.** The core finds a cloud session from environment values, which any process can
+  set. So the check only decides whether the core pushes. No check, statement or gate treats it as proof of where the
+  run took place.
 - **Which head.** The core pushes only when origin exists, HEAD is on the run branch, and HEAD differs from the last
   head that the core pushed. So it pushes at most once for each new head.
 - **What.** One spec, `<HEAD>:refs/heads/<run branch>`, to every push URL of origin, in either publication namespace.
