@@ -256,10 +256,34 @@ pub fn mcp_line(
     })
 }
 
+/// Whether a `Monitor` input is its shell form: a `command` string and no other source.
+/// That form runs the command in the same shell as `Bash`, so the guard reads it as `Bash`.
+/// Any other form keeps the name `Monitor`; the guard reads the WebSocket form as a read and
+/// every other form as a call it cannot read.
+fn monitor_command(tool: &str, input: &Value) -> bool {
+    tool == "Monitor"
+        && input.as_object().is_some_and(|object| {
+            object.get("command").is_some_and(Value::is_string)
+                && object.iter().all(|(key, value)| match key.as_str() {
+                    "command" => true,
+                    "description" => value.is_string(),
+                    "timeout_ms" => value.is_number(),
+                    _ => false,
+                })
+        })
+}
+
 /// Maps a Claude Code tool call to the tool names and argument names that the guard reads.
 /// A tool without a mapping keeps its name and arguments, so the guard reads them by
 /// argument names.
 pub fn tool_call(tool: &str, input: &Value) -> (String, Value) {
+    if monitor_command(tool, input) {
+        return ("bash".to_string(), input.clone());
+    }
+    // A subagent in its own worktree or machine writes outside this worktree's guard.
+    if matches!(tool, "Task" | "Agent") && input.get("isolation").is_some() {
+        return (tool.to_string(), input.clone());
+    }
     let name = match tool {
         "Read" => "read",
         "Write" => "write",
@@ -811,7 +835,7 @@ pub fn guard_call(input: &Value) -> Result<(String, Value), (String, String)> {
             format!("Call the {MCP_TOOL} tool."),
         ));
     }
-    if tool == "Bash"
+    if (tool == "Bash" || monitor_command(tool, tool_input))
         && let Some(command) = tool_input["command"].as_str()
     {
         if let Some(verb) = agent_verb(command, &session, subagent) {
@@ -1513,6 +1537,30 @@ mod tests {
             ),
             ("Task", json!({"prompt":"p"}), "task", json!({"prompt":"p"})),
             (
+                "Agent",
+                json!({"prompt":"p","isolation":"worktree"}),
+                "Agent",
+                json!({"prompt":"p","isolation":"worktree"}),
+            ),
+            (
+                "Monitor",
+                json!({"command":"tail -f a.log","description":"d","timeout_ms":1000}),
+                "bash",
+                json!({"command":"tail -f a.log","description":"d","timeout_ms":1000}),
+            ),
+            (
+                "Monitor",
+                json!({"ws":{"url":"wss://example.test/s"},"description":"d","timeout_ms":1000}),
+                "Monitor",
+                json!({"ws":{"url":"wss://example.test/s"},"description":"d","timeout_ms":1000}),
+            ),
+            (
+                "Monitor",
+                json!({"command":"ls","ws":{"url":"wss://example.test/s"},"description":"d"}),
+                "Monitor",
+                json!({"command":"ls","ws":{"url":"wss://example.test/s"},"description":"d"}),
+            ),
+            (
                 "mcp__x__write_file",
                 json!({"path":"a"}),
                 "mcp__x__write_file",
@@ -1643,7 +1691,11 @@ mod tests {
 
     #[test]
     fn the_cwd_vectors_hold_without_the_binary() {
-        let vectors = include_str!("../../../conformance/vectors/adapter/claude-code-cwd.jsonl");
+        let vectors = [
+            include_str!("../../../conformance/vectors/adapter/claude-code-cwd.jsonl"),
+            include_str!("../../../conformance/vectors/adapter/claude-code-tools.jsonl"),
+        ]
+        .concat();
         let mut input = String::new();
         let mut expected = Vec::new();
         for line in vectors.lines().filter(|line| !line.trim().is_empty()) {

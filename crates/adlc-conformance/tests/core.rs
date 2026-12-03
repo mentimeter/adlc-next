@@ -660,6 +660,20 @@ fn adapter_claude_code_cwd() {
     );
 }
 
+#[test]
+fn adapter_claude_code_tools() {
+    let Some(bin) = core::bin_or_skip("adapter_claude_code_tools") else {
+        return;
+    };
+    run_area(
+        &bin,
+        "tool-before",
+        "adapter/claude-code-tools.jsonl",
+        &["expect"],
+        tool_before_check,
+    );
+}
+
 fn tool_before_check(case: &Case, reply: &Value) -> Option<String> {
     let want = case.get("expect")["decision"].as_str().unwrap_or("");
     if reply["decision"].as_str() != Some(want) {

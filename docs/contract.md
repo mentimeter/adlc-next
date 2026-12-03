@@ -9705,10 +9705,17 @@ Before the check, the core maps Claude Code tools to the tool names of "How `too
 | `LS` | `list` |
 | `NotebookEdit` | `edit` |
 | `WebFetch`, `WebSearch`, `TodoWrite`, `Skill` | The same name in lower case |
-| `Task`, `Agent` | `task` |
+| `Task`, `Agent` | `task`, when the input has no `isolation` |
 | `AskUserQuestion` | `question` |
+| `Monitor` with a `command` | `bash` |
 
 - `file_path` and `notebook_path` become `filePath`. Other argument names stay.
+- `Monitor` runs its `command` in the same shell as `Bash`. So the core reads it exactly as a `Bash` call with that
+  command: the agent verb rules, the `cwd` rules and the step rules all apply. This holds only when the input has a
+  `command` text, an optional `description` text and an optional `timeout_ms` number, and nothing else.
+- `Monitor` with only a `ws` source runs no command. It is a harness read tool ("Harness read tools"). Any other
+  `Monitor` form, and `Task` or `Agent` with `isolation`, keep their names. The guard reads them as tools that run what
+  it cannot read ("Tools that run what the guard cannot read").
 - A tool not in the table keeps its name and arguments. The guard reads it as an unmapped tool (see "How
   `tool-before` reads a call").
 
@@ -10100,7 +10107,16 @@ guard reads its path-like values as write targets and judges them by the normal 
   - is `.` or `..`, or starts with `./` or `../`;
   - names a file or folder that exists in the repository, or a path whose parent folder below the root exists.
 - `content`, `contents`, `old_string` and `new_string` hold file text, not paths. The guard does not read them.
-- An unmapped tool writes nothing only when its arguments hold no path-like value.
+- A command key is an argument name such as `command`, `commands`, `cmd`, `cmdline`, `script`, `code`, `program`,
+  `exec`, `executable`, `shell`, `bash`, `sh`, `powershell`, `pwsh` or `argv` (`EXEC_KEYS` in
+  [tools.rs](../crates/adlc-paths/src/tools.rs)). The guard compares names as for path keys and reads them at any
+  depth.
+- A string under a command key that is not empty or blank makes the call a command whose writes the guard cannot
+  read. The guard never guesses that such a call only reads. Its path-like values pass the normal rules first. Then a
+  step with frozen files or a narrow `mayWrite` denies the call.
+- An OpenCode read-only session call or catalog lookup ("Session discovery in planning steps") is the one exception.
+  The guard proves that its `code` runs nothing else, in every step.
+- An unmapped tool writes nothing only when its arguments hold no path-like value and no command.
 - Arguments nested more than 8 levels deep, or with more than 1,024 strings, deny the call.
 - Tools on the read list of the map stay reads. The eval-folder check applies to every tool.
 
@@ -11110,6 +11126,7 @@ and its queue of notifications. The guard knows these tools from an exact list f
 |---|---|---|
 | `claude-code` | `ToolSearch` | `query` (text) and, optionally, `max_results` (a whole number), and nothing else |
 | `claude-code` | `ReadNotifications` | None |
+| `claude-code` | `Monitor` | `ws` (an object with a `url` text and, optionally, `protocols`, a list of text) and, optionally, `description` (text) and `timeout_ms` (a number), and nothing else |
 | `opencode` | None | |
 
 - A name matches only under its own harness, exactly, in the same letter case.
@@ -11119,6 +11136,28 @@ and its queue of notifications. The guard knows these tools from an exact list f
 - The signing scan of command-like arguments still applies.
 - Other harness tools are not on the list. Examples are Claude Code's `ListAgents`, `TaskList` and `CronCreate`.
 - The `tool-before.*-harness-read-*` vectors pin these rules.
+
+#### Tools that run what the guard cannot read
+
+Some harness tools run a command, start a process or write files in a form that the guard cannot read. The guard knows
+these tools from an exact list for each harness, `OPAQUE_TOOLS` in [tools.rs](../crates/adlc-paths/src/tools.rs).
+
+| Harness | Tool | Why the guard cannot read it |
+|---|---|---|
+| `claude-code` | `Monitor` | A form other than the shell form or the `ws` form ("The Claude Code adapter") |
+| `claude-code` | `PowerShell` | The guard reads shell commands as bash, not as PowerShell |
+| `claude-code` | `EnterWorktree`, `ExitWorktree` | They create or remove a worktree under `.claude/worktrees` and `.git` |
+| `claude-code` | `Task`, `Agent` | Only with `isolation`: the subagent writes in another worktree or machine |
+| `claude-code` | `Workflow`, `REPL` | They run a script or code |
+| `opencode` | None | |
+
+- A name matches only under its own harness, exactly, in the same letter case.
+- The guard reads the call as a command whose writes it cannot read. Its path-like values are still write targets and
+  pass the normal rules first.
+- So a step with frozen files or a narrow `mayWrite` denies the call, such as `plan`. Other steps allow it, as they
+  allow an unknown shell command.
+- The signing scan of command-like arguments still applies.
+- The [claude-code-tools vectors](../conformance/vectors/adapter/claude-code-tools.jsonl) pin these rules.
 
 #### Session discovery in planning steps
 
