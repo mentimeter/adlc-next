@@ -90,6 +90,9 @@ pub struct Engine {
     cloud_session: bool,
     title_certificates: session_titles::CertificateMemo,
     machine_lock_dir: PathBuf,
+    /// False in a core that a command of another core's check started. That
+    /// core already holds the machine-wide lock, so a wait here would deadlock.
+    machine_lock: bool,
 }
 
 fn record_dispatch(dir: &Path, st: &RunState, reply: &Value) -> Result<(), Refusal> {
@@ -399,6 +402,7 @@ impl Engine {
             title_certificates: Default::default(),
             // scratch: allow: production code; the shared machine-wide lock folder.
             machine_lock_dir: std::env::temp_dir(),
+            machine_lock: !crate::machine_lock::inherited(),
         }
     }
 
@@ -406,6 +410,7 @@ impl Engine {
     #[cfg(test)]
     pub(crate) fn with_machine_lock_dir(mut self, dir: PathBuf) -> Self {
         self.machine_lock_dir = dir;
+        self.machine_lock = true;
         self
     }
 
@@ -2824,7 +2829,8 @@ impl Engine {
         };
         // Heavy steps share a machine-wide lock. A busy lock sends the one work
         // frame with the wait cap and says what the run may wait for.
-        let mut machine_lock = crate::machine_lock::heavy(open.id).then(|| {
+        let heavy = crate::machine_lock::heavy(open.id) && self.machine_lock;
+        let mut machine_lock = heavy.then(|| {
             crate::machine_lock::Slot::try_take(
                 &self.machine_lock_dir,
                 &crate::machine_lock::holder(&run, open.id),

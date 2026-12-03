@@ -1945,6 +1945,25 @@ This repository's core tests use the marker in
 `ssh-keygen` through its trusted lookup, which skips every PATH folder inside a checkout. So a fake one there never
 runs. The helper refuses to write one there and names `support::tool_dir`, a folder outside every checkout.
 
+#### Tests that timed out
+
+A test can fail because it waited for its own time limit, not because behavior is missing. Such a failure is not proof.
+The core finds these tests in the output of Rust's test harness, libtest.
+
+- A **timed-out test** is a test that libtest names in a line `test <name> has been running for over 60 seconds`, and
+  that it then reports as `test <name> ... FAILED`. A slow test that passes does not count.
+- The core looks for timed-out tests in the same failing test runs as for the fixture marker above. It reads the
+  output tail and the log.
+- When it finds one, the core refuses the step with cause `test-timed-out` and freezes nothing. The refusal names the
+  timed-out tests, at most 20. It counts as a try.
+- This only refuses. It never makes a step pass. A test command that the core stops at its own time limit is not proof
+  either.
+- The [test-timeout vectors](../conformance/vectors/test-first/test-timeout.jsonl) pin which lines count.
+
+The pinning tests are `test_first_refuses_tests_that_timed_out_without_freezing` in
+[`steps.rs`](../crates/adlc-packs/tests/steps.rs) and `a_test_that_timed_out_in_run_b_is_not_proof` in
+[`base_proof.rs`](../crates/adlc-packs/tests/base_proof.rs).
+
 #### Freezing
 
 `test-first` freezes the whole ticket, the tests, the test data ([test data files](#test-data-files)) and the
@@ -15663,6 +15682,11 @@ config (§7.5). No repository strength or effort override applies to it.
   - The lock is best effort. When the core cannot open or take the lock file, it prints a warning and runs the
     check without the lock. `doctor` prints a `machine-lock: warning` line when it cannot open the lock files.
   - The lock is released when the check ends, before a judge reads the diff.
+  - Every command that the core starts gets the environment variable `ADLC_NEXT_MACHINE_LOCK=held`. A core that
+    starts with this value takes no machine-wide lock: it runs inside the check of the core that holds it. So a test
+    that drives `adlc-next` itself does not wait for the lock of the core that runs the test. The pinning test is
+    `a_serve_driven_check_does_not_deadlock_on_the_machine_lock` in
+    [`build_steps.rs`](../crates/adlc-core/tests/build_steps.rs).
 
 #### The run's writer
 
