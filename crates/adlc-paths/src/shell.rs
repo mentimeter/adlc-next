@@ -1839,8 +1839,8 @@ fn unreadable_code(text: &str) -> Option<Vec<Command>> {
 ///
 /// - the line is one command with at least one here-document. Its delimiter is `NAME`,
 ///   `'NAME'` or `"NAME"`, so this reading and bash end the body at the same line;
-/// - outside the bodies, the line has no reserved text, no `$(…)`, no backtick and no
-///   process substitution;
+/// - outside the bodies, the line has no reserved text, no `$(…)`, no backtick, no process
+///   substitution, no `#` and no internal `__ADLC_` word;
 /// - each body has a quoted delimiter, such as `<<'EOF'`, or holds no `$`, backtick or
 ///   backslash, so the shell expands nothing in it;
 /// - each here-document goes to a plain `cat` or `tee` that writes only data files, as
@@ -1848,6 +1848,13 @@ fn unreadable_code(text: &str) -> Option<Vec<Command>> {
 /// - the command is not in a pipe, so no output reaches another program.
 fn heredoc_data_commands(command: &str) -> Option<Vec<Command>> {
     let (view, bodies) = opaque_view(command)?;
+    // The view without the here-document marks that `opaque_view` inserted. A `#` may start
+    // a comment that bash skips but `opaque_view` does not, and a typed internal word could
+    // pose as an inserted mark. Both deny.
+    let outside = view.replace(&format!(" <<< '{HEREDOC_WORD}' "), " ");
+    if outside.contains('#') || outside.contains("__ADLC_") || command.contains("__ADLC_") {
+        return None;
+    }
     if bodies.is_empty()
         || view.contains(HIDDEN_WORD)
         || view.contains(PROCESS_PATH)
@@ -10281,6 +10288,10 @@ mod gh_tests {
             "cat > a.md <<'E'OF\nx\nEOF",
             "cat > a.md <<1EOF\nx\n1EOF",
             "cat() { sh; }; cat <<'EOF'\nx\nEOF",
+            "cat <<< __ADLC_HEREDOC >a.md #<<'EOF'\nx\n(\nEOF",
+            "cat <__ADLC_HEREDOC #<<'EOF'\nx\n`\nEOF",
+            "cat > a.md <<'EOF' # note\nx\nEOF",
+            "cat > 'a#.md' <<'EOF'\nx\nEOF",
             "cat > a <<'EOF'\nx\nEOF",
             "cat > a.sh <<'EOF'\nx\nEOF",
             "cat > .md <<'EOF'\nx\nEOF",

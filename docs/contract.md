@@ -10378,7 +10378,8 @@ These verbs are not on the read-only list:
   - that command writes only data files: names that end in `.md`, `.txt` or `.json`, or `/dev/null`. `tee` takes
     no option but `-a` or `--append`;
   - the command is not in a pipe, so the body reaches no other program;
-  - outside the bodies, the line has no reserved text, no `$(…)`, no backtick and no process substitution;
+  - outside the bodies, the line has no reserved text, no `$(…)`, no backtick, no process substitution and no
+    `#`. A `#` can start a comment, and `<<` in a comment starts no here-document;
   - the line is the top-level command, not code inside a shell's `-c`.
 
   A line that writes a file from the body and then runs it has a second command, so it stays denied. The written
