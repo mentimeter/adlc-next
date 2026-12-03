@@ -12,6 +12,9 @@
 //! - `$NAME`, `${NAME}` and `$(LIST)` in words, also inside double quotes;
 //! - read redirects, descriptor copies, and writes to the discard files.
 //!
+//! In the build steps, [`proven_in_build`] also accepts `which`, a bare `env`
+//! and `( LIST )` subshells (contract section 8, "Read-only forms in build steps").
+//!
 //! The proof never names paths. A line that it accepts writes nothing, so the
 //! caller treats it as a read.
 
@@ -64,17 +67,29 @@ const SPECIAL_NAMES: &[&str] = &[
 /// True when the proof shows that `command` only runs read-only programs and
 /// writes no file.
 pub(crate) fn proven(command: &str) -> bool {
-    proof(command).is_some()
+    proof(command, false).is_some()
 }
 
 /// True when the proof holds and the line assigns no variable: no assignment
 /// and no `for` loop. The planning steps accept only such lines.
 pub(crate) fn proven_without_assignments(command: &str) -> bool {
-    proof(command).is_some_and(|assigned| !assigned)
+    proof(command, false).is_some_and(|assigned| !assigned)
 }
 
-/// Whether the line assigned a variable, when the proof holds.
-fn proof(command: &str) -> Option<bool> {
+/// [`proven`], with the build forms too: `which`, a bare `env` and `( LIST )`
+/// subshells whose commands the proof accepts.
+pub(crate) fn proven_in_build(command: &str) -> bool {
+    proof(command, true).is_some()
+}
+
+/// [`proven_in_build`] for a line that assigns no variable, also not inside a subshell.
+pub(crate) fn proven_in_build_without_assignments(command: &str) -> bool {
+    proof(command, true).is_some_and(|assigned| !assigned)
+}
+
+/// Whether the line assigned a variable, when the proof holds. `build` allows the
+/// build forms.
+fn proof(command: &str, build: bool) -> Option<bool> {
     if command.trim().is_empty()
         || command.contains(['\0', '\r'])
         || crate::broad::has_glob_markers(command)
@@ -87,6 +102,7 @@ fn proof(command: &str) -> Option<bool> {
         depth: 0,
         pending: None,
         assigned: false,
+        build,
     };
     parser.list(Stop::End).ok().map(|()| parser.assigned)
 }
@@ -137,7 +153,9 @@ enum Token {
     /// `|` or `|&`.
     Pipe,
     Redirect(Redirect),
-    /// The `)` that closes a substitution.
+    /// The `(` that opens a subshell. Only the build forms accept it.
+    Open,
+    /// The `)` that closes a substitution or a subshell.
     Close,
     End,
 }
@@ -159,6 +177,8 @@ struct Parser {
     pending: Option<Token>,
     /// The line assigned a variable or ran a `for` loop.
     assigned: bool,
+    /// The build forms are allowed.
+    build: bool,
 }
 
 impl Parser {
@@ -176,6 +196,15 @@ impl Parser {
         let found = self.peek_char() == Some(c);
         self.at += usize::from(found);
         found
+    }
+
+    /// Whether the next character is `(`, after any line continuations.
+    fn paren_follows(&self) -> bool {
+        let mut at = self.at;
+        while self.chars.get(at) == Some(&'\\') && self.chars.get(at + 1) == Some(&'\n') {
+            at += 2;
+        }
+        self.chars.get(at) == Some(&'(')
     }
 
     fn push_back(&mut self, token: Token) {
@@ -226,6 +255,7 @@ impl Parser {
     fn command(&mut self) -> Proof<()> {
         match self.token()? {
             Token::Word(word) if word.keyword("for") => self.for_loop(),
+            Token::Open => self.subshell(),
             token => {
                 self.push_back(token);
                 self.simple()
@@ -263,6 +293,17 @@ impl Parser {
             }
         }
         self.list(Stop::Done)?;
+        self.depth -= 1;
+        Ok(())
+    }
+
+    /// `( LIST )`, only with the build forms. A redirect after the `)` is refused.
+    fn subshell(&mut self) -> Proof<()> {
+        if !self.build {
+            return Err(());
+        }
+        self.nest()?;
+        self.list(Stop::Close)?;
         self.depth -= 1;
         Ok(())
     }
@@ -305,6 +346,7 @@ impl Parser {
             }
             // Assignments before a program reach its environment.
             Some(_) if assignments > 0 => Err(()),
+            Some((program, args)) if self.build && build_read(program, args) => Ok(()),
             Some((program, args)) => read_only_program(program, args),
         }
     }
@@ -338,7 +380,16 @@ impl Parser {
                 Ok(Token::Newline)
             }
             // A comment could hide text from this reader; refuse it.
-            '#' | '(' | '`' => Err(()),
+            '#' | '`' => Err(()),
+            '(' => {
+                self.at += 1;
+                // `((` is arithmetic, which can assign variables and run code. Bash
+                // removes a line continuation before it reads `((`.
+                if !self.build || self.paren_follows() {
+                    return Err(());
+                }
+                Ok(Token::Open)
+            }
             ')' => {
                 self.at += 1;
                 Ok(Token::Close)
@@ -526,8 +577,9 @@ impl Parser {
         match self.peek_char() {
             Some('(') => {
                 self.at += 1;
-                if self.peek_char() == Some('(') {
-                    // Arithmetic can assign variables.
+                // Arithmetic can assign variables and run code. Bash removes a line
+                // continuation before it reads `$((`.
+                if self.paren_follows() {
                     return Err(());
                 }
                 self.nest()?;
@@ -571,6 +623,9 @@ impl Parser {
                 word.text.push(c);
                 Ok(())
             }
+            // `$[…]` is the old bash arithmetic form, which can run code that a
+            // variable holds.
+            Some('[') => Err(()),
             // `$'…'` and `$"…"` decode text in ways this reader does not.
             Some('\'' | '"') => Err(()),
             _ => Ok(()),
@@ -611,6 +666,21 @@ fn safe_redirect(kind: Redirect, target: &Word) -> bool {
                         || (!target.text.is_empty()
                             && target.text.bytes().all(|b| b.is_ascii_digit()))))
         }
+    }
+}
+
+/// `which` with literal words, or `env` with no word but `-0` or `--null`. Both print
+/// and run no other program.
+fn build_read(program: &Word, args: &[Word]) -> bool {
+    if !(program.plain && program.literal()) {
+        return false;
+    }
+    match program.text.as_str() {
+        "which" => args.iter().all(Word::literal),
+        "env" => args
+            .iter()
+            .all(|word| word.literal() && matches!(word.text.as_str(), "-0" | "--null")),
+        _ => false,
     }
 }
 
@@ -692,6 +762,8 @@ mod tests {
             "printf -v PATH %s /tmp",
             "printf $(echo -v) PATH x",
             "echo $((x=1))",
+            "echo $(\\\n(x=1))",
+            "echo $[x]",
             "echo ${x:=1}",
             "echo `ls`",
             "echo $'\\x41'",
@@ -751,6 +823,56 @@ mod tests {
         ] {
             assert!(!proven_without_assignments(command), "{command}");
         }
+    }
+
+    #[test]
+    fn build_forms_need_the_build_proof() {
+        use super::{proven_in_build, proven_in_build_without_assignments};
+        for command in [
+            "which cargo",
+            "which -a jq python3 2>/dev/null",
+            "env",
+            "env | grep -i proxy",
+            "env -0 | head -c 100",
+            "(ls; cat a)",
+            "(ls src && wc -l a) | head",
+            "( cat a; ( echo x ) )",
+            "which cargo; env | grep PATH; (ls)",
+        ] {
+            assert!(proven_in_build(command), "{command}");
+            assert!(proven_in_build_without_assignments(command), "{command}");
+            assert!(!proven(command), "{command}");
+        }
+        for command in [
+            "env cargo test",
+            "env -i ls",
+            "env A=1",
+            "env -u HOME",
+            "env -S 'ls'",
+            "env $(echo ls)",
+            "which $(echo x)",
+            "(echo x > src/a.rs)",
+            "(ls) > out.txt",
+            "(cd src && ls)",
+            "(rm a)",
+            "((x=1))",
+            "(\\\n(ls))",
+            "(\\\n\\\n(ls ,x=1))",
+            "ls='a[$(touch p)]'; (\\\n(ls))",
+            "ls='a[$(touch p)]'; cat $(\\\n(ls))",
+            "ls='a[$(touch p)]'; echo $[ls]",
+            "(ls",
+            "ls)",
+            "(ls)x",
+            "ls (x)",
+            "(ls) &",
+            "(adlc-next approve)",
+            "command -v cargo",
+        ] {
+            assert!(!proven_in_build(command), "{command}");
+        }
+        assert!(proven_in_build("(x=1; echo $x)"));
+        assert!(!proven_in_build_without_assignments("(x=1; echo $x)"));
     }
 
     #[test]

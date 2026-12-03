@@ -387,11 +387,17 @@ pub(crate) fn decide_guarded(
         // A read part writes nothing, not even through a redirect: a written file could
         // change what a later part's decision reads, such as a Python module at the root.
         let writes_nothing = !crate::shell::has_write_redirect(part);
+        // In the build steps, a read part may also be a build form of the read proof
+        // or `cargo fmt --check` (contract section 8, "Read-only forms in build steps").
+        let build_read = runs_unlisted_programs(&ctx.step)
+            && (crate::read_only::proven_in_build_without_assignments(part)
+                || crate::shell::cargo_fmt_check(part));
         let kind = crate::shell::planning_commit(part).is_some()
             || (writes_nothing
                 && (crate::shell::read_only_programs(part)
                     || crate::read_only::proven_without_assignments(part)
-                    || bare_json_tool_read(ctx, &part_args)));
+                    || bare_json_tool_read(ctx, &part_args)
+                    || build_read));
         kind && decide_line(
             ctx,
             listed,
@@ -624,7 +630,27 @@ fn decide_line(
                     .into(),
             );
         }
-        return deny(format!("Step `{}` allows only listed read-only shell programs at the repository root, without environment assignments.", ctx.step), "Use read, write, edit or apply_patch for the plan files, or a listed read-only command such as cat, from the repository root without assignments.".into());
+        let reason = format!(
+            "Step `{}` allows only listed read-only shell programs at the repository root, without environment assignments.",
+            ctx.step
+        );
+        // A refused shell write to a file the step may write names the file tools
+        // (contract section 8, "File tools for a refused shell write").
+        if let Some(path) = writable_path_named(ctx, args["command"].as_str().unwrap_or("")) {
+            return deny(
+                reason,
+                format!(
+                    "To change `{path}`, use {}; in this step the shell only reads. To read it, use {} or a listed read-only command such as cat, from the repository root without assignments.",
+                    file_tools(&ctx.harness),
+                    if ctx.harness == "claude-code" {
+                        "Read"
+                    } else {
+                        "read"
+                    }
+                ),
+            );
+        }
+        return deny(reason, "Use read, write, edit or apply_patch for the plan files, or a listed read-only command such as cat, from the repository root without assignments.".into());
     }
     let pull_request = (ctx.step == "pull-request").then_some(shell::PullRequest { number });
     let mut access = crate::tools::classify_for_step(
@@ -639,9 +665,10 @@ fn decide_line(
     if matches!(access, Access::Unknown { .. })
         && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && root_workdir(&ctx.root, args)
-        && args["command"]
-            .as_str()
-            .is_some_and(crate::read_only::proven)
+        && args["command"].as_str().is_some_and(|command| {
+            crate::read_only::proven(command)
+                || (runs_unlisted_programs(&ctx.step) && crate::read_only::proven_in_build(command))
+        })
     {
         access = Access::Read;
     }
@@ -1961,14 +1988,123 @@ fn decide_unknown(
                 .into(),
         );
     }
+    let next = match args["command"].as_str().filter(|_| what == "shell command") {
+        Some(command) => writable_path_named(ctx, command).map(|path| {
+            format!(
+                "To change `{path}`, use {}, or a plain command that names its targets, such as `cmd > file`.",
+                file_tools(&ctx.harness)
+            )
+        }),
+        None => None,
+    };
     deny(
         format!(
             "Cannot find what this {what} writes ({why}), and step `{}` {limit}.",
             ctx.step
         ),
-        "Use write, edit or apply_patch, or a plain command that names its targets, such as `cmd > file`."
-            .into(),
+        next.unwrap_or_else(|| {
+            "Use write, edit or apply_patch, or a plain command that names its targets, such as `cmd > file`."
+                .into()
+        }),
     )
+}
+
+/// The tools of `harness` that change a file.
+fn file_tools(harness: &str) -> &'static str {
+    if harness == "claude-code" {
+        "Write or Edit"
+    } else {
+        "write, edit or apply_patch"
+    }
+}
+
+/// The last literal word of a refused shell `command` that names a file the line writes
+/// and the step may write: inside `mayWrite`, not frozen and not under `.git`. A written
+/// word is a write redirect target or an operand of a file writer, such as `mv` or
+/// `sed`. The denial names the file tools for it (contract section 8, "File tools for a
+/// refused shell write"). The words are read loosely: the guard has already refused
+/// the line, and the path only fills the next action.
+fn writable_path_named(ctx: &StepContext, command: &str) -> Option<String> {
+    let frozen = frozen_spellings(ctx, true);
+    let mut found = None;
+    for word in written_words(command) {
+        if word.starts_with('-')
+            || word.contains(['$', '`', '\\', '*', '?', '[', '{', '}', '='])
+            || word.chars().any(char::is_control)
+        {
+            continue;
+        }
+        let Ok(path) = crate::normalise::normalise(&ctx.root, None, &word) else {
+            continue;
+        };
+        if path.is_empty()
+            || path == "."
+            || !glob::any_match(&ctx.may_write, &path)
+            || glob::any_match(&frozen, &path)
+            || frozen
+                .iter()
+                .any(|pattern| holds_frozen(&ctx.root, pattern, &path))
+        {
+            continue;
+        }
+        found = Some(path);
+    }
+    found
+}
+
+/// Programs whose operands the next action of a refused shell write may name.
+const FILE_WRITERS: &[&str] = &[
+    "mv", "cp", "sed", "perl", "tee", "touch", "truncate", "install",
+];
+
+/// The words of a shell line that it may write: the target of a `>` redirect, and the
+/// operands of a [`FILE_WRITERS`] program. Quotes are removed, and the line is split at
+/// blanks and operators.
+fn written_words(command: &str) -> Vec<String> {
+    let mut written = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    // The program of the current command, and whether the last operator was `>`.
+    let mut program: Option<String> = None;
+    let mut redirect = false;
+    let mut end_word = |word: &mut String, program: &mut Option<String>, redirect: &mut bool| {
+        if word.is_empty() {
+            return;
+        }
+        let text = std::mem::take(word);
+        if *redirect {
+            *redirect = false;
+            written.push(text);
+        } else if let Some(name) = program.as_deref() {
+            if FILE_WRITERS.contains(&name) {
+                written.push(text);
+            }
+        } else {
+            *program = Some(text);
+        }
+    };
+    for c in command.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => word.push(c),
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c.is_whitespace() || ";&|<>()".contains(c) => {
+                end_word(&mut word, &mut program, &mut redirect);
+                match c {
+                    '>' => redirect = true,
+                    ';' | '&' | '|' | '(' | ')' | '\n' => {
+                        program = None;
+                        redirect = false;
+                    }
+                    '<' => redirect = false,
+                    _ => {}
+                }
+            }
+            None => word.push(c),
+        }
+    }
+    end_word(&mut word, &mut program, &mut redirect);
+    written
 }
 
 /// `a, b`, or `nothing` for an empty list.
