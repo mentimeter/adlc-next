@@ -944,3 +944,52 @@ fn an_unchanged_path_may_carry_a_note_in_parentheses() {
         ]
     );
 }
+
+#[test]
+fn an_unchanged_path_may_carry_a_note_without_parentheses() {
+    let text = "# Flag\n\n## Intent\nRemove a flag.\n\n## Done when\nIt is gone.\n\n## Out of scope\n\n---\n\n## Appendix\n### Test plan\n- Unchanged: `src/stats.rs` unit tests: They only call the helper.\n- Unchanged: `tests/a.rs` parser cases, `tests/b.rs` row cases: Same.\n- Unchanged: `tests/c.rs` unit tests\n- Unchanged: `tests/d.rs` a (b): A bare note holds no parenthesis.\n- Unchanged: `tests/e.rs` kept Unchanged: `tests/f.rs`: Another entry starts.\n### Checks\nCheck 1: `git --version`\n";
+    let spec = spec::parse(text).unwrap();
+    assert_eq!(
+        spec.unchanged_test_paths(),
+        ["src/stats.rs", "tests/a.rs", "tests/b.rs", "tests/f.rs"]
+    );
+    let unread: Vec<_> = spec
+        .unread_unchanged_lines()
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect();
+    assert_eq!(
+        unread,
+        [
+            "- Unchanged: `tests/c.rs` unit tests",
+            "- Unchanged: `tests/d.rs` a (b): A bare note holds no parenthesis.",
+            "- Unchanged: `tests/e.rs` kept Unchanged: `tests/f.rs`: Another entry starts."
+        ]
+    );
+}
+
+#[test]
+fn a_wrapped_unchanged_entry_keeps_its_files() {
+    let text = "# Flag\n\n## Intent\nRemove a flag.\n\n## Done when\nIt is gone.\n\n## Out of scope\n\n---\n\n## Appendix\n### Test plan\n- Unchanged: `tests/a.rs`,\n  `tests/b.rs` and `tests/c.rs`:\n  They only call the helper.\n- Unchanged: `tests/d.rs`\n- Test: `tests/new.rs`\n  covers the flag.\nUnchanged: `tests/e.rs`\nunit tests: Wrapped without indent.\n\n- Unchanged: `tests/f.rs`\n\n  A blank line ends the entry.\n### Checks\nCheck 1: `git --version`\n";
+    let spec = spec::parse(text).unwrap();
+    assert_eq!(
+        spec.unchanged_test_paths(),
+        ["tests/a.rs", "tests/b.rs", "tests/c.rs", "tests/e.rs"]
+    );
+    let unread = spec.unread_unchanged_lines();
+    let lines: Vec<_> = unread.iter().map(|(_, line)| *line).collect();
+    assert_eq!(
+        lines,
+        ["- Unchanged: `tests/d.rs`", "- Unchanged: `tests/f.rs`"]
+    );
+    // Each unread entry is named by the number of its first line.
+    let numbers: Vec<_> = unread.iter().map(|(number, _)| *number).collect();
+    let line_of = |needle: &str| text.lines().position(|line| line == needle).unwrap() + 1;
+    assert_eq!(
+        numbers,
+        [
+            line_of("- Unchanged: `tests/d.rs`"),
+            line_of("- Unchanged: `tests/f.rs`")
+        ]
+    );
+}

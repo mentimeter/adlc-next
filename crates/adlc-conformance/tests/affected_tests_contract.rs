@@ -230,6 +230,57 @@ pub fn run_affected_tests_contract(bin: &Path) {
     assert_ne!(planned["step"], "plan", "{planned}");
 
     run_hint_scope_and_tries(bin);
+    run_hint_entry_forms(bin);
+}
+
+/// A kept file may have words after its path, an entry may wrap over several lines, and a
+/// test that only calls a helper the plan reads is kept with its own entry.
+fn run_hint_entry_forms(bin: &Path) {
+    for unchanged in [
+        "- Unchanged: `tests/rows.rs` unit tests: It checks the old helper, which stays.\n",
+        "- Unchanged: `tests/rows.rs`\n  unit tests: It checks the old helper,\n  which stays.\n",
+    ] {
+        let (repo, mut serve, run, _stub) = start(bin);
+        write_spec(&repo, &run, "", unchanged);
+        let planned = done(&mut serve, &repo, &run);
+        assert_ne!(
+            planned["refusal"]["code"], "not-ready",
+            "{unchanged}: {planned}"
+        );
+        assert_ne!(planned["step"], "plan", "{unchanged}: {planned}");
+    }
+
+    // A test that only calls a helper the plan reads.
+    let extra = [(
+        "tests/cache.rs".to_string(),
+        "#[test]\nfn cache() {\n    let _ = \"load_rows_cache\";\n}\n".to_string(),
+    )];
+    let (repo, mut serve, run, _stub) = start_with(bin, &extra);
+    let kept = "- Unchanged: `tests/rows.rs`: It checks the old helper, which stays.\n";
+    let text = SPEC.replace(
+        "Rows always use the new layout.",
+        "Rows always use the new layout, read through `load_rows_cache`.",
+    );
+    write_spec_text(&repo, &run, &text, "", kept);
+    let refused = done(&mut serve, &repo, &run);
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    let message = refused["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("\n`tests/cache.rs` holds `load_rows_cache`."),
+        "{refused}"
+    );
+    let next = refused["refusal"]["next"].as_str().unwrap();
+    assert!(
+        next.contains("only calls a helper which the plan reads without changing"),
+        "{refused}"
+    );
+    let kept = format!(
+        "{kept}- Unchanged: `tests/cache.rs` unit tests: It only calls the helper, which the plan reads.\n"
+    );
+    write_spec_text(&repo, &run, &text, "", &kept);
+    let planned = done(&mut serve, &repo, &run);
+    assert_ne!(planned["refusal"]["code"], "not-ready", "{planned}");
+    assert_ne!(planned["step"], "plan", "{planned}");
 }
 
 /// The hint skips std, common and short names, names every match at once, accepts one
@@ -332,4 +383,20 @@ fn contract_says_the_hint_needs_no_new_planner() {
     assert!(joined.contains(
         "The next action says to fix `spec.md` in this session, or to resume the planner that wrote it. A new planner dispatch is not needed."
     ));
+}
+
+#[test]
+fn contract_says_how_wrapped_and_noted_entries_read() {
+    let contract =
+        std::fs::read_to_string(adlc_conformance::vectors::repo_root().join("docs/contract.md"))
+            .unwrap();
+    let joined = contract.split_whitespace().collect::<Vec<_>>().join(" ");
+    for rule in [
+        "An entry can wrap over several lines.",
+        "or ``Unchanged: `<test file>` unit tests: <reason>``",
+        "The planner keeps it with its own `Unchanged:` entry.",
+        "outside fenced blocks, `Check N:` lines and `Unchanged:` lines.",
+    ] {
+        assert!(joined.contains(rule), "{rule}");
+    }
 }
