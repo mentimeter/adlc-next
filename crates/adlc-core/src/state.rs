@@ -404,6 +404,9 @@ pub struct RunState {
     /// Last successfully published local ref tips. Older runs retry any refs.
     #[serde(default)]
     pub published_refs: Vec<(String, String)>,
+    /// The run branch head that the core last pushed after `done`, or found on origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_pushed: Option<String>,
     /// Where origin holds the run's refs. `start` sets it once (contract §9.3).
     #[serde(default, skip_serializing_if = "is_adlc_namespace")]
     pub publication: adlc_evidence::Namespace,
@@ -1140,6 +1143,7 @@ mod tests {
             signals_sha256: None,
             previous_signals_sha256: None,
             published_refs: vec![("refs/adlc/cert/synthetic".into(), "a".repeat(40))],
+            branch_pushed: None,
             publication: adlc_evidence::Namespace::Adlc,
         }
     }

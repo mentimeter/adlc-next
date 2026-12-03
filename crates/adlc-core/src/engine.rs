@@ -1281,6 +1281,19 @@ impl Engine {
         if op != "why" {
             self.add_session_title(&mut reply, &st, &repo, &session, settings.as_ref());
         }
+        // The core pushes the run branch so that commits survive a lost checkout (contract §9.1,
+        // "The run branch at done"). The push never changes the reply's result.
+        if op == "done" && self.eval.is_none() && st.status == RunStatus::Open {
+            crate::publication::push_branch_after_done(
+                &repo,
+                &mut st,
+                &mut reply,
+                self.cloud_session,
+                &mut || {
+                    announce_publication(&repo, announce);
+                },
+            );
+        }
         notifications.persist(&repo, &dir, &mut st, req, &mut reply, adopted)?;
         if was_open && st.status == RunStatus::Stopped {
             crate::decision_record::after_stop(&repo, &mut st);
@@ -2226,6 +2239,7 @@ impl Engine {
                 signals_sha256: None,
                 previous_signals_sha256: None,
                 published_refs: vec![],
+                branch_pushed: None,
                 publication: adlc_evidence::Namespace::Adlc,
             };
             if let Some(mode) = &self.eval {

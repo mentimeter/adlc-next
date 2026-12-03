@@ -112,7 +112,7 @@ fn the_gate_reads_one_chain_and_refuses_a_split() {
         "§12",
         &[
             "`.adlc/config.json` may hold `{\"publication\":{\"branchMirror\":false}}`.",
-            "Any other value, or another key under `publication`, refuses `start` with `config`.",
+            "Any other value, or a key under `publication` other than `branchMirror` and `pushRunBranch`, refuses `start` with `config`.",
             "The key steers only the core. It is not a security control: the gate does not read it and accepts either name (§10).",
         ],
     );

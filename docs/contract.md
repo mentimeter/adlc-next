@@ -11602,6 +11602,33 @@ evidence on the working branch is possible but not built. Its branch tip would b
 the certificate as a second parent. A rebase merge would copy the statement commits to the base branch. On such a
 remote, run the agent where origin accepts `refs/adlc/*` or `refs/heads/adlc/*`.
 
+#### The run branch at done
+
+The agent never pushes (§8). So the core pushes the run branch after `done`, and the commits survive when a cloud
+container is reclaimed.
+
+- **When.** After each `done` reply of an open run, whatever its result: a pass, a refusal or a wait. Eval runs do
+  not push. Other verbs and the turn end do not push.
+- **Setting.** `publication.pushRunBranch` (§12) chooses the sessions. `"cloud"`, the default, pushes only in a
+  Claude Code cloud session (§8). `true` pushes in every session. `false` never pushes.
+- **The cloud check is not proof.** The core finds a cloud session from environment values, which any process can
+  set. So the check only decides whether the core pushes. No check, statement or gate treats it as proof of where the
+  run took place.
+- **Which head.** The core pushes only when origin exists, HEAD is on the run branch, and HEAD differs from the last
+  head that the core pushed. So it pushes at most once for each new head.
+- **What.** One spec, `<HEAD>:refs/heads/<run branch>`, to every push URL of origin, in either publication namespace.
+  No other ref, no `+` spec and no force.
+- **Fast-forward only.** When origin's run branch is not in HEAD's history, the core pushes nothing. It never
+  replaces origin's branch.
+- **Not the default branch.** The core never pushes origin's default branch.
+- **Failure.** A push never changes the reply's result. A failure adds `branchPush: {ok: false, message, next}` to
+  the reply, and the next `done` tries again. A bad setting adds the same field and pushes nothing.
+- **Success.** A push adds `branchPush: {ok: true, head}`. A `done` that pushes nothing adds no field.
+- **Time.** Before the push, the core sends the publication time limit, as for evidence publication.
+
+The pinning tests are in [`run_branch_push.rs`](../crates/adlc-core/tests/run_branch_push.rs) and in
+[`publication_probe.rs`](../crates/adlc-evidence/tests/publication_probe.rs).
+
 ### 9.2 A statement
 
 The shape follows the in-toto statement format, so standard tools can read it:
@@ -14895,11 +14922,26 @@ run may take.
 remote that refuses `refs/adlc/*` refuses `start`.
 
 - Absent, or `true`, allows the mirror.
-- Any other value, or another key under `publication`, refuses `start` with `config`. The error names the key and its
-  fix.
+- Any other value, or a key under `publication` other than `branchMirror` and `pushRunBranch`, refuses `start` with
+  `config`. The error names the key and its fix.
 - `start`, `init` and doctor read the working tree's config.
 - The key steers only the core. It is not a security control: the gate does not read it and accepts either name
   (§10). Not built yet: a gate setting, read from the trusted base, that pins one name.
+
+#### Repository `publication.pushRunBranch`
+
+`.adlc/config.json` may hold `{"publication":{"pushRunBranch":<value>}}`. It chooses when the core pushes the run
+branch after `done` (§9.1, "The run branch at done").
+
+| Value | The core pushes |
+|---|---|
+| `"cloud"`, or absent | Only in a Claude Code cloud session |
+| `true` | In every session |
+| `false` | Never |
+
+- Any other value adds `branchPush` with `ok: false` and the fix to each `done` reply, and pushes nothing.
+- Each push can start workflows that run on a push to the run branch. Teams that want no such runs from local
+  sessions keep the default.
 
 #### Repository `signals`
 

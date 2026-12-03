@@ -784,3 +784,124 @@ fn mirror_branch_vectors_pass() {
         );
     }
 }
+
+fn remote_refs(remote: &std::path::Path) -> Vec<String> {
+    git(
+        remote,
+        &["for-each-ref", "--format=%(refname) %(objectname)"],
+    )
+    .lines()
+    .map(str::to_owned)
+    .collect()
+}
+
+/// A repository on the run branch `run/push`, with origin a local bare repository that holds
+/// `main`. Returns the repository, the remote and the run branch's head.
+fn run_branch_repo() -> (Repo, std::path::PathBuf, String) {
+    let repo = Repo::new();
+    let remote = repo.bare();
+    git(&repo.0, &["push", "--quiet", "origin", "main"]);
+    git(&repo.0, &["checkout", "--quiet", "-b", "run/push"]);
+    let head = repo.commit("work.txt", "one\n");
+    (repo, remote, head)
+}
+
+#[test]
+fn the_run_branch_push_moves_only_that_branch_and_only_forward() {
+    let (repo, remote, head) = run_branch_repo();
+    let main = git(&remote, &["rev-parse", "refs/heads/main"]);
+    assert!(push_run_branch(&repo.0, "run/push", &head).unwrap());
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/run/push"]), head);
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/main"]), main);
+    let mut refs = remote_refs(&remote);
+    refs.sort();
+    assert_eq!(
+        refs,
+        vec![
+            format!("refs/heads/main {main}"),
+            format!("refs/heads/run/push {head}")
+        ]
+    );
+    // Nothing new: no push.
+    assert!(!push_run_branch(&repo.0, "run/push", &head).unwrap());
+    // A new commit fast-forwards the branch.
+    let next = repo.commit("work.txt", "two\n");
+    assert!(push_run_branch(&repo.0, "run/push", &next).unwrap());
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/run/push"]), next);
+}
+
+#[test]
+fn a_diverged_remote_run_branch_is_never_forced() {
+    let (repo, remote, head) = run_branch_repo();
+    assert!(push_run_branch(&repo.0, "run/push", &head).unwrap());
+    // Rewrite local history so origin's branch is no longer contained.
+    git(&repo.0, &["reset", "--quiet", "--hard", "HEAD~1"]);
+    let other = repo.commit("other.txt", "other\n");
+    let error = push_run_branch(&repo.0, "run/push", &other).unwrap_err();
+    assert!(
+        error.message.contains("does not contain"),
+        "{}",
+        error.message
+    );
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/run/push"]), head);
+}
+
+#[test]
+fn the_run_branch_push_skips_without_origin_and_refuses_the_default_branch_or_a_moved_head() {
+    let repo = Repo::new();
+    git(&repo.0, &["checkout", "--quiet", "-b", "run/push"]);
+    let head = repo.commit("work.txt", "one\n");
+    assert!(!push_run_branch(&repo.0, "run/push", &head).unwrap());
+
+    let (repo, remote, head) = run_branch_repo();
+    // HEAD is not the head that the core checked.
+    let base = git(&repo.0, &["rev-parse", "HEAD~1"]);
+    assert!(push_run_branch(&repo.0, "run/push", &base).is_err());
+    // The default branch is never pushed.
+    git(&repo.0, &["checkout", "--quiet", "main"]);
+    let main = repo.commit("main.txt", "main\n");
+    let error = push_run_branch(&repo.0, "main", &main).unwrap_err();
+    assert!(
+        error.message.contains("default branch"),
+        "{}",
+        error.message
+    );
+    assert_ne!(git(&remote, &["rev-parse", "refs/heads/main"]), main);
+    assert!(
+        !remote_refs(&remote)
+            .iter()
+            .any(|line| line.starts_with("refs/heads/run/push ")),
+        "{head}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_branch_push_that_origin_refuses_moves_nothing() {
+    let (repo, remote, head) = run_branch_repo();
+    let Some(daemon) = Daemon::start(
+        "a_run_branch_push_that_origin_refuses_moves_nothing",
+        &repo,
+        &remote,
+    ) else {
+        return;
+    };
+    write_executable(
+        &remote.join("hooks/pre-receive"),
+        "#!/bin/sh\necho \"synthetic policy: no pushes\" >&2\nexit 1\n",
+        0o755,
+    );
+    let error = push_run_branch(&repo.0, "run/push", &head).unwrap_err();
+    drop(daemon);
+    assert!(
+        error.message.contains("pre-receive hook declined")
+            || error.message.contains("synthetic policy"),
+        "{}",
+        error.message
+    );
+    assert!(
+        !remote_refs(&remote)
+            .iter()
+            .any(|line| line.starts_with("refs/heads/run/push ")),
+    );
+}

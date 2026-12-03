@@ -129,7 +129,9 @@ In `questions` and `plan-approval`, the run waits for the owner. In these steps:
 - The agent can load a deferred tool with `ToolSearch` and read queued messages with `ReadNotifications`. See
   [harness read tools](../../docs/contract.md#harness-read-tools).
 - The agent does not push. The guard denies `git push` and says that pushing waits until a later step. The core
-  pushes the run branch itself when the owner needs it.
+  pushes the run branch itself when the owner needs it. In a cloud session, it also pushes the run branch after each
+  `done`, so commits survive when the container is reclaimed. See
+  [the run branch at done](../../docs/contract.md#the-run-branch-at-done).
 - A cloud environment can have a Stop hook that asks the agent to push unpushed commits. While the run waits for the
   owner, the agent replies that the push waits for a later step of the run, and ends its turn.
 - The same Stop hook can ask the agent to commit untracked files. In `plan`, `questions`, `plan-approval`,
