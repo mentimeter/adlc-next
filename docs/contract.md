@@ -3402,6 +3402,10 @@ compares `git config user.email` with the domain, as the gate does. A mismatch o
 `git-signing: warning:` line after the prerequisite checks. The line names the email and the domain, and ends with
 `Fix: git config user.email <name>@<domain>, …`.
 
+- In a Claude Code cloud session (§8, "The `adlc_next` MCP tool"), the line is a `git-signing: note:` line. It names
+  the email and the domain. It says that the gate records plan approvals through the prompt there as evidence-only
+  (§9.3) until a trusted cloud signer exists. It names `adlc-next approve --remote` (§7.2, "Remote decisions") on the
+  owner's own machine, with a key in `humanGates.grantKeys`, as the route to a certified approval. It has no `Fix:`.
 - Doctor prints no line when signing is `unsigned`, when no domain is set, or when the config cannot be read.
 - The line does not fail doctor. `git-signing: ok` keeps its meaning: git has a signing key.
 
