@@ -241,10 +241,35 @@ pub const HOOK_ORDER: &str = "Another hook that asks you to commit or push untra
 
 /// The steps whose nudge adds [`HOOK_ORDER`]: they call done before committing, or wait for the owner.
 pub fn hook_order_step(step: &str) -> bool {
-    matches!(
-        step,
-        "plan" | "questions" | "plan-approval" | "premortem" | "test-first"
-    )
+    hook_commit_rule(step).is_some()
+}
+
+/// Which commit `step` allows, for the nudge after [`HOOK_ORDER`]. `None` for steps whose
+/// nudge does not add it.
+pub fn hook_commit_rule(step: &str) -> Option<&'static str> {
+    Some(match step {
+        "plan" | "questions" => {
+            "In this step, call done before you commit: its uncommitted-changes reply names the plan files to commit."
+        }
+        "plan-approval" => {
+            "In this step, commit only the changed plan files after the owner asks for changes, as the instruction says."
+        }
+        "premortem" => {
+            "In this step, commit only premortem.json, after the premortem dispatch writes it."
+        }
+        "test-first" => "In this step, commit only the test files you changed, then call done.",
+        _ => return None,
+    })
+}
+
+/// What the nudge of `step` adds about another hook that asks for commits or pushes: the
+/// order, the commit this step allows, and how the run branch reaches origin.
+pub fn hook_order_text(step: &str) -> Option<String> {
+    let commit = hook_commit_rule(step)?;
+    Some(format!(
+        "{HOOK_ORDER} {commit} {}",
+        adlc_paths::decide::RUN_BRANCH_ORIGIN
+    ))
 }
 
 /// The most times a Claude Code stop hook may send the same nudge while `stop_hook_active` is set.
@@ -1527,9 +1552,9 @@ impl Engine {
             "The open step is `{}`.{expired_warning} {instruction} Call adlc_next with action done when its work is ready, or next to see the packet again.",
             step.id
         );
-        if hook_order_step(step.id) {
+        if let Some(text) = hook_order_text(step.id) {
             nudge.push(' ');
-            nudge.push_str(HOOK_ORDER);
+            nudge.push_str(&text);
         }
         if matches!(step.id, "minimal" | "pull-request")
             && let Some(settings) = personal

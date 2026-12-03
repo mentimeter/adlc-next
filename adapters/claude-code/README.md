@@ -140,6 +140,35 @@ In `questions` and `plan-approval`, the run waits for the owner. In these steps:
 - An approval that the owner types before the approval request is shown approves no plan. The agent shows the request
   and asks again.
 
+### An environment Stop hook
+
+A cloud environment can run its own Stop hook beside the adapter's. Such a hook often asks the agent to commit
+untracked files or to push unpushed commits. While a run is open, the run's steps decide commits and pushes:
+
+| Request of the hook | What the run does |
+| --- | --- |
+| Commit untracked files | The agent commits only what the open step or the reply of `done` names. In `plan` and `questions`, it calls `done` first. In `test-first`, it commits only the test files. |
+| Push commits | The agent does not push. The core puts the run branch on origin after each `done` in a cloud session, and at the certificate step with the run's evidence. See [the run branch at done](../../docs/contract.md#the-run-branch-at-done). |
+
+The adapter tells the agent this in two places:
+
+- The core's end-of-turn nudge in `plan`, `questions`, `plan-approval`, `premortem` and `test-first` names the commit
+  that the step allows and how the run branch reaches origin. See
+  [nudges](../../docs/contract.md#rules-for-done-nudges).
+- The guard's denial of `git push` names when the run branch reaches origin. See
+  [`git push`](../../docs/contract.md#git-push).
+
+If you can change the environment's Stop hook, make it skip while a run is open. Then the agent loses no turn to it.
+`adlc-next runs` prints the open runs as JSON, and `count` is their number:
+
+```sh
+count=$(adlc-next runs 2>/dev/null | jq -r '.count // 0')
+if [ "$count" -gt 0 ] 2>/dev/null; then exit 0; fi
+# The hook's own checks follow here.
+```
+
+Sessions without an open run keep the hook's own checks.
+
 ### A judge in a cloud session
 
 The judge decides signals that rules cannot decide, such as `behavior-change`. Claude Code cannot run the judge as a

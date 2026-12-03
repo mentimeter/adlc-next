@@ -1,5 +1,5 @@
 //! The contract states the run rules for the premortem commit, harness spend, early approvals,
-//! other hooks at turn end and new data files, and vectors pin the guard and `stats` parts.
+//! other hooks at turn end, `git push` and new data files, and vectors pin the guard and `stats` parts.
 use adlc_conformance::vectors;
 use std::fs;
 
@@ -63,6 +63,17 @@ fn contract_states_the_run_friction_rules() {
         "Rules for `done`: nudges",
         &[
             "In `plan`, `questions`, `plan-approval`, `premortem` and `test-first`, the nudge says that such a hook does not change the step's order.",
+            "That nudge also names the commit that the step allows. It says that the core puts the run branch on origin after `done` and at the certificate step",
+        ],
+    );
+    assert_says(
+        &contract,
+        "`git push`",
+        &[
+            "The agent never pushes the run branch.",
+            "A narrow step, or a step with frozen files, denies `git push` in any form.",
+            "The next action says when and how the run branch reaches origin: after each `done` when `publication.pushRunBranch` allows it, and at the certificate step, before `pull-request`.",
+            "The next action asks the agent to end its turn when a hook asks for a push.",
         ],
     );
     assert_says(
@@ -107,6 +118,10 @@ fn vectors_pin_the_premortem_commit_the_here_document_reason_and_harness_spend()
         "tool-before.scoped-commit-prose-second-message-denied",
         "tool-before.scoped-commit-third-message-denied",
         "tool-before.test-first-data-file-waits-for-build",
+        "tool-before.plan-git-push-names-run-branch",
+        "tool-before.test-first-git-push-names-run-branch",
+        "tool-before.build-frozen-git-push-names-run-branch",
+        "tool-before.questions-git-push-names-run-branch",
         // The earlier reason text stays a prefix of the new one.
         "tool-before.wrapper-read-only-loop-npx-approve",
     ] {

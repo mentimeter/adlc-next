@@ -673,6 +673,45 @@ fn turn_end_nudge_says_that_another_hook_does_not_change_the_order() {
     }
     for step in ["build", "review", "pull-request", "minimal"] {
         assert!(!adlc_core::engine::adapter::hook_order_step(step), "{step}");
+        assert!(
+            adlc_core::engine::adapter::hook_order_text(step).is_none(),
+            "{step}"
+        );
+    }
+}
+
+#[test]
+fn turn_end_nudge_names_the_step_commit_and_how_the_branch_reaches_origin() {
+    let mut s = Scenario::new("turn-end-hook-push", true, "");
+    let reply = s.ask("turn-ended", json!({}));
+    let nudge = reply["nudge"].as_str().unwrap_or_else(|| panic!("{reply}"));
+    assert!(nudge.contains("The open step is `test-first`."), "{nudge}");
+    assert!(
+        nudge.contains("In this step, commit only the test files you changed, then call done."),
+        "{nudge}"
+    );
+    assert!(
+        nudge.contains(adlc_paths::decide::RUN_BRANCH_ORIGIN),
+        "{nudge}"
+    );
+    assert!(nudge.contains("at the certificate step"), "{nudge}");
+    for (step, commit) in [
+        ("plan", "call done before you commit"),
+        ("questions", "call done before you commit"),
+        ("plan-approval", "after the owner asks for changes"),
+        ("premortem", "commit only premortem.json"),
+        ("test-first", "commit only the test files you changed"),
+    ] {
+        let text = adlc_core::engine::adapter::hook_order_text(step).unwrap();
+        assert!(
+            text.starts_with(adlc_core::engine::adapter::HOOK_ORDER),
+            "{step}: {text}"
+        );
+        assert!(text.contains(commit), "{step}: {text}");
+        assert!(
+            text.ends_with(adlc_paths::decide::RUN_BRANCH_ORIGIN),
+            "{step}: {text}"
+        );
     }
 }
 
