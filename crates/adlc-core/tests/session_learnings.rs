@@ -164,10 +164,21 @@ fn commit_default(dir: &Path, message: &str) {
 }
 
 fn session_start(dir: &Path) -> (i32, String) {
+    // A local session whose user config names the adlc-next MCP server, so the context names
+    // the tool whatever the machine's own Claude Code config holds.
+    let config = dir.join(".git/claude-config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join(".claude.json"),
+        json!({"mcpServers":{"adlc-next":{"command":"adlc-next","args":["mcp"]}}}).to_string(),
+    )
+    .unwrap();
     let mut child = support::command()
         .args(["hook", "session-start"])
         .current_dir(dir)
         .env("CLAUDE_PROJECT_DIR", dir)
+        .env("CLAUDE_CONFIG_DIR", &config)
+        .env("CLAUDE_CODE_REMOTE", "false")
         .env_remove("CLAUDE_ENV_FILE")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
