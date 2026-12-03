@@ -305,8 +305,22 @@ pub const MCP_SERVER: &str = "adlc-next";
 pub const MCP_TOOL: &str = "adlc_next";
 /// The fields of the `adlc_next` MCP tool. Each is text.
 pub const MCP_FIELDS: &[&str] = &[
-    "session", "action", "run", "request", "step", "question", "text", "files",
+    "session", "action", "run", "request", "step", "question", "text", "reply", "files",
 ];
+
+/// The one action of the `adlc_next` MCP tool that takes `reply`: the owner's own words, as
+/// `answer --reply` takes them on the command line.
+pub const MCP_REPLY_ACTION: &str = "answer";
+
+/// The denial of `reply` on an action other than [`MCP_REPLY_ACTION`].
+pub fn mcp_reply_denial(verb: &str) -> (String, String) {
+    (
+        format!(
+            "The adlc_next action `{verb}` has no field `reply`. Only `{MCP_REPLY_ACTION}` takes the owner's words in `reply`."
+        ),
+        format!("Call adlc_next with action `{verb}` without `reply`."),
+    )
+}
 
 /// The `adlc_next` MCP tool's action that asks the owner for a re-freeze at `build`
 /// (contract §8, "Re-freeze through the prompt"). It is not a shell verb. It only asks:
@@ -377,6 +391,9 @@ pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, S
             "Only the refreeze action takes `files`.".into(),
             format!("Call adlc_next with action `{verb}` without `files`."),
         ));
+    }
+    if object.contains_key("reply") && verb != MCP_REPLY_ACTION {
+        return Err(mcp_reply_denial(verb));
     }
     if object.get("session").and_then(Value::as_str) != Some(session) {
         return Err((

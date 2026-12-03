@@ -138,3 +138,51 @@ fn contract_states_the_mcp_line_of_doctor() {
         assert!(ids.iter().any(|known| known == id), "missing vector {id}");
     }
 }
+
+#[test]
+fn contract_states_the_reply_window_the_reply_field_and_the_relay() {
+    let contract = fs::read_to_string(vectors::repo_root().join("docs/contract.md")).unwrap();
+    let rule = section(
+        &contract,
+        "#### The `adlc_next` MCP tool",
+        "#### Chat approval",
+    );
+    for text in [
+        "| `reply` | Only for `answer`: the owner's own words, as in the OpenCode tool. |",
+        "The hook and the server deny `reply` on any other action.",
+        "Claude Code gives up on a tool call after 60 s. So the server runs each call in its own thread, with a reply window of 45 s,",
+        "Otherwise the result is `ok: true` with `running`, which holds `action` and `seconds`, and a `text`.",
+        "The same call again from the session waits for the running request, within a new window. It does not start a new core request.",
+        "`status` from the session gets the `running` reply at once, without a core request.",
+        "Any other call from the session gets a `call-running` refusal as an error result, and no core request.",
+        "At the end of its input, the server waits for the core requests that still run.",
+    ] {
+        assert!(rule.contains(text), "§8 must say {text}");
+    }
+    let relay = section(
+        &contract,
+        "#### Packet field: `answerElsewhere`",
+        "#### Status field: `updateElsewhere`",
+    );
+    assert!(relay.contains(
+        "the run id and the generation in words, without the commands. A message tool refuses a message that holds them"
+    ));
+    let ids: Vec<String> = vectors::load("adapter/claude-code.jsonl")
+        .unwrap()
+        .iter()
+        .filter_map(|case| case.value["id"].as_str().map(str::to_string))
+        .chain(
+            vectors::load("path-rules/tool-before.jsonl")
+                .unwrap()
+                .iter()
+                .filter_map(|case| case.value["id"].as_str().map(str::to_string)),
+        )
+        .collect();
+    for id in [
+        "claude-code.mcp-answer-takes-reply",
+        "tool-before.build-message-tool-relayed-owner-question-allowed",
+        "tool-before.build-message-tool-relayed-answer-command-denied",
+    ] {
+        assert!(ids.iter().any(|known| known == id), "missing vector {id}");
+    }
+}

@@ -7634,6 +7634,9 @@ cannot record the question's generation.
 - `text` asks the agent to give the owner the command for their answer word for word, for the owner's own clone. It
   says that a command holds only for this question at this generation, and asks the agent to call `next` after the
   owner signs. The instruction ends with `text`.
+- `text` also says how to pass the question to another session, such as an orchestrator: the question, its answers,
+  the run id and the generation in words, without the commands. A message tool refuses a message that holds them
+  (§8, "Signing actions in messages").
 - The `status` reply holds the same `answerElsewhere` under the same conditions.
 
 #### Status field: `updateElsewhere`
@@ -9908,6 +9911,7 @@ The tool takes these text fields, and no others:
 | `session` | Required. The Claude Code session id of the caller. |
 | `action` | Required. An agent verb, or `refreeze`. |
 | `run`, `request`, `step`, `question`, `text` | As in the OpenCode tool. |
+| `reply` | Only for `answer`: the owner's own words, as in the OpenCode tool. |
 | `files` | Only for `refreeze`: the frozen test files to change, one path per line. |
 
 - The action is the core op of the same name, as in the OpenCode tool. The other fields go to the core unchanged.
@@ -9919,7 +9923,26 @@ The tool takes these text fields, and no others:
   `sessionModel`. The server does not see `ADLC_NEXT_HARNESS_MODEL`, which only shell commands get.
 - The tool has no owner action: no `approve`, `confirm`, `stop`, `grant`, `update` or `archive`. It has no `grant`
   field, so `start --grant` stays a shell command.
+- Only `answer` takes `reply`. The core records it as the `reply` of `answer --reply` (§7.2, "Reading an answer").
+  The hook and the server deny `reply` on any other action.
 - The tool result holds the core's reply as JSON text.
+
+Claude Code gives up on a tool call after 60 s. So the server runs each call in its own thread, with a reply window
+of 45 s, `REPLY_WINDOW` in [claude_mcp.rs](../crates/adlc-core/src/claude_mcp.rs):
+
+- When the core replies within the window, the tool result holds that reply.
+- Otherwise the result is `ok: true` with `running`, which holds `action` and `seconds`, and a `text`. The core
+  request goes on in the background. The text asks the agent to call the same action with the same fields, and not to
+  run the verb in the shell meanwhile.
+- The same call again from the session waits for the running request, within a new window. It does not start a new
+  core request.
+- A subagent's child session `<session_id>:<agent_id>` shares the running request of `<session_id>`.
+- `status` from the session gets the `running` reply at once, without a core request. The core holds the run while
+  it works, so its own `status` would wait.
+- Any other call from the session gets a `call-running` refusal as an error result, and no core request.
+- A request that ends after its window keeps its reply until the next call from the session. The same call gets that
+  reply. Any other call runs, and its result holds the earlier reply as a second text item.
+- At the end of its input, the server waits for the core requests that still run.
 
 An MCP call carries no session id, so the input names its session. The `pre-tool-use` hook judges every call to the
 tool:

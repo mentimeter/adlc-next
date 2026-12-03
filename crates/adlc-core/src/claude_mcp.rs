@@ -2,11 +2,20 @@
 //! tool"). It speaks JSON-RPC over stdio and offers one tool, `adlc_next`. Each call becomes
 //! the core request of the same action, as the OpenCode tool sends it. Only the agent verbs
 //! are actions. The `pre-tool-use` hook judges every call before Claude Code sends it here.
+//!
+//! Each tool call runs in its own thread. A call that has no reply within [`REPLY_WINDOW`]
+//! gets a `running` reply and goes on in the background, so the client never gives up on it.
 
-use crate::claude_code::{MCP_FIELDS, MCP_REFREEZE, MCP_SERVER, MCP_TOOL, mcp_actions};
+use crate::claude_code::{
+    MCP_FIELDS, MCP_REFREEZE, MCP_REPLY_ACTION, MCP_SERVER, MCP_TOOL, mcp_actions,
+};
 use crate::refusal::Refusal;
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 /// The MCP protocol versions that the server speaks, newest first.
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -32,6 +41,7 @@ pub fn tool() -> Value {
             "step": text("A step id, for done or why."),
             "question": text("The question id, for answer."),
             "text": text("The answer text, for answer. For done at build: the builder's report that a frozen test is wrong, which asks the owner. For refreeze, the reason (unlock) or a short note (accept)."),
+            "reply": text("Only for answer: the owner's own words, word for word. Never your own summary or paraphrase. Without text, the core uses reply as the answer text."),
             "files": text("For refreeze at build: the frozen test files to change, one path per line. Leave it out to ask the owner to accept the committed change."),
         },
         "required": ["session", "action"],
@@ -90,6 +100,10 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
             "Only the refreeze action takes `files`.".into(),
             format!("Call adlc_next with action `{verb}` without `files`."),
         ));
+    }
+    if request.contains_key("reply") && verb != MCP_REPLY_ACTION {
+        let (message, next) = crate::claude_code::mcp_reply_denial(verb);
+        return Err(refuse(message, next));
     }
     if request
         .get("session")
@@ -180,17 +194,46 @@ fn error(id: &Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
+fn tool_result(id: &Value, reply: &Value, failed: bool, earlier: Option<String>) -> Value {
+    let mut content = vec![json!({"type": "text", "text": reply.to_string()})];
+    if let Some(earlier) = earlier {
+        content.push(json!({"type": "text", "text": earlier}));
+    }
+    result(id, json!({"content": content, "isError": failed}))
+}
+
 /// The answer to one JSON-RPC message, or `None` for a notification. `call` runs one core
-/// request and returns the core's reply.
+/// request and returns the core's reply. A tool call here waits for the core; [`serve`]
+/// gives each tool call a reply window instead.
 pub fn answer(message: &Value, call: &mut dyn FnMut(&Value) -> Value) -> Option<Value> {
+    match parse(message) {
+        Parsed::Skip => None,
+        Parsed::Reply(reply) => Some(reply),
+        Parsed::Tool(id, Ok(request)) => Some(tool_result(&id, &call(&request), false, None)),
+        Parsed::Tool(id, Err(refusal)) => Some(tool_result(&id, &refusal.to_json(), true, None)),
+    }
+}
+
+enum Parsed {
+    /// A notification: no answer.
+    Skip,
+    /// The answer, with no core request.
+    Reply(Value),
+    /// An `adlc_next` call: its id and its core request, or the refusal of its arguments.
+    Tool(Value, Result<Value, Refusal>),
+}
+
+fn parse(message: &Value) -> Parsed {
     let Some(object) = message.as_object() else {
-        return Some(error(
+        return Parsed::Reply(error(
             &Value::Null,
             -32600,
             "Send one JSON-RPC request object per line.",
         ));
     };
-    let id = object.get("id")?;
+    let Some(id) = object.get("id") else {
+        return Parsed::Skip;
+    };
     let params = object.get("params").unwrap_or(&Value::Null);
     let reply = match object.get("method").and_then(Value::as_str) {
         Some("initialize") => {
@@ -213,52 +256,318 @@ pub fn answer(message: &Value, call: &mut dyn FnMut(&Value) -> Value) -> Option<
         Some("tools/list") => result(id, json!({"tools": [tool()]})),
         Some("tools/call") if params["name"] == MCP_TOOL => {
             let arguments = params.get("arguments").unwrap_or(&Value::Null);
-            let (reply, failed) = match core_request(arguments) {
-                Ok(request) => (call(&request), false),
-                Err(refusal) => (refusal.to_json(), true),
-            };
-            result(
-                id,
-                json!({
-                    "content": [{"type": "text", "text": reply.to_string()}],
-                    "isError": failed,
-                }),
-            )
+            return Parsed::Tool(id.clone(), core_request(arguments));
         }
         Some("tools/call") => error(id, -32602, &format!("The only tool is `{MCP_TOOL}`.")),
         _ => error(id, -32601, "The adlc-next MCP server has no such method."),
     };
-    Some(reply)
+    Parsed::Reply(reply)
+}
+
+/// How long a tool call waits for the core before it replies that the call still runs.
+/// Claude Code gives up on a tool call after 60 s, and the reply needs time to arrive.
+pub const REPLY_WINDOW: Duration = Duration::from_secs(45);
+
+/// One core request of the server, in the background or not.
+pub type Call = dyn Fn(&Value) -> Value + Send + Sync;
+
+/// A core request that outlived or may outlive its reply window, by the root session of the
+/// caller: a subagent's `<session_id>:<agent_id>` shares the slot of `<session_id>`.
+struct Running {
+    id: u64,
+    action: String,
+    /// The core request without `session`. The same request again waits for this one.
+    request: Value,
+    started: Instant,
+    /// The core's reply, once the core returns and no call has taken it yet.
+    reply: Option<Value>,
+}
+
+#[derive(Default)]
+struct Calls {
+    running: Mutex<HashMap<String, Running>>,
+    changed: Condvar,
+    next_id: Mutex<u64>,
+    workers: Mutex<Vec<JoinHandle<()>>>,
+}
+
+fn root_session(request: &Value) -> String {
+    let session = request["session"].as_str().unwrap_or_default();
+    session.split(':').next().unwrap_or(session).to_string()
+}
+
+fn without_session(request: &Value) -> Value {
+    let mut request = request.clone();
+    if let Some(object) = request.as_object_mut() {
+        object.remove("session");
+    }
+    request
+}
+
+/// The `op` of a core request, as the tool's action. `refreeze` is a `confirm` op.
+fn action_of(request: &Value) -> String {
+    match request["op"].as_str().unwrap_or_default() {
+        "confirm" => MCP_REFREEZE.to_string(),
+        op => op.to_string(),
+    }
+}
+
+fn seconds(started: Instant) -> u64 {
+    started.elapsed().as_secs()
+}
+
+/// The reply to a call whose core request still runs after its reply window.
+fn running_reply(action: &str, started: Instant) -> Value {
+    json!({
+        "ok": true,
+        "running": {"action": action, "seconds": seconds(started)},
+        "text": format!(
+            "The core is still running {action} for this session, after {} s. It goes on in the background, and this server keeps its reply. Call adlc_next with action {action} and the same fields to wait for that reply; that call does not run {action} again. Call adlc_next with action status to see that it still runs. Do not run the verb in the shell meanwhile.",
+            seconds(started)
+        ),
+    })
+}
+
+/// The reply to `status` while another core request of the session runs. The core holds the
+/// run while it works, so the core's own `status` would wait for it.
+fn running_status(running: &Running) -> Value {
+    let action = &running.action;
+    json!({
+        "ok": true,
+        "running": {"action": action, "seconds": seconds(running.started)},
+        "text": format!(
+            "The core is still running {action} for this session, for {} s. It holds the run, so the core's status waits until it ends. Call adlc_next with action {action} and the same fields as before to wait for its reply.",
+            seconds(running.started)
+        ),
+    })
+}
+
+fn call_running(running: &Running) -> Refusal {
+    let action = &running.action;
+    Refusal::new(
+        "call-running",
+        format!(
+            "The core is still running {action} for this session, for {} s. This call would wait behind it and could hide its reply.",
+            seconds(running.started)
+        ),
+        format!(
+            "Call adlc_next with action {action} and the same fields as before to wait for its reply, then make this call. Call adlc_next with action status to see that it still runs."
+        ),
+    )
+}
+
+/// The note on a reply when an earlier call of the session ended after its window and no
+/// call took its reply.
+fn earlier_note(action: &str, reply: &Value) -> String {
+    format!(
+        "An earlier adlc_next call with action {action} in this session ended after its reply window. Its reply was not shown yet: {reply}"
+    )
+}
+
+impl Calls {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Running>> {
+        self.running.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Waits until the core request `id` of `root` has a reply, or until `deadline`. The
+    /// reply leaves the slot when it is returned.
+    fn wait<'a>(
+        &'a self,
+        mut running: MutexGuard<'a, HashMap<String, Running>>,
+        root: &str,
+        id: u64,
+        deadline: Instant,
+    ) -> Result<Value, Value> {
+        loop {
+            match running.get(root) {
+                Some(entry) if entry.id == id && entry.reply.is_some() => {
+                    let entry = running.remove(root).expect("present");
+                    return Ok(entry.reply.expect("checked"));
+                }
+                Some(entry) if entry.id == id => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(running_reply(&entry.action, entry.started));
+                    }
+                    running = self
+                        .changed
+                        .wait_timeout(running, deadline - now)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                }
+                // Two calls waited for the same reply, and the other one took it.
+                _ => {
+                    return Err(
+                        json!({"ok": true, "text": "Another adlc_next call of this session took the reply of this call. Call adlc_next with action status."}),
+                    );
+                }
+            }
+        }
+    }
+
+    /// The reply to one `adlc_next` call, the refusal flag and a note of an earlier reply.
+    fn handle(
+        self: &Arc<Self>,
+        request: Value,
+        call: &Arc<Call>,
+        window: Duration,
+    ) -> (Value, bool, Option<String>) {
+        let deadline = Instant::now() + window;
+        let root = root_session(&request);
+        let action = action_of(&request);
+        let same = without_session(&request);
+        let mut running = self.lock();
+        let mut earlier = None;
+        if let Some(entry) = running.get(&root) {
+            match (&entry.reply, entry.request == same) {
+                (None, true) => {
+                    let id = entry.id;
+                    return match self.wait(running, &root, id, deadline) {
+                        Ok(reply) | Err(reply) => (reply, false, None),
+                    };
+                }
+                (None, false) if action == "status" => {
+                    return (running_status(entry), false, None);
+                }
+                (None, false) => return (call_running(entry).to_json(), true, None),
+                (Some(reply), true) => {
+                    let reply = reply.clone();
+                    running.remove(&root);
+                    return (reply, false, None);
+                }
+                (Some(reply), false) => {
+                    earlier = Some(earlier_note(&entry.action, reply));
+                    running.remove(&root);
+                }
+            }
+        }
+        let id = {
+            let mut next = self.next_id.lock().unwrap_or_else(|e| e.into_inner());
+            *next += 1;
+            *next
+        };
+        running.insert(
+            root.clone(),
+            Running {
+                id,
+                action,
+                request: same,
+                started: Instant::now(),
+                reply: None,
+            },
+        );
+        let calls = Arc::clone(self);
+        let core = Arc::clone(call);
+        let worker_root = root.clone();
+        let worker = thread::spawn(move || {
+            let reply = core(&request);
+            let mut running = calls.lock();
+            if let Some(entry) = running.get_mut(&worker_root)
+                && entry.id == id
+            {
+                entry.reply = Some(reply);
+            }
+            drop(running);
+            calls.changed.notify_all();
+        });
+        self.workers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(worker);
+        match self.wait(running, &root, id, deadline) {
+            Ok(reply) | Err(reply) => (reply, false, earlier),
+        }
+    }
+
+    /// Waits for every core request, so that none stops halfway when the input ends.
+    fn finish(&self) {
+        let workers = std::mem::take(&mut *self.workers.lock().unwrap_or_else(|e| e.into_inner()));
+        for worker in workers {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn write_line(out: &Mutex<Box<dyn Write + Send>>, reply: &Value) -> io::Result<()> {
+    let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
+    writeln!(out, "{reply}")?;
+    out.flush()
 }
 
 /// Reads JSON-RPC messages, one per line, until the end of `input`, and writes each answer.
+/// Each `adlc_next` call runs in its own thread and replies within `window`: with the core's
+/// reply, or with a `running` reply while the core goes on in the background. At the end of
+/// `input`, it waits for the core requests that still run.
 pub fn serve(
     mut input: impl BufRead,
-    mut out: impl Write,
-    call: &mut dyn FnMut(&Value) -> Value,
+    out: impl Write + Send + 'static,
+    call: Arc<Call>,
+    window: Duration,
 ) -> io::Result<()> {
+    let out: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(Box::new(out)));
+    let calls = Arc::new(Calls::default());
+    let failed: Arc<Mutex<Option<io::Error>>> = Arc::default();
+    let mut handlers = Vec::new();
     let mut line = Vec::new();
-    loop {
+    let read = loop {
         line.clear();
-        if input.read_until(b'\n', &mut line)? == 0 {
-            return Ok(());
+        match input.read_until(b'\n', &mut line) {
+            Ok(0) => break Ok(()),
+            Ok(_) => {}
+            Err(e) => break Err(e),
         }
         let text = String::from_utf8_lossy(&line);
         if text.trim().is_empty() {
             continue;
         }
-        let reply = match serde_json::from_str::<Value>(&text) {
-            Ok(message) => answer(&message, call),
-            Err(e) => Some(error(
+        let parsed = match serde_json::from_str::<Value>(&text) {
+            Ok(message) => parse(&message),
+            Err(e) => Parsed::Reply(error(
                 &Value::Null,
                 -32700,
                 &format!("The line is not valid JSON: {e}."),
             )),
         };
-        if let Some(reply) = reply {
-            writeln!(out, "{reply}")?;
-            out.flush()?;
+        match parsed {
+            Parsed::Skip => {}
+            Parsed::Reply(reply) => {
+                if let Err(e) = write_line(&out, &reply) {
+                    break Err(e);
+                }
+            }
+            Parsed::Tool(id, Err(refusal)) => {
+                if let Err(e) = write_line(&out, &tool_result(&id, &refusal.to_json(), true, None))
+                {
+                    break Err(e);
+                }
+            }
+            Parsed::Tool(id, Ok(request)) => {
+                let (calls, call, out, failed) = (
+                    Arc::clone(&calls),
+                    Arc::clone(&call),
+                    Arc::clone(&out),
+                    Arc::clone(&failed),
+                );
+                handlers.push(thread::spawn(move || {
+                    let (reply, refused, earlier) = calls.handle(request, &call, window);
+                    if let Err(e) = write_line(&out, &tool_result(&id, &reply, refused, earlier)) {
+                        failed
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get_or_insert(e);
+                    }
+                }));
+            }
         }
+    };
+    for handler in handlers {
+        let _ = handler.join();
+    }
+    calls.finish();
+    read?;
+    match failed.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        Some(e) => Err(e),
+        None => Ok(()),
     }
 }
 
@@ -453,22 +762,288 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"adlc_next","arguments":{"session":"s-1","action":"status"}}}"#,
             "\n"
         );
-        let mut out = Vec::new();
-        let mut sent = Vec::new();
-        serve(input.as_bytes(), &mut out, &mut |request| {
-            sent.push(request.clone());
-            json!({"ok": true})
-        })
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&sent);
+        let out = SharedOut::default();
+        serve(
+            input.as_bytes(),
+            out.clone(),
+            Arc::new(move |request: &Value| {
+                seen.lock().unwrap().push(request.clone());
+                json!({"ok": true})
+            }),
+            REPLY_WINDOW,
+        )
         .unwrap();
-        let lines: Vec<Value> = String::from_utf8(out)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+        let lines = out.lines();
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0]["id"], 1);
         assert_eq!(lines[1]["error"]["code"], -32700);
         assert_eq!(lines[2]["id"], 2);
-        assert_eq!(sent, vec![json!({"session":"s-1","op":"status"})]);
+        assert_eq!(
+            *sent.lock().unwrap(),
+            vec![json!({"session":"s-1","op":"status"})]
+        );
+    }
+
+    #[test]
+    fn answer_takes_the_owners_words_in_reply_and_no_other_action_does() {
+        let (reply, sent) = call_tool(json!({"session":"s-1","action":"answer","question":"Q1",
+            "reply":"Keep the rows, as I said."}));
+        assert_eq!(reply["result"]["isError"], false);
+        assert_eq!(
+            sent,
+            vec![json!({"session":"s-1","op":"answer","question":"Q1",
+                "reply":"Keep the rows, as I said."})]
+        );
+        let (_, sent) = call_tool(json!({"session":"s-1","action":"answer","question":"Q1",
+            "text":"2","reply":"The second one, please"}));
+        assert_eq!(sent[0]["text"], "2");
+        assert_eq!(sent[0]["reply"], "The second one, please");
+        for action in ["next", "done", "status", "start", "refreeze"] {
+            let (reply, sent) = call_tool(json!({"session":"s-1","action":action,"reply":"yes"}));
+            assert!(sent.is_empty(), "{action}");
+            let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("no field `reply`"), "{action}: {text}");
+        }
+        assert_eq!(
+            tool()[INPUT_SCHEMA]["properties"]["reply"]["type"],
+            "string"
+        );
+    }
+
+    /// Output that the test reads while the server still runs.
+    #[derive(Clone, Default)]
+    struct SharedOut(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for SharedOut {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl SharedOut {
+        fn lines(&self) -> Vec<Value> {
+            String::from_utf8(self.0.lock().unwrap().clone())
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+
+        /// The reply with `id`, once the server wrote it.
+        fn reply(&self, id: u64) -> Value {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                if let Some(reply) = self.lines().into_iter().find(|line| line["id"] == id) {
+                    return reply;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "no reply {id}: {:?}",
+                    self.lines()
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    fn tool_line(id: u64, arguments: Value) -> String {
+        format!(
+            "{}\n",
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"adlc_next","arguments":arguments}})
+        )
+    }
+
+    fn text_of(reply: &Value, item: usize) -> Value {
+        serde_json::from_str(
+            reply["result"]["content"][item]["text"]
+                .as_str()
+                .unwrap_or_else(|| panic!("no text {item}: {reply}")),
+        )
+        .unwrap_or(Value::Null)
+    }
+
+    /// A server whose core holds each `done` until the test releases it. The test feeds the
+    /// input lines through a channel, so it reads replies between lines.
+    struct Slow {
+        lines: std::sync::mpsc::Sender<String>,
+        out: SharedOut,
+        sent: Arc<Mutex<Vec<Value>>>,
+        release: Arc<(Mutex<bool>, Condvar)>,
+        server: JoinHandle<io::Result<()>>,
+    }
+
+    struct ChannelInput {
+        lines: std::sync::mpsc::Receiver<String>,
+        buffer: Vec<u8>,
+    }
+
+    impl io::Read for ChannelInput {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            if self.buffer.is_empty() {
+                match self.lines.recv() {
+                    Ok(line) => self.buffer = line.into_bytes(),
+                    Err(_) => return Ok(0),
+                }
+            }
+            let n = into.len().min(self.buffer.len());
+            into[..n].copy_from_slice(&self.buffer[..n]);
+            self.buffer.drain(..n);
+            Ok(n)
+        }
+    }
+
+    impl Slow {
+        fn start(window: Duration) -> Self {
+            let (lines, input) = std::sync::mpsc::channel();
+            let out = SharedOut::default();
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let release = Arc::new((Mutex::new(false), Condvar::new()));
+            let (seen, held, writer) = (Arc::clone(&sent), Arc::clone(&release), out.clone());
+            let server = thread::spawn(move || {
+                serve(
+                    io::BufReader::new(ChannelInput {
+                        lines: input,
+                        buffer: Vec::new(),
+                    }),
+                    writer,
+                    Arc::new(move |request: &Value| {
+                        seen.lock().unwrap().push(request.clone());
+                        if request["op"] == "done" {
+                            let (open, changed) = &*held;
+                            let mut open = open.lock().unwrap();
+                            while !*open {
+                                open = changed.wait(open).unwrap();
+                            }
+                            return json!({"ok": true, "text": "Synthetic done packet"});
+                        }
+                        json!({"ok": true, "text": format!("Synthetic {}", request["op"])})
+                    }),
+                    window,
+                )
+            });
+            Slow {
+                lines,
+                out,
+                sent,
+                release,
+                server,
+            }
+        }
+
+        fn send(&self, id: u64, arguments: Value) -> Value {
+            self.lines.send(tool_line(id, arguments)).unwrap();
+            self.out.reply(id)
+        }
+
+        fn release(&self) {
+            *self.release.0.lock().unwrap() = true;
+            self.release.1.notify_all();
+        }
+
+        fn ops(&self) -> Vec<Value> {
+            self.sent
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|request| request["op"].clone())
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_long_call_replies_in_time_and_the_same_call_waits_for_its_reply() {
+        let slow = Slow::start(Duration::from_millis(200));
+        let done = json!({"session":"s-1","action":"done","step":"build"});
+        let first = slow.send(1, done.clone());
+        let running = text_of(&first, 0);
+        assert_eq!(first["result"]["isError"], false, "{first}");
+        assert_eq!(running["ok"], true, "{running}");
+        assert_eq!(running["running"]["action"], "done", "{running}");
+        assert!(
+            running["text"]
+                .as_str()
+                .unwrap()
+                .contains("Call adlc_next with action done and the same fields"),
+            "{running}"
+        );
+        // The same call again does not run done twice; it waits and replies in time again.
+        let again = slow.send(2, done.clone());
+        assert_eq!(text_of(&again, 0)["running"]["action"], "done", "{again}");
+        slow.release();
+        let last = slow.send(3, done);
+        assert_eq!(text_of(&last, 0)["text"], "Synthetic done packet", "{last}");
+        assert_eq!(slow.ops(), vec![json!("done")]);
+        drop(slow.lines);
+        slow.server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn status_answers_while_a_call_runs_and_other_actions_wait_their_turn() {
+        let slow = Slow::start(Duration::from_millis(200));
+        let done = json!({"session":"s-1","action":"done"});
+        slow.send(1, done.clone());
+        // A subagent's status shares the slot of its parent session.
+        let status = slow.send(2, json!({"session":"s-1:agent-1","action":"status"}));
+        let status = text_of(&status, 0);
+        assert_eq!(status["ok"], true, "{status}");
+        assert_eq!(status["running"]["action"], "done", "{status}");
+        // Another action would wait behind the core and could hide the reply of done.
+        let next = slow.send(3, json!({"session":"s-1","action":"next"}));
+        assert_eq!(next["result"]["isError"], true, "{next}");
+        assert_eq!(
+            text_of(&next, 0)["refusal"]["code"],
+            "call-running",
+            "{next}"
+        );
+        // Another session does not share the slot.
+        let other = slow.send(4, json!({"session":"s-2","action":"status"}));
+        assert_eq!(
+            text_of(&other, 0)["text"],
+            "Synthetic \"status\"",
+            "{other}"
+        );
+        slow.release();
+        // Once done ends, the next call of the session gets its reply as a note. A refused
+        // call never reaches the core, so the test retries until the slot is free.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut id = 5;
+        let next = loop {
+            let next = slow.send(id, json!({"session":"s-1","action":"next"}));
+            if next["result"]["isError"] == false {
+                break next;
+            }
+            assert!(Instant::now() < deadline, "done never ended: {next}");
+            id += 1;
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(text_of(&next, 0)["text"], "Synthetic \"next\"", "{next}");
+        let note = next["result"]["content"][1]["text"].as_str().unwrap();
+        assert!(note.contains("action done"), "{note}");
+        assert!(note.contains("Synthetic done packet"), "{note}");
+        assert_eq!(
+            slow.ops(),
+            vec![json!("done"), json!("status"), json!("next")]
+        );
+        drop(slow.lines);
+        slow.server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn the_end_of_input_waits_for_a_call_that_still_runs() {
+        let slow = Slow::start(Duration::from_millis(50));
+        slow.send(1, json!({"session":"s-1","action":"done"}));
+        drop(slow.lines);
+        thread::sleep(Duration::from_millis(100));
+        assert!(!slow.server.is_finished(), "the server left done halfway");
+        *slow.release.0.lock().unwrap() = true;
+        slow.release.1.notify_all();
+        slow.server.join().unwrap().unwrap();
+        assert_eq!(slow.sent.lock().unwrap().len(), 1);
     }
 }

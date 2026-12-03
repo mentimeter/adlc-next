@@ -1747,7 +1747,7 @@ fn mcp_stdio() -> i32 {
         eprintln!("adlc-next: {} {}", refusal.message, refusal.next);
         return 2;
     }
-    let mut call = |request: &Value| -> Value {
+    let call = move |request: &Value| -> Value {
         let session = request["session"].as_str().unwrap_or_default();
         let common_dir = crate::git::discover(&cwd).ok().map(|repo| repo.common_dir);
         // Each call needs the session-start record of its session, then the launch check.
@@ -1783,7 +1783,9 @@ fn mcp_stdio() -> i32 {
     };
     let stdin = io::stdin();
     let stdout = io::stdout();
-    match crate::claude_mcp::serve(stdin.lock(), stdout.lock(), &mut call) {
+    // Each tool call runs in its own thread, so the server shares the call.
+    let call: std::sync::Arc<crate::claude_mcp::Call> = std::sync::Arc::new(call);
+    match crate::claude_mcp::serve(stdin.lock(), stdout, call, crate::claude_mcp::REPLY_WINDOW) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("adlc-next: the MCP server stopped: {e}. Restart Claude Code.");

@@ -315,6 +315,9 @@ The agent runs the verbs `start`, `next`, `done`, `answer`, `status` and `why` t
 - The `PreToolUse` hook judges every call. It denies an owner action, such as `approve`, `confirm`, `stop`, `grant` or
   `update`, and a call that names another session.
 - The server checks a launch grant or eval mode against what Claude Code started with, as the command line does.
+- `answer` takes the owner's own words in `reply`, as `adlc-next answer --reply` does. No other action takes `reply`.
+- A call that runs longer than 45 s replies `running` in time, and the core goes on. The same call again waits for
+  its reply. `status` answers at once while it runs.
 - An agent command that starts `adlc-next mcp` itself is denied.
 - The server starts only with `ADLC_NEXT_HARNESS=claude-code`, which the server entry sets. Each call needs the
   session-start record of its session, or of the parent session for a subagent.
