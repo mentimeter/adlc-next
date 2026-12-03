@@ -573,7 +573,7 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
 [`affected_tests.rs`](../crates/adlc-core/src/affected_tests.rs). Its result is a hint, not proof.
 
 - The names come from the spec's inline code spans of one word, outside fenced blocks, `Check N:` lines and
-  `Unchanged:` lines.
+  `Unchanged:` lines. An `Unchanged:` line starts with `Unchanged:`, after an optional list marker.
   - A file path gives its file stem. A path that is a test file gives no name.
   - A flag such as `--legacy-rows` gives the name without its dashes.
   - Other names must look like code: they hold `_`, `-`, a digit, or a capital letter after the first character.

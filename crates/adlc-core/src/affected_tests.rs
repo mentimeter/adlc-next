@@ -105,7 +105,7 @@ pub(crate) fn terms(spec: &str, is_test: &dyn Fn(&str) -> bool) -> (Vec<String>,
     let mut terms: Vec<String> = Vec::new();
     let mut truncated = false;
     for line in span_lines(spec) {
-        if is_check_line(line) || line.contains("Unchanged:") {
+        if is_check_line(line) || is_unchanged_line(line) {
             continue;
         }
         for span in line.split('`').skip(1).step_by(2) {
@@ -148,6 +148,14 @@ fn span_lines(spec: &str) -> Vec<&str> {
         lines.push(trimmed);
     }
     lines
+}
+
+/// A line that starts an ``Unchanged: `<test file>`: <reason>`` entry, optionally as a list item.
+/// It names kept tests, not code that the plan changes.
+fn is_unchanged_line(line: &str) -> bool {
+    line.strip_prefix(['-', '*', '+'])
+        .map_or(line, str::trim_start)
+        .starts_with("Unchanged:")
 }
 
 fn is_check_line(line: &str) -> bool {
@@ -456,6 +464,9 @@ mod tests {
     fn unchanged_lines_give_no_names() {
         let spec = "Change `write_rows`.\n### Test plan\n- Unchanged: `src/stats_table.rs` unit tests: They only call `write_rows`.\n  Unchanged: `crates/x/src/row_stats.rs`: Same.\n";
         assert_eq!(names(spec), ["write_rows"]);
+        // A line that only mentions the word still gives its names.
+        let spec = "Change `write_rows`. Unchanged: none.\nThe helper `load_rows` stays.";
+        assert_eq!(names(spec), ["write_rows", "load_rows"]);
     }
 
     #[test]
