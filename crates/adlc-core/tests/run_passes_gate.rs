@@ -5697,15 +5697,13 @@ impl Owner {
         let dir = adlc_conformance::target_scratch!("remote-reopen-owner");
         let key = |name: &str| -> Option<(std::path::PathBuf, String)> {
             let key = dir.path.join(name);
-            let made = std::process::Command::new("ssh-keygen")
-                .args(["-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f"])
-                .arg(&key)
-                .status();
-            match made {
-                Ok(status) if status.success() => {}
-                _ if std::env::var_os("CI").is_none() => return None,
-                other => panic!("Install ssh-keygen to run the remote reopen test: {other:?}"),
-            }
+            let made = adlc_conformance::test_env::ssh_keygen(
+                "the remote reopen test",
+                std::process::Command::new("ssh-keygen")
+                    .args(["-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f"])
+                    .arg(&key),
+            )?;
+            assert!(made.status.success(), "{made:?}");
             let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
             Some((key, public.trim().to_string()))
         };

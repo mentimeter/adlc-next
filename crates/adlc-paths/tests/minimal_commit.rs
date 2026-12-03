@@ -255,6 +255,11 @@ fn minimal_ignores_sample_hooks() {
 #[cfg(unix)]
 fn minimal_hook_check_denies_an_unreadable_hooks_folder() {
     use std::os::unix::fs::PermissionsExt;
+    if adlc_conformance::test_env::skip_when_permissions_are_ignored(
+        "minimal_hook_check_denies_an_unreadable_hooks_folder",
+    ) {
+        return;
+    }
 
     let (_scratch, ctx) = repo("minimal-hooks-unreadable-folder");
     install_hook(&ctx);
