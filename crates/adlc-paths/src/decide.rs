@@ -1926,6 +1926,20 @@ fn decide_unknown(
             SCOPED_COMMIT_NEXT.into(),
         );
     }
+    // The guard does not read inline interpreter code for its writes (contract section 8,
+    // "Inline interpreter writes"). The file tools can change a path that the step may write.
+    if what == "shell command"
+        && let Some(name) = args["command"].as_str().and_then(shell::inline_interpreter)
+    {
+        return deny(
+            format!(
+                "Cannot find what this shell command writes: the core does not read inline `{name}` code for the files it writes, and step `{}` {limit}.",
+                ctx.step
+            ),
+            "Use write, edit or apply_patch for that path instead of inline code. These tools change a file that the step may write."
+                .into(),
+        );
+    }
     deny(
         format!(
             "Cannot find what this {what} writes ({why}), and step `{}` {limit}.",

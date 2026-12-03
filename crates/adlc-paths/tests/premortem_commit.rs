@@ -61,9 +61,11 @@ fn a_here_document_with_reserved_words_names_the_words_and_a_route_for_notes() {
     let mut ctx = premortem();
     ctx.step = "build".into();
     ctx.may_write = vec!["**".into()];
+    // Reserved words in a body stay a denial when the body may reach another program or
+    // the shell may expand it (contract 8, "Hidden code, heredocs and nesting").
     for command in [
-        "cat > notes.md <<'EOF'\nThe owner runs adlc-next approve later.\nEOF",
-        "cat > notes.md <<'EOF'\nThe proof is under refs/adlc.\nEOF",
+        "cat <<'EOF' | tee notes.md\nThe owner runs adlc-next approve later.\nEOF",
+        "cat > notes.md <<EOF\nThe proof is under refs/adlc in $HOME.\nEOF",
     ] {
         let Decision::Deny { reason, next } = bash(&ctx, command) else {
             panic!("{command}: expected a denial");
@@ -73,11 +75,15 @@ fn a_here_document_with_reserved_words_names_the_words_and_a_route_for_notes() {
         assert!(reason.contains("even in plain notes"), "{reason}");
         assert!(next.contains("write the text to a file"), "{next}");
     }
-    // Plain notes without reserved words pass, and so does the write tool with the words.
-    assert_eq!(
-        bash(&ctx, "cat > notes.md <<'EOF'\nplain notes\nEOF"),
-        Decision::Allow
-    );
+    // Plain notes pass. Notes with reserved words pass too when the body is data for a
+    // plain `cat`, and so does the write tool with the words.
+    for command in [
+        "cat > notes.md <<'EOF'\nplain notes\nEOF",
+        "cat > notes.md <<'EOF'\nThe owner runs adlc-next approve later.\nEOF",
+        "cat > notes.md <<'EOF'\nThe proof is under refs/adlc.\nEOF",
+    ] {
+        assert_eq!(bash(&ctx, command), Decision::Allow, "{command}");
+    }
     assert_eq!(
         decide(
             &ctx,
