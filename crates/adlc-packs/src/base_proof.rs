@@ -386,6 +386,11 @@ fn run_one_in_tree(
         &limits,
         &format!("The test command `{command}` ({id})"),
     )?;
+    crate::setup::tests_timed_out(
+        &ran,
+        &limits,
+        &format!("The test command `{command}` ({id})"),
+    )?;
     Ok((
         RunResult {
             exit: ran.exit,

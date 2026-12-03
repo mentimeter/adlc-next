@@ -341,6 +341,84 @@ pub(crate) fn fixture_not_run(
     }
 }
 
+/// The longest list of timed-out test names that a refusal shows.
+const TIMED_OUT_SHOWN: usize = 20;
+
+/// The tests that libtest flagged as running for over 60 seconds and that then
+/// failed, in output order. Such a failure is likely a test's own time limit.
+pub(crate) fn timed_out_tests(text: &str) -> Vec<String> {
+    let mut slow = std::collections::BTreeSet::new();
+    let mut failed = Vec::new();
+    for line in text.lines() {
+        let line = crate::mutation::test_report::strip_csi(line);
+        let Some(rest) = line.trim_end().strip_prefix("test ") else {
+            continue;
+        };
+        if let Some(name) = rest.strip_suffix(" has been running for over 60 seconds") {
+            slow.insert(name.to_owned());
+        } else if let Some(name) = rest.strip_suffix(" ... FAILED") {
+            failed.push(name.to_owned());
+        }
+    }
+    let mut names = Vec::new();
+    for name in failed {
+        if slow.contains(&name) && !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// Refuse a failing test run in which a test failed after it ran past libtest's
+/// 60-second warning. A timeout is not proof of missing behaviour. This only refuses.
+pub(crate) fn tests_timed_out(
+    ran: &command::Ran,
+    limits: &command::Limits,
+    label: &str,
+) -> Result<(), PackError> {
+    if ran.passed() {
+        return Ok(());
+    }
+    let mut names = timed_out_tests(&ran.tail);
+    if let Some(log) = log_text(limits) {
+        for name in timed_out_tests(&log) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    if names.is_empty() {
+        return Ok(());
+    }
+    let count = names.len();
+    // Names come from test output: scrub secrets and drop control characters.
+    let known = adlc_evidence::known_from_env();
+    let known: Vec<_> = known.iter().map(String::as_str).collect();
+    let mut shown: Vec<String> = names
+        .into_iter()
+        .take(TIMED_OUT_SHOWN)
+        .map(|name| {
+            let name: String = adlc_evidence::scrub(&name, &known)
+                .chars()
+                .filter(|c| !c.is_control() && *c != '`')
+                .take(200)
+                .collect();
+            format!("`{name}`")
+        })
+        .collect();
+    if count > TIMED_OUT_SHOWN {
+        shown.push(format!("and {} more", count - TIMED_OUT_SHOWN));
+    }
+    Err(PackError::new(
+        format!(
+            "{label} failed, but these tests ran for over 60 seconds before they failed, so they likely timed out: {}. A timeout is not proof of missing behaviour.",
+            shown.join(", ")
+        ),
+        "Make the named tests fail fast for the missing behaviour, not by waiting for a time limit. A test that starts adlc-next itself gets the outer core's lock and must not wait for it. Commit only the test files, then call done.",
+    )
+    .with_cause("test-timed-out"))
+}
+
 pub(crate) fn fixture_error(label: &str, line: &str) -> PackError {
     PackError::new(
         format!(
