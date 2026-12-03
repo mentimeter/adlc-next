@@ -198,8 +198,10 @@ fn contract_states_timeout_inline_code_and_here_document_data() {
         "Reserved text in a here-document body is data, and is not denied, when all of these hold:",
         "each here-document goes to a plain `cat` or `tee`",
         "that command writes only data files: names that end in `.md`, `.txt` or `.json`, or `/dev/null`.",
-        "no command on the line is in a pipe, so the body reaches no other program;",
-        "So a line that writes a script from the body and then runs it stays denied.",
+        "the command is not in a pipe, so the body reaches no other program;",
+        "the line is one command.",
+        "each delimiter is `NAME`, `'NAME'` or `\"NAME\"`, with only ASCII letters, digits and `_`.",
+        "A line that writes a file from the body and then runs it has a second command, so it stays denied.",
         "Any other here-document with reserved text is denied as a parse error.",
     ] {
         assert!(

@@ -10368,18 +10368,21 @@ These verbs are not on the read-only list:
     `python3 tools/gen.py <<EOF`. An interactive option such as `-i`, cmd, a `-` operand and a shell's `-s` keep the
     heredoc as code.
 - Reserved text in a here-document body is data, and is not denied, when all of these hold:
+  - the line is one command. No group, function, loop or other command on the line can change what it runs;
+  - each delimiter is `NAME`, `'NAME'` or `"NAME"`, with only ASCII letters, digits and `_`. So the guard and the
+    shell end the body at the same line;
   - each body has a quoted delimiter, such as `<<'EOF'`, or holds no `$`, backtick or backslash. So the shell
     expands nothing in it;
   - each here-document goes to a plain `cat` or `tee`, with literal words and redirect targets, and no assignment
     or wrapper;
   - that command writes only data files: names that end in `.md`, `.txt` or `.json`, or `/dev/null`. `tee` takes
     no option but `-a` or `--append`;
-  - no command on the line is in a pipe, so the body reaches no other program;
+  - the command is not in a pipe, so the body reaches no other program;
   - outside the bodies, the line has no reserved text, no `$(…)`, no backtick and no process substitution;
   - the line is the top-level command, not code inside a shell's `-c`.
 
-  The check still counts the reserved text. So a line that writes a script from the body and then runs it stays
-  denied. The written file gets the normal path rules. Any other here-document with reserved text is denied as a
+  A line that writes a file from the body and then runs it has a second command, so it stays denied. The written
+  file gets the normal path rules. Any other here-document with reserved text is denied as a
   parse error.
 - Commands beyond the nesting cap of 8 are denied. The next action asks to flatten them.
 - A bare inherited `eval "$SCRIPT"` stays allowed in a broad step.

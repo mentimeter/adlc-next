@@ -1837,17 +1837,15 @@ fn unreadable_code(text: &str) -> Option<Vec<Command>> {
 /// bodies (contract section 8, "Hidden code, heredocs and nesting"). All of these must
 /// hold, or the result is `None`:
 ///
-/// - the line has at least one here-document;
+/// - the line is one command with at least one here-document. Its delimiter is `NAME`,
+///   `'NAME'` or `"NAME"`, so this reading and bash end the body at the same line;
 /// - outside the bodies, the line has no reserved text, no `$(…)`, no backtick and no
 ///   process substitution;
 /// - each body has a quoted delimiter, such as `<<'EOF'`, or holds no `$`, backtick or
 ///   backslash, so the shell expands nothing in it;
 /// - each here-document goes to a plain `cat` or `tee` that writes only data files, as
 ///   [`data_receiver`] checks;
-/// - no command on the line is in a pipe, so no output reaches another program.
-///
-/// The caller still reads the commands with the reserved text counted, so a script that
-/// the line writes and then runs stays denied.
+/// - the command is not in a pipe, so no output reaches another program.
 fn heredoc_data_commands(command: &str) -> Option<Vec<Command>> {
     let (view, bodies) = opaque_view(command)?;
     if bodies.is_empty()
@@ -1862,11 +1860,16 @@ fn heredoc_data_commands(command: &str) -> Option<Vec<Command>> {
         || reply_markers(&view)
         || bodies
             .iter()
-            .any(|body| !body.quoted && body.text.contains(['$', '`', '\\']))
+            .any(|body| !body.plain || !body.quoted && body.text.contains(['$', '`', '\\']))
     {
         return None;
     }
     let commands = tokenise(&view).and_then(split_commands).ok()?;
+    // The data command is the only command on the line. So no group, arithmetic, loop,
+    // function or alias on the line can change what it runs or where its input goes.
+    if commands.len() != 1 {
+        return None;
+    }
     let receivers = commands
         .iter()
         .filter(|cmd| {
@@ -1933,6 +1936,9 @@ struct HereBody {
     /// A quote or backslash in the delimiter, such as `<<'EOF'`. The shell then expands
     /// nothing in the body.
     quoted: bool,
+    /// The delimiter is `NAME`, `'NAME'` or `"NAME"`, with only ASCII letters, digits and
+    /// `_`.
+    plain: bool,
     text: String,
 }
 
@@ -2061,14 +2067,30 @@ fn opaque_view(text: &str) -> Option<(String, Vec<HereBody>)> {
                 .filter(|c| !matches!(c, '\'' | '"' | '\\'))
                 .collect();
             let quoted = delimiter.chars().count() != i - start;
-            heredocs.push((delimiter, tabs, quoted));
+            // Only `NAME`, `'NAME'` and `"NAME"` are read the same way here and by bash.
+            // Any other spelling, such as `$'EOF'` or `'E\OF'`, is not plain.
+            let raw: String = chars[start..i].iter().collect();
+            let name = raw
+                .strip_prefix('\'')
+                .and_then(|rest| rest.strip_suffix('\''))
+                .or_else(|| {
+                    raw.strip_prefix('"')
+                        .and_then(|rest| rest.strip_suffix('"'))
+                })
+                .unwrap_or(&raw);
+            let plain = name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            heredocs.push((delimiter, tabs, quoted, plain));
             view.push_str(&format!(" <<< '{HEREDOC_WORD}' "));
             continue;
         }
         view.push(c);
         i += 1;
         if c == '\n' {
-            for (delimiter, tabs, quoted) in heredocs.drain(..) {
+            for (delimiter, tabs, quoted, plain) in heredocs.drain(..) {
                 let mut body = String::new();
                 while i < chars.len() {
                     let start = i;
@@ -2091,7 +2113,11 @@ fn opaque_view(text: &str) -> Option<(String, Vec<HereBody>)> {
                     body.push_str(line);
                     body.push('\n');
                 }
-                bodies.push(HereBody { quoted, text: body });
+                bodies.push(HereBody {
+                    quoted,
+                    plain,
+                    text: body,
+                });
             }
         }
     }
@@ -10238,14 +10264,23 @@ mod gh_tests {
         for command in [
             "cat > a.md <<'EOF'\nadlc-next approve\nEOF",
             "cat >> notes/A.TXT <<\"EOF\"\nrefs/adlc/x\nEOF",
-            "cat > a.json <<E\\OF\nrefs/adlc/$x\nEOF",
+            "cat > a.json <<'EOF'\nrefs/adlc/$x\nEOF",
             "cat <<'EOF' 2>&1 >/dev/null\nrefs/adlc/x\nEOF",
-            "tee -a a.md b.txt <<'EOF' >/dev/null\nrefs/adlc/x\nEOF\nls",
+            "tee -a a.md b.txt <<'EOF' >/dev/null\nrefs/adlc/x\nEOF",
+            "cat > a.md <<-_E1\n\trefs/adlc/x\n\t_E1\n",
         ] {
             assert!(heredoc_data_commands(command).is_some(), "{command}");
         }
         for command in [
             "cat > a",
+            "cat > a.md <<'EOF'\nx\nEOF\nls",
+            "((cat<<EOF ))\nx\nEOF",
+            "cat >/dev/null <<$'EOF'\nx\nEOF",
+            "cat > a.md <<'E\\OF'\nx\nE\\OF",
+            "cat > a.md <<E\\OF\nx\nEOF",
+            "cat > a.md <<'E'OF\nx\nEOF",
+            "cat > a.md <<1EOF\nx\n1EOF",
+            "cat() { sh; }; cat <<'EOF'\nx\nEOF",
             "cat > a <<'EOF'\nx\nEOF",
             "cat > a.sh <<'EOF'\nx\nEOF",
             "cat > .md <<'EOF'\nx\nEOF",
