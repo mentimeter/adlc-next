@@ -250,7 +250,7 @@ fn signing_note_names_the_key_and_what_doctor_can_tell() {
 fn signing_email_warns_when_the_email_cannot_sign_owner_approvals() {
     use adlc_core::doctor::signing_email_line;
     let git = r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#;
-    let warning = |config, email| signing_email_line(Some(config), email);
+    let warning = |config, email| signing_email_line(Some(config), email, false);
     assert_eq!(warning(git, Some("dev@example.org")), None);
     assert_eq!(warning(git, Some("dev@EXAMPLE.org")), None);
     for email in [
@@ -281,5 +281,41 @@ fn signing_email_warns_when_the_email_cannot_sign_owner_approvals() {
     ] {
         assert_eq!(warning(config, Some("dev@other.test")), None, "{config}");
     }
-    assert_eq!(signing_email_line(None, Some("dev@other.test")), None);
+    assert_eq!(
+        signing_email_line(None, Some("dev@other.test"), false),
+        None
+    );
+}
+
+#[test]
+fn signing_email_line_in_a_cloud_session_says_prompt_approvals_are_evidence_only() {
+    use adlc_core::doctor::signing_email_line;
+    let git = r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#;
+    let note = |config, email| signing_email_line(Some(config), email, true);
+    assert_eq!(note(git, Some("dev@example.org")), None);
+    assert_eq!(
+        note(git, Some("agent@container.test")).as_deref(),
+        Some(
+            "git-signing: note: git user.email agent@container.test is not in signing.emailDomain example.org. In a cloud session, the gate records plan approvals through the prompt as evidence-only until a trusted cloud signer exists. For a certified approval, run adlc-next approve --remote <run branch> --run <id> on your own machine, with a key that humanGates.grantKeys lists"
+        )
+    );
+    let unset = note(git, None).expect("an unset email notes");
+    assert!(
+        unset.starts_with("git-signing: note: git user.email is not set. "),
+        "{unset}"
+    );
+    // The local fix does not help in a cloud session, and the warning stays outside one.
+    assert!(!unset.contains("Fix: git config user.email"), "{unset}");
+    assert_eq!(
+        signing_email_line(Some(git), Some("dev@other.test"), false).as_deref(),
+        Some(
+            "git-signing: warning: git user.email dev@other.test is not in signing.emailDomain example.org, so the gate refuses your approvals of owner gates. Fix: git config user.email <name>@example.org, with an email that is verified on your GitHub account"
+        )
+    );
+    for config in [
+        r#"{"signing":{"mode":"unsigned","emailDomain":"example.org"}}"#,
+        r#"{"signing":{"mode":"git"}}"#,
+    ] {
+        assert_eq!(note(config, Some("dev@other.test")), None, "{config}");
+    }
 }

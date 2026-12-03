@@ -440,7 +440,13 @@ pub fn prerequisite_checks(
 ///
 /// `config` is the text of `.adlc/config.json`, `email` is `git config user.email`. Doctor
 /// prints no line when signing is off, no domain is set or the config cannot be read.
-pub fn signing_email_line(config: Option<&str>, email: Option<&str>) -> Option<String> {
+/// In a Claude Code cloud session (`cloud`), the line is a note: prompt approvals there are
+/// evidence-only whatever the email, so it names the remote approval as the certified route.
+pub fn signing_email_line(
+    config: Option<&str>,
+    email: Option<&str>,
+    cloud: bool,
+) -> Option<String> {
     let settings = adlc_evidence::signing_settings(config?).ok()?;
     let domain = settings
         .domain
@@ -455,9 +461,15 @@ pub fn signing_email_line(config: Option<&str>, email: Option<&str>) -> Option<S
         ),
     };
     (!ok).then(|| {
-        format!(
-            "git-signing: warning: {what}, so the gate refuses your approvals of owner gates. Fix: git config user.email <name>@{domain}, with an email that is verified on your GitHub account"
-        )
+        if cloud {
+            format!(
+                "git-signing: note: {what}. In a cloud session, the gate records plan approvals through the prompt as evidence-only until a trusted cloud signer exists. For a certified approval, run adlc-next approve --remote <run branch> --run <id> on your own machine, with a key that humanGates.grantKeys lists"
+            )
+        } else {
+            format!(
+                "git-signing: warning: {what}, so the gate refuses your approvals of owner gates. Fix: git config user.email <name>@{domain}, with an email that is verified on your GitHub account"
+            )
+        }
     })
 }
 
@@ -1444,7 +1456,11 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
     if let Some(repo) = &repo {
         let config = std::fs::read_to_string(repo.top.join(".adlc/config.json")).ok();
         let email = prerequisite_command("git", &["config", "--get", "user.email"]);
-        if let Some(line) = signing_email_line(config.as_deref(), email.as_deref()) {
+        if let Some(line) = signing_email_line(
+            config.as_deref(),
+            email.as_deref(),
+            crate::claude_code::cloud_session(&|name| std::env::var(name).ok()),
+        ) {
             writeln!(out, "{line}")?;
         }
     }
