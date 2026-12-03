@@ -270,7 +270,9 @@ fn eval_approval_covers_a_long_plan_only_at_its_current_digest() {
 
 #[test]
 fn configured_eval_key_refuses_unsigned_approval_and_changed_key() {
-    if adlc_conformance::test_env::skip_without_ssh_keygen("configured_eval_key_refuses_unsigned_approval_and_changed_key") {
+    if adlc_conformance::test_env::skip_without_ssh_keygen(
+        "configured_eval_key_refuses_unsigned_approval_and_changed_key",
+    ) {
         return;
     }
     let repo = support::scratch_repo("eval-auth");
@@ -1400,6 +1402,12 @@ fn eval_key_is_external_validated_and_its_separate_folder_is_guarded() {
         let error = EvalMode::load(&repo, &path).unwrap_err();
         assert!(error.message.contains("outside"), "{}", error.message);
     }
+    // The rest reads keys with ssh-keygen.
+    if adlc_conformance::test_env::skip_without_ssh_keygen(
+        "eval_key_is_external_validated_and_its_separate_folder_is_guarded (key reads)",
+    ) {
+        return;
+    }
     let folder = repo.with_extension("keys");
     std::fs::create_dir_all(&folder).unwrap();
     let key = folder.join("eval_key");
@@ -1416,9 +1424,6 @@ fn eval_key_is_external_validated_and_its_separate_folder_is_guarded() {
             .contains("unreadable")
     );
     std::fs::remove_file(&key).unwrap();
-    if adlc_conformance::test_env::skip_without_ssh_keygen("eval_key_is_external_validated_and_its_separate_folder_is_guarded (with a real key)") {
-        return;
-    }
     let out = Command::new("ssh-keygen")
         .args(["-q", "-t", "ed25519", "-N", "", "-f"])
         .arg(&key)
@@ -3193,7 +3198,8 @@ fn signers_files(pid: u32) -> Vec<PathBuf> {
 
 #[test]
 fn start_removes_only_stale_signer_files() {
-    if adlc_conformance::test_env::skip_without_ssh_keygen("start_removes_only_stale_signer_files") {
+    if adlc_conformance::test_env::skip_without_ssh_keygen("start_removes_only_stale_signer_files")
+    {
         return;
     }
     let (repo, path, _eval) = signed_config("eval-stale-signers");
@@ -3225,7 +3231,9 @@ fn start_removes_only_stale_signer_files() {
 
 #[test]
 fn killed_serve_leaves_no_signer_file_after_the_next_start() {
-    if adlc_conformance::test_env::skip_without_ssh_keygen("killed_serve_leaves_no_signer_file_after_the_next_start") {
+    if adlc_conformance::test_env::skip_without_ssh_keygen(
+        "killed_serve_leaves_no_signer_file_after_the_next_start",
+    ) {
         return;
     }
     let (repo, path, _eval) = signed_config("eval-kill-signers");

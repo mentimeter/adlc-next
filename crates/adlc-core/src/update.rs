@@ -946,7 +946,9 @@ pub(crate) fn retry_busy<T>(mut start: impl FnMut() -> io::Result<T>) -> io::Res
     let mut tries = 1;
     loop {
         match start() {
-            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy && tries < BUSY_TRIES => {
+            Err(error)
+                if error.kind() == io::ErrorKind::ExecutableFileBusy && tries < BUSY_TRIES =>
+            {
                 tries += 1;
                 std::thread::sleep(BUSY_WAIT);
             }
@@ -1234,11 +1236,11 @@ pub(crate) fn check_version(binary: &Path, expected: Option<&str>) -> Result<Str
     let mut command = Command::new(binary);
     command.arg("--version").stdin(Stdio::null());
     let output = retry_busy(|| command.output()).map_err(|error| {
-            Failure::new(
-                format!("The new adlc-next does not start: {error}."),
-                "Nothing changed. Report this with the release or branch name.",
-            )
-        })?;
+        Failure::new(
+            format!("The new adlc-next does not start: {error}."),
+            "Nothing changed. Report this with the release or branch name.",
+        )
+    })?;
     let line = String::from_utf8_lossy(&output.stdout)
         .lines()
         .next()
@@ -1703,7 +1705,10 @@ mod tests {
             tries += 1;
             Err(busy())
         });
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::ExecutableFileBusy);
+        assert_eq!(
+            result.unwrap_err().kind(),
+            io::ErrorKind::ExecutableFileBusy
+        );
         assert_eq!(tries, BUSY_TRIES);
     }
 

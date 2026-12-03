@@ -321,6 +321,15 @@ pub fn trace_publication(name: &str) -> bool {
         command::ISOLATED_TIMEOUT,
     )
     .unwrap();
+    if adlc_conformance::test_env::child_skipped(&output) {
+        // The child printed why it skipped. Inside an isolated signing child, end that child as
+        // skipped too, so its parent reads the skip.
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        if std::env::var_os("ADLC_SIGNING_TEST").is_some() {
+            adlc_conformance::test_env::end_skipped_child();
+        }
+        return true;
+    }
     assert!(
         output.status.success(),
         "{}{}",

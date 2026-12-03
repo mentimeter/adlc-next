@@ -90,7 +90,8 @@ pub fn ignores_file_permissions() -> bool {
     use std::os::unix::fs::PermissionsExt;
     let dir = crate::fixture::Scratch::temp("permission-probe");
     let file = dir.join("probe");
-    std::fs::write(&file, "probe").expect("Cannot write the permission probe in the temporary folder.");
+    std::fs::write(&file, "probe")
+        .expect("Cannot write the permission probe in the temporary folder.");
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000))
         .expect("Cannot change the mode of the permission probe.");
     let readable = std::fs::read(&file).is_ok();
@@ -122,4 +123,3 @@ pub fn skip_when_permissions_are_ignored(test: &str) -> bool {
     );
     true
 }
-
