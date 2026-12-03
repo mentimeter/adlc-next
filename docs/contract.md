@@ -10367,6 +10367,18 @@ These verbs are not on the read-only list:
   - The runner has a literal script operand, has no inline code and does not read code from stdin. An example is
     `python3 tools/gen.py <<EOF`. An interactive option such as `-i`, cmd, a `-` operand and a shell's `-s` keep the
     heredoc as code.
+- Reserved text in a here-document body is data, and is not denied, when all of these hold:
+  - each body has a quoted delimiter, such as `<<'EOF'`, or holds no `$`, backtick or backslash. So the shell
+    expands nothing in it;
+  - each here-document goes to a plain `cat` or `tee`, with literal words and redirect targets, and no assignment
+    or wrapper;
+  - no command on the line is in a pipe, so the body reaches no other program;
+  - outside the bodies, the line has no reserved text, no `$(…)`, no backtick and no process substitution;
+  - the line is the top-level command, not code inside a shell's `-c`.
+
+  The check still counts the reserved text. So a line that writes a script from the body and then runs it stays
+  denied. The written file gets the normal path rules. Any other here-document with reserved text is denied as a
+  parse error.
 - Commands beyond the nesting cap of 8 are denied. The next action asks to flatten them.
 - A bare inherited `eval "$SCRIPT"` stays allowed in a broad step.
 
@@ -10506,6 +10518,7 @@ Some programs only read in some forms. The guard treats these forms like the rea
 | `date` | Only a `+FORMAT` operand and these options: `-u`, `--utc`, `--universal`, `-R`, `--rfc-email`, `-I`, `-I` or `--iso-8601` with `=date`, `hours`, `minutes`, `seconds` or `ns`, `--rfc-3339=` with `date`, `seconds` or `ns`, and `-d`, `--date`, `-r` or `--reference` with a value. |
 | `sed` | `sed -n LINESp FILE…`, where `LINES` is `N`, `$`, `N,M` or `N,$`. `--quiet` and `--silent` may replace `-n`. No file may start with `-`. |
 | `jq` | A filter, then input files. The options may be `-r`, `-j`, `-c`, `-e`, `-s`, `-n`, `-R`, `-S`, `-M` and `-a`, alone or joined (such as `-rc`), their long forms, `--tab`, `--indent N`, and `--arg` or `--argjson` with a name and a value. No file may start with `-`. |
+| `git` | `git --version`, with `--version` as the last word. It reads no repository. |
 | `python3`, `python` | `python3 -I [-B] -m json.tool [OPTIONS] [FILE]`. The options may be `--sort-keys`, `--no-ensure-ascii`, `--json-lines`, `--tab`, `--no-indent`, `--compact` and `--indent N`, in full. |
 
 - Every argument must be literal.
@@ -10527,6 +10540,29 @@ Some programs only read in some forms. The guard treats these forms like the rea
 - A form that is not a read form keeps the rule for unknown commands.
 - The `tool-before.read-form-*` vectors pin these forms.
 
+#### Commands under `timeout`
+
+The guard judges `timeout <duration> <command>` by `<command>`. It drops the `timeout` words, and then reads the rest
+with the normal rules. This holds only when all of these hold:
+
+- `timeout` is a plain literal word. Assignments before it stay on the command.
+- The options are `--preserve-status`, `--foreground`, `-v`, `--verbose`, `-s`/`--signal` with a signal name, and
+  `-k`/`--kill-after` with a duration. A value may be the next word, or attached, as in `-k5` or `--signal=TERM`.
+- The duration is a literal number with an optional `s`, `m`, `h` or `d` suffix, such as `600`, `1.5` or `10m`.
+- `<command>` starts with a known runner, `git`, a program from the read-only list or a read form, named without a
+  folder.
+
+Every other `timeout` command keeps the rule for unknown commands. A shell builtin such as `cd` does not change the
+shell under `timeout`, so `timeout 5 cd src` is not a move. A wrapped `cp`, `mv` or link keeps the denial of "Broad
+steps: command position and wrapped copies". The `tool-before.timeout-*` vectors pin these rules.
+
+#### Inline interpreter writes
+
+The guard does not read inline interpreter code for the files it writes, such as `python3 -c '…'` or `node -e '…'`.
+So such a command has unknown writes. Where a step denies unknown writes, the reason says "the core does not read
+inline `<interpreter>` code". The next action names write, edit or apply_patch for that path instead of inline code.
+Shell code in `bash -c` is read as shell, and keeps its own rules. The `tool-before.inline-*` vectors pin this rule.
+
 #### Command lists
 
 A command list is a shell line whose commands are joined by `&&`, `||`, `;` or line breaks. When the guard denies a
@@ -10536,6 +10572,8 @@ Each part must also be one of these:
 
 - a read in the planning steps: a program from the read-only list, a read form or a proven read ("Planning steps",
   "Read-only substitutions and loops"), that writes nothing, not even through a redirect;
+  - A redirect to a plain `/dev/null`, such as `> /dev/null` or `2>/dev/null`, writes no file. A quoted
+    `'/dev/null'` is a write.
 - a scoped commit form, `git add -- <path>…` or `git commit -m <message> -- <path>…` ("Scoped commit forms");
 - as the last part, under Claude Code, an agent verb ("Agent verbs in a command list").
 

@@ -157,3 +157,53 @@ fn vectors_pin_each_new_rule() {
         "missing vector claude-code.subagent-verb-word-in-other-segment"
     );
 }
+
+#[test]
+fn contract_states_timeout_inline_code_and_here_document_data() {
+    let contract = fs::read_to_string(vectors::repo_root().join("docs/contract.md")).unwrap();
+    let lists = section(&contract, "Command lists");
+    assert!(
+        lists.contains("A redirect to a plain `/dev/null`, such as `> /dev/null` or `2>/dev/null`, writes no file."),
+        "§8 Command lists must say that a /dev/null redirect writes no file"
+    );
+    let forms = section(&contract, "Read forms");
+    assert!(
+        forms.contains("| `git` | `git --version`, with `--version` as the last word."),
+        "§8 Read forms must list `git --version`"
+    );
+    let timeout = section(&contract, "Commands under `timeout`");
+    for text in [
+        "The guard judges `timeout <duration> <command>` by `<command>`.",
+        "`<command>` starts with a known runner, `git`, a program from the read-only list or a read form",
+        "Every other `timeout` command keeps the rule for unknown commands.",
+        "so `timeout 5 cd src` is not a move.",
+    ] {
+        assert!(
+            timeout.contains(text),
+            "§8 Commands under `timeout` must say {text}"
+        );
+    }
+    let inline = section(&contract, "Inline interpreter writes");
+    for text in [
+        "The guard does not read inline interpreter code for the files it writes",
+        "The next action names write, edit or apply_patch for that path instead of inline code.",
+    ] {
+        assert!(
+            inline.contains(text),
+            "§8 Inline interpreter writes must say {text}"
+        );
+    }
+    let hidden = section(&contract, "Hidden code, heredocs and nesting");
+    for text in [
+        "Reserved text in a here-document body is data, and is not denied, when all of these hold:",
+        "each here-document goes to a plain `cat` or `tee`",
+        "no command on the line is in a pipe, so the body reaches no other program;",
+        "So a line that writes a script from the body and then runs it stays denied.",
+        "Any other here-document with reserved text is denied as a parse error.",
+    ] {
+        assert!(
+            hidden.contains(text),
+            "§8 Hidden code, heredocs and nesting must say {text}"
+        );
+    }
+}

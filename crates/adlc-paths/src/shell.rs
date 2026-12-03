@@ -1355,6 +1355,28 @@ fn runner_base(name: &str) -> &str {
     }
 }
 
+/// The name of the first interpreter in `command` that runs inline code, such as
+/// `python3` in `python3 -c '…'`. Shells and cmd do not count: their code is shell code,
+/// which the guard reads. The guard does not read other inline code for the files it
+/// writes (contract section 8, "Inline interpreter writes").
+pub(crate) fn inline_interpreter(command: &str) -> Option<String> {
+    let commands = tokenise(command).and_then(split_commands).ok()?;
+    commands.iter().find_map(|cmd| {
+        let words = skip_assignments(&cmd.words);
+        let (first, args) = words.split_first()?;
+        let name = normalized_program_name(program_name(first).ok()?).to_string();
+        let kind = code_runner(&name)?;
+        if matches!(
+            kind,
+            CodeRunner::Shell | CodeRunner::Cmd | CodeRunner::PowerShell
+        ) {
+            return None;
+        }
+        let (code, encoded) = inline_code(&name, kind, args);
+        (!code.is_empty() || encoded).then_some(name)
+    })
+}
+
 /// Inline code words, including code attached to a short flag. The boolean
 /// denotes encoded PowerShell code, whose contents the guard cannot read.
 fn inline_code(name: &str, kind: CodeRunner, args: &[Word]) -> (Vec<Word>, bool) {
@@ -1807,6 +1829,82 @@ fn substitution_texts(text: &str) -> Option<Vec<String>> {
 }
 
 fn unreadable_code(text: &str) -> Option<Vec<Command>> {
+    let (view, _) = opaque_view(text)?;
+    tokenise(&view).and_then(split_commands).ok()
+}
+
+/// The opaque commands of `command` when its reserved text is only data in here-document
+/// bodies (contract section 8, "Hidden code, heredocs and nesting"). All of these must
+/// hold, or the result is `None`:
+///
+/// - the line has at least one here-document;
+/// - outside the bodies, the line has no reserved text, no `$(…)`, no backtick and no
+///   process substitution;
+/// - each body has a quoted delimiter, such as `<<'EOF'`, or holds no `$`, backtick or
+///   backslash, so the shell expands nothing in it;
+/// - each here-document goes to a plain `cat` or `tee` with literal words and redirect
+///   targets, and no assignment;
+/// - no command on the line is in a pipe, so no output reaches another program.
+///
+/// The caller still reads the commands with the reserved text counted, so a script that
+/// the line writes and then runs stays denied.
+fn heredoc_data_commands(command: &str) -> Option<Vec<Command>> {
+    let (view, bodies) = opaque_view(command)?;
+    if bodies.is_empty()
+        || view.contains(HIDDEN_WORD)
+        || view.contains(PROCESS_PATH)
+        || signing_markers(&view)
+        || dashboard_markers(&view)
+        || update_markers(&view)
+        || hook_markers(&view)
+        || mcp_markers(&view)
+        || stop_markers(&view)
+        || reply_markers(&view)
+        || bodies
+            .iter()
+            .any(|body| !body.quoted && body.text.contains(['$', '`', '\\']))
+    {
+        return None;
+    }
+    let commands = tokenise(&view).and_then(split_commands).ok()?;
+    let receivers = commands
+        .iter()
+        .filter(|cmd| {
+            cmd.redirects
+                .iter()
+                .any(|(kind, word)| *kind == Redirect::Read && word.text == HEREDOC_WORD)
+        })
+        .count();
+    let data_only = commands.iter().all(|cmd| {
+        let piped = [cmd.before, cmd.after]
+            .iter()
+            .any(|sep| matches!(sep, Some(Sep::Pipe)));
+        let receives = cmd
+            .redirects
+            .iter()
+            .any(|(kind, word)| *kind == Redirect::Read && word.text == HEREDOC_WORD);
+        let literal = |word: &Word| !word.assignment && !word.ansi_escape && word.literal().is_ok();
+        !piped
+            && (!receives
+                || cmd.words.first().is_some_and(|first| {
+                    first.plain && matches!(first.text.as_str(), "cat" | "tee")
+                }) && cmd.words.iter().all(literal)
+                    && cmd.redirects.iter().all(|(_, word)| literal(word)))
+    });
+    (receivers == bodies.len() && data_only).then_some(commands)
+}
+
+/// A here-document body and how its delimiter was written.
+struct HereBody {
+    /// A quote or backslash in the delimiter, such as `<<'EOF'`. The shell then expands
+    /// nothing in the body.
+    quoted: bool,
+    text: String,
+}
+
+/// The opaque view of `text` that [`unreadable_code`] reads, and the here-document
+/// bodies that the view leaves out, in order.
+fn opaque_view(text: &str) -> Option<(String, Vec<HereBody>)> {
     fn quoted_end(chars: &[char], start: usize, quote: char) -> Option<usize> {
         let mut i = start;
         while i < chars.len() {
@@ -1848,6 +1946,7 @@ fn unreadable_code(text: &str) -> Option<Vec<Command>> {
     let mut i = 0;
     let mut double = false;
     let mut heredocs = Vec::new();
+    let mut bodies = Vec::new();
     while i < chars.len() {
         let c = chars[i];
         if c == '\\' {
@@ -1927,14 +2026,16 @@ fn unreadable_code(text: &str) -> Option<Vec<Command>> {
                 .iter()
                 .filter(|c| !matches!(c, '\'' | '"' | '\\'))
                 .collect();
-            heredocs.push((delimiter, tabs));
+            let quoted = delimiter.chars().count() != i - start;
+            heredocs.push((delimiter, tabs, quoted));
             view.push_str(&format!(" <<< '{HEREDOC_WORD}' "));
             continue;
         }
         view.push(c);
         i += 1;
         if c == '\n' {
-            for (delimiter, tabs) in heredocs.drain(..) {
+            for (delimiter, tabs, quoted) in heredocs.drain(..) {
+                let mut body = String::new();
                 while i < chars.len() {
                     let start = i;
                     while i < chars.len() && chars[i] != '\n' {
@@ -1953,11 +2054,14 @@ fn unreadable_code(text: &str) -> Option<Vec<Command>> {
                     {
                         break;
                     }
+                    body.push_str(line);
+                    body.push('\n');
                 }
+                bodies.push(HereBody { quoted, text: body });
             }
         }
     }
-    tokenise(&view).and_then(split_commands).ok()
+    Some((view, bodies))
 }
 
 struct SigningFacts {
@@ -2385,8 +2489,15 @@ fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
                     || dashboard_markers(command)
                     || update_markers(command) =>
             {
-                state.parse_error = true;
-                return true;
+                // Notes in a here-document body are data for `cat` or `tee`. Every other
+                // unreadable line with reserved text stays a parse error.
+                match heredoc_data_commands(command).filter(|_| state.shell && depth == 0) {
+                    Some(commands) => commands,
+                    None => {
+                        state.parse_error = true;
+                        return true;
+                    }
+                }
             }
             Err(_) => match unreadable_code(command) {
                 Some(commands) => commands,
@@ -4451,6 +4562,9 @@ fn planning_git_read(words: &[Word]) -> bool {
         }
     }
     let args = &words[i..];
+    if git_version(args) {
+        return true;
+    }
     let Some(sub) = args.first().map(|word| word.text.as_str()) else {
         return false;
     };
@@ -5073,6 +5187,89 @@ struct Command {
     after: Option<Sep>,
 }
 
+/// The number of words that a literal GNU `timeout` prefix takes at the start of
+/// `words`: the program name, its options and the duration. `None` when any of them is
+/// not literal, an option is unknown, the duration is not a plain number with an
+/// optional `s`, `m`, `h` or `d` suffix, or no command follows. Then the caller keeps
+/// the words, and the command stays unknown.
+fn timeout_prefix_len(words: &[Word]) -> Option<usize> {
+    let literal = |at: usize| {
+        words
+            .get(at)
+            .filter(|word| !word.ansi_escape && !word.assignment)
+            .and_then(|word| word.literal().ok())
+    };
+    if program_name(words.first()?).ok()? != "timeout" || words[0].literal().is_err() {
+        return None;
+    }
+    let duration = |text: &str| {
+        let number = text.strip_suffix(['s', 'm', 'h', 'd']).unwrap_or(text);
+        let (whole, fraction) = number.split_once('.').unwrap_or((number, "0"));
+        !whole.is_empty()
+            && whole.len() <= 9
+            && fraction.len() <= 9
+            && whole.bytes().all(|b| b.is_ascii_digit())
+            && !fraction.is_empty()
+            && fraction.bytes().all(|b| b.is_ascii_digit())
+    };
+    let signal = |text: &str| {
+        !text.is_empty() && text.len() <= 16 && text.bytes().all(|b| b.is_ascii_alphanumeric())
+    };
+    let mut at = 1;
+    loop {
+        let text = literal(at)?;
+        match text {
+            "--" => {
+                at += 1;
+                break;
+            }
+            "--preserve-status" | "--foreground" | "-v" | "--verbose" => at += 1,
+            "-s" | "--signal" if literal(at + 1).is_some_and(signal) => at += 2,
+            "-k" | "--kill-after" if literal(at + 1).is_some_and(duration) => at += 2,
+            _ if text.starts_with('-') => {
+                let attached = |prefixes: &[&str], check: &dyn Fn(&str) -> bool| {
+                    prefixes
+                        .iter()
+                        .any(|prefix| text.strip_prefix(prefix).is_some_and(check))
+                };
+                if attached(&["--signal=", "-s"], &signal)
+                    || attached(&["--kill-after=", "-k"], &duration)
+                {
+                    at += 1;
+                } else {
+                    return None;
+                }
+            }
+            _ => break,
+        }
+    }
+    if !literal(at).is_some_and(duration) {
+        return None;
+    }
+    at += 1;
+    // Only programs whose reading needs no wrapper rules lose the prefix: test runners,
+    // git and the read-only programs. A builtin such as `cd` does not move the shell under
+    // `timeout`, and a wrapped `cp`, `mv` or link keeps its own denial (contract section 8).
+    let program = literal(at)?;
+    let name = normalized_program_name(program);
+    (!program.contains(['/', '\\'])
+        && (is_runner(name)
+            || name == "git"
+            || READ_ONLY.contains(&name)
+            || READ_ONLY_FORMS.contains(&name)))
+    .then_some(at)
+}
+
+/// `cmd` without a literal `timeout` prefix of [`timeout_prefix_len`], after any
+/// leading assignments. The assignments stay, since `timeout` passes them on.
+fn without_timeout(mut cmd: Command) -> Command {
+    let assignments = cmd.words.len() - skip_assignments(&cmd.words).len();
+    if let Some(len) = timeout_prefix_len(&cmd.words[assignments..]) {
+        cmd.words.drain(assignments..assignments + len);
+    }
+    cmd
+}
+
 fn split_commands(tokens: Vec<Token>) -> Result<Vec<Command>, String> {
     let mut commands = Vec::new();
     let mut current = Command::default();
@@ -5567,9 +5764,15 @@ fn read_checked_inner(
     if commands.iter().any(sets_backup_environment) {
         return Err("backup naming depends on an environment assignment; use explicit simple backup options in a separate command".into());
     }
+    // `timeout <duration> <cmd>` writes what `<cmd>` writes (contract section 8, "Commands
+    // under `timeout`"). Both readings drop the same words, so they stay in step.
+    let commands: Vec<Command> = commands.into_iter().map(without_timeout).collect();
     let cdpath = commands.iter().any(sets_cd_search_path);
-    let glob_commands =
-        tokenise(&crate::broad::mask_quoted_globs(command)).and_then(split_commands)?;
+    let glob_commands: Vec<Command> = tokenise(&crate::broad::mask_quoted_globs(command))
+        .and_then(split_commands)?
+        .into_iter()
+        .map(without_timeout)
+        .collect();
     // An unknown program must not hide a malformed link elsewhere in the line.
     for cmd in &commands {
         let words = skip_assignments(&cmd.words);
@@ -9202,7 +9405,13 @@ pub(crate) fn has_write_redirect(command: &str) -> bool {
     };
     let mut tokens = tokens.iter().peekable();
     while let Some(token) = tokens.next() {
+        // A plain `/dev/null` target discards the output and writes no file.
+        let discard = matches!(
+            tokens.peek(),
+            Some(Token::Word(word)) if word.plain && word.text == "/dev/null"
+        );
         match token {
+            Token::Redirect(Redirect::Write | Redirect::Duplicate) if discard => {}
             Token::Redirect(Redirect::Write) => return true,
             Token::Redirect(Redirect::Duplicate) => {
                 let descriptor = matches!(
@@ -9945,6 +10154,78 @@ mod gh_tests {
     }
 
     #[test]
+    fn timeout_prefixes_are_literal_and_wrap_a_known_program() {
+        let len = |command: &str| {
+            let words = tokenise(command)
+                .and_then(split_commands)
+                .unwrap()
+                .remove(0)
+                .words;
+            timeout_prefix_len(&words)
+        };
+        for (command, words) in [
+            ("timeout 5 ls", 2),
+            ("timeout 1.5 cargo test", 2),
+            ("timeout 10m git status", 2),
+            ("timeout -k5 -sKILL 2h npm test", 4),
+            ("timeout --kill-after=3 --signal=TERM 600 pytest", 4),
+            ("timeout --preserve-status --foreground -v 5 go test", 5),
+            ("timeout -s TERM -k 5 -- 9 cat a", 7),
+        ] {
+            assert_eq!(len(command), Some(words), "{command}");
+        }
+        for command in [
+            "timeout ls",
+            "timeout 5",
+            "timeout $T ls",
+            "timeout 5. ls",
+            "timeout 5x ls",
+            "timeout 1e3 ls",
+            "timeout --bogus 5 ls",
+            "timeout -s 'A B' 5 ls",
+            "timeout -k $K 5 ls",
+            "timeout 5 -v ls",
+            "timeout 5 cd src",
+            "timeout 5 cp a b",
+            "timeout 5 ln -s a b",
+            "timeout 5 sh -c ls",
+            "timeout 5 ./script",
+            "timeout 5 /usr/bin/git status",
+            "timeout 5 make",
+            "env timeout 5 ls",
+            "'timeout' 5 $X",
+        ] {
+            assert_eq!(len(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn here_document_data_goes_only_to_plain_cat_or_tee() {
+        for command in [
+            "cat > a <<'EOF'\nadlc-next approve\nEOF",
+            "cat > a <<\"EOF\"\nrefs/adlc/x\nEOF",
+            "cat > a <<E\\OF\nrefs/adlc/$x\nEOF",
+            "tee a <<'EOF'\nrefs/adlc/x\nEOF\nls",
+        ] {
+            assert!(heredoc_data_commands(command).is_some(), "{command}");
+        }
+        for command in [
+            "cat > a",
+            "cat > a <<EOF\n$(x)\nEOF",
+            "cat > a <<EOF\nrefs/adlc/\\x\nEOF",
+            "cat <<'EOF' | tee a\nx\nEOF",
+            "sh <<'EOF'\nx\nEOF",
+            "FOO=1 cat > a <<'EOF'\nx\nEOF",
+            "cat > $A <<'EOF'\nx\nEOF",
+            "cat > a <<'EOF'\nx\nEOF\ngit update-ref refs/adlc/x HEAD",
+            "cat > a <<'EOF' && echo $(date)\nx\nEOF",
+            "cat <<'A' <<'B' > a\nx\nA\ny\nB",
+        ] {
+            assert!(heredoc_data_commands(command).is_none(), "{command}");
+        }
+    }
+
+    #[test]
     fn write_redirects_are_found() {
         for command in [
             "cat a > b",
@@ -9956,7 +10237,20 @@ mod gh_tests {
         ] {
             assert!(has_write_redirect(command), "{command}");
         }
-        for command in ["cat a", "ls 2>&1", "cat < a", "echo '>'", "git status >&2"] {
+        for command in ["ls > '/dev/null'", "ls >/dev/null/x", "ls > /dev/nul"] {
+            assert!(has_write_redirect(command), "{command}");
+        }
+        for command in [
+            "cat a",
+            "ls 2>&1",
+            "cat < a",
+            "echo '>'",
+            "git status >&2",
+            "date > /dev/null",
+            "date >/dev/null 2>&1",
+            "date &> /dev/null",
+            "date 2>>/dev/null",
+        ] {
             assert!(!has_write_redirect(command), "{command}");
         }
     }
@@ -11287,6 +11581,10 @@ fn git_global_options(
         if !text.starts_with('-') {
             break;
         }
+        // `git --version` as the last word prints the version, as `git version` does.
+        if text == "--version" && i + 1 == words.len() {
+            break;
+        }
         if matches!(text, "-P" | "--no-pager" | "--no-optional-locks") {
             i += 1;
             continue;
@@ -11572,17 +11870,26 @@ fn check_git_folder(root: &str, cwd: Option<&str>) -> Result<(), ReadError> {
     Ok(())
 }
 
+/// Whether `args`, the words after `git` and its global options, are exactly the
+/// literal `--version`. It prints the version and reads no repository.
+fn git_version(args: &[Word]) -> bool {
+    matches!(args, [only] if only.plain && only.text == "--version")
+}
+
 /// `git rm|mv|checkout|restore` write their path arguments; a few commands
 /// only read.
 fn git(args: &[Word]) -> Result<Vec<String>, String> {
     let Some(subcommand) = args.first() else {
         return Err("git with no command".into());
     };
-    if subcommand.text.starts_with('-') {
+    if subcommand.text.starts_with('-') && !git_version(args) {
         return Err("git with an option before its command".into());
     }
     let rest = &args[1..];
     let sub = subcommand.text.as_str();
+    if git_version(args) {
+        return Ok(Vec::new());
+    }
     if GIT_READ_ONLY.contains(&sub) {
         if rest.iter().any(|a| a.text.starts_with("--output")) {
             return Err(format!("git {sub} with an output file"));
