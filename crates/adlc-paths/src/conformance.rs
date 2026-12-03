@@ -79,7 +79,7 @@ fn pending_restore(context: &Map<String, Value>) -> Result<Option<PendingRestore
 }
 
 /// The optional `context.existingTests`:
-/// `{files: [{path, markers, text?, head?, current?}], reason, next, base?, plainRestore?}`.
+/// `{files: [{path, markers, text?, head?, current?, exact?}], reason, next, base?, plainRestore?}`.
 fn existing_tests(context: &Map<String, Value>) -> Result<ExistingTests, String> {
     let place = "context.existingTests.";
     let tests = match context.get("existingTests") {
@@ -104,6 +104,11 @@ fn existing_tests(context: &Map<String, Value>) -> Result<ExistingTests, String>
                 text: optional_string(file, "text", place)?,
                 head: optional_string(file, "head", place)?,
                 current: optional_string(file, "current", place)?,
+                exact: match file.get("exact") {
+                    None => false,
+                    Some(Value::Bool(exact)) => *exact,
+                    Some(_) => return Err(format!("field `{place}exact` must be a boolean")),
+                },
             })
         })
         .collect::<Result<_, String>>()?;

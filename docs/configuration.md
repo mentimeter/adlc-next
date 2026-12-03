@@ -54,6 +54,12 @@ Commit the file before you start a run.
   setting, `build` trusts the exit code only. Each pack README shows a reporter setup, and
   [the contract](contract.md#per-test-results-at-build) has the exact rule.
 
+- `test.dataFiles` is optional. It lists globs of data files that tests read, such as
+  `"dataFiles": ["conformance/vectors/**/*.jsonl"]`. `test-first` may write them, and they freeze with the tests.
+  A glob starts with a named folder and ends with a data file extension. It cannot cover code, scripts, build config
+  or trust roots. The run reads the list from the base branch only.
+  [The contract](contract.md#test-data-files) has the exact rule.
+
 If a run needs tests and no command is set, it asks you for one before you approve the plan.
 
 ### Signing

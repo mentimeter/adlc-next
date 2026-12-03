@@ -424,14 +424,20 @@ impl Record {
                 verify_committed_metadata(top, commit, &ticket_path(ctx.run), true)?;
             }
             let globs = crate::steps::may_write_test_first();
+            // Test data of the base config freezes with the tests (contract §6).
+            let data = crate::test_data::TestData::at_base(top, base)?;
+            let frozen_test = |path: &str| {
+                globs
+                    .iter()
+                    .any(|glob| adlc_paths::glob::matches(glob, path))
+                    || data.covers(path)
+            };
             let mut paths: Vec<_> = diff
                 .files
                 .iter()
                 .filter(|file| {
                     (base_proof || file.status != adlc_signals::Status::Deleted)
-                        && globs
-                            .iter()
-                            .any(|glob| adlc_paths::glob::matches(glob, &file.path))
+                        && frozen_test(&file.path)
                 })
                 .map(|file| file.path.clone())
                 .collect();
@@ -452,9 +458,7 @@ impl Record {
             if base_proof {
                 paths.extend(diff.files.iter().filter_map(|file| {
                     if let adlc_signals::Status::Renamed { from } = &file.status
-                        && globs
-                            .iter()
-                            .any(|glob| adlc_paths::glob::matches(glob, from))
+                        && frozen_test(from)
                     {
                         return Some(from.clone());
                     }

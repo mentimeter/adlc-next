@@ -183,6 +183,8 @@ pub(crate) fn check(
     let packs = adlc_packs::manifest::builtin().map_err(|e| error(e.message, e.next))?;
     let is_test = |path: &str| packs.iter().any(|pack| pack.is_test(path));
     let mut signals = diff_signals(view, diff, policy, &is_test);
+    // Test data of the base config freezes and grows as a test does (contract §6).
+    let is_test = |path: &str| is_test(path) || policy.test_data.covers(path);
     let recorded = ticket["signals"]
         .as_array()
         .into_iter()
@@ -622,6 +624,7 @@ pub(crate) fn check(
                         signals.contains(SignalId::BehaviorChange),
                         false,
                         Some((mutation_tree.as_deref(), &is_test)),
+                        &policy.test_data,
                         &mut findings,
                         secret,
                     )?;
@@ -721,6 +724,7 @@ pub(crate) fn check(
         change_context,
         head,
         &statements,
+        &policy.test_data,
         &mut findings,
         &mut violations,
     )?
@@ -823,6 +827,7 @@ pub(crate) fn check(
             signals.contains(SignalId::BehaviorChange),
             config_only,
             None,
+            &policy.test_data,
             &mut findings,
             secret,
         )?;
@@ -2091,6 +2096,7 @@ fn frozen(
     tests_required: bool,
     config_only: bool,
     growth: Option<Growth<'_>>,
+    data: &adlc_packs::test_data::TestData,
     findings: &mut Vec<String>,
     secret: &Secret,
 ) -> Result<bool, Error> {
@@ -2106,7 +2112,9 @@ fn frozen(
         .files
         .iter()
         .filter(|f| step == "base-proof" || f.status != Status::Deleted)
-        .filter(|f| globs.iter().any(|g| adlc_paths::glob::matches(g, &f.path)))
+        .filter(|f| {
+            globs.iter().any(|g| adlc_paths::glob::matches(g, &f.path)) || data.covers(&f.path)
+        })
         .map(|f| f.path.clone())
         .collect();
     // Inline test modules count as tests at test-first (contract 11.1).

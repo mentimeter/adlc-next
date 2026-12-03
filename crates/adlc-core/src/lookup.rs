@@ -627,11 +627,13 @@ impl StoreLookup<'_> {
                 && let Some(paths) = crate::planning::frozen_approval_writes(&ctx)
             {
                 paths
-            } else if step.id == "test-first" {
-                // A file that holds an inline test module may change inside that module.
-                let mut paths = step.may_write_for(&run.run);
-                paths.extend(adlc_packs::steps::test_module_files(&self.repo.top));
-                paths
+            } else if matches!(step.id, "test-first" | "mutation") {
+                crate::steps::test_step_may_write(
+                    step,
+                    &self.repo.top,
+                    &state::run_dir(&self.repo.common_dir, &run.run),
+                    &run.run,
+                )
             } else {
                 step.may_write_for(&run.run)
             },

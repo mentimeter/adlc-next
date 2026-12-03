@@ -175,6 +175,7 @@ pub fn check_test_settings(text: &str) -> Result<(), PackError> {
     if let Ok(packs) = crate::manifest::builtin() {
         test_results_from(text, packs)?;
     }
+    crate::test_data::TestData::from_config(Some(text))?;
     let Some(test) = parse_test_settings(text)? else {
         return Ok(());
     };
@@ -479,11 +480,11 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
         .as_object()
         .ok_or_else(|| error("test must be an object.".into()))?;
     for key in test.keys() {
-        if !["command", "scopes", "results"].contains(&key.as_str()) {
+        if !["command", "scopes", "results", "dataFiles"].contains(&key.as_str()) {
             return Err(PackError::new(
                 format!(".adlc/config.json: Unknown test.{key}."),
                 format!(
-                    "Remove test.{key}; test accepts only command, scopes and results, then call done."
+                    "Remove test.{key}; test accepts only command, scopes, results and dataFiles, then call done."
                 ),
             ));
         }

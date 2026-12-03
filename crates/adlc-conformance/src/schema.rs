@@ -1287,6 +1287,31 @@ pub const SPECS: &[Spec] = &[
         check: |_| Ok(()),
     },
     Spec {
+        file: "test-first/test-data.jsonl",
+        id_prefix: "test-data.",
+        fields: &[
+            // The whole `.adlc/config.json` at the run base.
+            req("config", Ty::Obj),
+            req("expect", Ty::OneOf(&["valid", "invalid"])),
+            // Paths that are test data under a valid config.
+            opt("covered", Ty::StrList),
+            // Paths that are not test data under a valid config.
+            opt("notCovered", Ty::StrList),
+        ],
+        check: |v| {
+            let lists = v.get("covered").is_some() || v.get("notCovered").is_some();
+            match (v["expect"].as_str(), lists) {
+                (Some("invalid"), true) => {
+                    Err("an invalid config lists no covered or notCovered paths".into())
+                }
+                (Some("valid"), false) => {
+                    Err("a valid config lists covered or notCovered paths".into())
+                }
+                _ => Ok(()),
+            }
+        },
+    },
+    Spec {
         file: "packs/test-results.jsonl",
         id_prefix: "test-results.",
         fields: &[
@@ -3286,6 +3311,7 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
                     opt("text", Ty::Str),
                     opt("head", Ty::Str),
                     opt("current", Ty::Str),
+                    opt("exact", Ty::Bool),
                 ],
                 "context.existingTests.files[]",
             )?;

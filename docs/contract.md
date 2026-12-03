@@ -633,6 +633,49 @@ the packs in use and says that new tests go only there.
 
 For example, a Rust crate with inline tests in `src/lib.rs` puts new tests in a `src/tests.rs` child module.
 
+#### Test data files
+
+**Test data** is a data file that tests read, such as a conformance vector. The repository config lists its globs in
+`test.dataFiles`. Test data acts as a test file in these places:
+
+- `test-first` may write it. The packet's `mayWrite` and the guard add the globs.
+- `test-first` and `base-proof` count it as a changed test and freeze it with the tests.
+- At `build`, the owner can let the run change it as a frozen test ("Re-freezing at build").
+- `mutation` may add new test data, and may add lines to test data that the run created at `test-first`.
+- Test data at the base follows the rules of existing tests. A change other than an append needs an entry under
+  `## Changed tests`. Test data has no focus or skip markers.
+- The gate reads frozen test data and growth at `mutation` the same way (§10).
+
+The core reads the globs only from the config at the run base. The gate reads them only from the config at the pull
+request base. A glob in the worktree config, or in the change under review, has no effect. When the core cannot read
+the base config, or the config is invalid, there is no test data and `test-first` refuses.
+
+Each glob must follow these rules. The config reader refuses a glob that breaks one:
+
+- It is a relative path with `/` separators. It has no empty, `.` or `..` part, no backslash, colon or control
+  character, and at most 256 bytes. `test.dataFiles` holds at most 32 globs.
+- Its first part is a folder name without `*` that does not start with `.`. No part starts with `.`.
+- Its last part is a file name with a literal extension, such as `*.jsonl` or `cases.csv`. A bare `**` is refused.
+- The extension is not code, a script or build config, such as `rs`, `ts`, `py`, `sh`, `ps1`, `toml` or `lock`.
+  No language pack owns it.
+- The file name part cannot match the file name of a built-in trust root, such as `agents.md`, `action.yml` or
+  `opencode.json`. So `*.md`, `*.yml` and `*.json` are refused, and `*.jsonl` passes.
+
+A path that a glob matches is test data only when each of these is also true:
+
+- No part of the path starts with `.`.
+- No language pack owns the path or names it as a test. A pack test file stays a test file.
+- The file name is not one that a package manager or build tool reads, such as `package.json`.
+- The path is not a trust root, a `sensitive-code` path, a `humanGates.floorPaths` path or the `policy` file of the
+  base config (§5, §12).
+
+`test-first` and `base-proof` refuse a changed path that a glob matches but that is not test data, with the cause
+`code-changed`. The [test data vectors](../conformance/vectors/test-first/test-data.jsonl) pin which globs and paths
+pass.
+
+For example, this repository lists `conformance/vectors/**/*.jsonl`. A test that pins new vectors then writes them
+with the test at `test-first`.
+
 #### Concerns about the request
 
 The planner checks the code, tests and docs that the request touches. It asks a question for each concern:
@@ -1893,9 +1936,9 @@ runs. The helper refuses to write one there and names `support::tool_dir`, a fol
 
 #### Freezing
 
-`test-first` freezes the whole ticket, the tests and the repository config. Build preparation without `test-first`
-freezes the ticket and config too. A file with inline test modules freezes only those modules
-([inline test modules](#inline-test-modules)).
+`test-first` freezes the whole ticket, the tests, the test data ([test data files](#test-data-files)) and the
+repository config. Build preparation without `test-first` freezes the ticket and config too. A file with inline test
+modules freezes only those modules ([inline test modules](#inline-test-modules)).
 
 After `test-first` or `base-proof`, frozen files stay unchanged. `base-proof` also freezes deleted tests as absent.
 Even without required tests, a passing `base-proof` statement is required before build or static checks. Skip
@@ -14791,7 +14834,7 @@ Before it writes, `init` validates the kept and merged owned settings. It refuse
 
 #### Repository `test` settings
 
-Repository `test` accepts only `command` and `scopes`. Each scope needs two keys:
+Repository `test` accepts only `command`, `scopes`, `results` and `dataFiles`. Each scope needs two keys:
 
 - `paths`: a nonempty list of repository-relative globs;
 - `command`: a nonempty string.
@@ -14809,6 +14852,8 @@ Patterns follow the other path settings. A pattern cannot have empty, dot or par
 backslashes, colons or NUL. `scopes` requires a nonempty `test.command`.
 
 `test.results` is the third key of `test`. See "Per-test results at `build`".
+
+`test.dataFiles` is the fourth key of `test`. It lists the test data globs. See "Test data files" in §6.
 
 Test-first validates these settings before it freezes the config, even when test-first is skipped. Invalid settings
 refuse with `.adlc/config.json`, the key and the action to fix it.

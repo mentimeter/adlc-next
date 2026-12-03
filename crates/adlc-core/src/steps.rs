@@ -214,6 +214,23 @@ impl Step {
     }
 }
 
+/// The globs that `test-first` or `mutation` may write: the step's globs, the base
+/// config's test data globs (contract §6, "Test data files"), and at `test-first` each
+/// file that holds an inline test module, which may change inside that module.
+pub fn test_step_may_write(
+    step: &Step,
+    top: &std::path::Path,
+    run_dir: &std::path::Path,
+    run: &str,
+) -> Vec<String> {
+    let mut paths = step.may_write_for(run);
+    paths.extend(adlc_packs::steps::test_data_globs(top, run_dir));
+    if step.id == "test-first" {
+        paths.extend(adlc_packs::steps::test_module_files(top));
+    }
+    paths
+}
+
 /// Replaces `{run}` in `template` with the run's id.
 pub fn fill(template: &str, run: &str) -> String {
     let mut filled = template.replace("{run}", run);

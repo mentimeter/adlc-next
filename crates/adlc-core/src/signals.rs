@@ -92,6 +92,55 @@ pub(crate) fn test_path_matcher() -> Result<impl Fn(&str) -> bool, Refusal> {
     Ok(move |path: &str| packs.iter().any(|pack| pack.is_test(path)))
 }
 
+/// The pack test files and the run base's test data (contract §6, "Test data files"):
+/// the files whose changes the `## Changed tests` rule covers.
+pub(crate) struct TestFiles {
+    packs: &'static [adlc_packs::manifest::Pack],
+    data: adlc_packs::test_data::TestData,
+}
+
+impl TestFiles {
+    /// The test files of the run whose folder is `run_dir`. The test data comes from the
+    /// config at the run base. A base that cannot be read refuses.
+    pub(crate) fn of_run(top: &Path, run_dir: &Path) -> Result<Self, Refusal> {
+        let not_ready = |e: adlc_packs::PackError| Refusal::new("not-ready", e.message, e.next);
+        let base = adlc_packs::changes::base(run_dir).map_err(not_ready)?;
+        Ok(Self {
+            packs: test_packs()?,
+            data: adlc_packs::test_data::TestData::at_base(top, &base).map_err(not_ready)?,
+        })
+    }
+
+    /// The pack test files without test data, for unit tests.
+    #[cfg(test)]
+    fn packs_only() -> Self {
+        Self {
+            packs: test_packs().expect("built-in packs"),
+            data: Default::default(),
+        }
+    }
+
+    pub(crate) fn is_test(&self, path: &str) -> bool {
+        adlc_packs::test_data::is_test_or_data(self.packs, &self.data, path)
+    }
+
+    /// Whether `path` is test data and not a pack test file. Any change to existing test
+    /// data needs an entry under `## Changed tests`, an append too.
+    fn is_data(&self, path: &str) -> bool {
+        !self.packs.iter().any(|pack| pack.is_test(path)) && self.data.covers(path)
+    }
+
+    /// The focus and skip markers of the packs whose test globs match `path`. Test data
+    /// has none.
+    fn markers(&self, path: &str) -> Vec<String> {
+        self.packs
+            .iter()
+            .filter(|pack| pack.is_test(path))
+            .flat_map(|pack| pack.test_focus_skip_markers.iter().cloned())
+            .collect()
+    }
+}
+
 struct ExistingTestChange<'a> {
     path: &'a str,
     marker_line: Option<(&'a str, &'a str)>,
@@ -99,22 +148,25 @@ struct ExistingTestChange<'a> {
 
 #[cfg(test)]
 fn existing_test_changes(diff: &Diff) -> Result<Vec<&str>, Refusal> {
-    Ok(existing_test_change_details(diff)?
+    Ok(existing_test_change_details(diff, &TestFiles::packs_only())
         .into_iter()
         .map(|change| change.path)
         .collect())
 }
 
-fn existing_test_change_details(diff: &Diff) -> Result<Vec<ExistingTestChange<'_>>, Refusal> {
+fn existing_test_change_details<'a>(
+    diff: &'a Diff,
+    tests: &TestFiles,
+) -> Vec<ExistingTestChange<'a>> {
     use adlc_signals::Status;
-    let packs = test_packs()?;
+    let packs = tests.packs;
     let mut changes = Vec::new();
     for file in &diff.files {
         let path = file.status.renamed_from().unwrap_or(&file.path);
-        let mut matching_packs = packs.iter().filter(|pack| pack.is_test(path)).peekable();
-        if matching_packs.peek().is_none() {
+        if !tests.is_test(path) {
             continue;
         }
+        let mut matching_packs = packs.iter().filter(|pack| pack.is_test(path));
         let mut marker_line = None;
         let changed = match file.status {
             Status::Added => false,
@@ -150,7 +202,8 @@ fn existing_test_change_details(diff: &Diff) -> Result<Vec<ExistingTestChange<'_
                         .map_or(appended.len(), |pos| offset + pos);
                     marker_line = Some((marker, &appended[start..end]));
                 }
-                !keeps_old || marker_line.is_some()
+                // An appended data line can override or disable an earlier case.
+                !keeps_old || marker_line.is_some() || (tests.is_data(path) && file.old != file.new)
             }
         };
         if changed {
@@ -158,7 +211,7 @@ fn existing_test_change_details(diff: &Diff) -> Result<Vec<ExistingTestChange<'_
         }
     }
     changes.sort_unstable_by_key(|change| change.path);
-    Ok(changes)
+    changes
 }
 
 fn existing_test_signal() -> Signal {
@@ -181,11 +234,16 @@ fn test_base(st: &RunState) -> Option<&str> {
         })
 }
 
-fn committed_test_diff(top: &Path, st: &RunState, head: &str) -> Result<Diff, Refusal> {
+fn committed_test_diff(
+    top: &Path,
+    st: &RunState,
+    head: &str,
+    tests: &TestFiles,
+) -> Result<Diff, Refusal> {
     test_base(st).filter(|base| *base != head).map_or_else(
         || Ok(Diff::default()),
         |base| {
-            adlc_signals::diff_between_matching(top, base, head, test_path_matcher()?)
+            adlc_signals::diff_between_matching(top, base, head, |path: &str| tests.is_test(path))
                 .map_err(diff_failure)
         },
     )
@@ -255,8 +313,9 @@ pub(crate) fn check_planned_existing_tests(ctx: &CheckCtx) -> Result<(), Refusal
     let Some(head) = planned_head else {
         return Ok(());
     };
-    let diff = committed_test_diff(ctx.top, &st, &head)?;
-    let mut missing = existing_test_change_details(&diff)?;
+    let tests = TestFiles::of_run(ctx.top, ctx.state_dir)?;
+    let diff = committed_test_diff(ctx.top, &st, &head, &tests)?;
+    let mut missing = existing_test_change_details(&diff, &tests);
     if missing.is_empty() {
         return Ok(());
     }
@@ -284,12 +343,13 @@ pub(crate) fn check_existing_tests(
     head: &str,
     mode: Option<&crate::eval::EvalMode>,
 ) -> Result<(), Refusal> {
-    let diff = committed_test_diff(&repo.top, st, head)?;
-    let paths = existing_test_change_details(&diff)?;
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let tests = TestFiles::of_run(&repo.top, &dir)?;
+    let diff = committed_test_diff(&repo.top, st, head, &tests)?;
+    let paths = existing_test_change_details(&diff, &tests);
     if paths.is_empty() {
         return Ok(());
     }
-    let dir = state::run_dir(&repo.common_dir, &st.run);
     let mut run = verified(&repo.top, &dir, st, &table.ids())?;
     if !run.signals.merge([existing_test_signal()]).is_empty() {
         let mut derived = derive_run_steps(&run.signals, table, mode)?;
@@ -387,7 +447,7 @@ pub(crate) fn guarded_existing_tests(
                 adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);
             run.derived = derived;
         }
-        let packs = test_packs()?;
+        let tests = TestFiles::of_run(&repo.top, &dir)?;
         let approved = approved_changed_tests(&repo.top, st, mode)?;
         let listing = crate::git::git(
             &repo.top,
@@ -403,19 +463,12 @@ pub(crate) fn guarded_existing_tests(
         let files: Vec<_> = listing
             .split('\0')
             .filter(|path| !path.is_empty() && !approved.contains(*path))
-            .filter_map(|path| {
-                let markers: Vec<String> = packs
-                    .iter()
-                    .filter(|pack| pack.is_test(path))
-                    .flat_map(|pack| pack.test_focus_skip_markers.iter().cloned())
-                    .collect();
-                packs.iter().any(|pack| pack.is_test(path)).then(|| {
-                    adlc_paths::existing_tests::ExistingTest {
-                        path: path.to_owned(),
-                        markers,
-                        ..Default::default()
-                    }
-                })
+            .filter(|path| tests.is_test(path))
+            .map(|path| adlc_paths::existing_tests::ExistingTest {
+                path: path.to_owned(),
+                markers: tests.markers(path),
+                exact: tests.is_data(path),
+                ..Default::default()
             })
             .collect();
         if files.is_empty() {
@@ -1937,7 +1990,14 @@ pub(crate) fn start(
         )
         .map_err(diff_failure)?;
         adlc_signals::mark_generated(&repo.top, work["base"].as_str().unwrap(), &mut diff);
-        if !existing_test_change_details(&diff)?.is_empty() {
+        let tests = TestFiles {
+            packs: test_packs()?,
+            data: adlc_packs::test_data::TestData::from_config(
+                base_text.as_deref().map(String::from_utf8_lossy).as_deref(),
+            )
+            .map_err(|e| Refusal::new("config", e.message, e.next))?,
+        };
+        if !existing_test_change_details(&diff, &tests).is_empty() {
             signals.merge([existing_test_signal()]);
         }
         let mut outcome = adlc_signals::diff_rules(&diff, &rules);
@@ -2981,7 +3041,12 @@ pub(crate) fn after_with_eval(
     added.extend(adlc_signals::plan_rules(&question_ids, &[]));
     if (step == "minimal" || (last && !run.derived.steps.iter().any(|step| step == "build")))
         && let Some(head) = head(&repo.top)?
-        && !existing_test_change_details(&committed_test_diff(&repo.top, st, &head)?)?.is_empty()
+        && let tests = TestFiles::of_run(&repo.top, &state::run_dir(&repo.common_dir, &st.run))?
+        && !existing_test_change_details(
+            &committed_test_diff(&repo.top, st, &head, &tests)?,
+            &tests,
+        )
+        .is_empty()
     {
         added.push(existing_test_signal());
     }
@@ -3410,7 +3475,7 @@ mod planted_tests {
         let (prefix, suffix) = blob.split_at(2);
         std::fs::remove_file(repo.0.join(".git/objects").join(prefix).join(suffix)).unwrap();
 
-        let diff = committed_test_diff(&repo.0, &st, &head).unwrap();
+        let diff = committed_test_diff(&repo.0, &st, &head, &TestFiles::packs_only()).unwrap();
         assert_eq!(existing_test_changes(&diff).unwrap(), ["before.test.js"]);
         assert_eq!(diff.files.len(), 1, "{diff:?}");
     }

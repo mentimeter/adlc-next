@@ -22,6 +22,9 @@ pub struct BasePolicy {
     /// The effective `humanGates` table of the base config and its policy file, when
     /// either holds the section (contract §12).
     pub human_gates: Option<Effective>,
+    /// The `test.dataFiles` of the base config: data that freezes with the tests
+    /// (contract §6, "Test data files").
+    pub test_data: adlc_packs::test_data::TestData,
 }
 fn human_gates(value: &Value, file: &str) -> Result<Option<HumanGates>, Error> {
     HumanGates::from_config(value).map_err(|e| {
@@ -130,6 +133,15 @@ impl BasePolicy {
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| error("Base config must be UTF-8.", HISTORY_NEXT))?;
         let mut signing = signing_settings(text)?;
+        let test_data = adlc_packs::test_data::TestData::from_config(Some(text)).map_err(|e| {
+            error(
+                format!(
+                    "Fix test.dataFiles in the trusted base config: {}",
+                    e.message
+                ),
+                HISTORY_NEXT,
+            )
+        })?;
         let mut rules = RepoRules::from_config_json(Some(text)).map_err(|e| {
             error(
                 format!("Fix signal rules in the trusted base config: {e}"),
@@ -200,6 +212,7 @@ impl BasePolicy {
                 table
             }),
             rules,
+            test_data,
         })
     }
 }

@@ -33,7 +33,9 @@ pub(crate) fn check(
             "Restore the approved plan, or start a new run and get the revised plan approved.",
         ));
     }
-    let diff = committed_test_diff(&repo.top, st, head)?;
+    let tests =
+        super::TestFiles::of_run(&repo.top, &crate::state::run_dir(&repo.common_dir, &st.run))?;
+    let diff = committed_test_diff(&repo.top, st, head, &tests)?;
     let uncovered = plan.spec.uncovered_outside_states(|path| {
         diff.files.iter().any(|file| {
             file.path == path

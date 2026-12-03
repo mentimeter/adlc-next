@@ -2647,7 +2647,12 @@ impl Engine {
                     crate::statements::require_clean_in_scope(
                         repo,
                         open.id,
-                        &open.may_write_for(&st.run),
+                        &crate::steps::test_step_may_write(
+                            open,
+                            &repo.top,
+                            &state::run_dir(&repo.common_dir, &st.run),
+                            &st.run,
+                        ),
                         crate::lookup::test_config_repair_mode(repo, st, open.id),
                     )?;
                 } else {
@@ -2882,7 +2887,12 @@ impl Engine {
                     crate::statements::clean_head_in_scope(
                         repo,
                         open.id,
-                        &open.may_write_for(&st.run),
+                        &crate::steps::test_step_may_write(
+                            open,
+                            &repo.top,
+                            &state::run_dir(&repo.common_dir, &st.run),
+                            &st.run,
+                        ),
                         crate::lookup::test_config_repair_mode(repo, st, open.id),
                     )
                 } else {
@@ -4404,10 +4414,12 @@ impl Engine {
                 .iter()
                 .map(|glob| crate::steps::fill(glob, &st.run))
                 .collect();
+            may_write.extend(adlc_packs::steps::test_data_globs(&repo.top, &state_dir));
         }
         if step == "test-first" {
-            // List only the test globs of the packs this repository uses.
+            // List only the test globs of the packs this repository uses, and its test data.
             may_write = adlc_packs::steps::may_write_test_first_in_use(&repo.top);
+            may_write.extend(adlc_packs::steps::test_data_globs(&repo.top, &state_dir));
             may_write.extend(adlc_packs::steps::test_module_files(&repo.top));
         }
         if step == "plan-approval"

@@ -1462,7 +1462,7 @@ impl lint_worker::Parent for LintProgress<'_> {
 /// test that changed in another way refuses the step.
 fn grown_tests(
     ctx: &Ctx,
-    packs: &[Pack],
+    is_test: &dyn Fn(&str) -> bool,
     frozen: &Record,
 ) -> Result<Vec<(String, String)>, PackError> {
     let changed = freeze::drift(ctx.top, frozen.frozen());
@@ -1477,7 +1477,7 @@ fn grown_tests(
         };
         if path.starts_with(".adlc/")
             || file.sha256 == "deleted"
-            || !is_test(packs, &path)
+            || !is_test(&path)
             || changes::existed_at_base(ctx.top, &base, &path)?
             || freeze::no_symlink(ctx.top, &path).is_err()
             || !fs::symlink_metadata(ctx.top.join(&path)).is_ok_and(|meta| meta.is_file())
@@ -1538,7 +1538,10 @@ fn mutation_check(
         )));
     }
     let mut frozen = Record::load(ctx.run_dir)?;
-    let grown = grown_tests(ctx, packs, &frozen)?;
+    // Test data of the base config may change here as tests may (contract §6).
+    let data = crate::steps::test_data_at_run_base(ctx)?;
+    let test_or_data = |file: &str| is_test(packs, file) || data.covers(file);
+    let grown = grown_tests(ctx, &test_or_data, &frozen)?;
     for (path, sha256) in &grown {
         frozen.accept_growth(path, sha256.clone());
     }
@@ -1578,7 +1581,7 @@ fn mutation_check(
         let grew = grown.iter().any(|(path, _)| path == file);
         if file != &notes
             && !grew
-            && (existed || !is_test(packs, file) || !ctx.top.join(file).is_file())
+            && (existed || !test_or_data(file) || !ctx.top.join(file).is_file())
         {
             return Err(PackError::new(
                 "Restore the implementation; in this step only new test files, tests added to a test file that this run created, and mutation.json may change.",
@@ -2002,7 +2005,7 @@ fn mutation_check(
     paths.extend(
         changes::changed_files(ctx.top, &changes::base(ctx.run_dir)?)?
             .into_iter()
-            .filter(|file| ctx.top.join(file).is_file() && is_test(packs, file)),
+            .filter(|file| ctx.top.join(file).is_file() && test_or_data(file)),
     );
     paths.sort();
     paths.dedup();
