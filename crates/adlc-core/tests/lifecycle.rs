@@ -279,7 +279,9 @@ fn start_refuses_an_unreadable_gitignore_without_mutating_it() {
     std::fs::write(repo.0.join(".git/info/exclude"), ".adlc/*\n").unwrap();
     let head = repo.git(&["rev-parse", "HEAD"]);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-    if std::fs::read(&path).is_ok() {
+    if adlc_conformance::test_env::skip_when_permissions_are_ignored(
+        "start_refuses_an_unreadable_gitignore_without_mutating_it",
+    ) {
         return;
     }
     let mut serve = repo.serve("stubs");

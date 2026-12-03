@@ -607,7 +607,7 @@ fn clean_crlf_review_is_independent_of_global_autocrlf() {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .unwrap();
-        adlc_conformance::fixture::relay_skips(&output.stderr);
+        adlc_conformance::test_env::relay_skips(&output.stderr);
         assert!(
             output.status.success(),
             "{}\n{}",
@@ -641,7 +641,7 @@ fn clean_crlf_review_is_independent_of_global_autocrlf() {
             "git sees the CRLF fixture as changed: {}",
             String::from_utf8_lossy(&clean.stderr)
         );
-        adlc_conformance::fixture::git_feature_missing(
+        adlc_conformance::test_env::skip_for_missing_git_feature(
             "clean_crlf_review_is_independent_of_global_autocrlf",
             "ignore stat-only changes in `diff --exit-code` without an index refresh",
         );

@@ -72,7 +72,7 @@ fn base_attribute_reads_do_not_run_config_defined_hooks() {
             .env("GIT_CONFIG_GLOBAL", &global)
             .output()
             .unwrap();
-        adlc_conformance::fixture::relay_skips(&output.stderr);
+        adlc_conformance::test_env::relay_skips(&output.stderr);
         assert!(
             output.status.success(),
             "{}\n{}",
@@ -96,7 +96,10 @@ fn base_attribute_reads_do_not_run_config_defined_hooks() {
     plant(&top, None, "local-tripwire", &local);
     plant(&top, Some(&global), "global-tripwire", &global_marker);
     if !hooks_run(&top, &base, &[&local, &global_marker]) {
-        adlc_conformance::fixture::git_feature_missing(NAME, "run `hook.<name>.command` hooks");
+        adlc_conformance::test_env::skip_for_missing_git_feature(
+            NAME,
+            "run `hook.<name>.command` hooks",
+        );
         return;
     }
 

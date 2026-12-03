@@ -90,11 +90,14 @@ fn person_cannot_append_to_an_eval_chain() {
 fn eval_key_signs_with_the_eval_identity() {
     let repo = Repo::new();
     let key = repo.0.join("generated-eval-key");
-    let out = std::process::Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
-        .arg(&key)
-        .output()
-        .unwrap();
+    let Some(out) = adlc_conformance::test_env::ssh_keygen(
+        "eval_key_signs_with_the_eval_identity",
+        std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key),
+    ) else {
+        return;
+    };
     assert!(out.status.success());
     let sha = append(
         &repo.0,
@@ -130,11 +133,14 @@ fn eval_key_operands_are_validated_and_never_shell_code() {
         assert!(error.message.contains("Invalid eval key path"), "{error}");
     }
     let key = repo.0.join("eval; key");
-    let out = std::process::Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
-        .arg(&key)
-        .output()
-        .unwrap();
+    let Some(out) = adlc_conformance::test_env::ssh_keygen(
+        "eval_key_operands_are_validated_and_never_shell_code (with a real key)",
+        std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key),
+    ) else {
+        return;
+    };
     assert!(out.status.success());
     let public = eval_public_key(&repo.0, &key).unwrap();
     assert!(public.starts_with("ssh-ed25519 "));

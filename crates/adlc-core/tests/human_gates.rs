@@ -408,15 +408,13 @@ fn strict_leaves_a_handover_to_a_person() {
 /// line. `None` without ssh-keygen outside CI.
 fn grant_key(dir: &Path) -> Option<(std::path::PathBuf, String)> {
     let key = dir.join("grant_key");
-    let made = std::process::Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f"])
-        .arg(&key)
-        .status();
-    match made {
-        Ok(status) if status.success() => {}
-        _ if std::env::var_os("CI").is_none() => return None,
-        other => panic!("Install ssh-keygen to run the grant tests: {other:?}"),
-    }
+    let made = adlc_conformance::test_env::ssh_keygen(
+        "the grant tests",
+        std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f"])
+            .arg(&key),
+    )?;
+    assert!(made.status.success(), "{made:?}");
     let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
     Some((key, public.trim().to_string()))
 }

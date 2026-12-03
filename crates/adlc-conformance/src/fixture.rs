@@ -485,39 +485,6 @@ pub fn replace_on_line(text: &str, line: usize, from: &str, to: &str) -> Result<
     }
 }
 
-/// The environment variable that turns a missing git feature into a test
-/// failure. CI sets it to `1`, so CI never skips a git check.
-pub const REQUIRE_GIT_FEATURES: &str = "ADLC_TEST_REQUIRE_GIT_FEATURES";
-
-/// Reports that the installed git lacks a feature that a check in `test`
-/// needs, so the caller can skip that check. Prints `skipped: …` with the git
-/// version. Panics instead when [`REQUIRE_GIT_FEATURES`] is `1`.
-pub fn git_feature_missing(test: &str, feature: &str) {
-    let version = std::process::Command::new("git")
-        .arg("--version")
-        .output()
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .unwrap_or_else(|e| format!("git --version failed: {e}"));
-    let note = format!("{version} does not {feature} ({test})");
-    assert!(
-        std::env::var_os(REQUIRE_GIT_FEATURES).as_deref() != Some("1".as_ref()),
-        "{note}, and {REQUIRE_GIT_FEATURES}=1 forbids skipping the check. Run the tests with a newer git."
-    );
-    crate::core::say(&format!(
-        "skipped: {note}. Install a newer git to run this check."
-    ));
-}
-
-/// Prints the `skipped: …` lines of a child test process, so a parent test
-/// that reruns itself in a child shows why the child skipped a check.
-pub fn relay_skips(child_output: &[u8]) {
-    for line in String::from_utf8_lossy(child_output).lines() {
-        if line.starts_with("skipped: ") {
-            crate::core::say(line);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
