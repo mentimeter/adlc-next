@@ -10611,8 +10611,10 @@ The same rules apply to the commands inside each substitution and loop body. The
   program lookup, folders or its own tables are refused, such as `path`, `cdpath`, `fpath` and `commands`.
 - Assignments before a program are refused, such as `x=$(ls) git status`.
 - `printf` needs a literal first argument that is `--` or does not start with `-`. So `printf -v` is refused.
-- These are refused: backticks, `$((…))`, `${…}` with an operator, `$'…'`, `$"…"`, subshells, process
+- These are refused: backticks, `$((…))`, `$[…]`, `${…}` with an operator, `$'…'`, `$"…"`, subshells, process
   substitution, here-documents, background jobs, comments, `{name}>` redirects and other write redirects.
+- Arithmetic can run the code that a variable holds. Bash removes a line continuation before it reads `((` or
+  `$((`, so `(` or `$(` with only line continuations before a second `(` is arithmetic too.
 - Substitutions and loops may nest at most 8 deep.
 - The working folder must resolve to the repository root.
 
@@ -10635,7 +10637,8 @@ These stay refused:
 - `env` with any other word, such as `env cargo test`, `env A=1 ls`, `env -u HOME ls` or `env -S '…'`. It runs a
   program or changes its environment;
 - a subshell with a command that the proof refuses, such as `(cd src && ls)` or `(echo x > src/a.rs)`;
-- a redirect after the `)`, such as `(ls) > out.txt`, and `((…))`, which is arithmetic;
+- a redirect after the `)`, such as `(ls) > out.txt`, and `((…))`, which is arithmetic, also with a line
+  continuation between the two `(`;
 - a subshell in a command list. The parentheses keep the rule for the whole line ("Command lists").
 
 The planning steps and the other steps do not accept these forms. A line that assigns a variable, also inside a

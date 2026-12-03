@@ -198,6 +198,15 @@ impl Parser {
         found
     }
 
+    /// Whether the next character is `(`, after any line continuations.
+    fn paren_follows(&self) -> bool {
+        let mut at = self.at;
+        while self.chars.get(at) == Some(&'\\') && self.chars.get(at + 1) == Some(&'\n') {
+            at += 2;
+        }
+        self.chars.get(at) == Some(&'(')
+    }
+
     fn push_back(&mut self, token: Token) {
         debug_assert!(self.pending.is_none());
         self.pending = Some(token);
@@ -374,8 +383,9 @@ impl Parser {
             '#' | '`' => Err(()),
             '(' => {
                 self.at += 1;
-                // `((` is arithmetic, which can assign variables.
-                if !self.build || self.peek_char() == Some('(') {
+                // `((` is arithmetic, which can assign variables and run code. Bash
+                // removes a line continuation before it reads `((`.
+                if !self.build || self.paren_follows() {
                     return Err(());
                 }
                 Ok(Token::Open)
@@ -567,8 +577,9 @@ impl Parser {
         match self.peek_char() {
             Some('(') => {
                 self.at += 1;
-                if self.peek_char() == Some('(') {
-                    // Arithmetic can assign variables.
+                // Arithmetic can assign variables and run code. Bash removes a line
+                // continuation before it reads `$((`.
+                if self.paren_follows() {
                     return Err(());
                 }
                 self.nest()?;
@@ -612,6 +623,9 @@ impl Parser {
                 word.text.push(c);
                 Ok(())
             }
+            // `$[…]` is the old bash arithmetic form, which can run code that a
+            // variable holds.
+            Some('[') => Err(()),
             // `$'…'` and `$"…"` decode text in ways this reader does not.
             Some('\'' | '"') => Err(()),
             _ => Ok(()),
@@ -748,6 +762,8 @@ mod tests {
             "printf -v PATH %s /tmp",
             "printf $(echo -v) PATH x",
             "echo $((x=1))",
+            "echo $(\\\n(x=1))",
+            "echo $[x]",
             "echo ${x:=1}",
             "echo `ls`",
             "echo $'\\x41'",
@@ -840,6 +856,11 @@ mod tests {
             "(cd src && ls)",
             "(rm a)",
             "((x=1))",
+            "(\\\n(ls))",
+            "(\\\n\\\n(ls ,x=1))",
+            "ls='a[$(touch p)]'; (\\\n(ls))",
+            "ls='a[$(touch p)]'; cat $(\\\n(ls))",
+            "ls='a[$(touch p)]'; echo $[ls]",
             "(ls",
             "ls)",
             "(ls)x",
