@@ -1287,6 +1287,16 @@ pub const SPECS: &[Spec] = &[
         check: |_| Ok(()),
     },
     Spec {
+        file: "test-first/test-timeout.jsonl",
+        id_prefix: "test-timeout.",
+        fields: &[
+            req("output", Ty::StrList),
+            // The failed tests that count as timed out, in output order.
+            req("timedOut", Ty::StrList),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
         file: "test-first/test-data.jsonl",
         id_prefix: "test-data.",
         fields: &[

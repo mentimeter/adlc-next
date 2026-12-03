@@ -449,6 +449,7 @@ fn run_test_first_at_head(ctx: &Ctx, selected: &config::SelectedTest) -> Result<
             .map_err(|error| setup::program(error, None, "Test command", false))?;
         setup::failed_output(ctx.top, &ran, &limits, "Test command", false)?;
         setup::fixture_not_run(&ran, &limits, &format!("The test command `{command}`"))?;
+        setup::tests_timed_out(&ran, &limits, &format!("The test command `{command}`"))?;
         match ran.exit {
             Exit::Code(0) => {}
             Exit::Code(_) => return Ok(()),

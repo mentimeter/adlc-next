@@ -541,6 +541,103 @@ fn test_first_takes_no_machine_lock() {
     );
 }
 
+/// A check of `done build` that drives a nested `serve`, as a serve-driven test does.
+/// The outer core holds the machine-wide lock for the whole check, so a nested core
+/// that waited for it would never answer.
+#[cfg(unix)]
+#[test]
+fn a_serve_driven_check_does_not_deadlock_on_the_machine_lock() {
+    let mut nested = Scenario::new("nested-serve", false, "Synthetic check-only change");
+    nested.spec("git --version", "git --version");
+    assert_eq!(nested.done()["step"], "build");
+    let tools = support::tool_dir("nested-serve-tools");
+    let replies = tools.join("nested-replies");
+    let script = tools.join("drive-nested-serve");
+    // Without a fix the nested wait lasts 30 minutes; `timeout` keeps the test bounded.
+    support::write_executable(
+        &script,
+        &format!(
+            "#!/bin/sh\ncd '{}' || exit 9\nlimit=''\ncommand -v timeout >/dev/null 2>&1 && limit='timeout 60'\nprintf '%s\\n' '{{\"op\":\"done\",\"session\":\"builder-scenario\",\"id\":\"nested\"}}' | $limit '{}' serve > '{}'\n",
+            nested.top.display(),
+            support::BIN,
+            replies.display()
+        ),
+        0o755,
+    );
+    let mut s = Scenario::new("serve-in-build", false, "Synthetic check-only change");
+    s.spec(script.to_str().unwrap(), "git --version");
+    assert_eq!(s.done()["step"], "build");
+    let started = std::time::Instant::now();
+    let outer = s.done();
+    let text = std::fs::read_to_string(&replies)
+        .unwrap_or_else(|e| panic!("the check did not run the nested serve ({e}): {outer}"));
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(
+        lines.iter().all(|line| line.get("waitsFor").is_none()),
+        "the nested core waited for the outer core's lock: {text}"
+    );
+    let reply = lines
+        .iter()
+        .find(|line| line.get("ok").is_some())
+        .unwrap_or_else(|| panic!("the nested serve did not answer: {text}\n{outer}"));
+    assert_eq!(reply["id"], "nested", "{reply}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(60),
+        "{outer}"
+    );
+}
+
+/// A core that a check's command started runs under the outer core's lock: it
+/// answers at once even while the lock file in its TMPDIR is held.
+#[cfg(unix)]
+#[test]
+fn a_core_started_by_a_check_takes_no_machine_lock() {
+    use adlc_conformance::core::Serve;
+    use std::{path::Path, time::Duration};
+
+    let mut s = Scenario::new(
+        "inherited-machine-lock",
+        false,
+        "Synthetic check-only change",
+    );
+    s.spec("git --version", "git --version");
+    assert_eq!(s.done()["step"], "build");
+    let temp = adlc_conformance::fixture::Scratch::temp("inherited-machine-lock");
+    let uid = std::process::Command::new("id").arg("-u").output().unwrap();
+    let name = format!(
+        "adlc-next-heavy-step-{}.lock",
+        String::from_utf8(uid.stdout).unwrap().trim()
+    );
+    let lock = std::fs::File::create(temp.join(name)).unwrap();
+    lock.lock().unwrap();
+    let mut serve = Serve::start_with_env(
+        Path::new(support::BIN),
+        &s.top,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "build-steps"),
+            ("TMPDIR", temp.to_str().unwrap()),
+            (
+                adlc_packs::command::MACHINE_LOCK_ENV,
+                adlc_packs::command::MACHINE_LOCK_HELD,
+            ),
+        ],
+    )
+    .unwrap();
+    let reply = serve.ask(
+        &json!({"op":"done","session":"builder-scenario","id":"inherited"}).to_string(),
+        Duration::from_secs(60),
+    );
+    drop(lock);
+    drop(serve);
+    let reply = reply.expect("a nested core must answer while the outer core holds the lock");
+    assert!(reply.get("waitsFor").is_none(), "{reply}");
+    assert_eq!(reply["id"], "inherited", "{reply}");
+    assert!(reply.get("ok").is_some(), "{reply}");
+}
+
 #[test]
 fn turn_end_nudge_repeats_that_the_done_checks_are_the_cores_own() {
     let mut s = Scenario::new("turn-end-done-checks-note", true, "");

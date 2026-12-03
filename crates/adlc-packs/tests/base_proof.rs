@@ -1415,3 +1415,35 @@ fn typescript_symlinked_dependency_folder_is_refused() {
         "{error}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_test_that_timed_out_in_run_b_is_not_proof() {
+    let s = scripted(
+        "if test -f tests/new.rs; then\n  echo 'test added has been running for over 60 seconds'\n  echo 'test added ... FAILED'\n  echo 'test result: FAILED. 0 passed; 1 failed'\n  exit 101\nfi",
+    );
+    s.change();
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("test-timed-out"), "{error}");
+    assert!(
+        error.message.contains("(run-b)") && error.message.contains("likely timed out: `added`"),
+        "{error}"
+    );
+    assert!(error.next.contains("fail fast"), "{error}");
+    assert!(
+        !s.state.join("frozen.json").exists(),
+        "a timed-out test cannot freeze"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_commands_say_that_the_core_holds_the_machine_lock() {
+    let s = scripted(&format!(
+        "test \"${}\" = {} || exit 9\nif test -f tests/new.rs; then exit 1; fi",
+        adlc_packs::command::MACHINE_LOCK_ENV,
+        adlc_packs::command::MACHINE_LOCK_HELD
+    ));
+    s.change();
+    assert_eq!(s.proof().evidence()["runA"], 0);
+}

@@ -117,6 +117,12 @@ pub fn fixture_not_run_line(output: &str) -> Option<String> {
     setup::fixture_line(output)
 }
 
+/// The tests in failing test output that libtest flagged as running for over 60
+/// seconds and that then failed. A failing run with any is not proof (§6).
+pub fn timed_out_tests(output: &str) -> Vec<String> {
+    setup::timed_out_tests(output)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackError {
     pub message: String,
