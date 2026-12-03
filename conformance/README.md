@@ -97,7 +97,7 @@ Without them, the TypeScript mutation vectors print `skipped: … is missing in 
 | [`vectors/signals/`](vectors/signals) | Signal rules, their steps, `why` replies, optional pull-request tail order | 5, 6, 7.2 |
 | [`vectors/existing-work/`](vectors/existing-work) | Entry, owner, intent, config-only and base-proof decisions | 6, 7.2 |
 | [`vectors/feedback/`](vectors/feedback) | Which pull request feedback is listed, its order, groups and reply drafts | 6 |
-| [`vectors/planning/`](vectors/planning) | Run folder, spec readability, check lines, validation retries, ignore repair, stage hygiene, frozen approval, owner waits, eval stop replies | 4, 7.2, 7.5 |
+| [`vectors/planning/`](vectors/planning) | Run folder, spec readability, check lines, validation retries, ignore repair, stage hygiene, frozen approval, owner waits, eval stop replies, decision links | 3, 4, 7.2, 7.5 |
 | [`vectors/run-state/`](vectors/run-state) | The run's `step-table.json` binding, spend lines, `stats` rows and the decision record | 7.1, 7.4, 13 |
 | [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions | 8 |
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and mutation runs on the test repositories | 6, 11.1 |
@@ -123,7 +123,7 @@ Many contract checks are scenarios in the crates, not vectors. Start here:
 | Publication namespace | 7.1, 9.1, 9.3, 10 | [`adlc-evidence/tests/publication_probe.rs`](../crates/adlc-evidence/tests/publication_probe.rs), [`adlc-core/tests/publication.rs`](../crates/adlc-core/tests/publication.rs), [`adlc-gate/tests/publication.rs`](../crates/adlc-gate/tests/publication.rs) |
 | Stacked pull requests | 3, 10 | [`adlc-gate/tests/stack.rs`](../crates/adlc-gate/tests/stack.rs), [`adlc-ticket/tests/run_fields.rs`](../crates/adlc-ticket/tests/run_fields.rs) |
 | Spec and approval | 3, 4 | [`adlc-ticket/tests/spec.rs`](../crates/adlc-ticket/tests/spec.rs), [`adlc-ticket/tests/approval.rs`](../crates/adlc-ticket/tests/approval.rs), [`adlc-core/tests/approval_signing.rs`](../crates/adlc-core/tests/approval_signing.rs) |
-| Planning | 4, 6, 7.2 | [`adlc-core/tests/planning.rs`](../crates/adlc-core/tests/planning.rs), [`adlc-core/tests/run_hygiene_vectors.rs`](../crates/adlc-core/tests/run_hygiene_vectors.rs), [`adlc-core/tests/plan_hygiene_stages.rs`](../crates/adlc-core/tests/plan_hygiene_stages.rs) |
+| Planning | 4, 6, 7.2 | [`adlc-core/tests/planning.rs`](../crates/adlc-core/tests/planning.rs), [`adlc-core/tests/run_hygiene_vectors.rs`](../crates/adlc-core/tests/run_hygiene_vectors.rs), [`adlc-core/tests/plan_hygiene_stages.rs`](../crates/adlc-core/tests/plan_hygiene_stages.rs), [`adlc-ticket/tests/decision_links.rs`](../crates/adlc-ticket/tests/decision_links.rs) |
 | Review rounds | 6 | [`adlc-review/tests/round.rs`](../crates/adlc-review/tests/round.rs), [`adlc-review/tests/harness.rs`](../crates/adlc-review/tests/harness.rs), [`adlc-core/tests/review.rs`](../crates/adlc-core/tests/review.rs) |
 | Certificate and run branch | 6, 9.3 | [`adlc-core/tests/certificate.rs`](../crates/adlc-core/tests/certificate.rs), [`adlc-core/tests/full_lifecycle.rs`](../crates/adlc-core/tests/full_lifecycle.rs), [`adlc-evidence/tests/publication.rs`](../crates/adlc-evidence/tests/publication.rs) |
 | Patch id | 9.2 | [`adlc-evidence/tests/patch_id.rs`](../crates/adlc-evidence/tests/patch_id.rs), [`adlc-gate/tests/gate.rs`](../crates/adlc-gate/tests/gate.rs), [`adlc-core/tests/review_statements.rs`](../crates/adlc-core/tests/review_statements.rs) |

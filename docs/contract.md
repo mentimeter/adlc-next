@@ -76,8 +76,24 @@ published JSON Schema.
 - `size` is an internal summary for metrics: `small`, `standard` or `deep`. The core shows people the steps and the
   reasons, not the size.
 - `decisions` holds each owner question with the recorded answer, word for word.
-  - Each decision names the spec section that the answer changed. Otherwise `specSection` is `null`, with
-    `"noChange": true`. Planning cannot finish while an answer has neither.
+  - Each decision links its answer in one of three ways. Planning cannot finish while an answer has no link.
+
+    | Link | Fields | Core check |
+    |---|---|---|
+    | Changed | `specSection` | The named section changed after the answer |
+    | Confirmed | `specSection` and `"confirms": true` | The named section did not change after the answer, and it reflects the answer |
+    | No change | `specSection: null` and `"noChange": true` | None |
+
+  - A confirmed link records an answer that the spec already stated, for example when the planner wrote the
+    recommended option before the owner chose it. It counts as acted on, apart from a changed link.
+  - A section reflects an answer when both rules hold after the core normalizes the texts. To normalize, the core
+    lowercases the text, removes each `` ` `` and `*`, and makes each run of whitespace one space.
+    - The section contains the answer, without one final period, as whole words.
+    - The section contains no other option of the question as whole words. An option that the answer contains does
+      not count.
+  - An answer without a letter or a digit reflects nothing. The core refuses a confirmed link to a section that does
+    not reflect the answer, or that changed after the answer.
+  - `confirms` without `specSection`, or with `noChange`, is refused.
   - When the owner picks a planner option by its number, the answer is that option's text, byte for byte. The run
     state keeps the owner's words as the answer's `reply` (§7.2).
   - `by` is `owner`, `away`, `eval` or `policy`.
@@ -12292,7 +12308,7 @@ record-only:
 
 - `title`, `request`, `scope`, `size`, `tests` and `links`.
 - signal `from` and `reason`.
-- decision `question`, `by`, `specSection` and `noChange`.
+- decision `question`, `by`, `specSection`, `confirms` and `noChange`.
 
 A schema-valid edit to a record-only field after certification does not fail `verify` on its own. Plan approval still
 covers the spec's human sections and decision `id` and `answer`. Signals and steps still add required checks. The

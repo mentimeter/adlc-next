@@ -90,6 +90,7 @@ fn decisions() -> Vec<Decision> {
         by: "owner".into(),
         spec_section: Some("Behavior choices".into()),
         no_change: false,
+        confirms: false,
     }]
 }
 fn covered(text: &str) -> Covered {
