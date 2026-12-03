@@ -51,6 +51,7 @@ mod plan_hygiene_tests;
 pub mod planning;
 pub mod premortem_step;
 mod prompt_approval;
+mod prompt_refreeze;
 mod publication;
 pub mod pull_request_step;
 mod rebase;

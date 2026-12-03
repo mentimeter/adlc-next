@@ -80,7 +80,8 @@ pub use program::{
 };
 pub use refreeze::{
     REFREEZE_DIFF_CUT, REFREEZE_DIFF_LIMIT, REFREEZE_REASON_LIMIT, REFREEZE_SCHEMA,
-    RefreezeEvidence, RefreezePolicy, refreeze_cut_diff, refreeze_digest, regular_blobs,
+    REFREEZE_SOURCE_PROMPT, RefreezeEvidence, RefreezePolicy, refreeze_cut_diff, refreeze_digest,
+    regular_blobs,
 };
 pub use remote::{
     DECISION_FILE, ListedDecision, SIGNATURE_FILE, fetch_origin_branch, fetch_origin_chain,

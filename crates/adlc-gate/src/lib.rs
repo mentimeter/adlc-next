@@ -261,7 +261,13 @@ fn verify_scoped(
     for refrozen in &refrozen {
         // The re-freeze evidence names the grant when the policy accepted the change.
         let by = refrozen.grant.as_deref().map_or_else(
-            || "the owner's confirmation".to_string(),
+            || {
+                if refrozen.prompt {
+                    "the owner's confirmation from the harness's question prompt".to_string()
+                } else {
+                    "the owner's confirmation".to_string()
+                }
+            },
             |id| {
                 format!(
                     "the human gate policy's confirmation (model, grant {})",

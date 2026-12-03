@@ -8,6 +8,8 @@ use std::path::Path;
 pub(crate) struct Refrozen {
     pub reason: String,
     pub grant: Option<String>,
+    /// Whether the owner confirmed a stage through the harness's native question prompt.
+    pub prompt: bool,
 }
 
 /// Check each passing `test-first` after the first one against its predecessor.
@@ -155,5 +157,6 @@ fn evidence(
     Ok(Ok(Refrozen {
         reason: data.reason,
         grant: data.policy.map(|policy| policy.grant),
+        prompt: data.source.as_deref() == Some(adlc_evidence::REFREEZE_SOURCE_PROMPT),
     }))
 }
