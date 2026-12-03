@@ -97,7 +97,7 @@ pub(crate) fn report_text(repo: &Repo, st: &RunState, report: &str) -> Result<St
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let intro = "The builder reports that a frozen test is wrong. It did not change the test. It needs your decision before build can go on.";
     let route = if froze_at_test_first(&dir)? {
-        "To let the builder fix the test, confirm a re-freeze first: the agent asks with the `confirm` action, kind `refreeze-tests`, with the test files and the reason. Then reply `retry`. The builder changes only the tests you allowed, and you accept their diff before they freeze again."
+        "To let the builder fix the test, allow a re-freeze of that test first: the agent asks you for it with the test files and the reason. Then reply `retry`. The builder changes only the tests you allowed, and you accept their diff before they freeze again."
     } else {
         "This run proved its tests at base-proof, so its frozen tests cannot change. To fix a test, reply `stop` and start a new run."
     };

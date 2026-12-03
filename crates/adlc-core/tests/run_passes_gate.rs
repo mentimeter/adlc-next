@@ -1341,7 +1341,7 @@ fn frozen_test_wrong_report_asks_the_owner_on_the_first_try() {
     assert_eq!(asked["questions"][0]["id"], "handover-build", "{asked}");
     assert_eq!(asked["questions"][0]["options"], json!(["retry", "stop"]));
     let text = asked["questions"][0]["text"].as_str().unwrap();
-    for part in [report, "kind `refreeze-tests`", "Then reply `retry`"] {
+    for part in [report, "allow a re-freeze", "Then reply `retry`"] {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(asked["dispatch"].is_null(), "{asked}");

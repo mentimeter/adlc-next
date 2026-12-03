@@ -2018,8 +2018,9 @@ The builder must not edit a frozen test. When it finds one that is wrong, it rep
   names the test and why it is wrong, in at most 2000 bytes.
 - The core runs no check and spends no try. It opens the handover question `handover-build` at once and returns the
   packet, which holds no dispatch.
-- The question shows the report. In a run that froze its tests at `test-first`, it tells the owner to confirm a
-  re-freeze ("Re-freezing at build"), then reply `retry`. In a run with `base-proof`, it tells the owner to reply `stop`.
+- The question shows the report. In a run that froze its tests at `test-first`, it tells the owner to allow a
+  re-freeze ("Re-freezing at build"), then reply `retry`. It does not name how the harness offers the re-freeze. In a
+  run with `base-proof`, it tells the owner to reply `stop`.
 - The report unlocks nothing. The frozen tests change only after the owner confirms a re-freeze.
 
 A report at another step refuses `bad-request`. A report while a re-freeze is unlocked refuses `refreeze-unlocked`:
