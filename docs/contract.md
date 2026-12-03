@@ -7614,6 +7614,8 @@ Each step gets at most three end-of-turn nudges, then the handover.
   and push untracked files. In `plan`, `questions`, `plan-approval`, `premortem` and `test-first`, the nudge says
   that such a hook does not change the step's order. The agent commits only what the step's instruction or the reply
   of `done` names, does not push, and ends its turn.
+- That nudge also names the commit that the step allows. It says that the core puts the run branch on origin after
+  `done` and at the certificate step (§9.1, "The run branch at done").
 - `turn_ended_nudges_again_after_progress` in [`adapter_ops.rs`](../crates/adlc-core/tests/adapter_ops.rs) checks the
   progress rule.
 
@@ -10597,6 +10599,19 @@ it still names its own child session. The `tool-before.*-agent-verb-*` vectors p
 - A fetch into `refs/adlc/` gets the signing denial.
 - The `tool-before.git-fetch-*` vectors pin this rule.
 
+#### `git push`
+
+The agent never pushes the run branch. The core puts it on origin after each `done` (§9.1, "The run branch at done")
+and at `certificate` (§7.2).
+
+- A narrow step, or a step with frozen files, denies `git push` in any form. The reason says "`git push` is not
+  allowed in step", and names the step's write limit.
+- The next action says when and how the run branch reaches origin: after each `done` when
+  `publication.pushRunBranch` allows it, and at the certificate step, before `pull-request`.
+- The next action asks the agent to end its turn when a hook asks for a push.
+- In `questions` and `plan-approval`, the denial of "Planning steps" comes first.
+- The `tool-before.*-git-push-names-run-branch` vectors pin this rule.
+
 #### Planning steps
 
 In `questions` and `plan-approval`, shell calls may run only programs from the core's read-only list. The scoped
@@ -10632,7 +10647,8 @@ commit forms are the exception.
 
 - `git push`, in any form, is denied. The reason says that the step waits for the owner.
 - The next action says that pushing waits until a later step. The core pushes the run branch itself when the owner
-  needs it ("Packet field: `approveElsewhere`"), and the `pull-request` step publishes it.
+  needs it ("Packet field: `approveElsewhere`"). The next action also says when the run branch reaches origin, as
+  "`git push`" does.
 - A harness hook, such as a Stop hook of a cloud session that asks for unpushed commits, does not change this rule.
   The next action asks the agent to reply that the push waits for a later step of the run, and to end its turn.
 - The `tool-before.*-git-push-waits` vectors pin this rule.
