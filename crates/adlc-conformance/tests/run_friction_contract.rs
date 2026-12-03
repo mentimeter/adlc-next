@@ -43,7 +43,12 @@ fn contract_states_the_run_friction_rules() {
     assert_says(
         &contract,
         "Scoped commit forms",
-        &["`plan-approval`, `premortem`, `test-first`"],
+        &[
+            "`plan-approval`, `premortem`, `test-first`",
+            "A commit may add a second `-m` that holds only trailer lines",
+            "it holds 1 to 8 lines, and no line is blank;",
+            "each line is `Key: value`, where the key is ASCII letters, digits and `-`, and starts with a letter or a digit;",
+        ],
     );
     assert_says(
         &contract,
@@ -66,6 +71,7 @@ fn contract_states_the_run_friction_rules() {
         &[
             "A data file that matches no `testFiles` glob, such as a conformance vector file, is not a test file.",
             "so the test fails at `test-first` while the data is missing.",
+            "The guard's denial of a write outside the test globs at `test-first` says so.",
         ],
     );
     let joined = contract.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -87,6 +93,10 @@ fn vectors_pin_the_premortem_commit_the_here_document_reason_and_harness_spend()
         "tool-before.premortem-plain-commit-denied",
         "tool-before.heredoc-notes-reserved-words-named",
         "tool-before.heredoc-notes-plain-allowed",
+        "tool-before.scoped-commit-trailer-message-allowed",
+        "tool-before.scoped-commit-prose-second-message-denied",
+        "tool-before.scoped-commit-third-message-denied",
+        "tool-before.test-first-data-file-waits-for-build",
         // The earlier reason text stays a prefix of the new one.
         "tool-before.wrapper-read-only-loop-npx-approve",
     ] {

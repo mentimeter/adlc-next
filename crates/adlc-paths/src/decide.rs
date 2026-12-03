@@ -962,7 +962,7 @@ fn transfer_folder(ctx: &StepContext, cmd: &shell::CommandWrites, target: &Targe
 }
 
 /// The one commit form that steps with a commit scope accept from the shell.
-const SCOPED_COMMIT_NEXT: &str = "Stage and commit in this exact form: `git add -- <paths>`, then `git commit -m \"<message>\" -- <paths>`. Run them from the repository root, alone or joined by `&&`, with no other options. Name files or a folder inside this step's mayWrite.";
+const SCOPED_COMMIT_NEXT: &str = "Stage and commit in this exact form: `git add -- <paths>`, then `git commit -m \"<message>\" -- <paths>`. Run them from the repository root, alone or joined by `&&`, with no other options. A second `-m` may hold only `Key: value` trailer lines. Name files or a folder inside this step's mayWrite.";
 
 /// A git add or commit in another form, in a step that accepts only the scoped form.
 fn scoped_commit_attempt(ctx: &StepContext, tool: &str, args: &Value) -> bool {
@@ -2308,6 +2308,9 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
     None
 }
 
+/// The note on new data files in a `test-first` denial for a write outside the test globs.
+pub const TEST_FIRST_DATA_NEXT: &str = "A data file outside the test globs, such as a vector file, waits for build. A test that names its new data fails at test-first while the data is missing, so write the test now and the data at build.";
+
 fn outside_step(ctx: &StepContext, path: &str) -> Decision {
     let (reason, next) = if ctx.may_write.is_empty() {
         (
@@ -2326,7 +2329,13 @@ fn outside_step(ctx: &StepContext, path: &str) -> Decision {
                 ctx.step,
                 place(path)
             ),
-            format!("Write only inside {allowed}, or call next to see the open step."),
+            if ctx.step == "test-first" {
+                format!(
+                    "Write only inside {allowed}, or call next to see the open step. {TEST_FIRST_DATA_NEXT}"
+                )
+            } else {
+                format!("Write only inside {allowed}, or call next to see the open step.")
+            },
         )
     };
     deny(reason, next)

@@ -635,7 +635,8 @@ For example, a Rust crate with inline tests in `src/lib.rs` puts new tests in a 
 
 A data file that matches no `testFiles` glob, such as a conformance vector file, is not a test file. `test-first`
 cannot write it, and the builder adds it at `build`. A new test that needs new data names that data, such as a vector
-id, so the test fails at `test-first` while the data is missing. The `test-first` builder brief says so.
+id, so the test fails at `test-first` while the data is missing. The guard's denial of a write outside the test
+globs at `test-first` says so.
 
 #### Concerns about the request
 
@@ -10225,6 +10226,14 @@ In `minimal`, `plan`, `questions`, `plan-approval`, `premortem`, `test-first`, `
 
 `-q` or `--quiet` may come once before `--`, in either form, such as `git commit -q -m <message> -- <path>…`. It only
 makes git print less.
+
+A commit may add a second `-m` that holds only trailer lines, such as
+`git commit -m <message> -m "Co-Authored-By: <name>" -- <path>…`. The second message qualifies only when:
+
+- it holds 1 to 8 lines, and no line is blank;
+- each line is `Key: value`, where the key is ASCII letters, digits and `-`, and starts with a letter or a digit;
+- each value is not empty and holds no control character;
+- it is literal text, with no expansion.
 
 The forms qualify only when:
 

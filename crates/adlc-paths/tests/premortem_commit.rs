@@ -1,7 +1,9 @@
 //! The premortem step commits the subagent's answer file in the scoped form, and nothing else.
 //! A here-document with reserved words names the words, also for plain notes.
 
-use adlc_paths::decide::{Decision, PARSE_ERROR_NEXT, PARSE_ERROR_REASON, StepContext, decide};
+use adlc_paths::decide::{
+    Decision, PARSE_ERROR_NEXT, PARSE_ERROR_REASON, StepContext, TEST_FIRST_DATA_NEXT, decide,
+};
 use serde_json::json;
 
 const ANSWER: &str = ".adlc/changes/T-1/premortem.json";
@@ -84,4 +86,24 @@ fn a_here_document_with_reserved_words_names_the_words_and_a_route_for_notes() {
         ),
         Decision::Allow
     );
+}
+
+#[test]
+fn a_test_first_write_to_a_data_file_says_that_data_waits_for_build() {
+    let mut ctx = premortem();
+    ctx.step = "test-first".into();
+    ctx.may_write = vec!["tests/**/*.rs".into()];
+    let Decision::Deny { next, .. } = decide(
+        &ctx,
+        "write",
+        &json!({"filePath": "/repo/conformance/vectors/run-state/stats.jsonl", "content": "{}"}),
+    ) else {
+        panic!("a data file is outside test-first");
+    };
+    assert!(next.ends_with(TEST_FIRST_DATA_NEXT), "{next}");
+    // Other steps keep the plain next action.
+    let Decision::Deny { next, .. } = bash(&premortem(), "echo x > notes.md") else {
+        panic!("outside premortem");
+    };
+    assert!(!next.contains(TEST_FIRST_DATA_NEXT), "{next}");
 }

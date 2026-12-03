@@ -4554,19 +4554,28 @@ pub(crate) fn planning_commit(command: &str) -> Option<(Vec<String>, bool)> {
     let (options, paths) = (&args[..end], &args[end + 1..]);
     let options_ok = match sub.text.as_str() {
         "add" => options.len() <= 1 && options.iter().all(quiet),
+        // One `-m` with the message, and at most one more `-m` that holds only trailer lines.
         "commit" => {
-            let message = options.iter().position(|word| word.text == "-m");
-            message.is_some_and(|at| {
-                options
-                    .get(at + 1)
-                    .is_some_and(|message| message.literal().is_ok_and(|text| !text.is_empty()))
-                    && options
-                        .iter()
-                        .enumerate()
-                        .filter(|(index, _)| *index != at && *index != at + 1)
-                        .all(|(_, word)| quiet(word))
-                    && options.len() <= 3
-            })
+            let (mut messages, mut quiets, mut at) = (0, 0, 0);
+            let mut ok = true;
+            while ok && at < options.len() {
+                let word = &options[at];
+                if word.text == "-m" {
+                    let value = options.get(at + 1).and_then(|value| value.literal().ok());
+                    ok = match (messages, value) {
+                        (0, Some(text)) => !text.is_empty(),
+                        (1, Some(text)) => trailer_lines(text),
+                        _ => false,
+                    };
+                    messages += 1;
+                    at += 2;
+                } else {
+                    ok = quiet(word);
+                    quiets += 1;
+                    at += 1;
+                }
+            }
+            ok && messages >= 1 && quiets <= 1
         }
         _ => false,
     };
@@ -4574,6 +4583,29 @@ pub(crate) fn planning_commit(command: &str) -> Option<(Vec<String>, bool)> {
         return None;
     }
     Some((literal_commit_paths(paths)?, hooks_off))
+}
+
+/// The most trailer lines that the second `-m` of a scoped commit may hold.
+const MAX_TRAILER_LINES: usize = 8;
+
+/// Whether `text` holds only commit trailer lines: 1 to [`MAX_TRAILER_LINES`] lines of
+/// `Key: value`. A key is ASCII letters, digits and `-`, and starts with a letter or digit. A
+/// value is not empty. No line is blank, so the text adds no paragraph to the message.
+pub(crate) fn trailer_lines(text: &str) -> bool {
+    let lines: Vec<&str> = text.split('\n').collect();
+    !lines.is_empty()
+        && lines.len() <= MAX_TRAILER_LINES
+        && lines.iter().all(|line| {
+            let Some((key, value)) = line.split_once(": ") else {
+                return false;
+            };
+            key.bytes()
+                .next()
+                .is_some_and(|first| first.is_ascii_alphanumeric())
+                && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !value.trim().is_empty()
+                && !value.chars().any(char::is_control)
+        })
 }
 
 /// Whether a command line stages or commits with git, in any form. A refusal
