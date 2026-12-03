@@ -560,6 +560,35 @@ fn clean_pass_writes_exactly_one_rich_review_statement() {
     assert_eq!(run.reviews(), before);
 }
 
+/// Moves the modification time of `path` past the index's stat record.
+fn touch_later(path: &std::path::Path) {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(1)),
+        )
+        .unwrap();
+}
+
+/// Runs `git diff --exit-code HEAD` without letting git refresh the index.
+fn unrefreshed_diff(top: &std::path::Path) -> std::process::Output {
+    std::process::Command::new("git")
+        .args([
+            "--no-optional-locks",
+            "-c",
+            "diff.autoRefreshIndex=false",
+            "diff",
+            "--exit-code",
+            "HEAD",
+        ])
+        .current_dir(top)
+        .output()
+        .unwrap()
+}
+
 #[test]
 fn clean_crlf_review_is_independent_of_global_autocrlf() {
     const CHILD: &str = "ADLC_REVIEW_AUTOCRLF_CHILD";
@@ -578,6 +607,7 @@ fn clean_crlf_review_is_independent_of_global_autocrlf() {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .unwrap();
+        adlc_conformance::fixture::relay_skips(&output.stderr);
         assert!(
             output.status.success(),
             "{}\n{}",
@@ -599,26 +629,23 @@ fn clean_crlf_review_is_independent_of_global_autocrlf() {
     run.repo.write("guide.md", "# Synthetic CRLF fixture\n");
     run.commit();
     // Force a fresh content check instead of relying on the index's stat cache.
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(run.repo.top.join(&spec))
-        .unwrap()
-        .set_times(
-            std::fs::FileTimes::new()
-                .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(1)),
-        )
-        .unwrap();
-    git(
-        &run.repo.top,
-        &[
-            "--no-optional-locks",
-            "-c",
-            "diff.autoRefreshIndex=false",
-            "diff",
-            "--exit-code",
-            "HEAD",
-        ],
-    );
+    touch_later(&run.repo.top.join(&spec));
+    let clean = unrefreshed_diff(&run.repo.top);
+    if !clean.status.success() {
+        // Older git counts a stat-dirty entry as a change when it may not
+        // refresh the index. Then only a probe repository tells git apart.
+        let probe = Repo::default();
+        touch_later(&probe.top.join("src/a.rs"));
+        assert!(
+            !unrefreshed_diff(&probe.top).status.success(),
+            "git sees the CRLF fixture as changed: {}",
+            String::from_utf8_lossy(&clean.stderr)
+        );
+        adlc_conformance::fixture::git_feature_missing(
+            "clean_crlf_review_is_independent_of_global_autocrlf",
+            "ignore stat-only changes in `diff --exit-code` without an index refresh",
+        );
+    }
     assert_eq!(
         adlc_review::snapshot::tree(&run.repo.top).unwrap(),
         git(&run.repo.top, &["rev-parse", "HEAD^{tree}"])

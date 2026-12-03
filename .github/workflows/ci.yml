@@ -19,6 +19,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # A test that needs a git feature fails here instead of skipping on an older git.
+  ADLC_TEST_REQUIRE_GIT_FEATURES: "1"
 
 jobs:
   # Decides which jobs a pull request needs, from the paths it changes. Every other event

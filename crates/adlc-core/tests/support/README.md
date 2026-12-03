@@ -33,3 +33,6 @@ Facts about the Linux flag:
 - Make every test folder with [`Scratch`](../../../adlc-conformance/src/fixture.rs). It removes the folder when the test
   ends. Set `ADLC_KEEP_SCRATCH=1` to keep the folders; each test then prints the path it kept.
 - Link the binary under test with `fixture::link_or_copy` instead of copying it, unless the test writes into the copy.
+- When the installed git lacks a feature that a check needs, call
+  [`fixture::git_feature_missing`](../../../adlc-conformance/src/fixture.rs) and skip only that check. It prints
+  `skipped: …`. CI sets `ADLC_TEST_REQUIRE_GIT_FEATURES=1`, which turns the skip into a failure.
