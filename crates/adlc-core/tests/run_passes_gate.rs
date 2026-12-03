@@ -3695,7 +3695,15 @@ fn merge_base_git_error_refuses_done_with_stderr() {
     )
     .unwrap();
     let output = fixture::output(&run.repo.0, &["merge-base", "origin/HEAD", "HEAD"], &[]);
-    assert_ne!(output.status.code(), Some(1));
+    if output.status.code() == Some(1) {
+        // Older git (2.43) reports "no merge base" for a missing parent instead of an error,
+        // so this repository cannot plant the git error that the check needs.
+        adlc_conformance::test_env::skip_for_missing_git_feature(
+            "merge_base_git_error_refuses_done_with_stderr",
+            "report a missing parent commit in `merge-base` as an error",
+        );
+        return;
+    }
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr)
         .lines()
