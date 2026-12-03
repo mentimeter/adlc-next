@@ -121,6 +121,21 @@ pub(crate) fn push_branch_after_done(
     cloud_session: bool,
     before_push: &mut dyn FnMut(),
 ) {
+    // Local checks first: a run without origin, off its branch, or with nothing new reads no
+    // setting and adds no field.
+    let Some(branch) = st.branch.clone() else {
+        return;
+    };
+    if repo.branch.as_deref() != Some(branch.as_str()) || !has_origin(repo).unwrap_or(false) {
+        return;
+    }
+    let Ok(head) = git::git(&repo.top, &["rev-parse", "--verify", "HEAD"]) else {
+        return;
+    };
+    let head = head.trim().to_string();
+    if st.branch_pushed.as_deref() == Some(head.as_str()) {
+        return;
+    }
     let setting = match push_run_branch_setting(&repo.top) {
         Ok(setting) => setting,
         Err(refusal) => {
@@ -140,25 +155,10 @@ pub(crate) fn push_branch_after_done(
     if !wanted {
         return;
     }
-    let Some(branch) = st.branch.clone() else {
-        return;
-    };
-    if repo.branch.as_deref() != Some(branch.as_str()) {
-        return;
-    }
-    let Ok(head) = git::git(&repo.top, &["rev-parse", "--verify", "HEAD"]) else {
-        return;
-    };
-    let head = head.trim().to_string();
-    if st.branch_pushed.as_deref() == Some(head.as_str()) {
-        return;
-    }
     before_push();
     match adlc_evidence::push_run_branch(&repo.top, &branch, &head) {
         Ok(pushed) => {
-            if has_origin(repo).unwrap_or(false) {
-                st.branch_pushed = Some(head.clone());
-            }
+            st.branch_pushed = Some(head.clone());
             if pushed {
                 reply["branchPush"] = serde_json::json!({"ok": true, "head": head});
             }
