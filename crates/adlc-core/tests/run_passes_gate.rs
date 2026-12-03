@@ -1320,6 +1320,270 @@ fn owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate() {
     );
 }
 
+/// The session that holds the run in these tests, as the CLI calls name it.
+const RUN_SESSION: &str = "cli";
+
+/// Marks the run as one whose harness reported Claude Code's native question prompt, as
+/// `start` records it from `capabilities.nativeQuestion`.
+fn with_native_prompt(run: &Run) {
+    let path = run.dir().join("state.json");
+    let mut st: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    st["capabilities"]["nativeQuestion"] = json!(true);
+    std::fs::write(&path, st.to_string()).unwrap();
+}
+
+/// One Claude Code hook event for the run's session. Returns the hook's printed JSON, or
+/// `Null` when it printed nothing.
+fn claude_hook(run: &Run, event: &str, input: Value) -> Value {
+    use std::io::Write;
+    let mut child = run
+        .command()
+        .args(["hook", event])
+        .env("CLAUDE_PROJECT_DIR", &run.repo.0)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let text = text.trim();
+    if text.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}: {text}"))
+    }
+}
+
+fn ask_pre(call: &str, questions: &Value) -> Value {
+    json!({"session_id":RUN_SESSION,"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion",
+        "tool_use_id":call,"tool_input":{"questions":questions}})
+}
+
+/// The text that the PostToolUse hook gives the agent for the person's `answer`.
+fn ask_post(run: &Run, call: &str, questions: &Value, answer: &str) -> String {
+    let text = questions[0]["question"].as_str().unwrap();
+    let reply = claude_hook(
+        run,
+        "post-tool-use",
+        json!({"session_id":RUN_SESSION,"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
+            "tool_use_id":call,"tool_input":{"questions":questions},
+            "tool_response":{"questions":questions,"answers":{text: answer}}}),
+    );
+    reply["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"))
+        .to_string()
+}
+
+/// The agent's `refreeze` request, as the `adlc_next` MCP tool sends it to the core.
+fn ask_refreeze(run: &Run, files: Option<&[&str]>, reason: &str) -> Value {
+    let mut request = json!({"op":"confirm","kind":"refreeze-tests","reason":reason,"params":{}});
+    if let Some(files) = files {
+        request["params"]["files"] = json!(files);
+    }
+    run.serve_as(RUN_SESSION, request, &[])
+}
+
+/// A wrong frozen test at build, in a run whose harness has the native prompt.
+fn wrong_frozen_test_with_prompt(gates: Value) -> Run {
+    EXTRA_CONFIG.with(|extra| extra.borrow_mut().insert("humanGates".into(), gates));
+    let run = wrong_frozen_test();
+    EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
+    with_native_prompt(&run);
+    run
+}
+
+#[test]
+fn owner_refreeze_through_the_prompt_is_bound_to_its_request_and_passes_gate() {
+    if fixture::isolated(
+        "owner_refreeze_through_the_prompt_is_bound_to_its_request_and_passes_gate",
+    ) {
+        return;
+    }
+    let run = wrong_frozen_test_with_prompt(json!({"promptRefreeze":"allowed"}));
+    let unlock = ask_refreeze(&run, Some(&["tests/expected.rs"]), REFREEZE_REASON);
+    assert_eq!(unlock["ok"], true, "{unlock}");
+    assert!(unlock.get("confirmPage").is_none(), "{unlock}");
+    let ask = &unlock["nativeQuestion"];
+    assert_eq!(ask["tool"], "AskUserQuestion", "{unlock}");
+    assert_eq!(ask["answeredBy"], "hook");
+    assert_eq!(ask["refreeze"], "unlock");
+    let questions = ask["args"]["questions"].clone();
+    assert_eq!(questions[0]["header"], "Re-freeze");
+    assert_eq!(
+        questions[0]["question"],
+        "Allow changes to these frozen tests?"
+    );
+    let labels: Vec<&str> = questions[0]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| option["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["Refuse", "Re-freeze", "Stop the run"]);
+    // The prompt itself names the files, so the person sees them without the hook's message.
+    assert!(
+        questions[0]["options"][1]["description"]
+            .as_str()
+            .unwrap()
+            .contains("1 frozen test file as you, from this prompt: tests/expected.rs"),
+        "{questions}"
+    );
+
+    // A prompt that the PreToolUse hook did not record changes nothing.
+    let unrecorded = ask_post(&run, "call-0", &questions, "Re-freeze");
+    assert!(
+        unrecorded.contains("did not record this prompt"),
+        "{unrecorded}"
+    );
+    // An agent cannot fill in the person's answer.
+    let mut answered = ask_pre("call-1", &questions);
+    answered["tool_input"]["answers"] =
+        json!({"Allow changes to these frozen tests?": "Re-freeze"});
+    let denied = claude_hook(&run, "pre-tool-use", answered);
+    assert_eq!(
+        denied["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{denied}"
+    );
+    // A changed prompt is not the core's prompt: the hook records nothing for it.
+    let mut forged = questions.clone();
+    forged[0]["options"][1]["description"] = json!("Lets the agent change every test.");
+    assert!(claude_hook(&run, "pre-tool-use", ask_pre("call-2", &forged)).is_null());
+    let refused = ask_post(&run, "call-2", &forged, "Re-freeze");
+    assert!(refused.contains("changed nothing"), "{refused}");
+    let edit = json!({"op":"tool-before","tool":"edit","args":{"filePath":run.repo.0.join("tests/expected.rs")}});
+    assert_eq!(run.serve(edit.clone())["decision"], "deny");
+
+    // The exact prompt: the person reads the core's own text of the request beside it.
+    let shown = claude_hook(&run, "pre-tool-use", ask_pre("call-3", &questions));
+    let message = shown["systemMessage"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{shown}"));
+    assert!(
+        message.contains("Frozen tests to change:\n- tests/expected.rs")
+            && message.contains(REFREEZE_REASON),
+        "{message}"
+    );
+    let allowed = ask_post(&run, "call-3", &questions, "Re-freeze");
+    assert!(allowed.contains("allowed changes"), "{allowed}");
+    assert_eq!(run.serve(edit)["decision"], "allow");
+    // The code is used up: the same prompt never acts twice.
+    let again = ask_post(&run, "call-3", &questions, "Re-freeze");
+    assert!(again.contains("changed nothing"), "{again}");
+
+    let fixed = WRONG_TEST.replace("41", "42");
+    run.repo.commit("tests/expected.rs", &fixed);
+    let accept = ask_refreeze(&run, None, "The new assertion matches the plan.");
+    let questions = accept["nativeQuestion"]["args"]["questions"].clone();
+    assert_eq!(
+        questions[0]["question"], "Freeze the changed tests again?",
+        "{accept}"
+    );
+    let shown = claude_hook(&run, "pre-tool-use", ask_pre("call-4", &questions));
+    assert!(
+        shown["systemMessage"]
+            .as_str()
+            .is_some_and(|text| text.contains("assert_eq!(synthetic_answer::answer(), 42)")),
+        "the prompt's message shows the diff: {shown}"
+    );
+    // The frozen test changes after the prompt was shown: the accept is stale.
+    run.repo.commit(
+        "tests/expected.rs",
+        &fixed.replace("expected()", "expected_answer()"),
+    );
+    let stale = ask_post(&run, "call-4", &questions, "Re-freeze");
+    assert!(stale.contains("changed nothing"), "{stale}");
+    run.repo.commit("tests/expected.rs", &fixed);
+
+    let accept = ask_refreeze(&run, None, "The new assertion matches the plan.");
+    let questions = accept["nativeQuestion"]["args"]["questions"].clone();
+    claude_hook(&run, "pre-tool-use", ask_pre("call-5", &questions));
+    let accepted = ask_post(&run, "call-5", &questions, "Re-freeze");
+    assert!(accepted.contains("Call done"), "{accepted}");
+    let refrozen = run.call(&["done"]);
+    assert!(
+        refrozen["refusal"]["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("froze them again")),
+        "{refrozen}"
+    );
+    let evidence = run.evidence("test-first", "refreeze");
+    assert_eq!(evidence["source"], "prompt", "{evidence}");
+    assert_eq!(evidence["reason"], REFREEZE_REASON);
+    let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.contains(r#""kind":"refreeze-tests""#)
+                && line.contains(r#""source":"prompt""#))
+            .count(),
+        2,
+        "{log}"
+    );
+    run.finish(true);
+    let output = run.verify();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        text.contains(&format!(
+            "Frozen tests changed at build with the owner's confirmation from the harness's question prompt. Reason: `{REFREEZE_REASON}`"
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn refreeze_through_the_prompt_needs_the_base_opt_in_and_refuse_keeps_the_tests_frozen() {
+    if fixture::isolated(
+        "refreeze_through_the_prompt_needs_the_base_opt_in_and_refuse_keeps_the_tests_frozen",
+    ) {
+        return;
+    }
+    // Without the base's opt-in, a harness without a page cannot ask at all.
+    let run = wrong_frozen_test_with_prompt(json!({"promptApproval":"allowed"}));
+    let off = ask_refreeze(&run, Some(&["tests/expected.rs"]), REFREEZE_REASON);
+    assert_eq!(off["refusal"]["code"], "refreeze-prompt-off", "{off}");
+    assert!(
+        off["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("humanGates.promptRefreeze"),
+        "{off}"
+    );
+
+    // With it, Refuse closes the request and the tests stay frozen.
+    let run = wrong_frozen_test_with_prompt(json!({"promptRefreeze":"allowed"}));
+    let unlock = ask_refreeze(&run, Some(&["tests/expected.rs"]), REFREEZE_REASON);
+    let questions = unlock["nativeQuestion"]["args"]["questions"].clone();
+    claude_hook(&run, "pre-tool-use", ask_pre("call-1", &questions));
+    let kept = ask_post(&run, "call-1", &questions, "Refuse");
+    assert!(kept.contains("stay frozen"), "{kept}");
+    let edit = json!({"op":"tool-before","tool":"edit","args":{"filePath":run.repo.0.join("tests/expected.rs")}});
+    assert_eq!(run.serve(edit)["decision"], "deny");
+    let later = ask_post(&run, "call-1", &questions, "Re-freeze");
+    assert!(later.contains("changed nothing"), "{later}");
+
+    // Stop the run stops it, under the same binding.
+    let unlock = ask_refreeze(&run, Some(&["tests/expected.rs"]), REFREEZE_REASON);
+    let questions = unlock["nativeQuestion"]["args"]["questions"].clone();
+    claude_hook(&run, "pre-tool-use", ask_pre("call-2", &questions));
+    let stopped = ask_post(&run, "call-2", &questions, "Stop the run");
+    assert!(stopped.contains("stopped the run"), "{stopped}");
+    let st: Value =
+        serde_json::from_slice(&std::fs::read(run.dir().join("state.json")).unwrap()).unwrap();
+    assert_eq!(st["status"], "stopped", "{st}");
+}
+
 #[test]
 fn refreeze_refuses_tests_that_pass_on_the_code_frozen_at_test_first() {
     if fixture::isolated("refreeze_refuses_tests_that_pass_on_the_code_frozen_at_test_first") {

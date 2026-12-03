@@ -262,8 +262,26 @@ pub const MCP_SERVER: &str = "adlc-next";
 pub const MCP_TOOL: &str = "adlc_next";
 /// The fields of the `adlc_next` MCP tool. Each is text.
 pub const MCP_FIELDS: &[&str] = &[
-    "session", "action", "run", "request", "step", "question", "text",
+    "session", "action", "run", "request", "step", "question", "text", "files",
 ];
+
+/// The `adlc_next` MCP tool's action that asks the owner for a re-freeze at `build`
+/// (contract §8, "Re-freeze through the prompt"). It is not a shell verb. It only asks:
+/// the core offers its prompt, and the hook acts on the person's pick.
+pub const MCP_REFREEZE: &str = "refreeze";
+
+/// Where the core's texts say `confirm` with kind `refreeze-tests`, the `adlc_next` tool
+/// asks with [`MCP_REFREEZE`].
+pub const REFREEZE_HINT: &str = "To ask the owner for a re-freeze at build (the `confirm` request of kind `refreeze-tests`), use the action refreeze: text holds the reason, files the frozen tests to change, one per line; leave files out to ask to accept the committed change.";
+
+/// The actions of the `adlc_next` MCP tool: the agent verbs and [`MCP_REFREEZE`].
+pub fn mcp_actions() -> Vec<&'static str> {
+    AGENT_VERBS
+        .iter()
+        .copied()
+        .chain(std::iter::once(MCP_REFREEZE))
+        .collect()
+}
 
 /// The name that Claude Code gives the `adlc_next` tool of the `adlc-next` MCP server.
 pub fn mcp_tool_name() -> String {
@@ -300,17 +318,23 @@ pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, S
         ));
     }
     let action = object.get("action").and_then(Value::as_str).unwrap_or("");
-    let Some(verb) = AGENT_VERBS.iter().copied().find(|verb| *verb == action) else {
+    let Some(verb) = mcp_actions().into_iter().find(|verb| *verb == action) else {
         return Err((
             format!(
                 "The adlc_next tool has no action `{action}`. Owner actions, such as approve, confirm, stop, grant and update, are reserved for the person."
             ),
             format!(
-                "Use one of the actions {}. Relay an owner action to the owner, who runs it in a terminal.",
-                AGENT_VERBS.join(", ")
+                "Use one of the actions {}. Relay an owner action to the owner, who runs it in a terminal. {REFREEZE_HINT}",
+                mcp_actions().join(", ")
             ),
         ));
     };
+    if object.contains_key("files") && verb != MCP_REFREEZE {
+        return Err((
+            "Only the refreeze action takes `files`.".into(),
+            format!("Call adlc_next with action `{verb}` without `files`."),
+        ));
+    }
     if object.get("session").and_then(Value::as_str) != Some(session) {
         return Err((
             format!("The adlc_next tool call must name its own session `{session}` in `session`."),

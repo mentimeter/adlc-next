@@ -2605,7 +2605,11 @@ const REFREEZE_REASON: &str = "The fixture put its fake tool inside the checkout
 /// A run that froze `tests/behavior.rs`, then froze a revised version again at build.
 /// Returns the fixture and the first freeze's commit.
 fn refrozen_fixture(between: impl FnOnce(&Repo)) -> (Fixture, String) {
-    let mut f = Fixture::standard();
+    refrozen_fixture_in(Fixture::standard(), between)
+}
+
+/// [`refrozen_fixture`] on a fixture with its own base config.
+fn refrozen_fixture_in(mut f: Fixture, between: impl FnOnce(&Repo)) -> (Fixture, String) {
     let old_first = f.first.clone();
     between(&f.repo);
     f.first = f.repo.commit(
@@ -2670,6 +2674,52 @@ fn only_latest_test_first_freezes_files() {
         "{}",
         r.text
     );
+}
+
+#[test]
+fn a_prompt_refreeze_holds_only_where_the_trusted_base_allows_it_contract() {
+    let report = |gates: serde_json::Value| {
+        let config =
+            json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":gates});
+        let (f, old_first) = refrozen_fixture_in(Fixture::new(&config.to_string()), |_| {});
+        let evidence = refreeze_evidence(&f, &old_first, |value| {
+            value["source"] = json!("prompt");
+        });
+        refrozen_chain(&f, &old_first, Some(evidence))
+    };
+    let allowed = report(json!({"promptRefreeze":"allowed"}));
+    assert_eq!(allowed.verdict, Verdict::Pass, "{}", allowed.text);
+    assert!(
+        allowed.text.contains(&format!(
+            "Frozen tests changed at build with the owner's confirmation from the harness's question prompt. Reason: `{REFREEZE_REASON}`"
+        )),
+        "{}",
+        allowed.text
+    );
+    // The plan approval's opt-in does not cover a re-freeze, and an `off` wins.
+    for gates in [
+        json!({"level":"strict"}),
+        json!({"promptApproval":"allowed"}),
+        json!({"promptRefreeze":"off"}),
+        // A base that requires remote approvals offers no prompt re-freeze in the core.
+        json!({"promptRefreeze":"allowed","remoteApproval":"required"}),
+    ] {
+        let refused = report(gates.clone());
+        assert_eq!(refused.verdict, Verdict::Fail, "{gates}: {}", refused.text);
+        assert!(
+            refused.text.contains("humanGates.promptRefreeze"),
+            "{}",
+            refused.text
+        );
+    }
+    // Any other source is not a re-freeze record the gate knows.
+    let (f, old_first) = refrozen_fixture(|_| {});
+    let evidence = refreeze_evidence(&f, &old_first, |value| {
+        value["source"] = json!("page");
+    });
+    let unknown = refrozen_chain(&f, &old_first, Some(evidence));
+    assert_eq!(unknown.exit_code(), 1, "{}", unknown.text);
+    assert!(unknown.text.contains("unknown source"), "{}", unknown.text);
 }
 
 #[test]
