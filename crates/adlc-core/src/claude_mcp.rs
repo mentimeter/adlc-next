@@ -31,7 +31,7 @@ pub fn tool() -> Value {
             "request": text("The request text for start, word for word."),
             "step": text("A step id, for done or why."),
             "question": text("The question id, for answer."),
-            "text": text("The answer text, for answer."),
+            "text": text("The answer text, for answer. For done at build: the builder's report that a frozen test is wrong, which asks the owner."),
         },
         "required": ["session", "action"],
         "additionalProperties": false,

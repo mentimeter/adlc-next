@@ -55,6 +55,12 @@ pub(crate) fn owner_text(intro: &str, problems: &str, fixes: &str, retry: &str) 
     text
 }
 
+/// `text` in a fenced text block that no backtick run inside it can close.
+pub(crate) fn text_block(text: &str) -> String {
+    let fence = "`".repeat(longest_backtick_run(text).max(2) + 1);
+    format!("{fence}text\n{}\n{fence}", text.trim_matches('\n'))
+}
+
 fn longest_backtick_run(text: &str) -> usize {
     text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
 }

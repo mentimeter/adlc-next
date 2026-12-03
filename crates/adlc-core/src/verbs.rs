@@ -134,9 +134,14 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "done",
         aliases: &[],
-        flags: &[valued("--step", Values::Steps)],
+        flags: &[
+            valued("--step", Values::Steps),
+            valued("--frozen-test-wrong", Values::Free),
+        ],
         args: &[],
-        help: "  done [--step ID]        report the open step finished",
+        help: "  done [--step ID] [--frozen-test-wrong REPORT]
+                          report the open step finished; at build, --frozen-test-wrong
+                          reports a wrong frozen test and asks the owner instead",
     },
     Verb {
         name: "answer",

@@ -2641,6 +2641,9 @@ impl Engine {
                 Some(_) => {}
             }
         }
+        if let Some(report) = frozen_test_report(obj)? {
+            return self.frozen_test_wrong(st, repo, open.id, report);
+        }
         let closing = closes_before_tail(&steps, st.open);
         if closing && open.id != "pull-request" {
             st.close = None;
@@ -3718,6 +3721,29 @@ impl Engine {
         Some(Self::open_handover(st, step, text))
     }
 
+    /// `done build` with the builder's report that a frozen test is wrong. The core runs no
+    /// check and spends no try: it asks the owner at once (contract §6, "A frozen test is
+    /// wrong"). The question only asks. Frozen tests change only through a confirmed re-freeze.
+    fn frozen_test_wrong(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        step: &str,
+        report: &str,
+    ) -> Result<Value, Refusal> {
+        if step != "build" || !self.table.signal_driven() {
+            return Err(bad_request(
+                &format!(
+                    "A report that a frozen test is wrong is for `build` only; `{step}` is open."
+                ),
+                "Call done without the report.",
+            ));
+        }
+        let text = crate::refreeze::report_text(repo, st, report)?;
+        Self::open_handover(st, step, text);
+        self.packet(st, repo)
+    }
+
     fn setup_refusal(st: &mut RunState, step: &str, message: String, next: String) -> Refusal {
         let count = st.setup_refusals.entry(step.into()).or_default();
         *count += 1;
@@ -4608,6 +4634,12 @@ impl Engine {
         if issue_question {
             instruction = "Show the owner the named-issue question. Submit their reply with answer named-issue: retry, stop, or their description of the change in their own words. Do not fetch the issue yourself and do not dispatch a planner.".into();
         }
+        // While the owner answers a handover of the open step, nothing is dispatched again.
+        let handover_open = step.as_str().is_some_and(|step| {
+            st.questions
+                .iter()
+                .any(|q| q.id.strip_prefix(HANDOVER_PREFIX) == Some(step))
+        });
         let dispatch = self
             .open_step(st, repo)
             .filter(|_| {
@@ -4615,6 +4647,7 @@ impl Engine {
                     && !test_command_question
                     && !issue_question
                     && !review_rebuild
+                    && !handover_open
             })
             .and_then(|s| s.dispatch)
             .and_then(|hook| hook(&ctx));
@@ -5342,6 +5375,25 @@ fn open_covered_plan(st: &RunState, repo: &Repo) -> Option<adlc_ticket::approval
     let covered = crate::planning::covered_plan(&repo.top, &st.run).ok()?;
     let id = format!("approval-{}", &covered.hash()[7..19]);
     st.questions.iter().any(|q| q.id == id).then_some(covered)
+}
+
+/// The builder's report on `done` that a frozen test is wrong, from the `text` field.
+fn frozen_test_report(obj: &Map<String, Value>) -> Result<Option<&str>, Refusal> {
+    match obj.get("text") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text))
+            if !text.trim().is_empty() && text.len() <= crate::refreeze::REPORT_LIMIT =>
+        {
+            Ok(Some(text.trim()))
+        }
+        Some(_) => Err(bad_request(
+            &format!(
+                "On done, `text` must be a report of at most {} bytes that names the wrong frozen test and why.",
+                crate::refreeze::REPORT_LIMIT
+            ),
+            "Leave `text` out, or pass a short report.",
+        )),
+    }
 }
 
 fn bad_request(message: &str, next: impl Into<String>) -> Refusal {

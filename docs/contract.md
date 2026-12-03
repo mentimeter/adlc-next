@@ -2010,6 +2010,24 @@ The pinning tests are `owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_pa
 `refreeze_refuses_tests_that_pass_on_the_code_frozen_at_test_first` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
 
+#### A frozen test is wrong
+
+The builder must not edit a frozen test. When it finds one that is wrong, it reports that to the core with `done`:
+
+- The report is the `text` field of the `done` request, or `done --frozen-test-wrong <report>` on the command line. It
+  names the test and why it is wrong, in at most 2000 bytes.
+- The core runs no check and spends no try. It opens the handover question `handover-build` at once and returns the
+  packet, which holds no dispatch.
+- The question shows the report. In a run that froze its tests at `test-first`, it tells the owner to confirm a
+  re-freeze ("Re-freezing at build"), then reply `retry`. In a run with `base-proof`, it tells the owner to reply `stop`.
+- The report unlocks nothing. The frozen tests change only after the owner confirms a re-freeze.
+
+A report at another step refuses `bad-request`. A report while a re-freeze is unlocked refuses `refreeze-unlocked`:
+the builder finishes that change first.
+
+The pinning test is `frozen_test_wrong_report_asks_the_owner_on_the_first_try` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
+
 #### `build`: a failed test command
 
 A test can fail under load and pass on the next run. Such a failure must not spend a try or make the agent change
@@ -5339,7 +5357,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. On the command line, `adlc-next start` with no request text, or with only `--grant <id>`, sends it. |
 | `next` | Return the open step again. Safe to call at any time. |
 | `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
-| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. |
+| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. At `build`, a `text` report that a frozen test is wrong asks the owner instead (§6, "A frozen test is wrong"). |
 | `answer <question id> [--reply <words>] [<text>]` | Submit an owner's answer. An optional `reply` keeps the owner's own words: the `reply` field over the adapter, or one `--reply` argument right after the question id on the command line. `--reply` takes the owner's exact words only, never an agent's paraphrase. The core keeps that argument byte for byte. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
 | `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, change to frozen tests, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |

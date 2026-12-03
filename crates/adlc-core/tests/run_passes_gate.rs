@@ -1320,6 +1320,60 @@ fn owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate() {
     );
 }
 
+/// A builder's report that a frozen test is wrong asks the owner on the first try: no
+/// check runs, no try is spent, no dispatch repeats and nothing is unlocked.
+#[test]
+fn frozen_test_wrong_report_asks_the_owner_on_the_first_try() {
+    if fixture::isolated("frozen_test_wrong_report_asks_the_owner_on_the_first_try") {
+        return;
+    }
+    let report = "tests/expected.rs expects 41, but the approved plan says 42.";
+    let run = Run::behavior_change_open();
+    // Before test-first passes, no test is frozen, so a report is refused.
+    let early = run.call(&["done", "--frozen-test-wrong", report]);
+    assert_eq!(early["refusal"]["code"], "bad-request", "{early}");
+    run.repo.commit("tests/expected.rs", WRONG_TEST);
+    assert_eq!(run.call(&["done"])["step"], "build");
+    let tries = |run: &Run| run.call(&["status"])["flail"]["count"].clone();
+    assert_eq!(tries(&run), 0);
+
+    let asked = run.serve(json!({"op":"done","step":"build","text":report}));
+    assert_eq!(asked["questions"][0]["id"], "handover-build", "{asked}");
+    assert_eq!(asked["questions"][0]["options"], json!(["retry", "stop"]));
+    let text = asked["questions"][0]["text"].as_str().unwrap();
+    for part in [report, "kind `refreeze-tests`", "Then reply `retry`"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(asked["dispatch"].is_null(), "{asked}");
+    assert_eq!(tries(&run), 0, "a report spends no try");
+    assert!(
+        !run.chain()
+            .iter()
+            .any(|(_, st)| st.predicate.step == "build"),
+        "a report records no statement"
+    );
+    // The run waits for the owner: the packet repeats no builder dispatch.
+    let packet = run.call(&["next"]);
+    assert!(packet["dispatch"].is_null(), "{packet}");
+    assert_eq!(packet["questions"][0]["id"], "handover-build", "{packet}");
+    let waiting = run.call(&["done"]);
+    assert_eq!(waiting["refusal"]["code"], "waiting-for-owner", "{waiting}");
+
+    // The report unlocks nothing; only the owner's re-freeze does.
+    let edit = json!({"op":"tool-before","tool":"edit","args":{"filePath":run.repo.0.join("tests/expected.rs")}});
+    let denied = run.serve(edit.clone());
+    assert_eq!(denied["decision"], "deny", "{denied}");
+    allow_test_change(&run);
+    let retried = run.call(&["answer", "handover-build", "retry"]);
+    assert!(retried["questions"].is_null(), "{retried}");
+    let allowed = run.serve(edit);
+    assert_eq!(allowed["decision"], "allow", "{allowed}");
+    // While a re-freeze is unlocked, the builder finishes it instead of reporting again.
+    let again = run.call(&["done", "--frozen-test-wrong", report]);
+    assert_eq!(again["refusal"]["code"], "refreeze-unlocked", "{again}");
+    assert_eq!(tries(&run), 0);
+}
+
 #[test]
 fn refreeze_refuses_tests_that_pass_on_the_code_frozen_at_test_first() {
     if fixture::isolated("refreeze_refuses_tests_that_pass_on_the_code_frozen_at_test_first") {
