@@ -9363,7 +9363,8 @@ folder. Only the core writes it.
 - The core draws a new code when the packet is built and no code holds. A code holds for its question, digest and
   base, while it is unused, for 30 minutes. A move onto a newer base (`rebase`, §7.2) voids it.
 - A prompt must open while its code holds. The person then has 24 hours from `at` to answer it, so a long owner wait
-  does not expire the prompt. A new prompt still needs a code that holds.
+  does not expire the prompt. A new prompt still needs a code that holds. A packet built after the code's 30 minutes
+  draws a new code, which voids a prompt that is still open.
 - The agent can read the code. It is not a secret. It binds one prompt to one plan, one use and a short time to open
   the prompt.
 

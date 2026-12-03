@@ -15,6 +15,7 @@ fn contract_states_the_prompt_approval_expiry_and_the_owner_message() {
         "and `at`, when the hook recorded it in Unix milliseconds",
         "A prompt must open while its code holds. The person then has 24 hours from `at` to answer it",
         "A new prompt still needs a code that holds.",
+        "A packet built after the code's 30 minutes\n  draws a new code, which voids a prompt that is still open.",
         "A prompt from before the agent asked\n  again, such as after a worker restart, fails this check.",
         "`allowed.at` is from `issued` until before 30 minutes after it, and the answer came less than 24 hours after\n  `allowed.at`. Otherwise the prompt expired.",
         "A failed check, a failed signature or a failed stop is never silent for the person.",

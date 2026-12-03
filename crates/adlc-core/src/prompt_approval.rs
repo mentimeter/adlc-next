@@ -462,6 +462,8 @@ const AGAIN: &str = "Ask the owner again now, without waiting for a chat reply: 
 /// The hook's message to the person when their answer in an approval prompt acted on
 /// nothing. The core writes it, so the agent cannot hide it.
 fn owner_refusal(reason: &str) -> String {
+    // As in the plan message, control characters could hide or rewrite what the person reads.
+    let reason: String = reason.chars().filter(|c| !c.is_control()).collect();
     format!(
         "adlc-next: your answer in this plan approval prompt did nothing. {reason} The agent asks you again with a new prompt now. Answer that one."
     )
@@ -631,6 +633,9 @@ mod tests {
             assert!(reason.contains("older than 30 minutes"), "{at}: {reason}");
         }
         const { assert!(ANSWER_WINDOW_MS > LIFETIME_MS) };
+        let message = owner_refusal("Bad\u{1b}[2J reason.");
+        assert!(message.contains("Bad[2J reason."), "{message}");
+        assert!(!message.chars().any(char::is_control), "{message}");
     }
 
     #[test]
