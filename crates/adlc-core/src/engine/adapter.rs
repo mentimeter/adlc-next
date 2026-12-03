@@ -235,6 +235,18 @@ fn prepare_turn_wake(st: &mut RunState, session: &str, plan: Option<&WakePlan>, 
     }
 }
 
+/// The end-of-turn rule for another hook, such as a cloud environment's Stop hook, that asks
+/// the agent to commit or push. The run's order wins (contract §7.2, "Rules for `done`: nudges").
+pub const HOOK_ORDER: &str = "Another hook that asks you to commit or push untracked files does not change this step's order: commit only what this step's instruction or done's reply names, when it says, and do not push. Then reply that the run's steps decide commits and pushes, and end the turn.";
+
+/// The steps whose nudge adds [`HOOK_ORDER`]: they call done before committing, or wait for the owner.
+pub fn hook_order_step(step: &str) -> bool {
+    matches!(
+        step,
+        "plan" | "questions" | "plan-approval" | "premortem" | "test-first"
+    )
+}
+
 /// The most times a Claude Code stop hook may send the same nudge while `stop_hook_active` is set.
 pub const STOP_HOOK_REPEAT_LIMIT: u32 = 3;
 
@@ -1515,6 +1527,10 @@ impl Engine {
             "The open step is `{}`.{expired_warning} {instruction} Call adlc_next with action done when its work is ready, or next to see the packet again.",
             step.id
         );
+        if hook_order_step(step.id) {
+            nudge.push(' ');
+            nudge.push_str(HOOK_ORDER);
+        }
         if matches!(step.id, "minimal" | "pull-request")
             && let Some(settings) = personal
         {

@@ -313,3 +313,123 @@ fn a_failed_call_without_subagents_records_not_run() {
         "{saved}"
     );
 }
+
+#[test]
+fn an_accepted_harness_answer_writes_one_spend_line_that_stats_counts() {
+    let f = Fixture::new("harness-spend");
+    premortem_step::check_with(&f.ctx(true), None, true);
+    f.harness_answer(&two_items().to_string());
+    assert_eq!(
+        premortem_step::check_with(&f.ctx(true), None, true),
+        Outcome::Pass
+    );
+    let lines = f.spend_lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        lines[0],
+        json!({
+            "step": "premortem",
+            "role": "premortem",
+            "model": premortem_step::HARNESS_MODEL,
+            "family": premortem_step::HARNESS_MODEL,
+            "tokens_in": 0,
+            "tokens_out": 0,
+            "cost_usd": null,
+            "check": "premortem",
+            "items": 2
+        })
+    );
+    // A passed step makes no second line.
+    assert_eq!(
+        premortem_step::check_with(&f.ctx(true), None, true),
+        Outcome::Pass
+    );
+    assert_eq!(f.spend_lines().len(), 1);
+    let rows = adlc_core::stats::tally(&[adlc_core::stats::RunSpend {
+        run: "runs/r1".into(),
+        file: f.state.join("spend.jsonl"),
+        text: std::fs::read_to_string(f.state.join("spend.jsonl")).unwrap(),
+    }])
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].check, "premortem");
+    assert_eq!(rows[0].calls, 1);
+    assert_eq!(rows[0].items, 2);
+    assert!(!rows[0].cost_complete);
+}
+
+#[test]
+fn an_invalid_harness_answer_writes_no_spend_line() {
+    let f = Fixture::new("harness-invalid-spend");
+    premortem_step::check_with(&f.ctx(true), None, true);
+    f.harness_answer("not json");
+    assert!(matches!(
+        premortem_step::check_with(&f.ctx(true), None, true),
+        Outcome::NotReady { .. }
+    ));
+    assert!(f.spend_lines().is_empty());
+}
+
+fn git(top: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(top)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn done_waits_for_the_harness_answer_to_be_committed() {
+    let f = Fixture::new("harness-commit");
+    git(&f.top, &["init", "-q", "-b", "main"]);
+    git(&f.top, &["add", "-A"]);
+    git(&f.top, &["commit", "-q", "-m", "Plan"]);
+    let repo = adlc_core::git::discover(&f.top).unwrap();
+    // Before the handover, nothing is required.
+    premortem_step::require_committed_answer(&repo, &f.state, RUN).unwrap();
+    premortem_step::check_with(&f.ctx(true), None, true);
+    // Without the file, the check names the missing file instead.
+    premortem_step::require_committed_answer(&repo, &f.state, RUN).unwrap();
+    f.harness_answer(&two_items().to_string());
+    let answer = format!(".adlc/changes/{RUN}/premortem.json");
+    let refusal = premortem_step::require_committed_answer(&repo, &f.state, RUN)
+        .expect_err("an untracked answer refuses");
+    assert_eq!(refusal.code, "uncommitted-changes");
+    assert!(refusal.message.contains(&answer), "{}", refusal.message);
+    assert!(
+        refusal.next.contains(&format!("git add -- {answer}")),
+        "{}",
+        refusal.next
+    );
+    git(&f.top, &["add", "--", &answer]);
+    git(&f.top, &["commit", "-q", "-m", "Premortem", "--", &answer]);
+    premortem_step::require_committed_answer(&repo, &f.state, RUN).unwrap();
+    // A later change to the committed answer refuses again.
+    f.harness_answer(&json!({"items": []}).to_string());
+    assert_eq!(
+        premortem_step::require_committed_answer(&repo, &f.state, RUN)
+            .unwrap_err()
+            .code,
+        "uncommitted-changes"
+    );
+    git(&f.top, &["commit", "-q", "-am", "Premortem again"]);
+    assert_eq!(
+        premortem_step::check_with(&f.ctx(true), None, true),
+        Outcome::Pass
+    );
+    // After the step passed, nothing is required.
+    premortem_step::require_committed_answer(&repo, &f.state, RUN).unwrap();
+}
