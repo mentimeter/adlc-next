@@ -21,15 +21,13 @@ fn scratch(name: &str) -> adlc_conformance::fixture::Scratch {
 /// outside CI.
 fn key(dir: &Path, name: &str) -> Option<(PathBuf, String)> {
     let key = dir.join(name);
-    let made = std::process::Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f"])
-        .arg(&key)
-        .status();
-    match made {
-        Ok(status) if status.success() => {}
-        _ if std::env::var_os("CI").is_none() => return None,
-        other => panic!("Install ssh-keygen to run the remote decision tests: {other:?}"),
-    }
+    let made = adlc_conformance::test_env::ssh_keygen(
+        "the remote decision tests",
+        std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f"])
+            .arg(&key),
+    )?;
+    assert!(made.status.success(), "{made:?}");
     let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
     Some((key, public.trim().to_string()))
 }

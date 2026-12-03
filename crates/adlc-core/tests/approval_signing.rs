@@ -180,9 +180,13 @@ fn unchecked_approval_table() -> steps::StepTable {
     steps::StepTable::new(table).unwrap()
 }
 
-fn signed_unchecked_approval() -> (Engine, adlc_conformance::fixture::Scratch, String, Value) {
+/// `None` when ssh-keygen is missing and the test skips; [`support::signing::ssh`] says why.
+fn signed_unchecked_approval() -> Option<(Engine, adlc_conformance::fixture::Scratch, String, Value)>
+{
     let setup = setup_with_table(unchecked_approval_table());
-    assert!(support::signing::ssh(&setup.1));
+    if !support::signing::ssh(&setup.1) {
+        return None;
+    }
     std::fs::write(
         setup.1.join(".adlc/config.json"),
         r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#,
@@ -196,7 +200,7 @@ fn signed_unchecked_approval() -> (Engine, adlc_conformance::fixture::Scratch, S
     )
     .unwrap();
     set_reviewed(&setup.1, &setup.2, "HEAD").unwrap();
-    setup
+    Some(setup)
 }
 
 fn approval_remote(repo: &Path) -> std::path::PathBuf {
@@ -220,7 +224,9 @@ fn signed_approval_publishes_all_refs_before_unchecked_steps() {
     if signing_fixture::isolated("signed_approval_publishes_all_refs_before_unchecked_steps") {
         return;
     }
-    let (engine, repo, run, _) = signed_unchecked_approval();
+    let Some((engine, repo, run, _)) = signed_unchecked_approval() else {
+        return;
+    };
     let remote = approval_remote(&repo);
     let discovered = git::discover(&repo).unwrap();
     let commit = approve(&discovered, &run, &mut Yes).unwrap();
@@ -254,7 +260,9 @@ fn unchecked_done_retries_a_local_approval_after_failed_publication() {
     {
         return;
     }
-    let (engine, repo, run, _) = signed_unchecked_approval();
+    let Some((engine, repo, run, _)) = signed_unchecked_approval() else {
+        return;
+    };
     let discovered = git::discover(&repo).unwrap();
     // Approval without origin remains local; the later unchecked done must
     // publish it once origin is configured, even though this done adds no refs.
@@ -284,7 +292,9 @@ fn approve_retry_publishes_all_refs_without_another_approval() {
     if signing_fixture::isolated("approve_retry_publishes_all_refs_without_another_approval") {
         return;
     }
-    let (_, repo, run, _) = signed_unchecked_approval();
+    let Some((_, repo, run, _)) = signed_unchecked_approval() else {
+        return;
+    };
     let discovered = git::discover(&repo).unwrap();
     let remote = approval_remote(&repo);
     git_cmd(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
@@ -681,7 +691,7 @@ fn unparsable_config_approval_signs_in_git_mode_and_warns() {
             output.status.success() && stdout.contains("running 1 test"),
             "stdout:\n{stdout}\nstderr:\n{stderr}"
         );
-        if stderr.contains("Skipping signed approval: install ssh-keygen.") {
+        if stderr.contains(adlc_conformance::test_env::SSH_KEYGEN_SKIPPED) {
             eprint!("{stderr}");
             return;
         }
@@ -902,16 +912,13 @@ fn signed_terminal_approval_passes_planning_and_allowed_host() {
     }
     let (engine, repo, run, _) = setup();
     let key = repo.join("signing-key");
-    let output = match Command::new("ssh-keygen")
-        .args(["-t", "ed25519", "-N", "", "-q", "-f"])
-        .arg(&key)
-        .output()
-    {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() => {
-            eprintln!("Skipping signed approval: install ssh-keygen.");
-            return;
-        }
-        result => result.expect("Install ssh-keygen to run signed approval tests in CI."),
+    let Some(output) = adlc_conformance::test_env::ssh_keygen(
+        "signed_terminal_approval_passes_planning_and_allowed_host",
+        Command::new("ssh-keygen")
+            .args(["-t", "ed25519", "-N", "", "-q", "-f"])
+            .arg(&key),
+    ) else {
+        return;
     };
     assert!(output.status.success());
     git_cmd(&repo, &["config", "gpg.format", "ssh"]);
@@ -1316,6 +1323,11 @@ fn provenance_old_shown_prompt_accepts_adapters_latest_nonce() {
 #[test]
 fn provenance_unreadable_forward_does_not_block_state_and_next_recovers() {
     use std::os::unix::fs::PermissionsExt;
+    if adlc_conformance::test_env::skip_when_permissions_are_ignored(
+        "provenance_unreadable_forward_does_not_block_state_and_next_recovers",
+    ) {
+        return;
+    }
     let (_, repo, run, packet) = setup_chat();
     let repository = git::discover(&repo).unwrap();
     let dir = state::run_dir(&repository.common_dir, &run);

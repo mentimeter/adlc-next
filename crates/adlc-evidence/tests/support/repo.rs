@@ -274,6 +274,11 @@ pub fn isolated(name: &str) -> bool {
     std::fs::remove_dir_all(keyring).unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
+    if adlc_conformance::test_env::child_skipped(&output) {
+        // The child printed why it skipped.
+        eprint!("{stderr}");
+        return true;
+    }
     assert!(
         output.status.success()
             && stdout.contains("running 1 test")
