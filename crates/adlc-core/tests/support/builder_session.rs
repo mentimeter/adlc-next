@@ -1035,7 +1035,6 @@ fn test_first_guard_allows_fixing_appended_tests_and_restoring_the_file() {
 
     // 3. Restore the file to its HEAD text, by each spelling.
     for command in [
-        "git show HEAD:tests/ready.rs > tests/ready.rs",
         "git checkout HEAD -- tests/ready.rs",
         "git restore --source=HEAD --worktree -- tests/ready.rs",
     ] {
@@ -1057,6 +1056,7 @@ fn test_first_guard_allows_fixing_appended_tests_and_restoring_the_file() {
     assert_eq!(reply["decision"], "deny", "{reply}");
     for command in [
         "echo x > tests/ready.rs",
+        "git show HEAD:tests/ready.rs > tests/ready.rs",
         "git show HEAD:tests/ready.rs >> tests/ready.rs",
         "git show HEAD:src/lib.rs > tests/ready.rs",
         "git checkout -- tests/ready.rs",
@@ -1080,7 +1080,12 @@ fn test_first_guard_allows_fixing_appended_tests_and_restoring_the_file() {
     let reply = guard_call(
         &mut f,
         "bash",
-        bash("git show HEAD:tests/ready.rs > tests/ready.rs"),
+        bash("git restore --source=HEAD -- tests/ready.rs"),
     );
     assert_eq!(reply["decision"], "allow", "{reply}");
+
+    // A filter attribute could change what git writes, so the restore gets the normal check.
+    std::fs::write(f.top.join(".gitattributes"), "tests/** filter=synthetic\n").unwrap();
+    let reply = guard_call(&mut f, "bash", bash("git checkout HEAD -- tests/ready.rs"));
+    assert_eq!(reply["decision"], "deny", "{reply}");
 }

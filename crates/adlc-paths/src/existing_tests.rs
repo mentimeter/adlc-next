@@ -26,6 +26,10 @@ pub struct ExistingTests {
     /// The run's base commit, as a full object id. The guard reads each file's base
     /// text from it, and a shell restore may name it as its source.
     pub base: Option<String>,
+    /// Whether git writes a restore's committed bytes unchanged: no replace refs, no
+    /// `filter`, `ident` or `working-tree-encoding` attribute on the paths, and no
+    /// hooks. Without it, the guard asks git.
+    pub plain_restore: Option<bool>,
 }
 
 /// One existing test file.
@@ -181,34 +185,29 @@ fn object_id(rev: &str) -> bool {
 }
 
 /// `true` when `command` is one exact restore from `HEAD` or the run's base, run in
-/// the root. Such a restore puts back committed text, so it adds no change that
-/// `done` does not already see at `HEAD`. The forms are:
+/// the root, and git writes the committed bytes unchanged. Such a restore puts back
+/// committed text, so it adds no change that `done` does not already see at `HEAD`.
+/// The forms are:
 ///
 /// - `git checkout <rev> -- <path>...`
 /// - `git restore --source=<rev> [--staged] [--worktree] [--] <path>...`
-/// - `git show <rev>:<path> > <path>`, with the same path twice.
 ///
 /// `<rev>` is `HEAD` or the base's full object id. Each path is plain: no option,
-/// glob, quote, variable, `.` or `..` segment. Any other spelling gets the normal check.
+/// glob, quote, variable, `.` or `..` segment. Git replaces a symlink at the path
+/// instead of writing through it. A redirect such as `git show <rev>:<path> > <path>`
+/// is not a restore: the shell writes through links before git runs. Any other
+/// spelling gets the normal check.
 fn restores_committed_text(root: &str, tests: &ExistingTests, command: &str, args: &Value) -> bool {
     if !crate::decide::root_workdir(root, args) {
         return false;
     }
     let source = |rev: &str| rev == "HEAD" || object_id(rev) && tests.base.as_deref() == Some(rev);
-    let paths = |paths: &[&str]| {
-        !paths.is_empty()
-            && paths.len() <= crate::restore::MAX_PATHS
-            && paths.iter().all(|path| crate::restore::safe_path(path))
-    };
     let words: Vec<&str> = command
         .split([' ', '\t'])
         .filter(|word| !word.is_empty())
         .collect();
-    match words.as_slice() {
-        ["git", "checkout", rev, "--", rest @ ..] => source(rev) && paths(rest),
-        ["git", "show", object, ">", out] => object
-            .split_once(':')
-            .is_some_and(|(rev, path)| source(rev) && path == *out && paths(&[path])),
+    let operands: Vec<&str> = match words.as_slice() {
+        ["git", "checkout", rev, "--", rest @ ..] if source(rev) => rest.to_vec(),
         ["git", "restore", rest @ ..] => {
             let mut rev = None;
             let mut operands = Vec::new();
@@ -229,10 +228,64 @@ fn restores_committed_text(root: &str, tests: &ExistingTests, command: &str, arg
                     word => operands.push(word),
                 }
             }
-            rev.is_some_and(source) && paths(&operands)
+            if !rev.is_some_and(source) {
+                return false;
+            }
+            operands
         }
-        _ => false,
-    }
+        _ => return false,
+    };
+    !operands.is_empty()
+        && operands.len() <= crate::restore::MAX_PATHS
+        && operands.iter().all(|path| crate::restore::safe_path(path))
+        && tests
+            .plain_restore
+            .unwrap_or_else(|| plain_restore(root, &operands))
+}
+
+/// `true` when git would write the committed bytes of `paths` unchanged: no replace
+/// ref, no `filter`, `ident` or `working-tree-encoding` attribute, and no hook. Any
+/// error counts as `false`.
+fn plain_restore(root: &str, paths: &[&str]) -> bool {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(["--no-replace-objects", "-C", root])
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_COMMON_DIR")
+            .env_remove("GIT_OBJECT_DIRECTORY")
+            .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+    };
+    let no_replace = git(&["for-each-ref", "--format=%(refname)", "refs/replace/"])
+        .is_some_and(|refs| refs.trim().is_empty());
+    let mut check = vec![
+        "check-attr",
+        "-z",
+        "filter",
+        "ident",
+        "working-tree-encoding",
+        "--",
+    ];
+    check.extend_from_slice(paths);
+    // `-z` gives path, attribute and value, each ended by NUL.
+    let no_attributes = git(&check).is_some_and(|out| {
+        let fields: Vec<&str> = out.split('\0').collect();
+        fields
+            .chunks(3)
+            .filter(|chunk| chunk.len() == 3)
+            .all(|chunk| chunk[2] == "unspecified")
+    });
+    no_replace
+        && no_attributes
+        && crate::hooks::hooks_would_run(root) == Ok(false)
+        && crate::hooks::config_hooks_would_run(root) == Ok(false)
 }
 
 /// The listed test that `target` names, or holds when `below` is set.
@@ -424,6 +477,7 @@ mod tests {
     fn appended_in_worktree() -> ExistingTests {
         let mut tests = listed();
         tests.base = Some(BASE.into());
+        tests.plain_restore = Some(true);
         tests.files[0].current = Some("it('a', () => {});\nit('b', () =>   {});\n".into());
         tests.files[0].head = Some("it('a', () => {});\n\nit('c', () => {});\n".into());
         tests
@@ -496,8 +550,6 @@ mod tests {
     #[test]
     fn exact_shell_restores_from_head_or_the_base_pass() {
         for command in [
-            "git show HEAD:tests/fee.test.ts > tests/fee.test.ts".to_string(),
-            format!("git show {BASE}:tests/fee.test.ts > tests/fee.test.ts"),
             "git checkout HEAD -- tests/fee.test.ts".to_string(),
             format!("git checkout {BASE} -- tests/fee.test.ts src/lib.ts"),
             "git restore --source=HEAD tests/fee.test.ts".to_string(),
@@ -515,6 +567,7 @@ mod tests {
     fn other_shell_writes_to_a_listed_test_still_deny() {
         let other = "fedcba9876543210fedcba9876543210fedcba98";
         for command in [
+            "git show HEAD:tests/fee.test.ts > tests/fee.test.ts".to_string(),
             "git show HEAD:tests/fee.test.ts >> tests/fee.test.ts".to_string(),
             "git show HEAD:src/lib.ts > tests/fee.test.ts".to_string(),
             "git show HEAD~1:tests/fee.test.ts > tests/fee.test.ts".to_string(),
@@ -546,6 +599,11 @@ mod tests {
             )
             .is_some()
         );
+        // A restore that git may not write as committed gets the normal check.
+        let mut filtered = appended_in_worktree();
+        filtered.plain_restore = Some(false);
+        let args = json!({"command":"git checkout HEAD -- tests/fee.test.ts"});
+        assert!(check("/synthetic/repo", &filtered, "bash", &args).is_some());
         // A restore from another folder gets the normal check.
         let args = json!({"command":"git checkout HEAD -- fee.test.ts","workdir":"tests"});
         assert!(check("/synthetic/repo", &tests, "bash", &args).is_some());
@@ -558,5 +616,56 @@ mod tests {
         tests.base = None;
         let args = json!({"filePath":"tests/fee.test.ts","content":"it('a', () => {});\nit('e', () => {});\n"});
         assert!(check("/synthetic/repo", &tests, "write", &args).is_some());
+    }
+
+    #[test]
+    fn a_restore_is_plain_only_without_replace_refs_attributes_or_hooks() {
+        let scratch = adlc_conformance::fixture::Scratch::temp("plain-restore");
+        let root = scratch.path.clone();
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args([
+                    "-c",
+                    "user.name=Synthetic",
+                    "-c",
+                    "user.email=synthetic@example.invalid",
+                ])
+                .args(args)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .output()
+                .unwrap();
+            assert!(status.status.success(), "{args:?}: {status:?}");
+            String::from_utf8(status.stdout).unwrap()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(root.join("tests/fee.test.ts"), "it('a', () => {});\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "base"]);
+        let top = root.to_str().unwrap();
+        let paths = ["tests/fee.test.ts"];
+        assert!(plain_restore(top, &paths));
+
+        std::fs::write(root.join(".gitattributes"), "*.ts ident\n").unwrap();
+        assert!(!plain_restore(top, &paths));
+        std::fs::write(root.join(".gitattributes"), "*.ts text\n").unwrap();
+        assert!(plain_restore(top, &paths));
+
+        let blob = git(&["rev-parse", "HEAD:tests/fee.test.ts"]);
+        std::fs::write(root.join("other.txt"), "it.skip('a', () => {});\n").unwrap();
+        let other = git(&["hash-object", "-w", "other.txt"]);
+        git(&["replace", blob.trim(), other.trim()]);
+        assert!(!plain_restore(top, &paths));
+        git(&["replace", "-d", blob.trim()]);
+        assert!(plain_restore(top, &paths));
+
+        let hook = root.join(".git/hooks/post-checkout");
+        std::fs::write(&hook, "#!/bin/sh\n").unwrap();
+        assert!(!plain_restore(top, &paths));
+        std::fs::remove_file(hook).unwrap();
+        assert!(plain_restore(top, &paths));
     }
 }

@@ -389,7 +389,17 @@ pub(crate) fn guarded_existing_tests(
         }
         let packs = test_packs()?;
         let approved = approved_changed_tests(&repo.top, st, mode)?;
-        let listing = crate::git::git(&repo.top, &["ls-tree", "-r", "-z", "--name-only", base])?;
+        let listing = crate::git::git(
+            &repo.top,
+            &[
+                "--no-replace-objects",
+                "ls-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                base,
+            ],
+        )?;
         let files: Vec<_> = listing
             .split('\0')
             .filter(|path| !path.is_empty() && !approved.contains(*path))
@@ -414,15 +424,24 @@ pub(crate) fn guarded_existing_tests(
         let (reason, next) = unapproved_test_text(st, &run, "{paths}");
         // The guard compares each write with the base text, not the worktree, so
         // tests appended earlier in the run stay new tests (contract section 8).
+        // Without the base id, the guard keeps the files and denies each write to them.
         let base = crate::git::git(
             &repo.top,
-            &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
-        )?;
+            &[
+                "--no-replace-objects",
+                "rev-parse",
+                "--verify",
+                &format!("{base}^{{commit}}"),
+            ],
+        )
+        .ok()
+        .map(|id| id.trim().to_owned());
         Ok(adlc_paths::existing_tests::ExistingTests {
             files,
             reason,
             next,
-            base: Some(base.trim().to_owned()),
+            base,
+            plain_restore: None,
         })
     };
     read().unwrap_or_default()

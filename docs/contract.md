@@ -10964,17 +10964,24 @@ early. The agent then does not spend a try on a change that `done` refuses.
 - The guard compares the file's new text with its text at the run's base, not with the worktree. Lines appended
   earlier in the run are new tests, so later edits and reformats of those lines pass the same rule.
   - `edit` and `multiedit` apply to the file in the worktree. The guard then checks the result against the base text.
-  - Without the base text, the guard cannot prove an append, and it denies the write.
-- This rule never denies a restore. A restore puts back the file's committed text, so `done` sees no change that
-  `HEAD` does not already hold. The other guard rules still apply.
+  - Without the base text, the guard cannot prove an append, and it denies the write. This includes a base that the
+    core cannot resolve: the core still lists the files.
+- A restore puts back the file's committed text, so `done` sees no change that `HEAD` does not already hold. The
+  other guard rules still apply.
+  - A `write`, `edit` or `multiedit` whose result equals the base text, the `HEAD` text or the worktree text always
+    passes this rule.
+  - A shell command passes when it is one of these exact lines, run in the repository root:
+    `git checkout <rev> -- <path>...`, or `git restore --source=<rev> [--staged] [--worktree] [--] <path>...` (or
+    `-s <rev>`, `-S`, `-W`).
+  - `<rev>` is `HEAD` or the full object id of the run's base. Each path is plain: no option, glob, quote, variable,
+    space, `.` or `..` segment, and nothing under `.git`.
+  - Git must write the committed bytes unchanged. The repository has no replace ref, no hook, and no `filter`,
+    `ident` or `working-tree-encoding` attribute on the paths. Otherwise, or when git cannot tell, the line gets the
+    normal check.
+  - A redirect such as `git show <rev>:<path> > <path>` is not a restore. The shell writes through a link at the path
+    before git runs. Any other spelling gets the normal check.
   - A restore to `HEAD` can bring back a change to a base test that is already committed. `done` still refuses that
     change.
-  - A `write`, `edit` or `multiedit` whose result equals the base text, the `HEAD` text or the worktree text passes.
-  - A shell command passes when it is one of these exact lines, run in the repository root:
-    `git checkout <rev> -- <path>...`, `git restore --source=<rev> [--staged] [--worktree] [--] <path>...` (or
-    `-s <rev>`, `-S`, `-W`), or `git show <rev>:<path> > <path>` with the same path twice.
-  - `<rev>` is `HEAD` or the full object id of the run's base. Each path is plain: no option, glob, quote, variable,
-    space, `.` or `..` segment, and nothing under `.git`. Any other spelling gets the normal check.
 - Every other write to a listed file is denied. This includes a patch, another shell write, a removal, a move and a
   write to a folder that holds the file.
 - The denial has the message and next action of the `existing-test-change` refusal at `done`, for that one file.

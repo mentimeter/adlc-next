@@ -3273,6 +3273,7 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
                 req("reason", Ty::NonEmptyStr),
                 req("next", Ty::NonEmptyStr),
                 opt("base", Ty::NonEmptyStr),
+                opt("plainRestore", Ty::Bool),
             ],
             "context.existingTests",
         )?;

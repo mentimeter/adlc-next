@@ -79,7 +79,7 @@ fn pending_restore(context: &Map<String, Value>) -> Result<Option<PendingRestore
 }
 
 /// The optional `context.existingTests`:
-/// `{files: [{path, markers, text?, head?, current?}], reason, next, base?}`.
+/// `{files: [{path, markers, text?, head?, current?}], reason, next, base?, plainRestore?}`.
 fn existing_tests(context: &Map<String, Value>) -> Result<ExistingTests, String> {
     let place = "context.existingTests.";
     let tests = match context.get("existingTests") {
@@ -112,6 +112,11 @@ fn existing_tests(context: &Map<String, Value>) -> Result<ExistingTests, String>
         reason: string_field(tests, "reason", place)?,
         next: string_field(tests, "next", place)?,
         base: optional_string(tests, "base", place)?,
+        plain_restore: match tests.get("plainRestore") {
+            None => None,
+            Some(Value::Bool(plain)) => Some(*plain),
+            Some(_) => return Err(format!("field `{place}plainRestore` must be a boolean")),
+        },
     })
 }
 
