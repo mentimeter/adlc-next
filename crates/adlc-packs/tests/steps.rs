@@ -1789,3 +1789,103 @@ fn team_lint_vectors_pass() {
         assert_eq!(json!(found), v["expect"]["findings"], "{}", v["id"]);
     }
 }
+
+/// A scenario whose committed base config lists `globs` in `test.dataFiles`, with extra
+/// top-level config keys from `extra`. The test command fails, as at test-first.
+fn test_data_scenario(label: &str, globs: &[&str], extra: Value) -> Scenario {
+    let s = Scenario::new(label, true, &support::file_check("missing-test"));
+    let mut config = json!({"test":{
+        "command":support::file_check("missing-test"),
+        "dataFiles":globs,
+    }});
+    for (key, value) in extra.as_object().unwrap() {
+        config[key] = value.clone();
+    }
+    std::fs::write(s.top.join(".adlc/config.json"), config.to_string()).unwrap();
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    s
+}
+
+#[test]
+fn test_first_writes_and_freezes_test_data_from_the_base_config() {
+    let s = test_data_scenario("test-data-freeze", &["testdata/*.jsonl"], json!({}));
+    assert_eq!(
+        steps::test_data_globs(&s.top, &s.state),
+        ["testdata/*.jsonl"]
+    );
+    std::fs::create_dir_all(s.top.join("testdata")).unwrap();
+    std::fs::write(s.top.join("testdata/cases.jsonl"), "{\"case\":1}\n").unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let frozen = adlc_packs::freeze::frozen_paths(&s.state).unwrap();
+    assert!(
+        frozen.iter().any(|path| path == "testdata/cases.jsonl"),
+        "{frozen:?}"
+    );
+    assert!(frozen.iter().any(|path| path == ".adlc/config.json"));
+}
+
+#[test]
+fn test_data_comes_only_from_the_base_config() {
+    let s = Scenario::new(
+        "test-data-worktree",
+        true,
+        &support::file_check("missing-test"),
+    );
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    // The worktree config names the glob, but the run base does not.
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{
+            "command":support::file_check("missing-test"),
+            "dataFiles":["testdata/*.jsonl"],
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    assert!(steps::test_data_globs(&s.top, &s.state).is_empty());
+    std::fs::create_dir_all(s.top.join("testdata")).unwrap();
+    std::fs::write(s.top.join("testdata/cases.jsonl"), "{\"case\":1}\n").unwrap();
+    refusal(steps::test_first(&s.ctx()), "No test file changed");
+}
+
+#[test]
+fn test_first_refuses_a_matched_path_that_cannot_be_test_data() {
+    let s = test_data_scenario(
+        "test-data-protected",
+        &["testdata/*.csv"],
+        json!({"signals":{"trust-root-change":{"paths":["testdata/keys*.csv"]}}}),
+    );
+    std::fs::create_dir_all(s.top.join("testdata")).unwrap();
+    std::fs::write(s.top.join("testdata/keys.csv"), "synthetic\n").unwrap();
+    std::fs::write(
+        s.top.join("tests/new.rs"),
+        "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n",
+    )
+    .unwrap();
+    let message = refusal(steps::test_first(&s.ctx()), "cannot be test data");
+    assert!(message.contains("testdata/keys.csv"), "{message}");
+    assert!(adlc_packs::freeze::frozen_paths(&s.state).is_err_or_empty());
+}
+
+trait ErrOrEmpty {
+    fn is_err_or_empty(&self) -> bool;
+}
+impl<E> ErrOrEmpty for Result<Vec<String>, E> {
+    fn is_err_or_empty(&self) -> bool {
+        self.as_ref().map_or(true, Vec::is_empty)
+    }
+}
+
+#[test]
+fn an_invalid_test_data_glob_leaves_nothing_writable() {
+    let s = test_data_scenario("test-data-invalid", &["testdata/**"], json!({}));
+    assert!(steps::test_data_globs(&s.top, &s.state).is_empty());
+    std::fs::create_dir_all(s.top.join("testdata")).unwrap();
+    std::fs::write(s.top.join("testdata/cases.jsonl"), "{\"case\":1}\n").unwrap();
+    let Verdict::NotReady { message, .. } = steps::test_first(&s.ctx()) else {
+        panic!("an invalid base config must refuse");
+    };
+    assert!(message.contains("test.dataFiles"), "{message}");
+}

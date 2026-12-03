@@ -220,9 +220,10 @@ pub fn refreeze(ctx: &Ctx, previous: &str, allowed: &[String]) -> Result<(), Pac
         error("This run has no frozen tests to freeze again.").with_cause("refreeze-state")
     })?;
     let packs = manifest::builtin()?;
+    let data = steps::test_data_at_run_base(ctx)?;
     let ticket_path = format!(".adlc/changes/{}/ticket.json", ctx.run);
     for path in freeze::drift(ctx.top, &record) {
-        let test = packs.iter().any(|pack| pack.is_test(&path));
+        let test = crate::test_data::is_test_or_data(packs, &data, &path);
         if !test || path == ticket_path || !allowed.contains(&path) {
             return Err(PackError::new(
                 format!("Frozen `{path}` changed, but the owner allowed changes only to {}.", allowed.join(", ")),
@@ -241,7 +242,9 @@ pub fn refreeze(ctx: &Ctx, previous: &str, allowed: &[String]) -> Result<(), Pac
     let files = crate::changes::changed_files(ctx.top, &crate::changes::base(ctx.run_dir)?)?;
     let tests: Vec<_> = files
         .iter()
-        .filter(|path| ctx.top.join(path).is_file() && packs.iter().any(|p| p.is_test(path)))
+        .filter(|path| {
+            ctx.top.join(path).is_file() && crate::test_data::is_test_or_data(packs, &data, path)
+        })
         .cloned()
         .collect();
     let selected = steps::selected_test(ctx.top, &files)?;
@@ -547,6 +550,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         adlc_ticket::ticket::load(&ctx.top.join(&ticket_path), ctx.run).map_err(steps::problems)?;
     let packs = manifest::builtin()?;
     config::static_checks(ctx.top, packs)?;
+    let data = steps::test_data_at_run_base(ctx)?;
     let base = tree::resolve(ctx.top, base)?;
     let head = tree::resolve(ctx.top, "HEAD")?;
     let mut proof = Proof {
@@ -573,7 +577,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
             }
             let tests: Vec<_> = paths
                 .into_iter()
-                .filter(|path| packs.iter().any(|pack| pack.is_test(path)))
+                .filter(|path| crate::test_data::is_test_or_data(packs, &data, path))
                 .collect();
             (!tests.is_empty()).then_some((&work.head, tests))
         } else {
@@ -604,7 +608,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         .map_err(|e| error(format!("Cannot read base-proof paths: {e}.")))?;
     let has_live_test = diff.files.iter().any(|file| {
         file.status != adlc_signals::Status::Deleted
-            && packs.iter().any(|pack| pack.is_test(&file.path))
+            && crate::test_data::is_test_or_data(packs, &data, &file.path)
     });
     let mut paths = BTreeSet::new();
     for file in diff.files {
@@ -614,9 +618,10 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         paths.insert(file.path);
     }
     let paths: Vec<_> = paths.into_iter().collect();
+    steps::refuse_unsafe_test_data(packs, &data, &paths)?;
     proof.tests = paths
         .iter()
-        .filter(|p| packs.iter().any(|pack| pack.is_test(p)))
+        .filter(|p| crate::test_data::is_test_or_data(packs, &data, p))
         .cloned()
         .collect();
     let dummy = RunResult {

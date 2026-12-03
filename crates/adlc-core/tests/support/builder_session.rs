@@ -108,13 +108,15 @@ impl BuilderRun {
         .unwrap();
         std::fs::write(top.join(".gitignore"), "/target/\n").unwrap();
         for (path, test) in base_tests {
-            std::fs::write(top.join(path), test).unwrap();
+            let file = top.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, test).unwrap();
         }
         std::fs::write(
             top.join(".adlc/config.json"),
             json!({
                 "signing":{"mode":if second_signal {"git"} else {"unsigned"}},
-                "test":{"command":"cargo test --offline"},
+                "test":{"command":"cargo test --offline","dataFiles":["testdata/*.jsonl"]},
                 "signals":{"sensitive-code":{"paths":if second_signal {vec!["tests/**"]} else {vec![]}}}
             })
             .to_string(),
@@ -1088,4 +1090,93 @@ fn test_first_guard_allows_fixing_appended_tests_and_restoring_the_file() {
     std::fs::write(f.top.join(".gitattributes"), "tests/** filter=synthetic\n").unwrap();
     let reply = guard_call(&mut f, "bash", bash("git checkout HEAD -- tests/ready.rs"));
     assert_eq!(reply["decision"], "deny", "{reply}");
+}
+
+const BASE_DATA: &str = "{\"case\":\"base\"}\n";
+
+/// A run whose base holds `tests/ready.rs` and the test data `testdata/cases.jsonl`, which
+/// the base config's `test.dataFiles` names.
+fn data_run(changed_tests: &str) -> (BuilderRun, Value) {
+    BuilderRun::plan(
+        BuilderRun::start_with_base_tests(
+            false,
+            true,
+            &[
+                ("tests/ready.rs", BASE_TEST),
+                ("testdata/cases.jsonl", BASE_DATA),
+            ],
+        ),
+        false,
+        true,
+        changed_tests,
+    )
+}
+
+/// Test data from `test.dataFiles` is writable at test-first, freezes with the tests, and
+/// an existing data file follows the `## Changed tests` rule of existing tests.
+#[test]
+fn test_data_is_written_at_test_first_frozen_and_kept_as_an_existing_test() {
+    let (mut f, planned) = data_run("");
+    assert_eq!(planned["step"], "test-first", "{planned}");
+    let may_write = planned["mayWrite"].as_array().unwrap();
+    assert!(
+        may_write.iter().any(|glob| glob == "testdata/*.jsonl"),
+        "{planned}"
+    );
+    let appended = format!("{BASE_DATA}{{\"case\":\"new\"}}\n");
+    for (path, content, decision) in [
+        // An appended data line can override an earlier case, so it needs a reason too.
+        ("testdata/cases.jsonl", appended.as_str(), "deny"),
+        ("testdata/cases.jsonl", "{\"case\":\"changed\"}\n", "deny"),
+        ("testdata/new.jsonl", "{\"case\":\"new\"}\n", "allow"),
+        ("testdata/new.rs", "pub fn new() {}\n", "deny"),
+    ] {
+        let reply = guard_write(&mut f, path, content);
+        assert_eq!(reply["decision"], decision, "{path}: {reply}");
+    }
+
+    std::fs::write(f.top.join("tests/extra.rs"), NEW_TEST.trim_start()).unwrap();
+    std::fs::write(f.top.join("testdata/new.jsonl"), "{\"case\":\"new\"}\n").unwrap();
+    commit(&f.top);
+    let built = f.ask("s", "done", json!({}));
+    assert_eq!(built["step"], "build", "{built}");
+    let frozen: Value =
+        serde_json::from_slice(&std::fs::read(f.dir().join("frozen.json")).unwrap()).unwrap();
+    assert!(
+        frozen["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file["path"] == "testdata/new.jsonl"),
+        "{frozen}"
+    );
+
+    // A changed line in base test data refuses as a changed existing test does.
+    std::fs::write(
+        f.top.join("testdata/cases.jsonl"),
+        "{\"case\":\"changed\"}\n",
+    )
+    .unwrap();
+    let refused = f.green("s");
+    assert_eq!(
+        refused["refusal"]["code"], "existing-test-change",
+        "{refused}"
+    );
+    assert!(
+        refused["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("testdata/cases.jsonl"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn an_approved_changed_test_data_file_may_change() {
+    let (mut f, planned) = data_run(
+        "## Changed tests\n- `testdata/cases.jsonl`: The base case now expects ready.\n\n",
+    );
+    assert_eq!(planned["step"], "test-first", "{planned}");
+    let allowed = guard_write(&mut f, "testdata/cases.jsonl", "{\"case\":\"changed\"}\n");
+    assert_eq!(allowed["decision"], "allow", "{allowed}");
 }

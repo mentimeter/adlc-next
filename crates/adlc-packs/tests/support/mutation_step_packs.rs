@@ -790,6 +790,53 @@ fn mutation_changed_line_in_a_run_owned_file_is_refused_without_freezing() {
     }
 }
 
+fn test_data_scenario(globs: &[&str]) -> Scenario {
+    Scenario::with_test(
+        false,
+        Some(json!({
+            "command":"git diff --no-index --quiet -- .git/green .git/green",
+            "dataFiles":globs,
+        })),
+    )
+}
+
+#[test]
+fn mutation_new_test_data_file_passes_and_freezes() {
+    let scenario = test_data_scenario(&["testdata/*.jsonl"]);
+    let top = &scenario.scratch.path;
+    fs::create_dir_all(top.join("testdata")).unwrap();
+    fs::write(top.join("testdata/cases.jsonl"), "{\"case\":1}\n").unwrap();
+    assert_eq!(
+        rust_lint_check(&scenario, crate::steps::STEP_BUDGET),
+        Verdict::Pass
+    );
+    assert!(
+        freeze::frozen_paths(&scenario.state)
+            .unwrap()
+            .contains(&"testdata/cases.jsonl".to_string())
+    );
+}
+
+#[test]
+fn mutation_refuses_a_data_file_outside_the_base_test_data() {
+    for globs in [&[][..], &["fixtures/*.jsonl"][..]] {
+        let scenario = test_data_scenario(globs);
+        let top = &scenario.scratch.path;
+        let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
+        fs::create_dir_all(top.join("testdata")).unwrap();
+        fs::write(top.join("testdata/cases.jsonl"), "{\"case\":1}\n").unwrap();
+        let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
+        let Verdict::NotReady { message, .. } = verdict else {
+            panic!("data outside test.dataFiles is not a test: {verdict:?}")
+        };
+        assert!(message.contains("Restore the implementation"), "{message}");
+        assert_eq!(
+            fs::read(scenario.state.join("frozen.json")).unwrap(),
+            frozen
+        );
+    }
+}
+
 #[test]
 fn mutation_test_added_to_a_base_test_file_is_refused() {
     let scenario = Scenario::new(false);

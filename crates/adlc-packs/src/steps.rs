@@ -270,14 +270,19 @@ fn test_first_check(
     // Implementation files are writable here only for their inline test modules. After
     // `minimal`, the recorded commit is the base, so its code changes do not count.
     let module_tests = module_tests(ctx, base.map(|(base, _)| base), &files)?;
+    let packs = manifest::builtin()?;
+    let data = test_data_at_run_base(ctx)?;
+    refuse_unsafe_test_data(packs, &data, &files)?;
     if !ctx.tests_required && ticket["tests"]["required"] == false {
         freeze_without_tests(ctx, &ticket)?;
         return Ok(None);
     }
-    let packs = manifest::builtin()?;
+    // Test data from the base config's `test.dataFiles` counts and freezes as a test.
     let mut tests: Vec<_> = files
         .iter()
-        .filter(|path| ctx.top.join(path).is_file() && packs.iter().any(|p| p.is_test(path)))
+        .filter(|path| {
+            ctx.top.join(path).is_file() && crate::test_data::is_test_or_data(packs, &data, path)
+        })
         .cloned()
         .collect();
     tests.extend(module_tests);
@@ -326,6 +331,42 @@ fn test_first_check(
     test_file_checks(ctx, packs, &tests, &frozen, true)?;
     frozen.save(ctx.top, ctx.run_dir)?;
     Ok(proof)
+}
+
+/// The test data of the run base's config (contract §6, "Test data files").
+pub(crate) fn test_data_at_run_base(ctx: &Ctx) -> Result<crate::test_data::TestData, PackError> {
+    crate::test_data::TestData::at_base(ctx.top, &changes::base(ctx.run_dir)?)
+}
+
+/// Refuses a changed path that a `test.dataFiles` glob matches but that cannot be test
+/// data, such as a trust root. A pack test file is a test, so it passes.
+pub(crate) fn refuse_unsafe_test_data(
+    packs: &[manifest::Pack],
+    data: &crate::test_data::TestData,
+    files: &[String],
+) -> Result<(), PackError> {
+    let refused: Vec<String> = data
+        .refused(
+            files
+                .iter()
+                .map(String::as_str)
+                .filter(|path| !packs.iter().any(|pack| pack.is_test(path))),
+        )
+        .into_iter()
+        .map(|(path, reason)| format!("`{path}` ({reason})"))
+        .collect();
+    if refused.is_empty() {
+        return Ok(());
+    }
+    Err(PackError::new(
+        format!(
+            "{} matched by test.dataFiles cannot be test data: {}.",
+            if refused.len() == 1 { "A changed file" } else { "Changed files" },
+            refused.join(", ")
+        ),
+        "Restore those files (see git diff) and put the data in a plain data file under a test.dataFiles glob, then call done.",
+    )
+    .with_cause("code-changed"))
 }
 
 /// The changed files whose inline test modules changed, and nothing else (contract 11.1).
@@ -1861,6 +1902,14 @@ pub fn packs_in_use(top: &Path) -> Vec<&'static manifest::Pack> {
 /// [`may_write_test_first`] and [`test_module_files`].
 pub fn may_write_test_first_in_use(top: &Path) -> Vec<String> {
     sorted_test_files(packs_in_use(top))
+}
+/// The `test.dataFiles` globs of the run base's config, which `test-first` and `mutation`
+/// may also write (contract §6, "Test data files"). Without a readable base config, or with
+/// one that the checks refuse, the list is empty.
+pub fn test_data_globs(top: &Path, run_dir: &Path) -> Vec<String> {
+    crate::test_data::TestData::of_run(top, run_dir)
+        .globs()
+        .to_vec()
 }
 /// The files that `test-first` may write besides `testFiles`: each file that a `testModules`
 /// rule covers and that holds a test module on disk now (contract 11.1). A file without a module

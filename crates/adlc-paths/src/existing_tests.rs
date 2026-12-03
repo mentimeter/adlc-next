@@ -46,6 +46,9 @@ pub struct ExistingTest {
     /// The file's text in the worktree, which `edit` and `multiedit` change. Without
     /// it, the guard reads the file, or uses the base text when it cannot.
     pub current: Option<String>,
+    /// Whether an append counts as a change too. Test data sets it: an appended data
+    /// line can override or disable an earlier case.
+    pub exact: bool,
 }
 
 /// The denial for a call that changes an existing test the way `done` refuses.
@@ -138,7 +141,11 @@ fn file_write(
     if new == current || new == base {
         return Ok(());
     }
-    let verdict = appended(&base, &new, &test.markers);
+    let verdict = if test.exact {
+        Err(None)
+    } else {
+        appended(&base, &new, &test.markers)
+    };
     if verdict.is_err()
         && test
             .head

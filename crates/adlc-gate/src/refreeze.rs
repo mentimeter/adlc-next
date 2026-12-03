@@ -12,12 +12,14 @@ pub(crate) struct Refrozen {
 
 /// Check each passing `test-first` after the first one against its predecessor.
 /// Returns the valid re-freezes, in chain order.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn check(
     reader: &dyn git::GitRead,
     top: &Path,
     change: adlc_evidence::Change<'_>,
     head: &str,
     statements: &[Statement],
+    data: &adlc_packs::test_data::TestData,
     findings: &mut Vec<String>,
     violations: &mut Vec<String>,
 ) -> Result<Vec<Refrozen>, Error> {
@@ -27,7 +29,7 @@ pub(crate) fn check(
         .collect();
     let mut reasons = Vec::new();
     for pair in freezes.windows(2) {
-        match evidence(reader, top, change, head, pair[0], pair[1])? {
+        match evidence(reader, top, change, head, pair[0], pair[1], data)? {
             Ok(reason) => reasons.push(reason),
             // A failed re-freeze that claims the human gate policy is a policy decision
             // that is not allowed: it fails in `warn` too (contract §10).
@@ -69,6 +71,7 @@ fn evidence(
     head: &str,
     earlier: &Statement,
     later: &Statement,
+    test_data: &adlc_packs::test_data::TestData,
 ) -> Result<Result<Refrozen, &'static str>, Error> {
     let Some(bytes) = checks::evidence_blob(reader, top, change.run, later, "refreeze") else {
         return Ok(Err("is missing or does not match the statement"));
@@ -104,7 +107,9 @@ fn evidence(
         .files
         .iter()
         .filter(|f| f.status != adlc_signals::Status::Deleted)
-        .filter(|f| globs.iter().any(|g| adlc_paths::glob::matches(g, &f.path)))
+        .filter(|f| {
+            globs.iter().any(|g| adlc_paths::glob::matches(g, &f.path)) || test_data.covers(&f.path)
+        })
         .map(|f| f.path.clone())
         .collect();
     let old = adlc_evidence::regular_blobs(top, &before, &paths)?;

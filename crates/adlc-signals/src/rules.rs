@@ -76,6 +76,25 @@ pub fn ignored(path: &str) -> bool {
     };
     !run.is_empty() && run != "." && run != ".." && adlc_evidence::run_data::data_name(file)
 }
+/// The literal file names of the built-in trust roots, in folded case, such as
+/// `agents.md` or `action.yml`. A test data glob that can match one is refused.
+pub fn trust_root_names() -> impl Iterator<Item = &'static str> {
+    TRUST
+        .iter()
+        .filter_map(|pattern| pattern.rsplit('/').next())
+        .filter(|name| !name.contains('*'))
+}
+/// Whether `path` is a path that the signal rules protect: a built-in trust root, a
+/// repository trust-root, sensitive-code, `floorPaths` or `policy` path, or the fixed floor.
+/// The check folds case as the built-in trust roots do. Test data never covers such a path.
+pub fn protected_path(path: &str, repo: &RepoRules) -> bool {
+    built_in(path, false)
+        || floor(path)
+        || matched(&repo.trust_root, path)
+        || matched(&repo.sensitive, path)
+        || matched(&repo.floor, path)
+        || repo.policy.iter().any(|policy| policy == path)
+}
 fn matched(patterns: &[String], path: &str) -> bool {
     patterns.iter().any(|p| matches(p, path))
 }

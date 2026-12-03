@@ -2,6 +2,7 @@
   "packs": {"use": ["accessibility", "rust-lint", "typescript-lint"]},
   "test": {
     "command": "cargo test --workspace --offline",
+    "dataFiles": ["conformance/vectors/**/*.jsonl"],
     "scopes": [
       {
         "paths": [
