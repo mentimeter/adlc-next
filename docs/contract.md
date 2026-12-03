@@ -10621,6 +10621,37 @@ planning steps accept a proven line only when it has no assignment and no `for` 
 `tool-before.read-only-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin
 this rule.
 
+#### Read-only forms in build steps
+
+In `test-first`, `build`, `static-checks` and `mutation`, the proof of "Read-only substitutions and loops" also
+accepts these forms:
+
+- `which` with literal words. It prints where a program is.
+- `env` with no word, or with only `-0` or `--null`. It prints the environment and runs no program.
+- a subshell `( LIST )` whose commands the proof accepts, such as `(ls src; cat Cargo.toml) | head`.
+
+These stay refused:
+
+- `env` with any other word, such as `env cargo test`, `env A=1 ls`, `env -u HOME ls` or `env -S '…'`. It runs a
+  program or changes its environment;
+- a subshell with a command that the proof refuses, such as `(cd src && ls)` or `(echo x > src/a.rs)`;
+- a redirect after the `)`, such as `(ls) > out.txt`, and `((…))`, which is arithmetic;
+- a subshell in a command list. The parentheses keep the rule for the whole line ("Command lists").
+
+The planning steps and the other steps do not accept these forms. A line that assigns a variable, also inside a
+subshell, is not a read part of a command list.
+
+In the same four steps, `cargo fmt --check` is a read part of a command list ("Command lists"). It compares the files
+with their formatted form and writes none. It qualifies only when:
+
+- it is `cargo [+TOOLCHAIN] fmt` with literal words, no assignment and no expansion;
+- it has `--check`, before `--` or as the only word after it;
+- its other words are `--all`, `-q`, `--quiet`, `-v`, `--verbose`, and `-p`, `--package` or `--package=` with a
+  package name.
+
+So `cargo fmt` without `--check`, `--emit`, `--manifest-path` and `cargo --config … fmt` do not qualify. The
+`tool-before.build-*` vectors of these forms pin this rule.
+
 #### Read forms
 
 Some programs only read in some forms. The guard treats these forms like the read-only list, in every step:
@@ -10675,6 +10706,26 @@ So such a command has unknown writes. Where a step denies unknown writes, the re
 inline `<interpreter>` code". The next action names write, edit or apply_patch for that path instead of inline code.
 Shell code in `bash -c` is read as shell, and keeps its own rules. The `tool-before.inline-*` vectors pin this rule.
 
+#### File tools for a refused shell write
+
+When the guard refuses a shell line that writes a file the step may write, the next action names that file and the
+file tools of the harness:
+
+- Under Claude Code, it says "To change `<path>`, use Write or Edit".
+- Under OpenCode, it says "To change `<path>`, use write, edit or apply_patch".
+- In `questions` and `plan-approval`, it adds that the shell only reads in the step.
+
+The rule has these limits:
+
+- It holds for the denial of "Planning steps" and the denial of unknown writes. Other denials keep their next
+  action.
+- A written file is the target of a `>` redirect, or an operand of `mv`, `cp`, `sed`, `perl`, `tee`, `touch`,
+  `truncate` or `install`, with no expansion.
+- The file is inside `mayWrite`, and not frozen or under `.git`.
+- When the line writes several such files, the next action names the last one.
+
+The `tool-before.*-names-write-edit` vectors pin this rule.
+
 #### Command lists
 
 A command list is a shell line whose commands are joined by `&&`, `||`, `;` or line breaks. When the guard denies a
@@ -10687,6 +10738,9 @@ Each part must also be one of these:
   - A redirect to a plain `/dev/null`, such as `> /dev/null` or `2>/dev/null`, writes no file. A quoted
     `'/dev/null'` is a write.
 - a scoped commit form, `git add -- <path>…` or `git commit -m <message> -- <path>…` ("Scoped commit forms");
+- in `test-first`, `build`, `static-checks` and `mutation`, a read of "Read-only forms in build steps" without an
+  assignment, or `cargo fmt --check` in the form that section names. It writes nothing, not even through a
+  redirect;
 - as the last part, under Claude Code, an agent verb ("Agent verbs in a command list").
 
 A first part `cd <folder>` passes when `<folder>` is the repository root, written as one literal absolute path, and
@@ -10710,8 +10764,9 @@ A part of any other kind keeps the rule for the whole line. So do these lines:
 - a line with more than 32 parts;
 - a line with a signing command or an update of the core anywhere in it. Its denial stays.
 
-So `git add -- P && git commit -m M -- P` passes when each command passes alone. `touch P && git add -- P` and
-`echo x > P && git add -- P` keep the rule for the whole line.
+So `git add -- P && git commit -m M -- P` passes when each command passes alone. So does
+`cargo fmt --check && git add -- P && git commit -m M -- P` in a build step. `touch P && git add -- P`,
+`echo x > P && git add -- P` and `cargo fmt && git add -- P` keep the rule for the whole line.
 
 The `tool-before.*-command-list-*` vectors pin these rules. The `tool-before.*-commit-cd-*` vectors pin the leading
 `cd`.
@@ -10721,15 +10776,26 @@ The `tool-before.*-command-list-*` vectors pin these rules. The `tool-before.*-c
 Under Claude Code, the adapter sends a shell call that is exactly one agent verb to the guard as the `adlc_next` tool
 ("The Claude Code adapter"). The guard reads two more forms as that tool:
 
-- the agent verb command piped into `head` or `tail`, such as `adlc-next done | head`;
+- the agent verb command piped into one or more output filters, such as `adlc-next done | head` or
+  `adlc-next next | jq .step`;
 - that command as the last part of a command list, such as `date && adlc-next done | head`.
+
+An output filter reads only the verb's output and no file:
+
+- `head` or `tail` with only a line or byte count, such as `-n 20`, `-5` or `--bytes=100`;
+- `jq` with exactly one operand, the filter, and only the options of its read form ("Read forms");
+- `grep` with one pattern, or one or more `-e PATTERN`, and only the options `-i`, `-c`, `-v`, `-n`, `-E`, `-F`,
+  `-w`, `-x`, `-o`, `-q`, `-s`, `-H` and `-h`, alone or joined, and `-m`, `-A`, `-B` or `-C` with a number as the
+  next word.
 
 The forms qualify only when:
 
 - the harness is `claude-code`;
 - the command is `adlc-next [--run <id>] <verb> <word>…` with an agent verb and literal words, and no `--session`;
-- `head` and `tail` take only a line or byte count, such as `-n 20`, `-5` or `--bytes=100`, and no file;
-- the line has no redirect, no expansion, no backslash and no background job;
+- each filter is an output filter. So `jq -i`, `jq --rawfile`, `grep -r`, `grep -f` and a filter with a file
+  operand do not qualify;
+- the line has no redirect, no expansion, no backslash and no background job. So `adlc-next next | jq . > x.json`
+  does not qualify;
 - in a list, the verb comes last, and only once. A verb changes the run's step, which the decision on a later part
   reads.
 
@@ -11436,7 +11502,8 @@ shell line with unlisted programs passes when all of these hold:
 These are not plain calls. They stay unknown:
 
 - a wrapper: `env`, `command`, `builtin`, `exec`, `sudo`, `doas`, `nice`, `timeout`, `nohup`, `xargs`, `time`,
-  `xcrun`, `script`, `stdbuf`, `arch`, `caffeinate`, `noglob`, `nocorrect` and `coproc`;
+  `xcrun`, `script`, `stdbuf`, `arch`, `caffeinate`, `noglob`, `nocorrect` and `coproc`. A bare `env` is a read
+  ("Read-only forms in build steps");
 - `eval`, `source` and `.`;
 - a builtin that changes later commands: `export`, `set`, `shopt`, `alias`, `unalias`, `declare`, `typeset`,
   `local`, `readonly`, `unset`, `trap`, `enable` and `hash`;

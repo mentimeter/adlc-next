@@ -226,7 +226,9 @@ pub(crate) fn agent_verb_pipeline(command: &str) -> Option<&'static str> {
         .then_some(verb)
 }
 
-/// `head` or `tail` with only a line or byte count, so it reads no file.
+/// A filter that reads only the verb's output and no file: `head` or `tail` with only a
+/// line or byte count, `jq` with a filter and its read-form options, or `grep` with one
+/// pattern and options from a short list.
 fn output_filter(words: &[Word]) -> bool {
     let count = |text: &str| {
         let digits = text.strip_prefix('+').unwrap_or(text);
@@ -235,8 +237,12 @@ fn output_filter(words: &[Word]) -> bool {
     let Some((program, args)) = words.split_first() else {
         return false;
     };
-    if !matches!(program.text.as_str(), "head" | "tail") {
-        return false;
+    let texts: Vec<&str> = args.iter().map(|word| word.text.as_str()).collect();
+    match program.text.as_str() {
+        "jq" => return jq_operands(&texts) == Some(1),
+        "grep" => return grep_stdin(&texts),
+        "head" | "tail" => {}
+        _ => return false,
     }
     let mut args = args.iter().map(|word| word.text.as_str());
     while let Some(arg) = args.next() {
@@ -9336,11 +9342,17 @@ fn printf_may_assign(args: &[Word]) -> bool {
 /// `--in-place` (an edit in place in some jq versions) and every other option stay unknown.
 /// A file may not start with `-`.
 fn jq_reads(args: &[&str]) -> bool {
+    jq_operands(args).is_some_and(|operands| operands > 0)
+}
+
+/// The number of operands of a `jq` call with only read-form options: the filter and the
+/// input files. `None` when an option is not a read-form option.
+fn jq_operands(args: &[&str]) -> Option<usize> {
     let number = |n: Option<&&str>| {
         n.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     };
     let mut words = args.iter();
-    let mut filter = false;
+    let mut operands = 0;
     while let Some(&text) = words.next() {
         let known = match text {
             "--indent" => number(words.next()),
@@ -9361,7 +9373,39 @@ fn jq_reads(args: &[&str]) -> bool {
                 !flags.is_empty() && flags.chars().all(|c| "rjcesnRSMa".contains(c))
             }
             _ => {
-                filter = true;
+                operands += 1;
+                true
+            }
+        };
+        if !known {
+            return None;
+        }
+    }
+    Some(operands)
+}
+
+/// `grep` that reads only standard input: one pattern, or `-e PATTERN`s, and options
+/// from a short list. No file, no `-r`, no `-f` and no long option.
+fn grep_stdin(args: &[&str]) -> bool {
+    let number = |n: Option<&&str>| {
+        n.is_some_and(|n| !n.is_empty() && n.len() <= 9 && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let mut words = args.iter();
+    let mut patterns = 0;
+    let mut operands = 0;
+    while let Some(&text) = words.next() {
+        let known = match text {
+            "-e" => {
+                patterns += 1;
+                words.next().is_some()
+            }
+            "-m" | "-A" | "-B" | "-C" => number(words.next()),
+            option if option.starts_with('-') => {
+                let flags = &option[1..];
+                !flags.is_empty() && flags.chars().all(|c| "icvnEFwxoqsHh".contains(c))
+            }
+            _ => {
+                operands += 1;
                 true
             }
         };
@@ -9369,7 +9413,84 @@ fn jq_reads(args: &[&str]) -> bool {
             return false;
         }
     }
-    filter
+    if patterns > 0 {
+        operands == 0
+    } else {
+        operands == 1
+    }
+}
+
+/// `cargo [+TOOLCHAIN] fmt` with `--check`, alone: it compares the files with their
+/// formatted form and writes none. Options come from a short list. After `--`, only
+/// `--check` may follow.
+pub(crate) fn cargo_fmt_check(command: &str) -> bool {
+    if command.contains(['`', '\\', '\0', '\r', '$']) {
+        return false;
+    }
+    let Ok(commands) = tokenise(command).and_then(split_commands) else {
+        return false;
+    };
+    let [cmd] = commands.as_slice() else {
+        return false;
+    };
+    if cmd.before.is_some()
+        || cmd
+            .after
+            .is_some_and(|sep| !matches!(sep, Sep::Semi | Sep::Newline))
+        || cmd
+            .words
+            .iter()
+            .any(|word| word.literal().is_err() || word.assignment || word.backslash)
+    {
+        return false;
+    }
+    let words: Vec<&str> = cmd.words.iter().map(|word| word.text.as_str()).collect();
+    let mut rest = match words.as_slice() {
+        ["cargo", toolchain, "fmt", rest @ ..]
+            if toolchain.len() > 1
+                && toolchain.starts_with('+')
+                && toolchain[1..]
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) =>
+        {
+            rest
+        }
+        ["cargo", "fmt", rest @ ..] => rest,
+        _ => return false,
+    };
+    let mut check = false;
+    while let Some((&word, more)) = rest.split_first() {
+        rest = more;
+        match word {
+            "--check" => check = true,
+            "--all" | "-q" | "--quiet" | "-v" | "--verbose" => {}
+            "-p" | "--package" => {
+                let Some((&name, more)) = rest.split_first() else {
+                    return false;
+                };
+                if name.is_empty() || name.starts_with('-') {
+                    return false;
+                }
+                rest = more;
+            }
+            "--" => {
+                if !rest.iter().all(|word| *word == "--check") || rest.is_empty() {
+                    return false;
+                }
+                check = true;
+                rest = &[];
+            }
+            other => {
+                let Some(name) = other.strip_prefix("--package=") else {
+                    return false;
+                };
+                if name.is_empty() || name.starts_with('-') {
+                    return false;
+                }
+            }
+        }
+    }
+    check
 }
 
 /// How `python3 -m json.tool` runs.
@@ -12430,6 +12551,12 @@ mod message_and_list_tests {
             ("adlc-next done | head", "done"),
             ("adlc-next --run T-1 status | tail -n 5", "status"),
             ("adlc-next next | head -20 | tail --lines=+3", "next"),
+            ("adlc-next next | jq .step", "next"),
+            ("adlc-next status | jq -r '.step'", "status"),
+            ("adlc-next next | jq --arg a b -c '.x' | head -5", "next"),
+            ("adlc-next why | grep -i owner", "why"),
+            ("adlc-next why | grep -in -e owner -e step", "why"),
+            ("adlc-next why | grep -C 2 owner", "why"),
         ] {
             assert_eq!(agent_verb_pipeline(command), Some(verb), "{command}");
         }
@@ -12447,8 +12574,60 @@ mod message_and_list_tests {
             "A=1 adlc-next done",
             "date | adlc-next done",
             "adlc-next done | head -n x",
+            "adlc-next next | jq",
+            "adlc-next next | jq . x.json",
+            "adlc-next next | jq -i .x",
+            "adlc-next next | jq --in-place .x",
+            "adlc-next next | jq --rawfile a x .x",
+            "adlc-next next | jq -L lib .x",
+            "adlc-next next | jq . > x.json",
+            "adlc-next next | jq \"$F\"",
+            "adlc-next next | jq -r .x | sh",
+            "adlc-next next | grep",
+            "adlc-next next | grep x y",
+            "adlc-next next | grep -r x",
+            "adlc-next next | grep -R x",
+            "adlc-next next | grep -f p",
+            "adlc-next next | grep --include=x x",
+            "adlc-next next | grep -e x y",
+            "adlc-next next | grep -A3 x",
+            "adlc-next next | grep -m x y",
         ] {
             assert_eq!(agent_verb_pipeline(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn cargo_fmt_check_is_the_check_form_alone() {
+        for command in [
+            "cargo fmt --check",
+            "cargo fmt --all --check",
+            "cargo fmt -- --check",
+            "cargo +nightly fmt --all -- --check",
+            "cargo fmt -p example --check",
+            "cargo fmt --package=example --check -q",
+        ] {
+            assert!(crate::shell::cargo_fmt_check(command), "{command}");
+        }
+        for command in [
+            "cargo fmt",
+            "cargo fmt --all",
+            "cargo fmt --check -- --emit files",
+            "cargo fmt -- --check --emit files",
+            "cargo fmt --check --manifest-path x/Cargo.toml",
+            "cargo --config alias.fmt=run fmt --check",
+            "cargo + fmt --check",
+            "cargo fmt -p --check",
+            "cargo fmt --check && ls",
+            "ls | cargo fmt --check",
+            "A=1 cargo fmt --check",
+            "cargo fmt --check $X",
+            "cargo fmt --check `x`",
+            "cargo fmt --check &",
+            "cargo clippy",
+            "cargo fmt -- --check --config-path x",
+        ] {
+            assert!(!crate::shell::cargo_fmt_check(command), "{command}");
         }
     }
 
