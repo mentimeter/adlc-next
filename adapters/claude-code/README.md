@@ -83,6 +83,11 @@ A cloud session does not load MCP servers from `~/.claude.json`. So the server t
 agent no `adlc_next` tool, even though `claude mcp list` shows it as connected. The agent then runs the agent verbs in
 the shell, which also works.
 
+Claude Code reads its MCP servers once, when it starts. A worker restart in the middle of a run can then load the
+server, so the tool can appear late. Do not rely on that. The session-start context names the `adlc_next` tool only
+when `.mcp.json` names the server. Otherwise it tells the agent to use the shell verbs, so the agent does not search for
+a tool that it does not have.
+
 Doctor's `claude-code-mcp` line says `not loaded` in this case. To give the agent the tool, add the server to the
 repository's `.mcp.json`, which a cloud session loads:
 

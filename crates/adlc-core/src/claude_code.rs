@@ -156,8 +156,50 @@ pub const CLOUD_MCP_FIX: &str = "a person runs adlc-next enable --only claude-co
 /// `CLAUDE_CODE_REMOTE` is `true`. The agent can set both variables, so the answer only
 /// decides what doctor and `start` say. It never proves anything.
 pub fn cloud_session(get: &dyn Fn(&str) -> Option<String>) -> bool {
-    inside_claude_code(get)
-        && get(CLAUDE_REMOTE_ENV).is_some_and(|value| value == "true" || value == "1")
+    inside_claude_code(get) && remote(get)
+}
+
+/// Whether `CLAUDE_CODE_REMOTE` says a Claude Code cloud session. A hook runs inside Claude
+/// Code, so it reads only this variable.
+pub fn remote(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    get(CLAUDE_REMOTE_ENV).is_some_and(|value| value == "true" || value == "1")
+}
+
+/// Whether Claude Code gives a session the `adlc_next` tool when the session starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpAtStart {
+    /// A config file that Claude Code reads at the start names the `adlc-next` server.
+    Loaded,
+    /// No such file names the server. The text says why.
+    Missing(String),
+}
+
+/// Whether Claude Code loads the `adlc-next` MCP server when a session starts, by the rule
+/// of [`mcp_line`]. `cloud` says whether the session is a cloud session. `user` is the
+/// user's config file with its text, when the core knows the file. `project` is the text of
+/// `.mcp.json` at the repository root. Claude Code reads its MCP servers once, at its start.
+pub fn mcp_at_start(
+    cloud: bool,
+    user: Option<(&Path, Option<&str>)>,
+    project: Option<&str>,
+) -> McpAtStart {
+    if names_mcp_server(project) {
+        return McpAtStart::Loaded;
+    }
+    let in_user = user.is_some_and(|(_, text)| names_mcp_server(text));
+    let file = user.map_or_else(
+        || "the user's config file".to_string(),
+        |(path, _)| path.display().to_string(),
+    );
+    McpAtStart::Missing(match (in_user, cloud) {
+        (true, false) => return McpAtStart::Loaded,
+        (true, true) => format!(
+            "this Claude Code cloud session does not load MCP servers from {file} when it starts"
+        ),
+        (false, _) => format!(
+            "no MCP server `{MCP_SERVER}` is in .mcp.json at the repository root or in {file}"
+        ),
+    })
 }
 
 /// Whether the Claude Code adapter gives the owner a way to approve in the chat.
@@ -636,6 +678,29 @@ pub fn hook_with_learnings(
     env_file: Option<&mut dyn EnvFile>,
     learnings: &mut dyn FnMut() -> Option<String>,
 ) -> HookOutput {
+    hook_at_start(
+        event,
+        stdin,
+        handle,
+        prompt_answers,
+        env_file,
+        learnings,
+        &mut || McpAtStart::Loaded,
+    )
+}
+
+/// Handles one hook as [`hook_with_learnings`] does. A valid `session-start` also calls
+/// `mcp` once. The context names the `adlc_next` tool only when `mcp` says that Claude Code
+/// loaded its server. Otherwise it says why the tool is missing and gives the shell verbs.
+pub fn hook_at_start(
+    event: &str,
+    stdin: &str,
+    handle: &mut dyn FnMut(&Value) -> Value,
+    prompt_answers: &mut dyn FnMut(&str, &Value) -> Option<HookText>,
+    env_file: Option<&mut dyn EnvFile>,
+    learnings: &mut dyn FnMut() -> Option<String>,
+    mcp: &mut dyn FnMut() -> McpAtStart,
+) -> HookOutput {
     let Some(&(_, claude_event)) = EVENTS.iter().find(|(name, _)| *name == event) else {
         let names: Vec<_> = EVENTS.iter().map(|(name, _)| *name).collect();
         return HookOutput {
@@ -695,7 +760,7 @@ pub fn hook_with_learnings(
         "pre-tool-use" => pre_tool_use(&input, session, parent, handle, prompt_answers),
         "stop" => stop(&input, session, handle),
         "post-tool-use" => post_tool_use(&input, &session, prompt_answers),
-        _ => session_start(&input, &session, env_file, learnings()),
+        _ => session_start(&input, &session, env_file, learnings(), &mcp()),
     }
 }
 
@@ -940,6 +1005,7 @@ fn session_start(
     session: &str,
     env_file: Option<&mut dyn EnvFile>,
     learnings: Option<String>,
+    mcp: &McpAtStart,
 ) -> HookOutput {
     let model = input["model"]
         .as_str()
@@ -953,19 +1019,25 @@ fn session_start(
         None => lines.push_str(&format!("unset {MODEL_ENV}\n")),
     }
     let saved = env_file.is_some_and(|file| file.append(&lines).is_ok());
-    let how = if saved {
-        "Without the tool, run the verbs in the shell as `adlc-next <verb>`, for example `adlc-next next`."
-            .to_string()
+    let verbs = if saved {
+        "`adlc-next <verb>`, for example `adlc-next next`".to_string()
     } else {
         format!(
-            "Without the tool, run the verbs in the shell with this session id, as `adlc-next --session {} <verb>`.",
+            "`adlc-next --session {} <verb>`, with this session id",
             shell_quote(session)
         )
     };
-    let context = format!(
-        "adlc-next guards this Claude Code session. Use it only when the owner asks for /adlc-next or a run is already open in this session. Call the adlc_next tool with `session` set to `{}` and the action, for example action `next`. A subagent sets `session` to its own id, which a denial names. {how} Where a packet or reply says to call adlc_next with action X, use action X, or run the verb X. Relay owner questions and refusals word for word.",
-        session.replace('`', "'")
-    );
+    let guards = "adlc-next guards this Claude Code session. Use it only when the owner asks for /adlc-next or a run is already open in this session.";
+    let relay = "Relay owner questions and refusals word for word.";
+    let context = match mcp {
+        McpAtStart::Loaded => format!(
+            "{guards} Call the {MCP_TOOL} tool with `session` set to `{}` and the action, for example action `next`. A subagent sets `session` to its own id, which a denial names. Without the tool, run the verbs in the shell as {verbs}. Where a packet or reply says to call {MCP_TOOL} with action X, use action X, or run the verb X. {relay}",
+            session.replace('`', "'")
+        ),
+        McpAtStart::Missing(why) => format!(
+            "{guards} This session has no {MCP_TOOL} tool, because {why}. Do not search for the tool. Run the agent verbs in the shell as {verbs}. Where a packet or reply says to call {MCP_TOOL} with action X, run the verb X in the shell. {relay}"
+        ),
+    };
     let context = match learnings {
         Some(learnings) => format!("{context}\n\n{learnings}"),
         None => context,
@@ -2643,5 +2715,81 @@ mod tests {
             context.contains("adlc_next tool with `session` set to `s-9`"),
             "{context}"
         );
+    }
+
+    /// The session-start context for one answer of the MCP check, with the env file saved or not.
+    fn start_context(mcp: McpAtStart, saved: bool) -> String {
+        let mut file = Saved(String::new());
+        let output = hook_at_start(
+            "session-start",
+            &json!({"session_id":"s-9","hook_event_name":"SessionStart","source":"startup"})
+                .to_string(),
+            &mut |_| panic!("session-start sends no request"),
+            &mut |_, _| None,
+            saved.then_some(&mut file as &mut dyn EnvFile),
+            &mut || None,
+            &mut || mcp.clone(),
+        );
+        stdout(&output)["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn session_start_names_the_tool_only_when_claude_code_loaded_its_server() {
+        assert_eq!(
+            start_context(McpAtStart::Loaded, true),
+            "adlc-next guards this Claude Code session. Use it only when the owner asks for /adlc-next or a run is already open in this session. Call the adlc_next tool with `session` set to `s-9` and the action, for example action `next`. A subagent sets `session` to its own id, which a denial names. Without the tool, run the verbs in the shell as `adlc-next <verb>`, for example `adlc-next next`. Where a packet or reply says to call adlc_next with action X, use action X, or run the verb X. Relay owner questions and refusals word for word."
+        );
+        let missing = McpAtStart::Missing("synthetic reason".into());
+        assert_eq!(
+            start_context(missing.clone(), true),
+            "adlc-next guards this Claude Code session. Use it only when the owner asks for /adlc-next or a run is already open in this session. This session has no adlc_next tool, because synthetic reason. Do not search for the tool. Run the agent verbs in the shell as `adlc-next <verb>`, for example `adlc-next next`. Where a packet or reply says to call adlc_next with action X, run the verb X in the shell. Relay owner questions and refusals word for word."
+        );
+        let unsaved = start_context(missing, false);
+        assert!(
+            unsaved.contains(
+                "in the shell as `adlc-next --session 's-9' <verb>`, with this session id."
+            ),
+            "{unsaved}"
+        );
+        assert!(!unsaved.contains("Call the adlc_next tool"), "{unsaved}");
+    }
+
+    #[test]
+    fn the_mcp_server_loads_at_start_from_the_project_or_from_the_user_file_outside_the_cloud() {
+        let user = Path::new("/synthetic/home/.claude.json");
+        let entry = r#"{"mcpServers":{"adlc-next":{"command":"adlc-next","args":["mcp"]}}}"#;
+        let other = r#"{"mcpServers":{"other":{"command":"other"}}}"#;
+        for cloud in [false, true] {
+            assert_eq!(
+                mcp_at_start(cloud, Some((user, None)), Some(entry)),
+                McpAtStart::Loaded
+            );
+            assert_eq!(mcp_at_start(cloud, None, Some(entry)), McpAtStart::Loaded);
+        }
+        assert_eq!(
+            mcp_at_start(false, Some((user, Some(entry))), Some(other)),
+            McpAtStart::Loaded
+        );
+        assert_eq!(
+            mcp_at_start(true, Some((user, Some(entry))), Some(other)),
+            McpAtStart::Missing(
+                "this Claude Code cloud session does not load MCP servers from /synthetic/home/.claude.json when it starts".into()
+            )
+        );
+        let none = McpAtStart::Missing(
+            "no MCP server `adlc-next` is in .mcp.json at the repository root or in /synthetic/home/.claude.json".into(),
+        );
+        assert_eq!(mcp_at_start(false, Some((user, Some(other))), None), none);
+        assert_eq!(
+            mcp_at_start(true, Some((user, Some("not json"))), Some("{")),
+            none
+        );
+        assert!(matches!(
+            mcp_at_start(false, None, None),
+            McpAtStart::Missing(why) if why.contains("the user's config file")
+        ));
     }
 }
