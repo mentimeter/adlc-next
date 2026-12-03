@@ -3538,7 +3538,7 @@ fn start_refuses_unknown_capabilities_and_non_objects() {
 #[test]
 fn turn_ended_outside_a_repository_is_silent() {
     // Cargo's target folder is inside the checkout, so it is not outside git.
-    let scratch = adlc_conformance::fixture::Scratch::temp("turn-outside-repository");
+    let scratch = adlc_conformance::fixture::outside_git_scratch("turn-outside-repository");
     assert!(adlc_core::git::discover(&scratch.path).is_err());
     let e = Engine::new(scratch.path.clone(), steps::builtin());
     assert_eq!(turn(&e, "s-1"), json!({"ok":true,"nudge":null}));

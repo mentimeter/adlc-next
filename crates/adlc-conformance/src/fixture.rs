@@ -187,6 +187,50 @@ impl Scratch {
     }
 }
 
+/// The folder that holds a `.git` entry at or above `path`, if any.
+///
+/// Repository discovery in adlc-next and in git walks up the same way, so a
+/// folder with no such ancestor is outside every git repository.
+pub fn enclosing_checkout(path: &Path) -> Option<PathBuf> {
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    // Check the resolved path too: discovery resolves links before it walks up.
+    let resolved = fs::canonicalize(&path).ok();
+    [Some(path), resolved]
+        .into_iter()
+        .flatten()
+        .find_map(|path| {
+            path.ancestors()
+                .find(|folder| folder.join(".git").symlink_metadata().is_ok())
+                .map(Path::to_path_buf)
+        })
+}
+
+/// Makes a new empty folder outside every git repository, under the system
+/// temporary folder.
+///
+/// Use it for a test that needs no enclosing repository, or no open run in one.
+/// Do not use [`target_scratch!`] for that: Cargo's target folder sits inside
+/// the checkout under test. When adlc-next builds its own checkout with a run
+/// open, a command in such a folder finds that repository and its run.
+///
+/// Panics with the next step when the temporary folder is inside a repository,
+/// so such a test cannot see an enclosing run and pass or fail by chance.
+pub fn outside_git_scratch(label: &str) -> Scratch {
+    let scratch = Scratch::temp(label);
+    if let Some(checkout) = enclosing_checkout(&scratch.path) {
+        panic!(
+            "the scratch folder {} must be outside every git repository, but {} holds a .git entry. Set TMPDIR to a folder outside every git repository.",
+            scratch.path.display(),
+            checkout.display()
+        );
+    }
+    scratch
+}
+
 impl std::ops::Deref for Scratch {
     type Target = Path;
 

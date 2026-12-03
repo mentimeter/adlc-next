@@ -1520,7 +1520,7 @@ fn doctor_skips_the_opencode_install_when_opencode_is_not_on_path() {
 fn doctor_checks_the_eval_config_key_and_ssh_keygen() {
     let root = scratch_repo("doctor-eval");
     // A dedicated folder outside the clone, as an eval process needs.
-    let outer = adlc_conformance::target_scratch!("doctor-eval-config");
+    let outer = adlc_conformance::fixture::outside_git_scratch("doctor-eval-config");
     let folder = outer.join("eval");
     std::fs::create_dir_all(&folder).unwrap();
     let folder = folder.canonicalize().unwrap();

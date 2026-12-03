@@ -61,7 +61,7 @@ fn git_output(root: &Path, args: &[&str]) -> Vec<u8> {
 #[test]
 fn reports_no_run_in_or_outside_git() {
     let root = support::scratch_repo("report-empty");
-    let outside = adlc_conformance::target_scratch!("report-outside-git");
+    let outside = adlc_conformance::fixture::outside_git_scratch("report-outside-git");
     for cwd in [&root.path, &outside.path] {
         let text = bundle(report(cwd, &["report"]));
         assert_lines(
@@ -74,6 +74,26 @@ fn reports_no_run_in_or_outside_git() {
             ],
         );
     }
+}
+
+#[test]
+fn outside_git_folder_sees_no_run_open_in_the_checkout_under_test() {
+    // Cargo's target folder sits inside the checkout under test. When adlc-next
+    // builds itself, that checkout can have a run open on its own branch.
+    let (root, _, run) = setup("report-open-checkout", "Open on the checkout's branch");
+    let target = root.path.join("target").join("tmp");
+    fs::create_dir_all(&target).unwrap();
+    let inside = adlc_conformance::fixture::Scratch::under(&target, "report-inside-checkout");
+    assert_lines(
+        &bundle(report(&inside, &["report"])),
+        &[&format!("run: {run}")],
+    );
+    let outside = adlc_conformance::fixture::outside_git_scratch("report-open-outside");
+    assert_eq!(
+        adlc_conformance::fixture::enclosing_checkout(&outside),
+        None
+    );
+    assert_lines(&bundle(report(&outside, &["report"])), &["run: none"]);
 }
 
 #[test]

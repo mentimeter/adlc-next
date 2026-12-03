@@ -10,7 +10,7 @@ impl Repo {
     fn new() -> Self {
         // Outside every checkout on Unix, as before.
         #[cfg(unix)]
-        let dir = adlc_conformance::fixture::Scratch::temp("init-test");
+        let dir = adlc_conformance::fixture::outside_git_scratch("init-test");
         #[cfg(not(unix))]
         let dir = adlc_conformance::target_scratch!("init");
         let repo = Self(dir);
