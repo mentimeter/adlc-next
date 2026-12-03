@@ -10104,6 +10104,33 @@ guard reads its path-like values as write targets and judges them by the normal 
 - Arguments nested more than 8 levels deep, or with more than 1,024 strings, deny the call.
 - Tools on the read list of the map stay reads. The eval-folder check applies to every tool.
 
+#### Arithmetic in expansions
+
+Bash reads the value of a variable as arithmetic in some expansions. A value such as `a[$(cmd)]` then runs `cmd`. So
+the shell reader refuses these forms, also inside double quotes, in assignments and after a line continuation:
+
+- `$[…]`, the legacy arithmetic form, such as `$[NAME]`, `$[ NAME ]` and `$[1+NAME]`;
+- a `${…}` array subscript that is not `@`, `*` or a literal integer, such as `${a[NAME]}` or `${#a[NAME]}`;
+- a `${…}` substring offset or length that is not a literal integer, such as `${x:NAME}` or `${@:0:NAME}`;
+- an indirect `${!NAME}`. The name lists `${!NAME[@]}`, `${!NAME[*]}`, `${!PREFIX@}` and `${!PREFIX*}` stay allowed;
+- a `${…}` that does not start with a parameter name, or that does not close;
+- a quote, a backtick or a lone `{` inside `${…}`, such as `"${x:-"a"}"`. Bash reads quotes inside `${…}` by its own
+  rules, so the reader could lose track of what the shell runs;
+- a `${NAME@P}` prompt expansion. It runs the `$(…)` and the arithmetic in the value. The other `@` operators stay
+  allowed, such as `${x@Q}`;
+- `printf` with a `-v` name that is not a literal name, such as `printf -v "a[NAME]" x`;
+- `printf` with an option word that has an expansion, such as `printf "$f" x`. The word can expand to `-v`;
+- `test` or `[` with a `-v` operand that is not a literal name, such as `test -v "$n"`;
+- `test` or `[` with a word that uses a variable that the line sets, such as `o=-v; test $o x`.
+
+`$((…))` and `((…))` stay refused, as a substitution and as parentheses. Other `${…}` forms stay readable, such as
+`${x:-a}`, `${#x}`, `${x%.rs}`, `${a[@]}`, `${a[0]}`, `${x: -1}` and `${x:1:2}`.
+
+A refused line keeps the rule for unknown commands. So a step with frozen files or a narrow `mayWrite` denies it, and
+the reason names the form. The proof of "Read-only substitutions and loops" refuses the same forms. The
+`tool-before.arithmetic-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin
+this rule.
+
 #### Agent notes
 
 The guard denies every write outside the repository. This includes the system temp folder and a harness's own

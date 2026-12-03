@@ -5055,6 +5055,136 @@ enum Token {
     Redirect(Redirect),
 }
 
+/// Why the expansion after a `$` can make bash read a variable's value as arithmetic,
+/// or `None` when it cannot. `rest` is the text after the `$`. Bash evaluates the value
+/// of a name in arithmetic, and a value such as `a[$(cmd)]` runs `cmd`. So the reader
+/// refuses these forms (contract section 8, "Arithmetic in expansions"):
+///
+/// - `$[…]`, the legacy arithmetic form;
+/// - a `${…}` array subscript other than `@`, `*` or a literal integer;
+/// - a `${…}` substring offset or length that is not a literal integer;
+/// - an indirect `${!NAME}`, other than the `${!NAME[@]}` and `${!PREFIX@}` lists;
+/// - a `${…}` that does not start with a parameter name, or that does not close.
+fn arithmetic_expansion(rest: impl Iterator<Item = char>) -> Option<&'static str> {
+    const LEGACY: &str = "the legacy `$[…]` arithmetic form";
+    const SUBSCRIPT: &str = "a `${…}` array subscript that is not `@`, `*` or a number";
+    const SUBSTRING: &str = "a `${…}` substring offset or length that is not a number";
+    const INDIRECT: &str = "an indirect `${!…}` expansion";
+    const UNREAD: &str = "a `${…}` form that the core does not read";
+    const QUOTED: &str = "a quote, a backtick or a lone `{` inside `${…}`";
+    const PROMPT: &str = "a `${…@P}` prompt expansion, which runs the commands in a value";
+    // The reader also reads a copy with quoted glob characters masked. Read them as
+    // the characters that they mask.
+    let mut rest = rest.map(|c| match c {
+        '\u{1}' => '*',
+        '\u{2}' => '?',
+        '\u{3}' => '[',
+        c => c,
+    });
+    // Bash removes a line continuation before it reads `$[` or `${`.
+    loop {
+        match rest.next() {
+            Some('\\') if rest.next() == Some('\n') => {}
+            Some('[') => return Some(LEGACY),
+            Some('{') => break,
+            _ => return None,
+        }
+    }
+    // Read the whole body, nested `${…}` included. A quote, a backtick or a lone `{` in it
+    // is refused: bash reads quotes inside `${…}` by its own rules, so the reader could
+    // lose track of where a quote starts and ends, and of what the shell runs.
+    let mut body = Vec::new();
+    let mut closed = false;
+    let mut depth = 0usize;
+    let mut previous = None;
+    let mut rest = rest.peekable();
+    while let Some(c) = rest.next() {
+        match c {
+            '\\' => {
+                body.push(c);
+                match rest.next() {
+                    Some(escaped) => body.push(escaped),
+                    None => break,
+                }
+                previous = None;
+                continue;
+            }
+            '\'' | '"' | '`' => return Some(QUOTED),
+            '{' if previous == Some('$') => depth += 1,
+            '{' => return Some(QUOTED),
+            '}' if depth == 0 => {
+                closed = true;
+                break;
+            }
+            '}' => depth -= 1,
+            _ => {}
+        }
+        body.push(c);
+        previous = Some(c);
+    }
+    let mut at = 0;
+    let indirect = body.len() > 1 && body[0] == '!';
+    if indirect || body.len() > 1 && body[0] == '#' {
+        at = 1;
+    }
+    match body.get(at) {
+        Some(c) if c.is_ascii_alphabetic() || *c == '_' => {
+            while body
+                .get(at)
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
+            {
+                at += 1;
+            }
+        }
+        Some(c) if c.is_ascii_digit() => {
+            while body.get(at).is_some_and(char::is_ascii_digit) {
+                at += 1;
+            }
+        }
+        Some('@' | '*' | '#' | '?' | '$' | '!' | '-') => at += 1,
+        _ => return Some(UNREAD),
+    }
+    let mut list = false;
+    if body.get(at) == Some(&'[') {
+        let Some(end) = body[at + 1..].iter().position(|&c| c == ']') else {
+            return Some(SUBSCRIPT);
+        };
+        let subscript: String = body[at + 1..at + 1 + end].iter().collect();
+        let digits = subscript.strip_prefix('-').unwrap_or(&subscript);
+        list = matches!(subscript.as_str(), "@" | "*");
+        if !list && (digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit())) {
+            return Some(SUBSCRIPT);
+        }
+        at += end + 2;
+    }
+    let after = &body[at..];
+    if indirect {
+        // `${!NAME[@]}` lists the keys of an array, and `${!PREFIX@}` lists names.
+        let names = if list {
+            after.is_empty()
+        } else {
+            matches!(after, ['@' | '*'])
+        };
+        return (!(closed && names)).then_some(INDIRECT);
+    }
+    let integers = |range: &[char]| {
+        range
+            .iter()
+            .all(|c| c.is_ascii_digit() || matches!(c, ' ' | '-' | ':'))
+    };
+    match after {
+        _ if !closed => Some(UNREAD),
+        [] => None,
+        [':', '-' | '=' | '+' | '?', ..] => None,
+        [':', range @ ..] => (!integers(range)).then_some(SUBSTRING),
+        // `@P` expands a value as a prompt, which runs `$(…)` and arithmetic in it.
+        ['@', 'Q' | 'E' | 'A' | 'K' | 'a' | 'k' | 'U' | 'u' | 'L'] => None,
+        ['@', ..] => Some(PROMPT),
+        ['-' | '=' | '+' | '?' | '#' | '%' | '/' | '^' | ',', ..] => None,
+        _ => Some(UNREAD),
+    }
+}
+
 /// Reads quotes, escapes and operators.
 fn tokenise(command: &str) -> Result<Vec<Token>, String> {
     let mut tokens = Vec::new();
@@ -5133,6 +5263,9 @@ fn tokenise(command: &str) -> Result<Vec<Token>, String> {
                             if chars.peek() == Some(&'(') {
                                 return Err("`$(`".into());
                             }
+                            if let Some(why) = arithmetic_expansion(chars.clone()) {
+                                return Err(why.into());
+                            }
                             w.dollar = true;
                             w.text.push('$');
                         }
@@ -5144,6 +5277,9 @@ fn tokenise(command: &str) -> Result<Vec<Token>, String> {
             '$' => {
                 if chars.peek() == Some(&'(') {
                     return Err("`$(`".into());
+                }
+                if let Some(why) = arithmetic_expansion(chars.clone()) {
+                    return Err(why.into());
                 }
                 let w = word.get_or_insert_with(Word::new);
                 w.dollar = true;
@@ -6348,6 +6484,13 @@ fn read_checked_inner(
             return Err(ReadError::Unknown(why));
         }
     }
+    let names = assigned_names(&commands);
+    if let Some(why) = commands
+        .iter()
+        .find_map(|cmd| arithmetic_name_argument(cmd, &names))
+    {
+        return Err(ReadError::Unknown(why.into()));
+    }
     Ok(line)
 }
 
@@ -7204,6 +7347,70 @@ fn source_is_folder(
         }
     }
     Ok(folder)
+}
+
+/// Why a `printf` or `test` call can make bash read a variable's value as arithmetic, or
+/// `None` when it cannot. `printf -v NAME` and `test -v NAME` evaluate the array subscript
+/// in `NAME`, and a subscript such as `$(cmd)` runs `cmd` (contract section 8, "Arithmetic
+/// in expansions"). `names` holds the variables that the line assigns.
+fn arithmetic_name_argument(cmd: &Command, names: &Names) -> Option<&'static str> {
+    const PRINTF: &str = "a `printf -v` variable name that is not a plain name";
+    const PRINTF_OPTION: &str = "a `printf` option word with an expansion, which can be `-v`";
+    const TEST: &str = "a `test -v` operand that is not a plain name";
+    const TEST_VARIABLE: &str =
+        "a `test` argument with a variable that the line sets, which can expand to `-v`";
+    let plain_name =
+        |word: Option<&Word>| word.is_some_and(|w| w.literal().is_ok_and(assignment_name));
+    let mut words = skip_assignments(&cmd.words);
+    // `command`, `builtin` and `time` still run the shell's own `printf` and `test`.
+    while words.first().is_some_and(|word| {
+        word.literal()
+            .is_ok_and(|text| matches!(text, "command" | "builtin" | "time"))
+    }) {
+        words = &words[1..];
+    }
+    let (program, args) = words.split_first()?;
+    match program_name(program).ok()? {
+        "printf" => {
+            let mut at = 0;
+            while let Some(word) = args.get(at) {
+                let Ok(text) = word.literal() else {
+                    return Some(if word.text.starts_with("-v") {
+                        PRINTF
+                    } else {
+                        PRINTF_OPTION
+                    });
+                };
+                if text == "--" || !text.starts_with('-') {
+                    break;
+                }
+                if text == "-v" {
+                    if !plain_name(args.get(at + 1)) {
+                        return Some(PRINTF);
+                    }
+                    at += 1;
+                } else if let Some(name) = text.strip_prefix("-v")
+                    && !assignment_name(name)
+                {
+                    return Some(PRINTF);
+                }
+                at += 1;
+            }
+            None
+        }
+        "test" | "[" => {
+            for (at, word) in args.iter().enumerate() {
+                if word.literal() == Ok("-v") && !plain_name(args.get(at + 1)) {
+                    return Some(TEST);
+                }
+                if names.used_by(word) {
+                    return Some(TEST_VARIABLE);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 fn sets_cd_search_path(command: &Command) -> bool {
@@ -12665,5 +12872,80 @@ mod message_and_list_tests {
         ] {
             assert!(plain_pipelines(command).is_none(), "{command}");
         }
+    }
+}
+
+#[cfg(test)]
+mod arithmetic_expansion_tests {
+    use super::{arithmetic_expansion, tokenise};
+
+    #[test]
+    fn refuses_forms_that_read_a_value_as_arithmetic() {
+        for (command, form) in [
+            ("echo $[v]", "`$[…]`"),
+            ("echo $[ v ]", "`$[…]`"),
+            ("echo $[1+v]", "`$[…]`"),
+            ("echo \"$[v]\"", "`$[…]`"),
+            ("x=$[v]", "`$[…]`"),
+            ("x=\"$[1+v]\"", "`$[…]`"),
+            ("echo $\\\n[v]", "`$[…]`"),
+            ("echo \"$\\\n\\\n[v]\"", "`$[…]`"),
+            ("echo ${a[v]}", "array subscript"),
+            ("echo ${#a[v]}", "array subscript"),
+            ("echo ${!a[v]}", "array subscript"),
+            ("echo ${a[$v]}", "array subscript"),
+            ("echo ${a[${i}]}", "array subscript"),
+            ("echo ${a[1+1]}", "array subscript"),
+            ("echo ${a[v]:-x}", "array subscript"),
+            ("echo ${x:-${a[v]}}", "array subscript"),
+            ("echo $\\\n{a[v]}", "array subscript"),
+            ("echo ${x:v}", "substring"),
+            ("echo ${x: v}", "substring"),
+            ("echo ${x:0:v}", "substring"),
+            ("echo ${x:$n}", "substring"),
+            ("echo ${@:v}", "substring"),
+            ("echo ${a[@]:v}", "substring"),
+            ("echo ${!v}", "indirect"),
+            ("echo ${!v:-x}", "indirect"),
+            ("echo ${!v@Q}", "indirect"),
+            ("echo ${x", "does not read"),
+            ("echo ${}", "does not read"),
+            ("echo ${ x}", "does not read"),
+            ("echo ${a\\\n[v]}", "does not read"),
+            ("echo \"${x:-\"'\"}\" $(date) \"${x:-\"'\"}\"", "a quote"),
+            ("echo ${x:-'a'}", "a quote"),
+            ("echo ${x:-${y}\"a\"}", "a quote"),
+            ("echo ${x:-`date`}", "a quote"),
+            ("echo ${x:-{}", "lone `{`"),
+            ("echo ${x:-${y}", "does not read"),
+            ("echo ${w@P}", "`${…@P}`"),
+            ("x=${w@P}", "`${…@P}`"),
+            ("echo \"${a[0]:-${v@P}}\"", "`${…@P}`"),
+            ("echo ${x/p/${v@P}}", "`${…@P}`"),
+            ("echo ${x@Px}", "`${…@P}`"),
+        ] {
+            let why = tokenise(command).expect_err(command);
+            assert!(why.contains(form), "{command}: {why}");
+        }
+    }
+
+    #[test]
+    fn keeps_forms_that_read_no_value_as_arithmetic() {
+        for command in [
+            "echo $v ${v} \"$v\" $1 ${10} $# $@ $* $? $$ $! $-",
+            "echo ${x:-a} ${x:=a} ${x:+a} ${x:?a} ${x-a} ${x+a}",
+            "echo ${#x} ${#} ${#@} ${x%.rs} ${x%%/*} ${x#*/} ${x/a/b} ${x^^} ${x,} ${x@Q}",
+            "echo ${x@E} ${x@A} ${a[@]@K} ${x@a} ${x@U} ${x@u} ${x@L} ${x:-${y:-z}} ${x/\\//_}",
+            "echo ${a[@]} ${a[*]} ${a[0]} ${a[-1]} ${#a[@]} ${a[@]:1:2}",
+            "echo ${x: -1} ${x:1:2} ${x:1} ${x::2}",
+            "echo \"${!a[@]}\" ${!a[*]} ${!prefix@} ${!prefix*}",
+            "echo $v[1] $a[v]",
+        ] {
+            assert!(tokenise(command).is_ok(), "{command}");
+            let masked = crate::broad::mask_quoted_globs(command);
+            assert!(tokenise(&masked).is_ok(), "{masked}");
+        }
+        assert_eq!(arithmetic_expansion("(date)".chars()), None);
+        assert_eq!(arithmetic_expansion("'x'".chars()), None);
     }
 }
