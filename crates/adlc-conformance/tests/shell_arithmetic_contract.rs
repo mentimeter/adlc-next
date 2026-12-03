@@ -27,6 +27,8 @@ fn contract_states_the_refused_arithmetic_forms() {
         "a `${…}` substring offset or length that is not a literal integer",
         "an indirect `${!NAME}`.",
         "a `${…}` that does not start with a parameter name, or that does not close;",
+        "a quote, a backtick or a lone `{` inside `${…}`",
+        "a `${NAME@P}` prompt expansion. It runs the `$(…)` and the arithmetic in the value.",
         "`printf` with a `-v` name that is not a literal name",
         "`printf` with an option word that has an expansion",
         "`test` or `[` with a `-v` operand that is not a literal name",
@@ -82,6 +84,10 @@ fn vectors_pin_each_refused_form_and_the_readable_forms() {
         ("test-name-denied", "`test -v`"),
         ("test-variable-name-denied", "`test -v`"),
         ("test-assigned-operator-denied", "`test` argument"),
+        ("nested-quote-denied", "a quote"),
+        ("single-quote-default-denied", "a quote"),
+        ("prompt-denied", "`${…@P}`"),
+        ("prompt-nested-denied", "`${…@P}`"),
     ] {
         let expect = expect(id);
         assert_eq!(expect["decision"], "deny", "tool-before.arithmetic-{id}");
@@ -98,6 +104,7 @@ fn vectors_pin_each_refused_form_and_the_readable_forms() {
         "printf-plain-name-allowed",
         "test-plain-name-allowed",
         "test-inherited-variable-allowed",
+        "quoting-operators-allowed",
     ] {
         assert_eq!(
             expect(id)["decision"],

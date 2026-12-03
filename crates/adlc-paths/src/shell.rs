@@ -5065,6 +5065,8 @@ fn arithmetic_expansion(rest: impl Iterator<Item = char>) -> Option<&'static str
     const SUBSTRING: &str = "a `${…}` substring offset or length that is not a number";
     const INDIRECT: &str = "an indirect `${!…}` expansion";
     const UNREAD: &str = "a `${…}` form that the core does not read";
+    const QUOTED: &str = "a quote, a backtick or a lone `{` inside `${…}`";
+    const PROMPT: &str = "a `${…@P}` prompt expansion, which runs the commands in a value";
     // The reader also reads a copy with quoted glob characters masked. Read them as
     // the characters that they mask.
     let mut rest = rest.map(|c| match c {
@@ -5082,16 +5084,37 @@ fn arithmetic_expansion(rest: impl Iterator<Item = char>) -> Option<&'static str
             _ => return None,
         }
     }
-    // Only the text up to the first `}` is read. A nested `${` or `$` in the parts that
-    // the rules check is refused, so the first `}` is enough.
+    // Read the whole body, nested `${…}` included. A quote, a backtick or a lone `{` in it
+    // is refused: bash reads quotes inside `${…}` by its own rules, so the reader could
+    // lose track of where a quote starts and ends, and of what the shell runs.
     let mut body = Vec::new();
     let mut closed = false;
-    for c in rest {
-        if c == '}' {
-            closed = true;
-            break;
+    let mut depth = 0usize;
+    let mut previous = None;
+    let mut rest = rest.peekable();
+    while let Some(c) = rest.next() {
+        match c {
+            '\\' => {
+                body.push(c);
+                match rest.next() {
+                    Some(escaped) => body.push(escaped),
+                    None => break,
+                }
+                previous = None;
+                continue;
+            }
+            '\'' | '"' | '`' => return Some(QUOTED),
+            '{' if previous == Some('$') => depth += 1,
+            '{' => return Some(QUOTED),
+            '}' if depth == 0 => {
+                closed = true;
+                break;
+            }
+            '}' => depth -= 1,
+            _ => {}
         }
         body.push(c);
+        previous = Some(c);
     }
     let mut at = 0;
     let indirect = body.len() > 1 && body[0] == '!';
@@ -5148,10 +5171,10 @@ fn arithmetic_expansion(rest: impl Iterator<Item = char>) -> Option<&'static str
         [] => None,
         [':', '-' | '=' | '+' | '?', ..] => None,
         [':', range @ ..] => (!integers(range)).then_some(SUBSTRING),
-        [
-            '-' | '=' | '+' | '?' | '#' | '%' | '/' | '^' | ',' | '@',
-            ..,
-        ] => None,
+        // `@P` expands a value as a prompt, which runs `$(…)` and arithmetic in it.
+        ['@', 'Q' | 'E' | 'A' | 'K' | 'a' | 'k' | 'U' | 'u' | 'L'] => None,
+        ['@', ..] => Some(PROMPT),
+        ['-' | '=' | '+' | '?' | '#' | '%' | '/' | '^' | ',', ..] => None,
         _ => Some(UNREAD),
     }
 }
@@ -12710,6 +12733,17 @@ mod arithmetic_expansion_tests {
             ("echo ${}", "does not read"),
             ("echo ${ x}", "does not read"),
             ("echo ${a\\\n[v]}", "does not read"),
+            ("echo \"${x:-\"'\"}\" $(date) \"${x:-\"'\"}\"", "a quote"),
+            ("echo ${x:-'a'}", "a quote"),
+            ("echo ${x:-${y}\"a\"}", "a quote"),
+            ("echo ${x:-`date`}", "a quote"),
+            ("echo ${x:-{}", "lone `{`"),
+            ("echo ${x:-${y}", "does not read"),
+            ("echo ${w@P}", "`${…@P}`"),
+            ("x=${w@P}", "`${…@P}`"),
+            ("echo \"${a[0]:-${v@P}}\"", "`${…@P}`"),
+            ("echo ${x/p/${v@P}}", "`${…@P}`"),
+            ("echo ${x@Px}", "`${…@P}`"),
         ] {
             let why = tokenise(command).expect_err(command);
             assert!(why.contains(form), "{command}: {why}");
@@ -12722,6 +12756,7 @@ mod arithmetic_expansion_tests {
             "echo $v ${v} \"$v\" $1 ${10} $# $@ $* $? $$ $! $-",
             "echo ${x:-a} ${x:=a} ${x:+a} ${x:?a} ${x-a} ${x+a}",
             "echo ${#x} ${#} ${#@} ${x%.rs} ${x%%/*} ${x#*/} ${x/a/b} ${x^^} ${x,} ${x@Q}",
+            "echo ${x@E} ${x@A} ${a[@]@K} ${x@a} ${x@U} ${x@u} ${x@L} ${x:-${y:-z}} ${x/\\//_}",
             "echo ${a[@]} ${a[*]} ${a[0]} ${a[-1]} ${#a[@]} ${a[@]:1:2}",
             "echo ${x: -1} ${x:1:2} ${x:1} ${x::2}",
             "echo \"${!a[@]}\" ${!a[*]} ${!prefix@} ${!prefix*}",

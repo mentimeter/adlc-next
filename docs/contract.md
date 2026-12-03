@@ -10067,6 +10067,10 @@ the shell reader refuses these forms, also inside double quotes, in assignments 
 - a `${…}` substring offset or length that is not a literal integer, such as `${x:NAME}` or `${@:0:NAME}`;
 - an indirect `${!NAME}`. The name lists `${!NAME[@]}`, `${!NAME[*]}`, `${!PREFIX@}` and `${!PREFIX*}` stay allowed;
 - a `${…}` that does not start with a parameter name, or that does not close;
+- a quote, a backtick or a lone `{` inside `${…}`, such as `"${x:-"a"}"`. Bash reads quotes inside `${…}` by its own
+  rules, so the reader could lose track of what the shell runs;
+- a `${NAME@P}` prompt expansion. It runs the `$(…)` and the arithmetic in the value. The other `@` operators stay
+  allowed, such as `${x@Q}`;
 - `printf` with a `-v` name that is not a literal name, such as `printf -v "a[NAME]" x`;
 - `printf` with an option word that has an expansion, such as `printf "$f" x`. The word can expand to `-v`;
 - `test` or `[` with a `-v` operand that is not a literal name, such as `test -v "$n"`;
