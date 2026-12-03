@@ -1130,6 +1130,10 @@ struct Reruns {
     /// Cargo test targets of the test files that the change touches.
     changed: BTreeSet<String>,
     flaky: Vec<adlc_evidence::FlakyRerun>,
+    /// Whether a frozen or changed Rust file under a `tests/` folder is no target of its
+    /// own, such as a shared helper module. Any target can then use it, so no failed
+    /// target is known to be outside the change.
+    unsure: bool,
     /// The failed test targets of test commands that did not pass, by kind.
     failed: crate::test_failure::TestFailure,
 }
@@ -1149,13 +1153,20 @@ impl Reruns {
                 .filter_map(|path| crate::test_targets::cargo_target_of(path))
                 .collect()
         };
-        let frozen = targets(&crate::freeze::frozen_paths(ctx.run_dir)?);
+        let frozen_paths = crate::freeze::frozen_paths(ctx.run_dir)?;
+        let unsure = frozen_paths.iter().chain(changed).any(|path| {
+            Path::new(path).extension().is_some_and(|ext| ext == "rs")
+                && (path.starts_with("tests/") || path.contains("/tests/"))
+                && crate::test_targets::cargo_target_of(path).is_none()
+        });
+        let frozen = targets(&frozen_paths);
         let changed = targets(changed);
         Ok(Self {
             protected: frozen.union(&changed).cloned().collect(),
             frozen,
             changed,
             flaky: Vec::new(),
+            unsure,
             failed: crate::test_failure::TestFailure::default(),
         })
     }
@@ -1163,7 +1174,10 @@ impl Reruns {
     /// Records the failed test targets of a test command that did not pass. Returns the
     /// targets that the run did not freeze or change, for the refusal.
     fn note_failure(&mut self, check: &CheckCommand, ran: &command::Ran) -> Vec<String> {
-        if !matches!(check.source, CheckSource::Test { .. }) || !matches!(ran.exit, Exit::Code(_)) {
+        if self.unsure
+            || !matches!(check.source, CheckSource::Test { .. })
+            || !matches!(ran.exit, Exit::Code(_))
+        {
             return Vec::new();
         }
         let Some(failed) =

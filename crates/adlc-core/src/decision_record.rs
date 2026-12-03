@@ -44,8 +44,12 @@ pub fn clean_reply(text: &str, known: &[&str]) -> String {
     kept
 }
 
+/// A handover `retry` that folds into a later answer. A `retry` with the owner's own words
+/// keeps its entry, so the record keeps their reason.
 fn is_retry(answer: &Answer) -> bool {
-    answer.question.starts_with("handover-") && answer.text.trim().eq_ignore_ascii_case("retry")
+    answer.question.starts_with("handover-")
+        && answer.text.trim().eq_ignore_ascii_case("retry")
+        && answer.reply.is_none()
 }
 
 fn is_stop(answer: &Answer) -> bool {

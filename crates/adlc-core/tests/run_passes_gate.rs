@@ -1415,18 +1415,17 @@ fn report_of_a_failed_test_outside_the_change_asks_the_owner_with_fitting_words(
     let asked = run.call(&["done", "--frozen-test-wrong", report]);
     let question = &asked["questions"][0];
     assert_eq!(question["id"], "handover-build", "{asked}");
-    assert_eq!(
-        question["options"],
-        json!(["environmental", "pre-existing", "retry", "stop"])
-    );
+    assert_eq!(question["options"], json!(["retry", "stop"]));
     let text = question["text"].as_str().unwrap();
     for part in [
         "failed in tests that this run did not freeze or change: `report`",
         report,
         "No answer skips a check",
-        "- `environmental`:",
-        "- `pre-existing`:",
-        "- `stop`: end the run.",
+        "fix it on the base branch in a separate pull request",
+        "this machine or its setup",
+        "the decision record keeps your words",
+        "- `retry`: the builder goes on at build. Choose it only when the fix reaches this run",
+        "- `stop`: end the run. Start a new run once the fix is on the base branch.",
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
@@ -1435,22 +1434,25 @@ fn report_of_a_failed_test_outside_the_change_asks_the_owner_with_fitting_words(
     }
     assert!(asked["dispatch"].is_null(), "{asked}");
     assert_eq!(tries(&run), 0, "a report spends no try");
-
-    // Each cause mark goes on at build as `retry` does, and the record keeps the mark.
-    for mark in ["pre-existing", "environmental"] {
-        let marked = run.call(&["answer", "handover-build", mark]);
-        assert!(marked["questions"].is_null(), "{marked}");
-        assert_eq!(marked["step"], "build", "{marked}");
-        let entry = decisions(&run).pop().unwrap();
-        assert_eq!(entry["id"], "handover-build", "{entry}");
-        assert_eq!(entry["kind"], "handover", "{entry}");
-        assert_eq!(entry["source"], "owner", "{entry}");
-        assert_eq!(entry["answer"], mark, "{entry}");
-        let again = run.call(&["done", "--frozen-test-wrong", report]);
-        assert_eq!(again["questions"][0]["id"], "handover-build", "{again}");
+    // No answer but `retry` and `stop`: an answer never reads as accepting the failure.
+    for other in ["pre-existing", "environmental", "accept"] {
+        let refused = run.call(&["answer", "handover-build", other]);
+        assert!(refused["refusal"].is_object(), "{other}: {refused}");
     }
-    // A mark skips no check: build still runs its test command, and the frozen test fails.
-    run.call(&["answer", "handover-build", "environmental"]);
+
+    // `retry` with the owner's reason: the record keeps their words.
+    let reason = "Pre-existing: it fails on the base branch; the machine is fixed now.";
+    let retried =
+        run.serve(json!({"op":"answer","question":"handover-build","text":"retry","reply":reason}));
+    assert!(retried["questions"].is_null(), "{retried}");
+    assert_eq!(retried["step"], "build", "{retried}");
+    let entry = decisions(&run).pop().unwrap();
+    assert_eq!(entry["id"], "handover-build", "{entry}");
+    assert_eq!(entry["kind"], "handover", "{entry}");
+    assert_eq!(entry["source"], "owner", "{entry}");
+    assert_eq!(entry["answer"], "retry", "{entry}");
+    assert_eq!(entry["reply"], reason, "{entry}");
+    // `retry` skips no check: build still runs its test command, and the frozen test fails.
     let checked = run.call(&["done"]);
     assert_eq!(checked["refusal"]["code"], "not-ready", "{checked}");
     assert_eq!(tries(&run), 1, "{checked}");
@@ -1458,7 +1460,7 @@ fn report_of_a_failed_test_outside_the_change_asks_the_owner_with_fitting_words(
         !run.chain()
             .iter()
             .any(|(_, st)| st.predicate.step == "build"),
-        "a mark records no build statement"
+        "a retry records no build statement"
     );
 
     // `stop` ends the run.
@@ -1485,31 +1487,20 @@ fn report_keeps_the_frozen_test_question_unless_only_untouched_tests_failed_at_h
         let asked = run.call(&["done", "--frozen-test-wrong", report]);
         let question = asked["questions"][0].clone();
         assert_eq!(question["id"], "handover-build", "{asked}");
+        assert_eq!(question["options"], json!(["retry", "stop"]));
         run.call(&["answer", "handover-build", "retry"]);
-        question
+        question["text"].as_str().unwrap().to_string()
     };
     // A frozen test failed too: the frozen-test question.
     failed_at_build(&run, &["expected"], &["report"]);
-    let frozen = ask(&run);
-    assert_eq!(frozen["options"], json!(["retry", "stop"]));
-    assert!(
-        frozen["text"]
-            .as_str()
-            .unwrap()
-            .contains("a frozen test is wrong")
-    );
+    assert!(ask(&run).contains("a frozen test is wrong"));
     // A record of an older tree names nothing at HEAD.
     failed_at_build(&run, &[], &["report"]);
     run.repo
         .commit("src/lib.rs", "pub fn answer() -> u32 { 41 }\n");
     let stale = ask(&run);
-    assert_eq!(stale["options"], json!(["retry", "stop"]));
-    // An answer outside the question's options is refused: `pre-existing` belongs only to
-    // the question about a failed test outside the change.
-    run.call(&["done", "--frozen-test-wrong", report]);
-    let refused = run.call(&["answer", "handover-build", "pre-existing"]);
-    assert!(refused["refusal"].is_object(), "{refused}");
-    assert_eq!(run.call(&["next"])["questions"][0]["id"], "handover-build");
+    assert!(stale.contains("a frozen test is wrong"), "{stale}");
+    assert!(!stale.contains("did not freeze or change"), "{stale}");
 }
 
 /// The session that holds the run in these tests, as the CLI calls name it.

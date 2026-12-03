@@ -83,29 +83,15 @@ fn froze_at_test_first(dir: &Path) -> Result<bool, Refusal> {
 /// The longest frozen-test report that `done build` takes.
 pub(crate) const REPORT_LIMIT: usize = 2000;
 
-/// The options of the handover after a report about a failed test outside the change
-/// (contract §6, "A test outside the change fails"). `environmental` and `pre-existing`
-/// go on as `retry` does. They only mark the cause in the decision record.
-pub(crate) const UNTOUCHED_OPTIONS: [&str; 4] = ["environmental", "pre-existing", "retry", "stop"];
-
-/// Whether `answer` to a handover goes on at its step as `retry` does.
-pub(crate) fn goes_on(answer: &str) -> bool {
-    matches!(answer, "retry" | "environmental" | "pre-existing")
-}
-
-/// The owner's handover text and options after the builder reports at `build` a test that
-/// it may not change (contract §6, "A frozen test is wrong"). It only asks: it unlocks
-/// nothing and skips no check. A run whose owner already allowed a change refuses, so the
+/// The owner's handover text after the builder reports at `build` a test that it may not
+/// change (contract §6, "A frozen test is wrong"). It only asks: it unlocks nothing and
+/// skips no check. A run whose owner already allowed a change refuses, so the
 /// builder finishes that change.
 ///
 /// When the last `build` check at HEAD failed only in tests that the run did not freeze or
 /// change, the text says so and names them ("A test outside the change fails"). Otherwise
 /// it is the frozen-test question.
-pub(crate) fn report_text(
-    repo: &Repo,
-    st: &RunState,
-    report: &str,
-) -> Result<(String, Vec<String>), Refusal> {
+pub(crate) fn report_text(repo: &Repo, st: &RunState, report: &str) -> Result<String, Refusal> {
     if let Some(refreeze) = &st.refreeze {
         return Err(refused(
             "refreeze-unlocked",
@@ -125,10 +111,9 @@ pub(crate) fn report_text(
             .map(|target| format!("`{target}`"))
             .collect::<Vec<_>>()
             .join(", ");
-        let text = format!(
-            "The test command at build failed in tests that this run did not freeze or change: {tests}. The builder reports that its change does not cause this failure. It did not change those tests. It needs your decision before build can go on.\n\nReport:\n\n{block}\n\nNo answer skips a check: build passes only when its test command and every done-when check pass.\n\nReply with one choice:\n\n- `environmental`: the failure comes from this machine or its setup, and you fixed that. The builder calls done again.\n- `pre-existing`: the test fails on the base branch too. The builder may fix that test in this change, and review sees the fix. To fix it on the base branch instead, reply `stop`, fix it there and start a new run.\n- `retry`: the builder goes on at build. The record names no cause.\n- `stop`: end the run."
-        );
-        return Ok((text, UNTOUCHED_OPTIONS.map(String::from).to_vec()));
+        return Ok(format!(
+            "The test command at build failed in tests that this run did not freeze or change: {tests}. The builder reports that its change does not cause this failure. It did not change those tests. It needs your decision before build can go on.\n\nReport:\n\n{block}\n\nNo answer skips a check: build passes only when its test command and every done-when check pass. To fix the test, fix it on the base branch in a separate pull request. If the cause is this machine or its setup, fix that instead. In your reply, you can say in your own words why the test fails, for example that it fails on the base branch too; the decision record keeps your words.\n\nReply with one choice:\n\n- `retry`: the builder goes on at build. Choose it only when the fix reaches this run, such as a fixed machine.\n- `stop`: end the run. Start a new run once the fix is on the base branch."
+        ));
     }
     let intro = "The builder reports that a frozen test is wrong. It did not change the test. It needs your decision before build can go on.";
     let route = if froze_at_test_first(&dir)? {
@@ -136,11 +121,8 @@ pub(crate) fn report_text(
     } else {
         "This run proved its tests at base-proof, so its frozen tests cannot change. To fix a test, reply `stop` and start a new run."
     };
-    Ok((
-        format!(
-            "{intro}\n\nReport:\n\n{block}\n\n{route}\n\nReply with one choice:\n\n- `retry`: the builder goes on at build. The frozen tests stay as they are unless you confirmed a re-freeze.\n- `stop`: end the run."
-        ),
-        vec!["retry".into(), "stop".into()],
+    Ok(format!(
+        "{intro}\n\nReport:\n\n{block}\n\n{route}\n\nReply with one choice:\n\n- `retry`: the builder goes on at build. The frozen tests stay as they are unless you confirmed a re-freeze.\n- `stop`: end the run."
     ))
 }
 

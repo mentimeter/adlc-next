@@ -1781,6 +1781,23 @@ fn a_failed_test_outside_the_change_is_named_and_recorded() {
 
 #[cfg(unix)]
 #[test]
+fn a_changed_shared_test_module_names_no_test_outside_the_change() {
+    let s = flaky_scenario(
+        "untouched-shared-module",
+        "./cargo test --no-fail-fast",
+        "passing",
+        "echo 'test result: FAILED. 0 passed; 1 failed'; exit 101",
+    );
+    // Any test target can use a shared module, so the failed target may use the change.
+    std::fs::create_dir_all(s.top.join("tests/common")).unwrap();
+    std::fs::write(s.top.join("tests/common/mod.rs"), "// Synthetic helper.\n").unwrap();
+    let message = refusal(steps::build(&s.ctx()), "failed with exit code 101");
+    assert!(!message.contains("did not freeze or change"), "{message}");
+    assert!(!s.state.join(adlc_packs::test_failure::FILE).exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_frozen_test_is_recorded_as_frozen_and_a_pass_clears_the_record() {
     let s = flaky_scenario(
         "frozen-failure",
