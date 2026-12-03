@@ -3754,8 +3754,8 @@ impl Engine {
         repo: &Repo,
         report: &str,
     ) -> Result<Value, Refusal> {
-        let text = crate::refreeze::report_text(repo, st, report)?;
-        Self::open_handover(st, "build", text);
+        let (text, options) = crate::refreeze::report_text(repo, st, report)?;
+        Self::open_handover_with(st, "build", text, options);
         self.packet(st, repo)
     }
 
@@ -3778,13 +3778,22 @@ impl Engine {
     }
 
     fn open_handover(st: &mut RunState, step: &str, text: String) -> (String, String) {
+        Self::open_handover_with(st, step, text, vec!["retry".into(), "stop".into()])
+    }
+
+    fn open_handover_with(
+        st: &mut RunState,
+        step: &str,
+        text: String,
+        options: Vec<String>,
+    ) -> (String, String) {
         let id = format!("{HANDOVER_PREFIX}{step}");
         st.waiting_for = WaitingFor::Owner;
         st.questions.retain(|q| q.id != id);
         st.questions.push(Question {
             id: id.clone(),
             text: text.clone(),
-            options: vec!["retry".into(), "stop".into()],
+            options,
             recommended: None,
             reason: None,
         });
@@ -3958,7 +3967,10 @@ impl Engine {
         });
         if let Some(step) = id.strip_prefix(HANDOVER_PREFIX) {
             match choice.as_str() {
-                "retry" => {
+                // The cause marks of a failed test outside the change go on as `retry`
+                // does; the answer keeps the mark (contract §6, "A test outside the change
+                // fails").
+                answer if crate::refreeze::goes_on(answer) => {
                     st.flail.remove(step);
                     st.nudges.remove(step);
                     if st

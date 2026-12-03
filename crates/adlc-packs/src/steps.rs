@@ -1125,7 +1125,13 @@ fn run_checks(ctx: &Ctx, step: &str, checks: Vec<CheckCommand>) -> Result<(), Pa
 struct Reruns {
     /// Cargo test targets of the frozen tests and of every test file the change touches.
     protected: BTreeSet<String>,
+    /// Cargo test targets of the frozen tests.
+    frozen: BTreeSet<String>,
+    /// Cargo test targets of the test files that the change touches.
+    changed: BTreeSet<String>,
     flaky: Vec<adlc_evidence::FlakyRerun>,
+    /// The failed test targets of test commands that did not pass, by kind.
+    failed: crate::test_failure::TestFailure,
 }
 
 enum Rerun {
@@ -1137,15 +1143,44 @@ enum Rerun {
 
 impl Reruns {
     fn new(ctx: &Ctx, changed: &[String]) -> Result<Self, PackError> {
-        let protected = crate::freeze::frozen_paths(ctx.run_dir)?
-            .iter()
-            .chain(changed)
-            .filter_map(|path| crate::test_targets::cargo_target_of(path))
-            .collect();
+        let targets = |paths: &[String]| -> BTreeSet<String> {
+            paths
+                .iter()
+                .filter_map(|path| crate::test_targets::cargo_target_of(path))
+                .collect()
+        };
+        let frozen = targets(&crate::freeze::frozen_paths(ctx.run_dir)?);
+        let changed = targets(changed);
         Ok(Self {
-            protected,
+            protected: frozen.union(&changed).cloned().collect(),
+            frozen,
+            changed,
             flaky: Vec::new(),
+            failed: crate::test_failure::TestFailure::default(),
         })
+    }
+
+    /// Records the failed test targets of a test command that did not pass. Returns the
+    /// targets that the run did not freeze or change, for the refusal.
+    fn note_failure(&mut self, check: &CheckCommand, ran: &command::Ran) -> Vec<String> {
+        if !matches!(check.source, CheckSource::Test { .. }) || !matches!(ran.exit, Exit::Code(_)) {
+            return Vec::new();
+        }
+        let Some(failed) =
+            crate::test_targets::cargo_failed_test_targets(&check.command, &ran.tail)
+        else {
+            return Vec::new();
+        };
+        let mut untouched = Vec::new();
+        for target in failed {
+            let frozen = self.frozen.contains(&target);
+            let changed = self.changed.contains(&target);
+            if !frozen && !changed {
+                untouched.push(target.clone());
+            }
+            self.failed.add(target, frozen, changed);
+        }
+        untouched
     }
 
     /// Rerun only the failed test files of `check` once.
@@ -1213,6 +1248,8 @@ fn run_checks_with(
 ) -> Result<(), PackError> {
     let mut failures = Vec::new();
     let mut setup_error: Option<PackError> = None;
+    // Whether a test outside the run's change failed.
+    let mut outside = false;
     for check in checks {
         let CheckCommand { label, command, .. } = &check;
         match check.run(ctx, step) {
@@ -1231,6 +1268,10 @@ fn run_checks_with(
                     Rerun::Failed(message) => Some(message),
                     Rerun::None => None,
                 };
+                let untouched = reruns
+                    .as_deref_mut()
+                    .map(|reruns| reruns.note_failure(&check, &ran))
+                    .unwrap_or_default();
                 crate::trace::cause(
                     if matches!(step, "static-checks" | "mutation-static-checks") {
                         "static-check-failed"
@@ -1250,6 +1291,13 @@ fn run_checks_with(
                 if let Some(rerun) = rerun {
                     failure.push('\n');
                     failure.push_str(&rerun);
+                }
+                if !untouched.is_empty() {
+                    failure.push_str(&format!(
+                        "\nThe failed test targets {} are tests that this run did not freeze or change.",
+                        backticked(&untouched)
+                    ));
+                    outside = true;
                 }
                 failures.push(failure);
             }
@@ -1282,6 +1330,9 @@ fn run_checks_with(
         } else {
             "Dispatch the builder to fix every failed check, then call done. The core runs every check itself."
         }.to_owned();
+        if outside {
+            next.push_str(UNTOUCHED_NEXT);
+        }
         if let Some(setup) = setup_error {
             failures.push(setup.message);
             next.push('\n');
@@ -1290,6 +1341,19 @@ fn run_checks_with(
         Err(PackError::new(failures.join("\n"), next))
     }
 }
+/// The next action for a failure in a test that the run did not freeze or change
+/// (contract §6, "A test outside the change fails").
+const UNTOUCHED_NEXT: &str = " A failed test outside the run's change can still fail because of the change, so check that first. If the change cannot cause it, do not change or skip that test: call done with a report as `text` (`--frozen-test-wrong <report>` on the command line) that names the test and why. The core then asks the owner.";
+
+/// `names` in backticks, joined with commas.
+fn backticked(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Run a test command. With a results file, refuse one that already exists,
 /// then name the file to the command.
 fn run_test(
@@ -1384,6 +1448,7 @@ fn approved_spec(ctx: &Ctx) -> Result<Option<(String, spec::Spec)>, PackError> {
 }
 fn build_check(ctx: &Ctx, full: bool) -> Result<(), PackError> {
     clear_flaky(ctx.run_dir)?;
+    crate::test_failure::clear(ctx.run_dir)?;
     let (built, _) = build_checked(ctx, "build", full)?;
     changes::save_built(ctx.run_dir, &built)
 }
@@ -1595,6 +1660,9 @@ fn build_checked<'a>(
             && changes::snapshot(ctx.top, ctx.run_dir).is_ok_and(|now| now == before);
         (result, if unchanged { passed } else { Vec::new() })
     });
+    if step == "build" {
+        crate::test_failure::save(ctx.top, ctx.run_dir, std::mem::take(&mut reruns.failed))?;
+    }
     frozen.verify_at(ctx)?;
     if issues.is_empty() {
         let result = match result {

@@ -2051,6 +2051,8 @@ The builder must not edit a frozen test. When it finds one that is wrong, it rep
   re-freeze ("Re-freezing at build"), then reply `retry`. It does not name how the harness offers the re-freeze. In a
   run with `base-proof`, it tells the owner to reply `stop`.
 - The report unlocks nothing. The frozen tests change only after the owner confirms a re-freeze.
+- When the last `build` check at HEAD failed only in tests that the run did not freeze or change, the question is the
+  one of "A test outside the change fails" instead.
 
 At another step, or in a request that also has `question`, `text` is no report: `done` ignores it, as before. An empty
 or longer report at `build` refuses `bad-request`. A report while a re-freeze is unlocked refuses `refreeze-unlocked`:
@@ -2058,6 +2060,53 @@ the builder finishes that change first.
 
 The pinning test is `frozen_test_wrong_report_asks_the_owner_on_the_first_try` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
+
+#### A test outside the change fails
+
+A test that the run did not freeze or change can fail at `build`. The change can cause that failure, or the test can
+fail on the base branch or on this machine. The owner decides which, and no check is skipped.
+
+The core records which test targets failed. The record is `build-test-failure.json` in the run folder:
+
+- A failed test command at `build` writes it when the language pack names the failed integration test targets. The
+  Cargo pack reads the complete `--no-fail-fast` list (§11.1, "Rerun of failed test files"), or the one target in the
+  last line of a fail-fast run, `` error: test failed, to rerun pass `<target>` ``.
+- It holds the checked tree and three target lists: `frozen` (tests that `test-first` or `base-proof` froze), `changed`
+  (test files that the run's change adds or edits) and `untouched` (all others).
+- Each `build` check removes the old record first. The record names failures only. It makes no check pass, and the
+  gate does not read it.
+
+When a failed target is untouched, the refusal names those targets and says that the run did not freeze or change them.
+The next action tells the builder to check first that the change does not cause the failure. If it does not, the
+builder must not change or skip that test: it reports the test with the report of "A frozen test is wrong".
+
+When the builder reports, the core reads the record. It uses this section's question only when the record names the
+tree at HEAD and every failed target is untouched. Otherwise it asks the frozen-test question of "A frozen test is
+wrong". This section's question `handover-build`:
+
+- names the untouched targets and says that the run did not freeze or change them, and shows the report;
+- does not say that a frozen test is wrong, and does not offer a re-freeze;
+- says that no answer skips a check: `build` passes only when its test command and every done-when check pass.
+
+| Answer | Effect |
+|---|---|
+| `environmental` | The owner marks the failure as caused by this machine or its setup, which they fixed. The builder goes on at `build`, as after `retry`. |
+| `pre-existing` | The owner marks the failure as one that the base branch has too. The builder goes on at `build`, as after `retry`, and may fix that test in the change. To fix it on the base branch instead, the owner replies `stop` and starts a new run. |
+| `retry` | The builder goes on at `build`, with no mark. |
+| `stop` | The run ends. |
+
+- A mark is the recorded `answer` of the `handover` entry in the decision record (§7.2, "The decision record"). A
+  mark does not fold into a later answer. A `retry` before it folds into it.
+- The other handover questions do not offer the marks, so `answer` refuses them there.
+- The human gate policy and a remote answer decision still answer only `retry` or `stop`.
+
+The pinning tests are `report_of_a_failed_test_outside_the_change_asks_the_owner_with_fitting_words` and
+`report_keeps_the_frozen_test_question_unless_only_untouched_tests_failed_at_head` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs), and
+`a_failed_test_outside_the_change_is_named_and_recorded` and
+`a_failed_frozen_test_is_recorded_as_frozen_and_a_pass_clears_the_record` in
+[`steps.rs`](../crates/adlc-packs/tests/steps.rs). The `decision-record.handover-cause-mark` vector pins the record
+entry.
 
 #### `build`: a failed test command
 
@@ -6632,7 +6681,7 @@ has these fields:
 | `options` | The planner's options. Only for `planning` with options |
 | `step` | The open step when the run stopped. Only for `stop`, when run state has `stoppedStep`. For `rebase`, the open step at the move |
 | `from`, `to` | The run base before and after the move. Only for `rebase` |
-| `answer` | The recorded answer text. For `stop`: `undo` for an undo stop, else `stop`. For `rebase`: `rebase` |
+| `answer` | The recorded answer text. For `stop`: `undo` for an undo stop, else `stop`. For `rebase`: `rebase`. For a failed test outside the change, the owner's mark `environmental` or `pre-existing` (§6, "A test outside the change fails") |
 | `reply` | The owner's own words, when they differ from `answer` |
 | `reason` | The reason in the `stopped` record. Only for `stop` |
 | `refused` | The refused typed replies that came before this answer: `reply`, `code` and `at`, in order |

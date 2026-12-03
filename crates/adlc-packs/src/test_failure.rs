@@ -1,0 +1,155 @@
+//! The record of the failed test targets of the last `build` check (contract §6, "A test
+//! outside the change fails").
+//!
+//! The record only names what failed. It never makes a check pass, and the gate does not
+//! read it. The core reads it when the builder reports a test it may not change, so the
+//! owner's question says what actually failed.
+use crate::PackError;
+use serde_json::{Value, json};
+use std::path::Path;
+
+/// The run file that names the failed test targets of the last failed `build` check.
+pub const FILE: &str = "build-test-failure.json";
+
+/// The failed integration test targets of a test command at `build`, by kind.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TestFailure {
+    /// The tree that the check ran on.
+    pub tree: String,
+    /// Targets of tests that `test-first` or `base-proof` froze.
+    pub frozen: Vec<String>,
+    /// Targets of test files that the run's change adds or edits.
+    pub changed: Vec<String>,
+    /// Targets of test files that the run did not freeze and did not change.
+    pub untouched: Vec<String>,
+}
+
+impl TestFailure {
+    /// Whether every failed target is a test that the run did not freeze or change.
+    pub fn only_untouched(&self) -> bool {
+        !self.untouched.is_empty() && self.frozen.is_empty() && self.changed.is_empty()
+    }
+
+    /// Adds `target` to its kind once.
+    pub(crate) fn add(&mut self, target: String, frozen: bool, changed: bool) {
+        let list = if frozen {
+            &mut self.frozen
+        } else if changed {
+            &mut self.changed
+        } else {
+            &mut self.untouched
+        };
+        if !list.contains(&target) {
+            list.push(target);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.frozen.is_empty() && self.changed.is_empty() && self.untouched.is_empty()
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "tree": self.tree,
+            "frozen": self.frozen,
+            "changed": self.changed,
+            "untouched": self.untouched,
+        })
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        let list = |key: &str| -> Option<Vec<String>> {
+            value[key]
+                .as_array()?
+                .iter()
+                .map(|item| item.as_str().map(str::to_string))
+                .collect()
+        };
+        Some(Self {
+            tree: value["tree"].as_str()?.to_string(),
+            frozen: list("frozen")?,
+            changed: list("changed")?,
+            untouched: list("untouched")?,
+        })
+    }
+}
+
+/// Removes the record of an earlier check.
+pub(crate) fn clear(run_dir: &Path) -> Result<(), PackError> {
+    match std::fs::remove_file(run_dir.join(FILE)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(PackError::new(
+            format!("Cannot remove the old {FILE}: {e}."),
+            "Make the run folder writable, then call done.",
+        )),
+    }
+}
+
+/// Saves the record for the tree at HEAD, when the check named any failed target.
+pub(crate) fn save(top: &Path, run_dir: &Path, mut failure: TestFailure) -> Result<(), PackError> {
+    if failure.is_empty() {
+        return Ok(());
+    }
+    failure.tree = adlc_evidence::subject(top, "HEAD", None)
+        .map_err(|e| PackError::new(e.message, e.next))?
+        .git_tree;
+    std::fs::write(run_dir.join(FILE), failure.to_json().to_string()).map_err(|e| {
+        PackError::new(
+            format!("Cannot write {FILE}: {e}."),
+            "Make the run folder writable, then call done.",
+        )
+    })
+}
+
+/// The record of the last failed `build` check, when it ran on `tree`. A missing, unreadable
+/// or older record gives `None`: the core then names no failed test.
+pub fn last(run_dir: &Path, tree: &str) -> Option<TestFailure> {
+    let bytes = std::fs::read(run_dir.join(FILE)).ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    let failure = TestFailure::from_json(&value)?;
+    (failure.tree == tree).then_some(failure)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_untouched_needs_untouched_targets_and_no_other_kind() {
+        let mut failure = TestFailure::default();
+        assert!(!failure.only_untouched());
+        failure.add("report".into(), false, false);
+        failure.add("report".into(), false, false);
+        assert_eq!(failure.untouched, ["report"]);
+        assert!(failure.only_untouched());
+        failure.add("new".into(), true, true);
+        assert_eq!(failure.frozen, ["new"]);
+        assert!(!failure.only_untouched());
+        let mut changed = TestFailure::default();
+        changed.add("report".into(), false, false);
+        changed.add("mine".into(), false, true);
+        assert!(!changed.only_untouched());
+    }
+
+    #[test]
+    fn last_reads_only_a_record_of_the_same_tree() {
+        let dir = std::env::temp_dir().join(format!("adlc-test-failure-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(last(&dir, "a"), None);
+        let failure = TestFailure {
+            tree: "a".into(),
+            untouched: vec!["report".into()],
+            ..TestFailure::default()
+        };
+        std::fs::write(dir.join(FILE), failure.to_json().to_string()).unwrap();
+        assert_eq!(last(&dir, "a"), Some(failure));
+        assert_eq!(last(&dir, "b"), None);
+        std::fs::write(dir.join(FILE), b"not json").unwrap();
+        assert_eq!(last(&dir, "a"), None);
+        clear(&dir).unwrap();
+        clear(&dir).unwrap();
+        assert!(!dir.join(FILE).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

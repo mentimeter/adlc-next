@@ -1743,6 +1743,69 @@ fn a_test_that_fails_on_its_rerun_too_is_a_real_failure() {
 
 #[cfg(unix)]
 #[test]
+fn a_failed_test_outside_the_change_is_named_and_recorded() {
+    let s = flaky_scenario(
+        "untouched-failure",
+        "./cargo test --no-fail-fast",
+        "passing",
+        "echo 'test result: FAILED. 0 passed; 1 failed'; exit 101",
+    );
+    let error = match steps::build(&s.ctx()) {
+        Verdict::NotReady { message, next } => (message, next),
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        error.0.contains(
+            "The failed test targets `passing` are tests that this run did not freeze or change."
+        ),
+        "{}",
+        error.0
+    );
+    for part in [
+        "can still fail because of the change",
+        "do not change or skip that test",
+        "`--frozen-test-wrong <report>`",
+    ] {
+        assert!(error.1.contains(part), "{part}: {}", error.1);
+    }
+    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+    let record = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
+    assert_eq!(record.untouched, ["passing"]);
+    assert!(record.frozen.is_empty() && record.changed.is_empty());
+    assert!(record.only_untouched());
+    assert_eq!(
+        adlc_packs::test_failure::last(&s.state, &"0".repeat(40)),
+        None
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_frozen_test_is_recorded_as_frozen_and_a_pass_clears_the_record() {
+    let s = flaky_scenario(
+        "frozen-failure",
+        "./cargo test --no-fail-fast",
+        "new",
+        "exit 0",
+    );
+    let message = refusal(steps::build(&s.ctx()), "failed with exit code 101");
+    assert!(!message.contains("did not freeze or change"), "{message}");
+    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+    let record = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
+    assert_eq!(record.frozen, ["new"]);
+    assert!(!record.only_untouched());
+    // The next check removes the old record first; a pass writes none.
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        "#!/bin/sh\necho 'test result: ok. 1 passed'\nexit 0\n",
+        0o755,
+    );
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert!(!s.state.join(adlc_packs::test_failure::FILE).exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_test_command_stopped_at_its_time_limit_gets_no_rerun() {
     let s = flaky_scenario(
         "flaky-timeout",
