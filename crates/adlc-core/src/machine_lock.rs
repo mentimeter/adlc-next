@@ -93,6 +93,10 @@ pub(crate) fn probe(dir: &Path) -> Option<String> {
 }
 /// True when a command of another core's check started this process. That core
 /// holds the lock for its whole check, so this core runs under it and takes none.
+///
+/// Only the lock choice in `Engine::new` reads this. The lock is best effort and only
+/// spaces out heavy work: no gate, proof, certificate or refusal reads the variable,
+/// so setting it by hand cannot make a step pass.
 pub(crate) fn inherited() -> bool {
     std::env::var_os(adlc_packs::command::MACHINE_LOCK_ENV).as_deref()
         == Some(std::ffi::OsStr::new(adlc_packs::command::MACHINE_LOCK_HELD))
