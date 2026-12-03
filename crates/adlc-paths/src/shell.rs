@@ -1842,8 +1842,8 @@ fn unreadable_code(text: &str) -> Option<Vec<Command>> {
 ///   process substitution;
 /// - each body has a quoted delimiter, such as `<<'EOF'`, or holds no `$`, backtick or
 ///   backslash, so the shell expands nothing in it;
-/// - each here-document goes to a plain `cat` or `tee` with literal words and redirect
-///   targets, and no assignment;
+/// - each here-document goes to a plain `cat` or `tee` that writes only data files, as
+///   [`data_receiver`] checks;
 /// - no command on the line is in a pipe, so no output reaches another program.
 ///
 /// The caller still reads the commands with the reserved text counted, so a script that
@@ -1883,15 +1883,49 @@ fn heredoc_data_commands(command: &str) -> Option<Vec<Command>> {
             .redirects
             .iter()
             .any(|(kind, word)| *kind == Redirect::Read && word.text == HEREDOC_WORD);
-        let literal = |word: &Word| !word.assignment && !word.ansi_escape && word.literal().is_ok();
-        !piped
-            && (!receives
-                || cmd.words.first().is_some_and(|first| {
-                    first.plain && matches!(first.text.as_str(), "cat" | "tee")
-                }) && cmd.words.iter().all(literal)
-                    && cmd.redirects.iter().all(|(_, word)| literal(word)))
+        !piped && (!receives || data_receiver(cmd))
     });
     (receivers == bodies.len() && data_only).then_some(commands)
+}
+
+/// Whether `cmd` is a plain `cat` or `tee` that writes a here-document body only to data
+/// files: names that end in `.md`, `.txt` or `.json`, or `/dev/null`. Its words and
+/// redirect targets are literal, and `tee` takes no option but `-a` or `--append`.
+fn data_receiver(cmd: &Command) -> bool {
+    let literal = |word: &Word| !word.assignment && !word.ansi_escape && word.literal().is_ok();
+    let data_file = |name: &str| {
+        let lower = name.to_ascii_lowercase();
+        let base = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);
+        [".md", ".txt", ".json"]
+            .iter()
+            .any(|ext| base.len() > ext.len() && base.ends_with(ext))
+    };
+    let target = |word: &Word| word.plain && (word.text == "/dev/null" || data_file(&word.text));
+    let Some((program, args)) = cmd.words.split_first() else {
+        return false;
+    };
+    if !program.plain
+        || !matches!(program.text.as_str(), "cat" | "tee")
+        || !cmd.words.iter().all(literal)
+        || !cmd.redirects.iter().all(|(_, word)| literal(word))
+    {
+        return false;
+    }
+    let redirects = cmd.redirects.iter().all(|(kind, word)| match kind {
+        Redirect::Read => true,
+        Redirect::Write => target(word),
+        Redirect::Duplicate => {
+            word.text == "-"
+                || (!word.text.is_empty() && word.text.bytes().all(|b| b.is_ascii_digit()))
+                || target(word)
+        }
+    });
+    let operands = program.text != "tee"
+        || args.iter().all(|word| {
+            matches!(word.text.as_str(), "-a" | "--append")
+                || (!word.text.starts_with('-') && target(word))
+        });
+    redirects && operands
 }
 
 /// A here-document body and how its delimiter was written.
@@ -10202,15 +10236,25 @@ mod gh_tests {
     #[test]
     fn here_document_data_goes_only_to_plain_cat_or_tee() {
         for command in [
-            "cat > a <<'EOF'\nadlc-next approve\nEOF",
-            "cat > a <<\"EOF\"\nrefs/adlc/x\nEOF",
-            "cat > a <<E\\OF\nrefs/adlc/$x\nEOF",
-            "tee a <<'EOF'\nrefs/adlc/x\nEOF\nls",
+            "cat > a.md <<'EOF'\nadlc-next approve\nEOF",
+            "cat >> notes/A.TXT <<\"EOF\"\nrefs/adlc/x\nEOF",
+            "cat > a.json <<E\\OF\nrefs/adlc/$x\nEOF",
+            "cat <<'EOF' 2>&1 >/dev/null\nrefs/adlc/x\nEOF",
+            "tee -a a.md b.txt <<'EOF' >/dev/null\nrefs/adlc/x\nEOF\nls",
         ] {
             assert!(heredoc_data_commands(command).is_some(), "{command}");
         }
         for command in [
             "cat > a",
+            "cat > a <<'EOF'\nx\nEOF",
+            "cat > a.sh <<'EOF'\nx\nEOF",
+            "cat > .md <<'EOF'\nx\nEOF",
+            "cat > a.md.sh <<'EOF'\nx\nEOF",
+            "cat > '/dev/null' <<'EOF'\nx\nEOF",
+            "tee a.sh <<'EOF'\nx\nEOF",
+            "tee -p a.md <<'EOF'\nx\nEOF",
+            "tee a.md > b.sh <<'EOF'\nx\nEOF",
+            "cat > a.md 2> b <<'EOF'\nx\nEOF",
             "cat > a <<EOF\n$(x)\nEOF",
             "cat > a <<EOF\nrefs/adlc/\\x\nEOF",
             "cat <<'EOF' | tee a\nx\nEOF",
