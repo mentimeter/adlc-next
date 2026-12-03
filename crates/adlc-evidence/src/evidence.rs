@@ -976,6 +976,51 @@ pub fn publish_plan_branch(repo: &Path, branch: &str, head: &str) -> Result<Stri
     Ok(default)
 }
 
+/// Pushes the checked-out run branch to origin's branch of the same name, so commits survive a
+/// lost checkout. One spec, `<head>:refs/heads/<branch>`, fast-forward only and never forced; no
+/// other ref. `Ok(false)` without origin, or when every push URL already holds `head`.
+pub fn push_run_branch(repo: &Path, branch: &str, head: &str) -> Result<bool, Error> {
+    let publisher = crate::program::Publisher::new(repo)?;
+    if !publisher.text(&["remote"])?.lines().any(|r| r == "origin") {
+        return Ok(false);
+    }
+    let reference = format!("refs/heads/{branch}");
+    if publisher
+        .text(&["symbolic-ref", "--quiet", "HEAD"])
+        .ok()
+        .as_deref()
+        .map(str::trim)
+        != Some(reference.as_str())
+        || git::resolve(repo, "HEAD")?.as_deref() != Some(head)
+    {
+        return Err(Error::new(
+            "HEAD is detached, moved, or is not on the run branch, so the core did not push it.",
+            "Check out the run branch, then call done again.",
+        ));
+    }
+    let (destinations, _) = push_destinations(&publisher, "origin")?;
+    if is_default_branch(repo, branch, &destinations, &publisher)? {
+        return Err(Error::new(
+            format!("`{branch}` is origin's default branch, so the core does not push it."),
+            "Run on a branch of its own. The core pushes only a run branch.",
+        ));
+    }
+    let mut differs = false;
+    for destination in destinations.lines() {
+        let remote = ls_remote(&publisher, destination, "--refs", &[&reference])?;
+        let tip = remote
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find_map(|(oid, name)| (name == reference).then_some(oid));
+        differs |= branch_needs_push(repo, branch, head, tip, "run branch")
+            .map_err(PublishError::into_error)?;
+    }
+    if differs {
+        push_specs(&publisher, "origin", &[format!("{head}:{reference}")])?;
+    }
+    Ok(differs)
+}
+
 /// Pushes only the named run's existing refs, with no force or wildcard.
 pub fn push(repo: &Path, remote: &str, ticket: &str) -> Result<(), Error> {
     let mut specs = Vec::new();

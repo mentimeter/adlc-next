@@ -19,41 +19,157 @@ pub(crate) fn publish(repo: &Repo, st: &mut RunState) -> Result<(), Refusal> {
 /// The config key that turns the branch mirror off.
 pub(crate) const BRANCH_MIRROR_KEY: &str = "publication.branchMirror";
 
-/// Whether the repository allows the branch mirror: `publication.branchMirror`
-/// in the working tree's `.adlc/config.json`. Absent means allowed.
-pub(crate) fn branch_mirror_allowed(top: &Path) -> Result<bool, Refusal> {
-    let bad = |what: &str| {
-        Refusal::new(
-            "config",
-            format!(".adlc/config.json: {what}"),
-            format!(
-                "Set {BRANCH_MIRROR_KEY} to true or false, or remove it, in .adlc/config.json. Then retry."
-            ),
-        )
-        .for_owner()
-    };
+/// The config key that chooses when the core pushes the run branch at `done`.
+pub(crate) const PUSH_RUN_BRANCH_KEY: &str = "publication.pushRunBranch";
+
+/// A `config` refusal for `key`, whose next action names the values it takes.
+fn config_error(what: &str, key: &str, values: &str) -> Refusal {
+    Refusal::new(
+        "config",
+        format!(".adlc/config.json: {what}"),
+        format!("Set {key} to {values}, or remove it, in .adlc/config.json. Then retry."),
+    )
+    .for_owner()
+}
+
+const BRANCH_MIRROR_VALUES: &str = "true or false";
+const PUSH_RUN_BRANCH_VALUES: &str = "\"cloud\", true or false";
+
+/// The `publication` object of the working tree's `.adlc/config.json`. `None` when the file
+/// or the object is absent. Refuses an unreadable file and unknown keys.
+fn publication_fields(
+    top: &Path,
+    key: &str,
+    values: &str,
+) -> Result<Option<serde_json::Map<String, serde_json::Value>>, Refusal> {
+    let bad = |what: &str| config_error(what, key, values);
     let text = match std::fs::read_to_string(top.join(".adlc/config.json")) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(bad(&format!("cannot read the file: {error}."))),
     };
     let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|error| bad(&format!("invalid JSON: {error}.")))?;
     let Some(publication) = value.get("publication") else {
-        return Ok(true);
+        return Ok(None);
     };
     let Some(fields) = publication.as_object() else {
         return Err(bad("publication must be an object."));
     };
-    if let Some(key) = fields.keys().find(|key| *key != "branchMirror") {
+    if let Some(other) = fields
+        .keys()
+        .find(|name| !matches!(name.as_str(), "branchMirror" | "pushRunBranch"))
+    {
         return Err(bad(&format!(
-            "publication.{key} is not a setting; publication holds only branchMirror."
+            "publication.{other} is not a setting; publication holds only branchMirror and pushRunBranch."
         )));
     }
+    Ok(Some(fields.clone()))
+}
+
+/// Whether the repository allows the branch mirror: `publication.branchMirror`
+/// in the working tree's `.adlc/config.json`. Absent means allowed.
+pub(crate) fn branch_mirror_allowed(top: &Path) -> Result<bool, Refusal> {
+    let Some(fields) = publication_fields(top, BRANCH_MIRROR_KEY, BRANCH_MIRROR_VALUES)? else {
+        return Ok(true);
+    };
     match fields.get("branchMirror") {
         None => Ok(true),
         Some(serde_json::Value::Bool(allowed)) => Ok(*allowed),
-        Some(_) => Err(bad("publication.branchMirror must be true or false.")),
+        Some(_) => Err(config_error(
+            "publication.branchMirror must be true or false.",
+            BRANCH_MIRROR_KEY,
+            BRANCH_MIRROR_VALUES,
+        )),
+    }
+}
+
+/// When the core pushes the run branch at `done`: `publication.pushRunBranch`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushRunBranch {
+    /// Only in a Claude Code cloud session. The default.
+    Cloud,
+    Always,
+    Never,
+}
+
+/// Reads `publication.pushRunBranch`: `"cloud"` (the default), `true` or `false`.
+pub(crate) fn push_run_branch_setting(top: &Path) -> Result<PushRunBranch, Refusal> {
+    let Some(fields) = publication_fields(top, PUSH_RUN_BRANCH_KEY, PUSH_RUN_BRANCH_VALUES)? else {
+        return Ok(PushRunBranch::Cloud);
+    };
+    match fields.get("pushRunBranch") {
+        None => Ok(PushRunBranch::Cloud),
+        Some(serde_json::Value::Bool(true)) => Ok(PushRunBranch::Always),
+        Some(serde_json::Value::Bool(false)) => Ok(PushRunBranch::Never),
+        Some(serde_json::Value::String(word)) if word == "cloud" => Ok(PushRunBranch::Cloud),
+        Some(_) => Err(config_error(
+            "publication.pushRunBranch must be \"cloud\", true or false.",
+            PUSH_RUN_BRANCH_KEY,
+            PUSH_RUN_BRANCH_VALUES,
+        )),
+    }
+}
+
+/// After a `done` reply: push the run branch when the setting and the session allow it and HEAD
+/// moved since the last push. The push never changes the step's result. Its outcome goes into
+/// the reply's `branchPush` only when the core tried to push.
+pub(crate) fn push_branch_after_done(
+    repo: &Repo,
+    st: &mut RunState,
+    reply: &mut serde_json::Value,
+    cloud_session: bool,
+    before_push: &mut dyn FnMut(),
+) {
+    let setting = match push_run_branch_setting(&repo.top) {
+        Ok(setting) => setting,
+        Err(refusal) => {
+            reply["branchPush"] = serde_json::json!({
+                "ok": false,
+                "message": refusal.message,
+                "next": refusal.next,
+            });
+            return;
+        }
+    };
+    let wanted = match setting {
+        PushRunBranch::Always => true,
+        PushRunBranch::Never => false,
+        PushRunBranch::Cloud => cloud_session,
+    };
+    if !wanted {
+        return;
+    }
+    let Some(branch) = st.branch.clone() else {
+        return;
+    };
+    if repo.branch.as_deref() != Some(branch.as_str()) {
+        return;
+    }
+    let Ok(head) = git::git(&repo.top, &["rev-parse", "--verify", "HEAD"]) else {
+        return;
+    };
+    let head = head.trim().to_string();
+    if st.branch_pushed.as_deref() == Some(head.as_str()) {
+        return;
+    }
+    before_push();
+    match adlc_evidence::push_run_branch(&repo.top, &branch, &head) {
+        Ok(pushed) => {
+            if has_origin(repo).unwrap_or(false) {
+                st.branch_pushed = Some(head.clone());
+            }
+            if pushed {
+                reply["branchPush"] = serde_json::json!({"ok": true, "head": head});
+            }
+        }
+        Err(error) => {
+            reply["branchPush"] = serde_json::json!({
+                "ok": false,
+                "message": error.message,
+                "next": error.next,
+            });
+        }
     }
 }
 
