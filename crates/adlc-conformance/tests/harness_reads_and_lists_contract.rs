@@ -197,7 +197,8 @@ fn contract_states_timeout_inline_code_and_here_document_data() {
     for text in [
         "Reserved text in a here-document body is data, and is not denied, when all of these hold:",
         "each here-document goes to a plain `cat` or `tee`",
-        "that command writes only data files: names that end in `.md`, `.txt` or `.json`, or `/dev/null`.",
+        "that command writes only data files: names that end in `.md` or `.txt`, with no path part that starts with `.`, or `/dev/null`.",
+        "the line has exactly one here-document and no carriage return.",
         "the command is not in a pipe, so the body reaches no other program;",
         "the line is one command.",
         "outside the bodies, the line holds only printable ASCII, tabs and line breaks.",

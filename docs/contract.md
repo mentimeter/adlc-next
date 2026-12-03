@@ -10375,8 +10375,11 @@ These verbs are not on the read-only list:
     expands nothing in it;
   - each here-document goes to a plain `cat` or `tee`, with literal words and redirect targets, and no assignment
     or wrapper;
-  - that command writes only data files: names that end in `.md`, `.txt` or `.json`, or `/dev/null`. `tee` takes
-    no option but `-a` or `--append`;
+  - that command writes only data files: names that end in `.md` or `.txt`, with no path part that starts with
+    `.`, or `/dev/null`. Tools run what `.json` files and dot folders name, such as hooks. `tee` takes no option but
+    `-a` or `--append`;
+  - the line has exactly one here-document and no carriage return. Bash compares a delimiter line with its carriage
+    return;
   - the command is not in a pipe, so the body reaches no other program;
   - outside the bodies, the line has no reserved text, no `$(…)`, no backtick, no process substitution and no
     `#`. A `#` can start a comment, and `<<` in a comment starts no here-document;

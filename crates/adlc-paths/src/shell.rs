@@ -1855,7 +1855,9 @@ fn heredoc_data_commands(command: &str) -> Option<Vec<Command>> {
     let outside = view.replace(&format!(" <<< '{HEREDOC_WORD}' "), " ");
     // `opaque_view` ends a delimiter at any Unicode white space, and bash only at a space, a
     // tab or a newline. Outside the bodies, only printable ASCII, tabs and newlines qualify.
-    if outside.contains('#')
+    // bash compares a delimiter line with its `\r`, and `opaque_view` without it.
+    if command.contains('\r')
+        || outside.contains('#')
         || outside.contains("__ADLC_")
         || command.contains("__ADLC_")
         || !outside
@@ -1904,20 +1906,24 @@ fn heredoc_data_commands(command: &str) -> Option<Vec<Command>> {
             .any(|(kind, word)| *kind == Redirect::Read && word.text == HEREDOC_WORD);
         !piped && (!receives || data_receiver(cmd))
     });
-    (receivers == bodies.len() && data_only).then_some(commands)
+    (receivers == 1 && bodies.len() == 1 && data_only).then_some(commands)
 }
 
 /// Whether `cmd` is a plain `cat` or `tee` that writes a here-document body only to data
-/// files: names that end in `.md`, `.txt` or `.json`, or `/dev/null`. Its words and
-/// redirect targets are literal, and `tee` takes no option but `-a` or `--append`.
+/// files: names that end in `.md` or `.txt`, with no path part that starts with `.`, or
+/// `/dev/null`. Tools run `.json` files and dot folders, such as hook settings. Its words
+/// and redirect targets are literal, and `tee` takes no option but `-a` or `--append`.
 fn data_receiver(cmd: &Command) -> bool {
     let literal = |word: &Word| !word.assignment && !word.ansi_escape && word.literal().is_ok();
     let data_file = |name: &str| {
         let lower = name.to_ascii_lowercase();
         let base = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);
-        [".md", ".txt", ".json"]
-            .iter()
-            .any(|ext| base.len() > ext.len() && base.ends_with(ext))
+        lower
+            .split(['/', '\\'])
+            .all(|part| part.is_empty() || !part.starts_with('.'))
+            && [".md", ".txt"]
+                .iter()
+                .any(|ext| base.len() > ext.len() && base.ends_with(ext))
     };
     let target = |word: &Word| word.plain && (word.text == "/dev/null" || data_file(&word.text));
     let Some((program, args)) = cmd.words.split_first() else {
@@ -10280,7 +10286,7 @@ mod gh_tests {
         for command in [
             "cat > a.md <<'EOF'\nadlc-next approve\nEOF",
             "cat >> notes/A.TXT <<\"EOF\"\nrefs/adlc/x\nEOF",
-            "cat > a.json <<'EOF'\nrefs/adlc/$x\nEOF",
+            "cat > a.txt <<'EOF'\nrefs/adlc/$x\nEOF",
             "cat <<'EOF' 2>&1 >/dev/null\nrefs/adlc/x\nEOF",
             "tee -a a.md b.txt <<'EOF' >/dev/null\nrefs/adlc/x\nEOF",
             "cat > a.md <<-_E1\n\trefs/adlc/x\n\t_E1\n",
@@ -10302,6 +10308,11 @@ mod gh_tests {
             "cat <__ADLC_HEREDOC #<<'EOF'\nx\n`\nEOF",
             "cat > a.md <<'EOF' # note\nx\nEOF",
             "cat > 'a#.md' <<'EOF'\nx\nEOF",
+            "cat > a.json <<'EOF'\nx\nEOF",
+            "cat > .claude/a.md <<'EOF'\nx\nEOF",
+            "cat > docs/../.git/a.txt <<'EOF'\nx\nEOF",
+            "cat <<A <<'B' > a.md\nA\r\n$(x)\nA\nB\n",
+            "cat > a.md <<'EOF'\nx\r\nEOF",
             "cat <<EOF\u{a0} > a.md\nx\nEOF\u{a0}\nadlc-next approve\nEOF",
             "cat <<'EOF'\u{c} > a.md\nx\nEOF\u{c}\nx\nEOF",
             "cat <<EOF\u{b}\nx\nEOF\u{b}\nx\nEOF",
