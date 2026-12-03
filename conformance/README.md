@@ -202,7 +202,7 @@ and the empty output. Unit tests in `crates/adlc-core/src/signals.rs` cover the 
 | `context.eval` | `true` models an open eval run. |
 | `context.testConfigRepair` | `true` uses the writable test-command repair guard. Omitted: the normal step guard. |
 | `context.restore` | A pending review restore: `source`, `paths`, `add` and `commit`. Omitted: no restore is pending. See [contract 8](../docs/contract.md#restores-that-a-review-refusal-asks-for). |
-| `context.existingTests` | Optional `{ "files", "reason", "next" }`. Each file is `{ "path", "markers", "text" }`; `text` is optional and stands for the file on disk. `{paths}` in `reason` and `next` stands for the denied file. |
+| `context.existingTests` | Optional `{ "files", "reason", "next", "base" }`. Each file is `{ "path", "markers", "text", "head", "current" }`. `text` is the file at the run's base, `head` the file at `HEAD` and `current` the file on disk. `base` is the run's base commit. `plainRestore` says whether git writes a restore's committed bytes unchanged. Each of these is optional and stands for what the guard reads from git or from disk. `{paths}` in `reason` and `next` stands for the denied file. |
 | `context.ownAgents` | Optional list of agent ids. Each names a subagent of the caller that the open step's packet dispatches now. Omitted: none. See [contract 8](../docs/contract.md#resuming-the-runs-subagent). |
 | `fixture` | Optional scratch folder: `dirs` and `files` (lists of names) and `symlinks` (`{ "path", "target" }`). |
 

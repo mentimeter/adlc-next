@@ -993,3 +993,99 @@ fn build_guard_allows_an_approved_changed_test() {
     let allowed = guard_write(&mut f, "tests/ready.rs", &rewritten);
     assert_eq!(allowed["decision"], "allow", "{allowed}");
 }
+
+fn guard_call(f: &mut BuilderRun, tool: &str, args: Value) -> Value {
+    f.ask(
+        "b",
+        "tool-before",
+        json!({"parentSession":"s","tool":tool,"args":args}),
+    )
+}
+
+/// The D1h sequence at `test-first`: append new tests after the base tests, fix the
+/// appended lines, then restore the file to its `HEAD` text.
+#[test]
+fn test_first_guard_allows_fixing_appended_tests_and_restoring_the_file() {
+    let (mut f, planned) = BuilderRun::prepare(false, true, true, "");
+    assert_eq!(planned["step"], "test-first", "{planned}");
+    let file = f.top.join("tests/ready.rs");
+    let bash = |command: &str| json!({ "command": command });
+
+    // 1. Append new tests after the existing ones.
+    let appended = format!("{BASE_TEST}{NEW_TEST}");
+    let reply = guard_write(&mut f, "tests/ready.rs", &appended);
+    assert_eq!(reply["decision"], "allow", "{reply}");
+    std::fs::write(&file, &appended).unwrap();
+
+    // 2. Edit and reformat the appended lines, through each file tool.
+    let edit = json!({"filePath":file,"oldString":"fn new_requirement() {","newString":"fn new_requirement_holds() {"});
+    let reply = guard_call(&mut f, "edit", edit);
+    assert_eq!(reply["decision"], "allow", "{reply}");
+    let reformatted = format!(
+        "{BASE_TEST}\n#[test]\nfn new_requirement_holds() {{\n    assert!(\n        builder_fixture::ready()\n    );\n}}\n"
+    );
+    let reply = guard_write(&mut f, "tests/ready.rs", &reformatted);
+    assert_eq!(reply["decision"], "allow", "{reply}");
+    std::fs::write(&file, &reformatted).unwrap();
+    let multi = json!({"filePath":file,"edits":[
+        {"oldString":"    assert!(\n        builder_fixture::ready()\n    );\n","newString":"    assert!(builder_fixture::ready());\n"}
+    ]});
+    let reply = guard_call(&mut f, "multiedit", multi);
+    assert_eq!(reply["decision"], "allow", "{reply}");
+
+    // 3. Restore the file to its HEAD text, by each spelling.
+    for command in [
+        "git checkout HEAD -- tests/ready.rs",
+        "git restore --source=HEAD --worktree -- tests/ready.rs",
+    ] {
+        let reply = guard_call(&mut f, "bash", bash(command));
+        assert_eq!(reply["decision"], "allow", "{command}: {reply}");
+    }
+    let reply = guard_write(&mut f, "tests/ready.rs", BASE_TEST);
+    assert_eq!(reply["decision"], "allow", "{reply}");
+
+    // A real change to a base test still denies, through each tool.
+    let rewritten = BASE_TEST.replace("assert!(!", "assert!(");
+    let reply = guard_write(&mut f, "tests/ready.rs", &format!("{rewritten}{NEW_TEST}"));
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    let edit = json!({"filePath":file,"oldString":"assert!(!builder_fixture","newString":"assert!(builder_fixture"});
+    let reply = guard_call(&mut f, "edit", edit);
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    let marked = format!("{BASE_TEST}\n#[ignore]\n#[test]\nfn later() {{}}\n");
+    let reply = guard_write(&mut f, "tests/ready.rs", &marked);
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    for command in [
+        "echo x > tests/ready.rs",
+        "git show HEAD:tests/ready.rs > tests/ready.rs",
+        "git show HEAD:tests/ready.rs >> tests/ready.rs",
+        "git show HEAD:src/lib.rs > tests/ready.rs",
+        "git checkout -- tests/ready.rs",
+        "git checkout HEAD~1 -- tests/ready.rs",
+        "git restore tests/ready.rs",
+        "git checkout HEAD -- tests/ready.rs && echo x > tests/ready.rs",
+    ] {
+        let reply = guard_call(&mut f, "bash", bash(command));
+        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+    }
+
+    // After a commit of the append, HEAD holds the new tests. Fixing them and
+    // restoring to HEAD or to the base text still pass.
+    std::fs::write(&file, &appended).unwrap();
+    commit(&f.top);
+    let fixed = appended.replace("fn new_requirement()", "fn new_requirement_holds()");
+    for content in [fixed.as_str(), appended.as_str(), BASE_TEST] {
+        let reply = guard_write(&mut f, "tests/ready.rs", content);
+        assert_eq!(reply["decision"], "allow", "{reply}");
+    }
+    let reply = guard_call(
+        &mut f,
+        "bash",
+        bash("git restore --source=HEAD -- tests/ready.rs"),
+    );
+    assert_eq!(reply["decision"], "allow", "{reply}");
+
+    // A filter attribute could change what git writes, so the restore gets the normal check.
+    std::fs::write(f.top.join(".gitattributes"), "tests/** filter=synthetic\n").unwrap();
+    let reply = guard_call(&mut f, "bash", bash("git checkout HEAD -- tests/ready.rs"));
+    assert_eq!(reply["decision"], "deny", "{reply}");
+}
