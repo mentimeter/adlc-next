@@ -191,6 +191,75 @@ pub fn cargo_failed_test_targets(command: &str, output: &str) -> Option<Vec<Stri
     Some(vec![failed_target(entry)?])
 }
 
+/// Whether `line` is a libtest line for one passing test, such as `test api::get ... ok`.
+fn passing_test_line(line: &str) -> bool {
+    let line = crate::mutation::test_report::strip_csi(line);
+    let line = line.trim_end();
+    line.starts_with("test ") && line.ends_with(" ... ok")
+}
+
+/// Test output for a refusal: `output` without its passing `test … ok` lines, cut to its
+/// last `limit` bytes at a line start (contract §6,
+/// "`build`: the failure text"). A line between `failures:` and the next `test result:`
+/// line always stays. Every other line stays in order too, so the failure blocks, the
+/// `failures:` list and the summary line are kept. The last line always stays.
+pub fn without_passing_tests(output: &str, limit: usize) -> Trimmed {
+    let mut passing = 0;
+    let mut kept: Vec<&str> = Vec::new();
+    // A test's own output in a failure block stays whole, even a line shaped like a pass.
+    let mut in_failures = false;
+    for line in output.split_inclusive('\n') {
+        let plain = crate::mutation::test_report::strip_csi(line);
+        if plain.trim_end() == "failures:" {
+            in_failures = true;
+        } else if plain.starts_with("test result: ") {
+            in_failures = false;
+        }
+        if !in_failures && passing_test_line(line) {
+            passing += 1;
+        } else {
+            kept.push(line);
+        }
+    }
+    let mut size: usize = kept.iter().map(|line| line.len()).sum();
+    let mut start = 0;
+    while size > limit && start + 1 < kept.len() {
+        size -= kept[start].len();
+        start += 1;
+    }
+    Trimmed {
+        text: kept[start..].concat(),
+        passing,
+        cut: start,
+    }
+}
+
+/// The result of [`without_passing_tests`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct Trimmed {
+    pub text: String,
+    /// The passing `test … ok` lines left out.
+    pub passing: usize,
+    /// The other lines cut from the start to fit the limit.
+    pub cut: usize,
+}
+
+/// The command that reruns only the failed integration test targets of a failed
+/// `cargo test` run, with those targets, or `None` when the pack cannot name them
+/// (contract §6, "`build`: the failure text"). A command with `--` gets none: a
+/// `--test` after it would go to the test binaries.
+pub fn cargo_failed_rerun(command: &str, output: &str) -> Option<(Vec<String>, String)> {
+    if crate::command::words(command)
+        .iter()
+        .any(|word| word == "--")
+    {
+        return None;
+    }
+    let targets = cargo_failed_test_targets(command, output)?;
+    let rerun = cargo_rerun(command, &targets);
+    Some((targets, rerun))
+}
+
 /// The target name of one entry of Cargo's failed-target list.
 fn failed_target(entry: &str) -> Option<String> {
     let words: Vec<&str> = entry.split(' ').collect();
@@ -480,6 +549,107 @@ mod tests {
         };
         let kept = for_test_first(&top, &full, &["crates/core/tests/support/mod.rs".into()]);
         assert_eq!(kept.command, full.command);
+    }
+
+    #[test]
+    fn without_passing_tests_keeps_every_failure_line() {
+        let output = concat!(
+            "     Running tests/api.rs\n",
+            "running 3 tests\n",
+            "test api::get ... ok\n",
+            "test api::put ... FAILED\n",
+            "\u{1b}[32mtest api::list ... ok\u{1b}[0m\n",
+            "test api::slow ... ignored\n",
+            "test api::noisy ... ok but printed\n",
+            "\n",
+            "failures:\n",
+            "\n",
+            "---- api::put stdout ----\n",
+            "test api::put ... ok\n",
+            "assertion failed: left == right\n",
+            "\n",
+            "failures:\n",
+            "    api::put\n",
+            "\n",
+            "test result: FAILED. 1 passed; 1 failed; 1 ignored\n",
+        );
+        let trimmed = without_passing_tests(output, 4096);
+        assert_eq!((trimmed.passing, trimmed.cut), (2, 0));
+        let text = trimmed.text;
+        let dropped = [2, 4];
+        let kept: Vec<&str> = output
+            .lines()
+            .enumerate()
+            .filter(|(index, _)| !dropped.contains(index))
+            .map(|(_, line)| line)
+            .collect();
+        assert_eq!(text.lines().collect::<Vec<_>>(), kept);
+        for line in [
+            "test api::put ... ok",
+            "test api::put ... FAILED",
+            "test api::slow ... ignored",
+            "test api::noisy ... ok but printed",
+            "---- api::put stdout ----",
+            "    api::put",
+            "test result: FAILED. 1 passed; 1 failed; 1 ignored",
+        ] {
+            assert!(text.lines().any(|kept| kept == line), "{line}: {text}");
+        }
+        assert_eq!(
+            without_passing_tests("test a ... ok\n", 4096),
+            Trimmed {
+                text: String::new(),
+                passing: 1,
+                cut: 0
+            }
+        );
+        let plain = "error: could not compile\n";
+        assert_eq!(without_passing_tests(plain, 4096).text, plain);
+        assert_eq!(without_passing_tests(plain, 4096).passing, 0);
+    }
+
+    #[test]
+    fn without_passing_tests_cuts_at_a_line_start_and_counts_the_cut() {
+        let output = "first\n\nsecond\ntest a ... ok\nthird\nlast line\n";
+        assert_eq!(
+            without_passing_tests(output, 16),
+            Trimmed {
+                text: "third\nlast line\n".into(),
+                passing: 1,
+                cut: 3
+            }
+        );
+        // The last line stays even when it alone passes the limit.
+        assert_eq!(
+            without_passing_tests("a long last line", 4).text,
+            "a long last line"
+        );
+    }
+
+    #[test]
+    fn cargo_failed_rerun_names_the_targets_and_the_command() {
+        assert_eq!(
+            cargo_failed_rerun("cargo test --workspace --no-fail-fast", FAILED_TWO),
+            Some((
+                vec!["api".to_string(), "slow".to_string()],
+                "cargo test --workspace --no-fail-fast --test api --test slow".to_string()
+            ))
+        );
+        let fail_fast = "error: test failed, to rerun pass `-p demo --test report`\n";
+        assert_eq!(
+            cargo_failed_rerun("cargo test --workspace", fail_fast),
+            Some((
+                vec!["report".to_string()],
+                "cargo test --workspace --test report".to_string()
+            ))
+        );
+        assert_eq!(
+            cargo_failed_rerun("cargo test -- --nocapture", fail_fast),
+            None
+        );
+        let library = "error: test failed, to rerun pass `-p demo --lib`\n";
+        assert_eq!(cargo_failed_rerun("cargo test", library), None);
+        assert_eq!(cargo_failed_rerun("npm test", fail_fast), None);
     }
 
     const FAILED_TWO: &str = "test result: FAILED. 0 passed; 1 failed\n\nerror: test failed, to rerun pass `-p demo --test slow`\nerror: 2 targets failed:\n    `-p demo --test slow`\n    `--test api`\n";

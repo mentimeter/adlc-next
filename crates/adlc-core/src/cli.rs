@@ -1638,7 +1638,9 @@ fn hook_stdio(
             error.message, error.next
         ))),
     };
-    let output = crate::claude_code::hook_with_learnings(
+    // Whether Claude Code loaded the adapter's MCP server, for the session-start context only.
+    let mut mcp = || mcp_at_start(folder.as_deref());
+    let output = crate::claude_code::hook_at_start(
         event,
         &input,
         &mut handle,
@@ -1647,6 +1649,7 @@ fn hook_stdio(
             .as_mut()
             .map(|file| file as &mut dyn crate::claude_code::EnvFile),
         &mut learnings,
+        &mut mcp,
     );
     if let Some(text) = output.stdout {
         println!("{text}");
@@ -1655,6 +1658,30 @@ fn hook_stdio(
         eprintln!("{text}");
     }
     output.code
+}
+
+/// Whether Claude Code loaded the `adlc-next` MCP server when the session in `folder` started.
+/// It reads the files that doctor's `claude-code-mcp` line reads.
+fn mcp_at_start(folder: Option<&std::path::Path>) -> crate::claude_code::McpAtStart {
+    let env = |name: &str| std::env::var(name).ok();
+    let read = |path: &std::path::Path| std::fs::read_to_string(path).ok();
+    let project = folder.map(|folder| {
+        crate::git::discover(folder).map_or_else(|_| folder.to_path_buf(), |repo| repo.top)
+    });
+    let project_text = project
+        .as_deref()
+        .map(crate::claude_install::project_mcp_file)
+        .as_deref()
+        .and_then(read);
+    let target = crate::claude_install::target(env).ok();
+    let user_text = target.as_ref().and_then(|target| read(&target.config_file));
+    crate::claude_code::mcp_at_start(
+        crate::claude_code::remote(&env),
+        target
+            .as_ref()
+            .map(|target| (target.config_file.as_path(), user_text.as_deref())),
+        project_text.as_deref(),
+    )
 }
 
 /// Exits when the process that started the hook dies, so a killed `hook.mjs` leaves no orphan.

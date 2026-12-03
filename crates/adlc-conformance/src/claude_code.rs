@@ -180,6 +180,12 @@ fn hook_step(
         }
     }
     includes(&stdout, expect, "includes")?;
+    for part in expect["excludes"].as_array().into_iter().flatten() {
+        let part = part.as_str().unwrap();
+        if stdout.contains(part) {
+            return Err(format!("excludes: {part:?} is in {stdout:?}"));
+        }
+    }
     let env = std::fs::read_to_string(env_file).unwrap_or_default();
     includes(&env, expect, "envIncludes")
 }

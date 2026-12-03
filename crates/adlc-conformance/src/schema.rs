@@ -3582,6 +3582,7 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
                 &[
                     req("output", Ty::OneOf(&["silent", "deny", "block", "context"])),
                     opt("includes", Ty::StrList),
+                    opt("excludes", Ty::StrList),
                     opt("envIncludes", Ty::StrList),
                 ],
                 &format!("{what}.expect"),
