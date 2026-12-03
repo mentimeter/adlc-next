@@ -2023,7 +2023,8 @@ The builder must not edit a frozen test. When it finds one that is wrong, it rep
   run with `base-proof`, it tells the owner to reply `stop`.
 - The report unlocks nothing. The frozen tests change only after the owner confirms a re-freeze.
 
-A report at another step refuses `bad-request`. A report while a re-freeze is unlocked refuses `refreeze-unlocked`:
+At another step, or in a request that also has `question`, `text` is no report: `done` ignores it, as before. An empty
+or longer report at `build` refuses `bad-request`. A report while a re-freeze is unlocked refuses `refreeze-unlocked`:
 the builder finishes that change first.
 
 The pinning test is `frozen_test_wrong_report_asks_the_owner_on_the_first_try` in

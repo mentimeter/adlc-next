@@ -2641,8 +2641,14 @@ impl Engine {
                 Some(_) => {}
             }
         }
-        if let Some(report) = frozen_test_report(obj)? {
-            return self.frozen_test_wrong(st, repo, open.id, report);
+        // Only at build, and only without an answer's `question`, is `text` a report.
+        // Elsewhere the core ignores `text` on done, as it always has.
+        if open.id == "build"
+            && self.table.signal_driven()
+            && obj.get("question").is_none_or(Value::is_null)
+            && let Some(report) = frozen_test_report(obj)?
+        {
+            return self.frozen_test_wrong(st, repo, report);
         }
         let closing = closes_before_tail(&steps, st.open);
         if closing && open.id != "pull-request" {
@@ -3728,19 +3734,10 @@ impl Engine {
         &self,
         st: &mut RunState,
         repo: &Repo,
-        step: &str,
         report: &str,
     ) -> Result<Value, Refusal> {
-        if step != "build" || !self.table.signal_driven() {
-            return Err(bad_request(
-                &format!(
-                    "A report that a frozen test is wrong is for `build` only; `{step}` is open."
-                ),
-                "Call done without the report.",
-            ));
-        }
         let text = crate::refreeze::report_text(repo, st, report)?;
-        Self::open_handover(st, step, text);
+        Self::open_handover(st, "build", text);
         self.packet(st, repo)
     }
 

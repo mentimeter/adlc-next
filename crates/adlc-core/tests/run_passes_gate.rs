@@ -1329,11 +1329,12 @@ fn frozen_test_wrong_report_asks_the_owner_on_the_first_try() {
     }
     let report = "tests/expected.rs expects 41, but the approved plan says 42.";
     let run = Run::behavior_change_open();
-    // Before test-first passes, no test is frozen, so a report is refused.
-    let early = run.call(&["done", "--frozen-test-wrong", report]);
-    assert_eq!(early["refusal"]["code"], "bad-request", "{early}");
     run.repo.commit("tests/expected.rs", WRONG_TEST);
-    assert_eq!(run.call(&["done"])["step"], "build");
+    // Before build, `text` on done is no report: test-first runs its check as always.
+    assert_eq!(
+        run.call(&["done", "--frozen-test-wrong", report])["step"],
+        "build"
+    );
     let tries = |run: &Run| run.call(&["status"])["flail"]["count"].clone();
     assert_eq!(tries(&run), 0);
 
