@@ -4324,6 +4324,214 @@ fn a_stale_code_or_a_code_for_another_plan_or_base_signs_nothing() {
     assert_ne!(ask["args"]["questions"], questions, "{reply}");
 }
 
+/// The hook's message to the person, from a hook's output.
+fn hook_message(output: &str) -> String {
+    let reply: Value = serde_json::from_str(output).unwrap_or_else(|e| panic!("{e}: {output}"));
+    reply["systemMessage"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"))
+        .to_string()
+}
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+const MINUTE_MS: u64 = 60_000;
+
+/// Moves the run's approval code and its recorded prompt back in time.
+fn age_code(model: &Model, run: &str, issued_ago: u64, opened_ago: u64) {
+    let file = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/prompt-approval.json"));
+    let mut code: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let now = now_millis();
+    code["issued"] = json!(now - issued_ago);
+    code["allowed"]["at"] = json!(now - opened_ago);
+    std::fs::write(&file, code.to_string()).unwrap();
+}
+
+/// Checks that a prompt signed nothing, told the person why in the hook's own message,
+/// and told the agent to ask again at once.
+fn assert_told_and_asked_again(output: &str, reason: &str) {
+    let message = hook_message(output);
+    assert!(
+        message.starts_with("adlc-next: your answer in this plan approval prompt did nothing."),
+        "{message}"
+    );
+    assert!(message.contains(reason), "{message}");
+    assert!(
+        message.contains("The agent asks you again with a new prompt now."),
+        "{message}"
+    );
+    let context = hook_context(output);
+    assert!(context.contains("signed nothing"), "{context}");
+    assert!(context.contains(reason), "{context}");
+    assert!(
+        context.contains("Ask the owner again now, without waiting for a chat reply"),
+        "{context}"
+    );
+}
+
+#[test]
+fn an_owner_who_answers_hours_after_the_prompt_opened_still_signs() {
+    let (model, run, reply) =
+        prompt_approval_model("prompt-approval-wait", json!({"promptApproval":"allowed"}));
+    let questions = reply["nativeQuestion"]["args"]["questions"].clone();
+    assert!(
+        model
+            .hook("pre-tool-use", &pre_tool_use("call-1", &questions))
+            .contains("\"systemMessage\"")
+    );
+    // The code is far past its 30 minutes, but the prompt opened while it held, and the
+    // owner answers within 24 hours of that.
+    age_code(
+        &model,
+        &run,
+        5 * 60 * MINUTE_MS,
+        5 * 60 * MINUTE_MS - MINUTE_MS,
+    );
+    let output = model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Approve plan"),
+    );
+    let context = hook_context(&output);
+    assert!(
+        context.contains("signed the owner's plan approval"),
+        "{context}"
+    );
+    // A signed approval needs no message for the person.
+    assert!(!output.contains("systemMessage"), "{output}");
+    assert_eq!(plan_approved(&model, &run).len(), 1);
+}
+
+#[test]
+fn an_expired_prompt_tells_the_owner_and_the_agent_asks_again_at_once() {
+    let (mut model, run, reply) = prompt_approval_model(
+        "prompt-approval-expired",
+        json!({"promptApproval":"allowed"}),
+    );
+    let questions = reply["nativeQuestion"]["args"]["questions"].clone();
+    model.hook("pre-tool-use", &pre_tool_use("call-1", &questions));
+    // The owner answers more than 24 hours after the prompt opened.
+    age_code(
+        &model,
+        &run,
+        25 * 60 * MINUTE_MS,
+        25 * 60 * MINUTE_MS - MINUTE_MS,
+    );
+    for answer in ["Approve plan", "Stop the run"] {
+        let output = model.hook(
+            "post-tool-use",
+            &post_tool_use("call-1", &questions, answer),
+        );
+        assert_told_and_asked_again(&output, "The approval prompt expired");
+    }
+    assert!(plan_approved(&model, &run).is_empty());
+    assert_eq!(run_state(&model, &run)["status"], "open");
+    // The next packet says why and carries a new code. Only its prompt signs.
+    let reply = model.one(Call::send("next"));
+    let ask = &reply["nativeQuestion"];
+    assert!(
+        ask["refused"]
+            .as_str()
+            .unwrap()
+            .contains("The approval prompt expired"),
+        "{reply}"
+    );
+    let fresh = ask["args"]["questions"].clone();
+    assert_ne!(fresh, questions, "{reply}");
+    let output = model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Approve plan"),
+    );
+    assert_told_and_asked_again(&output, "not the core's approval prompt");
+    model.hook("pre-tool-use", &pre_tool_use("call-2", &fresh));
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-2", &fresh, "Approve plan"),
+    ));
+    assert!(
+        context.contains("signed the owner's plan approval"),
+        "{context}"
+    );
+    assert_eq!(plan_approved(&model, &run).len(), 1);
+}
+
+#[test]
+fn a_restart_while_the_prompt_is_open_tells_the_owner_and_only_the_new_prompt_signs() {
+    let (mut model, run, reply) = prompt_approval_model(
+        "prompt-approval-restart",
+        json!({"promptApproval":"allowed"}),
+    );
+    let questions = reply["nativeQuestion"]["args"]["questions"].clone();
+    model.hook("pre-tool-use", &pre_tool_use("call-1", &questions));
+    // The worker restarts while the prompt is open. The agent calls next and asks again
+    // with the same code, under a new call id.
+    let reply = model.one(Call::send("next"));
+    assert_eq!(reply["nativeQuestion"]["args"]["questions"], questions);
+    model.hook("pre-tool-use", &pre_tool_use("call-2", &questions));
+    // The owner answers the prompt from before the restart. It signs nothing, and the
+    // owner reads why.
+    let output = model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Approve plan"),
+    );
+    assert_told_and_asked_again(&output, "the worker restarted, while the prompt was open");
+    assert!(plan_approved(&model, &run).is_empty());
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-2", &questions, "Approve plan"),
+    ));
+    assert!(
+        context.contains("signed the owner's plan approval"),
+        "{context}"
+    );
+    assert_eq!(plan_approved(&model, &run).len(), 1);
+}
+
+#[test]
+fn a_restart_after_the_code_expired_draws_a_new_code_and_the_old_prompt_signs_nothing() {
+    let (mut model, run, reply) = prompt_approval_model(
+        "prompt-approval-restart-late",
+        json!({"promptApproval":"allowed"}),
+    );
+    let questions = reply["nativeQuestion"]["args"]["questions"].clone();
+    model.hook("pre-tool-use", &pre_tool_use("call-1", &questions));
+    // The worker restarts 40 minutes later. The code no longer holds for a new prompt,
+    // so the next packet draws a new one.
+    age_code(&model, &run, 40 * MINUTE_MS, 39 * MINUTE_MS);
+    let reply = model.one(Call::send("next"));
+    let fresh = reply["nativeQuestion"]["args"]["questions"].clone();
+    assert_ne!(fresh, questions, "{reply}");
+    // The old prompt never signs, and the owner reads why.
+    let output = model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Approve plan"),
+    );
+    assert_told_and_asked_again(&output, "not the core's approval prompt");
+    // A replay of the old call id with the new prompt was never recorded either.
+    let output = model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &fresh, "Approve plan"),
+    );
+    assert_told_and_asked_again(&output, "did not record this prompt");
+    assert!(plan_approved(&model, &run).is_empty());
+    model.hook("pre-tool-use", &pre_tool_use("call-2", &fresh));
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-2", &fresh, "Approve plan"),
+    ));
+    assert!(
+        context.contains("signed the owner's plan approval"),
+        "{context}"
+    );
+    assert_eq!(plan_approved(&model, &run).len(), 1);
+}
+
 #[test]
 fn the_owner_stops_the_run_from_the_prompt_only_for_the_recorded_prompt() {
     let (mut model, run, reply) =

@@ -40,13 +40,14 @@ impl Engine {
     /// the agent asked them, `shown` as the tool returned them, and `answers` keyed by
     /// question text. Returns the text for the agent, or `None` when no open run with
     /// the capability belongs to the session.
-    pub fn native_answers(&self, session: &str, completed: &Value) -> Option<String> {
+    pub fn native_answers(&self, session: &str, completed: &Value) -> Option<ask::HookText> {
         let repo = crate::git::discover(self.cwd()).ok()?;
         let st = state::find_open_run_of(&repo.common_dir, session)?;
         if self.eval.is_some() || !ask::reported(&st) {
             return None;
         }
-        // An approval prompt signs or refuses on its own path.
+        // An approval prompt signs or refuses on its own path. It also tells the person
+        // when their answer acted on nothing.
         if crate::prompt_approval::is_approval_prompt(&completed["questions"]) {
             return Some(crate::prompt_approval::complete(
                 &repo, &st, session, completed,
@@ -54,10 +55,23 @@ impl Engine {
         }
         // So does a re-freeze prompt.
         if crate::prompt_refreeze::is_refreeze_prompt(&completed["questions"]) {
-            return Some(crate::prompt_refreeze::complete(
+            return Some(ask::HookText::agent(crate::prompt_refreeze::complete(
                 &repo, &st, session, completed,
-            ));
+            )));
         }
+        self.question_answers(&repo, &st, session, completed)
+            .map(ask::HookText::agent)
+    }
+
+    /// Binds the answers of a prompt of open owner questions, as [`Self::native_answers`].
+    fn question_answers(
+        &self,
+        repo: &crate::git::Repo,
+        st: &RunState,
+        session: &str,
+        completed: &Value,
+    ) -> Option<String> {
+        let (repo, st) = (repo.clone(), st.clone());
         let dir = state::run_dir(&repo.common_dir, &st.run);
         let step = state::step_id(&dir, st.open).unwrap_or_default();
         let waiting: Vec<String> = ask::plan(&st, &step, &ask::away_off)

@@ -1623,18 +1623,20 @@ fn hook_stdio(
     // Only this hook path reaches the prompt answers; no op of `handle` does.
     let mut prompt_answers = |session: &str, completed: &Value| match &engine {
         // The PreToolUse hook reports a question call that the guard let through.
-        Ok(engine) if completed["phase"] == "allowed" => engine.native_prompt_allowed(
-            session,
-            completed["id"].as_str().unwrap_or_default(),
-            &completed["questions"],
-        ),
+        Ok(engine) if completed["phase"] == "allowed" => engine
+            .native_prompt_allowed(
+                session,
+                completed["id"].as_str().unwrap_or_default(),
+                &completed["questions"],
+            )
+            .map(crate::native_question::HookText::person),
         // A failed core shows the person nothing before the call; the guard decided it.
         Err(_) if completed["phase"] == "allowed" => None,
         Ok(engine) => engine.native_answers(session, completed),
-        Err(error) => Some(format!(
+        Err(error) => Some(crate::native_question::HookText::agent(format!(
             "The core cannot read this prompt: {} {}",
             error.message, error.next
-        )),
+        ))),
     };
     let output = crate::claude_code::hook_with_learnings(
         event,

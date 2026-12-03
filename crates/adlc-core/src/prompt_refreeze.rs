@@ -270,6 +270,7 @@ pub fn record_allowed(repo: &Repo, session: &str, call: &str, questions: &Value)
         call: call.to_string(),
         session: session.to_string(),
         prompt: prompt_digest(questions),
+        at: crate::engine::now_millis(),
     });
     write(&dir, &code).ok()?;
     Some(message(&pending, &code.code))

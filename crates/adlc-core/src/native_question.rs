@@ -138,6 +138,33 @@ pub fn plan(
     (asked, chat)
 }
 
+/// What a hook shows after a native question prompt. The adapter forwards each text to
+/// its harness: under Claude Code, `agent` is the hook's `additionalContext` and `person`
+/// is its `systemMessage`, which the client shows to the person.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HookText {
+    pub agent: Option<String>,
+    pub person: Option<String>,
+}
+
+impl HookText {
+    /// Text for the agent only.
+    pub fn agent(text: impl Into<String>) -> Self {
+        HookText {
+            agent: Some(text.into()),
+            person: None,
+        }
+    }
+
+    /// Text for the person only.
+    pub fn person(text: impl Into<String>) -> Self {
+        HookText {
+            agent: None,
+            person: Some(text.into()),
+        }
+    }
+}
+
 /// Why the hook last bound nothing, while a question that it names is still open.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Refused {
