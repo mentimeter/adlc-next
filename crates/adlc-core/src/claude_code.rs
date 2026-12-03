@@ -2,6 +2,7 @@
 //! object on stdin (contract 7.3 and 8). The core maps the event to its own requests and
 //! prints Claude Code's hook output. The adapter files only install the hooks.
 
+use crate::native_question::HookText;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::Path;
@@ -622,7 +623,8 @@ pub fn hook(
 
 /// Handles one hook as [`hook`] does. A completed `AskUserQuestion` call goes to
 /// `prompt_answers` with the session and the harness-neutral completed prompt
-/// (`tool`, `questions`, `shown`, `answers`); it returns the text for the agent.
+/// (`tool`, `questions`, `shown`, `answers`); it returns the text for the agent and the
+/// text for the person.
 /// A valid `session-start` also calls `learnings` once and
 /// adds the summary it gives to the context. `None` adds nothing. The summary never changes
 /// the exit code, so it can never block the session start.
@@ -630,7 +632,7 @@ pub fn hook_with_learnings(
     event: &str,
     stdin: &str,
     handle: &mut dyn FnMut(&Value) -> Value,
-    prompt_answers: &mut dyn FnMut(&str, &Value) -> Option<String>,
+    prompt_answers: &mut dyn FnMut(&str, &Value) -> Option<HookText>,
     env_file: Option<&mut dyn EnvFile>,
     learnings: &mut dyn FnMut() -> Option<String>,
 ) -> HookOutput {
@@ -812,7 +814,7 @@ fn pre_tool_use(
     session: String,
     parent: Option<String>,
     handle: &mut dyn FnMut(&Value) -> Value,
-    prompt_answers: &mut dyn FnMut(&str, &Value) -> Option<String>,
+    prompt_answers: &mut dyn FnMut(&str, &Value) -> Option<HookText>,
 ) -> HookOutput {
     let (tool, args) = match guard_call(input) {
         Ok(call) => call,
@@ -841,6 +843,7 @@ fn pre_tool_use(
                         "questions": input["tool_input"]["questions"],
                     }),
                 )
+                .and_then(|text| text.person)
             {
                 // Claude Code shows a hook's system message to the person. The core writes
                 // it, so the person reads the core's plan beside the approval prompt. It
@@ -872,7 +875,7 @@ fn refusal_text<'a>(reply: &'a Value, field: &str) -> Option<&'a str> {
 fn post_tool_use(
     input: &Value,
     session: &str,
-    prompt_answers: &mut dyn FnMut(&str, &Value) -> Option<String>,
+    prompt_answers: &mut dyn FnMut(&str, &Value) -> Option<HookText>,
 ) -> HookOutput {
     if input["tool_name"].as_str() != Some(POST_TOOL_MATCHER) {
         return HookOutput::silent();
@@ -886,13 +889,25 @@ fn post_tool_use(
         "shown": input["tool_response"]["questions"],
         "answers": input["tool_response"]["answers"],
     });
-    match prompt_answers(session, &completed) {
-        Some(text) => HookOutput::print(json!({"hookSpecificOutput":{
-            "hookEventName":"PostToolUse",
-            "additionalContext":text,
-        }})),
-        None => HookOutput::silent(),
+    let Some(text) = prompt_answers(session, &completed) else {
+        return HookOutput::silent();
+    };
+    let mut output = serde_json::Map::new();
+    // Claude Code shows a hook's system message to the person, so a prompt whose answer
+    // acted on nothing is never silent for the person who answered it.
+    if let Some(person) = text.person {
+        output.insert("systemMessage".into(), json!(person));
     }
+    if let Some(agent) = text.agent {
+        output.insert(
+            "hookSpecificOutput".into(),
+            json!({"hookEventName":"PostToolUse","additionalContext":agent}),
+        );
+    }
+    if output.is_empty() {
+        return HookOutput::silent();
+    }
+    HookOutput::print(Value::Object(output))
 }
 
 fn stop(input: &Value, session: String, handle: &mut dyn FnMut(&Value) -> Value) -> HookOutput {
@@ -1626,7 +1641,7 @@ mod tests {
             &mut |_| panic!("no core op"),
             &mut |session, hook_input| {
                 seen.push((session.to_string(), hook_input.clone()));
-                Some("Recorded.".into())
+                Some(HookText::agent("Recorded."))
             },
             None,
             &mut || None,
@@ -1676,6 +1691,39 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_that_acted_on_nothing_tells_the_person_and_the_agent() {
+        let input = json!({"session_id":"s-1","hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
+            "tool_use_id":"call-1","tool_input":{"questions":[]},"tool_response":{"questions":[],"answers":{}}});
+        let post = |text: HookText| {
+            hook_with_learnings(
+                "post-tool-use",
+                &input.to_string(),
+                &mut |_| panic!("no core op"),
+                &mut |_, _| Some(text.clone()),
+                None,
+                &mut || None,
+            )
+        };
+        let output = post(HookText {
+            agent: Some("Ask again now.".into()),
+            person: Some("adlc-next: your answer did nothing.".into()),
+        });
+        assert_eq!(output.code, 0);
+        assert_eq!(
+            stdout(&output),
+            json!({"systemMessage":"adlc-next: your answer did nothing.",
+                "hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"Ask again now."}})
+        );
+        // A text for the person alone still reaches the person.
+        let output = post(HookText::person("adlc-next: your answer did nothing."));
+        assert_eq!(
+            stdout(&output),
+            json!({"systemMessage":"adlc-next: your answer did nothing."})
+        );
+        assert_eq!(post(HookText::default()), HookOutput::silent());
+    }
+
+    #[test]
     fn an_allowed_question_call_shows_the_core_message_and_a_denied_one_records_nothing() {
         let input = json!({"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"AskUserQuestion",
             "tool_use_id":"call-1","tool_input":{"questions":[]}});
@@ -1686,7 +1734,7 @@ mod tests {
             &mut |_| json!({"ok":true,"decision":"allow"}),
             &mut |_, completed| {
                 seen.push(completed.clone());
-                Some("adlc-next: the plan.".into())
+                Some(HookText::person("adlc-next: the plan."))
             },
             None,
             &mut || None,

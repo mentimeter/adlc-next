@@ -9357,12 +9357,16 @@ folder. Only the core writes it.
 | `base` | The run's trusted base commit when the core drew the code |
 | `issued` | When the core drew it, in Unix milliseconds |
 | `used` | Whether a signature used it |
-| `allowed` | The prompt that the guard let through: the tool call's id, the session, and the SHA-256 of the prompt's questions |
+| `allowed` | The prompt that the guard let through: the tool call's id, the session, the SHA-256 of the prompt's questions, and `at`, when the hook recorded it in Unix milliseconds |
 | `refused` | Why the last approval prompt signed nothing |
 
 - The core draws a new code when the packet is built and no code holds. A code holds for its question, digest and
   base, while it is unused, for 30 minutes. A move onto a newer base (`rebase`, §7.2) voids it.
-- The agent can read the code. It is not a secret. It binds one prompt to one plan, one use and a short time.
+- A prompt must open while its code holds. The person then has 24 hours from `at` to answer it, so a long owner wait
+  does not expire the prompt. A new prompt still needs a code that holds. A packet built after the code's 30 minutes
+  draws a new code, which voids a prompt that is still open.
+- The agent can read the code. It is not a secret. It binds one prompt to one plan, one use and a short time to open
+  the prompt.
 
 **The prompt.** The packet's `nativeQuestion` carries the approval prompt (§7.2). The client shows its question as a
 headline, so the question is short. Its one entry has:
@@ -9392,10 +9396,12 @@ lock:
 - The trusted base still allows prompt approvals, and the session holds the run.
 - The tool's result holds the questions that the agent asked. This only repeats the input. The answers that Claude
   Code's prompt fills are what shows that the prompt ran.
-- The code is unused, is for the open approval question, the current plan digest and the current run base, and is
-  less than 30 minutes old.
+- The code is unused, and is for the open approval question, the current plan digest and the current run base.
 - The questions are exactly the core's approval prompt with that code.
-- `allowed` holds the same call id, the same session and the same questions.
+- `allowed` holds the same call id, the same session and the same questions. A prompt from before the agent asked
+  again, such as after a worker restart, fails this check.
+- `allowed.at` is from `issued` until before 30 minutes after it, and the answer came less than 24 hours after
+  `allowed.at`. Otherwise the prompt expired.
 - The answer is exactly `Approve plan` or `Stop the run`.
 
 **Stop.** For `Stop the run`, the core rechecks the same binding under the run lock, marks the code used, and stops the
@@ -9409,6 +9415,10 @@ and `Adlc-Approval-Source: prompt`. The run log entry `plan-approved` has `sourc
   reply to the owner's words.
 - Any failed check signs nothing. The core keeps the reason in `refused`, and the next packet shows it as
   `nativeQuestion.refused`. A failed signature also used the code up, so the next packet carries a new code.
+- A failed check, a failed signature or a failed stop is never silent for the person. The hook's `systemMessage`
+  starts `adlc-next: your answer in this plan approval prompt did nothing.`, gives the reason, and says that the agent
+  asks again with a new prompt. The text for the agent says that the answer did not count, and tells it to ask the
+  owner again now, without waiting for a chat reply.
 - The approval publishes to the run's own namespace, the branch mirror included (§9.1). When origin refuses the push,
   the approval stays signed and recorded, and the approval question is closed. The hook's text says that it is signed
   but not published, and asks the agent to call `done`. The next packets say the same and offer no new prompt. `done`
@@ -9444,6 +9454,10 @@ and `Adlc-Approval-Source: prompt`. The run log entry `plan-approved` has `sourc
 The planning [tests](../crates/adlc-core/tests/planning.rs)
 `a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fresh_code`,
 `a_stale_code_or_a_code_for_another_plan_or_base_signs_nothing`,
+`an_owner_who_answers_hours_after_the_prompt_opened_still_signs`,
+`an_expired_prompt_tells_the_owner_and_the_agent_asks_again_at_once`,
+`a_restart_while_the_prompt_is_open_tells_the_owner_and_only_the_new_prompt_signs`,
+`a_restart_after_the_code_expired_draws_a_new_code_and_the_old_prompt_signs_nothing`,
 `the_owner_stops_the_run_from_the_prompt_only_for_the_recorded_prompt` and
 `without_the_opt_in_the_prompt_only_notifies_and_never_signs` cover these rules.
 

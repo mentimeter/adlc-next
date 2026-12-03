@@ -7,8 +7,13 @@
 //! hold for one plan, one use and a short time. The `PreToolUse` hook records the
 //! exact prompt that the guard let through, and the `PostToolUse` hook signs only for
 //! that prompt, with the person's `Approve plan` from the tool's result.
+//!
+//! A code must open its prompt within [`LIFETIME_MS`] of being drawn. The person then
+//! has [`ANSWER_WINDOW_MS`] from the moment that the prompt opened, so a normal owner
+//! wait does not expire the prompt. A prompt that signs nothing tells the person in the
+//! hook's own message, and tells the agent to ask again at once.
 use crate::git::Repo;
-use crate::native_question as ask;
+use crate::native_question::{self as ask, HookText};
 use crate::refusal::Refusal;
 use crate::state::{self, RunState, RunStatus};
 use adlc_ticket::approval::Covered;
@@ -23,8 +28,10 @@ pub const HEADER: &str = "Approve plan";
 pub const APPROVE: &str = "Approve plan";
 pub const CHANGE: &str = "Change the plan";
 pub const STOP: &str = "Stop the run";
-/// How long a code holds after the core draws it.
+/// How long a code holds after the core draws it: the prompt must open in this time.
 pub const LIFETIME_MS: u64 = 30 * 60 * 1000;
+/// How long the person has to answer a prompt after the `PreToolUse` hook recorded it.
+pub const ANSWER_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// The prompt that the `PreToolUse` hook let through.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34,6 +41,28 @@ pub struct Allowed {
     pub session: String,
     /// The SHA-256 of the prompt's questions, as JSON.
     pub prompt: String,
+    /// When the hook recorded the prompt, in Unix milliseconds. A record without it
+    /// never signs.
+    #[serde(default)]
+    pub at: u64,
+}
+
+impl Allowed {
+    /// Whether the person can still answer this prompt of `code` at `now`: the prompt
+    /// opened while the code held, and less than [`ANSWER_WINDOW_MS`] ago.
+    pub fn answerable(&self, issued: u64, now: u64) -> Result<(), String> {
+        if self.at < issued || self.at >= issued.saturating_add(LIFETIME_MS) {
+            return Err(
+                "The approval prompt expired: its code was older than 30 minutes when the prompt opened.".into(),
+            );
+        }
+        if now >= self.at.saturating_add(ANSWER_WINDOW_MS) {
+            return Err(
+                "The approval prompt expired: the answer came more than 24 hours after the prompt opened.".into(),
+            );
+        }
+        Ok(())
+    }
 }
 
 /// One code: for one approval question, one plan digest and one use.
@@ -261,6 +290,7 @@ pub fn record_allowed(repo: &Repo, session: &str, call: &str, questions: &Value)
         call: call.to_string(),
         session: session.to_string(),
         prompt: prompt_digest(questions),
+        at: now,
     });
     write(&dir, &code).ok()?;
     plan_message(repo, &st, &covered, &code.code)
@@ -310,9 +340,6 @@ fn check(
     if base.is_empty() || code.base != base {
         return Err("The approval code is for another run base: the run moved onto a newer base after the core drew it.".into());
     }
-    if now >= code.issued.saturating_add(LIFETIME_MS) {
-        return Err("The approval code is older than 30 minutes.".into());
-    }
     if entry(repo, st, covered, &code.code).map(|entry| json!([entry])) != Some(questions.clone()) {
         return Err("The prompt is not the core's approval prompt for the open plan.".into());
     }
@@ -324,10 +351,10 @@ fn check(
         || allowed.prompt != prompt_digest(questions)
     {
         return Err(
-            "The prompt is not the one that the adlc-next PreToolUse hook let through.".into(),
+            "The prompt is not the one that the adlc-next PreToolUse hook let through. This happens when the agent asked again, or the worker restarted, while the prompt was open.".into(),
         );
     }
-    Ok(())
+    allowed.answerable(code.issued, now)
 }
 
 /// Keeps the reason for the next packet.
@@ -377,7 +404,7 @@ impl crate::approve::Confirm for PromptConfirm<'_> {
 }
 
 /// Stops the run for the owner's `Stop the run`, under the same binding as an approval.
-fn stop(repo: &Repo, st: &RunState, session: &str, completed: &Value) -> String {
+fn stop(repo: &Repo, st: &RunState, session: &str, completed: &Value) -> HookText {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let code = read(&dir).map(|code| code.code).unwrap_or_default();
     let mut bound = |current: &RunState| -> Result<(), Refusal> {
@@ -414,30 +441,62 @@ fn stop(repo: &Repo, st: &RunState, session: &str, completed: &Value) -> String 
             check: &mut bound,
         },
     ) {
-        Ok(_) => "adlc-next stopped the run for the owner from this prompt. Its work stays on the branch. Tell the owner that the run is stopped, and do nothing more for it.".into(),
+        Ok(_) => HookText::agent(
+            "adlc-next stopped the run for the owner from this prompt. Its work stays on the branch. Tell the owner that the run is stopped, and do nothing more for it.",
+        ),
         Err(refusal) => {
             remember_refusal(repo, st, &refusal.message);
-            format!(
-                "adlc-next did not stop the run from this prompt: {} {}",
-                refusal.message, refusal.next
-            )
+            HookText {
+                agent: Some(format!(
+                    "adlc-next did not stop the run from this prompt: {} {}",
+                    refusal.message, refusal.next
+                )),
+                person: Some(owner_refusal(&refusal.message)),
+            }
         }
     }
 }
 
-const AGAIN: &str = "Call next, show the approval request, and call the tool with the packet's nativeQuestion.args exactly.";
+const AGAIN: &str = "Ask the owner again now, without waiting for a chat reply: call next, show the approval request, and call the tool with the packet's nativeQuestion.args exactly.";
+
+/// The hook's message to the person when their answer in an approval prompt acted on
+/// nothing. The core writes it, so the agent cannot hide it.
+fn owner_refusal(reason: &str) -> String {
+    // As in the plan message, control characters could hide or rewrite what the person reads.
+    let reason: String = reason.chars().filter(|c| !c.is_control()).collect();
+    format!(
+        "adlc-next: your answer in this plan approval prompt did nothing. {reason} The agent asks you again with a new prompt now. Answer that one."
+    )
+}
+
+/// The texts for a prompt that acted on nothing for `reason`: the agent asks again at
+/// once, and the person reads why their answer did not count.
+fn refused(reason: &str) -> HookText {
+    HookText {
+        agent: Some(format!(
+            "adlc-next signed nothing from this prompt: {reason} The owner's answer did not count, and the hook told the owner so. {AGAIN}"
+        )),
+        person: Some(owner_refusal(reason)),
+    }
+}
 
 /// Handles one completed approval prompt of `session`: signs the plan approval for the
-/// person's `Approve plan`, or says why it signed nothing. Returns the text for the agent.
-pub fn complete(repo: &Repo, st: &RunState, session: &str, completed: &Value) -> String {
+/// person's `Approve plan`, or says why it signed nothing. Returns the text for the agent
+/// and, when the person's answer acted on nothing, the text for the person.
+pub fn complete(repo: &Repo, st: &RunState, session: &str, completed: &Value) -> HookText {
     let Some((covered, id)) = open(repo, st) else {
-        return format!(
-            "adlc-next signed nothing from this prompt: the run has no open plan approval. {AGAIN}"
-        );
+        return HookText {
+            agent: Some(format!(
+                "adlc-next signed nothing from this prompt: the run has no open plan approval. {AGAIN}"
+            )),
+            person: Some(
+                "adlc-next: your answer in this plan approval prompt did nothing. The run has no open plan approval.".into(),
+            ),
+        };
     };
     if let Err(reason) = check(repo, st, session, completed, &covered, &id) {
         remember_refusal(repo, st, &reason);
-        return format!("adlc-next signed nothing from this prompt: {reason} {AGAIN}");
+        return refused(&reason);
     }
     let text = completed["questions"][0]["question"]
         .as_str()
@@ -446,16 +505,20 @@ pub fn complete(repo: &Repo, st: &RunState, session: &str, completed: &Value) ->
         Some(APPROVE) => {}
         Some(STOP) => return stop(repo, st, session, completed),
         Some(CHANGE) => {
-            return "adlc-next signed nothing: the owner asked to change the plan. Ask what to change and use the change flow.".into();
-        }
-        Some(other) if !other.trim().is_empty() => {
-            return format!(
-                "adlc-next signed nothing: only the options `{APPROVE}` and `{STOP}` act. The owner wrote: {}. Reply to what they wrote; if they asked for a change, use the change flow. {AGAIN}",
-                crate::approve::relay_words(other)
+            return HookText::agent(
+                "adlc-next signed nothing: the owner asked to change the plan. Ask what to change and use the change flow.",
             );
         }
+        Some(other) if !other.trim().is_empty() => {
+            return HookText::agent(format!(
+                "adlc-next signed nothing: only the options `{APPROVE}` and `{STOP}` act. The owner wrote: {}. Reply to what they wrote; if they asked for a change, use the change flow. {AGAIN}",
+                crate::approve::relay_words(other)
+            ));
+        }
         _ => {
-            return format!("adlc-next signed nothing: the prompt holds no answer. {AGAIN}");
+            return HookText::agent(format!(
+                "adlc-next signed nothing: the prompt holds no answer. {AGAIN}"
+            ));
         }
     }
     let mut confirm = PromptConfirm {
@@ -475,26 +538,29 @@ pub fn complete(repo: &Repo, st: &RunState, session: &str, completed: &Value) ->
         Ok(crate::approve::Signed {
             commit,
             unpublished: None,
-        }) => format!(
+        }) => HookText::agent(format!(
             "adlc-next signed the owner's plan approval from this prompt in {}. Do not call approve. Call done.",
             &commit[..commit.len().min(12)]
-        ),
+        )),
         // The approval stands; only its push failed. done publishes it again.
         Ok(crate::approve::Signed {
             commit,
             unpublished: Some(refusal),
-        }) => format!(
+        }) => HookText::agent(format!(
             "adlc-next signed the owner's plan approval from this prompt in {} and recorded it, but publishing it failed: {} Do not ask the owner again and do not call approve. Call done: done publishes the approval again through the run's own publication route.",
             &commit[..commit.len().min(12)],
             refusal.message
-        ),
+        )),
         // Signing itself failed. The code is spent, so the next packet offers a new prompt.
         Err(refusal) => {
             remember_refusal(repo, st, &refusal.message);
-            format!(
-                "adlc-next signed nothing from this prompt: {} {}",
-                refusal.message, refusal.next
-            )
+            HookText {
+                agent: Some(format!(
+                    "adlc-next signed nothing from this prompt: {} {}",
+                    refusal.message, refusal.next
+                )),
+                person: Some(owner_refusal(&refusal.message)),
+            }
         }
     }
 }
@@ -535,6 +601,41 @@ mod tests {
         assert!(!code.holds("approval-aaaaaaaaaaaa", "sha256:x", "", 1_000));
         let used = Code { used: true, ..code };
         assert!(!used.holds("approval-aaaaaaaaaaaa", "sha256:x", "b1", 1_000));
+    }
+
+    #[test]
+    fn a_prompt_opened_while_its_code_held_can_be_answered_for_24_hours() {
+        let opened = |at| Allowed {
+            call: "call-1".into(),
+            session: "s-1".into(),
+            prompt: "sha256:p".into(),
+            at,
+        };
+        let issued = 1_000;
+        // A long owner wait after the prompt opened still counts.
+        let prompt = opened(issued + LIFETIME_MS - 1);
+        assert!(prompt.answerable(issued, issued + 5 * LIFETIME_MS).is_ok());
+        assert!(
+            prompt
+                .answerable(issued, issued + LIFETIME_MS - 1 + ANSWER_WINDOW_MS - 1)
+                .is_ok()
+        );
+        let late = prompt
+            .answerable(issued, issued + LIFETIME_MS - 1 + ANSWER_WINDOW_MS)
+            .unwrap_err();
+        assert!(late.starts_with("The approval prompt expired"), "{late}");
+        // A prompt that opened after the code's 30 minutes, or before it was drawn, or a
+        // record without its time, never counts.
+        for at in [issued + LIFETIME_MS, issued - 1, 0] {
+            let reason = opened(at)
+                .answerable(issued, issued + LIFETIME_MS)
+                .unwrap_err();
+            assert!(reason.contains("older than 30 minutes"), "{at}: {reason}");
+        }
+        const { assert!(ANSWER_WINDOW_MS > LIFETIME_MS) };
+        let message = owner_refusal("Bad\u{1b}[2J reason.");
+        assert!(message.contains("Bad[2J reason."), "{message}");
+        assert!(!message.chars().any(char::is_control), "{message}");
     }
 
     #[test]
