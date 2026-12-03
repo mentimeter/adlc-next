@@ -94,6 +94,9 @@ fn contract_states_when_send_message_resumes_the_run_s_subagent() {
             "`prompt_answers_let_the_agent_resume_its_own_planner_before_next`",
             "The message text still passes the scan of \"Signing actions in messages\".",
             "Their context field `ownAgents` lists the agent ids that the core would find.",
+            "Its reason starts with ``SendMessage cannot resume `<to>` here:`` and names the first rule that fails",
+            "They also pin the resume with a raw agent id and a `summary`, and the denial that says why.",
+            "`the_plan_step_planner_resumes_at_questions_in_the_dogfood_order`",
         ],
     );
 }

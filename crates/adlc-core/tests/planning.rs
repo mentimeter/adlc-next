@@ -4523,3 +4523,107 @@ fn signed_approval_nudge(model: &mut Model, packet: &Value) -> String {
     );
     reply["nudge"].as_str().unwrap().to_owned()
 }
+
+/// Dogfood run D1k's order, through Claude Code's hooks: the planner runs at `plan`, the
+/// owner answers in the native prompt, the agent calls `next` and loads `SendMessage`, then
+/// resumes the plan-step planner by its raw agent id with a summary.
+#[test]
+fn the_plan_step_planner_resumes_at_questions_in_the_dogfood_order() {
+    let session = "0b5e7c2d-1f3a-4e6b-9c8d-7a6f5e4d3c2b";
+    let planner = "a3c9e1f07b2d4a685";
+    let mut model = Model::builtin("resume-dogfood-order").with_personal_settings();
+    model.replay(vec![Call::Restart {
+        session: session.into(),
+    }]);
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":{"nativeQuestion":true}}),
+    ));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let pre = |model: &Model, agent: Option<&str>, tool: &str, input: Value| {
+        let mut hook = json!({"session_id":session,"hook_event_name":"PreToolUse",
+            "tool_name":tool,"tool_input":input,"tool_use_id":"toolu_1"});
+        if let Some(agent) = agent {
+            hook["agent_id"] = json!(agent);
+            hook["agent_type"] = json!("general-purpose");
+        }
+        model.hook("pre-tool-use", &hook)
+    };
+    // At plan: the agent starts the planner, which reads and hands back.
+    let dispatch = json!({"description":"plan · planner","prompt":"Write the plan.","subagent_type":"general-purpose"});
+    assert_eq!(pre(&model, None, "Agent", dispatch), "");
+    assert_eq!(
+        pre(
+            &model,
+            Some(planner),
+            "Read",
+            json!({"file_path":"README.md"})
+        ),
+        ""
+    );
+    pre(
+        &model,
+        Some(planner),
+        "SubagentHandback",
+        json!({"message":"Plan written."}),
+    );
+    valid_files(&mut model, &run);
+    write(
+        &mut model,
+        &run,
+        "questions.json",
+        &two_formats().to_string(),
+    );
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "questions", "{reply}");
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    let asked = reply["nativeQuestion"]["args"]["questions"].clone();
+    let resume = json!({"to":planner,"summary":"questions step: link D1 answer",
+        "message":"Questions step for this run: the owner answered D1 with option 2. The core recorded the answer in questions.json; preserve answers exactly. Link the answer in ticket.json `decisions` to the spec section above --- that it changed (or noChange:true, specSection:null). Keep the single-line `Unchanged:` entries in the Test plan. Return without committing or calling done."});
+    // While the run waits for the owner, the denial says why.
+    let waiting = pre(&model, None, "SendMessage", resume.clone());
+    assert!(waiting.contains("\"deny\""), "{waiting}");
+    assert!(waiting.contains("waits for the owner"), "{waiting}");
+    // The owner answers in Claude Code's own prompt.
+    assert_eq!(
+        pre(
+            &model,
+            None,
+            "AskUserQuestion",
+            json!({"questions":asked.clone()})
+        ),
+        ""
+    );
+    let mut answered = completed_prompt(
+        &asked,
+        json!({"Which format?":"TSV","Add a header row?":"No header row"}),
+    );
+    answered["session_id"] = json!(session);
+    let context = hook_context(&model.hook("post-tool-use", &answered));
+    assert!(context.contains("Call next."), "{context}");
+    let packet = model.one(Call::send("next"));
+    assert_eq!(packet["step"], "questions", "{packet}");
+    assert_eq!(packet["waitingFor"], "agent", "{packet}");
+    assert_eq!(packet["dispatch"]["role"], "planner", "{packet}");
+    assert_eq!(
+        pre(
+            &model,
+            None,
+            "ToolSearch",
+            json!({"query":"select:SendMessage","max_results":5})
+        ),
+        ""
+    );
+    // The resume of the plan-step planner is allowed.
+    assert_eq!(pre(&model, None, "SendMessage", resume.clone()), "");
+    // An agent that this session never started stays denied, and the denial says why.
+    let mut other = resume;
+    other["to"] = json!("a0000000000000001");
+    let denied = pre(&model, None, "SendMessage", other);
+    assert!(denied.contains("\"deny\""), "{denied}");
+    assert!(
+        denied.contains("SendMessage cannot resume `a0000000000000001` here"),
+        "{denied}"
+    );
+    assert!(denied.contains("no tool call from this agent"), "{denied}");
+}

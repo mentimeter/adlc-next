@@ -91,8 +91,8 @@ pub(crate) struct Hints {
 
 /// The names to search for, in the order the spec first names them.
 ///
-/// Each one comes from an inline code span of one token outside a fenced block and
-/// outside `Check N:` lines:
+/// Each one comes from an inline code span of one token outside a fenced block, outside
+/// `Check N:` lines and outside `Unchanged:` lines, which name kept tests:
 /// - A path or file name gives its file stem. A path that is a test file gives nothing.
 /// - A flag such as `--legacy-rows` gives the name without its leading dashes.
 /// - A qualified symbol such as `rows::Writer` gives its last part.
@@ -104,6 +104,30 @@ pub(crate) struct Hints {
 pub(crate) fn terms(spec: &str, is_test: &dyn Fn(&str) -> bool) -> (Vec<String>, bool) {
     let mut terms: Vec<String> = Vec::new();
     let mut truncated = false;
+    for line in span_lines(spec) {
+        if is_check_line(line) || line.contains("Unchanged:") {
+            continue;
+        }
+        for span in line.split('`').skip(1).step_by(2) {
+            let Some(term) = term(span, is_test) else {
+                continue;
+            };
+            if terms.contains(&term) {
+                continue;
+            }
+            if terms.len() == MAX_TERMS {
+                truncated = true;
+                continue;
+            }
+            terms.push(term);
+        }
+    }
+    (terms, truncated)
+}
+
+/// The lines of `spec` outside fenced blocks, without leading whitespace.
+fn span_lines(spec: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
     let mut fence: Option<&str> = None;
     for line in spec.lines() {
         let trimmed = line.trim_start();
@@ -121,24 +145,9 @@ pub(crate) fn terms(spec: &str, is_test: &dyn Fn(&str) -> bool) -> (Vec<String>,
             fence = Some("~~~");
             continue;
         }
-        if is_check_line(trimmed) {
-            continue;
-        }
-        for span in trimmed.split('`').skip(1).step_by(2) {
-            let Some(term) = term(span, is_test) else {
-                continue;
-            };
-            if terms.contains(&term) {
-                continue;
-            }
-            if terms.len() == MAX_TERMS {
-                truncated = true;
-                continue;
-            }
-            terms.push(term);
-        }
+        lines.push(trimmed);
     }
-    (terms, truncated)
+    lines
 }
 
 fn is_check_line(line: &str) -> bool {
@@ -278,6 +287,7 @@ pub(crate) fn check(top: &Path, run: &str) -> Result<(), Refusal> {
     let hints = search(top, &terms, &is_test)?;
     let listed = plan.spec.changed_test_paths();
     let kept = plan.spec.unchanged_test_paths();
+    let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
     let missing: Vec<_> = hints
         .files
         .iter()
@@ -346,7 +356,7 @@ fn refusal(
         message.push_str(&format!("\n`{path}` holds {names}."));
     }
     let mut next = String::from(
-        "Fix spec.md in this session, or resume the planner that wrote it. A new planner dispatch is not needed. Read each file. If the plan changes what it expects, list it under ## Changed tests with a reason. Otherwise, add Unchanged: `<test file>`: <reason> under ### Test plan. One line may keep several files: Unchanged: `<a>`, `<b>`: <reason>. Then call done.",
+        "Fix spec.md in this session, or resume the planner that wrote it. A new planner dispatch is not needed. Read each file. If the plan changes what it expects, list it under ## Changed tests with a reason. Otherwise, add Unchanged: `<test file>`: <reason> under ### Test plan. One line may keep several files: Unchanged: `<a>`, `<b>`: <reason>. A test that only calls a helper which the plan reads without changing stays unchanged: keep it with its own Unchanged: entry. Then call done.",
     );
     if !unread.is_empty() {
         let lines = unread
@@ -355,7 +365,7 @@ fn refusal(
             .collect::<Vec<_>>()
             .join(", ");
         next.push_str(&format!(
-            " The Unchanged: lines at spec.md lines {lines} keep no file. Put each file in backticks and end with a colon and a reason."
+            " The Unchanged: entries at spec.md lines {lines} keep no file. Put each file in backticks and end the files with a colon and a reason."
         ));
     }
     if many_terms {
@@ -440,6 +450,12 @@ mod tests {
             "{refused:?}"
         );
         assert!(refused.next.ends_with("Then call done."), "{refused:?}");
+    }
+
+    #[test]
+    fn unchanged_lines_give_no_names() {
+        let spec = "Change `write_rows`.\n### Test plan\n- Unchanged: `src/stats_table.rs` unit tests: They only call `write_rows`.\n  Unchanged: `crates/x/src/row_stats.rs`: Same.\n";
+        assert_eq!(names(spec), ["write_rows"]);
     }
 
     #[test]

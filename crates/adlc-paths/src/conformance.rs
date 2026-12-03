@@ -229,7 +229,11 @@ pub fn tool_before_reply(input: &Value) -> Value {
                         let decision = crate::restore::check(&step, restore.as_ref(), &tool, &args)
                             .or_else(|| {
                                 own_agent_resume(&step, &tool, &args, |agent| {
-                                    own_agents.iter().any(|own| own == agent)
+                                    if own_agents.iter().any(|own| own == agent) {
+                                        Ok(())
+                                    } else {
+                                        Err("The core does not know this agent as the session's own planner.".into())
+                                    }
                                 })
                             })
                             .unwrap_or_else(|| {

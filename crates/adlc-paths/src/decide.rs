@@ -1110,13 +1110,15 @@ const RESUME_TOOL: (&str, &str) = ("claude-code", "SendMessage");
 
 /// Claude Code's `SendMessage` in `questions` or `plan-approval`, when it resumes the
 /// caller's own subagent (contract 8, "Resuming the run's subagent"). `own` says whether
-/// an agent id names such a subagent in a step whose packet dispatches it now. `None`
-/// leaves the call to the other rules, which deny it in these steps.
+/// an agent id names such a subagent in a step whose packet dispatches it now, or why it
+/// does not. `None` leaves the call to the other rules, which deny it in these steps. A
+/// resume of an agent that `own` does not accept gets the step's denial, with the reason
+/// from `own` first.
 pub fn own_agent_resume(
     ctx: &StepContext,
     tool: &str,
     args: &Value,
-    own: impl Fn(&str) -> bool,
+    own: impl Fn(&str) -> Result<(), String>,
 ) -> Option<Decision> {
     if (ctx.harness.as_str(), tool) != RESUME_TOOL
         || !matches!(ctx.step.as_str(), "questions" | "plan-approval")
@@ -1131,8 +1133,27 @@ pub fn own_agent_resume(
         return None;
     }
     let agent = object.get("to")?.as_str()?;
-    if !own_agent_id(agent) || !own(agent) {
+    if !own_agent_id(agent) {
         return None;
+    }
+    if let Err(why) = own(agent) {
+        return Some(
+            match decide_guarded(
+                ctx,
+                &[],
+                tool,
+                args,
+                None,
+                TestConfigRepair::Inactive,
+                false,
+            ) {
+                Decision::Deny { reason, next } => Decision::Deny {
+                    reason: format!("SendMessage cannot resume `{agent}` here: {why} {reason}"),
+                    next,
+                },
+                other => other,
+            },
+        );
     }
     Some(signing_scan(ctx, args, true).unwrap_or(Decision::Allow))
 }
@@ -2438,10 +2459,10 @@ pub trait RunLookup {
     }
 
     /// Whether `session` may resume its own subagent `agent` with Claude Code's
-    /// `SendMessage` in this run's open step (contract 8, "Resuming the run's subagent").
-    /// The default finds none.
-    fn resumes_own_agent(&self, _run: &str, _session: &str, _agent: &str) -> bool {
-        false
+    /// `SendMessage` in this run's open step (contract 8, "Resuming the run's subagent"),
+    /// or the reason that it may not. The default finds none.
+    fn resumes_own_agent(&self, _run: &str, _session: &str, _agent: &str) -> Result<(), String> {
+        Err("The core does not know this agent as the session's own planner.".into())
     }
 
     /// The exact command the owner confirmed to run with git hooks in `minimal`,

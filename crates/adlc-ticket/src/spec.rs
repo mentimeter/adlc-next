@@ -355,6 +355,17 @@ pub(crate) fn parse_partial(text: &str) -> (Spec, Vec<Problem>) {
     (spec, errors)
 }
 
+/// Whether a trimmed `### Test plan` line starts a new entry, not a wrapped line.
+fn starts_entry(line: &str) -> bool {
+    let ordered = line.split_once(['.', ')']).is_some_and(|(n, rest)| {
+        !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && rest.starts_with(' ')
+    });
+    ordered
+        || ["- ", "* ", "+ ", "#", "|", "Unchanged:", "Test:"]
+            .iter()
+            .any(|start| line.starts_with(start))
+}
+
 pub(crate) fn changed_test_entry(line: &str) -> Option<(&str, &str)> {
     let (path, reason) = line.strip_prefix("- `")?.split_once('`')?;
     let reason = reason.strip_prefix(':')?.trim();
@@ -364,11 +375,12 @@ pub(crate) fn changed_test_entry(line: &str) -> Option<(&str, &str)> {
     .then_some((path, reason))
 }
 
-/// The files that each ``Unchanged: `<path>`, `<path>`: <reason>`` entry on one line keeps.
+/// The files that each ``Unchanged: `<path>`, `<path>`: <reason>`` entry in `line` keeps.
 /// Paths are separated by commas, `and` or spaces. An entry without a reason keeps no file.
-/// An unfilled `<path>` placeholder names no file. Each path may have one short note in
-/// parentheses after it, as ``Unchanged: `<path>` (<note>): <reason>``. A note holds no
-/// backtick, colon or parenthesis, so it never names a file or starts the reason.
+/// An unfilled `<path>` placeholder names no file. Each path may have one short note after
+/// it, in parentheses or not, as ``Unchanged: `<path>` (<note>): <reason>`` or
+/// ``Unchanged: `<path>` unit tests: <reason>``. A note holds no backtick, colon or
+/// parenthesis, so it never names a file or starts the reason.
 fn unchanged_entries(line: &str) -> Vec<&str> {
     let mut kept = Vec::new();
     let mut rest = line;
@@ -387,6 +399,14 @@ fn unchanged_entries(line: &str) -> Vec<&str> {
                 && !note[..close].contains(['`', ':', '('])
             {
                 rest = &note[close + 1..];
+            }
+            // A note without parentheses, such as `unit tests`, runs to the next backtick or
+            // colon. It needs a colon or another file after it, and starts no other entry.
+            let bare = rest.find(['`', ':', '(', ')']).filter(|&end| {
+                matches!(rest.as_bytes()[end], b'`' | b':') && !rest[..end].contains("Unchanged")
+            });
+            if let Some(end) = bare {
+                rest = &rest[end..];
             }
             rest = rest.trim_start_matches([',', ' ']);
             if let Some(more) = rest.strip_prefix("and ") {
@@ -551,29 +571,62 @@ impl Spec {
     /// ``Unchanged: `<path>`: <reason>``. One line may name several files before the
     /// reason, as ``Unchanged: `<a>`, `<b>` and `<c>`: <reason>``. A line without a
     /// reason names no file.
-    pub fn unchanged_test_paths(&self) -> Vec<&str> {
-        self.test_plan_lines()
+    /// An entry may wrap over several lines: see [`Spec::test_plan_entries`].
+    pub fn unchanged_test_paths(&self) -> Vec<String> {
+        self.test_plan_entries()
             .into_iter()
-            .flat_map(|(_, line)| unchanged_entries(line))
+            .flat_map(|(_, _, text)| {
+                unchanged_entries(&text)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
             .collect()
     }
 
-    /// The `### Test plan` lines that say `Unchanged:` but keep no file, with their
-    /// line numbers. Such a line has no reason, or no file in backticks.
+    /// The `### Test plan` entries that say `Unchanged:` but keep no file, with the
+    /// number and text of each entry's first line. Such an entry has no reason, or no
+    /// file in backticks.
     pub fn unread_unchanged_lines(&self) -> Vec<(usize, &str)> {
-        self.test_plan_lines()
+        self.test_plan_entries()
             .into_iter()
-            .filter(|(_, line)| line.contains("Unchanged:"))
-            .filter(|(_, line)| {
-                let named = line.matches("Unchanged:").count();
-                let read = line
+            .filter(|(_, _, text)| {
+                let named = text.matches("Unchanged:").count();
+                let read = text
                     .split("Unchanged:")
                     .skip(1)
                     .filter(|part| !unchanged_entries(&format!("Unchanged:{part}")).is_empty())
                     .count();
                 read < named
             })
+            .map(|(number, first, _)| (number, first))
             .collect()
+    }
+
+    /// The entries of `### Test plan`: each with the number and text of its first line,
+    /// and its whole text with wrapped lines joined by one space. A blank line, a heading,
+    /// a list item, a table row, or a line that starts with `Unchanged:` or `Test:` starts
+    /// a new entry. Any other line continues the entry above it.
+    fn test_plan_entries(&self) -> Vec<(usize, &str, String)> {
+        let mut entries: Vec<(usize, &str, String)> = Vec::new();
+        let mut open = false;
+        for (number, line) in self.test_plan_lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                open = false;
+                continue;
+            }
+            if open && !starts_entry(trimmed) {
+                if let Some((_, _, text)) = entries.last_mut() {
+                    text.push(' ');
+                    text.push_str(trimmed);
+                }
+                continue;
+            }
+            entries.push((number, line, trimmed.to_string()));
+            open = true;
+        }
+        entries
     }
 
     /// The new test files that `### Test plan` names, as ``Test: `<path>` ``, with their lines.

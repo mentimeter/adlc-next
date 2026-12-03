@@ -572,7 +572,8 @@ The planner predicts these changes instead of leaving them for `build` to find:
 At `plan` and `questions`, the core searches for existing tests that use a name in the spec. The search is in
 [`affected_tests.rs`](../crates/adlc-core/src/affected_tests.rs). Its result is a hint, not proof.
 
-- The names come from the spec's inline code spans of one word, outside fenced blocks and `Check N:` lines.
+- The names come from the spec's inline code spans of one word, outside fenced blocks, `Check N:` lines and
+  `Unchanged:` lines.
   - A file path gives its file stem. A path that is a test file gives no name.
   - A flag such as `--legacy-rows` gives the name without its dashes.
   - Other names must look like code: they hold `_`, `-`, a digit, or a capital letter after the first character.
@@ -590,12 +591,18 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
   - A kept file has the form ``Unchanged: `<test file>`: <reason>``. A kept line needs a reason.
   - One line can keep several files: ``Unchanged: `<a>`, `<b>` and `<c>`: <reason>``. Commas, `and` or spaces
     separate the files.
-  - A file can have one short note in parentheses after it: ``Unchanged: `<test file>` (<note>): <reason>``. A note
-    holds no backtick, colon or parenthesis, so it never names a file.
+  - A file can have one short note after it, with or without parentheses: ``Unchanged: `<test file>` (<note>): <reason>``
+    or ``Unchanged: `<test file>` unit tests: <reason>``. A note holds no backtick, colon or parenthesis, so it never
+    names a file.
+  - An entry can wrap over several lines. A blank line, a heading, a list item, a table row, or a line that starts
+    with `Unchanged:` or `Test:` starts a new entry. Any other line continues the entry above it.
 - The refusal names every such file, one line each, with each name that it holds.
 - The next action says to fix `spec.md` in this session, or to resume the planner that wrote it. A new planner
   dispatch is not needed.
-- The next action names the `Unchanged:` lines of `### Test plan` that keep no file, with the expected form.
+- The next action names the first line of each `Unchanged:` entry of `### Test plan` that keeps no file, with the
+  expected form.
+- The next action says that a test which only calls a helper that the plan reads, and does not change, stays
+  unchanged. The planner keeps it with its own `Unchanged:` entry.
 - When the spec names more than 32 names, the next action asks the planner to read the other tests too.
 - A hint refusal adds no try when it names a test file that no earlier hint refusal at this step named. See the tries
   rules in §6.
@@ -10875,11 +10882,16 @@ The guard allows the call only when all of these hold:
 The message text still passes the scan of "Signing actions in messages". Any other `SendMessage` call keeps the rule
 of "Message tools", and stays denied in these steps. In other steps, `SendMessage` keeps the rule for unmapped tools.
 
+A call that has the resume form, but fails a rule above, gets the step's denial. Its reason starts with
+``SendMessage cannot resume `<to>` here:`` and names the first rule that fails, such as a run that waits for the
+owner, a packet that does not dispatch the planner, or an agent that this session did not start.
+
 The `tool-before.*-send-message-own-agent-*` vectors pin these rules. Their context field `ownAgents` lists the agent
 ids that the core would find. The `tool-before.*-send-message-resume-planner-*` vectors pin that the same resume is
-allowed in `plan` and in `questions`. The `planning` tests
-`questions_let_the_agent_resume_its_own_planner_once_the_packet_dispatches_it` and
-`prompt_answers_let_the_agent_resume_its_own_planner_before_next` check the core's part.
+allowed in `plan` and in `questions`. They also pin the resume with a raw agent id and a `summary`, and the denial
+that says why. The `planning` tests `questions_let_the_agent_resume_its_own_planner_once_the_packet_dispatches_it`,
+`prompt_answers_let_the_agent_resume_its_own_planner_before_next` and
+`the_plan_step_planner_resumes_at_questions_in_the_dogfood_order` check the core's part.
 
 #### Harness read tools
 
