@@ -77,9 +77,10 @@ The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `sig
   `apps/`, `docs/`, the pnpm workspace files, lint rule data or a schema. It is not a required check.
 - The required checks are `rust (ubuntu-latest)` and `secret-scan`. They run on every event and always report. When
   the Rust jobs skip, `rust (ubuntu-latest)` passes and says why.
-- Some tests need `ssh-keygen`, and some need file permissions that hold. Root (uid 0) ignores file permissions.
-  Without these, such a test skips and prints why. CI sets `ADLC_TEST_REQUIRE_SSH_KEYGEN=1` and
-  `ADLC_TEST_REQUIRE_PERMISSIONS=1`, so there a skip is a failure. See
+- Some tests need `ssh-keygen`, some need file permissions that hold, and some need a newer git. Root (uid 0)
+  ignores file permissions. Without these, such a test skips and prints why. CI sets
+  `ADLC_TEST_REQUIRE_SSH_KEYGEN=1`, `ADLC_TEST_REQUIRE_PERMISSIONS=1` and `ADLC_TEST_REQUIRE_GIT_FEATURES=1`, so
+  there a skip is a failure. See
   [test_env.rs](crates/adlc-conformance/src/test_env.rs).
 
 ## A red main

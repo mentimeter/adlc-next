@@ -1,11 +1,12 @@
 //! What a test needs from the computer it runs on, and how it skips when that is missing.
 //!
-//! Some tests need `ssh-keygen`, and some need file permissions that hold for the test process. A cloud
-//! container can lack `ssh-keygen` and can run as root (uid 0), which reads a file with mode 000.
+//! Some tests need `ssh-keygen`, some need file permissions that hold for the test process, and some
+//! need a feature of a newer git. A cloud container can lack `ssh-keygen`, can run as root (uid 0),
+//! which reads a file with mode 000, and can have an older git.
 //!
 //! - On a developer computer or in a container, such a test skips and prints why on stderr.
 //! - In CI, a skip would hide a regression, so the test fails instead. CI sets
-//!   [`REQUIRE_SSH_KEYGEN`] and [`REQUIRE_PERMISSIONS`] to `1`. The `CI` variable that hosted CI
+//!   [`REQUIRE_SSH_KEYGEN`], [`REQUIRE_PERMISSIONS`] and [`REQUIRE_GIT_FEATURES`] to `1`. The `CI` variable that hosted CI
 //!   services set has the same effect.
 
 use std::io::ErrorKind;
@@ -16,6 +17,9 @@ pub const REQUIRE_SSH_KEYGEN: &str = "ADLC_TEST_REQUIRE_SSH_KEYGEN";
 
 /// Set to `1` to make a test process that ignores file permissions (root) a test failure, not a skip.
 pub const REQUIRE_PERMISSIONS: &str = "ADLC_TEST_REQUIRE_PERMISSIONS";
+
+/// Set to `1` to make a git without a feature that a test needs a test failure, not a skip.
+pub const REQUIRE_GIT_FEATURES: &str = "ADLC_TEST_REQUIRE_GIT_FEATURES";
 
 /// The words that every skip for a missing `ssh-keygen` prints, so a parent test can find them in a
 /// child's stderr.
@@ -122,4 +126,31 @@ pub fn skip_when_permissions_are_ignored(test: &str) -> bool {
         "Skipping {test}: this process runs as root (uid 0) or otherwise ignores file permissions, so a file with mode 000 stays readable. Run the tests as a user that is not root."
     );
     true
+}
+
+/// Skips a check in `test` because the installed git cannot `feature`. The caller found that out
+/// with a probe. Prints why, with the git version. Panics instead when CI requires git features.
+pub fn skip_for_missing_git_feature(test: &str, feature: &str) {
+    let version = Command::new("git")
+        .arg("--version")
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .unwrap_or_else(|error| format!("git (--version failed: {error})"));
+    assert!(
+        !required(REQUIRE_GIT_FEATURES),
+        "{test} needs a git that can {feature}, and this CI run requires it ({REQUIRE_GIT_FEATURES}=1 or CI is set). {version} cannot. Install a newer git on the runner."
+    );
+    eprintln!(
+        "Skipping a check in {test}: {version} cannot {feature}. Install a newer git to run it; set {REQUIRE_GIT_FEATURES}=1 to make this a failure."
+    );
+}
+
+/// Prints the skip lines in a child test process's stderr, so a parent test that runs one test in a
+/// child shows why the child skipped a check.
+pub fn relay_skips(child_stderr: &[u8]) {
+    for line in String::from_utf8_lossy(child_stderr).lines() {
+        if line.starts_with("Skipping ") {
+            eprintln!("{line}");
+        }
+    }
 }

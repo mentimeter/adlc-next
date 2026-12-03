@@ -26,8 +26,9 @@ fn plant(top: &Path, file: Option<&Path>, name: &str, marker: &Path) {
 }
 
 /// Write a temporary index with plain git, as the base-attribute read does.
-/// Each planted hook must run here, or this test proves nothing.
-fn assert_hooks_run(top: &Path, base: &str, markers: &[&PathBuf]) {
+/// Each planted hook must run here, or this test proves nothing. Returns false
+/// when git ran none of them: that git has no config-defined hooks.
+fn hooks_run(top: &Path, base: &str, markers: &[&PathBuf]) -> bool {
     let index = top.join(".git/probe-index");
     let out = Command::new("git")
         .current_dir(top)
@@ -40,6 +41,10 @@ fn assert_hooks_run(top: &Path, base: &str, markers: &[&PathBuf]) {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    std::fs::remove_file(index).unwrap();
+    if markers.iter().all(|marker| !marker.exists()) {
+        return false;
+    }
     let version = support::git(top, &["--version"]);
     for marker in markers {
         assert!(
@@ -50,7 +55,7 @@ fn assert_hooks_run(top: &Path, base: &str, markers: &[&PathBuf]) {
         );
         std::fs::remove_file(marker).unwrap();
     }
-    std::fs::remove_file(index).unwrap();
+    true
 }
 
 #[test]
@@ -67,6 +72,7 @@ fn base_attribute_reads_do_not_run_config_defined_hooks() {
             .env("GIT_CONFIG_GLOBAL", &global)
             .output()
             .unwrap();
+        adlc_conformance::test_env::relay_skips(&output.stderr);
         assert!(
             output.status.success(),
             "{}\n{}",
@@ -89,7 +95,13 @@ fn base_attribute_reads_do_not_run_config_defined_hooks() {
     let global_marker = top.join(".git/global-hook-ran");
     plant(&top, None, "local-tripwire", &local);
     plant(&top, Some(&global), "global-tripwire", &global_marker);
-    assert_hooks_run(&top, &base, &[&local, &global_marker]);
+    if !hooks_run(&top, &base, &[&local, &global_marker]) {
+        adlc_conformance::test_env::skip_for_missing_git_feature(
+            NAME,
+            "run `hook.<name>.command` hooks",
+        );
+        return;
+    }
 
     assert_eq!(changes::changed_files(&top, &base).unwrap(), ["value.txt"]);
     assert_eq!(
