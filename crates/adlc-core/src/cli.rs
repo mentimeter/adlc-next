@@ -828,11 +828,23 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             }
         }
         "next" | "status" | "rebase" => no_more(&rest, &verb)?,
-        "done" => match rest.as_slice() {
-            [] => {}
-            [flag, id] if flag == "--step" => request["step"] = json!(id),
-            _ => return Err(usage("done takes only `--step ID`.")),
-        },
+        "done" => {
+            let mut rest = rest.as_slice();
+            while let [flag, value, more @ ..] = rest {
+                let field = match flag.as_str() {
+                    "--step" if request.get("step").is_none() => "step",
+                    "--frozen-test-wrong" if request.get("text").is_none() => "text",
+                    _ => break,
+                };
+                request[field] = json!(value);
+                rest = more;
+            }
+            if !rest.is_empty() {
+                return Err(usage(
+                    "done takes only `--step ID` and `--frozen-test-wrong <report>`.",
+                ));
+            }
+        }
         "answer" => {
             let (question, text, reply) = answer_args(&rest).map_err(|text| usage(&text))?;
             request["question"] = json!(question);

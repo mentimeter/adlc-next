@@ -11,8 +11,23 @@ pub fn refused_group(path: &Path) -> bool {
         return true;
     }
     let groups = Command::new("id").arg("-G").output().unwrap();
-    String::from_utf8_lossy(&groups.stdout)
+    let mut gids: Vec<u32> = String::from_utf8_lossy(&groups.stdout)
         .split_whitespace()
         .filter_map(|gid| gid.parse().ok())
+        .collect();
+    // Root (uid 0) is often only in its own private group, but it may give a file any group.
+    if path.metadata().unwrap().uid() == 0 {
+        gids.extend(system_groups());
+    }
+    gids.into_iter()
         .any(|gid| !owner_only(gid) && std::os::unix::fs::chown(path, None, Some(gid)).is_ok())
+}
+
+/// The group ids that `/etc/group` lists.
+fn system_groups() -> Vec<u32> {
+    std::fs::read_to_string("/etc/group")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.split(':').nth(2)?.parse().ok())
+        .collect()
 }

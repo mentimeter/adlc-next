@@ -2906,6 +2906,104 @@ fn websocket_outside_states_require_a_changed_test_file_before_build() {
     assert_eq!(built["step"], "build", "{built}");
 }
 
+/// Plan and approve a builtin run, and return the reply of the `done` that passes the
+/// planning steps. `subagents` sets the harness capability; `keyed` keeps the gateway key.
+fn past_planning(label: &str, keyed: bool, subagents: bool) -> (Run, String, Value) {
+    // With a key, the judge picks the steps: a behavior change keeps premortem.
+    let mut r = Run::with_judge(
+        label,
+        json!({"verdicts":[
+            {"signal":"behavior-change","verdict":"add","reason":"New behavior"},
+            {"signal":"unclear-request","verdict":"none","reason":"Clear outcome"}
+        ]}),
+    );
+    r.table = "builtin";
+    if !keyed {
+        r.key.clear();
+    }
+    r.configure_test_command();
+    let started = r.call(&["start", "Improve it"]);
+    let id = started["run"].as_str().unwrap().to_string();
+    if subagents {
+        let repo = adlc_core::git::discover(&r.repo).unwrap();
+        let dir = adlc_core::state::run_dir(&repo.common_dir, &id);
+        let mut state = adlc_core::state::load(&repo.common_dir, &id).unwrap();
+        state.capabilities.insert("subagents".into(), true);
+        adlc_core::state::save_atomic(&dir, &state).unwrap();
+    }
+    support::planning::write_plan(&r.repo, &id);
+    let mut planned = r.call(&["done"]);
+    if planned["step"] == "questions" {
+        planned = r.call(&["done"]);
+    }
+    if planned["step"] == "plan-approval" {
+        support::signing::approve_signal_plan(&r.repo, &id);
+        planned = r.call(&["done"]);
+    }
+    (r, id, planned)
+}
+
+#[test]
+fn one_done_after_approval_names_the_premortem_subagent_without_a_key() {
+    if signing_fixture::isolated(
+        "one_done_after_approval_names_the_premortem_subagent_without_a_key",
+    ) {
+        return;
+    }
+    let (r, id, opened) = past_planning("premortem-opens-dispatch", false, true);
+    // The done that passes approval also runs premortem: its reply holds the dispatch.
+    assert_eq!(opened["step"], "premortem", "{opened}");
+    assert_eq!(opened["dispatch"]["role"], "premortem", "{opened}");
+    let instruction = opened["instruction"].as_str().unwrap();
+    assert!(
+        instruction.contains("a harness subagent runs the premortem"),
+        "{opened}"
+    );
+    let repo = adlc_core::git::discover(&r.repo).unwrap();
+    let dir = adlc_core::state::run_dir(&repo.common_dir, &id);
+    assert!(dir.join("premortem-packet.txt").is_file());
+    assert!(opened.get("notice").is_none_or(|notice| {
+        !notice
+            .as_str()
+            .unwrap_or_default()
+            .contains(adlc_core::premortem_step::OPENED_NOTICE)
+    }));
+}
+
+#[test]
+fn one_done_after_approval_passes_premortem_without_a_key_or_subagents() {
+    if signing_fixture::isolated(
+        "one_done_after_approval_passes_premortem_without_a_key_or_subagents",
+    ) {
+        return;
+    }
+    let (_r, _, opened) = past_planning("premortem-passes-inline", false, false);
+    assert_eq!(opened["step"], "test-first", "{opened}");
+}
+
+#[test]
+fn a_keyed_premortem_opening_says_why_done_comes_again() {
+    if signing_fixture::isolated("a_keyed_premortem_opening_says_why_done_comes_again") {
+        return;
+    }
+    let (r, _, opened) = past_planning("premortem-keyed-notice", true, false);
+    assert_eq!(opened["step"], "premortem", "{opened}");
+    assert!(
+        opened["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(adlc_core::premortem_step::OPENED_NOTICE),
+        "{opened}"
+    );
+    assert!(
+        adlc_core::premortem_step::OPENED_NOTICE.contains("reply time of its own"),
+        "the notice says why"
+    );
+    // The next done makes the call. The stub has no reply, so the step records not-run.
+    let passed = r.call(&["done"]);
+    assert_eq!(passed["step"], "test-first", "{passed}");
+}
+
 #[test]
 fn builtin_behavior_run_uses_real_build_steps_and_checks_test_first() {
     if signing_fixture::isolated("builtin_behavior_run_uses_real_build_steps_and_checks_test_first")

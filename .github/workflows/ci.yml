@@ -19,6 +19,11 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # Tests that need ssh-keygen, file permissions that hold, or a newer git feature skip on a computer that lacks them.
+  # Here a skip would hide a regression, so these make it a failure. See crates/adlc-conformance/src/test_env.rs.
+  ADLC_TEST_REQUIRE_SSH_KEYGEN: "1"
+  ADLC_TEST_REQUIRE_PERMISSIONS: "1"
+  ADLC_TEST_REQUIRE_GIT_FEATURES: "1"
 
 jobs:
   # Decides which jobs a pull request needs, from the paths it changes. Every other event

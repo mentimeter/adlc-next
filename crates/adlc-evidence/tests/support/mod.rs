@@ -128,18 +128,12 @@ pub fn rewrite(
 }
 pub fn key(repo: &Path) -> Option<(Signer, Verify<'static>)> {
     let path = repo.join("test signing key");
-    let result = Command::new("ssh-keygen")
-        .args(["-t", "ed25519", "-N", "", "-q", "-f"])
-        .arg(&path)
-        .output();
-    let out = match result {
-        Ok(out) => out,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() => {
-            eprintln!("Skipping key mode: ssh-keygen is not on PATH (CI is unset).");
-            return None;
-        }
-        Err(e) => panic!("Install ssh-keygen to run key-mode tests: {e}"),
-    };
+    let out = adlc_conformance::test_env::ssh_keygen(
+        "this key-mode test",
+        Command::new("ssh-keygen")
+            .args(["-t", "ed25519", "-N", "", "-q", "-f"])
+            .arg(&path),
+    )?;
     assert!(
         out.status.success(),
         "ssh-keygen failed: {}",

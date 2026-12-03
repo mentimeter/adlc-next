@@ -266,7 +266,9 @@ fn files_with(
 
 /// Refuse a plan that neither lists nor keeps each test file that the search finds.
 ///
-/// The refusal names every such file, one line each, with each name that it holds.
+/// The refusal names every such file, one line each, with each name that it holds. Its
+/// next action lets the agent fix `spec.md` itself or resume its planner, so the hint
+/// costs no new planner dispatch.
 pub(crate) fn check(top: &Path, run: &str) -> Result<(), Refusal> {
     let plan = crate::planning::checked_plan(top, run)?;
     let text = std::fs::read_to_string(top.join(format!(".adlc/changes/{run}/spec.md")))
@@ -344,7 +346,7 @@ fn refusal(
         message.push_str(&format!("\n`{path}` holds {names}."));
     }
     let mut next = String::from(
-        "Read each file. If the plan changes what it expects, list it under ## Changed tests with a reason. Otherwise, add Unchanged: `<test file>`: <reason> under ### Test plan. One line may keep several files: Unchanged: `<a>`, `<b>`: <reason>. Then call done.",
+        "Fix spec.md in this session, or resume the planner that wrote it. A new planner dispatch is not needed. Read each file. If the plan changes what it expects, list it under ## Changed tests with a reason. Otherwise, add Unchanged: `<test file>`: <reason> under ### Test plan. One line may keep several files: Unchanged: `<a>`, `<b>`: <reason>. Then call done.",
     );
     if !unread.is_empty() {
         let lines = unread
@@ -423,6 +425,21 @@ mod tests {
         assert!(truncated);
         let (_, truncated) = super::terms("`name_1` `name_1`", &rust_test);
         assert!(!truncated);
+    }
+
+    #[test]
+    fn the_refusal_lets_the_agent_fix_the_plan_without_a_new_planner() {
+        let path = "tests/rows.rs".to_string();
+        let names = vec!["legacy-rows".to_string()];
+        let refused = refusal(&[(&path, &names)], &[], false, &[]);
+        assert!(refused.message.contains("hint, not proof"), "{refused:?}");
+        assert!(
+            refused.next.starts_with(
+                "Fix spec.md in this session, or resume the planner that wrote it. A new planner dispatch is not needed."
+            ),
+            "{refused:?}"
+        );
+        assert!(refused.next.ends_with("Then call done."), "{refused:?}");
     }
 
     #[test]

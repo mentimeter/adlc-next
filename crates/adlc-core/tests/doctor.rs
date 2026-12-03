@@ -1731,11 +1731,14 @@ fn doctor_names_a_plain_signing_key_and_recommends_a_touch_key() {
     let folder = outer.join("keys");
     std::fs::create_dir_all(&folder).unwrap();
     let key = folder.join("throwaway");
-    let made = std::process::Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-C", "throwaway", "-f"])
-        .arg(&key)
-        .output()
-        .expect("Install ssh-keygen to run the doctor signing-key test.");
+    let Some(made) = adlc_conformance::test_env::ssh_keygen(
+        "doctor_names_a_plain_signing_key_and_recommends_a_touch_key",
+        std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", "throwaway", "-f"])
+            .arg(&key),
+    ) else {
+        return;
+    };
     assert!(made.status.success(), "{made:?}");
     let public = key.with_extension("pub");
     for (name, value) in [

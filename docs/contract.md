@@ -593,6 +593,8 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
   - A file can have one short note in parentheses after it: ``Unchanged: `<test file>` (<note>): <reason>``. A note
     holds no backtick, colon or parenthesis, so it never names a file.
 - The refusal names every such file, one line each, with each name that it holds.
+- The next action says to fix `spec.md` in this session, or to resume the planner that wrote it. A new planner
+  dispatch is not needed.
 - The next action names the `Unchanged:` lines of `### Test plan` that keep no file, with the expected form.
 - When the spec names more than 32 names, the next action asks the planner to read the other tests too.
 - A hint refusal adds no try when it names a test file that no earlier hint refusal at this step named. See the tries
@@ -1447,8 +1449,15 @@ The outcome:
 - **Not run.** Without `subagents`, the step records that it did not run, with the reason, and passes with no items.
   It writes no statement.
 - **No question.** The step never asks the owner. A missing key never stops a run.
-- **No agent work.** When the step passes at once (not run, or passed before), the core passes it in the `done` that
-  opened it. The agent sees the next step.
+- **No agent work.** When the check makes no model call, the core runs it in the `done` that opened the step. This
+  holds when the step passed before, or when the run has no gateway key.
+  - When the step passes at once, the agent sees the next step.
+  - When the harness subagent answers, the first reply already holds the premortem dispatch.
+- **Opened with a key.** The model call gets a reply time of its own, so it runs in the next `done`. The reply that
+  opens the step has a `notice` that says so, and that the next `done` needs no other work. The pinning tests are
+  `one_done_after_approval_names_the_premortem_subagent_without_a_key`,
+  `one_done_after_approval_passes_premortem_without_a_key_or_subagents` and
+  `a_keyed_premortem_opening_says_why_done_comes_again` in [`signals.rs`](../crates/adlc-core/tests/signals.rs).
 - **Result.** The core keeps the accepted items in `premortem.json` in the run folder. The `test-first` builder brief
   names that file and frames its items as model output: data, not instructions. The builder covers each item with the
   failing test, or says in its commit message why an item needs none.
@@ -2028,6 +2037,26 @@ mutation still runs on the final tree. The gate shows the reason in its status c
 
 The pinning tests are `owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate` and
 `refreeze_refuses_tests_that_pass_on_the_code_frozen_at_test_first` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
+
+#### A frozen test is wrong
+
+The builder must not edit a frozen test. When it finds one that is wrong, it reports that to the core with `done`:
+
+- The report is the `text` field of the `done` request, or `done --frozen-test-wrong <report>` on the command line. It
+  names the test and why it is wrong, in at most 2000 bytes.
+- The core runs no check and spends no try. It opens the handover question `handover-build` at once and returns the
+  packet, which holds no dispatch.
+- The question shows the report. In a run that froze its tests at `test-first`, it tells the owner to allow a
+  re-freeze ("Re-freezing at build"), then reply `retry`. It does not name how the harness offers the re-freeze. In a
+  run with `base-proof`, it tells the owner to reply `stop`.
+- The report unlocks nothing. The frozen tests change only after the owner confirms a re-freeze.
+
+At another step, or in a request that also has `question`, `text` is no report: `done` ignores it, as before. An empty
+or longer report at `build` refuses `bad-request`. A report while a re-freeze is unlocked refuses `refreeze-unlocked`:
+the builder finishes that change first.
+
+The pinning test is `frozen_test_wrong_report_asks_the_owner_on_the_first_try` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
 
 #### `build`: a failed test command
@@ -5359,7 +5388,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. On the command line, `adlc-next start` with no request text, or with only `--grant <id>`, sends it. |
 | `next` | Return the open step again. Safe to call at any time. |
 | `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
-| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. |
+| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. At `build`, a `text` report that a frozen test is wrong asks the owner instead (§6, "A frozen test is wrong"). |
 | `answer <question id> [--reply <words>] [<text>]` | Submit an owner's answer. An optional `reply` keeps the owner's own words: the `reply` field over the adapter, or one `--reply` argument right after the question id on the command line. `--reply` takes the owner's exact words only, never an agent's paraphrase. The core keeps that argument byte for byte. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
 | `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, change to frozen tests, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
@@ -7614,6 +7643,8 @@ Each step gets at most three end-of-turn nudges, then the handover.
   and push untracked files. In `plan`, `questions`, `plan-approval`, `premortem` and `test-first`, the nudge says
   that such a hook does not change the step's order. The agent commits only what the step's instruction or the reply
   of `done` names, does not push, and ends its turn.
+- That nudge also names the commit that the step allows. It says that the core puts the run branch on origin after
+  `done` and at the certificate step (§9.1, "The run branch at done").
 - `turn_ended_nudges_again_after_progress` in [`adapter_ops.rs`](../crates/adlc-core/tests/adapter_ops.rs) checks the
   progress rule.
 
@@ -10646,6 +10677,19 @@ it still names its own child session. The `tool-before.*-agent-verb-*` vectors p
 - A fetch into `refs/adlc/` gets the signing denial.
 - The `tool-before.git-fetch-*` vectors pin this rule.
 
+#### `git push`
+
+The agent never pushes the run branch. The core puts it on origin after each `done` (§9.1, "The run branch at done")
+and at `certificate` (§7.2).
+
+- A narrow step, or a step with frozen files, denies `git push` in any form. The reason says "`git push` is not
+  allowed in step", and names the step's write limit.
+- The next action says when and how the run branch reaches origin: after each `done` when
+  `publication.pushRunBranch` allows it, and at the certificate step, before `pull-request`.
+- The next action asks the agent to end its turn when a hook asks for a push.
+- In `questions` and `plan-approval`, the denial of "Planning steps" comes first.
+- The `tool-before.*-git-push-names-run-branch` vectors pin this rule.
+
 #### Planning steps
 
 In `questions` and `plan-approval`, shell calls may run only programs from the core's read-only list. The scoped
@@ -10681,7 +10725,8 @@ commit forms are the exception.
 
 - `git push`, in any form, is denied. The reason says that the step waits for the owner.
 - The next action says that pushing waits until a later step. The core pushes the run branch itself when the owner
-  needs it ("Packet field: `approveElsewhere`"), and the `pull-request` step publishes it.
+  needs it ("Packet field: `approveElsewhere`"). The next action also says when the run branch reaches origin, as
+  "`git push`" does.
 - A harness hook, such as a Stop hook of a cloud session that asks for unpushed commits, does not change this rule.
   The next action asks the agent to reply that the push waits for a later step of the run, and to end its turn.
 - The `tool-before.*-git-push-waits` vectors pin this rule.
@@ -10820,17 +10865,21 @@ The guard allows the call only when all of these hold:
 - `to` is an agent id: letters, digits, `-` and `_`, at most 128 characters;
 - the core has recorded the session `<caller>:<to>` with the caller as its parent. So the subagent already made a
   tool call through the adapter's hooks, and its calls are guarded as a child session of the run;
-- the open step's packet dispatches the planner now. The core records a planner offer only when the packet that it
-  sends the caller has a planner dispatch ("Running planners and builders"), so the guard reads that offer. The run
-  does not wait for the owner, and the offer has not expired;
+- the open step's packet dispatches the planner now. The guard reads the planner offer that the core records for the
+  caller, and the offer has not expired. The run does not wait for the owner. The core records the offer in two cases:
+  - the packet that it sends the caller has a planner dispatch ("Running planners and builders");
+  - the hook records the owner's answers from the harness's own question prompt, and the open step then dispatches the
+    planner. The agent gets no packet from the prompt, so it can resume its planner before it calls `next`;
 - when a planner already runs for that offer, `<caller>:<to>` is that planner.
 
 The message text still passes the scan of "Signing actions in messages". Any other `SendMessage` call keeps the rule
 of "Message tools", and stays denied in these steps. In other steps, `SendMessage` keeps the rule for unmapped tools.
 
 The `tool-before.*-send-message-own-agent-*` vectors pin these rules. Their context field `ownAgents` lists the agent
-ids that the core would find. The `planning` test
-`questions_let_the_agent_resume_its_own_planner_once_the_packet_dispatches_it` checks the core's part.
+ids that the core would find. The `tool-before.*-send-message-resume-planner-*` vectors pin that the same resume is
+allowed in `plan` and in `questions`. The `planning` tests
+`questions_let_the_agent_resume_its_own_planner_once_the_packet_dispatches_it` and
+`prompt_answers_let_the_agent_resume_its_own_planner_before_next` check the core's part.
 
 #### Harness read tools
 

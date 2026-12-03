@@ -932,6 +932,31 @@ pub(crate) fn build_commit(
     Ok(folder.join("bin").join("adlc-next"))
 }
 
+/// How many times [`retry_busy`] starts a program that is busy, and how long it waits between tries.
+const BUSY_TRIES: u32 = 50;
+const BUSY_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Start a program with `start`, and start it again while the start fails with "Text file busy" (ETXTBSY).
+///
+/// Linux refuses to run a file that some process holds open for writing. [`replace`] closes its handle
+/// before the rename, but a process that another thread forks at that moment holds a copy of the handle
+/// until it runs its own program. That copy goes away within milliseconds, so a short bounded retry
+/// starts the new binary. Any other error, or a file still busy after the last try, is returned.
+pub(crate) fn retry_busy<T>(mut start: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut tries = 1;
+    loop {
+        match start() {
+            Err(error)
+                if error.kind() == io::ErrorKind::ExecutableFileBusy && tries < BUSY_TRIES =>
+            {
+                tries += 1;
+                std::thread::sleep(BUSY_WAIT);
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Run `command` with its output in `output`, and stop it after `limit`. `None` means it was stopped.
 fn run_limited(
     command: &mut Command,
@@ -943,7 +968,8 @@ fn run_limited(
         .write(true)
         .create_new(true)
         .open(output)?;
-    let mut child = command.stdout(file.try_clone()?).stderr(file).spawn()?;
+    command.stdout(file.try_clone()?).stderr(file);
+    let mut child = retry_busy(|| command.spawn())?;
     let deadline = std::time::Instant::now() + limit;
     loop {
         if let Some(status) = child.try_wait()? {
@@ -1207,16 +1233,14 @@ impl Drop for RawTerminal {
 
 /// Run the new binary's `--version` before it replaces anything. A release must report its own version.
 pub(crate) fn check_version(binary: &Path, expected: Option<&str>) -> Result<String, Failure> {
-    let output = Command::new(binary)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| {
-            Failure::new(
-                format!("The new adlc-next does not start: {error}."),
-                "Nothing changed. Report this with the release or branch name.",
-            )
-        })?;
+    let mut command = Command::new(binary);
+    command.arg("--version").stdin(Stdio::null());
+    let output = retry_busy(|| command.output()).map_err(|error| {
+        Failure::new(
+            format!("The new adlc-next does not start: {error}."),
+            "Nothing changed. Report this with the release or branch name.",
+        )
+    })?;
     let line = String::from_utf8_lossy(&output.stdout)
         .lines()
         .next()
@@ -1343,7 +1367,9 @@ fn finish(target: &Path, line: &str) -> Result<i32, Failure> {
     println!("Installed {line} at {}.", target.display());
     println!("Running adlc-next doctor:");
     let _ = io::stdout().flush();
-    match Command::new(target).arg("doctor").status() {
+    let mut command = Command::new(target);
+    command.arg("doctor");
+    match retry_busy(|| command.status()) {
         Ok(status) if status.success() => {
             println!("{RESTART_NOTICE}");
             Ok(0)
@@ -1645,6 +1671,45 @@ mod tests {
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    fn busy() -> io::Error {
+        io::Error::from(io::ErrorKind::ExecutableFileBusy)
+    }
+
+    #[test]
+    fn a_busy_program_starts_on_a_later_try() {
+        let mut tries = 0;
+        let result = retry_busy(|| {
+            tries += 1;
+            if tries < 3 { Err(busy()) } else { Ok(tries) }
+        });
+        assert_eq!(result.ok(), Some(3));
+    }
+
+    #[test]
+    fn other_start_errors_return_at_once() {
+        let mut tries = 0;
+        let result: io::Result<()> = retry_busy(|| {
+            tries += 1;
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(tries, 1);
+    }
+
+    #[test]
+    fn a_program_busy_on_every_try_returns_the_busy_error() {
+        let mut tries = 0;
+        let result: io::Result<()> = retry_busy(|| {
+            tries += 1;
+            Err(busy())
+        });
+        assert_eq!(
+            result.unwrap_err().kind(),
+            io::ErrorKind::ExecutableFileBusy
+        );
+        assert_eq!(tries, BUSY_TRIES);
     }
 
     #[test]

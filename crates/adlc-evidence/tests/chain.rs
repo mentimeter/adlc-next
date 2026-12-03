@@ -534,7 +534,10 @@ fn gpg_signature_cannot_bypass_allowed_ssh_signers() {
         Ok(out) => assert!(out.status.success(), "gpg --version failed"),
     }
     let repo = Repo::new();
-    let (signer, verify) = key(&repo.0).expect("ssh-keygen is required for this regression");
+    // Without ssh-keygen, `key` has printed why this test skips.
+    let Some((signer, verify)) = key(&repo.0) else {
+        return;
+    };
     chain(&repo.0, &signer);
     assert!(check_chain(&repo.0, TICKET, &verify).unwrap().signed);
     // Unix-domain agent sockets have a short path limit, including on macOS.

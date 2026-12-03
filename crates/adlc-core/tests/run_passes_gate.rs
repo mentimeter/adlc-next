@@ -1320,6 +1320,61 @@ fn owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate() {
     );
 }
 
+/// A builder's report that a frozen test is wrong asks the owner on the first try: no
+/// check runs, no try is spent, no dispatch repeats and nothing is unlocked.
+#[test]
+fn frozen_test_wrong_report_asks_the_owner_on_the_first_try() {
+    if fixture::isolated("frozen_test_wrong_report_asks_the_owner_on_the_first_try") {
+        return;
+    }
+    let report = "tests/expected.rs expects 41, but the approved plan says 42.";
+    let run = Run::behavior_change_open();
+    run.repo.commit("tests/expected.rs", WRONG_TEST);
+    // Before build, `text` on done is no report: test-first runs its check as always.
+    assert_eq!(
+        run.call(&["done", "--frozen-test-wrong", report])["step"],
+        "build"
+    );
+    let tries = |run: &Run| run.call(&["status"])["flail"]["count"].clone();
+    assert_eq!(tries(&run), 0);
+
+    let asked = run.serve(json!({"op":"done","step":"build","text":report}));
+    assert_eq!(asked["questions"][0]["id"], "handover-build", "{asked}");
+    assert_eq!(asked["questions"][0]["options"], json!(["retry", "stop"]));
+    let text = asked["questions"][0]["text"].as_str().unwrap();
+    for part in [report, "allow a re-freeze", "Then reply `retry`"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(asked["dispatch"].is_null(), "{asked}");
+    assert_eq!(tries(&run), 0, "a report spends no try");
+    assert!(
+        !run.chain()
+            .iter()
+            .any(|(_, st)| st.predicate.step == "build"),
+        "a report records no statement"
+    );
+    // The run waits for the owner: the packet repeats no builder dispatch.
+    let packet = run.call(&["next"]);
+    assert!(packet["dispatch"].is_null(), "{packet}");
+    assert_eq!(packet["questions"][0]["id"], "handover-build", "{packet}");
+    let waiting = run.call(&["done"]);
+    assert_eq!(waiting["refusal"]["code"], "waiting-for-owner", "{waiting}");
+
+    // The report unlocks nothing; only the owner's re-freeze does.
+    let edit = json!({"op":"tool-before","tool":"edit","args":{"filePath":run.repo.0.join("tests/expected.rs")}});
+    let denied = run.serve(edit.clone());
+    assert_eq!(denied["decision"], "deny", "{denied}");
+    allow_test_change(&run);
+    let retried = run.call(&["answer", "handover-build", "retry"]);
+    assert!(retried["questions"].is_null(), "{retried}");
+    let allowed = run.serve(edit);
+    assert_eq!(allowed["decision"], "allow", "{allowed}");
+    // While a re-freeze is unlocked, the builder finishes it instead of reporting again.
+    let again = run.call(&["done", "--frozen-test-wrong", report]);
+    assert_eq!(again["refusal"]["code"], "refreeze-unlocked", "{again}");
+    assert_eq!(tries(&run), 0);
+}
+
 /// The session that holds the run in these tests, as the CLI calls name it.
 const RUN_SESSION: &str = "cli";
 
@@ -5642,15 +5697,13 @@ impl Owner {
         let dir = adlc_conformance::target_scratch!("remote-reopen-owner");
         let key = |name: &str| -> Option<(std::path::PathBuf, String)> {
             let key = dir.path.join(name);
-            let made = std::process::Command::new("ssh-keygen")
-                .args(["-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f"])
-                .arg(&key)
-                .status();
-            match made {
-                Ok(status) if status.success() => {}
-                _ if std::env::var_os("CI").is_none() => return None,
-                other => panic!("Install ssh-keygen to run the remote reopen test: {other:?}"),
-            }
+            let made = adlc_conformance::test_env::ssh_keygen(
+                "the remote reopen test",
+                std::process::Command::new("ssh-keygen")
+                    .args(["-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f"])
+                    .arg(&key),
+            )?;
+            assert!(made.status.success(), "{made:?}");
             let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
             Some((key, public.trim().to_string()))
         };

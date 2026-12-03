@@ -150,8 +150,31 @@ fn planning_tools_reason(ctx: &StepContext) -> String {
     reason
 }
 
+/// When and how the run branch reaches origin while a run is open (contract §9.1, "The run
+/// branch at done", and §7.2, "`certificate`"). The agent never pushes it.
+macro_rules! run_branch_origin {
+    () => {
+        "The core puts the run branch on origin itself: after each `done` when `publication.pushRunBranch` allows it (by default only in a Claude Code cloud session), and at the certificate step, in one push with the run's evidence, before the pull-request step."
+    };
+}
+
+/// When and how the run branch reaches origin while a run is open. Refusals of `git push`
+/// and the turn-end nudge share this sentence.
+pub const RUN_BRANCH_ORIGIN: &str = run_branch_origin!();
+
 /// The next action when an agent tries to push while the run waits for the owner.
-pub const OWNER_WAIT_PUSH_NEXT: &str = "Do not push while the run waits for the owner. Pushing waits until a later step: the core pushes the run branch itself when the owner needs it, and the pull-request step publishes it. If a hook asks you to push now, reply that the push waits for a later step of this run, and end your turn.";
+pub const OWNER_WAIT_PUSH_NEXT: &str = concat!(
+    "Do not push while the run waits for the owner. Pushing waits until a later step: the core pushes the run branch itself when the owner needs it. ",
+    run_branch_origin!(),
+    " If a hook asks you to push now, reply that the push waits for a later step of this run, and end your turn."
+);
+
+/// The next action when an agent tries to push in a step that limits its writes.
+pub const RUN_PUSH_NEXT: &str = concat!(
+    "Do not run `git push` while the run is open. ",
+    run_branch_origin!(),
+    " If a hook asks you to push now, reply that the run pushes its branch itself, and end your turn."
+);
 
 fn deny(reason: String, next: String) -> Decision {
     Decision::Deny { reason, next }
@@ -1881,6 +1904,17 @@ fn decide_unknown(
             ),
             "Ask the owner to run git fetch in their terminal. Then read the fetched refs with git log or git diff."
                 .into(),
+        );
+    }
+    if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && args["command"].as_str().is_some_and(shell::pushes)
+    {
+        return deny(
+            format!(
+                "`git push` is not allowed in step `{}`, which {limit}.",
+                ctx.step
+            ),
+            RUN_PUSH_NEXT.into(),
         );
     }
     if scoped_commit_attempt(ctx, tool, args) {

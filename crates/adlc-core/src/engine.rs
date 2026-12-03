@@ -1304,7 +1304,7 @@ impl Engine {
             crate::decision_record::after_stop(&repo, &mut st);
         }
         if op == "done" && reply["ok"] == false {
-            self.reoffer_after_refusal(&dir, &st, &repo);
+            self.reoffer_open_dispatch(&dir, &st, &repo);
         }
         let _ = record_dispatch(&dir, &st, &reply);
         Ok(reply)
@@ -2646,6 +2646,15 @@ impl Engine {
                 Some(_) => {}
             }
         }
+        // Only at build, and only without an answer's `question`, is `text` a report.
+        // Elsewhere the core ignores `text` on done, as it always has.
+        if open.id == "build"
+            && self.table.signal_driven()
+            && obj.get("question").is_none_or(Value::is_null)
+            && let Some(report) = frozen_test_report(obj)?
+        {
+            return self.frozen_test_wrong(st, repo, report);
+        }
         let closing = closes_before_tail(&steps, st.open);
         if closing && open.id != "pull-request" {
             st.close = None;
@@ -3423,17 +3432,27 @@ impl Engine {
                 if may_settle_express && self.settle_express(st, repo)? {
                     return self.done(st, repo, &Map::new(), announce, false);
                 }
-                // A premortem that needs neither a model call nor a subagent passes at once.
-                if st.status == RunStatus::Open
+                // A premortem without a model call runs in the done that opened it: it passes
+                // or names its subagent. A model call waits for a done of its own, and the
+                // reply says so (contract 6, "`premortem`").
+                let opens_premortem = st.status == RunStatus::Open
                     && st.waiting_for == WaitingFor::Agent
                     && self
                         .open_step(st, repo)
-                        .is_some_and(|step| step.id == "premortem")
-                    && crate::premortem_step::runs_inline(&dir, &st.capabilities)
-                {
+                        .is_some_and(|step| step.id == "premortem");
+                if opens_premortem && crate::premortem_step::runs_inline(&dir) {
                     return self.done(st, repo, &Map::new(), announce, false);
                 }
                 let mut reply = packet(st)?;
+                if opens_premortem {
+                    let notice = match reply["notice"].as_str() {
+                        Some(earlier) if !earlier.is_empty() => {
+                            format!("{earlier} {}", crate::premortem_step::OPENED_NOTICE)
+                        }
+                        _ => crate::premortem_step::OPENED_NOTICE.to_string(),
+                    };
+                    reply["notice"] = json!(notice);
+                }
                 if let Some(text) = learn_notice {
                     let notice = match reply["notice"].as_str() {
                         Some(earlier) if !earlier.is_empty() => format!("{earlier} {text}"),
@@ -3528,10 +3547,12 @@ impl Engine {
         }
     }
 
-    /// #613: a refused `done` tracks the step's planner or builder dispatch
-    /// again, so a child the holder resumes in the background counts as running.
-    /// It only records an offer; it builds no packet and resolves no model.
-    fn reoffer_after_refusal(&self, dir: &Path, st: &RunState, repo: &Repo) {
+    /// Records the open step's planner or builder offer without a packet. A refused
+    /// `done` calls it, so a child the holder resumes in the background counts as
+    /// running. Answers from a native question prompt call it too, so the holder can
+    /// resume its own planner before it calls `next` (contract 8, "Resuming the run's
+    /// subagent"). It builds no packet and resolves no model.
+    pub(crate) fn reoffer_open_dispatch(&self, dir: &Path, st: &RunState, repo: &Repo) {
         let now = now_millis();
         if st.status != RunStatus::Open
             || st.waiting_for != WaitingFor::Agent
@@ -3722,6 +3743,20 @@ impl Engine {
             st.test_command_recovery = true;
         }
         Some(Self::open_handover(st, step, text))
+    }
+
+    /// `done build` with the builder's report that a frozen test is wrong. The core runs no
+    /// check and spends no try: it asks the owner at once (contract §6, "A frozen test is
+    /// wrong"). The question only asks. Frozen tests change only through a confirmed re-freeze.
+    fn frozen_test_wrong(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        report: &str,
+    ) -> Result<Value, Refusal> {
+        let text = crate::refreeze::report_text(repo, st, report)?;
+        Self::open_handover(st, "build", text);
+        self.packet(st, repo)
     }
 
     fn setup_refusal(st: &mut RunState, step: &str, message: String, next: String) -> Refusal {
@@ -4614,6 +4649,12 @@ impl Engine {
         if issue_question {
             instruction = "Show the owner the named-issue question. Submit their reply with answer named-issue: retry, stop, or their description of the change in their own words. Do not fetch the issue yourself and do not dispatch a planner.".into();
         }
+        // While the owner answers a handover of the open step, nothing is dispatched again.
+        let handover_open = step.as_str().is_some_and(|step| {
+            st.questions
+                .iter()
+                .any(|q| q.id.strip_prefix(HANDOVER_PREFIX) == Some(step))
+        });
         let dispatch = self
             .open_step(st, repo)
             .filter(|_| {
@@ -4621,6 +4662,7 @@ impl Engine {
                     && !test_command_question
                     && !issue_question
                     && !review_rebuild
+                    && !handover_open
             })
             .and_then(|s| s.dispatch)
             .and_then(|hook| hook(&ctx));
@@ -5348,6 +5390,25 @@ fn open_covered_plan(st: &RunState, repo: &Repo) -> Option<adlc_ticket::approval
     let covered = crate::planning::covered_plan(&repo.top, &st.run).ok()?;
     let id = format!("approval-{}", &covered.hash()[7..19]);
     st.questions.iter().any(|q| q.id == id).then_some(covered)
+}
+
+/// The builder's report on `done` that a frozen test is wrong, from the `text` field.
+fn frozen_test_report(obj: &Map<String, Value>) -> Result<Option<&str>, Refusal> {
+    match obj.get("text") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text))
+            if !text.trim().is_empty() && text.len() <= crate::refreeze::REPORT_LIMIT =>
+        {
+            Ok(Some(text.trim()))
+        }
+        Some(_) => Err(bad_request(
+            &format!(
+                "On done, `text` must be a report of at most {} bytes that names the wrong frozen test and why.",
+                crate::refreeze::REPORT_LIMIT
+            ),
+            "Leave `text` out, or pass a short report.",
+        )),
+    }
 }
 
 fn bad_request(message: &str, next: impl Into<String>) -> Refusal {

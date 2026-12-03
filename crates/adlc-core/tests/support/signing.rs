@@ -7,16 +7,13 @@ pub fn ssh(repo: &Path) -> bool {
         "Run signing tests through the isolated-child helper."
     );
     let key = repo.join(".git/synthetic-signing-key");
-    let output = match Command::new("ssh-keygen")
-        .args(["-t", "ed25519", "-N", "", "-C", "a@example.org", "-q", "-f"])
-        .arg(&key)
-        .output()
-    {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() => {
-            eprintln!("Skipping signed approval: install ssh-keygen.");
-            return false;
-        }
-        result => result.expect("Install ssh-keygen to run signed approval tests in CI."),
+    let Some(output) = adlc_conformance::test_env::ssh_keygen(
+        "this signed approval test",
+        Command::new("ssh-keygen")
+            .args(["-t", "ed25519", "-N", "", "-C", "a@example.org", "-q", "-f"])
+            .arg(&key),
+    ) else {
+        return false;
     };
     assert!(
         output.status.success(),
@@ -49,11 +46,13 @@ pub fn ssh(repo: &Path) -> bool {
     true
 }
 /// Keep generated signing material out of signal and pack diffs.
+///
+/// Without ssh-keygen, [`ssh`] prints why the test skips. The setup cannot return from the test, so the
+/// isolated child that runs it ends as skipped, and the parent test reads that.
 pub fn signal_repo(repo: &Path) {
-    assert!(
-        ssh(repo),
-        "Install ssh-keygen to run signal signing scenarios."
-    );
+    if !ssh(repo) {
+        adlc_conformance::test_env::end_skipped_child();
+    }
 }
 
 /// Exercise the person's approval entry point, never the agent answer verb.
