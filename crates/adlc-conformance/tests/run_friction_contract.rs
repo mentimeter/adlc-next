@@ -69,9 +69,19 @@ fn contract_states_the_run_friction_rules() {
         &contract,
         "New test files",
         &[
-            "A data file that matches no `testFiles` glob, such as a conformance vector file, is not a test file.",
+            "A data file that matches no `testFiles` glob and is not test data (\"Test data files\") is not a test file.",
             "so the test fails at `test-first` while the data is missing.",
             "The guard's denial of a write outside the test globs at `test-first` says so.",
+        ],
+    );
+    assert_says(
+        &contract,
+        "Test data files",
+        &[
+            "The core reads the globs only from the config at the run base.",
+            "The gate reads them only from the config at the pull request base.",
+            "any change, an append too, needs an entry under `## Changed tests`.",
+            "`test-first` and `base-proof` refuse a changed path that a glob matches but that is not test data, with the cause `code-changed`.",
         ],
     );
     let joined = contract.split_whitespace().collect::<Vec<_>>().join(" ");
