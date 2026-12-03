@@ -1428,6 +1428,14 @@ fn owner_refreeze_through_the_prompt_is_bound_to_its_request_and_passes_gate() {
         .map(|option| option["label"].as_str().unwrap())
         .collect();
     assert_eq!(labels, ["Refuse", "Re-freeze", "Stop the run"]);
+    // The prompt itself names the files, so the person sees them without the hook's message.
+    assert!(
+        questions[0]["options"][1]["description"]
+            .as_str()
+            .unwrap()
+            .contains("1 frozen test file as you, from this prompt: tests/expected.rs"),
+        "{questions}"
+    );
 
     // A prompt that the PreToolUse hook did not record changes nothing.
     let unrecorded = ask_post(&run, "call-0", &questions, "Re-freeze");

@@ -31,6 +31,9 @@ pub const UNLOCK_QUESTION: &str = "Allow changes to these frozen tests?";
 /// The question of the accept stage.
 pub const ACCEPT_QUESTION: &str = "Freeze the changed tests again?";
 
+/// The longest list of file names in the unlock option, in characters.
+const NAMES_LIMIT: usize = 300;
+
 /// One code: for one pending re-freeze request and one use.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Code {
@@ -114,12 +117,24 @@ fn stage(pending: &Value) -> &'static str {
 /// The prompt's one entry for `pending` with `code`.
 pub fn entry(pending: &Value, code: &str) -> Value {
     let (question, description) = if stage(pending) == "unlock" {
-        let files = pending["params"]["files"].as_array().map_or(0, Vec::len);
+        let files: Vec<&str> = pending["params"]["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        // The names show in the prompt itself, so the person sees them even without the
+        // hook's message. A long list is cut; the message holds all of it.
+        let mut names = files.join(", ");
+        if names.chars().count() > NAMES_LIMIT {
+            names = names.chars().take(NAMES_LIMIT).collect::<String>() + "…";
+        }
         (
             UNLOCK_QUESTION,
             format!(
-                "Lets the agent change {files} frozen test file{} as you, from this prompt (request {}, code {code}).",
-                if files == 1 { "" } else { "s" },
+                "Lets the agent change {} frozen test file{} as you, from this prompt: {names} (request {}, code {code}).",
+                files.len(),
+                if files.len() == 1 { "" } else { "s" },
                 short_digest(&binding(pending))
             ),
         )
@@ -406,6 +421,7 @@ pub fn complete(repo: &Repo, st: &RunState, session: &str, completed: &Value) ->
         Some(REFUSE) => false,
         Some(STOP) => return stop(repo, st, session, completed),
         Some(other) if !other.trim().is_empty() => {
+            remember_refusal(repo, st, "The owner wrote an answer that is not an option.");
             return format!(
                 "adlc-next changed nothing: only the options `{REFREEZE}`, `{REFUSE}` and `{STOP}` act. The owner wrote: {}. Reply to what they wrote. {AGAIN}",
                 crate::approve::relay_words(other)
@@ -428,7 +444,13 @@ pub fn complete(repo: &Repo, st: &RunState, session: &str, completed: &Value) ->
     let result =
         crate::confirm::prompt_refreeze(repo, &code.requester, code.generation, accept, session);
     match (accept, result) {
-        (false, _) => "The owner refused the re-freeze in the prompt. The tests stay frozen, and the request is closed. Do not change frozen tests. Tell the owner, and ask what to do next.".into(),
+        // A refused stage ends with `confirmation-cancelled` once the request is dropped.
+        (false, Err(refusal)) if refusal.code == "confirmation-cancelled" => "The owner refused the re-freeze in the prompt. The tests stay frozen, and the request is closed. Do not change frozen tests. Tell the owner, and ask what to do next.".into(),
+        (false, Ok(_)) => "The owner refused the re-freeze in the prompt. The tests stay frozen. Do not change frozen tests. Tell the owner, and ask what to do next.".into(),
+        (false, Err(refusal)) => format!(
+            "The owner refused the re-freeze in the prompt, and the tests stay frozen, but the core could not close the request: {} {}",
+            refusal.message, refusal.next
+        ),
         (true, Ok(_)) if code.stage == "unlock" => format!(
             "The owner allowed changes to these frozen tests from the prompt: {}. Change only those tests and commit. Then ask for the accept stage with the adlc_next action refreeze, a short note as text and no files.",
             pending["params"]["files"]

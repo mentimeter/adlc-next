@@ -2701,6 +2701,8 @@ fn a_prompt_refreeze_holds_only_where_the_trusted_base_allows_it_contract() {
         json!({"level":"strict"}),
         json!({"promptApproval":"allowed"}),
         json!({"promptRefreeze":"off"}),
+        // A base that requires remote approvals offers no prompt re-freeze in the core.
+        json!({"promptRefreeze":"allowed","remoteApproval":"required"}),
     ] {
         let refused = report(gates.clone());
         assert_eq!(refused.verdict, Verdict::Fail, "{gates}: {}", refused.text);

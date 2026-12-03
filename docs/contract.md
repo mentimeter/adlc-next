@@ -9436,8 +9436,8 @@ A code holds for its digest and base, while it is unused, for 30 minutes.
 unlock, or `Freeze the changed tests again?` for accept. The options are, in this order:
 
 - `Refuse`: changes nothing. It comes first, so a prompt that resolves without the person changes nothing.
-- `Re-freeze`: for unlock, `Lets the agent change <n> frozen test files as you, from this prompt (request <short
-  digest>, code <code>).`; for accept, `Accepts change <short change digest> as you, from this prompt (code
+- `Re-freeze`: for unlock, `Lets the agent change <n> frozen test files as you, from this prompt: <files> (request
+  <short digest>, code <code>).`, with the file names cut at 300 characters; for accept, `Accepts change <short change digest> as you, from this prompt (code
   <code>).`, then a sentence on the test-first proof.
 - `Stop the run`.
 
@@ -13327,8 +13327,11 @@ ref and checks them against the statement digest. It then checks, against the st
 - A failed check of evidence that holds a `policy` key, a missing decision, and a `refreeze-accept` decision without
   any re-freeze evidence that names the policy are violations. They fail in `warn` too.
 - A record with `source: prompt` holds only when the trusted base's effective `humanGates.promptRefreeze` is `allowed`
-  (§12). Otherwise it is a violation, in `warn` too, and it names `humanGates.promptRefreeze`. As for a prompt plan
-  approval (see "Prompt approvals"), the source is a record of how the owner confirmed, not a proof of a person.
+  and `humanGates.remoteApproval` is not `required` (§12). Otherwise it is a violation, in `warn` too, and it names
+  `humanGates.promptRefreeze`. As for a prompt plan approval (see "Prompt approvals"), the source is a record of how
+  the owner confirmed, not a proof of a person.
+- The core writes `source` from the run's state folder, which the agent can also write. So a record without `source`
+  shows that the core used the page, not that a person clicked it.
 - [`refreeze_cut_diff`](../crates/adlc-evidence/src/refreeze.rs) fixes every option that shapes the diff text, so the
   repository's own git config and attributes do not change it.
 
