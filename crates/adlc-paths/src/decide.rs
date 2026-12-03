@@ -1204,7 +1204,10 @@ fn resume_denial(
     if let Some(denial) = signing_scan(ctx, args, true) {
         return denial;
     }
-    let target = to.map_or_else(|| "an agent".to_string(), |to| format!("`{to}`"));
+    // A `to` longer than an agent id is not repeated, so the reason stays short.
+    let target = to
+        .filter(|to| to.len() <= 128)
+        .map_or_else(|| "an agent".to_string(), |to| format!("`{to}`"));
     match decide_guarded(
         ctx,
         &[],

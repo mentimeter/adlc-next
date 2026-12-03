@@ -11104,7 +11104,8 @@ Every other `SendMessage` call in these steps gets the step's denial. Its reason
 ``SendMessage cannot resume `<to>` here:`` and names the first rule that fails. Examples:
 
 - an argument other than `to`, `message` and `summary`, or one that is not text;
-- no `message`, or no `to`. Without `to`, the reason says ``SendMessage cannot resume an agent here:``;
+- no `message`, or no `to`. Without `to`, or with a `to` longer than 128 characters, the reason says
+  ``SendMessage cannot resume an agent here:``;
 - a `to` that is not an agent id, such as a name with a ` [ref]` or a session;
 - a run that waits for the owner, a packet that does not dispatch the planner, or an agent that this session did not
   start.
