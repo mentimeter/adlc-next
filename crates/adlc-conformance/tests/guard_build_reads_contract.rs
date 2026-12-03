@@ -24,7 +24,7 @@ fn contract_states_the_output_filters_of_an_agent_verb() {
     let verbs = section(&contract(), "Agent verbs in a command list");
     for text in [
         "An output filter reads only the verb's output and no file:",
-        "`head` or `tail` with only a line or byte count",
+        "`head` or `tail` with only a line or byte count;",
         "`jq` with exactly one operand, the filter, and only the options of its read form",
         "`grep` with one pattern, or one or more `-e PATTERN`",
         "So `jq -i`, `jq --rawfile`, `grep -r`, `grep -f` and a filter with a file operand do not qualify;",

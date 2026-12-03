@@ -10779,13 +10779,13 @@ The `tool-before.*-command-list-*` vectors pin these rules. The `tool-before.*-c
 Under Claude Code, the adapter sends a shell call that is exactly one agent verb to the guard as the `adlc_next` tool
 ("The Claude Code adapter"). The guard reads two more forms as that tool:
 
-- the agent verb command piped into one or more output filters, such as `adlc-next done | head` or
-  `adlc-next next | jq .step`;
+- the agent verb command piped into `head` or `tail`, such as `adlc-next done | head`;
+- the agent verb command piped into `jq` or `grep` as an output filter, such as `adlc-next next | jq .step`;
 - that command as the last part of a command list, such as `date && adlc-next done | head`.
 
 An output filter reads only the verb's output and no file:
 
-- `head` or `tail` with only a line or byte count, such as `-n 20`, `-5` or `--bytes=100`;
+- `head` or `tail` with only a line or byte count;
 - `jq` with exactly one operand, the filter, and only the options of its read form ("Read forms");
 - `grep` with one pattern, or one or more `-e PATTERN`, and only the options `-i`, `-c`, `-v`, `-n`, `-E`, `-F`,
   `-w`, `-x`, `-o`, `-q`, `-s`, `-H` and `-h`, alone or joined, and `-m`, `-A`, `-B` or `-C` with a number as the
@@ -10795,6 +10795,7 @@ The forms qualify only when:
 
 - the harness is `claude-code`;
 - the command is `adlc-next [--run <id>] <verb> <word>…` with an agent verb and literal words, and no `--session`;
+- `head` and `tail` take only a line or byte count, such as `-n 20`, `-5` or `--bytes=100`, and no file;
 - each filter is an output filter. So `jq -i`, `jq --rawfile`, `grep -r`, `grep -f` and a filter with a file
   operand do not qualify;
 - the line has no redirect, no expansion, no backslash and no background job. So `adlc-next next | jq . > x.json`
