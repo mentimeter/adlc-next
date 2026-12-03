@@ -9929,7 +9929,8 @@ tool:
 - A call with `agent_id` must name its child session `<session_id>:<agent_id>`. The denial names that session.
 - It denies any other input before the core. Such an input never reaches the reading of unmapped tools.
 - It denies any other tool of the `adlc-next` server. An MCP tool of another server stays an unmapped tool.
-- The `session-start` context names the session id for the tool.
+- The `session-start` context names the tool and the session id for it only when Claude Code loaded the server at the
+  session start. See "The tool at session start".
 
 The server checks the arguments again. An input that the hook would deny gets a `bad-request` refusal as an error
 result, and no core request.
@@ -10027,6 +10028,24 @@ so gives the agent the `adlc_next` tool. The line does not fail doctor.
   <file>. …. Fix: …` when only the user's config file has the server, in a cloud session.
 - `claude-code-mcp: missing: …. Fix: …` when no file has the server, in a Claude Code shell.
 - No line outside a Claude Code shell when no file has the server.
+
+##### The tool at session start
+
+Claude Code reads its MCP servers once, when it starts. A cloud session that restarts its worker can then show the
+tool in the middle of a run. So the `session-start` hook decides from the files at the start, by the rule of the
+`claude-code-mcp` line:
+
+| Case | Context |
+|---|---|
+| `.mcp.json` at the repository root has an `adlc-next` server | Names the `adlc_next` tool and the session id for it. |
+| Only the user's config file has the server, and `CLAUDE_CODE_REMOTE` is not `true` | The same. |
+| Only the user's config file has the server, and `CLAUDE_CODE_REMOTE` is `true` | Says that the session has no `adlc_next` tool and why. It gives the shell verbs and says not to search for the tool. |
+| No file has the server | The same, with its own reason. |
+
+- The hook runs inside Claude Code, so it reads only `CLAUDE_CODE_REMOTE`, not `CLAUDECODE`.
+- In both texts, a packet that says to call `adlc_next` with action X means the agent verb X. Without the tool, the
+  agent runs it in the shell.
+- The [Claude Code vectors](../conformance/vectors/adapter/claude-code.jsonl) pin both texts.
 
 In a cloud session, the fix says that a person runs `adlc-next enable --only claude-code --project` in the
 repository, which adds the `adlc-next` entry of [mcp.json](../adapters/claude-code/mcp.json) under `mcpServers` in
