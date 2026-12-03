@@ -296,6 +296,12 @@ impl Parser {
             }
         }
         let rest = &words[assignments..];
+        if rest
+            .split_first()
+            .is_some_and(|(program, args)| test_reads_a_name(program, args, self.assigned))
+        {
+            return Err(());
+        }
         match rest.split_first() {
             // A bare redirect or an empty command proves nothing.
             None if assignments == 0 => Err(()),
@@ -523,6 +529,10 @@ impl Parser {
     fn dollar(&mut self, word: &mut Word) -> Proof<()> {
         word.dollar = true;
         word.text.push('$');
+        // Bash removes a line continuation before it reads `$[` or `${`.
+        if self.peek_char() == Some('\\') && self.chars.get(self.at + 1) == Some(&'\n') {
+            return Err(());
+        }
         match self.peek_char() {
             Some('(') => {
                 self.at += 1;
@@ -571,6 +581,9 @@ impl Parser {
                 word.text.push(c);
                 Ok(())
             }
+            // `$[…]` is the old bash arithmetic form, which can run code that a
+            // variable holds.
+            Some('[') => Err(()),
             // `$'…'` and `$"…"` decode text in ways this reader does not.
             Some('\'' | '"') => Err(()),
             _ => Ok(()),
@@ -614,6 +627,24 @@ fn safe_redirect(kind: Redirect, target: &Word) -> bool {
     }
 }
 
+/// Whether `test` or `[` may read a variable name: `test -v NAME` evaluates the array
+/// subscript in `NAME`, which can run code. So a `-v` operand must be a literal name. When
+/// the line has assigned a variable, any word with an expansion may become `-v` or its
+/// operand.
+fn test_reads_a_name(program: &Word, args: &[Word], assigned: bool) -> bool {
+    if program.dollar || !matches!(program.text.as_str(), "test" | "[") {
+        return false;
+    }
+    args.iter().enumerate().any(|(at, word)| {
+        (word.literal()
+            && word.text == "-v"
+            && !args
+                .get(at + 1)
+                .is_some_and(|next| next.literal() && name(&next.text)))
+            || (assigned && word.dollar)
+    })
+}
+
 fn read_only_program(program: &Word, args: &[Word]) -> Proof<()> {
     let literal = program.plain && !program.dollar && !program.tilde;
     let glob_free = !program.glob || program.text == "[";
@@ -654,6 +685,31 @@ mod tests {
         assert!(proven(
             "ls .adlc/changes/ | head; f=$(ls -d .adlc/changes/*/spec.md | grep -v T-sample | head -3); for x in $f; do grep -n -A3 \"### Checks\" $x; done"
         ));
+    }
+
+    #[test]
+    fn refuses_forms_that_read_a_value_as_arithmetic() {
+        for command in [
+            "v='a[$(touch p)]'; echo $[v]",
+            "echo $[ v ]",
+            "echo \"$[1+v]\"",
+            "x=$[v]",
+            "echo $\\\n[v]",
+            "echo $\\\n{v}",
+            "echo ${a[v]}",
+            "echo ${x:v}",
+            "echo ${!v}",
+            "test -v a[v]",
+            "test -v \"$n\"",
+            "[ -v $1 ]",
+            "o=-v; test $o x",
+            "for o in -v; do test $o x; done",
+        ] {
+            assert!(!proven(command), "{command}");
+        }
+        for command in ["test -v x", "[ -v x ]", "test -n \"$x\"", "[ \"$x\" = y ]"] {
+            assert!(proven(command), "{command}");
+        }
     }
 
     #[test]
