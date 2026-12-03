@@ -1840,7 +1840,8 @@ fn unreadable_code(text: &str) -> Option<Vec<Command>> {
 /// - the line is one command with at least one here-document. Its delimiter is `NAME`,
 ///   `'NAME'` or `"NAME"`, so this reading and bash end the body at the same line;
 /// - outside the bodies, the line has no reserved text, no `$(…)`, no backtick, no process
-///   substitution, no `#` and no internal `__ADLC_` word;
+///   substitution, no `#`, no internal `__ADLC_` word and only printable ASCII, tabs and
+///   newlines;
 /// - each body has a quoted delimiter, such as `<<'EOF'`, or holds no `$`, backtick or
 ///   backslash, so the shell expands nothing in it;
 /// - each here-document goes to a plain `cat` or `tee` that writes only data files, as
@@ -1852,7 +1853,15 @@ fn heredoc_data_commands(command: &str) -> Option<Vec<Command>> {
     // a comment that bash skips but `opaque_view` does not, and a typed internal word could
     // pose as an inserted mark. Both deny.
     let outside = view.replace(&format!(" <<< '{HEREDOC_WORD}' "), " ");
-    if outside.contains('#') || outside.contains("__ADLC_") || command.contains("__ADLC_") {
+    // `opaque_view` ends a delimiter at any Unicode white space, and bash only at a space, a
+    // tab or a newline. Outside the bodies, only printable ASCII, tabs and newlines qualify.
+    if outside.contains('#')
+        || outside.contains("__ADLC_")
+        || command.contains("__ADLC_")
+        || !outside
+            .chars()
+            .all(|c| matches!(c, ' '..='~' | '\t' | '\n'))
+    {
         return None;
     }
     if bodies.is_empty()
@@ -10275,6 +10284,7 @@ mod gh_tests {
             "cat <<'EOF' 2>&1 >/dev/null\nrefs/adlc/x\nEOF",
             "tee -a a.md b.txt <<'EOF' >/dev/null\nrefs/adlc/x\nEOF",
             "cat > a.md <<-_E1\n\trefs/adlc/x\n\t_E1\n",
+            "cat > a.md <<'EOF'\nNotes in Unicode: é – ✓ refs/adlc/x\nEOF",
         ] {
             assert!(heredoc_data_commands(command).is_some(), "{command}");
         }
@@ -10292,6 +10302,10 @@ mod gh_tests {
             "cat <__ADLC_HEREDOC #<<'EOF'\nx\n`\nEOF",
             "cat > a.md <<'EOF' # note\nx\nEOF",
             "cat > 'a#.md' <<'EOF'\nx\nEOF",
+            "cat <<EOF\u{a0} > a.md\nx\nEOF\u{a0}\nadlc-next approve\nEOF",
+            "cat <<'EOF'\u{c} > a.md\nx\nEOF\u{c}\nx\nEOF",
+            "cat <<EOF\u{b}\nx\nEOF\u{b}\nx\nEOF",
+            "cat > a.md <<EOF\r\nx\nEOF",
             "cat > a <<'EOF'\nx\nEOF",
             "cat > a.sh <<'EOF'\nx\nEOF",
             "cat > .md <<'EOF'\nx\nEOF",

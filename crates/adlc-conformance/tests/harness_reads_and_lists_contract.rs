@@ -200,6 +200,7 @@ fn contract_states_timeout_inline_code_and_here_document_data() {
         "that command writes only data files: names that end in `.md`, `.txt` or `.json`, or `/dev/null`.",
         "the command is not in a pipe, so the body reaches no other program;",
         "the line is one command.",
+        "outside the bodies, the line holds only printable ASCII, tabs and line breaks.",
         "A `#` can start a comment, and `<<` in a comment starts no here-document;",
         "each delimiter is `NAME`, `'NAME'` or `\"NAME\"`, with only ASCII letters, digits and `_`.",
         "A line that writes a file from the body and then runs it has a second command, so it stays denied.",
