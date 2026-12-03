@@ -531,7 +531,7 @@ fn decide_line(
         || !ctx.frozen.is_empty()
         || matches!(
             ctx.step.as_str(),
-            "plan" | "questions" | "plan-approval" | "review" | "second-opinion"
+            "plan" | "questions" | "plan-approval" | "premortem" | "review" | "second-opinion"
         );
     if scoped_commit_step(&ctx.step)
         && needs_scoped_commit
@@ -1132,6 +1132,13 @@ fn message_signing_denial() -> Decision {
     )
 }
 
+/// The reason for a command whose `$(…)`, backticks or here-document hold reserved words. The
+/// words alone cause the denial, so the reason says that plain notes count too.
+pub const PARSE_ERROR_REASON: &str = "Cannot read this shell command containing reserved signing text. Text inside $(…), backticks or a here-document names a reserved action or ref, such as adlc-next with approve, refs/adlc or update-ref. The core does not read that text, so these words cause the denial even in plain notes or a commit message.";
+
+/// The next action for [`PARSE_ERROR_REASON`]: a route for data, and a route for a command.
+pub const PARSE_ERROR_NEXT: &str = "Rewrite a command without $(…), backticks or a here-document, so the core can read it. For notes or a message, write the text to a file with the write tool, then pass the file, such as `git commit -F <file>` where the step allows it.";
+
 fn signing_denial(denial: shell::SigningDenial, harness: &str) -> Decision {
     match denial {
         shell::SigningDenial::Eval => eval_denial(EVAL_VARIABLE_NEXT),
@@ -1153,7 +1160,7 @@ fn signing_denial(denial: shell::SigningDenial, harness: &str) -> Decision {
         // Claude Code's adlc_next tool has no approve action, so the owner approves outside it.
         shell::SigningDenial::Command if harness == "claude-code" => deny("Signing approvals and writing certificate refs are reserved for the core.".into(), "The adlc_next tool has no approve action. Ask the owner to approve the current plan with adlc-next approve in their terminal, with the approveElsewhere command from their own clone, or in the approval prompt when the packet's nativeQuestion offers it. Do not answer approval prompts or write refs/adlc/ from the agent.".into()),
         shell::SigningDenial::Command => deny("Signing approvals and writing certificate refs are reserved for the core.".into(), "If the owner approves in chat, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If the id is stale or you cannot identify the plan, ask for approval of the current plan. Do not answer approval prompts or write refs/adlc/ from the agent.".into()),
-        shell::SigningDenial::ParseError => deny("Cannot read this shell command containing reserved signing text.".into(), "Rewrite the command without $(…), backticks or a here-document, so the core can read it.".into()),
+        shell::SigningDenial::ParseError => deny(PARSE_ERROR_REASON.into(), PARSE_ERROR_NEXT.into()),
         shell::SigningDenial::ProgramConfig => deny("Git config keys that name a program for git or the signer are reserved for the owner.".into(), "Ask the owner to set the key in their global git config. Reads with `git config --get` stay allowed.".into()),
         shell::SigningDenial::HiddenCode => deny("Cannot read code supplied to this command.".into(), "Write the command out in the shell call, or run a script file, so the core can read it.".into()),
     }
@@ -1600,6 +1607,7 @@ fn scoped_commit_step(step: &str) -> bool {
             | "plan"
             | "questions"
             | "plan-approval"
+            | "premortem"
             | "test-first"
             | "build"
             | "static-checks"

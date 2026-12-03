@@ -1,0 +1,87 @@
+//! The premortem step commits the subagent's answer file in the scoped form, and nothing else.
+//! A here-document with reserved words names the words, also for plain notes.
+
+use adlc_paths::decide::{Decision, PARSE_ERROR_NEXT, PARSE_ERROR_REASON, StepContext, decide};
+use serde_json::json;
+
+const ANSWER: &str = ".adlc/changes/T-1/premortem.json";
+
+fn premortem() -> StepContext {
+    StepContext {
+        harness: "claude-code".into(),
+        root: "/repo".into(),
+        step: "premortem".into(),
+        may_write: vec![ANSWER.into()],
+        frozen: vec![],
+        harness_owned: vec![],
+    }
+}
+
+fn bash(ctx: &StepContext, command: &str) -> Decision {
+    decide(ctx, "bash", &json!({ "command": command }))
+}
+
+#[test]
+fn premortem_commits_its_answer_in_the_scoped_form() {
+    let ctx = premortem();
+    for command in [
+        format!("git add -- {ANSWER}"),
+        format!("git commit -m \"Premortem\" -- {ANSWER}"),
+        format!("git add -- {ANSWER} && git commit -m \"Premortem\" -- {ANSWER}"),
+    ] {
+        assert_eq!(bash(&ctx, &command), Decision::Allow, "{command}");
+    }
+}
+
+#[test]
+fn premortem_commits_nothing_outside_its_answer() {
+    let ctx = premortem();
+    for command in [
+        "git add -- src/lib.rs".to_string(),
+        "git add -- .adlc/changes/T-1/spec.md".to_string(),
+        "git add -- .adlc/changes/T-1".to_string(),
+        format!("git commit -m Premortem -- {ANSWER} src/lib.rs"),
+        format!("git add {ANSWER}"),
+        format!("git add -f -- {ANSWER}"),
+        "git commit -m Premortem".to_string(),
+        "git commit -am Premortem".to_string(),
+        format!("git -C /other add -- {ANSWER}"),
+    ] {
+        assert!(
+            matches!(bash(&ctx, &command), Decision::Deny { .. }),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_here_document_with_reserved_words_names_the_words_and_a_route_for_notes() {
+    let mut ctx = premortem();
+    ctx.step = "build".into();
+    ctx.may_write = vec!["**".into()];
+    for command in [
+        "cat > notes.md <<'EOF'\nThe owner runs adlc-next approve later.\nEOF",
+        "cat > notes.md <<'EOF'\nThe proof is under refs/adlc.\nEOF",
+    ] {
+        let Decision::Deny { reason, next } = bash(&ctx, command) else {
+            panic!("{command}: expected a denial");
+        };
+        assert_eq!(reason, PARSE_ERROR_REASON);
+        assert_eq!(next, PARSE_ERROR_NEXT);
+        assert!(reason.contains("even in plain notes"), "{reason}");
+        assert!(next.contains("write the text to a file"), "{next}");
+    }
+    // Plain notes without reserved words pass, and so does the write tool with the words.
+    assert_eq!(
+        bash(&ctx, "cat > notes.md <<'EOF'\nplain notes\nEOF"),
+        Decision::Allow
+    );
+    assert_eq!(
+        decide(
+            &ctx,
+            "write",
+            &json!({"filePath": "/repo/notes.md", "content": "The owner runs adlc-next approve later.\n"})
+        ),
+        Decision::Allow
+    );
+}

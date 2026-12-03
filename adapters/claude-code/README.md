@@ -132,6 +132,30 @@ In `questions` and `plan-approval`, the run waits for the owner. In these steps:
   pushes the run branch itself when the owner needs it.
 - A cloud environment can have a Stop hook that asks the agent to push unpushed commits. While the run waits for the
   owner, the agent replies that the push waits for a later step of the run, and ends its turn.
+- The same Stop hook can ask the agent to commit untracked files. In `plan`, `questions`, `plan-approval`,
+  `premortem` and `test-first`, the step's order wins: the agent commits only what the step or the reply of `done`
+  names. The core's end-of-turn nudge says so. See [nudges](../../docs/contract.md#rules-for-done-nudges).
+- An approval that the owner types before the approval request is shown approves no plan. The agent shows the request
+  and asks again.
+
+### A judge in a cloud session
+
+The judge decides signals that rules cannot decide, such as `behavior-change`. Claude Code cannot run the judge as a
+subagent. So without a provider route, the core adds those signals conservatively, and the run has more steps. See
+[the judge through the harness](../../docs/contract.md#the-judge-through-the-harness).
+
+To give a cloud session a judge, set one of these in the cloud environment's settings, then start a new session:
+
+| Route | What to set | Host to allow |
+|---|---|---|
+| AI Gateway | `AI_GATEWAY_API_KEY` | `ai-gateway.vercel.sh` |
+| A System One judge endpoint | `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY` | The host of `ADLC_JUDGE_URL` |
+
+- Keep each key in the environment's secret settings where they are offered. Do not commit a key.
+- In the new session, ask the agent to run `adlc-next doctor`. Check the `gateway:` or `judge-endpoint:` line. See
+  [troubleshooting](../../docs/troubleshooting.md).
+- The same gateway key also lets `premortem` and the reviewers call models directly. See
+  [configuration](../../docs/configuration.md).
 
 ### Update the core in a running cloud session
 

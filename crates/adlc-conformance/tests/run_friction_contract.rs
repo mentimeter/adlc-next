@@ -1,0 +1,101 @@
+//! The contract states the run rules for the premortem commit, harness spend, early approvals,
+//! other hooks at turn end and new data files, and vectors pin the guard and `stats` parts.
+use adlc_conformance::vectors;
+use std::fs;
+
+/// The text of a `####` section of the contract, with whitespace joined.
+fn section(contract: &str, heading: &str) -> String {
+    let from = contract
+        .find(&format!("#### {heading}\n"))
+        .unwrap_or_else(|| panic!("contract has #### {heading}"));
+    let body = &contract[from + 5..];
+    let to = body.find("\n#### ").map_or(body.len(), |at| at);
+    body[..to].split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn assert_says(contract: &str, heading: &str, texts: &[&str]) {
+    let body = section(contract, heading);
+    for text in texts {
+        assert!(body.contains(text), "{heading} must say: {text}");
+    }
+}
+
+fn ids(file: &str) -> Vec<String> {
+    vectors::load(file)
+        .unwrap()
+        .iter()
+        .filter_map(|case| case.value["id"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn contract_states_the_run_friction_rules() {
+    let contract = fs::read_to_string(vectors::repo_root().join("docs/contract.md")).unwrap();
+    assert_says(
+        &contract,
+        "`premortem`",
+        &[
+            "The agent commits that file in a scoped commit form (§8) and calls `done`.",
+            "While the file is untracked or changed, `done` refuses `uncommitted-changes`.",
+            "An accepted harness answer appends one spend line with `model` and `family` `harness`, zero tokens and `cost_usd` `null` (§7.4). An invalid answer appends none.",
+        ],
+    );
+    assert_says(
+        &contract,
+        "Scoped commit forms",
+        &["`plan-approval`, `premortem`, `test-first`"],
+    );
+    assert_says(
+        &contract,
+        "Spend lines",
+        &[
+            "with `model` and `family` set to `harness`, `tokens_in` and `tokens_out` set to 0 and `cost_usd` set to `null`.",
+            "`stats` then counts the run, and the check's cost shows as a lower bound.",
+        ],
+    );
+    assert_says(
+        &contract,
+        "Rules for `done`: nudges",
+        &[
+            "In `plan`, `questions`, `plan-approval`, `premortem` and `test-first`, the nudge says that such a hook does not change the step's order.",
+        ],
+    );
+    assert_says(
+        &contract,
+        "New test files",
+        &[
+            "A data file that matches no `testFiles` glob, such as a conformance vector file, is not a test file.",
+            "so the test fails at `test-first` while the data is missing.",
+        ],
+    );
+    let joined = contract.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        joined.contains(
+            "An approval that the owner types before the approval request is shown approves no plan."
+        ),
+        "§7.1 must say that an early approval approves no plan"
+    );
+}
+
+#[test]
+fn vectors_pin_the_premortem_commit_the_here_document_reason_and_harness_spend() {
+    let tool_before = ids("path-rules/tool-before.jsonl");
+    for id in [
+        "tool-before.premortem-add-answer",
+        "tool-before.premortem-commit-answer",
+        "tool-before.premortem-add-outside-denied",
+        "tool-before.premortem-plain-commit-denied",
+        "tool-before.heredoc-notes-reserved-words-named",
+        "tool-before.heredoc-notes-plain-allowed",
+        // The earlier reason text stays a prefix of the new one.
+        "tool-before.wrapper-read-only-loop-npx-approve",
+    ] {
+        assert!(tool_before.iter().any(|known| known == id), "missing {id}");
+    }
+    assert!(
+        ids("run-state/stats.jsonl")
+            .iter()
+            .any(|id| id == "stats.harness-answer"),
+        "missing stats.harness-answer"
+    );
+}

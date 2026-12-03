@@ -633,6 +633,10 @@ the packs in use and says that new tests go only there.
 
 For example, a Rust crate with inline tests in `src/lib.rs` puts new tests in a `src/tests.rs` child module.
 
+A data file that matches no `testFiles` glob, such as a conformance vector file, is not a test file. `test-first`
+cannot write it, and the builder adds it at `build`. A new test that needs new data names that data, such as a vector
+id, so the test fails at `test-first` while the data is missing. The `test-first` builder brief says so.
+
 #### Concerns about the request
 
 The planner checks the code, tests and docs that the request touches. It asks a question for each concern:
@@ -1388,8 +1392,12 @@ The outcome:
   packet-only roles (§7.4).
 - **Without a key, or after a failed call or an unusable reply.** When the harness reported `subagents` (§8), the core
   writes the packet and names a fresh-context harness subagent. The subagent reads only the packet and writes
-  `.adlc/changes/<run>/premortem.json`. The agent commits that file and calls `done`. An invalid file refuses and
-  names the new dispatch.
+  `.adlc/changes/<run>/premortem.json`. The agent commits that file in a scoped commit form (§8) and calls `done`.
+  An invalid file refuses and names the new dispatch.
+- **Uncommitted answer.** While the file is untracked or changed, `done` refuses `uncommitted-changes`. The next
+  action names the scoped commit of that file alone.
+- **Harness spend.** An accepted harness answer appends one spend line with `model` and `family` `harness`, zero
+  tokens and `cost_usd` `null` (§7.4). An invalid answer appends none.
 - **Not run.** Without `subagents`, the step records that it did not run, with the reason, and passes with no items.
   It writes no statement.
 - **No question.** The step never asks the owner. A missing key never stops a run.
@@ -4542,6 +4550,10 @@ The agent can relay an owner's chat approval through `adlc_next`. Tool calls hav
 [section 8](#8-the-adapter). Local git-mode approval checks only the signature shape. Only the host check counts
 ([section 9.3](#93-signing)).
 
+An approval that the owner types before the approval request is shown approves no plan. An example is an early
+`Approve` in chat while `plan` or `questions` is open. No approval question exists yet for it to bind, so the
+`plan-approval` instruction tells the agent to show the request and ask again.
+
 #### Plan approval in the terminal
 
 `adlc-next approve`, typed in a terminal, shows the covered text and its digest. It asks the owner to type `approve`.
@@ -7528,6 +7540,10 @@ A missing pack tool or an unavailable program (§11.1) refuses with code `setup`
 Each step gets at most three end-of-turn nudges, then the handover.
 
 - A counted try, an owner's `retry`, or mutation progress starts a new nudge count for that step.
+- Another hook can run at the same turn end, such as a Stop hook of a cloud environment that asks the agent to commit
+  and push untracked files. In `plan`, `questions`, `plan-approval`, `premortem` and `test-first`, the nudge says
+  that such a hook does not change the step's order. The agent commits only what the step's instruction or the reply
+  of `done` names, does not push, and ends its turn.
 - `turn_ended_nudges_again_after_progress` in [`adapter_ops.rs`](../crates/adlc-core/tests/adapter_ops.rs) checks the
   progress rule.
 
@@ -8405,6 +8421,11 @@ A judgment check adds two fields to each of its lines, and no others:
 
 A spend line never holds the text of an item. `adlc-next stats` sums these lines per check (§7.1). The vectors in
 [`spend-line.jsonl`](../conformance/vectors/run-state/spend-line.jsonl) pin the fields.
+
+A judgment check that a harness subagent answers is not a billed call, and the core does not see its model, tokens or
+cost. So that check appends one line for each accepted answer, with `model` and `family` set to `harness`,
+`tokens_in` and `tokens_out` set to 0 and `cost_usd` set to `null`. `stats` then counts the run, and the check's cost
+shows as a lower bound. The [stats vectors](../conformance/vectors/run-state/stats.jsonl) pin how `stats` counts it.
 
 ### 7.5 Eval mode
 
@@ -10196,8 +10217,8 @@ This is not a shell sandbox. A harness without `toolHook`, or a parser bypass, c
 
 #### Scoped commit forms
 
-In `minimal`, `plan`, `questions`, `plan-approval`, `test-first`, `build`, `static-checks`, `mutation`, `review` and
-`second-opinion`, the path guard also accepts these scoped commit forms:
+In `minimal`, `plan`, `questions`, `plan-approval`, `premortem`, `test-first`, `build`, `static-checks`, `mutation`,
+`review` and `second-opinion`, the path guard also accepts these scoped commit forms:
 
 - `git add -- <path>…`
 - `git commit -m <message> -- <path>…`
