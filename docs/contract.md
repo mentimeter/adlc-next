@@ -9934,12 +9934,14 @@ of 45 s, `REPLY_WINDOW` in [claude_mcp.rs](../crates/adlc-core/src/claude_mcp.rs
 - Otherwise the result is `ok: true` with `running`, which holds `action` and `seconds`, and a `text`. The core
   request goes on in the background. The text asks the agent to call the same action with the same fields, and not to
   run the verb in the shell meanwhile.
-- The same call again from the session waits for the running request, within a new window. It does not start a new
-  core request.
-- A subagent's child session `<session_id>:<agent_id>` shares the running request of `<session_id>`.
+- The same call again, with the same `session`, waits for the running request, within a new window. It does not start
+  a new core request.
+- A subagent's child session `<session_id>:<agent_id>` shares the running request of `<session_id>`: its `status` and
+  its other calls are answered as below.
 - `status` from the session gets the `running` reply at once, without a core request. The core holds the run while
   it works, so its own `status` would wait.
 - Any other call from the session gets a `call-running` refusal as an error result, and no core request.
+- A core request that panics or cannot start replies `core-failed`, so the session never stays blocked.
 - A request that ends after its window keeps its reply until the next call from the session. The same call gets that
   reply. Any other call runs, and its result holds the earlier reply as a second text item.
 - At the end of its input, the server waits for the core requests that still run.

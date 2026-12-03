@@ -276,7 +276,7 @@ pub type Call = dyn Fn(&Value) -> Value + Send + Sync;
 struct Running {
     id: u64,
     action: String,
-    /// The core request without `session`. The same request again waits for this one.
+    /// The core request. The same request again, from the same session, waits for this one.
     request: Value,
     started: Instant,
     /// The core's reply, once the core returns and no call has taken it yet.
@@ -294,14 +294,6 @@ struct Calls {
 fn root_session(request: &Value) -> String {
     let session = request["session"].as_str().unwrap_or_default();
     session.split(':').next().unwrap_or(session).to_string()
-}
-
-fn without_session(request: &Value) -> Value {
-    let mut request = request.clone();
-    if let Some(object) = request.as_object_mut() {
-        object.remove("session");
-    }
-    request
 }
 
 /// The `op` of a core request, as the tool's action. `refreeze` is a `confirm` op.
@@ -415,7 +407,7 @@ impl Calls {
         let deadline = Instant::now() + window;
         let root = root_session(&request);
         let action = action_of(&request);
-        let same = without_session(&request);
+        let same = request.clone();
         let mut running = self.lock();
         let mut earlier = None;
         if let Some(entry) = running.get(&root) {
@@ -459,8 +451,17 @@ impl Calls {
         let calls = Arc::clone(self);
         let core = Arc::clone(call);
         let worker_root = root.clone();
-        let worker = thread::spawn(move || {
-            let reply = core(&request);
+        let spawned = thread::Builder::new().spawn(move || {
+            // A panic in the core must not leave the slot running forever.
+            let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| core(&request)))
+                .unwrap_or_else(|_| {
+                    Refusal::new(
+                        "core-failed",
+                        "The core stopped with an internal error while it ran this call.",
+                        "Call adlc_next with action status, then run adlc-next doctor if the call fails again.",
+                    )
+                    .to_json()
+                });
             let mut running = calls.lock();
             if let Some(entry) = running.get_mut(&worker_root)
                 && entry.id == id
@@ -470,10 +471,22 @@ impl Calls {
             drop(running);
             calls.changed.notify_all();
         });
-        self.workers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(worker);
+        let worker = match spawned {
+            Ok(worker) => worker,
+            Err(e) => {
+                running.remove(&root);
+                let refusal = Refusal::new(
+                    "core-failed",
+                    format!("The MCP server cannot start a thread for this call: {e}."),
+                    "Retry the call. If it fails again, restart Claude Code.",
+                );
+                return (refusal.to_json(), true, earlier);
+            }
+        };
+        let mut workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
+        workers.retain(|worker| !worker.is_finished());
+        workers.push(worker);
+        drop(workers);
         match self.wait(running, &root, id, deadline) {
             Ok(reply) | Err(reply) => (reply, false, earlier),
         }
@@ -548,6 +561,7 @@ pub fn serve(
                     Arc::clone(&out),
                     Arc::clone(&failed),
                 );
+                handlers.retain(|handler: &JoinHandle<()>| !handler.is_finished());
                 handlers.push(thread::spawn(move || {
                     let (reply, refused, earlier) = calls.handle(request, &call, window);
                     if let Err(e) = write_line(&out, &tool_result(&id, &reply, refused, earlier)) {
@@ -914,6 +928,7 @@ mod tests {
                     writer,
                     Arc::new(move |request: &Value| {
                         seen.lock().unwrap().push(request.clone());
+                        assert_ne!(request["op"], "rebase", "synthetic core failure");
                         if request["op"] == "done" {
                             let (open, changed) = &*held;
                             let mut open = open.lock().unwrap();
@@ -1043,6 +1058,37 @@ mod tests {
         assert!(!slow.server.is_finished(), "the server left done halfway");
         *slow.release.0.lock().unwrap() = true;
         slow.release.1.notify_all();
+        slow.server.join().unwrap().unwrap();
+        assert_eq!(slow.sent.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_core_panic_replies_core_failed_and_frees_the_session() {
+        let slow = Slow::start(Duration::from_secs(10));
+        let failed = slow.send(1, json!({"session":"s-1","action":"rebase"}));
+        assert_eq!(
+            text_of(&failed, 0)["refusal"]["code"],
+            "core-failed",
+            "{failed}"
+        );
+        let next = slow.send(2, json!({"session":"s-1","action":"next"}));
+        assert_eq!(text_of(&next, 0)["text"], "Synthetic \"next\"", "{next}");
+        drop(slow.lines);
+        slow.server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_subagent_does_not_take_the_reply_of_its_parents_call() {
+        let slow = Slow::start(Duration::from_millis(100));
+        slow.send(1, json!({"session":"s-1","action":"done"}));
+        let child = slow.send(2, json!({"session":"s-1:agent-1","action":"done"}));
+        assert_eq!(
+            text_of(&child, 0)["refusal"]["code"],
+            "call-running",
+            "{child}"
+        );
+        slow.release();
+        drop(slow.lines);
         slow.server.join().unwrap().unwrap();
         assert_eq!(slow.sent.lock().unwrap().len(), 1);
     }
