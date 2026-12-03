@@ -1026,18 +1026,21 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
                 UNSHALLOW,
             )
         } else {
-            (
-                format!(
-                    "Cannot find the run's merge base with {reference}: git merge-base exited with {}. {}",
-                    base.status,
-                    git_stderr("merge-base", &base.stderr)
-                ),
-                if base.status.code() == Some(1) {
-                    "Rebase the run branch onto the origin default branch, or fetch the history that connects them, then call start again."
-                } else {
+            let mut message = format!(
+                "Cannot find the run's merge base with {reference}: git merge-base exited with {}. {}",
+                base.status,
+                git_stderr("merge-base", &base.stderr)
+            );
+            let next = match unreadable_history(top, candidate.trim(), head)? {
+                Some(error) => {
+                    message.push_str(&format!(" {error}"));
                     "Fix the git error above, then call start again."
-                },
-            )
+                }
+                None => {
+                    "Rebase the run branch onto the origin default branch, or fetch the history that connects them, then call start again."
+                }
+            };
+            (message, next)
         };
         return Err(Refusal::new("signals-diff", message, next));
     }
@@ -1047,6 +1050,19 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
         return Err(start_read_failure("git merge-base returned no commit"));
     }
     Ok((base.into(), label.into()))
+}
+/// Why git cannot walk the history of `base` and `head`, or `None` when it can.
+/// A failed `git merge-base` alone does not tell a missing object from two
+/// unrelated histories: some git versions exit 1 for both. `git rev-list`
+/// fails on any object it cannot read, so a clean walk means that the two
+/// histories share no commit.
+fn unreadable_history(top: &Path, base: &str, head: &str) -> Result<Option<String>, Refusal> {
+    let walk = adlc_evidence::git_output(
+        reader(top)?.args(["rev-list", "--count", base, head, "--"]),
+        &[],
+    )
+    .map_err(start_read_failure)?;
+    Ok((!walk.status.success()).then(|| git_stderr("rev-list", &walk.stderr)))
 }
 /// Refuses a run base that is the run branch itself. A single-branch clone,
 /// such as `git clone --depth 1 --branch X`, points `origin/HEAD` at `X`, so
@@ -3745,6 +3761,7 @@ mod planted_tests {
         .unwrap();
         let error = run_base(&repo.0, &head).unwrap_err();
         assert!(error.message.contains("git merge-base said:"), "{error:?}");
+        assert!(error.message.contains("git rev-list said:"), "{error:?}");
         assert!(error.message.contains(&middle), "{error:?}");
         assert_base_history_refusal(error, "Fix the git error above, then call start again.");
     }

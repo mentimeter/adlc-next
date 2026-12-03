@@ -22,6 +22,12 @@ pub(crate) use group::{Record as GroupRecord, spawn as spawn_group};
 
 pub(crate) const LOG_BYTES: usize = 1024 * 1024;
 pub const CARGO_TEST_WRAPPER_ENV: &str = "ADLC_NEXT_CARGO_TEST_WRAPPER";
+/// Every command that the core starts gets this variable, set to [`MACHINE_LOCK_HELD`].
+/// A core that a test starts then runs under the outer core's machine-wide lock and
+/// does not wait for it (contract §13).
+pub const MACHINE_LOCK_ENV: &str = "ADLC_NEXT_MACHINE_LOCK";
+/// The value of [`MACHINE_LOCK_ENV`] in commands that the core starts.
+pub const MACHINE_LOCK_HELD: &str = "held";
 pub struct Limits {
     pub kind: Kind,
     pub id: String,
@@ -417,6 +423,8 @@ fn execute(
         words.next();
     }
     words.next(); // The resolved program, not an argument.
+    // A nested core must not wait for the lock that this core holds.
+    child.env(MACHINE_LOCK_ENV, MACHINE_LOCK_HELD);
     // Caller-owned isolation settings override leading command assignments.
     child.envs(env.set.iter().copied());
     for name in env.remove {

@@ -914,6 +914,73 @@ fn test_first_refuses_a_fixture_that_did_not_run_without_freezing() {
 }
 
 #[test]
+fn test_timeout_vectors_pass() {
+    const FILE: &str = "test-first/test-timeout.jsonl";
+    let cases = adlc_conformance::vectors::parse(
+        FILE,
+        include_str!("../../../conformance/vectors/test-first/test-timeout.jsonl"),
+    )
+    .expect("read test-timeout vectors");
+    let mut failures = Vec::new();
+    for case in cases {
+        adlc_conformance::schema::check_vector(FILE, &case.value)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+        let output: Vec<&str> = case
+            .get("output")
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| line.as_str().unwrap())
+            .collect();
+        let expected: Vec<String> = case
+            .get("timedOut")
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| name.as_str().unwrap().to_owned())
+            .collect();
+        let found = adlc_packs::timed_out_tests(&output.join("\n"));
+        if found != expected {
+            failures.push(format!("{}: found {found:?}", case.at()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_first_refuses_tests_that_timed_out_without_freezing() {
+    let s = Scenario::new("test-timed-out", true, "./check");
+    std::fs::write(
+        s.top.join("tests/new.rs"),
+        "#[test]\nfn waits_for_serve() {\n    panic!(\"no answer\");\n}\n",
+    )
+    .unwrap();
+    s.script(
+        "echo 'running 2 tests'\necho 'test waits_for_serve has been running for over 60 seconds'\necho 'test quick ... ok'\necho 'test waits_for_serve ... FAILED'\necho 'test result: FAILED. 1 passed; 1 failed'\nexit 101",
+    );
+    let Verdict::NotReady { message, next } = steps::test_first(&s.ctx()) else {
+        panic!("a test that timed out must refuse");
+    };
+    assert!(
+        message.contains("likely timed out: `waits_for_serve`.")
+            && message.contains("A timeout is not proof")
+            && !message.contains("`quick`"),
+        "{message}"
+    );
+    assert!(next.contains("fail fast"), "{next}");
+    assert!(
+        !s.state.join("frozen.json").exists(),
+        "a test that timed out cannot freeze the tests"
+    );
+    // A slow test that passes is not a timeout; the failure of a fast test is proof.
+    s.script(
+        "echo 'test slow has been running for over 60 seconds'\necho 'test slow ... ok'\necho 'test missing ... FAILED'\nexit 101",
+    );
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+}
+
+#[test]
 fn static_checks_retest_code_changed_after_build() {
     if !support::isolate_cargo("static_checks_retest_code_changed_after_build") {
         return;
