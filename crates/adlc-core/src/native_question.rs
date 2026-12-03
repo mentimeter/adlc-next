@@ -235,7 +235,7 @@ pub fn instruction(field: &Value) -> String {
 
 /// What the agent does when the prompt returns without an answer. A denied, dismissed,
 /// cancelled or interrupted prompt does not show that the owner saw the question.
-pub const ASK_AGAIN_UNANSWERED: &str = "If the prompt returns without an answer, for example denied, dismissed, cancelled or interrupted, the owner may not have seen it: call AskUserQuestion again with the same nativeQuestion.args, and do not leave the question in chat only. Only if the owner replies in chat instead, relay their words with answer.";
+pub const ASK_AGAIN_UNANSWERED: &str = "If the prompt returns without an answer, for example denied, dismissed, cancelled or interrupted, the owner may not have seen it: call AskUserQuestion again once with the same nativeQuestion.args, and do not leave the question in chat only. If it returns without an answer again, tell the owner in chat that the question waits for them and end your turn: the next turn end asks again. Only if the owner replies in chat instead, relay their words with answer.";
 
 /// The turn-end nudge while the run waits for an owner answer that the prompt asks.
 /// At a turn end no prompt is open, so the nudge gives the prompt again. It never
@@ -536,7 +536,11 @@ mod tests {
         let text = instruction(&field);
         assert!(text.contains("returns without an answer"), "{text}");
         assert!(
-            text.contains("call AskUserQuestion again with the same nativeQuestion.args"),
+            text.contains("call AskUserQuestion again once with the same nativeQuestion.args"),
+            "{text}"
+        );
+        assert!(
+            text.contains("end your turn: the next turn end asks again"),
             "{text}"
         );
         assert!(!text.contains("dismisses the prompt"), "{text}");

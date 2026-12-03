@@ -7515,8 +7515,10 @@ The instruction tells the agent to:
 - call the tool in `tool` with `args` exactly, with no `answers` field;
 - not call `answer` for the prompt's answers, because the hook submits them;
 - ask the `chat` questions in chat and relay them with `answer`;
-- call the tool again with the same `args` when the prompt returns without an answer, for example when it is denied,
-  dismissed, cancelled or interrupted, and not leave the question in chat only;
+- call the tool again once with the same `args` when the prompt returns without an answer, for example when it is
+  denied, dismissed, cancelled or interrupted, and not leave the question in chat only;
+- if that prompt also returns without an answer, tell the owner in chat that the question waits and end the turn, so
+  the next turn end asks again;
 - relay the owner's words with `answer` only when the owner replies in chat instead.
 
 When `refused` is present, the instruction starts with it and asks the agent to show the prompt again.
@@ -9414,7 +9416,7 @@ When nothing binds, or the core refuses an answer:
 A prompt that returns without an answer does not show that the person saw the question. The harness can close a
 prompt with no answer: denied, dismissed, cancelled or interrupted by a restart. So the core asks again:
 
-- The answer prompt's instruction tells the agent to call the tool again with the same `args` (§7.2).
+- The answer prompt's instruction tells the agent to call the tool again once with the same `args` (§7.2).
 - A completed prompt with no answer records nothing, and the hook's text asks the agent to show the prompt again.
 - At each `turn-ended` of the holder while the run waits for the owner and the packet would carry the answer prompt,
   the reply's nudge says which questions are still open and gives the prompt's `args` again. A turn end leaves no
