@@ -14,7 +14,7 @@ fn repo() -> Scratch {
     )
     .unwrap();
     assert!(
-        std::process::Command::new("git")
+        adlc_conformance::test_env::git()
             .args(["init", "--quiet", "--initial-branch=main"])
             .current_dir(&scratch.path)
             .status()
@@ -98,7 +98,7 @@ fn can_carry_added_test(earlier: &str, added: &str) -> bool {
     };
     write(earlier);
     assert!(
-        std::process::Command::new("git")
+        adlc_conformance::test_env::git()
             .args(["add", "--", earlier])
             .current_dir(top)
             .status()
@@ -175,7 +175,7 @@ fn test_through_an_outside_directory_link_cancels_carry() {
     fs::create_dir(top.join("tests")).unwrap();
     fs::write(top.join("tests/earlier.rs"), "// test\n").unwrap();
     assert!(
-        std::process::Command::new("git")
+        adlc_conformance::test_env::git()
             .args(["add", "tests/earlier.rs"])
             .current_dir(top)
             .status()

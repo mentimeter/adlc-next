@@ -19,12 +19,13 @@ use std::time::{Duration, Instant};
 /// The environment variable that names the binary under test.
 pub const BIN_ENV: &str = "ADLC_NEXT_BIN";
 
-/// Starts test children without inherited provider settings or run overrides,
-/// with personal settings, repository registration and OpenCode discovery
+/// Starts test children without inherited provider settings, run overrides or
+/// global git config, with personal settings, repository registration and OpenCode discovery
 /// disabled by default.
 /// Set loopback provider fixtures explicitly on the returned command.
 pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
+    crate::test_env::isolate_git_config(&mut command);
     command.env("ADLC_NEXT_SETTINGS", "");
     command.env("ADLC_NEXT_REPOS", "");
     // A state folder that does not exist keeps a developer's running OpenCode

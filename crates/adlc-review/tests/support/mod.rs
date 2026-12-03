@@ -2,7 +2,7 @@
 use adlc_conformance::fixture::Scratch;
 use adlc_models::{ModelReply, ModelRequest, Provider, ProviderError, Usage};
 use serde_json::{Value, json};
-use std::{path::PathBuf, process::Command, sync::Mutex};
+use std::{path::PathBuf, sync::Mutex};
 
 pub const RUN: &str = "T-0000000000000000000000000A";
 pub struct Repo {
@@ -64,7 +64,7 @@ impl Repo {
     }
 }
 pub fn git(top: &std::path::Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .args(args)
         .current_dir(top)
         .output()

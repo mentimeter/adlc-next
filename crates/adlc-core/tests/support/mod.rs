@@ -147,7 +147,7 @@ pub fn scratch_repo(label: &str) -> adlc_conformance::fixture::Scratch {
 }
 
 pub fn init_repo(dir: &std::path::Path) {
-    let status = Command::new("git")
+    let status = adlc_conformance::test_env::git()
         .args(["init", "--quiet", "--initial-branch=master"])
         .current_dir(dir)
         .status()
@@ -159,7 +159,7 @@ pub fn init_repo(dir: &std::path::Path) {
         ("commit.gpgsign", "false"),
         ("core.autocrlf", "false"),
     ] {
-        let status = Command::new("git")
+        let status = adlc_conformance::test_env::git()
             .args(["config", "--local", key, value])
             .current_dir(dir)
             .status()

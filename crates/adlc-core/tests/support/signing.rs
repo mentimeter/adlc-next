@@ -32,7 +32,7 @@ pub fn ssh(repo: &Path) -> bool {
             allowed.to_string_lossy().replace('\\', "/"),
         ),
     ] {
-        let output = Command::new("git")
+        let output = adlc_conformance::test_env::git()
             .current_dir(repo)
             .args(["config", name, &value])
             .output()

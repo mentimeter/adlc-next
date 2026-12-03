@@ -43,6 +43,34 @@ pub fn child_skipped(output: &Output) -> bool {
         && String::from_utf8_lossy(&output.stderr).contains("Skipping ")
 }
 
+/// Keeps the global and system git config of the computer out of `command` and the git processes it
+/// starts. A test repository then reads only its own config, so a global signing setup cannot sign
+/// a test commit with another key.
+///
+/// A `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` or `GIT_CONFIG_NOSYSTEM` that the test process already
+/// has stays: a parent test sets it on purpose for its child. A test that needs another config sets
+/// the variable on `command` after this call.
+pub fn isolate_git_config(command: &mut Command) -> &mut Command {
+    if std::env::var_os("GIT_CONFIG_GLOBAL").is_none() {
+        let name = format!("adlc-absent-git-config-{}", std::process::id());
+        // scratch: allow: this file is never created, so git reads no global config.
+        command.env("GIT_CONFIG_GLOBAL", std::env::temp_dir().join(name));
+    }
+    if std::env::var_os("GIT_CONFIG_SYSTEM").is_none()
+        && std::env::var_os("GIT_CONFIG_NOSYSTEM").is_none()
+    {
+        command.env("GIT_CONFIG_NOSYSTEM", "1");
+    }
+    command
+}
+
+/// A `git` command for a test fixture, with [`isolate_git_config`] applied.
+pub fn git() -> Command {
+    let mut command = Command::new("git");
+    isolate_git_config(&mut command);
+    command
+}
+
 /// Whether `variable` is `1`, or the `CI` variable is set.
 fn required(variable: &str) -> bool {
     std::env::var_os(variable).is_some_and(|value| value == "1") || std::env::var_os("CI").is_some()

@@ -58,7 +58,7 @@ impl Scenario {
             ],
         ] {
             assert!(
-                std::process::Command::new("git")
+                adlc_conformance::test_env::git()
                     .args(args)
                     .current_dir(&top)
                     .status()

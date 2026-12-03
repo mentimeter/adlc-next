@@ -67,7 +67,7 @@ impl Scenario {
                 "fixture",
             ],
         ] {
-            let output = std::process::Command::new("git")
+            let output = adlc_conformance::test_env::git()
                 .args(args)
                 .current_dir(top)
                 .output()
@@ -127,7 +127,7 @@ impl Scenario {
                 ],
             ] {
                 assert!(
-                    std::process::Command::new("git")
+                    adlc_conformance::test_env::git()
                         .args(args)
                         .current_dir(top)
                         .status()
@@ -366,14 +366,14 @@ fn mutation_new_test_reasoned_lint_ignore_passes_and_freezes() {
     );
     let top = &scenario.scratch.path;
     assert!(
-        std::process::Command::new("git")
+        adlc_conformance::test_env::git()
             .args(["add", "--", "tests/added.rs"])
             .current_dir(top)
             .status()
             .unwrap()
             .success()
     );
-    let tree = std::process::Command::new("git")
+    let tree = adlc_conformance::test_env::git()
         .arg("write-tree")
         .current_dir(top)
         .output()
@@ -705,7 +705,7 @@ fn mutation_and_later_checks_accept_a_run_owned_file_grown_after_the_test_first_
     let scenario = Scenario::new(false);
     let top = &scenario.scratch.path;
     let git = |args: &[&str]| {
-        let output = std::process::Command::new("git")
+        let output = adlc_conformance::test_env::git()
             .args(args)
             .current_dir(top)
             .output()
@@ -1492,7 +1492,7 @@ fn mutation_result_explains_a_test_gitlink_refusal() {
     let scenario = Scenario::new(false);
     let top = &scenario.scratch.path;
     assert_eq!(scenario.check(false), Verdict::Pass);
-    let output = std::process::Command::new("git")
+    let output = adlc_conformance::test_env::git()
         .args(["rev-parse", "HEAD"])
         .current_dir(top)
         .output()
@@ -1501,7 +1501,7 @@ fn mutation_result_explains_a_test_gitlink_refusal() {
     let head = String::from_utf8(output.stdout).unwrap();
     let link = "tests/example.rs";
     assert!(
-        std::process::Command::new("git")
+        adlc_conformance::test_env::git()
             .args([
                 "update-index",
                 "--add",

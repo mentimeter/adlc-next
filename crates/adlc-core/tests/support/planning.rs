@@ -64,7 +64,7 @@ pub fn commit(repo: &Path, folder: &str) {
         vec!["add", "--", folder],
         vec!["commit", "-m", "Plan files", "--", folder],
     ] {
-        let output = std::process::Command::new("git")
+        let output = adlc_conformance::test_env::git()
             .current_dir(repo)
             .args(&args)
             .output()

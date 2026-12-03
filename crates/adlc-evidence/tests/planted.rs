@@ -73,6 +73,9 @@ fn nested_head_and_objects_do_not_move_repository_top() {
 
 #[test]
 fn verify_ignores_clone_gpg_ssh_program() {
+    if isolated("verify_ignores_clone_gpg_ssh_program") {
+        return;
+    }
     let repo = Repo::new();
     let Some((signer, verify)) = key(&repo.0) else {
         return;
@@ -116,6 +119,10 @@ fn only_signature_verification_receives_temporary_directories() {
         )
         .unwrap();
         assert!(top.join("verify-temp-used").exists());
+        return;
+    }
+    // The core signs with git here, so the user's git config must not reach it.
+    if isolated(name) {
         return;
     }
     let repo = Repo::new();
