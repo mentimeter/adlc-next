@@ -2058,6 +2058,8 @@ The builder must not edit a frozen test. When it finds one that is wrong, it rep
   re-freeze ("Re-freezing at build"), then reply `retry`. It does not name how the harness offers the re-freeze. In a
   run with `base-proof`, it tells the owner to reply `stop`.
 - The report unlocks nothing. The frozen tests change only after the owner confirms a re-freeze.
+- When the last `build` check at HEAD failed only in tests that the run did not freeze or change, the question is the
+  one of "A test outside the change fails" instead.
 
 At another step, or in a request that also has `question`, `text` is no report: `done` ignores it, as before. An empty
 or longer report at `build` refuses `bad-request`. A report while a re-freeze is unlocked refuses `refreeze-unlocked`:
@@ -2065,6 +2067,52 @@ the builder finishes that change first.
 
 The pinning test is `frozen_test_wrong_report_asks_the_owner_on_the_first_try` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
+
+#### A test outside the change fails
+
+A test that the run did not freeze or change can fail at `build`. The change can cause that failure, or the test can
+fail on the base branch or on this machine. The owner decides which, and no check is skipped.
+
+The core records which test targets failed. The record is `build-test-failure.json` in the run folder:
+
+- A failed test command at `build` writes it when the language pack names the failed integration test targets. The
+  Cargo pack reads the complete `--no-fail-fast` list (§11.1, "Rerun of failed test files"), or the one target in the
+  last line of a fail-fast run, `` error: test failed, to rerun pass `<target>` ``.
+- It holds the checked tree and three target lists: `frozen` (tests that `test-first` or `base-proof` froze), `changed`
+  (test files that the run's change adds or edits) and `untouched` (all others).
+- A frozen or changed Rust file under a `tests/` folder that is no test target of its own, such as a shared helper
+  module, can be used by any target. The core then calls no failed target untouched.
+- Each `build` check removes the old record before its commands run and again after them, so a file that a command
+  wrote never counts. A record with a target name that is not letters, digits, `_` and `-` counts as no record.
+- The record names failures only. It makes no check pass, and the gate does not read it.
+
+When a failed target is untouched, the refusal names those targets and says that the run did not freeze or change them.
+The next action tells the builder to check first that the change does not cause the failure. If it does not, the
+builder must not change or skip that test: it reports the test with the report of "A frozen test is wrong".
+
+When the builder reports, the core reads the record. It uses this section's question only when the record names the
+tree at HEAD and every failed target is untouched. Otherwise it asks the frozen-test question of "A frozen test is
+wrong". This section's question `handover-build`:
+
+- names the untouched targets, says that the run did not freeze or change them, and shows the report;
+- does not say that a frozen test is wrong, and does not offer a re-freeze;
+- says that no answer skips a check: `build` passes only when its test command and every done-when check pass;
+- tells the owner to fix the test on the base branch in a separate pull request, or to fix the machine or its setup
+  when that is the cause;
+- offers `retry`, only when the fix reaches this run, or `stop`, to start a new run once the fix is on the base branch;
+- says that the owner can give their reason in their own words, and that the decision record keeps them.
+
+The owner's own words are the answer's `reply` (§7.2, "The decision record"). A `retry` with a `reply` keeps its own
+entry, so a later answer does not fold the reason away.
+
+The pinning tests are `report_of_a_failed_test_outside_the_change_asks_the_owner_with_fitting_words` and
+`report_keeps_the_frozen_test_question_unless_only_untouched_tests_failed_at_head` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs), and
+`a_failed_test_outside_the_change_is_named_and_recorded`,
+`a_changed_shared_test_module_names_no_test_outside_the_change` and
+`a_failed_frozen_test_is_recorded_as_frozen_and_a_pass_clears_the_record` in
+[`steps.rs`](../crates/adlc-packs/tests/steps.rs). The `decision-record.handover-retry-with-a-reason-keeps-its-entry`
+vector pins the record entry.
 
 #### `build`: a failed test command
 
@@ -6664,7 +6712,8 @@ Rules:
 - An entry's `refused` holds the replies refused for its question after the previous answer to that question, up to its
   own answer time. A reply refused after the last answer stays out.
 - A `retry` answer to `handover-<step>` folds into the next answer to the same handover. That entry counts it in
-  `retries` and takes its refused replies. So each handover outcome has one entry.
+  `retries` and takes its refused replies. So each handover outcome has one entry. A `retry` that has the owner's
+  `reply` does not fold: it keeps its own entry.
 - The stop entry comes from the `stopped` record. An eval stop has none. When the last answer to `stopped.question` is
   `stop`, that answer is the stop, and no stop entry is added.
 - The bytes are the record as JSON with sorted keys, a two-space indent and a final newline. The same state gives the

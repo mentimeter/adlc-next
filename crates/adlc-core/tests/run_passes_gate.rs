@@ -479,6 +479,9 @@ impl Run {
     fn dir(&self) -> std::path::PathBuf {
         self.repo.0.join(".git/adlc-next/runs").join(&self.id)
     }
+    fn state(&self) -> Value {
+        serde_json::from_slice(&std::fs::read(self.dir().join("state.json")).unwrap()).unwrap()
+    }
     fn call_with_env(&self, args: &[&str], extra: Option<(&str, &std::ffi::OsStr)>) -> Value {
         self.call_with_envs(args, extra.as_slice())
     }
@@ -1373,6 +1376,131 @@ fn frozen_test_wrong_report_asks_the_owner_on_the_first_try() {
     let again = run.call(&["done", "--frozen-test-wrong", report]);
     assert_eq!(again["refusal"]["code"], "refreeze-unlocked", "{again}");
     assert_eq!(tries(&run), 0);
+}
+
+/// Saves the record of a failed `build` check at HEAD, as the build check writes it, so the
+/// builder's report names what failed.
+fn failed_at_build(run: &Run, frozen: &[&str], untouched: &[&str]) {
+    let tree = git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]);
+    std::fs::write(
+        run.dir().join(adlc_packs::test_failure::FILE),
+        json!({"tree":tree,"frozen":frozen,"changed":[],"untouched":untouched}).to_string(),
+    )
+    .unwrap();
+}
+
+/// The run's decision record, as the core derives it from run state.
+fn decisions(run: &Run) -> Vec<Value> {
+    let st: adlc_core::state::RunState = serde_json::from_value(run.state()).unwrap();
+    adlc_core::decision_record::build(&st)["decisions"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn report_of_a_failed_test_outside_the_change_asks_the_owner_with_fitting_words() {
+    if fixture::isolated(
+        "report_of_a_failed_test_outside_the_change_asks_the_owner_with_fitting_words",
+    ) {
+        return;
+    }
+    let report = "tests/report.rs fails on the base branch too; this change does not touch it.";
+    let run = Run::behavior_change_open();
+    run.repo.commit("tests/expected.rs", WRONG_TEST);
+    assert_eq!(run.call(&["done"])["step"], "build");
+    let tries = |run: &Run| run.call(&["status"])["flail"]["count"].clone();
+    failed_at_build(&run, &[], &["report"]);
+
+    let asked = run.call(&["done", "--frozen-test-wrong", report]);
+    let question = &asked["questions"][0];
+    assert_eq!(question["id"], "handover-build", "{asked}");
+    assert_eq!(question["options"], json!(["retry", "stop"]));
+    let text = question["text"].as_str().unwrap();
+    for part in [
+        "failed in tests that this run did not freeze or change: `report`",
+        report,
+        "No answer skips a check",
+        "fix it on the base branch in a separate pull request",
+        "this machine or its setup",
+        "the decision record keeps your words",
+        "- `retry`: the builder goes on at build. Choose it only when the fix reaches this run",
+        "- `stop`: end the run. Start a new run once the fix is on the base branch.",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    for wrong in ["frozen test is wrong", "re-freeze"] {
+        assert!(!text.contains(wrong), "{wrong}: {text}");
+    }
+    assert!(asked["dispatch"].is_null(), "{asked}");
+    assert_eq!(tries(&run), 0, "a report spends no try");
+    // No answer but `retry` and `stop`: an answer never reads as accepting the failure.
+    for other in ["pre-existing", "environmental", "accept"] {
+        let refused = run.call(&["answer", "handover-build", other]);
+        assert!(refused["refusal"].is_object(), "{other}: {refused}");
+    }
+
+    // `retry` with the owner's reason: the record keeps their words.
+    let reason = "Pre-existing: it fails on the base branch; the machine is fixed now.";
+    let retried =
+        run.serve(json!({"op":"answer","question":"handover-build","text":"retry","reply":reason}));
+    assert!(retried["questions"].is_null(), "{retried}");
+    assert_eq!(retried["step"], "build", "{retried}");
+    let entry = decisions(&run).pop().unwrap();
+    assert_eq!(entry["id"], "handover-build", "{entry}");
+    assert_eq!(entry["kind"], "handover", "{entry}");
+    assert_eq!(entry["source"], "owner", "{entry}");
+    assert_eq!(entry["answer"], "retry", "{entry}");
+    assert_eq!(entry["reply"], reason, "{entry}");
+    // `retry` skips no check: build still runs its test command, and the frozen test fails.
+    let checked = run.call(&["done"]);
+    assert_eq!(checked["refusal"]["code"], "not-ready", "{checked}");
+    assert_eq!(tries(&run), 1, "{checked}");
+    assert!(
+        !run.chain()
+            .iter()
+            .any(|(_, st)| st.predicate.step == "build"),
+        "a retry records no build statement"
+    );
+
+    // `stop` ends the run.
+    failed_at_build(&run, &[], &["report"]);
+    run.call(&["done", "--frozen-test-wrong", report]);
+    let stopped = run.call(&["answer", "handover-build", "stop"]);
+    assert_eq!(run.state()["status"], "stopped", "{stopped}");
+    let entry = decisions(&run).pop().unwrap();
+    assert_eq!(entry["answer"], "stop", "{entry}");
+}
+
+#[test]
+fn report_keeps_the_frozen_test_question_unless_only_untouched_tests_failed_at_head() {
+    if fixture::isolated(
+        "report_keeps_the_frozen_test_question_unless_only_untouched_tests_failed_at_head",
+    ) {
+        return;
+    }
+    let report = "tests/expected.rs expects 41, but the approved plan says 42.";
+    let run = Run::behavior_change_open();
+    run.repo.commit("tests/expected.rs", WRONG_TEST);
+    assert_eq!(run.call(&["done"])["step"], "build");
+    let ask = |run: &Run| {
+        let asked = run.call(&["done", "--frozen-test-wrong", report]);
+        let question = asked["questions"][0].clone();
+        assert_eq!(question["id"], "handover-build", "{asked}");
+        assert_eq!(question["options"], json!(["retry", "stop"]));
+        run.call(&["answer", "handover-build", "retry"]);
+        question["text"].as_str().unwrap().to_string()
+    };
+    // A frozen test failed too: the frozen-test question.
+    failed_at_build(&run, &["expected"], &["report"]);
+    assert!(ask(&run).contains("a frozen test is wrong"));
+    // A record of an older tree names nothing at HEAD.
+    failed_at_build(&run, &[], &["report"]);
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 41 }\n");
+    let stale = ask(&run);
+    assert!(stale.contains("a frozen test is wrong"), "{stale}");
+    assert!(!stale.contains("did not freeze or change"), "{stale}");
 }
 
 /// The session that holds the run in these tests, as the CLI calls name it.

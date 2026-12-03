@@ -18,6 +18,7 @@ pub mod storybook;
 pub mod team_lint;
 pub mod team_rules;
 pub mod test_data;
+pub mod test_failure;
 pub mod test_modules;
 pub mod test_results;
 pub mod test_targets;

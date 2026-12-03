@@ -156,6 +156,41 @@ pub fn cargo_failed_targets(command: &str, output: &str) -> Option<Vec<String>> 
     Some(targets)
 }
 
+/// The failed integration test targets that a failed `cargo test` run names, so the core can
+/// tell the owner which tests failed (contract §6, "A test outside the change fails"). This
+/// only names targets; it never selects a rerun. It reads the complete `--no-fail-fast` list
+/// of [`cargo_failed_targets`], or the one target that a fail-fast run names in its last line,
+/// `error: test failed, to rerun pass `<target>``. Any other output, or a failed library,
+/// binary or doc test target, gives `None`.
+pub fn cargo_failed_test_targets(command: &str, output: &str) -> Option<Vec<String>> {
+    if let Some(targets) = cargo_failed_targets(command, output) {
+        return Some(targets);
+    }
+    let words = crate::command::words(command);
+    let (program, args) = words.split_first()?;
+    let name = Path::new(program).file_name()?.to_str()?;
+    if !matches!(name, "cargo" | "cargo.exe") {
+        return None;
+    }
+    let test = match args {
+        [toolchain, test, ..] if toolchain.starts_with('+') => test,
+        [test, ..] => test,
+        [] => return None,
+    };
+    if test != "test" {
+        return None;
+    }
+    let last = output
+        .lines()
+        .map(crate::mutation::test_report::strip_csi)
+        .rfind(|line| !line.trim().is_empty())?;
+    let entry = last
+        .trim_end()
+        .strip_prefix("error: test failed, to rerun pass `")?
+        .strip_suffix('`')?;
+    Some(vec![failed_target(entry)?])
+}
+
 /// The target name of one entry of Cargo's failed-target list.
 fn failed_target(entry: &str) -> Option<String> {
     let words: Vec<&str> = entry.split(' ').collect();
@@ -467,6 +502,43 @@ mod tests {
             cargo_rerun(command, &["api".into(), "slow".into()]),
             "cargo test --workspace --no-fail-fast --test api --test slow"
         );
+    }
+
+    #[test]
+    fn cargo_failed_test_targets_names_the_failed_target_of_a_fail_fast_run() {
+        assert_eq!(
+            cargo_failed_test_targets("cargo test --workspace --no-fail-fast", FAILED_TWO),
+            Some(vec!["api".to_string(), "slow".to_string()])
+        );
+        let fail_fast = "test result: FAILED. 0 passed; 1 failed\n\nerror: test failed, to rerun pass `-p demo --test report`\n\n";
+        for command in [
+            "cargo test --workspace --offline",
+            "cargo +stable test -p demo",
+        ] {
+            assert_eq!(
+                cargo_failed_test_targets(command, fail_fast),
+                Some(vec!["report".to_string()]),
+                "{command}"
+            );
+        }
+        for (command, output) in [
+            ("npm test", fail_fast),
+            ("cargo build", fail_fast),
+            (
+                "cargo test",
+                "error: test failed, to rerun pass `-p demo --lib`\n",
+            ),
+            (
+                "cargo test",
+                "error: test failed, to rerun pass `--test api`\nmore output\n",
+            ),
+        ] {
+            assert_eq!(
+                cargo_failed_test_targets(command, output),
+                None,
+                "{command}"
+            );
+        }
     }
 
     #[test]

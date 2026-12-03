@@ -83,9 +83,14 @@ fn froze_at_test_first(dir: &Path) -> Result<bool, Refusal> {
 /// The longest frozen-test report that `done build` takes.
 pub(crate) const REPORT_LIMIT: usize = 2000;
 
-/// The owner's handover text after the builder reports at `build` that a frozen test is
-/// wrong (contract §6, "A frozen test is wrong"). It only asks: it unlocks nothing. A run
-/// whose owner already allowed a change refuses, so the builder finishes that change.
+/// The owner's handover text after the builder reports at `build` a test that it may not
+/// change (contract §6, "A frozen test is wrong"). It only asks: it unlocks nothing and
+/// skips no check. A run whose owner already allowed a change refuses, so the
+/// builder finishes that change.
+///
+/// When the last `build` check at HEAD failed only in tests that the run did not freeze or
+/// change, the text says so and names them ("A test outside the change fails"). Otherwise
+/// it is the frozen-test question.
 pub(crate) fn report_text(repo: &Repo, st: &RunState, report: &str) -> Result<String, Refusal> {
     if let Some(refreeze) = &st.refreeze {
         return Err(refused(
@@ -98,6 +103,18 @@ pub(crate) fn report_text(repo: &Repo, st: &RunState, report: &str) -> Result<St
         ));
     }
     let dir = state::run_dir(&repo.common_dir, &st.run);
+    let block = crate::engine::handover::text_block(report);
+    if let Some(failure) = untouched_failure(repo, &dir) {
+        let tests = failure
+            .untouched
+            .iter()
+            .map(|target| format!("`{target}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Ok(format!(
+            "The test command at build failed in tests that this run did not freeze or change: {tests}. The builder reports that its change does not cause this failure. It did not change those tests. It needs your decision before build can go on.\n\nReport:\n\n{block}\n\nNo answer skips a check: build passes only when its test command and every done-when check pass. To fix the test, fix it on the base branch in a separate pull request. If the cause is this machine or its setup, fix that instead. In your reply, you can say in your own words why the test fails, for example that it fails on the base branch too; the decision record keeps your words.\n\nReply with one choice:\n\n- `retry`: the builder goes on at build. Choose it only when the fix reaches this run, such as a fixed machine.\n- `stop`: end the run. Start a new run once the fix is on the base branch."
+        ));
+    }
     let intro = "The builder reports that a frozen test is wrong. It did not change the test. It needs your decision before build can go on.";
     let route = if froze_at_test_first(&dir)? {
         "To let the builder fix the test, allow a re-freeze of that test first: the agent asks you for it with the test files and the reason. Then reply `retry`. The builder changes only the tests you allowed, and you accept their diff before they freeze again."
@@ -105,9 +122,18 @@ pub(crate) fn report_text(repo: &Repo, st: &RunState, report: &str) -> Result<St
         "This run proved its tests at base-proof, so its frozen tests cannot change. To fix a test, reply `stop` and start a new run."
     };
     Ok(format!(
-        "{intro}\n\nReport:\n\n{}\n\n{route}\n\nReply with one choice:\n\n- `retry`: the builder goes on at build. The frozen tests stay as they are unless you confirmed a re-freeze.\n- `stop`: end the run.",
-        crate::engine::handover::text_block(report)
+        "{intro}\n\nReport:\n\n{block}\n\n{route}\n\nReply with one choice:\n\n- `retry`: the builder goes on at build. The frozen tests stay as they are unless you confirmed a re-freeze.\n- `stop`: end the run."
     ))
+}
+
+/// The last `build` check's failure, when it ran on the tree at HEAD and failed only in
+/// tests that the run did not freeze or change.
+fn untouched_failure(repo: &Repo, dir: &Path) -> Option<adlc_packs::test_failure::TestFailure> {
+    let tree = adlc_evidence::subject(&repo.top, "HEAD", None)
+        .ok()?
+        .git_tree;
+    adlc_packs::test_failure::last(dir, &tree)
+        .filter(adlc_packs::test_failure::TestFailure::only_untouched)
 }
 
 /// Subject commit of the last passing `test-first` statement.
