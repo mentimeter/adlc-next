@@ -773,6 +773,6 @@ fn adapter_binary_missing_unreadable_run() {
 #[test]
 fn adapter_binary_missing_no_repo() {
     // Outside every checkout, so the adapter finds no repository.
-    let base = fixture::Scratch::temp("core");
+    let base = fixture::outside_git_scratch("core");
     adlc_conformance::shim::binary_missing(&base, "no-repo");
 }

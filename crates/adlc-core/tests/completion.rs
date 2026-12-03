@@ -124,7 +124,7 @@ fn complete_reads_the_branch_run_within_the_budget_and_writes_nothing() {
 
 #[test]
 fn complete_outside_a_repository_offers_only_static_words() {
-    let dir = adlc_conformance::target_scratch!("complete-no-repo");
+    let dir = adlc_conformance::fixture::outside_git_scratch("complete-no-repo");
     let out = adlc(&dir, &["__complete", "answer", ""]);
     assert!(out.status.success());
     assert!(out.stdout.is_empty());
@@ -271,7 +271,7 @@ fn completion_line(text: &str) -> &str {
 
 #[test]
 fn doctor_installs_the_script_and_rewrites_it_after_a_version_change() {
-    let home = adlc_conformance::target_scratch!("completion-doctor");
+    let home = adlc_conformance::fixture::outside_git_scratch("completion-doctor");
     let fish = home.join("config/fish/completions/adlc-next.fish");
     let text = doctor(&home, "fish");
     assert_eq!(

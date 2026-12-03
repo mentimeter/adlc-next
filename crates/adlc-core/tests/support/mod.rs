@@ -19,14 +19,7 @@ pub const TRUSTED_TOOLS: [&str; 4] = ["git", "gh", "curl", "ssh-keygen"];
 
 /// The enclosing checkout of `path`, if any: a folder above it holds a `.git` entry.
 pub fn enclosing_checkout(path: &std::path::Path) -> Option<PathBuf> {
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir().unwrap().join(path)
-    };
-    path.ancestors()
-        .find(|folder| folder.join(".git").symlink_metadata().is_ok())
-        .map(std::path::Path::to_path_buf)
+    adlc_conformance::fixture::enclosing_checkout(path)
 }
 
 /// A folder for fake tools, outside every checkout, so the core's trusted lookup keeps them.

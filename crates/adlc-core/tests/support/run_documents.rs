@@ -49,7 +49,7 @@ impl Repo {
     /// An empty folder outside every checkout, with no repository in it.
     #[allow(dead_code)]
     pub fn outside(label: &str) -> Self {
-        let scratch = adlc_conformance::fixture::Scratch::temp(label);
+        let scratch = adlc_conformance::fixture::outside_git_scratch(label);
         Self(scratch.path.clone(), Some(scratch))
     }
 

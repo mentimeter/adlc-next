@@ -433,3 +433,39 @@ fn test_folders_come_from_scratch() {
         found.join("\n")
     );
 }
+
+#[test]
+fn enclosing_checkout_finds_a_git_entry_above_the_folder() {
+    let repo = Scratch::temp("enclosing-checkout");
+    let nested = repo.join("target").join("tmp");
+    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir(repo.join(".git")).unwrap();
+    let found = adlc_conformance::fixture::enclosing_checkout(&nested).unwrap();
+    assert_eq!(
+        fs::canonicalize(found).unwrap(),
+        fs::canonicalize(&repo).unwrap()
+    );
+}
+
+#[test]
+fn outside_git_scratch_has_no_enclosing_checkout_and_is_removed() {
+    let outside = adlc_conformance::fixture::outside_git_scratch("outside-git");
+    assert!(outside.is_dir());
+    assert_eq!(
+        adlc_conformance::fixture::enclosing_checkout(&outside),
+        None
+    );
+    // In a git checkout, Cargo's target folder is inside it, so it is not outside git.
+    if adlc_conformance::fixture::enclosing_checkout(Path::new(env!("CARGO_MANIFEST_DIR")))
+        .is_some()
+    {
+        let target = adlc_conformance::target_scratch!("inside-git");
+        assert!(adlc_conformance::fixture::enclosing_checkout(&target).is_some());
+    }
+    #[cfg(unix)]
+    {
+        let path = outside.path.clone();
+        drop(outside);
+        assert!(!path.exists());
+    }
+}
