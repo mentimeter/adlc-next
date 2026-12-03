@@ -78,7 +78,8 @@ fn pending_restore(context: &Map<String, Value>) -> Result<Option<PendingRestore
     }
 }
 
-/// The optional `context.existingTests`: `{files: [{path, markers, text?}], reason, next}`.
+/// The optional `context.existingTests`:
+/// `{files: [{path, markers, text?, head?, current?}], reason, next, base?}`.
 fn existing_tests(context: &Map<String, Value>) -> Result<ExistingTests, String> {
     let place = "context.existingTests.";
     let tests = match context.get("existingTests") {
@@ -100,10 +101,9 @@ fn existing_tests(context: &Map<String, Value>) -> Result<ExistingTests, String>
             Ok(ExistingTest {
                 path: string_field(file, "path", place)?,
                 markers: list_field(file, "markers", place)?,
-                text: match file.get("text") {
-                    None => None,
-                    Some(_) => Some(string_field(file, "text", place)?),
-                },
+                text: optional_string(file, "text", place)?,
+                head: optional_string(file, "head", place)?,
+                current: optional_string(file, "current", place)?,
             })
         })
         .collect::<Result<_, String>>()?;
@@ -111,7 +111,19 @@ fn existing_tests(context: &Map<String, Value>) -> Result<ExistingTests, String>
         files,
         reason: string_field(tests, "reason", place)?,
         next: string_field(tests, "next", place)?,
+        base: optional_string(tests, "base", place)?,
     })
+}
+
+fn optional_string(
+    object: &Map<String, Value>,
+    name: &str,
+    place: &str,
+) -> Result<Option<String>, String> {
+    match object.get(name) {
+        None => Ok(None),
+        Some(_) => string_field(object, name, place).map(Some),
+    }
 }
 
 /// The reply to `{id, pattern, path}`: `{id, match}`. A malformed input gets

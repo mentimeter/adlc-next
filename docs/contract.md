@@ -10960,10 +10960,21 @@ early. The agent then does not spend a try on a change that `done` refuses.
 - The core lists each file of the run's base that a pack's `testFiles` globs match. It leaves out the files that the
   approved `## Changed tests` names. Those stay writable.
 - `write`, `edit` and `multiedit` may append to a listed file. The rule is the rule of `existing-test-change` (§5):
-  the old lines stay an exact prefix, and the appended lines hold no focus or skip marker.
-- The guard compares with the file in the worktree.
-- Every other write to a listed file is denied. This includes a patch, a shell write, a removal, a move and a write to
-  a folder that holds the file.
+  the base lines stay an exact prefix, and the appended lines hold no focus or skip marker.
+- The guard compares the file's new text with its text at the run's base, not with the worktree. Lines appended
+  earlier in the run are new tests, so later edits and reformats of those lines pass the same rule.
+  - `edit` and `multiedit` apply to the file in the worktree. The guard then checks the result against the base text.
+  - Without the base text, the guard cannot prove an append, and it denies the write.
+- This rule never denies a restore. A restore puts back the file's committed text, so `done` sees no change that
+  `HEAD` does not already hold. The other guard rules still apply.
+  - A `write`, `edit` or `multiedit` whose result equals the base text, the `HEAD` text or the worktree text passes.
+  - A shell command passes when it is one of these exact lines, run in the repository root:
+    `git checkout <rev> -- <path>...`, `git restore --source=<rev> [--staged] [--worktree] [--] <path>...` (or
+    `-s <rev>`, `-S`, `-W`), or `git show <rev>:<path> > <path>` with the same path twice.
+  - `<rev>` is `HEAD` or the full object id of the run's base. Each path is plain: no option, glob, quote, variable,
+    space, `.` or `..` segment, and nothing under `.git`. Any other spelling gets the normal check.
+- Every other write to a listed file is denied. This includes a patch, another shell write, a removal, a move and a
+  write to a folder that holds the file.
 - The denial has the message and next action of the `existing-test-change` refusal at `done`, for that one file.
   With an appended marker, it also names the marker.
 - When the core cannot read the run, its plan or its approval, it lists no file. `done` still refuses.

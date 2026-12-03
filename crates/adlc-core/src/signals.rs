@@ -403,7 +403,7 @@ pub(crate) fn guarded_existing_tests(
                     adlc_paths::existing_tests::ExistingTest {
                         path: path.to_owned(),
                         markers,
-                        text: None,
+                        ..Default::default()
                     }
                 })
             })
@@ -412,10 +412,17 @@ pub(crate) fn guarded_existing_tests(
             return Ok(default);
         }
         let (reason, next) = unapproved_test_text(st, &run, "{paths}");
+        // The guard compares each write with the base text, not the worktree, so
+        // tests appended earlier in the run stay new tests (contract section 8).
+        let base = crate::git::git(
+            &repo.top,
+            &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
+        )?;
         Ok(adlc_paths::existing_tests::ExistingTests {
             files,
             reason,
             next,
+            base: Some(base.trim().to_owned()),
         })
     };
     read().unwrap_or_default()

@@ -89,7 +89,7 @@ fn safe_source(source: &str) -> bool {
 
 /// A plain relative path: no option, glob, pathspec magic, quote, space,
 /// `.` or `..` segment, and nothing under `.git`.
-fn safe_path(path: &str) -> bool {
+pub(crate) fn safe_path(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with('-')
         && path

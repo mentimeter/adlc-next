@@ -3272,6 +3272,7 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
                 req("files", Ty::List),
                 req("reason", Ty::NonEmptyStr),
                 req("next", Ty::NonEmptyStr),
+                opt("base", Ty::NonEmptyStr),
             ],
             "context.existingTests",
         )?;
@@ -3282,6 +3283,8 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
                     req("path", Ty::NonEmptyStr),
                     req("markers", Ty::StrList),
                     opt("text", Ty::Str),
+                    opt("head", Ty::Str),
+                    opt("current", Ty::Str),
                 ],
                 "context.existingTests.files[]",
             )?;
