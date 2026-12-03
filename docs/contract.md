@@ -633,6 +633,11 @@ the packs in use and says that new tests go only there.
 
 For example, a Rust crate with inline tests in `src/lib.rs` puts new tests in a `src/tests.rs` child module.
 
+A data file that matches no `testFiles` glob and is not test data ("Test data files") is not a test file. `test-first`
+cannot write it, and the builder adds it at `build`. A new test that needs new data names that data, such as a vector
+id, so the test fails at `test-first` while the data is missing. The guard's denial of a write outside the test
+globs at `test-first` says so.
+
 #### Test data files
 
 **Test data** is a data file that tests read, such as a conformance vector. The repository config lists its globs in
@@ -642,8 +647,9 @@ For example, a Rust crate with inline tests in `src/lib.rs` puts new tests in a 
 - `test-first` and `base-proof` count it as a changed test and freeze it with the tests.
 - At `build`, the owner can let the run change it as a frozen test ("Re-freezing at build").
 - `mutation` may add new test data, and may add lines to test data that the run created at `test-first`.
-- Test data at the base follows the rules of existing tests. A change other than an append needs an entry under
-  `## Changed tests`. Test data has no focus or skip markers.
+- Test data at the base follows the rules of existing tests, with one difference: any change, an append too, needs an
+  entry under `## Changed tests`. An appended data line can override or disable an earlier case. Test data has no
+  focus or skip markers.
 - The gate reads frozen test data and growth at `mutation` the same way (§10).
 
 The core reads the globs only from the config at the run base. The gate reads them only from the config at the pull
@@ -656,16 +662,17 @@ Each glob must follow these rules. The config reader refuses a glob that breaks 
   character, and at most 256 bytes. `test.dataFiles` holds at most 32 globs.
 - Its first part is a folder name without `*` that does not start with `.`. No part starts with `.`.
 - Its last part is a file name with a literal extension, such as `*.jsonl` or `cases.csv`. A bare `**` is refused.
-- The extension is not code, a script or build config, such as `rs`, `ts`, `py`, `sh`, `ps1`, `toml` or `lock`.
-  No language pack owns it.
-- The file name part cannot match the file name of a built-in trust root, such as `agents.md`, `action.yml` or
-  `opencode.json`. So `*.md`, `*.yml` and `*.json` are refused, and `*.jsonl` passes.
+- The extension is a plain data extension: `jsonl`, `ndjson`, `csv`, `tsv`, `psv`, `txt`, `snap`, `golden`,
+  `expected`, `out`, `dat` or `bin`. No language pack owns it. Every other extension is refused.
+- The file name part cannot match the file name of a built-in trust root, such as `agents.md`. It cannot match a file
+  name that a build tool or package manager reads, such as `CMakeLists.txt` or `requirements.txt`. So `*.txt` is
+  refused, and `*.input.txt` passes.
 
 A path that a glob matches is test data only when each of these is also true:
 
 - No part of the path starts with `.`.
 - No language pack owns the path or names it as a test. A pack test file stays a test file.
-- The file name is not one that a package manager or build tool reads, such as `package.json`.
+- The file name is not one that a build tool or package manager reads, such as `requirements-dev.txt`.
 - The path is not a trust root, a `sensitive-code` path, a `humanGates.floorPaths` path or the `policy` file of the
   base config (§5, §12).
 
@@ -1431,8 +1438,12 @@ The outcome:
   packet-only roles (§7.4).
 - **Without a key, or after a failed call or an unusable reply.** When the harness reported `subagents` (§8), the core
   writes the packet and names a fresh-context harness subagent. The subagent reads only the packet and writes
-  `.adlc/changes/<run>/premortem.json`. The agent commits that file and calls `done`. An invalid file refuses and
-  names the new dispatch.
+  `.adlc/changes/<run>/premortem.json`. The agent commits that file in a scoped commit form (§8) and calls `done`.
+  An invalid file refuses and names the new dispatch.
+- **Uncommitted answer.** While the file is untracked or changed, `done` refuses `uncommitted-changes`. The next
+  action names the scoped commit of that file alone.
+- **Harness spend.** An accepted harness answer appends one spend line with `model` and `family` `harness`, zero
+  tokens and `cost_usd` `null` (§7.4). An invalid answer appends none.
 - **Not run.** Without `subagents`, the step records that it did not run, with the reason, and passes with no items.
   It writes no statement.
 - **No question.** The step never asks the owner. A missing key never stops a run.
@@ -4585,6 +4596,10 @@ The agent can relay an owner's chat approval through `adlc_next`. Tool calls hav
 [section 8](#8-the-adapter). Local git-mode approval checks only the signature shape. Only the host check counts
 ([section 9.3](#93-signing)).
 
+An approval that the owner types before the approval request is shown approves no plan. An example is an early
+`Approve` in chat while `plan` or `questions` is open. No approval question exists yet for it to bind, so the
+`plan-approval` instruction tells the agent to show the request and ask again.
+
 #### Plan approval in the terminal
 
 `adlc-next approve`, typed in a terminal, shows the covered text and its digest. It asks the owner to type `approve`.
@@ -7571,6 +7586,10 @@ A missing pack tool or an unavailable program (§11.1) refuses with code `setup`
 Each step gets at most three end-of-turn nudges, then the handover.
 
 - A counted try, an owner's `retry`, or mutation progress starts a new nudge count for that step.
+- Another hook can run at the same turn end, such as a Stop hook of a cloud environment that asks the agent to commit
+  and push untracked files. In `plan`, `questions`, `plan-approval`, `premortem` and `test-first`, the nudge says
+  that such a hook does not change the step's order. The agent commits only what the step's instruction or the reply
+  of `done` names, does not push, and ends its turn.
 - `turn_ended_nudges_again_after_progress` in [`adapter_ops.rs`](../crates/adlc-core/tests/adapter_ops.rs) checks the
   progress rule.
 
@@ -8448,6 +8467,11 @@ A judgment check adds two fields to each of its lines, and no others:
 
 A spend line never holds the text of an item. `adlc-next stats` sums these lines per check (§7.1). The vectors in
 [`spend-line.jsonl`](../conformance/vectors/run-state/spend-line.jsonl) pin the fields.
+
+A judgment check that a harness subagent answers is not a billed call, and the core does not see its model, tokens or
+cost. So that check appends one line for each accepted answer, with `model` and `family` set to `harness`,
+`tokens_in` and `tokens_out` set to 0 and `cost_usd` set to `null`. `stats` then counts the run, and the check's cost
+shows as a lower bound. The [stats vectors](../conformance/vectors/run-state/stats.jsonl) pin how `stats` counts it.
 
 ### 7.5 Eval mode
 
@@ -10239,14 +10263,22 @@ This is not a shell sandbox. A harness without `toolHook`, or a parser bypass, c
 
 #### Scoped commit forms
 
-In `minimal`, `plan`, `questions`, `plan-approval`, `test-first`, `build`, `static-checks`, `mutation`, `review` and
-`second-opinion`, the path guard also accepts these scoped commit forms:
+In `minimal`, `plan`, `questions`, `plan-approval`, `premortem`, `test-first`, `build`, `static-checks`, `mutation`,
+`review` and `second-opinion`, the path guard also accepts these scoped commit forms:
 
 - `git add -- <path>…`
 - `git commit -m <message> -- <path>…`
 
 `-q` or `--quiet` may come once before `--`, in either form, such as `git commit -q -m <message> -- <path>…`. It only
 makes git print less.
+
+A commit may add a second `-m` that holds only trailer lines, such as
+`git commit -m <message> -m "Co-Authored-By: <name>" -- <path>…`. The second message qualifies only when:
+
+- it holds 1 to 8 lines, and no line is blank;
+- each line is `Key: value`, where the key is ASCII letters, digits and `-`, and starts with a letter or a digit;
+- each value is not empty and holds no control character;
+- it is literal text, with no expansion.
 
 The forms qualify only when:
 

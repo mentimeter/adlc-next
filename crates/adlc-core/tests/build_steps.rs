@@ -556,6 +556,30 @@ fn turn_end_nudge_repeats_that_the_done_checks_are_the_cores_own() {
 }
 
 #[test]
+fn turn_end_nudge_says_that_another_hook_does_not_change_the_order() {
+    let mut s = Scenario::new("turn-end-hook-order", true, "");
+    let reply = s.ask("turn-ended", json!({}));
+    let nudge = reply["nudge"].as_str().unwrap_or_else(|| panic!("{reply}"));
+    assert!(nudge.contains("The open step is `test-first`."), "{nudge}");
+    assert!(
+        nudge.contains(adlc_core::engine::adapter::HOOK_ORDER),
+        "{nudge}"
+    );
+    for step in [
+        "plan",
+        "questions",
+        "plan-approval",
+        "premortem",
+        "test-first",
+    ] {
+        assert!(adlc_core::engine::adapter::hook_order_step(step), "{step}");
+    }
+    for step in ["build", "review", "pull-request", "minimal"] {
+        assert!(!adlc_core::engine::adapter::hook_order_step(step), "{step}");
+    }
+}
+
+#[test]
 fn commit_packets_name_the_scoped_commit_forms() {
     let scratch = adlc_conformance::target_scratch!("brief-top");
     let top: &std::path::Path = &scratch;

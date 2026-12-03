@@ -52,7 +52,7 @@ pub const OPS: [&str; 10] = [
 
 pub(crate) const HANDOVER_PREFIX: &str = "handover-";
 /// The relayed-approval sentence of the `plan-approval` instruction.
-const RELAY_APPROVAL: &str = "If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again.";
+pub(crate) const RELAY_APPROVAL: &str = "If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again.";
 /// What the agent does when the owner approves in chat and its tool has no `approve`
 /// action, as under Claude Code (contract §8, "The Claude Code adapter").
 pub(crate) const NO_APPROVE_ACTION: &str = "The adlc_next tool has no approve action, and the agent cannot approve a plan. When the owner approves in chat, ask them to approve the current plan with adlc-next approve in their terminal, with the approveElsewhere command from their own clone, or in the approval prompt when the packet's nativeQuestion offers it. Then call next.";
@@ -2637,6 +2637,9 @@ impl Engine {
             })?
         {
             return self.packet(st, repo);
+        }
+        if open.id == "premortem" {
+            crate::premortem_step::require_committed_answer(repo, &dir, &st.run)?;
         }
         let checked_head = if (self.table.signal_driven()
             && (crate::statements::checked(open.id) || open.id == "minimal"))

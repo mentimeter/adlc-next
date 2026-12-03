@@ -336,12 +336,66 @@ fn harness_answer(ctx: &CheckCtx) -> Outcome {
         Err(_) => return not_ready(format!("{path} is not valid JSON. {again}")),
     };
     match items(&value) {
-        Ok(items) => match save_items(ctx.state_dir, &items, "harness") {
-            Ok(()) => Outcome::Pass,
-            Err(message) => not_ready(message),
-        },
+        Ok(items) => {
+            if let Err(e) = record_harness_spend(ctx.state_dir, items.len()) {
+                return not_ready(format!(
+                    "Cannot append spend.jsonl ({e}). Make the run folder writable, then call done."
+                ));
+            }
+            match save_items(ctx.state_dir, &items, "harness") {
+                Ok(()) => Outcome::Pass,
+                Err(message) => not_ready(message),
+            }
+        }
         Err(error) => not_ready(format!("{path}: {error} {again}")),
     }
+}
+
+/// The model and family of a spend line for a harness subagent's answer. The core does not see
+/// that call's model, tokens or cost.
+pub const HARNESS_MODEL: &str = "harness";
+
+/// One spend line for an accepted harness answer, so `stats` counts the check. Its tokens are 0
+/// and its cost is unknown (`null`), so the check's cost shows as a lower bound.
+fn record_harness_spend(state_dir: &Path, items: usize) -> std::io::Result<()> {
+    use std::io::Write;
+    let line = json!({
+        "step": "premortem",
+        "role": "premortem",
+        "model": HARNESS_MODEL,
+        "family": HARNESS_MODEL,
+        "tokens_in": 0,
+        "tokens_out": 0,
+        "cost_usd": null,
+        "check": "premortem",
+        "items": items,
+    });
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(state_dir.join("spend.jsonl"))?;
+    file.write_all(format!("{line}\n").as_bytes())?;
+    file.sync_all()
+}
+
+/// While the step waits for a harness answer, `done` refuses `uncommitted-changes` until the
+/// answer file is committed. A missing file passes here: the check then says that it is missing.
+pub fn require_committed_answer(
+    repo: &crate::git::Repo,
+    state_dir: &Path,
+    run: &str,
+) -> Result<(), crate::refusal::Refusal> {
+    if !state_dir.join(HARNESS_MARKER).is_file() || state_dir.join(ITEMS_FILE).is_file() {
+        return Ok(());
+    }
+    let path = answer_path(run);
+    if std::fs::symlink_metadata(repo.top.join(&path)).is_err() {
+        return Ok(());
+    }
+    let next = format!(
+        "Commit {path} alone with `git add -- {path}` and then `git commit -m \"Premortem\" -- {path}`, each run from the repository root, then call done."
+    );
+    crate::statements::require_clean_under(repo, "premortem", &path, &next)
 }
 
 /// The accepted items for the owner, as `{kind, text}`. Empty when the step did not run.
