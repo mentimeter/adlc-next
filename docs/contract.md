@@ -2155,6 +2155,30 @@ The pinning tests are `build_records_a_flaky_pass_after_one_rerun_of_the_failed_
 `a_failed_frozen_test_is_never_rerun` and `a_fail_fast_cargo_run_gets_no_rerun` in
 [`steps.rs`](../crates/adlc-packs/tests/steps.rs).
 
+#### `build`: the failure text
+
+A failed test command at `build` can print many passing tests before its failure. The refusal and the `build` handover
+show the failure, not the passes.
+
+- When the test output names a passing test in a libtest line `test <name> ... ok`, the failure text leaves out every
+  such line. A line between `failures:` and the next `test result:` line is the failed test's own output, so it
+  always stays.
+- Every other line stays, in order: the failure blocks, the `failures:` list, the summary line and Cargo's failed-target
+  list. The core reads them from the full log, so the room that the passing lines leave holds earlier failure lines.
+- The text is at most 4 KiB, as before. When the kept lines pass that limit, the core cuts whole lines from the start.
+- A note above the text says how many passing lines, and how many earlier lines, it left out. It names the full log,
+  `output/build/<id>.log` in the run folder, by its path from the repository root.
+- Output with no passing line stays as it is, with no note. So does the output of a check that is no test command.
+
+When the Cargo pack names the failed integration test targets of a test command (as in "A test outside the change
+fails"), the refusal's next action names those targets and the command that reruns only them. That command is the test
+command with one `--test <name>` per target. A command with `--` gets none. The next action also says that `done`
+still runs the whole test command.
+
+The pinning tests are `a_build_refusal_leaves_out_passing_test_lines_and_names_the_full_log` and
+`a_fail_fast_build_refusal_names_the_failed_target_and_its_rerun_command` in
+[`steps.rs`](../crates/adlc-packs/tests/steps.rs).
+
 #### `test-first` without a test command
 
 An older run can reach `test-first` without a test command. Then the refusal and the handover show the JSON to add,

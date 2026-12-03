@@ -194,6 +194,14 @@ fn verify_config_freeze(top: &Path, run_dir: &Path) -> Result<(), PackError> {
     }
     Ok(())
 }
+/// The full log of the command `id` at `step`.
+fn log_path(ctx: &Ctx, step: &str, id: &str) -> PathBuf {
+    ctx.run_dir
+        .join("output")
+        .join(step)
+        .join(format!("{id}.log"))
+}
+
 pub(crate) fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackError> {
     let mut limits = Limits {
         id: id.into(),
@@ -213,12 +221,7 @@ pub(crate) fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackErro
         } else {
             Kind::Other
         },
-        log: Some(
-            ctx.run_dir
-                .join("output")
-                .join(step)
-                .join(format!("{id}.log")),
-        ),
+        log: Some(log_path(ctx, step, id)),
         ..Limits::default()
     };
     let remaining = ctx.deadline.saturating_duration_since(Instant::now());
@@ -1245,7 +1248,7 @@ impl Reruns {
             }),
             Ok(second) => Rerun::Failed(format!(
                 "The rerun of only the failed test files (`{command}`) failed too, so this is a real failure.\n{}",
-                second.tail
+                shown_output(ctx, step, &rerun, &second)
             )),
             Err(error) => Rerun::Failed(format!(
                 "The rerun of only the failed test files (`{command}`) did not run, so this counts as a real failure: {error}"
@@ -1264,6 +1267,8 @@ fn run_checks_with(
     let mut setup_error: Option<PackError> = None;
     // Whether a test outside the run's change failed.
     let mut outside = false;
+    // The failed test targets and the command that reruns only them, per test command.
+    let mut targeted = Vec::new();
     for check in checks {
         let CheckCommand { label, command, .. } = &check;
         match check.run(ctx, step) {
@@ -1300,8 +1305,17 @@ fn run_checks_with(
                     Exit::Signal => "a signal".into(),
                     Exit::TimedOut => "a timeout".into(),
                 };
-                let mut failure =
-                    format!("{label} (`{command}`) failed with {exit}.\n{}", ran.tail);
+                if matches!(check.source, CheckSource::Test { .. })
+                    && matches!(ran.exit, Exit::Code(_))
+                    && let Some(rerun) =
+                        crate::test_targets::cargo_failed_rerun(&check.command, &ran.tail)
+                {
+                    targeted.push(rerun);
+                }
+                let mut failure = format!(
+                    "{label} (`{command}`) failed with {exit}.\n{}",
+                    shown_output(ctx, step, &check, &ran)
+                );
                 if let Some(rerun) = rerun {
                     failure.push('\n');
                     failure.push_str(&rerun);
@@ -1344,6 +1358,12 @@ fn run_checks_with(
         } else {
             "Dispatch the builder to fix every failed check, then call done. The core runs every check itself."
         }.to_owned();
+        for (targets, rerun) in targeted {
+            next.push_str(&format!(
+                " To reproduce the failure quickly, rerun only the failed test targets {} with `{rerun}`. `done` still runs the whole test command.",
+                backticked(&targets)
+            ));
+        }
         if outside {
             next.push_str(UNTOUCHED_NEXT);
         }
@@ -1358,6 +1378,48 @@ fn run_checks_with(
 /// The next action for a failure in a test that the run did not freeze or change
 /// (contract §6, "A test outside the change fails").
 const UNTOUCHED_NEXT: &str = " A failed test outside the run's change can still fail because of the change, so check that first. If the change cannot cause it, do not change or skip that test: call done with a report as `text` (`--frozen-test-wrong <report>` on the command line) that names the test and why. The core then asks the owner.";
+
+/// The output of a failed check for its refusal (contract §6, "`build`: the failure text").
+/// A test command's output leaves out passing `test … ok` lines and says so, with the
+/// path of the full log. It reads that log, so the freed room holds earlier failure
+/// lines. Any other output is the tail as it is.
+fn shown_output(ctx: &Ctx, step: &str, check: &CheckCommand, ran: &command::Ran) -> String {
+    if !matches!(check.source, CheckSource::Test { .. }) {
+        return ran.tail.clone();
+    }
+    let path = log_path(ctx, step, &check.id);
+    let limit = Limits::default().tail_bytes;
+    // A log cut at its size limit lacks the end of the output; the tail has it.
+    let log = std::fs::read(&path)
+        .ok()
+        .filter(|bytes| bytes.len() < command::LOG_BYTES)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let trimmed = crate::test_targets::without_passing_tests(&ran.tail, limit);
+    if trimmed.passing == 0 {
+        return ran.tail.clone();
+    }
+    let trimmed = log
+        .map(|log| crate::test_targets::without_passing_tests(&log, limit))
+        .unwrap_or(trimmed);
+    let shown = path
+        .strip_prefix(ctx.top)
+        .unwrap_or(&path)
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    let cut = if trimmed.cut > 0 {
+        format!(
+            " and {} earlier lines over the {limit}-byte limit",
+            trimmed.cut
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "[Left out {} passing `test … ok` lines{cut}. The full log is `{shown}`.]\n{}",
+        trimmed.passing, trimmed.text
+    )
+}
 
 /// `names` in backticks, joined with commas.
 fn backticked(names: &[String]) -> String {

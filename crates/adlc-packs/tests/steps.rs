@@ -1779,6 +1779,101 @@ fn a_failed_test_outside_the_change_is_named_and_recorded() {
     );
 }
 
+/// A fake `cargo` that prints `passing` passing test lines of target `new`, then one failure.
+#[cfg(unix)]
+fn noisy_cargo(s: &Scenario, passing: usize, end: &str) {
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        &format!(
+            "#!/bin/sh\necho '     Running tests/new.rs'\necho 'running {} tests'\ni=0\nwhile [ $i -lt {passing} ]; do echo \"test synthetic::case_$i ... ok\"; i=$((i+1)); done\nprintf '%s\\n' 'test synthetic::broken ... FAILED' '' 'failures:' '' '---- synthetic::broken stdout ----' 'test synthetic::inner ... ok' 'assertion failed: left == right' '' 'failures:' '    synthetic::broken' '' 'test result: FAILED. {passing} passed; 1 failed' '' {end}\nexit 101\n",
+            passing + 1
+        ),
+        0o755,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_build_refusal_leaves_out_passing_test_lines_and_names_the_full_log() {
+    let s = flaky_scenario(
+        "trimmed-failure",
+        "./cargo test --no-fail-fast",
+        "new",
+        "exit 1",
+    );
+    // Enough passing lines to fill the 4 KiB tail many times over.
+    noisy_cargo(
+        &s,
+        400,
+        "'error: 1 target failed:' '    `-p shipping --test new`'",
+    );
+    let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+        panic!("expected a refusal");
+    };
+    assert!(!message.contains("synthetic::case_"), "{message}");
+    let log = s.state.join("output/build/test.log");
+    let shown = log.strip_prefix(&s.top).unwrap().display().to_string();
+    assert!(
+        message.contains(&format!(
+            "[Left out 400 passing `test … ok` lines. The full log is `{shown}`.]\n"
+        )),
+        "{message}"
+    );
+    // Every failure line stays, in order: the failure block, the list and the summary.
+    let failure = "     Running tests/new.rs\nrunning 401 tests\ntest synthetic::broken ... FAILED\n\nfailures:\n\n---- synthetic::broken stdout ----\ntest synthetic::inner ... ok\nassertion failed: left == right\n\nfailures:\n    synthetic::broken\n\ntest result: FAILED. 400 passed; 1 failed\n\nerror: 1 target failed:\n    `-p shipping --test new`\n";
+    assert!(message.contains(failure), "{message}");
+    let log = std::fs::read_to_string(log).unwrap();
+    assert_eq!(log.matches(" ... ok\n").count(), 401);
+    assert!(
+        next.contains(
+            "rerun only the failed test targets `new` with `./cargo test --no-fail-fast --test new`. `done` still runs the whole test command."
+        ),
+        "{next}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fail_fast_build_refusal_names_the_failed_target_and_its_rerun_command() {
+    let s = flaky_scenario("trimmed-fail-fast", "./cargo test", "new", "exit 1");
+    noisy_cargo(
+        &s,
+        3,
+        "'error: test failed, to rerun pass `-p shipping --test new`'",
+    );
+    let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+        panic!("expected a refusal");
+    };
+    assert!(
+        message.contains("[Left out 3 passing `test … ok` lines. The full log is `"),
+        "{message}"
+    );
+    assert!(
+        message.contains("test result: FAILED. 3 passed; 1 failed\n"),
+        "{message}"
+    );
+    assert!(
+        next.contains("rerun only the failed test targets `new` with `./cargo test --test new`."),
+        "{next}"
+    );
+    // Output without passing lines stays as it was, with no note.
+    noisy_cargo(
+        &s,
+        0,
+        "'error: test failed, to rerun pass `-p shipping --lib`'",
+    );
+    let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+        panic!("expected a refusal");
+    };
+    assert!(!message.contains("Left out"), "{message}");
+    assert!(
+        message.contains("test synthetic::inner ... ok\n"),
+        "{message}"
+    );
+    // A failed library target names no integration target, so there is no rerun command.
+    assert!(!next.contains("rerun only"), "{next}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_changed_shared_test_module_names_no_test_outside_the_change() {
