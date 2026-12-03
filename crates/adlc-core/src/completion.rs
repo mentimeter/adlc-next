@@ -489,7 +489,7 @@ mod tests {
         assert_eq!(complete(&["--run", ""]), ["T-2", "T-1"]);
         assert_eq!(complete(&["--run", "T-1", "do"]), ["done", "doctor"]);
         assert_eq!(complete(&["done", "--step", ""]), ["plan", "build"]);
-        assert_eq!(complete(&["done", ""]), ["--step"]);
+        assert_eq!(complete(&["done", ""]), ["--step", "--frozen-test-wrong"]);
         assert_eq!(complete(&["answer", ""]), ["D1", "D2"]);
         assert_eq!(complete(&["answer", "D1", ""]), ["retry", "stop"]);
         assert_eq!(complete(&["answer", "D1", "--rep"]), ["--reply"]);

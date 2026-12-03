@@ -31,7 +31,7 @@ pub fn tool() -> Value {
             "request": text("The request text for start, word for word."),
             "step": text("A step id, for done or why."),
             "question": text("The question id, for answer."),
-            "text": text("The answer text, for answer. For refreeze, the reason (unlock) or a short note (accept)."),
+            "text": text("The answer text, for answer. For done at build: the builder's report that a frozen test is wrong, which asks the owner. For refreeze, the reason (unlock) or a short note (accept)."),
             "files": text("For refreeze at build: the frozen test files to change, one path per line. Leave it out to ask the owner to accept the committed change."),
         },
         "required": ["session", "action"],

@@ -61,10 +61,7 @@ fn at_build(repo: &Repo, st: &RunState) -> Result<std::path::PathBuf, Refusal> {
             "Call next to see the current step.",
         ));
     }
-    let steps = crate::signals::load(&dir)?
-        .map(|signals| signals.derived.steps)
-        .unwrap_or_default();
-    if !steps.iter().any(|step| step == "test-first") || steps.iter().any(|s| s == "base-proof") {
+    if !froze_at_test_first(&dir)? {
         return Err(refused(
             "refreeze-unavailable",
             "Only a run that froze its tests at test-first can change them at build.",
@@ -72,6 +69,45 @@ fn at_build(repo: &Repo, st: &RunState) -> Result<std::path::PathBuf, Refusal> {
         ));
     }
     Ok(dir)
+}
+
+/// Whether the run in `dir` froze its tests at `test-first`, without `base-proof`.
+/// Only such a run can change its frozen tests at `build`.
+fn froze_at_test_first(dir: &Path) -> Result<bool, Refusal> {
+    let steps = crate::signals::load(dir)?
+        .map(|signals| signals.derived.steps)
+        .unwrap_or_default();
+    Ok(steps.iter().any(|step| step == "test-first") && !steps.iter().any(|s| s == "base-proof"))
+}
+
+/// The longest frozen-test report that `done build` takes.
+pub(crate) const REPORT_LIMIT: usize = 2000;
+
+/// The owner's handover text after the builder reports at `build` that a frozen test is
+/// wrong (contract §6, "A frozen test is wrong"). It only asks: it unlocks nothing. A run
+/// whose owner already allowed a change refuses, so the builder finishes that change.
+pub(crate) fn report_text(repo: &Repo, st: &RunState, report: &str) -> Result<String, Refusal> {
+    if let Some(refreeze) = &st.refreeze {
+        return Err(refused(
+            "refreeze-unlocked",
+            format!(
+                "The owner already allowed changing these frozen tests: {}.",
+                refreeze.files.join(", ")
+            ),
+            "Change only those tests, commit them, then call done. When done refuses refreeze-pending, ask the owner to accept the change.",
+        ));
+    }
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let intro = "The builder reports that a frozen test is wrong. It did not change the test. It needs your decision before build can go on.";
+    let route = if froze_at_test_first(&dir)? {
+        "To let the builder fix the test, allow a re-freeze of that test first: the agent asks you for it with the test files and the reason. Then reply `retry`. The builder changes only the tests you allowed, and you accept their diff before they freeze again."
+    } else {
+        "This run proved its tests at base-proof, so its frozen tests cannot change. To fix a test, reply `stop` and start a new run."
+    };
+    Ok(format!(
+        "{intro}\n\nReport:\n\n{}\n\n{route}\n\nReply with one choice:\n\n- `retry`: the builder goes on at build. The frozen tests stay as they are unless you confirmed a re-freeze.\n- `stop`: end the run.",
+        crate::engine::handover::text_block(report)
+    ))
 }
 
 /// Subject commit of the last passing `test-first` statement.
