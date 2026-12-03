@@ -228,8 +228,30 @@ pub fn instruction(field: &Value) -> String {
     {
         text.push_str(" The tool cannot ask the questions in nativeQuestion.chat: ask those in chat and relay the answers with answer.");
     }
-    text.push_str(" Only if the owner dismisses the prompt or replies in chat instead, ask in chat and relay their words with answer.");
+    text.push(' ');
+    text.push_str(ASK_AGAIN_UNANSWERED);
     text
+}
+
+/// What the agent does when the prompt returns without an answer. A denied, dismissed,
+/// cancelled or interrupted prompt does not show that the owner saw the question.
+pub const ASK_AGAIN_UNANSWERED: &str = "If the prompt returns without an answer, for example denied, dismissed, cancelled or interrupted, the owner may not have seen it: call AskUserQuestion again with the same nativeQuestion.args, and do not leave the question in chat only. Only if the owner replies in chat instead, relay their words with answer.";
+
+/// The turn-end nudge while the run waits for an owner answer that the prompt asks.
+/// At a turn end no prompt is open, so the nudge gives the prompt again. It never
+/// answers: the owner still picks the answer in the prompt.
+pub fn reask_nudge(st: &RunState, step: &str, dir: &Path) -> Option<String> {
+    let field = packet(st, step, dir)?;
+    let ids: Vec<&str> = field["questionIds"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    Some(format!(
+        "The owner question {} is still open, and no prompt asks it now. Ask the owner again: call the AskUserQuestion tool with exactly these args, with no change and no answers field: {} The adlc-next hook submits the owner's answers, so do not call answer for them and do not answer for the owner. Do not leave the question in chat only.",
+        ids.join(", "),
+        field["args"]
+    ))
 }
 
 /// The notice prompt for an open plan approval. Its answer approves nothing,
@@ -500,6 +522,37 @@ mod tests {
         st.eval = false;
         st.capabilities.insert(CAPABILITY.into(), false);
         assert!(packet(&st, "build", &dir.path).is_none());
+    }
+
+    #[test]
+    fn an_unanswered_prompt_is_asked_again_with_the_same_args() {
+        let dir = crate::testutil::temp_dir("ask-again");
+        let mut st = run(vec![question(
+            "handover-build",
+            "Retry?",
+            &["retry", "stop"],
+        )]);
+        let field = packet(&st, "build", &dir.path).unwrap();
+        let text = instruction(&field);
+        assert!(text.contains("returns without an answer"), "{text}");
+        assert!(
+            text.contains("call AskUserQuestion again with the same nativeQuestion.args"),
+            "{text}"
+        );
+        assert!(!text.contains("dismisses the prompt"), "{text}");
+        let nudge = reask_nudge(&st, "build", &dir.path).unwrap();
+        assert!(nudge.contains("handover-build is still open"), "{nudge}");
+        assert!(nudge.contains(&field["args"].to_string()), "{nudge}");
+        assert!(nudge.contains("do not answer for the owner"), "{nudge}");
+        // No prompt question, no capability or an eval run: no nudge.
+        st.eval = true;
+        assert!(reask_nudge(&st, "build", &dir.path).is_none());
+        st.eval = false;
+        st.capabilities.insert(CAPABILITY.into(), false);
+        assert!(reask_nudge(&st, "build", &dir.path).is_none());
+        st.capabilities.insert(CAPABILITY.into(), true);
+        st.questions[0].id = "handover-review".into();
+        assert!(reask_nudge(&st, "review", &dir.path).is_none());
     }
 
     fn shown(st: &RunState, step: &str) -> Value {

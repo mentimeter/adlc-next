@@ -1070,7 +1070,10 @@ fn planner_questions_and_plan_approval_reach_the_owner_through_ask_user_question
     for part in [
         "AskUserQuestion tool: call it with nativeQuestion.args exactly",
         "do not call answer for them",
-        "dismisses the prompt or replies in chat",
+        "If the prompt returns without an answer",
+        "call AskUserQuestion again with the same nativeQuestion.args",
+        "do not leave the question in chat only",
+        "Only if the owner replies in chat instead",
     ] {
         assert!(instruction.contains(part), "{part}: {instruction}");
     }

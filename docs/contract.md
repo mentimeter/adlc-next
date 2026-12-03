@@ -7515,7 +7515,9 @@ The instruction tells the agent to:
 - call the tool in `tool` with `args` exactly, with no `answers` field;
 - not call `answer` for the prompt's answers, because the hook submits them;
 - ask the `chat` questions in chat and relay them with `answer`;
-- ask in chat only if the owner dismisses the prompt or replies in chat.
+- call the tool again with the same `args` when the prompt returns without an answer, for example when it is denied,
+  dismissed, cancelled or interrupted, and not leave the question in chat only;
+- relay the owner's words with `answer` only when the owner replies in chat instead.
 
 When `refused` is present, the instruction starts with it and asks the agent to show the prompt again.
 
@@ -9249,6 +9251,8 @@ lists an idle event but never emits it.
 - If a discovered run vanishes or cannot be loaded, `turn-ended` returns nothing.
 - A nudge goes only to the session that owns the run. It goes at most three times per try at a step. Then the
   handover of §7.2 follows.
+- While the run waits for the owner, `turn-ended` is silent, with one exception: an open question that the
+  `nativeQuestion` answer prompt asks gets a nudge that asks again (§8, "Native owner questions").
 - A refused `done` that counts as a flail (§7.2) starts a new count.
 - A refusal that does not count as a flail keeps the count. An example is a first planning `uncommitted-changes`
   refusal.
@@ -9406,6 +9410,18 @@ When nothing binds, or the core refuses an answer:
   folder. The packet shows it as `nativeQuestion.refused`. A recorded prompt answer removes the file.
 - The run log gets a `prompt-mismatch` refusal.
 - A session without an open run gets no text.
+
+A prompt that returns without an answer does not show that the person saw the question. The harness can close a
+prompt with no answer: denied, dismissed, cancelled or interrupted by a restart. So the core asks again:
+
+- The answer prompt's instruction tells the agent to call the tool again with the same `args` (§7.2).
+- A completed prompt with no answer records nothing, and the hook's text asks the agent to show the prompt again.
+- At each `turn-ended` of the holder while the run waits for the owner and the packet would carry the answer prompt,
+  the reply's nudge says which questions are still open and gives the prompt's `args` again. A turn end leaves no
+  prompt open, so the owner is asked on each turn end. The nudge does not use the three-nudge budget. The cap on
+  repeated stop-hook blocks still applies.
+- None of these answers, approves or fills in an answer. Only the person's answer in the prompt, or their words
+  relayed with `answer`, moves the run.
 
 Only a harness hook reaches this binding. No op of the request interface does, so neither `serve` nor an MCP tool can
 submit a completed prompt.
