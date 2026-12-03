@@ -558,7 +558,7 @@ fn changing_a_test_to_a_symlink_is_not_a_mode_only_edit() {
     // content-only check cannot catch the type change.
     let base = f.dir().join("base");
     let oid = std::fs::read_to_string(&base).unwrap();
-    let output = std::process::Command::new("git")
+    let output = adlc_conformance::test_env::git()
         .args(["rev-parse", &format!("{}:tests/ready.rs", oid.trim())])
         .current_dir(&f.top)
         .output()
@@ -566,7 +566,7 @@ fn changing_a_test_to_a_symlink_is_not_a_mode_only_edit() {
     assert!(output.status.success());
     let blob = String::from_utf8(output.stdout).unwrap();
     std::fs::remove_file(path).unwrap();
-    let status = std::process::Command::new("git")
+    let status = adlc_conformance::test_env::git()
         .args([
             "update-index",
             "--cacheinfo",
@@ -576,7 +576,7 @@ fn changing_a_test_to_a_symlink_is_not_a_mode_only_edit() {
         .status()
         .unwrap();
     assert!(status.success());
-    let status = std::process::Command::new("git")
+    let status = adlc_conformance::test_env::git()
         .args(["commit", "-qm", "Change the test type"])
         .current_dir(&f.top)
         .status()

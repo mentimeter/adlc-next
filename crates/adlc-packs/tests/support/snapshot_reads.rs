@@ -4,7 +4,7 @@ use crate::{
 };
 use adlc_conformance::fixture::Scratch;
 use serde_json::{Value, json};
-use std::{path::PathBuf, process::Command, time::Instant};
+use std::{path::PathBuf, time::Instant};
 
 const RUN: &str = "T-00000000000000000000000000";
 
@@ -37,7 +37,7 @@ impl Scenario {
             ],
         ] {
             assert!(
-                Command::new("git")
+                adlc_conformance::test_env::git()
                     .args(args)
                     .current_dir(top)
                     .status()

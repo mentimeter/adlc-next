@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 fn assert_legacy_binary_packet(repo: &Repo, paths: &[&str]) {
     let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
     let files: Vec<_> = paths.iter().map(|path| {
-        let output = std::process::Command::new("git")
+        let output = adlc_conformance::test_env::git()
             .current_dir(&repo.top)
             .args(["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=0", &repo.base, &packet.to, "--", path])
             .output().unwrap();

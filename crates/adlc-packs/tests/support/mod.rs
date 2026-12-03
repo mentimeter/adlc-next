@@ -11,7 +11,7 @@ pub fn scratch(label: &str) -> Scratch {
 }
 
 pub fn git(top: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .args(args)
         .current_dir(top)
         .output()

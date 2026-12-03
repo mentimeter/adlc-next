@@ -90,7 +90,7 @@ impl Model {
             vec!["config", "user.email", "a@example.org"],
             vec!["commit", "--allow-empty", "--no-gpg-sign", "-m", "base"],
         ] {
-            let output = std::process::Command::new("git")
+            let output = adlc_conformance::test_env::git()
                 .current_dir(&repo)
                 .env("HOME", &repo)
                 .env("GNUPGHOME", repo.join("no-keyring"))
@@ -267,7 +267,7 @@ impl Model {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .args(args)
         .current_dir(dir)
         .output()

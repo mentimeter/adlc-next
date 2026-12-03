@@ -2,11 +2,10 @@ use super::pack_tools;
 
 #[test]
 fn doctor_static_checks_explain_script_override_and_default_without_running() {
-    use std::process::Command;
     let top = crate::testutil::temp_dir("doctor-static-checks");
     let write = |path, text| std::fs::write(top.join(path), text).unwrap();
     let git = |args: &[&str]| {
-        let result = Command::new("git")
+        let result = adlc_conformance::test_env::git()
             .args(args)
             .current_dir(&top)
             .output()
@@ -72,7 +71,7 @@ fn doctor_static_checks_explain_script_override_and_default_without_running() {
 fn doctor_run_static_checks_dry_runs_overrides_and_names_a_broken_one_contract() {
     let top = crate::testutil::temp_dir("doctor-static-dry-run");
     let write = |path: &str, text: &str| std::fs::write(top.join(path), text).unwrap();
-    let init = std::process::Command::new("git")
+    let init = adlc_conformance::test_env::git()
         .args(["init", "-q"])
         .current_dir(&top)
         .status()
@@ -190,7 +189,7 @@ fn doctor_run_static_checks_dry_runs_a_files_command_with_tracked_files() {
         std::fs::write(path, text).unwrap();
     };
     let git = |args: &[&str]| {
-        let status = std::process::Command::new("git")
+        let status = adlc_conformance::test_env::git()
             .args(args)
             .current_dir(&top)
             .status()

@@ -64,7 +64,7 @@ pub fn temp_repo(label: &str) -> Scratch {
 
 /// Makes `dir`, an existing folder, a git repository with no commit in it.
 pub fn init_repo(dir: &std::path::Path) {
-    let status = Command::new("git")
+    let status = adlc_conformance::test_env::git()
         .args(["init", "--quiet", "--initial-branch=master"])
         .current_dir(dir)
         .status()
@@ -76,7 +76,7 @@ pub fn init_repo(dir: &std::path::Path) {
         ("commit.gpgsign", "false"),
         ("core.autocrlf", "false"),
     ] {
-        let status = Command::new("git")
+        let status = adlc_conformance::test_env::git()
             .args(["config", "--local", key, value])
             .current_dir(dir)
             .status()

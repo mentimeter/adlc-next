@@ -230,9 +230,13 @@ fn a_group_whose_core_still_runs_stays_with_its_record() {
 fn a_command_that_ends_removes_its_record() {
     let top = support::scratch("group-record-removed");
     let run_dir = top.join("run");
+    // The core writes the record after the command starts, because the record holds the
+    // command's process id. Wait up to 10 s for it, then list it while the command still runs.
     evidence_repo::write_executable(
         &top.join("check"),
-        &format!("#!/bin/sh\nls run/{GROUPS_DIR} > seen\nprintenv {GROUP_TOKEN_ENV}\n"),
+        &format!(
+            "#!/bin/sh\ni=0\nwhile [ -z \"$(ls run/{GROUPS_DIR} 2>/dev/null)\" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done\nls run/{GROUPS_DIR} > seen\nprintenv {GROUP_TOKEN_ENV}\n"
+        ),
         0o755,
     );
     let ran = recording_groups_in(&run_dir, || run(&top, "./check", &Limits::default())).unwrap();
