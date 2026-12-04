@@ -6524,7 +6524,110 @@ fn read_checked_inner(
     {
         return Err(ReadError::Unknown(why.into()));
     }
+    if let Some(why) = commands.iter().find_map(environment_refusal) {
+        return Err(ReadError::Unknown(why.into()));
+    }
     Ok(line)
+}
+
+/// Whether a `printf` format holds `%n`, which stores a count in the variable that the
+/// matching argument names. `%%` is a literal percent sign.
+pub(crate) fn printf_format_stores_a_count(format: &str) -> bool {
+    let mut chars = format.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            continue;
+        }
+        if chars.peek() == Some(&'%') {
+            chars.next();
+            continue;
+        }
+        while chars
+            .peek()
+            .is_some_and(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | ' ' | '#' | '.' | '*'))
+        {
+            chars.next();
+        }
+        if chars.peek() == Some(&'n') {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a redirect target is one of the paths that bash opens as a network
+/// connection.
+pub(crate) fn network_device(target: &str) -> bool {
+    target.starts_with("/dev/tcp/") || target.starts_with("/dev/udp/")
+}
+
+/// Whether an assignment to `name` can change which program a later word runs, or the
+/// code that a listed program loads: the search path, the loader, the shell's start-up
+/// file and word splitting, and the option files of `rg` and `perl`.
+fn chooses_the_program(name: &str) -> bool {
+    matches!(
+        name,
+        "PATH"
+            | "ENV"
+            | "BASH_ENV"
+            | "IFS"
+            | "GLOBIGNORE"
+            | "SHELLOPTS"
+            | "BASHOPTS"
+            | "PS4"
+            | "PROMPT_COMMAND"
+            | "RIPGREP_CONFIG_PATH"
+    ) || ["LD_", "DYLD_", "PERL5"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+/// Why a command changes the shell or reaches outside it in a way that the path rules
+/// do not read, or `None` when it does not (contract section 8).
+fn environment_refusal(cmd: &Command) -> Option<&'static str> {
+    const PROGRAM: &str = "an assignment to a variable that chooses the program that runs";
+    const COUNT: &str = "a `printf` format with `%n`, which sets a variable";
+    const NETWORK: &str = "a redirect from a network device";
+    let assigned = |word: &Word| {
+        word.text
+            .split_once('=')
+            .is_some_and(|(name, _)| chooses_the_program(name.trim_end_matches('+')))
+    };
+    // The runner rules already read a runner's variables, and they refuse more.
+    let runs_a_runner = skip_assignments(&cmd.words)
+        .first()
+        .is_some_and(|program| program_name(program).is_ok_and(is_runner));
+    if !runs_a_runner && cmd.words.iter().take_while(|w| w.assignment).any(assigned) {
+        return Some(PROGRAM);
+    }
+    if cmd
+        .redirects
+        .iter()
+        .any(|(kind, word)| *kind == Redirect::Read && network_device(&word.text))
+    {
+        return Some(NETWORK);
+    }
+    let mut words = skip_assignments(&cmd.words);
+    while words.first().is_some_and(|word| {
+        word.literal()
+            .is_ok_and(|text| matches!(text, "command" | "builtin" | "time" | "env"))
+    }) {
+        words = &words[1..];
+        // `env NAME=value program` sets the variable for the program.
+        let named = words.iter().take_while(|w| w.text.contains('=')).count();
+        if words[..named].iter().any(assigned) {
+            return Some(PROGRAM);
+        }
+        words = &words[named..];
+    }
+    let (program, args) = words.split_first()?;
+    match program_name(program).ok()? {
+        "printf" => {
+            let format = args.iter().find(|word| word.text != "--")?;
+            printf_format_stores_a_count(&format.text).then_some(COUNT)
+        }
+        _ => None,
+    }
 }
 
 fn parallel_cd_refusal(keep_known: bool) -> Result<Line, ReadError> {
@@ -11903,6 +12006,12 @@ fn rsync(args: &[Word]) -> Result<Vec<String>, String> {
             } else if base.is_empty() {
                 found.push(format!("/{place}"));
             } else {
+                // rsync resolves the place from the folder of a file destination, and
+                // the words do not say whether the destination is a file. Without `..`
+                // both readings stay below the destination's folder.
+                if place.split('/').any(|part| part == "..") {
+                    return Err("rsync with a place that leaves its destination".into());
+                }
                 found.push(format!("{base}/{place}"));
             }
         }

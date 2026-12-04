@@ -723,7 +723,8 @@ fn assignable(text: &str) -> bool {
 fn safe_redirect(kind: Redirect, target: &Word) -> bool {
     let discard = target.literal() && DISCARDS.contains(&target.text.as_str());
     match kind {
-        Redirect::Read => true,
+        // Bash opens these paths as a network connection.
+        Redirect::Read => !crate::shell::network_device(&target.text),
         Redirect::Write => discard,
         Redirect::Duplicate => {
             discard
@@ -793,6 +794,14 @@ fn read_only_program(program: &Word, args: &[Word]) -> Proof<()> {
             return Err(());
         };
         if !first.literal() || (first.text.starts_with('-') && first.text != "--") {
+            return Err(());
+        }
+        // `%n` stores a count in the variable that an argument names.
+        if args
+            .iter()
+            .find(|word| word.text != "--")
+            .is_some_and(|format| crate::shell::printf_format_stores_a_count(&format.text))
+        {
             return Err(());
         }
     }
