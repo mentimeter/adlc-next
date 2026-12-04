@@ -203,7 +203,9 @@ enum DestinationError {
 impl DestinationError {
     fn message(&self) -> &'static str {
         match self {
-            Self::MissingOrigin => "No origin is configured; configure origin before retrying.",
+            Self::MissingOrigin => {
+                "No origin is configured. Add it with `git remote add origin <url of the GitHub repository>`, fetch it with `git fetch origin`, and set its head with `git remote set-head origin --auto`, then retry."
+            }
             Self::ReadFailed => {
                 "Cannot read origin destinations safely; repair the git configuration and retry."
             }
