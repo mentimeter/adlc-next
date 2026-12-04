@@ -6421,7 +6421,7 @@ mod tests {
             Outcome::Continue
         }
         let repo = temp_repo("check-reader-boundary");
-        git::git(
+        crate::testutil::git(
             &repo,
             &[
                 "commit",

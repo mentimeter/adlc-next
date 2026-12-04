@@ -4,7 +4,6 @@ use super::*;
 use crate::testutil::temp_repo;
 use std::io::{BufRead, BufReader, Read, Write as _};
 use std::net::TcpListener;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 /// A loopback HTTP server that answers OSV requests from fixed advisories.
@@ -107,7 +106,7 @@ pub(crate) fn advisory(id: &str, severity: &str) -> Value {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = adlc_conformance::test_env::git()
         .args(args)
         .current_dir(dir)
         .output()

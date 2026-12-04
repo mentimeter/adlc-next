@@ -252,7 +252,7 @@ fn build_refuses_a_check_changed_after_approval_contract() {
     s.spec("./record", "git --version");
     // The approval names the plan commit that holds the approved checks.
     let git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
+        let out = adlc_conformance::test_env::git()
             .args([
                 "-c",
                 "user.name=Fixture",
@@ -318,7 +318,7 @@ fn build_refuses_a_check_changed_after_approval_contract() {
 #[cfg(unix)]
 fn approve_at_head(s: &Scenario) {
     let git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
+        let out = adlc_conformance::test_env::git()
             .args([
                 "-c",
                 "user.name=Fixture",
@@ -482,7 +482,7 @@ fn build_refuses_an_unreadable_plan_commit_contract() {
         0o755,
     );
     s.spec("./record", "git --version");
-    let head = std::process::Command::new("git")
+    let head = adlc_conformance::test_env::git()
         .args(["rev-parse", "HEAD"])
         .current_dir(&s.top)
         .output()

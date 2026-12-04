@@ -13,7 +13,7 @@ const KNOWN_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 /// reply line as JSON.
 fn round_trip(messages: &[Value]) -> Vec<Value> {
     let root = support::tool_dir("mcp-protocol");
-    let status = std::process::Command::new("git")
+    let status = adlc_conformance::test_env::git()
         .args(["init", "--quiet"])
         .current_dir(&root.path)
         .status()

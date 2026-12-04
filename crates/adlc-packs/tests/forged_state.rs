@@ -302,6 +302,7 @@ fn frozen_tests_keep_the_personal_crlf_checkout_exception() {
             .args(["--exact", name, "--nocapture"])
             .env("ADLC_FROZEN_CRLF", "1")
             .env("GIT_CONFIG_GLOBAL", global)
+            .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")
             .output()
             .unwrap();
         assert!(

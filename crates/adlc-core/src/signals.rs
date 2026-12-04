@@ -4599,10 +4599,9 @@ mod planted_tests {
 #[cfg(test)]
 mod stack_parent_tests {
     use super::stack_parent;
-    use std::process::Command;
 
     fn git(dir: &std::path::Path, args: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = adlc_conformance::test_env::git()
             .args(args)
             .current_dir(dir)
             .output()

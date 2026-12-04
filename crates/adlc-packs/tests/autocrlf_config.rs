@@ -51,6 +51,7 @@ fn global_autocrlf_marks_only_edited_lines_without_running_programs() {
             .args(["--exact", NAME, "--nocapture"])
             .env("ADLC_AUTOCRLF_SCENARIO", NAME)
             .env("GIT_CONFIG_GLOBAL", config)
+            .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")
             .output()
             .unwrap();
         assert!(
