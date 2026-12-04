@@ -7404,8 +7404,7 @@ pub(crate) struct TestWord<'a> {
 ///   `-v`, `-R`, `-a` and `-o`;
 /// - three arguments, the second a literal binary operator.
 ///
-/// In the last two forms an operand that can split may not hold white space: more
-/// words would change the count.
+/// In the last two forms no operand may split: more words would change the count.
 pub(crate) fn test_expansion_may_read_a_name(program: &str, words: &[TestWord]) -> bool {
     const BINARY: &[&str] = &[
         "=", "==", "!=", "<", ">", "-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-nt", "-ot", "-ef",
@@ -7425,8 +7424,7 @@ pub(crate) fn test_expansion_may_read_a_name(program: &str, words: &[TestWord]) 
                     && word.text.as_bytes()[1].is_ascii_alphabetic()
                     && !matches!(word.text, "-v" | "-R" | "-a" | "-o")))
     };
-    let one_word =
-        |word: &TestWord| word.literal || !word.splits || !word.text.contains(char::is_whitespace);
+    let one_word = |word: &TestWord| !word.splits;
     match words {
         [only] => only.splits,
         [first, operand] => !(unary(first) && one_word(operand)),

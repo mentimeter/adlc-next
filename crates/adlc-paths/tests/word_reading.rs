@@ -88,6 +88,11 @@ fn a_test_word_that_can_expand_to_the_name_operator_is_denied() {
             "test $a $b",
             "test ! -${u}v a*",
             "test -v $'a\\x5b$(touch pwned)]'",
+            // An expansion outside quotes can become several words.
+            "test -f $(echo a -o -v x)",
+            "test -f \"\"$(echo a -o -v x)",
+            "test -n $HOME",
+            "[ $HOME = x ]",
         ] {
             assert_denied(step, command);
         }
