@@ -410,3 +410,18 @@ fn a_parent_folder_that_others_can_enter_is_refused_not_reused() {
     assert_eq!(decided, 0);
     assert_eq!(mutants, original);
 }
+
+#[test]
+fn a_listed_path_that_leaves_the_copy_is_not_copied() {
+    let scratch = tree("parallel-plain-paths", "");
+    let top = &scratch.path;
+    let copy = top.join("nested/copy");
+    let mut paths = paths();
+    paths.extend(["../outside".into(), "/abs".into(), "src/./value.ts".into()]);
+    parallel::copy(top, &copy, &paths, &[]).unwrap();
+    assert!(!top.join("nested/outside").exists());
+    assert_eq!(
+        fs::read_to_string(copy.join("src/value.ts")).unwrap(),
+        SOURCE
+    );
+}

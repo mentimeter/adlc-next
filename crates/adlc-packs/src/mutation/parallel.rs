@@ -452,6 +452,11 @@ pub(crate) fn copy(
     let top = top.canonicalize()?;
     fs::create_dir_all(tree)?;
     for path in paths {
+        // Only a plain relative path stays inside the copy. Git lists no other kind, and
+        // the copy takes no chances.
+        if !plain_relative(path) {
+            continue;
+        }
         let from = top.join(path);
         // A listed file that the change deleted is not in the tree.
         let Ok(meta) = fs::symlink_metadata(&from) else {
@@ -484,6 +489,14 @@ pub(crate) fn copy(
         }
     }
     Ok(())
+}
+
+/// Whether `path` is relative, with no empty, `.` or `..` part and no backslash or colon.
+fn plain_relative(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains(['\\', ':', '\0'])
+        && path.split('/').all(|part| !["", ".", ".."].contains(&part))
 }
 
 #[cfg(unix)]
