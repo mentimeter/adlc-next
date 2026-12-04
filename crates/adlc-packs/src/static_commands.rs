@@ -58,22 +58,42 @@ fn working_file(top: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
 }
 
 /// One `package.json`, at the run base and in the working tree. A side that is missing or
-/// that is not JSON reads as JSON `null`, so it has no script.
+/// that is not JSON reads as JSON `null`, so it has no script. A leading byte order mark does
+/// not count.
 struct PackageJson {
     base: Value,
     working: Value,
+    /// Whether the working-tree file exists but is no regular file, cannot be read or is not
+    /// JSON. Its scripts are then unknown.
+    working_unreadable: bool,
+}
+
+/// The JSON value of a manifest, without a leading UTF-8 byte order mark.
+fn parse_manifest(bytes: &[u8]) -> Option<Value> {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    serde_json::from_slice(bytes).ok()
 }
 
 impl PackageJson {
     fn read(files: &BaseFiles<'_>, top: &Path, path: &str) -> Self {
-        let parse = |bytes: Option<Vec<u8>>| {
-            bytes
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default()
+        let base = files
+            .bytes(path)
+            .ok()
+            .flatten()
+            .and_then(|bytes| parse_manifest(&bytes))
+            .unwrap_or_default();
+        let (working, working_unreadable) = match working_file(top, path) {
+            Ok(None) => (Value::Null, false),
+            Ok(Some(bytes)) => match parse_manifest(&bytes) {
+                Some(value) => (value, false),
+                None => (Value::Null, true),
+            },
+            Err(_) => (Value::Null, true),
         };
         Self {
-            base: parse(files.bytes(path).ok().flatten()),
-            working: parse(working_file(top, path).ok().flatten()),
+            base,
+            working,
+            working_unreadable,
         }
     }
 
@@ -92,6 +112,9 @@ pub(crate) struct ScriptTexts {
     pub in_base: bool,
     pub base: Option<String>,
     pub working: Option<String>,
+    /// Whether the working-tree `package.json` exists but is no regular file, cannot be read
+    /// or is not JSON. Then the working script is unknown, so it counts as changed.
+    pub working_unreadable: bool,
 }
 
 /// Script `name` of the `package.json` at `path`, a path from the repository top, at the run
@@ -104,6 +127,7 @@ pub(crate) fn script_texts(top: &Path, base: &str, path: &str, name: &str) -> Op
         in_base: files.is_file(path),
         base: before.map(str::to_owned),
         working: after.map(str::to_owned),
+        working_unreadable: package.working_unreadable,
     })
 }
 

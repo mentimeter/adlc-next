@@ -144,6 +144,10 @@ pub(crate) fn ask(top: &Path, base: &str, pack: &Pack, command: &str) -> Option<
         return plain(pack, &args, true).map(|form| found(form, &[]));
     };
     let texts = static_commands::script_texts(top, base, &script.file, &script.name)?;
+    // A working manifest that cannot be read may hold any script.
+    if texts.working_unreadable {
+        return None;
+    }
     match (&texts.base, &texts.working) {
         // `pnpm vitest run` runs the program `vitest` when the package has no script of
         // that name. The runner must follow the manager with no option between them.

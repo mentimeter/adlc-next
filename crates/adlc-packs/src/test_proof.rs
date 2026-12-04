@@ -187,6 +187,8 @@ pub(crate) fn script_of(command: &str) -> Option<Script> {
 /// The rule is the one of a static check's script: the text is identical at the run base and
 /// in the working tree. It applies when the `package.json` is a file at the run base and
 /// the script is there. A script that the command names without `run` must also not appear.
+/// A working `package.json` that exists but is no regular file or is not JSON counts as a
+/// change. A leading byte order mark does not count.
 pub(crate) fn scripts_unchanged(
     top: &Path,
     base: &str,
@@ -200,8 +202,22 @@ pub(crate) fn scripts_unchanged(
         else {
             continue;
         };
-        let changed =
-            texts.in_base && texts.base != texts.working && (texts.base.is_some() || script.bare);
+        // A working manifest that cannot be read may hide any script, so it counts as changed.
+        let changed = texts.in_base
+            && (texts.working_unreadable
+                || (texts.base != texts.working && (texts.base.is_some() || script.bare)));
+        if changed && texts.working_unreadable {
+            let Script { file, name, .. } = &script;
+            return Err(PackError::new(
+                format!(
+                    "The test command `{command}` runs the script `{name}` of `{file}`, and `{file}` in the working tree is no regular file or is not JSON, so the core cannot read that script. The script must stay as it is at the run base, so that the test command still runs the frozen tests."
+                ),
+                format!(
+                    "Restore `{file}` to a regular JSON file with the script `{name}` as it is at the run base, then call done."
+                ),
+            )
+            .with_cause("code-changed"));
+        }
         if changed {
             let Script { file, name, .. } = &script;
             return Err(PackError::new(

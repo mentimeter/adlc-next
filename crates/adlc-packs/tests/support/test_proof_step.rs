@@ -490,6 +490,39 @@ fn build_refuses_a_changed_script_behind_the_test_command() {
 }
 
 #[test]
+fn build_refuses_a_package_manifest_that_hides_a_new_script() {
+    // The bare form runs the program `vitest` when the package has no script of that name.
+    let base = r#"{"scripts":{"lint":"eslint ."}}"#;
+    let s = script_scenario("script-hidden", "./pnpm vitest run", base);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let package = s.top.join("package.json");
+    let hidden = r#"{"scripts":{"lint":"eslint .","vitest":"true"}}"#;
+    // A byte order mark does not hide the new script.
+    let mut marked = vec![0xEF, 0xBB, 0xBF];
+    marked.extend_from_slice(hidden.as_bytes());
+    std::fs::write(&package, &marked).unwrap();
+    refusal(steps::build(&s.ctx()), "the change edits that script");
+    // A manifest that is not JSON may hide any script.
+    std::fs::write(&package, "{\"scripts\":").unwrap();
+    refusal(steps::build(&s.ctx()), "is no regular file or is not JSON");
+    // A symbolic link to another JSON file may hide any script.
+    #[cfg(unix)]
+    {
+        std::fs::write(s.top.join("other.json"), hidden).unwrap();
+        std::fs::remove_file(&package).unwrap();
+        std::os::unix::fs::symlink("other.json", &package).unwrap();
+        refusal(steps::build(&s.ctx()), "is no regular file or is not JSON");
+        std::fs::remove_file(&package).unwrap();
+        std::fs::remove_file(s.top.join("other.json")).unwrap();
+    }
+    // The control: a manifest with a byte order mark and no new script passes.
+    let mut marked = vec![0xEF, 0xBB, 0xBF];
+    marked.extend_from_slice(base.as_bytes());
+    std::fs::write(&package, &marked).unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+}
+
+#[test]
 fn build_allows_a_test_script_that_the_run_base_does_not_hold() {
     // The base has no such script, so no earlier text can be kept.
     let s = script_scenario("script-added", "./npm run test:unit", r#"{"scripts":{}}"#);
