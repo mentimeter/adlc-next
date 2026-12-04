@@ -257,7 +257,7 @@ impl GitHub {
 }
 impl HostVerifier for GitHub {
     fn verify(&self, sha: &str) -> Result<HostVerification, Error> {
-        if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !crate::object_id(sha) {
             return Err(invalid("Use the full statement commit SHA."));
         }
         let v = self.api_call("GET", &format!("/repos/{}/commits/{sha}", self.repo), None)?;

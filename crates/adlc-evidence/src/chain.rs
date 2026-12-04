@@ -337,7 +337,7 @@ pub fn check_statements(
                     .bytes()
                     .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
         };
-        let oid = |text: &str| matches!(text.len(), 40 | 64) && hex(text);
+        let oid = crate::object_id;
         if subjects.len() != 1
             || subjects[0].name != "change"
             || !oid(&subjects[0].digest.git_commit)
