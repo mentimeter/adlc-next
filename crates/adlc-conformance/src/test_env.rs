@@ -126,6 +126,66 @@ pub fn git() -> Command {
     command
 }
 
+/// Runs a fixture git command in `dir` through [`git`] and returns its standard output.
+///
+/// A test builds its fixture repository with this function, or with [`git_in_with_input`] when git
+/// reads standard input. The error names the command, the folder and the error output of git.
+pub fn git_in(dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
+    run_git(dir, args, None)
+}
+
+/// Runs a fixture git command in `dir` through [`git`] with `input` on its standard input, and
+/// returns its standard output. Use it for a command such as `hash-object --stdin` or `mktree`.
+pub fn git_in_with_input(
+    dir: &std::path::Path,
+    args: &[&str],
+    input: &str,
+) -> Result<String, String> {
+    run_git(dir, args, Some(input))
+}
+
+fn run_git(dir: &std::path::Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let cannot_run = |error: std::io::Error| {
+        format!("cannot run git {args:?}: {error}. Install git and put it on PATH.")
+    };
+    let mut child = git()
+        .args(args)
+        .current_dir(dir)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(cannot_run)?;
+    // Write the input on another thread, so a large input cannot fill both pipes and stall git.
+    let writer = input.map(|input| {
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let input = input.to_owned();
+        std::thread::spawn(move || stdin.write_all(input.as_bytes()))
+    });
+    let output = child.wait_with_output().map_err(cannot_run)?;
+    if let Some(writer) = writer {
+        writer
+            .join()
+            .expect("the stdin writer does not panic")
+            .map_err(cannot_run)?;
+    }
+    if !output.status.success() {
+        return Err(format!(
+            "git {args:?} failed in {}: {}",
+            dir.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
 /// Makes `dir`, an existing folder, a git repository with no commit in it.
 ///
 /// The branch is `master`. The repository config holds a fixture identity, and turns commit signing
