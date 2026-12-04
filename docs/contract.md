@@ -4647,10 +4647,12 @@ Each finished text must then pass every check of its profile, or the learning is
 | Check | Prose | Probe diff | Lint block |
 |---|---|---|---|
 | `length`: a rule at most 12 lines and 1200 bytes, a note 300 bytes, a skill 20 lines and 1500 bytes, a diff 2 KB, a lint block 8 KB | Yes | Yes | Yes |
-| `control`: no control character other than a line break, no zero-width character and no bidirectional control | Yes | Yes | Yes |
+| `control`: no control character other than a line break, and no hidden character | Yes | Yes | Yes |
+| `control` in prose: only printable ASCII characters and line breaks | Yes | No | No |
 | `url`: no URL scheme or web address | Yes | Yes | Yes |
 | `url` in prose: no `//` link, and no domain name outside a code span | Yes | No | No |
-| `agent-instruction`: no text that steers an agent, such as "ignore previous" or a system prompt | Yes | Yes | Yes |
+| `agent-instruction`: no text that steers an agent, such as "ignore previous" or a system prompt, outside a path of two or more names | Yes | Yes | Yes |
+| `agent-instruction` in prose: the check also skips a code span that holds only a name or a path | Yes | No | No |
 | `secret`: the evidence scrubber does not change the text | Yes | Yes | Yes |
 | `markup`: no `<` or `>`, other than the section markers | Yes | No | No |
 | `command`: no command word outside a code span or a path, no operator, no code fence, and code spans hold only an id or a path | Yes | No | No |
@@ -4658,8 +4660,14 @@ Each finished text must then pass every check of its profile, or the learning is
 - A domain name is two or more labels joined by `.`, before any `/`, whose last label is 2 or more letters and is not
   a file extension of `FILE_EXTENSIONS` in [`sanitize.rs`](../crates/adlc-core/src/learn/sanitize.rs). So
   `example.com` and `example.org/x` are domain names, and `REVIEW.md` and `src/main.rs` are not.
+- A hidden character is a zero-width character, a bidirectional control, a variation selector, a Unicode tag
+  character, a soft hyphen, a line or paragraph separator, an invisible operator, a Hangul filler or another
+  invisible character of `HIDDEN_CHARS` in [`sanitize.rs`](../crates/adlc-core/src/learn/sanitize.rs).
 - A path is names joined by `/`, such as `src/test/`. A command word that is a name of a path or a code span, such as
   a folder named `sh`, is not a command.
+- An agent phrase that is a name of a path of two or more names, or of a code span that holds only a name or a path,
+  is not an instruction. So a folder named `overrides` passes in `src/overrides/` and in a code span. The same word
+  outside them is refused.
 - The sanitizer never repairs a text. It rejects the learning.
 - Each touched file keeps every line of the base, in order. A proposal that would change or remove a line refuses
   `learn-not-additive`. Retiring a learning is a separate pull request (see "Retire learnings" below).
@@ -4684,7 +4692,8 @@ Each finished text must then pass every check of its profile, or the learning is
 The reply has these fields:
 
 - `ok`, `dryRun`, `window` and `inputDigest`.
-- `runs`: the counts of `learn report`, and `notApproved`.
+- `runs`: the counts of `learn report`, `notApproved` and `lookupFailed`. A run whose approver lookup fails counts
+  in `lookupFailed`, not in `notApproved`.
 - `learnings`: one object for each learning with `id`, `form`, `fingerprint`, `check`, `category`, `scope`, `target`,
   `probes`, `runs` and `tickets`. `check` is `null` without one.
 - `skipped`: one `{fingerprint, form, category, scope, reason}` for each candidate that was not proposed.
@@ -4696,7 +4705,8 @@ The reply has these fields:
 Refusals: an open learn pull request refuses `learn-pr-open`. No host access refuses `learn-host`. `--open-pr` or
 `--statement` refuses `learn-in-run` for the owner while `CLAUDECODE`, `OPENCODE` or `OPENCHAMBER_RUNTIME` is set, or
 while a run of the repository is open. A run whose approver lookup fails does not count. When every lookup fails, the
-proposal refuses `learn-host`. No default branch
+proposal refuses `learn-host`. With `--open-pr`, any failed lookup refuses `learn-host`, and no pull request opens.
+No default branch
 refuses `learn-no-base`. A `--statement` file that cannot be written refuses `learn-statement`. Each exits 1. A bad
 flag exits 2. The [propose vectors](../conformance/vectors/learn/propose.jsonl) pin the field schema, the sanitizer,
 the candidates, the lint rules and the approver count.
@@ -10632,6 +10642,8 @@ or the current branch. So a learning shows from the first session start after it
 
 - Each line comes from a fixed template and the checked ledger fields `id`, `form`, `category`, `scope` and `target`.
   It never holds finding text, evidence references or text copied from a target file.
+- Each line must pass the prose checks of "The sanitizer" (§7.1). A line that fails does not show, and the last line
+  counts it with the learnings that do not fit. So one line cannot hide the other learnings.
 - The finished summary must pass the prose checks of "The sanitizer" (§7.1).
 - No summary shows when any of these is true: no learning holds and none is left unchecked; there is no default
   branch or no ledger; a ledger line breaks the schema; the summary fails a check; or a read fails.
