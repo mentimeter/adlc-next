@@ -89,6 +89,14 @@ fn test_results_vectors_pass() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+fn frozen_test(path: &str, runs: &[usize], skip_marker: bool) -> test_results::FrozenTest {
+    test_results::FrozenTest {
+        path: path.to_owned(),
+        runs: runs.to_vec(),
+        skip_marker,
+    }
+}
+
 #[test]
 fn runner_results_vectors_pass() {
     const FILE: &str = "packs/runner-results.jsonl";
@@ -137,12 +145,29 @@ fn runner_results_vectors_pass() {
             }
         }
         // One test command covers every frozen file of the vector.
-        let frozen: Vec<(String, Vec<usize>)> = case.value["frozen"]
+        // The frozen files of the vector that hold a skip or focus marker themselves.
+        let marked: Vec<&str> = case
+            .value
+            .get("marked")
+            .and_then(|paths| paths.as_array())
+            .into_iter()
+            .flatten()
+            .map(|path| path.as_str().unwrap())
+            .collect();
+        let frozen: Vec<test_results::FrozenTest> = case.value["frozen"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|path| (path.as_str().unwrap().to_owned(), vec![0]))
+            .map(|path| path.as_str().unwrap())
+            .map(|path| frozen_test(path, &[0], marked.contains(&path)))
             .collect();
+        assert!(
+            marked
+                .iter()
+                .all(|path| frozen.iter().any(|file| file.path == *path)),
+            "{}: `marked` names a file that is not in `frozen`",
+            case.at()
+        );
         let runs = [test_results::RunnerResults {
             command: "vitest run",
             file: &file,
@@ -200,12 +225,12 @@ fn runner_results_of_several_commands_prove_the_files_that_each_covers() {
     let runs = [run("npx jest web", &first), run("npx jest api", &second)];
     let top = Path::new("/repo");
     let frozen = [
-        ("web/a.test.ts".to_owned(), vec![0]),
-        ("api/b.test.ts".to_owned(), vec![1]),
+        frozen_test("web/a.test.ts", &[0], false),
+        frozen_test("api/b.test.ts", &[1], false),
     ];
     test_results::prove_runner(top, &frozen, &runs).unwrap();
     // The entry in the results of a command that does not cover the file does not count.
-    let frozen = [("web/a.test.ts".to_owned(), vec![1])];
+    let frozen = [frozen_test("web/a.test.ts", &[1], false)];
     let error = test_results::prove_runner(top, &frozen, &runs).unwrap_err();
     assert!(
         error
@@ -215,7 +240,7 @@ fn runner_results_of_several_commands_prove_the_files_that_each_covers() {
         error.message
     );
     // A file that two commands cover needs its entry in the results of one of them.
-    let frozen = [("api/b.test.ts".to_owned(), vec![0, 1])];
+    let frozen = [frozen_test("api/b.test.ts", &[0, 1], false)];
     test_results::prove_runner(top, &frozen, &runs).unwrap();
     // A command that the core asked needs its results file, also when it covers no file.
     std::fs::remove_file(&first).unwrap();
@@ -283,6 +308,16 @@ fn the_shipped_typescript_pack_names_its_runner_forms_in_the_manifest() {
         serde_json::json!(["--reporter", "--outputFile"])
     );
     let jest = form(serde_json::json!(["jest"]));
+    // `.todo` leaves a test out and is no focus or skip marker of `test-first`.
+    for form in forms {
+        assert_eq!(form["skipMarkers"], serde_json::json!([".todo"]));
+    }
+    assert!(
+        !value["testFocusSkipMarkers"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(".todo"))
+    );
     assert_eq!(
         jest["args"],
         serde_json::json!(["--json", "--outputFile={results}"])

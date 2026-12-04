@@ -137,6 +137,7 @@
                   "words": { "$ref": "#/$defs/words" },
                   "args": { "$ref": "#/$defs/words" },
                   "refuseArgs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+                  "skipMarkers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
                   "results": { "enum": ["jest-json"] },
                   "files": { "$ref": "#/$defs/globs" }
                 }

@@ -186,6 +186,21 @@ pub struct RunnerResults<'a> {
     pub args: &'a str,
 }
 
+/// One frozen test file that runner results must prove.
+pub struct FrozenTest {
+    /// The path of the file from the repository top.
+    pub path: String,
+    /// The indexes of the runs that cover the file.
+    pub runs: Vec<usize>,
+    /// Whether the file itself, as frozen, holds a focus or skip marker. Only then can one
+    /// of its tests have the status `skipped`, `pending` or `todo`.
+    pub skip_marker: bool,
+}
+
+/// The statuses of a test that did not run and did not fail. A frozen test file that holds
+/// a skip marker itself can have such tests.
+const NOT_RUN: [&str; 3] = ["skipped", "pending", "todo"];
+
 /// The path of `name` from the repository top, when `name` is an absolute path inside one
 /// of `tops`. `\` counts as `/`. A path with a `.` or `..` part is not inside.
 fn inside(tops: &[String], name: &str) -> Option<String> {
@@ -255,10 +270,12 @@ fn runner_files(
 ///
 /// Each run needs its results file: a regular file, written after the command started,
 /// that holds only test files inside the repository. Each frozen file needs an entry with
-/// at least one test in the results of a covering run, and each of its tests passed.
+/// at least one test in the results of a covering run, and each of its tests passed. One
+/// case differs: in a file that holds a skip marker itself, a test can also be `skipped`,
+/// `pending` or `todo`.
 pub fn prove_runner(
     top: &Path,
-    frozen: &[(String, Vec<usize>)],
+    frozen: &[FrozenTest],
     runs: &[RunnerResults<'_>],
 ) -> Result<(), PackError> {
     if runs.is_empty() {
@@ -285,7 +302,12 @@ pub fn prove_runner(
             }
         }
     }
-    for (path, covering) in frozen {
+    for FrozenTest {
+        path,
+        runs: covering,
+        skip_marker,
+    } in frozen
+    {
         let results: Vec<&Vec<(String, FileResult)>> = covering
             .iter()
             .filter_map(|index| read.get(*index)?.as_ref())
@@ -315,9 +337,11 @@ pub fn prove_runner(
             if file.failed {
                 problems.push(format!("`{path}`: the runner reports the file as failed."));
             }
-            for case in &file.cases {
+            for (case, status) in file.cases.iter().zip(&file.statuses) {
                 match case.status {
                     Status::Passed => {}
+                    // The frozen file leaves some of its own tests out.
+                    Status::Skipped if *skip_marker && NOT_RUN.contains(&status.as_str()) => {}
                     Status::Skipped => problems.push(format!(
                         "`{path}`: test `{}` was skipped or filtered out.",
                         case.name
@@ -341,7 +365,7 @@ pub fn prove_runner(
             problems.join("\n- ")
         ),
         format!(
-            "Make the test command run every frozen test again, then call done. Look at what the change does to the runner config (the patterns that include or exclude test files, a test name filter, the projects), to the setup files and to the files that load the tests. Do not change or skip a frozen test. The core adds `{}` to the test command itself and reads the file that the runner writes there, so the change must not send that output to another file. When a frozen test file itself skips a test, or the runner of the test command never runs that file, tell the owner: the builder cannot change a frozen test or the test command.",
+            "Make the test command run every frozen test again, then call done. Look at what the change does to the runner config (the patterns that include or exclude test files, a test name filter, the projects), to the setup files and to the files that load the tests. Do not change or skip a frozen test. The core adds `{}` to the test command itself and reads the file that the runner writes there, so the change must not send that output to another file. A test can be skipped, pending or todo only when the frozen test file itself holds a skip or focus marker, such as `.skip` or `.todo`. When the runner of the test command never runs a frozen file, tell the owner: the builder cannot change a frozen test or the test command.",
             args.join("` or `")
         ),
     )
@@ -870,6 +894,8 @@ pub struct FileResult {
     /// Whether the runner reports the file itself as failed.
     pub failed: bool,
     pub cases: Vec<Case>,
+    /// The status of each case as the runner writes it, in the order of `cases`.
+    pub statuses: Vec<String>,
 }
 
 /// Read the JSON that the vitest `json` reporter and `jest --json` write: one object with
@@ -899,6 +925,7 @@ pub fn read_jest_json(text: &str) -> Result<Vec<FileResult>, String> {
                 .ok_or_else(|| {
                     format!("The results have no `assertionResults` list for `{name}`.")
                 })?;
+            let mut statuses = Vec::new();
             let cases = tests
                 .iter()
                 .map(|test| {
@@ -913,6 +940,7 @@ pub fn read_jest_json(text: &str) -> Result<Vec<FileResult>, String> {
                         .filter_map(|key| test.get(*key).and_then(|title| title.as_str()))
                         .find(|title| !title.is_empty())
                         .unwrap_or_default();
+                    statuses.push(status.to_owned());
                     Ok(Case {
                         name: title.to_owned(),
                         files: vec![name.to_owned()],
@@ -928,6 +956,7 @@ pub fn read_jest_json(text: &str) -> Result<Vec<FileResult>, String> {
                 file: name.to_owned(),
                 failed: file.get("status").and_then(|status| status.as_str()) == Some("failed"),
                 cases,
+                statuses,
             })
         })
         .collect()

@@ -26,15 +26,30 @@ fn runner(entries: &str, after: &str) -> String {
     )
 }
 
+/// The text of the frozen test file. It holds no focus or skip marker.
+const FROZEN_TEXT: &str = "test('adds', () => { expect(1 + 1).toBe(2); });\n";
+
 /// A run whose test command starts the program `program` of the repository top. The run base
-/// holds `package` as `package.json`, when given. The run froze [`FROZEN`], then changed
-/// code. The program is `body` from then on.
+/// holds `package` as `package.json`, when given. The run froze [`FROZEN`] with
+/// [`FROZEN_TEXT`], then changed code. The program is `body` from then on.
 fn scenario(
     label: &str,
     command: &str,
     program: &str,
     package: Option<&str>,
     body: &str,
+) -> Scenario {
+    scenario_with_test(label, command, program, package, body, FROZEN_TEXT)
+}
+
+/// As [`scenario`], with `test` as the text of the frozen test file.
+fn scenario_with_test(
+    label: &str,
+    command: &str,
+    program: &str,
+    package: Option<&str>,
+    body: &str,
+    test: &str,
 ) -> Scenario {
     let s = Scenario::new(label, true, command);
     let path = s.top.join(program);
@@ -44,11 +59,7 @@ fn scenario(
     }
     support::commit(&s.top);
     changes::record_base(&s.top, &s.state).unwrap();
-    std::fs::write(
-        s.top.join(FROZEN),
-        "test('adds', () => { expect(1 + 1).toBe(2); });\n",
-    )
-    .unwrap();
+    std::fs::write(s.top.join(FROZEN), test).unwrap();
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     std::fs::write(s.top.join("src/change.rs"), "// Synthetic change.\n").unwrap();
     evidence_repo::write_executable(&path, body, 0o755);
@@ -254,6 +265,13 @@ fn build_refuses_when_no_entry_file_loads_the_frozen_test() {
 
 #[test]
 fn build_refuses_a_frozen_test_that_the_runner_reports_as_skipped() {
+    // The frozen file holds no marker that leaves a test out, so each of its tests must run.
+    let pack = adlc_packs::manifest::builtin()
+        .unwrap()
+        .iter()
+        .find(|pack| pack.id == "typescript")
+        .unwrap();
+    assert!(!pack.has_test_focus_skip_marker(FROZEN_TEXT) && !FROZEN_TEXT.contains("todo"));
     // A name filter in the runner config, or a skip that a setup file adds, leaves the test
     // out. vitest reports it as `skipped`, jest as `pending`. `todo` did not run either.
     for (label, status) in [
@@ -282,6 +300,145 @@ fn build_refuses_a_frozen_test_that_the_runner_reports_as_skipped() {
     assert!(
         message.contains("`src/new.test.js`: the runner reports the file as failed."),
         "{message}"
+    );
+}
+
+/// An entry for the frozen test file with one passed test and one test of each `status`.
+fn entry_with(file_status: &str, statuses: &[&str]) -> String {
+    let tests: Vec<String> = statuses
+        .iter()
+        .enumerate()
+        .map(|(at, status)| {
+            format!(r#"{{"title":"t{at}","fullName":"sum t{at}","status":"{status}"}}"#)
+        })
+        .collect();
+    format!(
+        r#"{{"name":"$PWD/src/new.test.js","status":"{file_status}","assertionResults":[{{"title":"adds","fullName":"sum adds","status":"passed"}},{}]}}"#,
+        tests.join(",")
+    )
+}
+
+#[test]
+fn build_allows_a_not_run_test_in_a_frozen_file_that_holds_a_skip_marker() {
+    // The frozen test file itself leaves a test out. The builder cannot change a frozen file,
+    // so the marker is the choice of the tests. The runner reports such a test as `skipped`
+    // or `todo` (vitest), or as `pending` or `todo` (jest, which marks the file `focused`).
+    for (label, command, program, test, entry) in [
+        (
+            "marker-skip-vitest",
+            "./vitest run",
+            "vitest",
+            "test('adds', () => {});\ntest.skip('later', () => {});\nit.todo('plans');\n",
+            entry_with("passed", &["skipped", "todo"]),
+        ),
+        (
+            "marker-skip-jest",
+            "./jest",
+            "jest",
+            "test('adds', () => {});\nxit('later', () => {});\n",
+            entry_with("focused", &["pending"]),
+        ),
+        (
+            "marker-todo-jest",
+            "./jest",
+            "jest",
+            "test('adds', () => {});\ntest.todo('plans');\n",
+            entry_with("passed", &["todo"]),
+        ),
+        // A focus marker makes the runner leave the other tests of the file out.
+        (
+            "marker-only-jest",
+            "./jest",
+            "jest",
+            "test.only('adds', () => {});\ntest('other', () => {});\n",
+            entry_with("focused", &["pending"]),
+        ),
+    ] {
+        let s = scenario_with_test(label, command, program, None, &runner(&entry, ""), test);
+        assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{label}");
+        assert!(!s.state.join(steps::UNPROVEN_FILE).exists(), "{label}");
+    }
+}
+
+#[test]
+fn build_refuses_what_a_skip_marker_in_the_frozen_file_does_not_allow() {
+    let marked = "test('adds', () => {});\ntest.skip('later', () => {});\n";
+    let vitest = |label: &str, entries: &str| {
+        scenario_with_test(
+            label,
+            "./vitest run",
+            "vitest",
+            None,
+            &runner(entries, ""),
+            marked,
+        )
+    };
+    // A failed test did not pass, whatever the file skips.
+    let s = vitest(
+        "marker-failed",
+        &entry_with("failed", &["skipped", "failed"]),
+    );
+    let message = refusal(
+        steps::build(&s.ctx()),
+        "`src/new.test.js`: test `sum t1` did not pass.",
+    );
+    assert!(
+        !message.contains("was skipped or filtered out"),
+        "{message}"
+    );
+    // A status that is not `skipped`, `pending` or `todo` is no test that a marker leaves out.
+    let s = vitest(
+        "marker-disabled",
+        &entry_with("passed", &["skipped", "disabled"]),
+    );
+    let message = refusal(
+        steps::build(&s.ctx()),
+        "`src/new.test.js`: test `sum t1` was skipped or filtered out.",
+    );
+    assert!(!message.contains("`sum t0`"), "{message}");
+    // The file still needs its entry, and the entry needs a test.
+    let s = vitest("marker-no-entry", OTHER);
+    refusal(
+        steps::build(&s.ctx()),
+        "`src/new.test.js`: the runner results hold no entry for this file",
+    );
+    let empty = r#"{"name":"$PWD/src/new.test.js","status":"skipped","assertionResults":[]}"#;
+    let s = vitest("marker-no-test", empty);
+    let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+        panic!("an entry without a test must refuse");
+    };
+    assert!(
+        message.contains("`src/new.test.js`: the runner results hold no test of this file"),
+        "{message}"
+    );
+    assert!(
+        next.contains(
+            "A test can be skipped, pending or todo only when the frozen test file itself holds a skip or focus marker"
+        ),
+        "{next}"
+    );
+}
+
+#[test]
+fn a_skip_marker_that_the_change_adds_to_a_frozen_file_allows_nothing() {
+    // The change cannot add a marker: the frozen check refuses the edited file before the
+    // core reads any results. So only the frozen bytes can hold a marker.
+    let s = vitest("marker-added", &entry_with("passed", &["skipped"]), "");
+    std::fs::write(
+        s.top.join(FROZEN),
+        "test('adds', () => {});\ntest.skip('later', () => {});\n",
+    )
+    .unwrap();
+    let verdict = steps::build(&s.ctx());
+    assert_ne!(verdict, Verdict::Pass);
+    let text = format!("{verdict:?}");
+    assert!(text.contains("src/new.test.js"), "{text}");
+    assert!(!s.state.join("built.json").exists());
+    // With the frozen bytes back, the skipped test refuses, because the file holds no marker.
+    std::fs::write(s.top.join(FROZEN), FROZEN_TEXT).unwrap();
+    refusal(
+        steps::build(&s.ctx()),
+        "`src/new.test.js`: test `sum t0` was skipped or filtered out.",
     );
 }
 

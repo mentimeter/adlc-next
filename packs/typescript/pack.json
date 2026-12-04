@@ -38,6 +38,7 @@
           "words": ["vitest", "run"],
           "args": ["--reporter=default", "--reporter=json", "--outputFile={results}"],
           "refuseArgs": ["--reporter", "--outputFile"],
+          "skipMarkers": [".todo"],
           "results": "jest-json",
           "files": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.tsx", "**/*.spec.tsx", "**/*.test.js", "**/*.spec.js", "**/*.test.jsx", "**/*.spec.jsx", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs"]
         },
@@ -45,6 +46,7 @@
           "words": ["jest"],
           "args": ["--json", "--outputFile={results}"],
           "refuseArgs": ["--json", "--outputFile"],
+          "skipMarkers": [".todo"],
           "results": "jest-json",
           "files": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.tsx", "**/*.spec.tsx", "**/*.test.js", "**/*.spec.js", "**/*.test.jsx", "**/*.spec.jsx", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs"]
         }

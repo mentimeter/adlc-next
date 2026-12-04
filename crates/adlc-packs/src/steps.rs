@@ -2138,7 +2138,7 @@ fn build_checked<'a>(
         };
         if result.is_ok() {
             crate::test_results::prove(ctx.top, &needed, &results)?;
-            prove_runner(ctx.top, &runner.required, &asked)?;
+            prove_runner(ctx.top, frozen.frozen(), &runner.required, &asked)?;
             let runs = test_runs(ctx, &selected, &reruns.flaky);
             let base = changes::base(ctx.run_dir)?;
             crate::test_proof::cargo_lines(ctx.top, &base, frozen.files(), &runs)?;
@@ -2177,6 +2177,7 @@ fn build_checked<'a>(
 /// test command, in run order.
 fn prove_runner(
     top: &Path,
+    record: &crate::freeze::Frozen,
     required: &[crate::test_runner::Required],
     asked: &[Option<(String, PathBuf, crate::test_runner::Ask)>],
 ) -> Result<(), PackError> {
@@ -2202,15 +2203,22 @@ fn prove_runner(
             },
         )
         .collect();
-    let frozen: Vec<(String, Vec<usize>)> = required
+    let frozen: Vec<crate::test_results::FrozenTest> = required
         .iter()
-        .map(|file| {
-            let runs = file
+        .map(|file| crate::test_results::FrozenTest {
+            path: file.path.clone(),
+            runs: file
                 .runs
                 .iter()
                 .filter_map(|index| places.get(*index).copied().flatten())
-                .collect();
-            (file.path.clone(), runs)
+                .collect(),
+            // Only the frozen bytes count. The change cannot add a marker to them.
+            skip_marker: crate::test_runner::holds_skip_marker(
+                record,
+                top,
+                &file.path,
+                &file.skip_markers,
+            ),
         })
         .collect();
     crate::test_results::prove_runner(top, &frozen, &runs)

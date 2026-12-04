@@ -198,7 +198,8 @@ options to the command itself, so the repository sets nothing:
 - The command can run the runner directly, such as `npx vitest run`, or through a package script whose text is the
   runner command, such as `npm test` with `"test": "vitest run"`.
 - `build` refuses when a frozen `.test.` or `.spec.` file has no entry in the results, or when one of its tests was
-  skipped, filtered out or failed.
+  skipped, filtered out or failed. A test that is skipped, pending or todo is allowed only when the frozen test file
+  itself holds a skip or focus marker, such as `.skip`, `.only` or `.todo`.
 - A command that sets `--reporter`, `--outputFile` or `--json` itself, and any other command form, keeps the exit code.
   The run then records the frozen test files that it did not prove. The `tests` reviewer and the gate comment name them.
 

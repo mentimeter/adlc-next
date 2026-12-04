@@ -29,6 +29,9 @@ pub(crate) struct RunnerForm {
     pub args: Vec<String>,
     /// Option names that the command must not set itself, such as `--reporter`.
     pub refuse_args: Vec<String>,
+    /// Literal markers, besides the pack's `testFocusSkipMarkers`, with which a test file
+    /// leaves its own tests out, such as `.todo`.
+    pub skip_markers: Vec<String>,
     /// The format of the results file.
     pub results: String,
     /// The frozen test files that the runner must report.
@@ -526,6 +529,11 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 words,
                 args,
                 refuse_args,
+                skip_markers: form
+                    .get("skipMarkers")
+                    .map(|v| plain(&format!("{field}/skipMarkers"), v))
+                    .transpose()?
+                    .unwrap_or_default(),
                 results: form["results"].as_str().unwrap().to_owned(),
                 files: globs(&format!("test/runners/{field}/files"), &form["files"])?,
             });

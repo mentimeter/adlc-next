@@ -3,7 +3,10 @@
 use crate::{
     freeze::FrozenFile,
     manifest::Pack,
-    test_runner::{Ask, Required, Unproven, plain, plain_script, plan, program_words, refused},
+    test_runner::{
+        Ask, Required, Unproven, holds_skip_marker, plain, plain_script, plan, program_words,
+        refused,
+    },
 };
 use std::{collections::BTreeMap, path::Path};
 
@@ -111,6 +114,7 @@ fn the_arguments_name_the_results_file_and_stay_literal_words() {
         args: vec!["--json".into(), "--outputFile={results}".into()],
         format: "jest-json".into(),
         files: Vec::new(),
+        skip_markers: Vec::new(),
     };
     let results = Path::new("/tmp/results dir/test.results");
     assert_eq!(
@@ -129,6 +133,94 @@ fn the_arguments_name_the_results_file_and_stay_literal_words() {
         ]
     );
     assert_eq!(ask.shown(), "--json --outputFile={results}");
+}
+
+/// The focus and skip markers of the shipped pack, then the skip markers of its forms.
+fn markers() -> Vec<String> {
+    let pack = typescript();
+    let mut markers = pack.test_focus_skip_markers.clone();
+    markers.push(".todo".into());
+    assert!(
+        pack.test
+            .runners
+            .forms
+            .iter()
+            .all(|form| form.skip_markers == [".todo"]),
+        "each form names `.todo`"
+    );
+    markers
+}
+
+#[test]
+fn only_the_frozen_bytes_of_a_test_file_can_hold_a_skip_marker() {
+    let scratch = adlc_conformance::fixture::Scratch::temp("runner-skip-marker");
+    let top = scratch.to_path_buf();
+    std::fs::create_dir_all(top.join("src")).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(top.join(name), text).unwrap();
+    write(
+        "src/plain.test.js",
+        "test('adds', () => { expect(1).toBe(1); });\n",
+    );
+    write(
+        "src/skip.test.js",
+        "test('adds', () => {});\ntest.skip('later', () => {});\n",
+    );
+    write(
+        "src/todo.test.js",
+        "test('adds', () => {});\nit.todo('later');\n",
+    );
+    write(
+        "src/only.test.js",
+        "it . only('adds', () => {});\nit('other', () => {});\n",
+    );
+    write(
+        "src/alias.test.js",
+        "const { skipIf } = test;\nskipIf(true)('adds', () => {});\n",
+    );
+    write(
+        "src/comment.test.js",
+        "// No test.skip here.\ntest('adds', () => {});\n",
+    );
+    write(
+        "src/word.test.js",
+        "test('is skipped by nobody', () => { todo(); exit(); });\n",
+    );
+    let paths: Vec<String> = ["plain", "skip", "todo", "only", "alias", "comment", "word"]
+        .iter()
+        .map(|name| format!("src/{name}.test.js"))
+        .collect();
+    let frozen = crate::freeze::freeze(&top, &paths).unwrap();
+    let markers = markers();
+    let holds = |path: &str| holds_skip_marker(&frozen, &top, path, &markers);
+    assert!(holds("src/skip.test.js"));
+    assert!(holds("src/todo.test.js"));
+    assert!(holds("src/only.test.js"));
+    assert!(holds("src/alias.test.js"));
+    // The match reads the text, so a marker in a comment counts too.
+    assert!(holds("src/comment.test.js"));
+    // The match is the match of the `test-first` marker check: a marker needs its own
+    // boundaries, so these words are no markers.
+    assert!(!holds("src/plain.test.js"));
+    assert!(!holds("src/word.test.js"));
+    // A marker that the change adds after the freeze is not in the frozen bytes.
+    write(
+        "src/plain.test.js",
+        "test.skip('adds', () => { expect(1).toBe(1); });\n",
+    );
+    assert!(!holds("src/plain.test.js"));
+    // A file that no longer has its frozen bytes holds none, also when the marker stays.
+    write(
+        "src/skip.test.js",
+        "test.skip('adds', () => {});\ntest.skip('later', () => {});\n",
+    );
+    assert!(!holds("src/skip.test.js"));
+    // A file that the freeze does not record, and a file that is gone, hold none.
+    write("src/new.test.js", "test.skip('adds', () => {});\n");
+    assert!(!holds("src/new.test.js"));
+    std::fs::remove_file(top.join("src/todo.test.js")).unwrap();
+    assert!(!holds("src/todo.test.js"));
+    // Without a marker list, nothing is a marker.
+    assert!(!holds_skip_marker(&frozen, &top, "src/only.test.js", &[]));
 }
 
 fn frozen(path: &str) -> FrozenFile {
@@ -165,7 +257,8 @@ fn plan_requires_the_files_that_a_known_command_covers() {
         found.required,
         [Required {
             path: "web/src/a.test.ts".into(),
-            runs: vec![0]
+            runs: vec![0],
+            skip_markers: markers(),
         }]
     );
     // The helper has no test name, and the other command has no known form.

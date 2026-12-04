@@ -27,6 +27,9 @@ pub(crate) struct Ask {
     pub format: String,
     /// The frozen test files that the runner must report.
     pub files: Vec<String>,
+    /// The markers with which a test file leaves its own tests out: the focus and skip
+    /// markers of the pack, then the skip markers of the form.
+    pub skip_markers: Vec<String>,
 }
 
 impl Ask {
@@ -129,6 +132,12 @@ pub(crate) fn ask(top: &Path, base: &str, pack: &Pack, command: &str) -> Option<
         args: form.args.clone(),
         format: form.results.clone(),
         files: form.files.clone(),
+        skip_markers: pack
+            .test_focus_skip_markers
+            .iter()
+            .chain(&form.skip_markers)
+            .cloned()
+            .collect(),
     };
     let args = program_words(command)?;
     let Some(script) = test_proof::script_of(command) else {
@@ -163,6 +172,25 @@ pub(crate) struct Required {
     pub path: String,
     /// The indexes of the test commands that cover the file and that the core asks.
     pub runs: Vec<usize>,
+    /// The markers with which the file can leave its own tests out.
+    pub skip_markers: Vec<String>,
+}
+
+/// Whether the frozen test file `path` itself holds one of `markers`, so that it leaves
+/// some of its own tests out. The core reads the file only when its bytes are the frozen
+/// bytes. A file that changed since the freeze, or that the core cannot read, holds none.
+///
+/// The match is the match of the `test-first` focus and skip check
+/// ([`adlc_paths::focus_markers`]).
+pub(crate) fn holds_skip_marker(
+    frozen: &crate::freeze::Frozen,
+    top: &Path,
+    path: &str,
+    markers: &[String],
+) -> bool {
+    frozen.read_matching(top, path).is_some_and(|bytes| {
+        adlc_paths::focus_markers::find(&String::from_utf8_lossy(&bytes), markers).is_some()
+    })
 }
 
 /// The frozen test files that no test command proves, and the commands that cover them.
@@ -259,9 +287,19 @@ pub(crate) fn plan(
                 }
             }
         } else {
+            // Each asking command has a form of the same pack. Their markers count together.
+            let mut skip_markers: Vec<String> = Vec::new();
+            for index in &asked {
+                for marker in plan.asks[*index].iter().flat_map(|ask| &ask.skip_markers) {
+                    if !skip_markers.contains(marker) {
+                        skip_markers.push(marker.clone());
+                    }
+                }
+            }
             plan.required.push(Required {
                 path: file.path.clone(),
                 runs: asked,
+                skip_markers,
             });
         }
     }

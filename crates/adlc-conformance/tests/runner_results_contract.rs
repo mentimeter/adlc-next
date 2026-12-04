@@ -92,7 +92,23 @@ fn contract_describes_runner_results_at_build() {
             "**The runner.** The core trusts what the runner reports.",
             "**Versions.**",
             "Yarn 2 and later, pnpm before 10, and Windows are not checked.",
-            "**A frozen test that skips.**",
+            "**A frozen file with a marker.** In a frozen test file that holds a skip or focus marker, the core cannot tell which of its tests the marker covers.",
+            "So a filter or a skip from outside the file can leave other tests of that file out, and their status passes.",
+            "Such a file passes also when none of its tests ran.",
+            "A marker in a comment or in a string counts as a marker.",
+            // A frozen file that leaves its own tests out.
+            "\"skipMarkers\": [\".todo\"]",
+            "| `skipMarkers` | Literal markers, besides `testFocusSkipMarkers`, with which a test file leaves its own tests out. |",
+            "One case passes: the frozen file itself holds a skip marker, as the next rule says.",
+            "It says that only a skip or focus marker in the frozen test file itself allows a test that is skipped, pending or todo.",
+            "So a test with the status `skipped`, `pending` or `todo` does not refuse when the frozen file itself holds a marker.",
+            "The markers are the pack's `testFocusSkipMarkers` and the `skipMarkers` of the form. A focus marker counts",
+            "`testFocusSkipMarkers` does not hold it, because the check of text appended to an existing test file uses that list and allows a `todo` test.",
+            "The match is the match of that check",
+            "The core reads the file only when its bytes have the frozen digest. A file with other bytes holds no marker.",
+            "so the change of a run cannot add a marker",
+            "The rule is for the whole file. It does not name the tests that a marker covers.",
+            "A failed test refuses. Another status, such as `disabled`, refuses. In a frozen file without a marker, each test that did not run refuses.",
             "**A test file of another runner.** `build` refuses a frozen `.test.` or `.spec.` file that the runner of a covering command never runs",
             "`.adlc/config.json` and the script text are frozen, so the change of a run cannot do either.",
             "../conformance/vectors/packs/runner-results.jsonl",
@@ -105,6 +121,9 @@ fn contract_describes_runner_results_at_build() {
         "build_refuses_when_the_runner_config_leaves_the_frozen_test_file_out",
         "build_refuses_when_no_entry_file_loads_the_frozen_test",
         "build_refuses_a_frozen_test_that_the_runner_reports_as_skipped",
+        "build_allows_a_not_run_test_in_a_frozen_file_that_holds_a_skip_marker",
+        "build_refuses_what_a_skip_marker_in_the_frozen_file_does_not_allow",
+        "a_skip_marker_that_the_change_adds_to_a_frozen_file_allows_nothing",
         "build_keeps_its_reporter_arguments_when_the_runner_config_sets_a_reporter",
         "build_refuses_a_missing_results_file_of_the_runner",
         "build_refuses_a_results_file_older_than_the_command",
@@ -277,5 +296,52 @@ fn runner_results_vectors_cover_each_refusal_and_a_pass() {
             .count()
             >= 4,
         "keep the vectors that pass"
+    );
+    // Both sides of the marker rule: a not-run test passes only in a marked file.
+    let marked = |case: &&vectors::Case| {
+        case.value
+            .get("marked")
+            .and_then(|paths| paths.as_array())
+            .is_some_and(|paths| !paths.is_empty())
+    };
+    let not_run = |case: &&vectors::Case| {
+        case.value["results"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line.as_str()?).ok())
+            .any(|results| {
+                results["testResults"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|file| file["assertionResults"].as_array().into_iter().flatten())
+                    .any(|test| {
+                        matches!(
+                            test["status"].as_str(),
+                            Some("skipped" | "pending" | "todo")
+                        )
+                    })
+            })
+    };
+    let count = |expect: &str, with_marker: bool| {
+        cases
+            .iter()
+            .filter(|case| case.value["expect"] == expect)
+            .filter(not_run)
+            .filter(|case| marked(case) == with_marker)
+            .count()
+    };
+    assert!(
+        count("pass", true) >= 2,
+        "add vectors that pass with a marker"
+    );
+    assert!(
+        count("refuse", false) >= 3,
+        "keep the vectors that refuse without a marker"
+    );
+    assert!(
+        count("refuse", true) >= 2,
+        "keep the vectors that refuse in a marked file"
     );
 }

@@ -1392,6 +1392,8 @@ pub const SPECS: &[Spec] = &[
             req("format", Ty::OneOf(&["jest-json"])),
             // The frozen test files that the one test command covers.
             req("frozen", Ty::StrList),
+            // The frozen test files that hold a skip or focus marker themselves.
+            opt("marked", Ty::StrList),
             // The lines of the results file. Absent: the runner wrote no file.
             opt("results", Ty::StrList),
             // `older`: the time of the file is before the start of the command.
