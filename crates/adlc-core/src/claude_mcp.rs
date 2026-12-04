@@ -514,23 +514,48 @@ impl Calls {
     }
 }
 
-fn write_line(out: &Mutex<Box<dyn Write + Send>>, reply: &Value) -> io::Result<()> {
-    let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
-    writeln!(out, "{reply}")?;
-    out.flush()
+/// The output, in the order of the requests. A reply waits for the replies of earlier
+/// requests. Each tool call replies within its window, so no reply waits longer than that.
+struct Ordered {
+    out: Box<dyn Write + Send>,
+    next: u64,
+    held: std::collections::BTreeMap<u64, Value>,
 }
 
-/// Reads JSON-RPC messages, one per line, until the end of `input`, and writes each answer.
-/// Each `adlc_next` call runs in its own thread and replies within `window`: with the core's
-/// reply, or with a `running` reply while the core goes on in the background. At the end of
-/// `input`, it waits for the core requests that still run.
+impl Ordered {
+    fn put(&mut self, seq: u64, reply: Value) -> io::Result<()> {
+        self.held.insert(seq, reply);
+        while let Some(reply) = self.held.remove(&self.next) {
+            writeln!(self.out, "{reply}")?;
+            self.out.flush()?;
+            self.next += 1;
+        }
+        Ok(())
+    }
+}
+
+fn write_line(out: &Mutex<Ordered>, seq: u64, reply: Value) -> io::Result<()> {
+    out.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .put(seq, reply)
+}
+
+/// Reads JSON-RPC messages, one per line, until the end of `input`, and writes each answer, in
+/// the order of the requests. Each `adlc_next` call runs in its own thread and replies within
+/// `window`: with the core's reply, or with a `running` reply while the core goes on in the
+/// background. At the end of `input`, it waits for the core requests that still run.
 pub fn serve(
     mut input: impl BufRead,
     out: impl Write + Send + 'static,
     call: Arc<Call>,
     window: Duration,
 ) -> io::Result<()> {
-    let out: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(Box::new(out)));
+    let out = Arc::new(Mutex::new(Ordered {
+        out: Box::new(out),
+        next: 0,
+        held: Default::default(),
+    }));
+    let mut seq = 0u64;
     let calls = Arc::new(Calls::default());
     let failed: Arc<Mutex<Option<io::Error>>> = Arc::default();
     let mut handlers = Vec::new();
@@ -554,15 +579,21 @@ pub fn serve(
                 &format!("The line is not valid JSON: {e}."),
             )),
         };
+        if matches!(parsed, Parsed::Skip) {
+            continue;
+        }
+        let this = seq;
+        seq += 1;
         match parsed {
             Parsed::Skip => {}
             Parsed::Reply(reply) => {
-                if let Err(e) = write_line(&out, &reply) {
+                if let Err(e) = write_line(&out, this, reply) {
                     break Err(e);
                 }
             }
             Parsed::Tool(id, Err(refusal)) => {
-                if let Err(e) = write_line(&out, &tool_result(&id, &refusal.to_json(), true, None))
+                if let Err(e) =
+                    write_line(&out, this, tool_result(&id, &refusal.to_json(), true, None))
                 {
                     break Err(e);
                 }
@@ -576,8 +607,19 @@ pub fn serve(
                 );
                 handlers.retain(|handler: &JoinHandle<()>| !handler.is_finished());
                 handlers.push(thread::spawn(move || {
-                    let (reply, refused, earlier) = calls.handle(request, &call, window);
-                    if let Err(e) = write_line(&out, &tool_result(&id, &reply, refused, earlier)) {
+                    // A reply must come for each sequence number, or later replies would wait.
+                    let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        calls.handle(request, &call, window)
+                    }));
+                    let (reply, refused, earlier) = handled.unwrap_or_else(|_| {
+                        let refusal = Refusal::new(
+                            "core-failed",
+                            "The MCP server stopped with an internal error while it handled this call.",
+                            "Call adlc_next with action status. If the call fails again, restart Claude Code.",
+                        );
+                        (refusal.to_json(), true, None)
+                    });
+                    if let Err(e) = write_line(&out, this, tool_result(&id, &reply, refused, earlier)) {
                         failed
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -1132,6 +1174,32 @@ mod tests {
             "{collected}"
         );
         assert_eq!(slow.ops(), vec![json!("done"), json!("next")]);
+        drop(slow.lines);
+        slow.server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn replies_keep_the_order_of_the_requests() {
+        let slow = Slow::start(Duration::from_millis(200));
+        slow.lines
+            .send(tool_line(1, json!({"session":"s-1","action":"done"})))
+            .unwrap();
+        slow.lines
+            .send(format!(
+                "{}\n",
+                json!({"jsonrpc":"2.0","id":2,"method":"ping"})
+            ))
+            .unwrap();
+        slow.out.reply(2);
+        let ids: Vec<Value> = slow
+            .out
+            .lines()
+            .iter()
+            .map(|line| line["id"].clone())
+            .collect();
+        assert_eq!(ids, vec![json!(1), json!(2)]);
+        assert_eq!(text_of(&slow.out.reply(1), 0)["running"]["action"], "done");
+        slow.release();
         drop(slow.lines);
         slow.server.join().unwrap().unwrap();
     }

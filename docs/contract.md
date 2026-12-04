@@ -9938,13 +9938,15 @@ of 45 s, `REPLY_WINDOW` in [claude_mcp.rs](../crates/adlc-core/src/claude_mcp.rs
   a new core request.
 - A subagent's child session `<session_id>:<agent_id>` shares the running request of `<session_id>`: its `status` and
   its other calls are answered as below.
-- `status` from the session gets the `running` reply at once, without a core request. The core holds the run while
+- `status` from the session gets the `running` reply without a core request. The core holds the run while
   it works, so its own `status` would wait.
 - Any other call from the session gets a `call-running` refusal as an error result, and no core request.
 - A core request that panics or cannot start replies `core-failed`, so the session never stays blocked.
 - A request that ends after its window keeps its reply for the next call with the same `session`. Another session
   never gets it. The same call gets that reply. Any other call runs, and its result holds the earlier reply as a
   second text item.
+- The server writes the replies in the order of the requests. A reply waits at most until the window of an earlier
+  call ends, so each reply still comes within the window of its own call.
 - At the end of its input, the server waits for the core requests that still run.
 
 An MCP call carries no session id, so the input names its session. The `pre-tool-use` hook judges every call to the

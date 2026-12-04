@@ -154,7 +154,8 @@ fn contract_states_the_reply_window_the_reply_field_and_the_relay() {
         "Otherwise the result is `ok: true` with `running`, which holds `action` and `seconds`, and a `text`.",
         "The same call again, with the same `session`, waits for the running request, within a new window. It does not start a new core request.",
         "A core request that panics or cannot start replies `core-failed`, so the session never stays blocked.",
-        "`status` from the session gets the `running` reply at once, without a core request.",
+        "`status` from the session gets the `running` reply without a core request.",
+        "The server writes the replies in the order of the requests.",
         "Any other call from the session gets a `call-running` refusal as an error result, and no core request.",
         "At the end of its input, the server waits for the core requests that still run.",
     ] {
