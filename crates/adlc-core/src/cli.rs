@@ -388,19 +388,25 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     }
     // Under Claude Code, the agent's shell starts the core. A grant or eval value counts only
     // when the session-start hook saw it in Claude Code's launch environment (contract §8).
-    if claude.is_some()
-        && let Err(refusal) = crate::launch_env::check(
-            crate::git::discover(&cwd)
-                .ok()
-                .map(|repo| repo.common_dir)
-                .as_deref(),
+    // The route variables must match the launch environment too.
+    if claude.is_some() {
+        let common_dir = crate::git::discover(&cwd).ok().map(|repo| repo.common_dir);
+        if let Err(refusal) = crate::launch_env::check(
+            common_dir.as_deref(),
             &session,
             std::env::var_os(crate::grant::VARIABLE).as_deref(),
             crate::eval::process_env().as_deref(),
         )
-    {
-        println!("{}", refusal.to_json());
-        return Ok(2);
+        .and_then(|()| {
+            crate::launch_env::check_routes(
+                common_dir.as_deref(),
+                &session,
+                &crate::routes::from_env(),
+            )
+        }) {
+            println!("{}", refusal.to_json());
+            return Ok(2);
+        }
     }
     let eval = match crate::eval::EvalMode::from_env(&cwd) {
         Ok(eval) => eval,
@@ -1750,8 +1756,8 @@ fn record_launch(input: &str) {
 
 /// `adlc-next mcp`: the MCP server of the Claude Code adapter (contract §8). Claude Code
 /// starts it with its own environment, but an agent can write the server's `env`. So each
-/// call checks a grant or eval value against the session-start record of its session, as
-/// the command line does under Claude Code, before it reads either one.
+/// call checks a grant or eval value and the route variables against the session-start
+/// record of its session, as the command line does under Claude Code, before it reads them.
 fn mcp_stdio() -> i32 {
     let cwd = std::env::var_os("CLAUDE_PROJECT_DIR")
         .map(std::path::PathBuf::from)
@@ -1781,6 +1787,13 @@ fn mcp_stdio() -> i32 {
                     std::env::var_os(crate::grant::VARIABLE).as_deref(),
                     crate::eval::process_env().as_deref(),
                 )
+                .and_then(|()| {
+                    crate::launch_env::check_routes(
+                        common_dir.as_deref(),
+                        &recorded,
+                        &crate::routes::from_env(),
+                    )
+                })
             },
         );
         let engine = checked

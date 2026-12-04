@@ -170,12 +170,14 @@ pub fn waive(
 /// a person's grant opened the step's waiver gate and the model approver approved it
 /// (contract §7.2, "Policy answers"). It carries `Adlc-Actor: policy` and
 /// `Adlc-Approver: model`, never `person`. Returns the waiver commit, or the existing
-/// waiver of the same statement.
+/// waiver of the same statement. `signed` turns true once a waiver of the statement is
+/// in the chain, so the caller keeps the policy answer when a later write fails.
 pub(crate) fn waive_policy(
     repo: &Repo,
     st: &state::RunState,
     step: &str,
     grant: Option<&str>,
+    signed: &mut bool,
 ) -> Result<String, Refusal> {
     if st.eval || !adlc_evidence::WAIVABLE_STEPS.contains(&step) {
         return Err(Refusal::new(
@@ -186,6 +188,7 @@ pub(crate) fn waive_policy(
     }
     let current = target(repo, &st.run, step)?;
     if let Some(existing) = current.existing {
+        *signed = true;
         return Ok(existing);
     }
     let signer = signing::for_run(repo, st, None)?.signer;
@@ -198,6 +201,7 @@ pub(crate) fn waive_policy(
         adlc_evidence::Approver::Model,
     )
     .map_err(signing::evidence_error)?;
+    *signed = true;
     let mut event = json!({"ts":crate::engine::now_millis(),"event":"not-run-waived","by":"policy","approver":adlc_evidence::Approver::Model.as_str(),"step":step,"waived":digest,"commit":commit});
     if let Some(grant) = grant {
         event["grant"] = json!(grant);

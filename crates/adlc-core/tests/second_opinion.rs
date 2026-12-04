@@ -35,7 +35,38 @@ fn run_with_eval(
     String,
     Option<adlc_conformance::fixture::Scratch>,
 ) {
-    let repo = Repo::default();
+    run_from(Repo::default(), check, signal, eval)
+}
+/// A run whose base also holds `config` as `.adlc/config.json`. Second opinion reads its
+/// model settings from the run base.
+fn run_with_base_config(
+    check: fn(&CheckCtx) -> Outcome,
+    signal: &str,
+    config: &str,
+) -> (
+    Repo,
+    Engine,
+    String,
+    Option<adlc_conformance::fixture::Scratch>,
+) {
+    let mut repo = Repo::default();
+    repo.write(".adlc/config.json", config);
+    commit(&repo);
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    std::fs::write(repo.dir.join("base"), &repo.base).unwrap();
+    run_from(repo, check, signal, false)
+}
+fn run_from(
+    repo: Repo,
+    check: fn(&CheckCtx) -> Outcome,
+    signal: &str,
+    eval: bool,
+) -> (
+    Repo,
+    Engine,
+    String,
+    Option<adlc_conformance::fixture::Scratch>,
+) {
     let folder = eval.then(|| adlc_conformance::fixture::Scratch::temp("second-opinion-eval"));
     let mode = folder.as_ref().map(|folder| {
         let path = folder.canonicalize().unwrap().join("config.json");
@@ -438,9 +469,11 @@ fn missing_terminal_result_names_second_opinion() {
 
 #[test]
 fn trust_root_statement_names_family_and_model_and_counts_one_spend_call() {
-    let (repo, engine, run, _eval) = run(clean, "trust-root-change");
-    repo.write(".adlc/config.json", r#"{"signing":{"mode":"unsigned"},"models":{"strengths":{"cheap":"acme/small","mid":["acme/mid","openai/medium"],"frontier":"acme/large"}}}"#);
-    commit(&repo);
+    let (repo, engine, run, _eval) = run_with_base_config(
+        clean,
+        "trust-root-change",
+        r#"{"signing":{"mode":"unsigned"},"models":{"strengths":{"cheap":"acme/small","mid":["acme/mid","openai/medium"],"frontier":"acme/large"}}}"#,
+    );
     let reply = done(&engine);
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply.to_string().contains("reviewers' family"), "{reply}");

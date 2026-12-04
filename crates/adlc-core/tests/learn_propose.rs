@@ -11,7 +11,6 @@ use adlc_evidence::{CloseRun, EvidenceKind, Namespace, Signer};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::process::Command;
 
 #[test]
@@ -117,19 +116,7 @@ fn propose_vectors_pass() {
     }
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = adlc_conformance::test_env::git()
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
+use support::git;
 
 /// A fake host: approvals by certified commit, open learn pull requests, and the drafts it
 /// was asked to open.

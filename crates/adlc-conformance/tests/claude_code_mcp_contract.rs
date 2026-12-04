@@ -237,3 +237,58 @@ fn contract_states_the_hardened_adapter_rules() {
         assert!(ids.iter().any(|known| known == id), "missing vector {id}");
     }
 }
+
+#[test]
+fn contract_states_the_outage_hardening() {
+    let contract = fs::read_to_string(vectors::repo_root().join("docs/contract.md")).unwrap();
+    let outage = section(
+        &contract,
+        "#### When the core cannot start",
+        "#### Native owner questions",
+    );
+    for text in [
+        "When `ADLC_NEXT_EVAL` is set in the adapter's environment, the adapter denies every guarded call during an outage, reads included, with or without a run entry.",
+        "the first `.git` entry above the project path does not lead to a Git folder with a `HEAD` file",
+        "| A `.git` entry that does not lead to a Git folder with a `HEAD` file | Blocked |",
+    ] {
+        assert!(outage.contains(text), "§8 must say {text}");
+    }
+    let late = section(
+        &contract,
+        "#### A missed reply limit",
+        "The core answers in order.",
+    );
+    assert!(
+        late.contains("the adapter denies the call, with or without a run entry. A late core is still running, so the outage rule of §8 does not apply."),
+        "§7 must say that a late tool-before is denied"
+    );
+    let hook = section(
+        &contract,
+        "`hook.mjs` selects the core in this order.",
+        "`adlc-next doctor` reads the Claude Code settings files at every level:",
+    );
+    for text in [
+        "When the core fails for a reason other than the deadline, `hook.mjs` runs it once more within the same deadline.",
+        "An error inside `hook.mjs` itself also counts as a core that cannot start",
+    ] {
+        assert!(hook.contains(text), "§8 must say {text}");
+    }
+    assert!(
+        contract.contains("It keeps the nonce of a reply that arrives after its limit too, such as a late `start` reply."),
+        "§7 must say that a late reply keeps its nonce"
+    );
+    assert!(
+        contract.contains("`node` starts: a `node` path with a folder exists, and a bare `node` is in an absolute folder of doctor's `PATH`."),
+        "§8 must say that doctor checks node"
+    );
+    let ids: Vec<String> = vectors::load("adapter/claude-code.jsonl")
+        .unwrap()
+        .iter()
+        .filter_map(|case| case.value["id"].as_str().map(str::to_string))
+        .collect();
+    assert!(
+        ids.iter()
+            .any(|id| id == "claude-code.binary-missing.eval-denies-reads"),
+        "missing vector claude-code.binary-missing.eval-denies-reads"
+    );
+}

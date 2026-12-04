@@ -9,19 +9,7 @@ use std::{
     time::Duration,
 };
 
-fn git(repo: &Path, args: &[&str]) -> String {
-    let out = adlc_conformance::test_env::git()
-        .current_dir(repo)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().into()
-}
+use support::git;
 struct Fixture {
     repo: PathBuf,
     serve: Serve,

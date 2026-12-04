@@ -282,7 +282,8 @@ fn moved_source_added_after_review_base_still_selects_tests() {
         Action::Continue
     );
     let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
-    assert_eq!(state.reviewers, ["security", "tests"]);
+    // The fix's diff raises `behavior-change`, so `correctness` joins the fix round.
+    assert_eq!(state.reviewers, ["correctness", "security", "tests"]);
 }
 
 #[test]
@@ -510,6 +511,9 @@ fn renamed_destination_stays_frozen_during_a_fix() {
 
 #[test]
 fn rereview_runs_tests_when_a_fix_changes_an_approved_test() {
+    // `expect_tests`: the fix changes an approved test, so the `tests` packet carries its
+    // reason. The `tests` reviewer also runs on every other row, because the diff of each
+    // fix raises `behavior-change`.
     for (changed, operation, has_plan, expect_tests) in [
         ("tests/z.rs", "edit", true, true),
         ("tests/z.rs", "delete", true, true),
@@ -552,11 +556,10 @@ fn rereview_runs_tests_when_a_fix_changes_an_approved_test() {
         assert_eq!(advance(&ctx).unwrap(), Action::Continue);
         let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
         assert_eq!(
-            state.reviewers.contains(&"tests".to_string()),
-            expect_tests,
+            state.reviewers,
+            ["correctness", "tests"],
             "{changed}, {has_plan}"
         );
-        assert_eq!(state.reviewers[0], "correctness");
         if expect_tests {
             let packet = std::fs::read_to_string(repo.dir.join("review-packet-tests.txt")).unwrap();
             assert!(packet.contains("Compare each `changedTests` file's diff with its reason"));
@@ -616,7 +619,8 @@ fn approved_test_fix_does_not_duplicate_the_tests_reviewer() {
     repo.write("tests/z.rs", "fix changes approved test\n");
     assert_eq!(advance().unwrap(), Action::Continue);
     let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
-    assert_eq!(state.reviewers, ["tests"]);
+    // `correctness` joins for the fix's own diff. `tests` is listed once.
+    assert_eq!(state.reviewers, ["correctness", "tests"]);
 }
 
 #[test]
@@ -1128,6 +1132,13 @@ fn keyless_medium_finding_goes_to_verifier_then_fixer_and_rereview_uses_harness(
         "{missing}"
     );
     answer(&repo, 2, "correctness", json!({"findings":[]}));
+    // The fix's own diff also chooses the `tests` reviewer.
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    assert_eq!(
+        step::dispatch(&repo.dir).unwrap().unwrap().role,
+        "reviewer.tests"
+    );
+    answer(&repo, 2, "tests", json!({"findings":[]}));
     assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
     let terminal = step::terminal(&repo.dir).unwrap().unwrap();
     assert_eq!(
@@ -1316,7 +1327,10 @@ fn keyless_single_family_records_missing_capability() {
             .is_empty()
     );
     let terminal = step::terminal(&repo.dir).unwrap().unwrap();
-    assert_eq!(terminal.missing_capabilities, ["reviewer-other-family"]);
+    assert_eq!(
+        terminal.missing_capabilities,
+        ["reviewer-other-family", "reviewer-model-proof"]
+    );
     assert_eq!(terminal.result, adlc_evidence::StepResult::Pass);
     assert_eq!(terminal.reviewers.len(), 2);
     assert!(!terminal.evidence.is_empty());
@@ -1355,7 +1369,12 @@ fn keyless_virtual_alias_review_records_assumed_family() {
             assert_eq!(result.same_family, missing == "reviewer-other-family");
         }
         let terminal = step::terminal(&repo.dir).unwrap().unwrap();
-        assert_eq!(terminal.missing_capabilities, [missing], "{mapped:?}");
+        // Every harness-route statement also lacks proof of the model.
+        assert_eq!(
+            terminal.missing_capabilities,
+            [missing, "reviewer-model-proof"],
+            "{mapped:?}"
+        );
     }
 }
 
@@ -1379,7 +1398,8 @@ fn keyless_real_family_review_records_no_assumption() {
             .all(|r| !r.assumed_family && !r.same_family)
     );
     let terminal = step::terminal(&repo.dir).unwrap().unwrap();
-    assert!(terminal.missing_capabilities.is_empty());
+    // No family mark. The harness route still lacks proof of the model.
+    assert_eq!(terminal.missing_capabilities, ["reviewer-model-proof"]);
     let saved = std::fs::read_to_string(repo.dir.join("review.json")).unwrap();
     assert!(!saved.contains("assumed_family"), "{saved}");
 }
@@ -1830,6 +1850,90 @@ fn tests_reviewer_packet_names_a_flaky_pass_at_build() {
             assert!(!instructions.contains("flakyTests"), "{instructions}");
         }
     }
+}
+
+#[test]
+fn tests_reviewer_runs_on_explained_survivors_and_gets_each_reason() {
+    use adlc_evidence::*;
+    let mut repo = Repo::default();
+    commit(&repo, "src/base.rs", "base\n");
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    commit(&repo, "src/a.rs", "one\ntwo\nthree\n");
+    pass_statement(&repo, "static-checks");
+    let entry = |mutant: &str, path: &str, line: u32| {
+        json!({
+            "mutant": mutant, "path": path, "line": line,
+            "original": "<", "replacement": "<=",
+            "reason": "The bound is never equal.",
+        })
+    };
+    // An entry whose line is not in the diff cannot be cited, so the packet leaves it out.
+    let record = json!({
+        "selected": 2, "run": 2, "carriedOver": 0, "ms": 1, "skipped": {},
+        "explained": [entry("m1", "src/a.rs", 2), entry("m2", "src/base.rs", 1)],
+    });
+    let mut evidence = put_evidence(
+        &repo.top,
+        RUN,
+        EvidenceKind::TestOutput,
+        record.to_string().as_bytes(),
+    )
+    .unwrap();
+    evidence.name = "mutation".into();
+    pass_statement_with(&repo, "mutation", vec![evidence]);
+    let config = ModelsConfig::builtin();
+    let mut ctx = context(&repo, &config);
+    // No signal and no list chose the tests reviewer.
+    ctx.reviewers = vec!["correctness".into()];
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    let choice = state
+        .chosen
+        .iter()
+        .find(|choice| choice.reviewer == "tests")
+        .expect("the tests reviewer judges the explanations");
+    assert_eq!(
+        serde_json::to_value(&choice.reasons).unwrap(),
+        json!([{"by":"mutation-explanation"}])
+    );
+    let rule = "Each entry in `mutationExplanations` is a mutant that the tests do not kill";
+    for id in ["correctness", "tests"] {
+        let packet =
+            std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
+        let (instructions, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+        let data: serde_json::Value = serde_json::from_str(data).unwrap();
+        if id == "tests" {
+            assert_eq!(
+                data["mutationExplanations"],
+                json!([entry("m1", "src/a.rs", 2)])
+            );
+            assert!(instructions.contains(rule), "{instructions}");
+        } else {
+            assert!(data.get("mutationExplanations").is_none(), "{data}");
+            assert!(
+                !instructions.contains("mutationExplanations"),
+                "{instructions}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_mutation_pass_without_explanations_adds_no_reviewer_and_no_field() {
+    let mut repo = Repo::default();
+    commit(&repo, "src/base.rs", "base\n");
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    commit(&repo, "src/a.rs", "built\n");
+    pass_statement(&repo, "static-checks");
+    pass_statement(&repo, "mutation");
+    let config = ModelsConfig::builtin();
+    let mut ctx = context(&repo, &config);
+    ctx.reviewers = vec!["correctness".into()];
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert!(!state.reviewers.contains(&"tests".to_string()));
+    let packet = std::fs::read_to_string(repo.dir.join("review-packet-correctness.txt")).unwrap();
+    assert!(!packet.contains("mutationExplanations"), "{packet}");
 }
 
 #[test]

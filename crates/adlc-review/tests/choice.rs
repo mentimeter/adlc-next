@@ -120,7 +120,7 @@ fn over_limit_diff_runs_spec_diff_with_spec_and_diff() {
     );
 }
 #[test]
-fn confirmed_accessibility_finding_on_tsx_is_fixed_and_rereviewed_by_accessibility_only() {
+fn confirmed_accessibility_finding_on_tsx_is_fixed_and_rereviewed_by_the_reviewers_of_the_fix() {
     let repo = Repo::default();
     repo.write("src/view.tsx", "<button />\n");
     repo.write("src/a.rs", "other change\n");
@@ -156,10 +156,16 @@ fn confirmed_accessibility_finding_on_tsx_is_fixed_and_rereviewed_by_accessibili
         advance(&repo, &clean, &["correctness", "tests"]),
         Action::Pass
     );
-    assert_eq!(ids(&repo), ["accessibility"]);
+    // The fix changes a `.tsx` file: its path rule chooses `accessibility` again, and its
+    // `behavior-change` signal chooses `correctness` and `tests`.
+    assert_eq!(ids(&repo), ["accessibility", "correctness", "tests"]);
     let requests = clean.requests.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert!(requests[0].system.contains("reviewer.accessibility"));
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.system.contains("reviewer.accessibility"))
+    );
     let packet: Value =
         serde_json::from_str(requests[0].packet.split_once('\n').unwrap().1).unwrap();
     assert_eq!(packet["files"].as_array().unwrap().len(), 1);
@@ -486,5 +492,40 @@ fn unreadable_base_and_non_directory_config_parent_do_not_use_defaults() {
     assert!(
         !error.contains("base branch") && !error.contains("start a new run"),
         "{error}"
+    );
+}
+
+#[test]
+fn a_change_cannot_raise_its_rounds_limit_or_pick_its_models() {
+    let mut repo = Repo::default();
+    base_config(
+        &mut repo,
+        json!({"review": {"rounds": 1}, "models": {"roles": {"reviewer": "frontier"}}}),
+    );
+    repo.write(
+        ".adlc/config.json",
+        &json!({"review": {"rounds": 5}, "models": {"roles": {"reviewer": "cheap"}}}).to_string(),
+    );
+    assert_eq!(adlc_review::config::rounds(&repo.top).unwrap(), 5);
+    assert_eq!(
+        adlc_review::config::rounds_at(&repo.top, &repo.base).unwrap(),
+        1
+    );
+    let text = adlc_review::config::text_at_base(&repo.top, &repo.base)
+        .unwrap()
+        .unwrap();
+    assert!(
+        text.contains("frontier") && !text.contains("cheap"),
+        "{text}"
+    );
+    // A working tree may still lower the limit.
+    base_config(&mut repo, json!({"review": {"rounds": 4}}));
+    repo.write(
+        ".adlc/config.json",
+        &json!({"review": {"rounds": 2}}).to_string(),
+    );
+    assert_eq!(
+        adlc_review::config::rounds_at(&repo.top, &repo.base).unwrap(),
+        2
     );
 }

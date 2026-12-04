@@ -114,6 +114,61 @@ struct VisualChange {
     base: Option<String>,
     head: Option<String>,
 }
+/// One surviving mutant that the last passing mutation accepted on a written reason
+/// (contract §6, "Mutation: explained survivors").
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MutationExplanation {
+    pub mutant: String,
+    pub path: String,
+    pub line: u32,
+    pub original: String,
+    pub replacement: String,
+    pub reason: String,
+}
+/// The most `mutationExplanations` entries a packet carries. It equals the cap of the
+/// mutation step.
+const EXPLANATION_ENTRIES: usize = adlc_packs::mutation::MAX_EXPLAINED;
+
+/// The explained survivors that the run's last passing `mutation` statement records, in
+/// its order. The list comes from the statement's `mutation` evidence record and nothing
+/// else. A chain or record that cannot be read gives an empty list.
+pub fn mutation_explanations(top: &Path, run: &str) -> Vec<MutationExplanation> {
+    let Ok(chain) = adlc_evidence::read_chain(top, run) else {
+        return vec![];
+    };
+    let mut last = None;
+    for (_, bytes) in chain {
+        let Ok(statement) = serde_json::from_slice::<adlc_evidence::Statement>(&bytes) else {
+            return vec![];
+        };
+        if statement.predicate.step == "mutation"
+            && statement.predicate.result == adlc_evidence::StepResult::Pass
+        {
+            last = Some(statement);
+        }
+    }
+    let Some(record) = last
+        .as_ref()
+        .and_then(|statement| {
+            statement
+                .predicate
+                .evidence
+                .iter()
+                .find(|entry| entry.name == "mutation")
+        })
+        .and_then(|entry| adlc_evidence::read_evidence(top, run, entry).ok().flatten())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    else {
+        return vec![];
+    };
+    record["explained"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| serde_json::from_value::<MutationExplanation>(entry.clone()).ok())
+        .take(EXPLANATION_ENTRIES)
+        .collect()
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ChangedTest {
     path: String,
@@ -152,6 +207,12 @@ pub struct Packet {
         skip_serializing_if = "Vec::is_empty"
     )]
     mutation_tests: Vec<String>,
+    #[serde(
+        default,
+        rename = "mutationExplanations",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    mutation_explanations: Vec<MutationExplanation>,
     #[serde(default, rename = "flakyTests", skip_serializing_if = "Vec::is_empty")]
     flaky_tests: Vec<FlakyTest>,
     #[serde(
@@ -322,7 +383,7 @@ fn check_path(path: &str) -> Result<()> {
     }
     Ok(())
 }
-fn base_text(top: &Path, base: &str, path: &str) -> Result<Option<String>> {
+pub(crate) fn base_text(top: &Path, base: &str, path: &str) -> Result<Option<String>> {
     snapshot::object(base)?;
     let listed =
         snapshot::output(snapshot::command(top)?.args(["ls-tree", "-z", base, "--", path]))?;
@@ -426,6 +487,7 @@ impl Packet {
             changed_tests: self.has_changed_tests(),
             move_candidates: self.has_test_move_candidates(),
             mutation_tests: !self.mutation_tests.is_empty(),
+            mutation_explanations: self.has_mutation_explanations(),
             flaky_tests: self.has_flaky_tests(),
             visual_changes: !self.visual_changes.is_empty(),
         }
@@ -492,6 +554,32 @@ impl Packet {
         self.mutation_tests = added
             .into_iter()
             .filter(|path| self.test_neighbors.contains_key(path))
+            .collect();
+    }
+
+    pub(crate) fn has_mutation_explanations(&self) -> bool {
+        !self.mutation_explanations.is_empty()
+    }
+
+    /// List the explained survivors of the last passing mutation whose line is in this
+    /// packet's diff, so a finding can cite each entry. The core scrubs each text field
+    /// and leaves out an entry whose path the scrubber would change.
+    pub(crate) fn add_mutation_explanations(&mut self, top: &Path, run: &str) {
+        self.mutation_explanations = mutation_explanations(top, run)
+            .into_iter()
+            .filter(|entry| {
+                scrub(&entry.path) == entry.path
+                    && self.files.iter().any(|file| {
+                        file.path == entry.path && file.changed_lines.contains(&entry.line)
+                    })
+            })
+            .map(|entry| MutationExplanation {
+                mutant: scrub(&entry.mutant),
+                original: scrub(&entry.original),
+                replacement: scrub(&entry.replacement),
+                reason: crate::scrub::evidence_text(&entry.reason),
+                ..entry
+            })
             .collect();
     }
 
@@ -797,6 +885,7 @@ impl Packet {
             changed_tests: vec![],
             test_move_candidates: BTreeMap::new(),
             mutation_tests: vec![],
+            mutation_explanations: vec![],
             flaky_tests: vec![],
             visual_changes: visual_changes(top, run),
             spec: document("spec.md")?,
@@ -825,6 +914,7 @@ impl Packet {
             fields.remove("changedTests");
             fields.remove("testMoveCandidates");
             fields.remove("mutationTests");
+            fields.remove("mutationExplanations");
             fields.remove("flakyTests");
         }
         let rendered = format!("{DATA_HEADER}\n{data}");

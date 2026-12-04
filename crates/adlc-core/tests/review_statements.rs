@@ -196,10 +196,18 @@ impl Run {
         assert_eq!(statement.predicate.result, result);
         assert_eq!(statement.predicate.reviewers.len(), 3);
         assert!(!statement.predicate.evidence.is_empty());
-        assert_eq!(
-            statement.predicate.missing_capabilities,
-            ["reviewer-other-family"]
-        );
+        // A statement with a harness-route answer also lacks proof of the model.
+        let state = adlc_review::state::load(&self.dir()).unwrap().unwrap();
+        let harness = state
+            .history
+            .iter()
+            .chain(&state.results)
+            .any(|r| r.harness);
+        let mut missing = vec!["reviewer-other-family"];
+        if harness {
+            missing.push("reviewer-model-proof");
+        }
+        assert_eq!(statement.predicate.missing_capabilities, missing);
         assert_eq!(
             statement.subject[0].digest,
             adlc_evidence::subject(
@@ -484,7 +492,13 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
         assert_eq!(reply["ok"], true, "{reply}");
     }
     assert!(reply["step"].is_null(), "{reply}");
-    run.assert_rich(StepResult::Pass);
+    let statement = run.assert_rich(StepResult::Pass);
+    assert!(
+        statement
+            .predicate
+            .missing_capabilities
+            .contains(&"reviewer-model-proof".to_string())
+    );
 }
 
 #[test]
@@ -558,6 +572,26 @@ fn clean_pass_writes_exactly_one_rich_review_statement() {
     let before = run.reviews();
     run.call("done");
     assert_eq!(run.reviews(), before);
+}
+
+/// A review statement names the endpoint that judged it, from the run's routes. This
+/// fixture pins no routes and reads no provider environment, so it is the harness route
+/// (contract §9.2, "Review endpoint evidence").
+#[test]
+fn a_review_statement_names_its_endpoint() {
+    let run = Run::new(clean, false);
+    let reply = run.call("done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let statement = run.assert_rich(StepResult::Pass);
+    let endpoints: Vec<_> = statement
+        .predicate
+        .evidence
+        .iter()
+        .filter(|entry| entry.name.starts_with(adlc_core::routes::ENDPOINT_EVIDENCE))
+        .collect();
+    assert_eq!(endpoints.len(), 1, "{:?}", statement.predicate.evidence);
+    assert_eq!(endpoints[0].name, "review-endpoint:harness");
+    assert!(endpoints[0].digest.starts_with("sha256:"));
 }
 
 /// Moves the modification time of `path` past the index's stat record.
@@ -1126,7 +1160,8 @@ fn owner_handoff_publication_failure_retries_atomically_without_duplicate_statem
             .unwrap()
             .run
             .calls,
-        3
+        // Three reviewers, and one provider check of the verifier's dismissal.
+        4
     );
 }
 
@@ -1280,11 +1315,12 @@ fn assert_pending_review_can_finish_after_commit(run: &mut Run, expected_confirm
             .run
             .calls,
         if expected_confirmed == 0 {
-            calls
+            // The committed dismissal gets one provider check.
+            calls + 1
         } else {
             calls + 3
         },
-        "only the committed fix may trigger its re-review"
+        "only the committed verdicts or fix may trigger a provider call"
     );
     run.use_builtin();
     assert_eq!(run.call("done")["step"], "static-checks");

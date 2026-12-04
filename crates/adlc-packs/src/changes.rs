@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::Write,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
@@ -30,11 +29,29 @@ pub(crate) fn git(top: &Path, args: &[&str]) -> Result<Output, PackError> {
     output.map_err(|e| error(format!("Cannot run git: {e}.")))
 }
 
+/// The run's saved state is missing or changed: only a restart can repair it.
 fn state_error(message: String) -> PackError {
     PackError::new(
         message,
         "The run's saved state is missing or changed. Ask the owner to restart the run with /adlc-next.",
     )
+}
+
+/// A run-folder read or write failed, but the run state is intact: fix the cause and retry.
+fn io_error(message: String) -> PackError {
+    PackError::new(
+        message,
+        "Fix the cause that the message names, then call done again.",
+    )
+}
+
+/// A file error: a missing file or folder is changed state; any other error is I/O.
+fn fs_error(message: String, e: &std::io::Error) -> PackError {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        state_error(message)
+    } else {
+        io_error(message)
+    }
 }
 
 fn hash_error(path: &str, error: &std::io::Error) -> PackError {
@@ -131,15 +148,16 @@ pub fn differ(before: &Value, after: &Value) -> Vec<String> {
 
 pub(crate) fn load_built(run_dir: &Path) -> Result<Value, PackError> {
     let bytes = std::fs::read(run_dir.join("built.json"))
-        .map_err(|e| state_error(format!("Cannot read required built.json: {e}.")))?;
+        .map_err(|e| fs_error(format!("Cannot read required built.json: {e}."), &e))?;
     serde_json::from_slice(&bytes).map_err(|e| state_error(format!("Invalid built.json: {e}.")))
 }
 
 pub(crate) fn save_built(run_dir: &Path, snapshot: &Value) -> Result<(), PackError> {
-    let temp = run_dir.join("built.json.tmp");
-    std::fs::write(&temp, format!("{snapshot}\n"))
-        .and_then(|()| std::fs::rename(temp, run_dir.join("built.json")))
-        .map_err(|e| state_error(format!("Cannot save built.json: {e}.")))
+    adlc_evidence::write_atomic(
+        &run_dir.join("built.json"),
+        format!("{snapshot}\n").as_bytes(),
+    )
+    .map_err(|e| fs_error(format!("Cannot save built.json: {e}."), &e))
 }
 fn error(message: String) -> PackError {
     PackError::new(
@@ -151,11 +169,28 @@ fn success(out: Output) -> Result<Vec<u8>, PackError> {
     if out.status.success() {
         Ok(out.stdout)
     } else {
-        Err(error(format!(
-            "Git failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        )))
+        Err(git_failed(&out))
     }
+}
+
+fn git_failed(out: &Output) -> PackError {
+    error(format!("Git {}.", git_stopped(out)))
+}
+
+/// Git's exit status and its first error line, such as `stopped with exit 128: fatal: ...`.
+pub(crate) fn git_stopped(out: &Output) -> String {
+    let line = String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("no error output")
+        .trim_end_matches('.')
+        .to_owned();
+    let status = out
+        .status
+        .code()
+        .map_or_else(|| "a signal".to_owned(), |code| format!("exit {code}"));
+    format!("stopped with {status}: {line}")
 }
 
 /// List tracked and untracked paths. The reader blanks clone filters and config-defined
@@ -193,7 +228,7 @@ pub fn record_base(top: &Path, run_dir: &Path) -> Result<(), PackError> {
         success(head)?
     };
     std::fs::write(run_dir.join("base"), bytes)
-        .map_err(|e| state_error(format!("Cannot record the run base: {e}.")))
+        .map_err(|e| fs_error(format!("Cannot record the run base: {e}."), &e))
 }
 /// Existing-work runs measure all checks from their checked merge-base.
 pub fn record_base_at(top: &Path, run_dir: &Path, base: &str) -> Result<(), PackError> {
@@ -207,7 +242,7 @@ pub fn record_base_at(top: &Path, run_dir: &Path, base: &str) -> Result<(), Pack
         ],
     )?)?;
     std::fs::write(run_dir.join("base"), bytes)
-        .map_err(|e| state_error(format!("Cannot record the run base: {e}.")))
+        .map_err(|e| fs_error(format!("Cannot record the run base: {e}."), &e))
 }
 /// The empty tree in this repository's object format, without writing an object.
 pub fn empty_tree(top: &Path) -> Result<String, PackError> {
@@ -216,7 +251,7 @@ pub fn empty_tree(top: &Path) -> Result<String, PackError> {
 }
 pub fn base(run_dir: &Path) -> Result<String, PackError> {
     let text = std::fs::read_to_string(run_dir.join("base"))
-        .map_err(|e| state_error(format!("Cannot read the run base: {e}.")))?;
+        .map_err(|e| fs_error(format!("Cannot read the run base: {e}."), &e))?;
     let id = text.trim();
     if !adlc_evidence::object_id(id) {
         return Err(state_error("The run base is not a git object id.".into()));
@@ -299,22 +334,10 @@ fn git_input(top: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, PackErr
 }
 
 fn command_input(mut command: Command, input: &[u8]) -> Result<Vec<u8>, PackError> {
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| error(format!("Cannot run git: {e}.")))?;
-    let mut stdin = child.stdin.take().expect("piped stdin");
-    std::thread::scope(|scope| {
-        let writer = scope.spawn(move || stdin.write_all(input));
-        let out = child.wait_with_output();
-        writer
-            .join()
-            .map_err(|_| error("Cannot feed paths to git; retry the diff.".into()))?
-            .map_err(|e| error(format!("Cannot feed paths to git: {e}.")))?;
-        success(out.map_err(|e| error(format!("Cannot read git output: {e}.")))?)
-    })
+    success(
+        adlc_evidence::git_output(&mut command, input)
+            .map_err(|e| error(format!("Cannot run git: {e}.")))?,
+    )
 }
 
 /// Read attributes from the base's own attribute files through a temporary index.

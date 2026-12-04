@@ -362,23 +362,8 @@ fn run_git(
     }
     command.args(args);
     let verb = if args[0] == "-C" { args[2] } else { args[0] };
-    let output = if input.is_empty() || adlc_evidence::git_deadline().is_some() {
-        adlc_evidence::git_output(&mut command, input)
-    } else {
-        // Without a deadline, feed stdin directly, as `git::git_input` does.
-        command
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|mut child| {
-                use std::io::Write;
-                let written = child.stdin.take().expect("piped stdin").write_all(input);
-                let output = child.wait_with_output()?;
-                written.map(|()| output)
-            })
-    }
-    .map_err(|e| write_failed(format!("Cannot run git {verb}: {e}.")))?;
+    let output = adlc_evidence::git_output(&mut command, input)
+        .map_err(|e| write_failed(format!("Cannot run git {verb}: {e}.")))?;
     if !output.status.success() {
         return Err(write_failed(format!(
             "git {verb} failed while writing the decision record: {}",

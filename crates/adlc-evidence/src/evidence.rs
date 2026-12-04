@@ -335,28 +335,15 @@ fn canonical_tree(repo: &Path, tree: &str, entries: &[(&str, &str, &str)]) -> Re
             bytes.push(byte);
         }
     }
-    let mut child = crate::git_read_command(repo)?
-        .args(["hash-object", "-t", "tree", "--no-filters", "--stdin"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| {
-            Error::new(
-                format!("Cannot run git: {e}."),
-                "Check that git is installed, then retry.",
-            )
-        })?;
-    let written = std::io::Write::write_all(&mut child.stdin.take().expect("piped stdin"), &bytes);
-    let out = child.wait_with_output().map_err(|e| {
+    let mut command = crate::git_read_command(repo)?;
+    command.args(["hash-object", "-t", "tree", "--no-filters", "--stdin"]);
+    let out = crate::git_output(&mut command, &bytes).map_err(|e| {
         Error::new(
             format!("Cannot run git: {e}."),
             "Check that git is installed, then retry.",
         )
     })?;
-    Ok(written.is_ok()
-        && out.status.success()
-        && String::from_utf8_lossy(&out.stdout).trim() == tree)
+    Ok(out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == tree)
 }
 
 fn usage_ref_exists(repo: &Path, reference: &str) -> Result<bool, Error> {
@@ -1482,10 +1469,7 @@ fn write_probe_cache(path: &Path, key: &str, result: &PublicationProbe) {
     if std::fs::create_dir_all(dir).is_err() {
         return;
     }
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    if std::fs::write(&temp, value.to_string()).is_ok() && std::fs::rename(&temp, path).is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
+    let _ = crate::write_atomic(path, value.to_string().as_bytes());
 }
 
 /// A parentless commit with the empty tree. It writes no ref.

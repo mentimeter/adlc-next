@@ -73,7 +73,7 @@ pub struct Export {
     /// The active learnings that their target still holds, by id.
     pub learnings: Vec<Exported>,
     pub counts: Counts,
-    /// The learnings of the ledger that a `retired` line retires.
+    /// The learnings of the ledger that are retired now: their last line is a `retired` line.
     pub retired: usize,
     /// The active learnings that their target no longer holds.
     pub not_held: usize,
@@ -151,7 +151,7 @@ pub fn build(
         },
         counts: counts(&learnings),
         learnings,
-        retired: ledger.retired.len(),
+        retired: ledger.retired_count(),
         not_held,
     }
 }

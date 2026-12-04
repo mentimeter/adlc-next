@@ -23,19 +23,7 @@ fn question_id(packet: &Value) -> String {
     id.to_owned()
 }
 
-fn git(repo: &Path, args: &[&str]) -> String {
-    let output = adlc_conformance::test_env::git()
-        .current_dir(repo)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap().trim().into()
-}
+use support::git;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Snapshot {

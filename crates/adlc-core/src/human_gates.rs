@@ -409,11 +409,25 @@ pub(crate) fn decisions(repo: &Repo, st: &RunState) -> Vec<Value> {
         Option<String>,
         Option<String>,
     );
-    let gates: Vec<Logged> = log
+    let mut gates: Vec<Logged> = Vec::new();
+    for event in log
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|event| event["event"] == "policy-decision")
-        .filter_map(|event| {
+    {
+        // A decision that failed before its statement voids the line it logged first.
+        if event["event"] == "policy-skipped" && event["void"] == true {
+            if let Some(last) = gates
+                .iter()
+                .rposition(|(question, ..)| event["question"] == question.as_str())
+            {
+                gates.remove(last);
+            }
+            continue;
+        }
+        if event["event"] != "policy-decision" {
+            continue;
+        }
+        let logged = (|| {
             Some((
                 event["question"].as_str()?.to_owned(),
                 event["gate"].as_str()?.to_owned(),
@@ -422,8 +436,9 @@ pub(crate) fn decisions(repo: &Repo, st: &RunState) -> Vec<Value> {
                 event["reason"].as_str().map(str::to_owned),
                 event["answer"].as_str().map(str::to_owned),
             ))
-        })
-        .collect();
+        })();
+        gates.extend(logged);
+    }
     let policy: Vec<_> = st
         .answers
         .iter()
@@ -646,6 +661,11 @@ struct PolicySettler<'a> {
     /// The floor gate and the reason of the decision after the plan that `choose`
     /// returned, if it returned one.
     floor: Option<(&'static str, String)>,
+    /// The current decision logged its `policy-decision` line before its statement.
+    intent: bool,
+    /// The current decision's statement is in the chain. A failure after it keeps the
+    /// policy answer, so the state and the chain agree.
+    signed: bool,
 }
 
 impl PolicySettler<'_> {
@@ -817,6 +837,22 @@ impl PolicySettler<'_> {
         reason: Option<&str>,
     ) -> Result<(), Refusal> {
         let at = st.answers.last().map_or(0, |a| a.at);
+        self.log_at(repo, st, at, gate, q, answer, grant, reason)
+    }
+
+    /// Like [`Self::log`], at `at`: the time of the answer that the decision records.
+    #[allow(clippy::too_many_arguments)]
+    fn log_at(
+        &self,
+        repo: &Repo,
+        st: &RunState,
+        at: u64,
+        gate: &str,
+        q: &Question,
+        answer: &str,
+        grant: Option<&str>,
+        reason: Option<&str>,
+    ) -> Result<(), Refusal> {
         let mut event = json!({"ts":at,"event":"policy-decision","gate":gate,"question":q.id,"answer":answer,"by":"policy","approver":self.approver.as_str()});
         if let Some(grant) = grant {
             event["grant"] = json!(grant);
@@ -938,16 +974,31 @@ impl Settler for PolicySettler<'_> {
     }
 
     fn approve(&mut self, repo: &Repo, st: &mut RunState, q: &Question) -> Result<(), Refusal> {
-        let gates = crate::approve::approve_policy(
+        self.intent = false;
+        self.signed = false;
+        // The decision's log line comes first: a signed statement always has it.
+        let at = crate::engine::now_millis();
+        let mut intent = false;
+        let mut signed = false;
+        let this = &*self;
+        let approved = crate::approve::approve_policy(
             repo,
             st,
-            &self.engine.table,
-            self.policy,
-            self.approver,
-        )?;
-        let grant = self.policy.grant_for(&gates);
-        self.log(repo, st, &gates.join(", "), q, "approve", grant, None)?;
-        Ok(())
+            &this.engine.table,
+            this.policy,
+            this.approver,
+            at,
+            &mut |st, gates| {
+                let grant = this.policy.grant_for(gates);
+                this.log_at(repo, st, at, &gates.join(", "), q, "approve", grant, None)?;
+                intent = true;
+                Ok(())
+            },
+            &mut signed,
+        );
+        self.intent = intent;
+        self.signed = signed;
+        approved.map(|_| ())
     }
 
     fn answered(
@@ -959,6 +1010,8 @@ impl Settler for PolicySettler<'_> {
         text: &str,
         _cause: Option<&'static str>,
     ) -> Result<(), Refusal> {
+        self.intent = false;
+        self.signed = false;
         if let Some((gate, reason)) = self.floor.take() {
             // Only the model approver's `approve` reaches here for a floor gate.
             if self.approver != adlc_evidence::Approver::Model {
@@ -969,6 +1022,9 @@ impl Settler for PolicySettler<'_> {
                 ));
             }
             let grant = self.policy.grant_for(&[gate.to_string()]);
+            // The decision's log line comes first: a signed waiver always has it.
+            self.log(repo, st, gate, q, text, grant, Some(&reason))?;
+            self.intent = true;
             if gate == adlc_signals::gates::REVIEW_DECISION {
                 let step = q.id.trim_start_matches(crate::engine::HANDOVER_PREFIX);
                 adlc_review::step::decide_kind(
@@ -981,9 +1037,12 @@ impl Settler for PolicySettler<'_> {
                 })?;
             } else {
                 let step = q.id.trim_start_matches("not-run-");
-                crate::waive::waive_policy(repo, st, step, grant)?;
+                let mut signed = false;
+                let waived = crate::waive::waive_policy(repo, st, step, grant, &mut signed);
+                self.signed = signed;
+                waived?;
             }
-            return self.log(repo, st, gate, q, text, grant, Some(&reason));
+            return Ok(());
         }
         let gate = gate(&q.id).unwrap_or("unknown");
         let grant = self.policy.grant_for(&[gate.to_string()]);
@@ -1009,12 +1068,26 @@ impl Settler for PolicySettler<'_> {
         before: RunState,
         refusal: Refusal,
     ) -> Failure {
-        // A failed policy decision never blocks a person: restore the question.
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        if std::mem::take(&mut self.signed) {
+            // The statement is in the chain, with its logged decision: keep the policy
+            // answer, so the state matches the chain. The reply names the failed write.
+            self.intent = false;
+            let _ = state::append_log(
+                &dir,
+                &json!({"ts":crate::engine::now_millis(),"event":"policy-incomplete","question":q.id,"code":refusal.code,"message":refusal.message}),
+            );
+            self.unrecorded.get_or_insert(refusal);
+            return Failure::Leave;
+        }
+        // A failed policy decision never blocks a person: restore the question. A
+        // decision that logged its line before it failed voids that line.
         *st = before;
-        let _ = state::append_log(
-            &state::run_dir(&repo.common_dir, &st.run),
-            &json!({"ts":crate::engine::now_millis(),"event":"policy-skipped","question":q.id,"code":refusal.code,"message":refusal.message}),
-        );
+        let mut skipped = json!({"ts":crate::engine::now_millis(),"event":"policy-skipped","question":q.id,"code":refusal.code,"message":refusal.message});
+        if std::mem::take(&mut self.intent) {
+            skipped["void"] = json!(true);
+        }
+        let _ = state::append_log(&dir, &skipped);
         Failure::Leave
     }
 
@@ -1097,6 +1170,8 @@ impl Engine {
                 pending: Vec::new(),
                 unrecorded: None,
                 floor: None,
+                intent: false,
+                signed: false,
             };
             self.settle(repo, st, &mut settler);
             pending = settler.pending;
@@ -1121,6 +1196,11 @@ impl Engine {
     }
 }
 
+/// The reply budget of a `refreeze-tests` confirmation that the model approver may
+/// decide: its deadline, plus time to apply the stage.
+pub(crate) const REFREEZE_REPLY_LIMIT: std::time::Duration =
+    crate::eval::OWNER_SETTLE_LIMIT.saturating_add(std::time::Duration::from_secs(10));
+
 /// The human gate policy's answer to a `refreeze-tests` confirmation request, once its
 /// stage passed the core's own checks (the rules). Under a person's grant that opens
 /// `refreeze`, the model approver decides at once, within the owner-call deadline. On
@@ -1134,6 +1214,7 @@ pub(crate) fn refreeze(
     reason: &str,
     digest: Option<&str>,
     detail: &str,
+    announce: &mut dyn FnMut(crate::engine::ReplyBudget),
 ) -> Result<Option<Value>, Refusal> {
     use adlc_signals::gates::{REFREEZE, REFREEZE_ACCEPT, REFREEZE_UNLOCK};
     let (question, answer) = if params.get("files").is_some() {
@@ -1152,6 +1233,9 @@ pub(crate) fn refreeze(
         return Ok(None);
     }
     let gates = [REFREEZE.to_string()];
+    // The model approver can take up to its deadline. The harness must wait that long
+    // for the reply, so the op announces a work budget before it asks.
+    announce(crate::engine::ReplyBudget::Work(REFREEZE_REPLY_LIMIT));
     let deadline = std::time::Instant::now() + crate::eval::OWNER_SETTLE_LIMIT;
     let provider = adlc_models::GatewayProvider::from_env()
         .ok()
@@ -1362,6 +1446,173 @@ mod tests {
                 .unwrap()
                 .success()
         );
+    }
+
+    const PLAN_SPEC: &str = include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md");
+    const PLAN_TICKET: &str =
+        include_str!("../../adlc-ticket/tests/fixtures/tickets/good/basic.json");
+
+    /// Calls `done`, and commits the run folder and retries once when the core asks.
+    fn plan_done(engine: &Engine, top: &std::path::Path, run: &str) -> Value {
+        let done = json!({"op":"done","session":"plan"});
+        let reply = engine.handle(&done);
+        if reply["refusal"]["code"] != "uncommitted-changes" {
+            return reply;
+        }
+        let folder = format!(".adlc/changes/{run}");
+        git(top, &["add", "--", &folder]);
+        git(top, &["commit", "-q", "-m", "Plan files", "--", &folder]);
+        engine.handle(&done)
+    }
+
+    /// A run at plan approval, with an `unclear-request` plan that waits for a person:
+    /// the base's policy keeps that gate with a person. The planner question was settled
+    /// by the rules.
+    fn plan_waits_for_a_person(label: &str) -> (crate::testutil::Scratch, Repo, Engine, String) {
+        let top = crate::testutil::temp_repo(label);
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},
+                "humanGates":{"level":"standard","gates":{"planApproval.unclear-request":"person"}}})
+            .to_string(),
+        )
+        .unwrap();
+        git(&top, &["add", "--", ".adlc/config.json"]);
+        git(&top, &["commit", "-q", "-m", "Base"]);
+        let engine = Engine::new(top.to_path_buf(), crate::steps::planning());
+        let started =
+            engine.handle(&json!({"op":"start","session":"plan","request":"Export rows as text"}));
+        assert_eq!(started["ok"], true, "{started}");
+        let run = started["run"].as_str().unwrap().to_string();
+        let folder = top.join(format!(".adlc/changes/{run}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut ticket: Value = serde_json::from_str(PLAN_TICKET).unwrap();
+        ticket["id"] = json!(run);
+        ticket["decisions"] = json!([]);
+        ticket["signals"] =
+            json!([{"id":"unclear-request","from":"request","reason":"Synthetic signal"}]);
+        std::fs::write(folder.join("ticket.json"), ticket.to_string()).unwrap();
+        std::fs::write(folder.join("spec.md"), PLAN_SPEC).unwrap();
+        std::fs::write(
+            folder.join("questions.json"),
+            r#"[{"id":"D1","text":"Which format?","options":[],"recommended":"CSV","reason":"Keeps rows portable."}]"#,
+        )
+        .unwrap();
+        let asked = plan_done(&engine, &top, &run);
+        assert_eq!(asked["step"], "questions", "{asked}");
+        let mut ticket: Value =
+            serde_json::from_slice(&std::fs::read(folder.join("ticket.json")).unwrap()).unwrap();
+        ticket["decisions"][0]["noChange"] = json!(true);
+        std::fs::write(folder.join("ticket.json"), ticket.to_string()).unwrap();
+        let linked = plan_done(&engine, &top, &run);
+        assert_eq!(linked["step"], "plan-approval", "{linked}");
+        assert_eq!(linked["waitingFor"], "owner", "{linked}");
+        let repo = crate::git::discover(&top).unwrap();
+        (top, repo, engine, run)
+    }
+
+    /// The plan-approval statements of the run, by actor.
+    fn approval_actors(repo: &Repo, run: &str) -> Vec<String> {
+        adlc_evidence::read_chain(&repo.top, run)
+            .unwrap()
+            .into_iter()
+            .filter(|(_, bytes)| {
+                serde_json::from_slice::<Value>(bytes).unwrap()["predicate"]["step"]
+                    == "plan-approval"
+            })
+            .map(|(commit, _)| adlc_evidence::actor(&repo.top, &commit).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_policy_approval_whose_later_write_fails_keeps_its_answer() {
+        let (_top, repo, engine, run) = plan_waits_for_a_person("policy-approval-io");
+        let mut st = state::load(&repo.common_dir, &run).unwrap();
+        let question = st.questions[0].clone();
+        assert!(question.id.starts_with("approval-"), "{question:?}");
+        // The rules may now settle the gate.
+        let mut policy = Policy::of_run(&repo, &st).unwrap();
+        for row in &mut policy.table.gates {
+            if row.gate == "planApproval.unclear-request" {
+                row.value = adlc_signals::gates::GateValue::Policy;
+            }
+        }
+        // The approval phase file cannot be written: the write after the statement fails.
+        let dir = state::run_dir(&repo.common_dir, &run);
+        let phase = dir.join("current-approval.json");
+        std::fs::remove_file(&phase).unwrap();
+        std::fs::create_dir(&phase).unwrap();
+        let mut settler = PolicySettler {
+            engine: &engine,
+            policy: &policy,
+            deadline: None,
+            provider: None,
+            approver: adlc_evidence::Approver::Rules,
+            pending: Vec::new(),
+            unrecorded: None,
+            floor: None,
+            intent: false,
+            signed: false,
+        };
+        engine.settle(&repo, &mut st, &mut settler);
+        // The statement is in the chain, so the policy answer stays and the reply names
+        // the failed write.
+        assert_eq!(approval_actors(&repo, &run), ["policy"]);
+        assert!(
+            st.answers
+                .iter()
+                .any(|a| a.question == question.id && a.by == AnswerBy::Policy),
+            "{:?}",
+            st.answers
+        );
+        assert!(st.questions.is_empty(), "{:?}", st.questions);
+        assert_eq!(
+            settler.unrecorded.as_ref().map(|refusal| refusal.code),
+            Some("state-io")
+        );
+        let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+        assert!(log.contains("\"event\":\"policy-incomplete\""), "{log}");
+        assert!(!log.contains("\"event\":\"policy-skipped\""), "{log}");
+        // The decision was logged before the statement, so the record names its gate.
+        let decided = decisions(&repo, &st);
+        assert!(
+            decided
+                .iter()
+                .any(|decision| decision["question"] == question.id.as_str()
+                    && decision["gate"] == "planApproval.unclear-request"),
+            "{decided:?}"
+        );
+        // The file is writable again: the next done moves past plan approval on the one
+        // policy statement.
+        std::fs::remove_dir(&phase).unwrap();
+        state::save_atomic(&dir, &st).unwrap();
+        let next = plan_done(&engine, &repo.top, &run);
+        assert_ne!(next["step"], "plan-approval", "{next}");
+        assert_eq!(approval_actors(&repo, &run), ["policy"]);
+    }
+
+    #[test]
+    fn a_policy_decision_that_failed_before_its_statement_voids_its_line() {
+        let (_top, repo, mut st) = run("voided-decision", json!({}));
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        for event in [
+            json!({"ts":10,"event":"policy-decision","gate":"planApproval.unclear-request","question":"approval-0123456789ab","answer":"approve","by":"policy","approver":"model","grant":"grant-0123456789ab"}),
+            json!({"ts":11,"event":"policy-skipped","question":"approval-0123456789ab","code":"evidence","message":"Synthetic failure.","void":true}),
+            json!({"ts":20,"event":"policy-decision","gate":"planApproval.unclear-request","question":"approval-0123456789ab","answer":"approve","by":"policy","approver":"rules"}),
+        ] {
+            state::append_log(&dir, &event).unwrap();
+        }
+        st.answers = vec![answer(
+            "approval-0123456789ab",
+            "approve",
+            AnswerBy::Policy,
+            20,
+        )];
+        let decided = decisions(&repo, &st);
+        assert_eq!(decided.len(), 1, "{decided:?}");
+        assert_eq!(decided[0]["approver"], "rules", "{decided:?}");
+        assert!(decided[0].get("grant").is_none(), "{decided:?}");
     }
 
     /// A started run whose base commit holds `config` as `.adlc/config.json`.
@@ -1671,6 +1922,62 @@ mod tests {
         let evidence = crate::grant::evidence(&repo, &st).unwrap();
         assert_eq!(evidence.len(), 1);
         assert_eq!(evidence[0].name, "run-grant");
+    }
+
+    /// The budgets that a policy re-freeze of `.adlc/config.json` announces in `st`.
+    fn refreeze_budgets(repo: &Repo, st: &RunState) -> Vec<std::time::Duration> {
+        let mut budgets = Vec::new();
+        let reply = adlc_models::stub::without_provider_env(|| {
+            refreeze(
+                repo,
+                st,
+                &json!({"files":[".adlc/config.json"]}),
+                "The fixture did not run.",
+                None,
+                "Unlock the synthetic test.",
+                &mut |budget| match budget {
+                    crate::engine::ReplyBudget::Work(limit) => budgets.push(limit),
+                    _ => panic!("unexpected frame"),
+                },
+            )
+        });
+        // Without a provider the model approver does not approve: the owner decides.
+        assert!(reply.unwrap().is_none());
+        budgets
+    }
+
+    #[test]
+    fn a_refreeze_that_the_model_approver_may_decide_announces_its_budget() {
+        let keys = crate::testutil::temp_dir("refreeze-budget-keys");
+        let Some((key, public)) = grant_key(&keys) else {
+            return;
+        };
+        let (_top, repo, st) = run(
+            "refreeze-budget",
+            json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"autonomous","grantKeys":[public],"gates":{"refreeze":"grant"}}}),
+        );
+        git(
+            &repo.top,
+            &["remote", "add", "origin", "https://github.com/acme/app.git"],
+        );
+        // The run's signal file, which the policy reads before a decision after the plan.
+        std::fs::write(
+            state::run_dir(&repo.common_dir, &st.run).join("signals.json"),
+            json!({"base":null,"signals":[],"steps":["build"],"notRun":[],"reviewers":[],"size":"standard"})
+                .to_string(),
+        )
+        .unwrap();
+        // Without a grant that opens `refreeze`, the owner decides: no budget.
+        assert!(refreeze_budgets(&repo, &st).is_empty());
+        let path = signed_grant(&keys, &key, &grant_body(&["refreeze"]));
+        let launch = crate::grant::LaunchGrant::from_value(Some(path.as_os_str()))
+            .unwrap()
+            .unwrap();
+        crate::grant::bind(&repo, &st, &launch).unwrap();
+        // With it, one work frame covers the model approver's deadline.
+        let budgets = refreeze_budgets(&repo, &st);
+        assert_eq!(budgets, [REFREEZE_REPLY_LIMIT], "{budgets:?}");
+        assert!(REFREEZE_REPLY_LIMIT > crate::eval::OWNER_SETTLE_LIMIT);
     }
 
     #[test]

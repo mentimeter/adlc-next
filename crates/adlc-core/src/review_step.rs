@@ -1,7 +1,7 @@
 //! Thin workflow adapter; the review crate owns packets and checks.
 use crate::state::Question;
 use crate::steps::{CheckCtx, Dispatch, DispatchInput, Outcome, Step};
-use adlc_models::{GatewayProvider, Provider};
+use adlc_models::Provider;
 use adlc_review::step::{self, Action, Context, Kind};
 
 macro_rules! review_loop {
@@ -62,8 +62,13 @@ pub fn step() -> Step {
     }
 }
 fn check(ctx: &CheckCtx) -> Outcome {
-    let provider = GatewayProvider::from_env().ok();
-    check_with_provider(ctx, provider.as_ref().map(|p| p as &dyn Provider))
+    // The provider comes from the run's pinned routes, never from the live environment
+    // alone (contract §8, "Route variables").
+    let route = match crate::second_opinion_step::pinned_review_route(ctx) {
+        Ok(route) => route,
+        Err(refusal) => return Outcome::Refused(refusal),
+    };
+    check_with_provider(ctx, route.provider.as_ref().map(|p| p as &dyn Provider))
 }
 pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> Outcome {
     let result = || -> Result<Action, String> {
@@ -91,7 +96,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
             .as_ref()
             .map(|s| adlc_review::reviewers::select(&s.signals))
             .unwrap_or_else(adlc_review::reviewers::by_signal);
-        let config = crate::models::load(ctx.top).map_err(|r| r.message)?;
+        let config = crate::models::load_at_base(ctx.top, &base).map_err(|r| r.message)?;
         crate::signing::load(ctx.top).map_err(|r| r.message)?;
         let mut frozen =
             adlc_packs::freeze::frozen_paths(ctx.state_dir).map_err(|e| e.to_string())?;
@@ -180,7 +185,7 @@ pub(crate) fn advance(
     } else {
         (false, None)
     };
-    step::advance_with_tests_and_plan(review, kind, approved_plan, reopen, &|round, paths| {
+    let check_tests = |round: u8, paths: &[String]| -> Result<(), String> {
         let Some(selected) = adlc_packs::config::select_review_tests(ctx.top, frozen_run, paths)
             .map_err(|e| e.to_string())?
         else {
@@ -206,7 +211,27 @@ pub(crate) fn advance(
                 adlc_review::scrub::evidence_text(&e.message)
             )
         })
-    })
+    };
+    step::advance_with_dispatch_proof(
+        review,
+        kind,
+        approved_plan,
+        reopen,
+        &check_tests,
+        reports_dispatch(ctx.state_dir),
+    )
+}
+
+/// Whether the run's harness reports the holder's subagent calls: it has a tool hook and
+/// subagents. Only then can the core ask for such a call before it takes a reviewer answer
+/// or a verdict file.
+fn reports_dispatch(state_dir: &std::path::Path) -> bool {
+    std::fs::read(state_dir.join("state.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|state| {
+            state["capabilities"]["toolHook"] == true && state["capabilities"]["subagents"] == true
+        })
 }
 
 fn not_ready(message: String) -> Outcome {
@@ -333,6 +358,7 @@ pub(crate) fn why(
                 )
                 .map_err(failure)?;
             }
+            adlc_review::choose::include_mutation_explanations(top, run, &mut choices);
             (choices, "would-run")
         }
     };
@@ -392,6 +418,7 @@ mod tests {
             status,
             findings: vec![],
             error: error.map(Into::into),
+            harness: false,
         }
     }
 

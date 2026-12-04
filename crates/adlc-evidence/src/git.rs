@@ -1,5 +1,4 @@
 use crate::{Digest, Error};
-use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -38,10 +37,7 @@ pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output,
         .current_dir(repo)
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .args(args);
     if args.contains(&"user.name=adlc-next eval") {
         command
             .env("GIT_AUTHOR_NAME", "adlc-next eval")
@@ -54,19 +50,13 @@ pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output,
     }
     #[cfg(test)]
     SPAWNS.set(SPAWNS.get() + 1);
-    if crate::git_deadline().is_some()
-        && (object_read || args.first() == Some(&"symbolic-ref") && args.contains(&"--quiet"))
-    {
-        return crate::git_output(&mut command, input).map_err(io_error);
+    // Reads honour the request deadline. A write must not stop half done.
+    // The runner prefers git's explanation if it exited before reading all input.
+    if object_read || args.first() == Some(&"symbolic-ref") && args.contains(&"--quiet") {
+        crate::git_output(&mut command, input).map_err(io_error)
+    } else {
+        crate::git_output_untimed(&mut command, input).map_err(io_error)
     }
-    let mut child = command.spawn().map_err(io_error)?;
-    let written = child.stdin.take().expect("piped stdin").write_all(input);
-    let out = child.wait_with_output().map_err(io_error)?;
-    // Prefer git's explanation if it exited before reading all input.
-    if out.status.success() {
-        written.map_err(io_error)?;
-    }
-    Ok(out)
 }
 
 fn bounded_output(command: &mut Command, deadline: Instant) -> std::io::Result<Output> {

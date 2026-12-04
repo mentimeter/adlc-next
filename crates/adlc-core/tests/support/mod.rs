@@ -138,6 +138,22 @@ pub fn serve(engine: &adlc_core::engine::Engine, request: &serde_json::Value) ->
     serde_json::from_slice(&output).unwrap()
 }
 
+/// Runs a fixture git command in `dir` through [`adlc_conformance::test_env::git`] and returns its
+/// output without the white space at its ends. Panics with the error output of git when git fails.
+pub fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = adlc_conformance::test_env::git()
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
 /// A new git repository with no commit, in a folder unique to this call.
 /// The folder is removed when the returned guard drops.
 pub fn scratch_repo(label: &str) -> adlc_conformance::fixture::Scratch {
@@ -146,27 +162,7 @@ pub fn scratch_repo(label: &str) -> adlc_conformance::fixture::Scratch {
     dir
 }
 
-pub fn init_repo(dir: &std::path::Path) {
-    let status = adlc_conformance::test_env::git()
-        .args(["init", "--quiet", "--initial-branch=master"])
-        .current_dir(dir)
-        .status()
-        .expect("git is needed for these tests");
-    assert!(status.success(), "git init failed in {}", dir.display());
-    for (key, value) in [
-        ("user.name", "Fixture"),
-        ("user.email", "fixture@example.test"),
-        ("commit.gpgsign", "false"),
-        ("core.autocrlf", "false"),
-    ] {
-        let status = adlc_conformance::test_env::git()
-            .args(["config", "--local", key, value])
-            .current_dir(dir)
-            .status()
-            .unwrap();
-        assert!(status.success(), "cannot set {key} in {}", dir.display());
-    }
-}
+pub use adlc_conformance::test_env::init_repo;
 
 /// The same file-existence check without requiring POSIX tools on Windows.
 pub fn file_check(path: &str) -> String {
