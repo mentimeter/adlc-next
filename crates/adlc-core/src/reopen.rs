@@ -424,7 +424,7 @@ pub fn check_round_limit(rounds: u64, limit: u8) -> Result<(), Refusal> {
 
 /// `pullRequest.feedbackRounds` of the working tree, which is the certified tree here.
 fn round_limit(top: &Path) -> Result<u8, Refusal> {
-    let config = match std::fs::read(top.join(".adlc/config.json")) {
+    let config = match adlc_paths::config::read_regular(&top.join(".adlc/config.json")) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
             for_owner(
                 "config",

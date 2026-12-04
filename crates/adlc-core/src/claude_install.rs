@@ -21,6 +21,9 @@ const OWNED_FILES: [(&str, &str); 2] = [
     ("commands/adlc-next.md", COMMAND_FILE),
 ];
 const OWNED_DIRS: [&str; 2] = ["adlc-next", "commands"];
+/// The absolute path of the core that the hook script runs, relative to the Claude Code
+/// folder. `enable` writes it, so the hook never runs a bare program name.
+const PIN_FILE: &str = "adlc-next/binary.json";
 /// The suffix of the copy of a settings file from before its last change.
 pub const BACKUP_SUFFIX: &str = ".adlc-next.bak";
 
@@ -420,7 +423,11 @@ fn check_owned_paths(dir: &Path) -> io::Result<()> {
             Err(e) => return Err(e),
         }
     }
-    for (name, _) in OWNED_FILES {
+    for name in OWNED_FILES
+        .map(|(name, _)| name)
+        .into_iter()
+        .chain([PIN_FILE])
+    {
         let path = dir.join(name);
         match std::fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_file() => {}
@@ -499,6 +506,8 @@ pub fn enable(target: &Target, project: Option<&Path>, out: &mut impl Write) -> 
         })?;
         changed = true;
     }
+    let pin = crate::doctor::encode_pin(&crate::doctor::running_binary()?)?;
+    changed |= write_pin(&target.dir.join(PIN_FILE), &pin)?;
     writeln!(
         out,
         "claude-code-adapter: {} ({})",
@@ -529,6 +538,20 @@ pub fn enable(target: &Target, project: Option<&Path>, out: &mut impl Write) -> 
         report(out, "claude-code-mcp", &path, &change)?;
     }
     Ok(changed)
+}
+
+/// Writes the core pin `pin` to `path` unless it already holds it. Returns whether it changed.
+fn write_pin(path: &Path, pin: &str) -> io::Result<bool> {
+    if std::fs::read(path).is_ok_and(|bytes| bytes == pin.as_bytes()) {
+        return Ok(false);
+    }
+    crate::doctor::write_plugin_file(path, pin, &temp_path(path)).map_err(|e| {
+        io::Error::other(format!(
+            "Cannot write {}: {e}. Check that its folder is writable",
+            path.display()
+        ))
+    })?;
+    Ok(true)
 }
 
 /// The repository's MCP server file, which Claude Code loads in every session of the
@@ -587,7 +610,11 @@ pub fn remove_all(
             )?;
         }
     }
-    for (name, _) in OWNED_FILES {
+    for name in OWNED_FILES
+        .map(|(name, _)| name)
+        .into_iter()
+        .chain([PIN_FILE])
+    {
         let path = target.dir.join(name);
         match std::fs::remove_file(&path) {
             Ok(()) => changed = true,

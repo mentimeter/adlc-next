@@ -477,7 +477,7 @@ fn committed_test_config(top: &Path) -> Option<Vec<u8>> {
             return None;
         }
     }
-    let current = std::fs::read(top.join(".adlc/config.json")).ok()?;
+    let current = adlc_paths::config::read_regular(&top.join(".adlc/config.json")).ok()?;
     let committed = crate::git::git(top, &["show", "HEAD:.adlc/config.json"]).ok()?;
     let current_commands =
         adlc_packs::config::test_commands_from(std::str::from_utf8(&current).ok()?).ok()?;

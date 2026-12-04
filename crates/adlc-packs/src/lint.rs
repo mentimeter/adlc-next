@@ -146,7 +146,7 @@ fn config_ignores(
 }
 
 fn working_config(top: &Path) -> Result<Option<Vec<u8>>, PackError> {
-    match std::fs::read(top.join(".adlc/config.json")) {
+    match adlc_paths::config::read_regular(&top.join(".adlc/config.json")) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(PackError::new(

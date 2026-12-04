@@ -862,7 +862,13 @@ pub fn guard_call(input: &Value) -> Result<(String, Value), (String, String)> {
         && let Some(command) = tool_input["command"].as_str()
     {
         if let Some(verb) = agent_verb(command, &session, subagent) {
-            return Ok(("adlc_next".to_string(), json!({"action": verb})));
+            // The verb runs in the shell's folder. The core checks that this folder is in
+            // the project's repository, where the guard looks for runs.
+            let mut args = json!({"action": verb});
+            if let Some(cwd) = cwd {
+                args["workdir"] = json!(cwd);
+            }
+            return Ok(("adlc_next".to_string(), args));
         }
         if subagent && let Some(verb) = names_agent_verb(command) {
             // The guard reads only plain words and single-quoted text. A command it cannot
@@ -2687,6 +2693,16 @@ mod tests {
         );
         assert_eq!(sent[0]["tool"], "adlc_next");
         assert_eq!(sent[0]["args"], json!({"action":"done"}));
+        // The core checks the shell folder of the verb, so the folder goes with it.
+        let (_, sent) = run(
+            "pre-tool-use",
+            json!({"session_id":"s-1","cwd":"/work/other","tool_name":"Bash","tool_input":{"command":"adlc-next done"}}),
+            json!({"ok":true,"decision":"allow"}),
+        );
+        assert_eq!(
+            sent[0]["args"],
+            json!({"action":"done","workdir":"/work/other"})
+        );
         let (_, sent) = run(
             "pre-tool-use",
             json!({"session_id":"s-1","tool_name":"Bash","tool_input":{"command":"adlc-next done > x"}}),

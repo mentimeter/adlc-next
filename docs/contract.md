@@ -3664,8 +3664,9 @@ The plugin selects the core in this order:
 
 1. `ADLC_NEXT_BIN`.
 2. The pin.
-3. `adlc-next` on the server's PATH. The plugin uses it when the pin is missing, is invalid, or does not point to a
-   regular file.
+3. `adlc-next` in the first absolute folder of the server's PATH, as `adlc-next.exe` on Windows. The plugin uses it
+   when the pin is missing, is invalid, or does not point to a regular file. Relative and empty PATH entries are
+   skipped, and the plugin never runs a bare program name. When no folder holds it, the core cannot start.
 
 Doctor cannot inspect the PATH of the running server. On macOS, the default desktop PATH can miss the running binary.
 Then doctor prints:
@@ -3746,8 +3747,9 @@ terminal it keeps the binary.
 For a package-managed binary, it uses the package manager when safe, or gives removal instructions instead.
 
 These commands also handle the [Claude Code adapter](#the-claude-code-adapter). The Claude Code folder is
-`CLAUDE_CONFIG_DIR`, or `.claude` in the home folder. The adapter files are `adlc-next/hook.mjs` and
-`commands/adlc-next.md` in that folder.
+`CLAUDE_CONFIG_DIR`, or `.claude` in the home folder. The adapter files are `adlc-next/hook.mjs`,
+`adlc-next/binary.json` and `commands/adlc-next.md` in that folder. `binary.json` holds the absolute path of the running
+core, as the OpenCode pin does.
 
 | Command | Claude Code adapter |
 |---|---|
@@ -9894,6 +9896,19 @@ shell, and the context says so. The core sends such a `Bash` call to the guard a
 
 Any other command goes to the guard as `bash`, so "Arguments to `adlc-next`" and the step rules apply.
 
+An agent verb runs in the shell's folder, the hook's `cwd`. The guard looks for runs only in the repository of the
+project folder. So the core denies an agent verb whose `cwd` is in another repository, or in no repository it can read:
+
+- The check compares the Git common directories of `cwd` and of the project folder. A subfolder and another worktree of
+  the same repository pass.
+- It covers the plain agent verb command above and the agent verb pipeline of "Agent verbs in a command list".
+- A nested repository and a submodule are other repositories.
+- The denial says "The guard looks for runs only in the project's repository". Its next action names the project
+  folder, and says to start Claude Code in the other repository to work there.
+
+The `claude-code.agent-verb-in-another-repository` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this
+rule.
+
 A subagent shares the shell environment of its parent, and `ADLC_NEXT_SESSION` names the parent. So a `Bash` call with
 `agent_id` is denied when it may run an agent verb as another session:
 
@@ -10105,11 +10120,23 @@ requests could name any session. The denial says "`adlc-next mcp` is the MCP ser
 agent command." The `claude-code.mcp-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) and the
 `tool-before.mcp-server-verb*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
 
+`hook.mjs` selects the core in this order. It never runs a bare program name, because Windows looks for a bare name in
+the working folder first, and the agent can write there:
+
+1. `ADLC_NEXT_BIN`.
+2. The absolute path in `binary.json` beside `hook.mjs`, when it names a regular file. `enable` writes it.
+3. `adlc-next` in the first absolute `PATH` folder that holds it, as `adlc-next.exe` on Windows. Relative and empty
+   `PATH` entries are skipped. When no folder holds it, the core cannot start.
+
 When `hook.mjs` cannot run the core, it applies the rule of "When the core cannot start":
 
 - It starts at the real path of `CLAUDE_PROJECT_DIR`, or of the current folder when that is unset.
 - `Read`, `Glob`, `Grep` and `LS` pass. Other tools pass or are denied by the run-entry check.
 - The core cannot start when the binary is missing, when it is killed, or when it exits with a code other than 0 or 1.
+- The core also cannot start when it does not answer within 45 seconds. The file then stops it. Claude Code lets a call
+  through when it cancels a hook, so this deadline is shorter than the hook timeout of 60 seconds in
+  [settings.json](../adapters/claude-code/settings.json). `ADLC_NEXT_HOOK_TIMEOUT_MS` can only shorten the deadline. The
+  reason says that the core did not answer in time.
 - For other events, the file prints the install message and exits 1.
 - It shows no repair notice when other tools pass. A one-shot hook cannot count notices per session.
 
@@ -10307,6 +10334,10 @@ The owner adds the folder to the committed `.gitignore` too, so notes stay out o
 that leads out of the folder gets the normal rules for its real place. The denial of a write outside the repository
 names these places in its next action. The `tool-before.notes-*`
 [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
+
+The core reads `.adlc/config.json` and the frozen files of a run only when each is a regular file. A named pipe, a
+device or a folder at that path is refused before a read can wait on it. Then the guard holds no `harnessOwned`
+folders, and a frozen file does not match.
 
 #### The signing check
 
@@ -10606,6 +10637,26 @@ are:
 - In a step whose write scope also denies the call, the step's reason comes first.
 
 The `claude-code.config-write-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) pin this rule.
+
+#### The adapter files
+
+With or without an open run, and under both harnesses, the guard also denies a tool call that names a write to the
+installed adapter files or to the OpenCode config that loads them. An agent could otherwise replace the hook script,
+the plugin or the core binary that it runs. The guard reads a write as above. The protected paths are:
+
+| Kind | Paths |
+|---|---|
+| Folders, with every path below them | `adlc-next` in `CLAUDE_CONFIG_DIR` and in `.claude` of the home folder; `plugins` and `plugin` in each OpenCode config folder |
+| Files | `commands/adlc-next.md` in each Claude Code folder; `opencode.json`, `opencode.jsonc` and `config.json` in each OpenCode config folder; `opencode.json` and `opencode.jsonc` in the repository root and in `CLAUDE_PROJECT_DIR`; the file that `OPENCODE_CONFIG` names |
+
+- The OpenCode config folders are `OPENCODE_CONFIG_DIR`, `opencode` in `XDG_CONFIG_HOME`, `.config/opencode` in the
+  home folder, and `.opencode` in the repository root and in `CLAUDE_PROJECT_DIR`.
+- A write to a folder that holds a protected path counts, as a removal of the folder does.
+- Reads stay allowed. A `plugins` folder elsewhere in the repository stays writable.
+- The denial says "Agents must not write the adlc-next adapter files or the harness config that loads them." Its next
+  action asks the person to run `adlc-next enable` or `adlc-next doctor`, or to change the config themselves.
+
+The `claude-code.config-write-adapter-files` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this rule.
 
 #### Stopping a run and the dashboard
 

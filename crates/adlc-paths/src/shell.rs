@@ -184,7 +184,7 @@ pub const AGENT_VERBS: &[&str] = &["start", "next", "done", "answer", "status", 
 /// into `head` or `tail` with only line or byte counts: `adlc-next [--run <id>] <verb>
 /// <word>… [| head -n 20]`. It has no `--session`, no redirect, no expansion and no other
 /// separator (contract 8, "Agent verbs in a command list").
-pub(crate) fn agent_verb_pipeline(command: &str) -> Option<&'static str> {
+pub fn agent_verb_pipeline(command: &str) -> Option<&'static str> {
     if command.contains(['`', '\\', '\0', '\r']) {
         return None;
     }
