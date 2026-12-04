@@ -14529,9 +14529,8 @@ A frozen test file needs result lines when all of these hold:
 
 - The file is `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`, and `<crate>/Cargo.toml` names a package. A
   deleted frozen test needs none.
-- At the run base, that `Cargo.toml` has no `[[test]]` table and no `autotests` key, so Cargo finds the file by its
-  name. A manifest that the run base does not hold counts as such. In another crate, the core cannot tell under which
-  name a test runs.
+- That `Cargo.toml` has no `[[test]]` table and no `autotests` key, so Cargo finds the file by its name. In another
+  crate, the core cannot tell under which name a test runs.
 - A selected command covers the file. `test.command` covers every file. A scope command covers the files that its
   `paths` match.
 - That command is `cargo test` with only package, feature, profile, job and network options. It has no target, test name
@@ -14540,8 +14539,15 @@ A frozen test file needs result lines when all of these hold:
 - The crate is the root package, or a sure member of the root workspace. A member has no `[workspace]` table of its own.
   The root `Cargo.toml` names its folder in `workspace.members` and not in `workspace.exclude`.
 - `ADLC_NEXT_CARGO_TEST_WRAPPER` is not set. The output of a wrapper can have any form.
-- The log of that command holds at least one result line. Quiet output from the Cargo config or the environment holds
-  none.
+
+The core reads these manifests at the run base, not in the working tree. So the change cannot turn the check off:
+
+- The crate's `Cargo.toml` at the run base gives the package name, the test target keys and the crate's own
+  `[workspace]` table. The root `Cargo.toml` at the run base gives `workspace.members` and `workspace.exclude`.
+- A change that takes the crate out of the workspace, gives it a workspace of its own, removes its package name or sets
+  its test targets does not change which files need lines. When the frozen tests then print no line, `build` refuses.
+- A crate whose `Cargo.toml` the run base does not hold is new in this run. The core then reads that manifest and the
+  root manifest in the working tree, because nothing else exists.
 
 The core names the tests of the file with the pack's own grammar:
 
@@ -14555,9 +14561,32 @@ The core names the tests of the file with the pack's own grammar:
 
 `build` refuses `not-ready`, and the refusal counts as a try, in two cases:
 
-- A named test has no line that starts with `test <name> ... `, and each log of the covering commands is whole. A log at
-  its 1 MiB limit is cut, so a missing line then does not refuse.
+- A named test has no line that starts with `test <name> ... ` in the logs of the covering commands.
 - The line of a named test says `ignored`.
+
+**Output with no result line.** The logs of the covering commands can hold no result line at all. Cargo prints none with
+quiet output (`term.quiet`), and a target runner (`target.<triple>.runner` or `target.<cfg>.runner`) can pass without
+running the test program. `build` refuses then too, because each named test has no line. One case keeps the exit code:
+quiet output or a target runner is set where the change cannot set it. These places count:
+
+- A Cargo config file of the run base: `.cargo/config.toml` or `.cargo/config`, in each folder from the crate folder up
+  to the repository top. The core reads them from the base tree. Cargo itself reads the files of its working folder and
+  of each parent folder.
+- A Cargo config file in a parent folder of the repository, and in the Cargo home: `CARGO_HOME`, or `.cargo` in the home
+  folder. The run does not own these files, so the core reads them from disk.
+- The environment of the core: `CARGO_TERM_QUIET` with a value other than `false`, or a variable
+  `CARGO_TARGET_<TRIPLE>_RUNNER`.
+- The config reader is not a TOML parser. When it cannot tell, it counts the setting as set. A top-level `include` key
+  counts as set, and so does a file that exists and cannot be read.
+
+A config file that only the working tree holds never counts. When the command prints result lines, each named test needs
+its line, whatever a config sets.
+
+**A cut log.** The log of a command keeps the first 1 MiB of its output. When a named test has no line in a cut log,
+`build` refuses. The refusal names the test and says that the output passed the 1 MiB limit. The next action is to make
+the command print less: remove output that tests or build scripts print, or split the suite with `test.scopes` before a
+new run. A repository with a larger suite names a result format. A cut log that holds the line of each named test
+passes.
 
 More rules:
 
@@ -14565,12 +14594,17 @@ More rules:
   because other output can follow it on the same line.
 - A line in one log of a covering command is enough. After a flaky pass of a command that stops at its first failed
   target (§6, "`build`: a failed test command"), the log of the whole command's run, `<id>-full.log`, counts too.
+- The log and the output tail of a command get the standard output and the standard error in whole lines. So the text of
+  one stream does not stand inside a line of the other, such as Cargo's `Running` inside a result line. A part of more
+  than 64 KiB without a line end does not wait for its end. For that case, the core reads `test <name> ... ` anywhere in
+  a line.
+- A log that the core cannot read holds no line.
 - The refusal names the file, the command and the test. The next action names the settings to look at: the test target
-  settings in `Cargo.toml` (`[[test]]`, `autotests`, `test`, `harness`, `required-features`), the Cargo config and the
-  features.
+  settings in `Cargo.toml` (`[[test]]`, `autotests`, `test`, `harness`, `required-features`), the workspace members, the
+  Cargo config (`term.quiet`, a target `runner`) and the features.
 
-So `build` refuses a change that turns a frozen integration test target off, that takes it out of the build, or that
-makes libtest ignore its tests.
+So `build` refuses a change that turns a frozen integration test target off, that takes it out of the build or out of
+the workspace, that makes libtest ignore its tests, or that hides the result lines.
 
 **What the core cannot prove.** These checks do not prove that every frozen test ran. Without a results file, the core
 cannot prove these:
@@ -14580,12 +14614,20 @@ cannot prove these:
 - **The manifest.** Only Rust integration test files need result lines. A unit test file, an inline test module and a
   module file under `tests/<name>/` need none. So the core does not see a removed `mod` line that names such a frozen
   file, a `cfg` attribute on that line or a `[lib]` table with `test = false`.
+- **A new crate.** For a crate that is new in the run, the working tree decides whether its files need lines. The run
+  wrote all of it.
 - **The runner config.** The core does not read a runner config, such as a vitest or jest config file or the `jest` and
   `vitest` keys of `package.json`. An `exclude` there can leave a frozen test out.
 - **The output.** The result lines come from the command's own output, and a program that the command runs can print
   them. A test with the same libtest name in another target counts as the frozen test.
+- **Settings outside the run.** When the run base, the environment or a config file outside the repository sets quiet
+  output or a target runner, output with no result line keeps the exit code only. The core does not read a file that a
+  config `include` names.
 - **Other commands.** A command that is not a plain `cargo test`, such as `cargo nextest run`, keeps the exit code only.
-  So does a command with quiet output, a cut log or a wrapper.
+  So does a command with `-q`, a wrapper, or a crate that sets its test targets at the run base.
+
+One limit refuses an honest run. A test command that prints more than 1 MiB before the line of a frozen test is refused,
+as "A cut log" says.
 
 Review sees the script, the manifest and the runner config in the run's diff. A repository that needs proof names a
 result format ([per-test results at `build`](#per-test-results-at-build)).
@@ -14595,13 +14637,19 @@ The pinning tests are `build_refuses_a_changed_script_behind_the_test_command`,
 `build_refuses_a_new_script_that_replaces_the_program_of_the_test_command`,
 `build_refuses_a_frozen_cargo_test_without_a_result_line`,
 `build_refuses_a_frozen_cargo_test_that_the_output_reports_as_ignored`,
-`build_refuses_when_the_change_turns_the_frozen_test_target_off`,
+`build_refuses_when_the_change_turns_the_frozen_test_target_off`, `build_refuses_quiet_output_that_the_change_sets`,
+`build_refuses_a_target_runner_that_the_change_sets`,
+`build_refuses_when_the_change_leaves_the_crate_without_a_test_that_prints`,
+`build_reads_the_workspace_and_the_package_at_the_run_base`, `build_refuses_a_frozen_test_without_a_line_in_a_cut_log`,
+`build_keeps_the_exit_code_when_the_run_base_sets_quiet_output_or_a_runner`,
+`build_reads_a_crate_that_is_new_in_the_run_from_the_working_tree`,
 `build_needs_no_result_line_for_a_test_that_the_frozen_file_ignores_or_gates`,
 `build_needs_no_result_line_when_the_base_manifest_sets_its_test_targets`,
 `build_keeps_the_exit_code_when_it_cannot_read_result_lines` and
 `a_flaky_pass_reads_the_result_lines_of_the_whole_command_run` in
 [`test_proof_step.rs`](../crates/adlc-packs/tests/support/test_proof_step.rs). The unit tests are in
-[`test_proof.rs`](../crates/adlc-packs/src/test_proof.rs).
+[`test_proof.rs`](../crates/adlc-packs/src/test_proof.rs). `each_stream_reaches_the_log_and_the_tail_in_whole_lines` in
+[`command.rs`](../crates/adlc-packs/tests/command.rs) pins the whole lines.
 
 #### Inline test modules
 

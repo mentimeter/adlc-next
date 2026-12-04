@@ -196,26 +196,43 @@ pub(crate) struct Run {
     pub logs: Vec<PathBuf>,
 }
 
+/// The size limit of one log, for a message.
+const LOG_LIMIT: &str = "1 MiB";
+
 /// Refuse when a plain `cargo test` printed no passing result line for a test of a frozen
 /// integration test file (contract §11.1, "Frozen tests without a results file").
 ///
 /// A frozen file needs lines when all of these hold:
 /// - it is `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`, and `<crate>` holds a
 ///   `Cargo.toml` with a package name;
-/// - at the run base, that manifest does not set its test targets itself, so Cargo finds the
-///   file by its name. A manifest that the run base does not hold counts as such;
+/// - that manifest does not set its test targets itself, so Cargo finds the file by its name;
 /// - the crate is the root package or a sure member of the root workspace;
 /// - a run covers the file, and its command is a plain `cargo test` that selects that
-///   package and does not ask for quiet output;
-/// - the logs of that run hold at least one libtest result line, so the command prints them.
+///   package and does not ask for quiet output.
 ///
-/// A missing line refuses only when every log of the covering runs is whole. A test that
-/// the output reports as ignored always refuses.
+/// The crate's manifest and the root manifest are read at the run base, so the change cannot
+/// turn the check off. A crate whose manifest the run base does not hold is new in this run.
+/// Its manifest and the root manifest are then read in the working tree.
+///
+/// A test without a line refuses, also when the log is cut at its size limit. One case keeps
+/// the exit code: the logs hold no result line at all, and quiet output or a target runner
+/// is set where the change cannot set it ([`Ambient`], or a Cargo config file of the run
+/// base). A test that the output reports as ignored always refuses.
 pub(crate) fn cargo_lines(
     top: &Path,
     base: &str,
     frozen: &[FrozenFile],
     runs: &[Run],
+) -> Result<(), PackError> {
+    cargo_lines_with(top, base, frozen, runs, || Ambient::read(top).set())
+}
+
+fn cargo_lines_with(
+    top: &Path,
+    base: &str,
+    frozen: &[FrozenFile],
+    runs: &[Run],
+    ambient: impl FnOnce() -> bool,
 ) -> Result<(), PackError> {
     // The wrapper is the owner's own program. Its output can have any form.
     if !matches!(crate::command::cargo_test_wrapper(), Ok(None)) {
@@ -239,36 +256,55 @@ pub(crate) fn cargo_lines(
             format!("{dir}/Cargo.toml")
         }
     };
-    let manifests: Vec<String> = candidates.iter().map(|(_, dir)| manifest(dir)).collect();
-    let manifests: Vec<&str> = manifests.iter().map(String::as_str).collect();
+    let mut wanted: Vec<String> = vec!["Cargo.toml".into()];
+    for (_, dir) in &candidates {
+        wanted.push(manifest(dir));
+        wanted.extend(config_files(dir));
+    }
+    wanted.sort();
+    wanted.dedup();
+    let wanted: Vec<&str> = wanted.iter().map(String::as_str).collect();
     // Without the base tree, the core cannot tell how Cargo found the targets.
-    let Ok(base_files) = crate::changes::BaseFiles::read(top, base, &manifests) else {
+    let Ok(base_files) = crate::changes::BaseFiles::read(top, base, &wanted) else {
         return Ok(());
     };
-    let logs: BTreeMap<&Path, Option<Log>> = runs
+    let base_text = |path: &str| match base_files.bytes(path) {
+        Ok(Some(bytes)) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Ok(None) => Ok(None),
+        Err(error) => Err(error),
+    };
+    let logs: BTreeMap<&Path, Log> = runs
         .iter()
         .flat_map(|run| &run.logs)
         .map(|log| (log.as_path(), Log::read(log)))
         .collect();
+    let mut ambient = Some(ambient);
+    let mut ambient_set = None;
     let mut problems = Vec::new();
+    let mut cut = false;
     for (path, dir) in candidates {
-        let found_by_name = match base_files.bytes(&manifest(dir)) {
-            Ok(Some(bytes)) => {
-                !crate::test_targets::names_test_targets(&String::from_utf8_lossy(&bytes))
+        // The manifests of the run base decide, so the change cannot turn the check off. A
+        // crate that is new in this run has only the working tree.
+        let (text, root) = match base_text(&manifest(dir)) {
+            Ok(Some(text)) => match base_text("Cargo.toml") {
+                Ok(root) => (text, root),
+                Err(_) => continue,
+            },
+            Ok(None) => {
+                let Ok(text) = std::fs::read_to_string(top.join(dir).join("Cargo.toml")) else {
+                    continue;
+                };
+                (text, std::fs::read_to_string(top.join("Cargo.toml")).ok())
             }
-            Ok(None) => true,
-            Err(_) => false,
+            Err(_) => continue,
         };
-        if !found_by_name {
+        if crate::test_targets::names_test_targets(&text) {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(top.join(dir).join("Cargo.toml")) else {
-            continue;
-        };
         let Some(package) = crate::test_targets::manifest_package(&text) else {
             continue;
         };
-        if !workspace_member(top, dir, &text) {
+        if !workspace_member(dir, &text, root.as_deref()) {
             continue;
         }
         let mut read: Vec<&Log> = Vec::new();
@@ -278,24 +314,26 @@ pub(crate) fn cargo_lines(
                 .scope
                 .as_ref()
                 .is_none_or(|scope| adlc_paths::glob::any_match(scope, path));
-            if !covered || !crate::test_targets::cargo_prints_tests_of(&run.command, dir, &package)
-            {
-                continue;
-            }
-            let run_logs: Vec<&Log> = run
-                .logs
-                .iter()
-                .filter_map(|log| logs.get(log.as_path())?.as_ref())
-                .collect();
-            // Quiet output from the Cargo config or the environment prints no result lines.
-            if run_logs.len() == run.logs.len() && run_logs.iter().any(|log| log.prints_tests) {
-                read.extend(run_logs);
+            if covered && crate::test_targets::cargo_prints_tests_of(&run.command, dir, &package) {
+                read.extend(run.logs.iter().filter_map(|log| logs.get(log.as_path())));
                 command.get_or_insert(run.command.as_str());
             }
         }
         let Some(command) = command else {
             continue;
         };
+        if !read.iter().any(|log| log.prints_tests) {
+            // No result line at all. Quiet output or a target runner explains that only
+            // when the change cannot have set it.
+            let in_base = config_files(dir).iter().any(|file| {
+                base_text(file).map_or(true, |text| text.is_some_and(|text| config_sets(&text)))
+            });
+            let set = in_base
+                || *ambient_set.get_or_insert_with(|| ambient.take().is_some_and(|read| read()));
+            if set {
+                continue;
+            }
+        }
         let Ok(bytes) = std::fs::read(top.join(path)) else {
             continue;
         };
@@ -314,28 +352,152 @@ pub(crate) fn cargo_lines(
                 None if whole => problems.push(format!(
                     "`{path}`: `{command}` printed no result line for the test `{name}`."
                 )),
-                None => {}
+                None => {
+                    cut = true;
+                    problems.push(format!(
+                        "`{path}`: `{command}` printed no result line for the test `{name}` in the first {LOG_LIMIT} of its output. The output passed that limit, so the core cannot read the rest."
+                    ));
+                }
             }
         }
     }
     if problems.is_empty() {
         return Ok(());
     }
+    let mut next = "Make the test command run each named test again, then call done. Look at what the change does to the test target settings in Cargo.toml (`[[test]]`, `autotests`, `test`, `harness`, `required-features`), to the workspace members, to the Cargo config (`term.quiet`, a target `runner`) and to the features that select the test. Do not change or skip a frozen test.".to_string();
+    if cut {
+        next.push_str(&format!(
+            " The core reads only the first {LOG_LIMIT} of the output of a test command. Make the command print less than that: remove output that tests or build scripts print, or split the suite with `test.scopes` in .adlc/config.json before a new run. A repository with a larger suite names a result format with `test.results`."
+        ));
+    }
     Err(PackError::new(
         format!(
             "The test output does not show that every frozen test ran:\n- {}",
             problems.join("\n- ")
         ),
-        "Make the test command run each named test again, then call done. Look at what the change does to the test target settings in Cargo.toml (`[[test]]`, `autotests`, `test`, `harness`, `required-features`), to the Cargo config and to the features that select the test. Do not change or skip a frozen test.",
+        next,
     )
     .with_cause("test-failed"))
 }
 
+/// The Cargo config files from the crate folder `dir` up to the repository top, as paths
+/// from the top. Cargo reads the files of its working folder and of each parent folder.
+fn config_files(dir: &str) -> Vec<String> {
+    let mut folders = vec![String::new()];
+    let mut folder = String::new();
+    for part in dir.split('/').filter(|part| !part.is_empty()) {
+        folder.push_str(part);
+        folder.push('/');
+        folders.push(folder.clone());
+    }
+    folders
+        .iter()
+        .flat_map(|folder| {
+            [
+                format!("{folder}.cargo/config.toml"),
+                format!("{folder}.cargo/config"),
+            ]
+        })
+        .collect()
+}
+
+/// Whether the text of a Cargo config file sets quiet output (`term.quiet`) or a target
+/// runner (`target.<triple>.runner`, `target.<cfg>.runner`), or includes another file that
+/// can set them. The reader is no TOML parser. When it cannot tell, it says yes.
+fn config_sets(text: &str) -> bool {
+    let mut section = String::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if line.starts_with('[') {
+            section = line.chars().filter(|c| !c.is_whitespace()).collect();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key: String = key.chars().filter(|c| !c.is_whitespace()).collect();
+        let quiet = (section == "[term]" && key == "quiet")
+            || key == "term.quiet"
+            || (key == "term" && value.contains("quiet"));
+        if quiet && !value.trim().starts_with("false") {
+            return true;
+        }
+        let target = section.starts_with("[target") || key.starts_with("target");
+        if target && (key.contains("runner") || value.contains("runner")) {
+            return true;
+        }
+        if section.is_empty() && key == "include" {
+            return true;
+        }
+    }
+    false
+}
+
+/// Quiet output or a target runner that the change cannot set: the environment of the core,
+/// the Cargo config files in the parent folders of the repository, and the Cargo home.
+pub(crate) struct Ambient {
+    environment: bool,
+    files: Vec<PathBuf>,
+}
+
+impl Ambient {
+    fn read(top: &Path) -> Self {
+        let mut files = Vec::new();
+        for folder in top.ancestors().skip(1) {
+            files.push(folder.join(".cargo/config.toml"));
+            files.push(folder.join(".cargo/config"));
+        }
+        let home = std::env::var_os("CARGO_HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .filter(|home| !home.is_empty())
+                    .map(|home| PathBuf::from(home).join(".cargo"))
+            });
+        if let Some(home) = home {
+            files.push(home.join("config.toml"));
+            files.push(home.join("config"));
+        }
+        Self {
+            environment: environment_sets(std::env::vars_os().map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.to_string_lossy().into_owned(),
+                )
+            })),
+            files,
+        }
+    }
+
+    /// A file that exists and cannot be read counts as a file that sets them.
+    fn set(&self) -> bool {
+        self.environment
+            || self.files.iter().any(|file| match std::fs::read(file) {
+                Ok(bytes) => config_sets(&String::from_utf8_lossy(&bytes)),
+                Err(error) => !matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ),
+            })
+    }
+}
+
+/// Whether the environment sets quiet output or a target runner for Cargo:
+/// `CARGO_TERM_QUIET` with a value other than `false`, or a `CARGO_TARGET_<TRIPLE>_RUNNER`.
+fn environment_sets(variables: impl Iterator<Item = (String, String)>) -> bool {
+    variables.into_iter().any(|(name, value)| {
+        (name == "CARGO_TERM_QUIET" && !value.is_empty() && value != "false")
+            || (name.starts_with("CARGO_TARGET_") && name.ends_with("_RUNNER"))
+    })
+}
+
 /// Whether the crate in the folder `dir`, with the manifest text `manifest`, is surely a
-/// package of the workspace at the repository top. The root package is. Another crate is
-/// when it has no `[workspace]` table of its own and the root manifest names its folder
-/// in `workspace.members` and not in `workspace.exclude`.
-fn workspace_member(top: &Path, dir: &str, manifest: &str) -> bool {
+/// package of the workspace at the repository top, whose manifest text is `root`. The root
+/// package is. Another crate is when it has no `[workspace]` table of its own and the root
+/// manifest names its folder in `workspace.members` and not in `workspace.exclude`.
+fn workspace_member(dir: &str, manifest: &str, root: Option<&str>) -> bool {
     if dir.is_empty() {
         return true;
     }
@@ -345,11 +507,11 @@ fn workspace_member(top: &Path, dir: &str, manifest: &str) -> bool {
     {
         return false;
     }
-    let Ok(root) = std::fs::read_to_string(top.join("Cargo.toml")) else {
+    let Some(root) = root else {
         return false;
     };
-    let members = workspace_list(&root, "members");
-    let excluded = workspace_list(&root, "exclude");
+    let members = workspace_list(root, "members");
+    let excluded = workspace_list(root, "exclude");
     adlc_paths::glob::any_match(&members, dir) && !adlc_paths::glob::any_match(&excluded, dir)
 }
 
@@ -410,41 +572,45 @@ struct Log {
 }
 
 impl Log {
-    fn read(path: &Path) -> Option<Self> {
-        let bytes = std::fs::read(path).ok()?;
+    /// A log that cannot be read holds no line.
+    fn read(path: &Path) -> Self {
+        let bytes = std::fs::read(path).unwrap_or_default();
         let mut log = Self::parse(&String::from_utf8_lossy(&bytes));
         log.whole = bytes.len() < crate::command::LOG_BYTES;
-        Some(log)
+        log
     }
 
     /// Read each `test <name> ... <result>` line. The command passed, so a test with a line
     /// ran and did not fail, unless the line says `ignored`. Other output can follow the
     /// ` ... ` on the same line when one test runs at a time, so only `ignored` is read.
+    ///
+    /// The log gets each stream in whole lines. A long part without a line end does not wait,
+    /// so text of the other stream, such as Cargo's `Running`, can still stand before
+    /// `test ` on a line. The reader takes `test <name> ... ` anywhere in a line.
     fn parse(text: &str) -> Self {
         let mut tests = BTreeMap::new();
         let mut prints_tests = false;
         for line in text.lines() {
             let line = crate::mutation::test_report::strip_csi(line);
-            let Some((name, result)) = line
-                .strip_prefix("test ")
-                .and_then(|rest| rest.split_once(" ... "))
-            else {
-                continue;
-            };
-            prints_tests = true;
-            let name = name.strip_suffix(" - should panic").unwrap_or(name);
-            if !crate::test_targets::test_name(name) {
-                continue;
+            for (at, _) in line.match_indices("test ") {
+                let Some((name, result)) = line[at + "test ".len()..].split_once(" ... ") else {
+                    break;
+                };
+                prints_tests = true;
+                let name = name.strip_suffix(" - should panic").unwrap_or(name);
+                if !crate::test_targets::test_name(name) {
+                    continue;
+                }
+                let status = if result.trim_start().starts_with("ignored") {
+                    Status::Ignored
+                } else if result.trim_start().starts_with("FAILED") {
+                    continue;
+                } else {
+                    Status::Ran
+                };
+                let known = tests.entry(name.to_string()).or_insert(status);
+                *known = (*known).max(status);
             }
-            let status = if result.trim_start().starts_with("ignored") {
-                Status::Ignored
-            } else if result.trim_start().starts_with("FAILED") {
-                continue;
-            } else {
-                Status::Ran
-            };
-            let known = tests.entry(name.to_string()).or_insert(status);
-            *known = (*known).max(status);
         }
         Self {
             whole: true,
@@ -656,28 +822,110 @@ mod tests {
 
     #[test]
     fn workspace_member_needs_a_named_folder_and_no_own_workspace() {
-        let top = adlc_conformance::fixture::Scratch::temp("test-proof-members");
-        std::fs::write(
-            top.join("Cargo.toml"),
+        let root = Some(
             "[workspace]\nresolver = \"3\"\nmembers = [\n    \"crates/*\", # every crate\n    \"./tools/gen/\",\n]\nexclude = [\"crates/old\"]\n\n[workspace.package]\nmembers = [\"other\"]\n",
-        )
-        .unwrap();
+        );
         let package = "[package]\nname = \"demo\"\n";
-        assert!(workspace_member(&top, "", package));
-        assert!(workspace_member(&top, "crates/core", package));
-        assert!(workspace_member(&top, "tools/gen", package));
+        assert!(workspace_member("", package, None));
+        assert!(workspace_member("crates/core", package, root));
+        assert!(workspace_member("tools/gen", package, root));
         // An excluded folder, a folder that no entry names and a nested crate are not members.
-        assert!(!workspace_member(&top, "crates/old", package));
-        assert!(!workspace_member(&top, "other", package));
-        assert!(!workspace_member(&top, "crates/core/nested", package));
+        assert!(!workspace_member("crates/old", package, root));
+        assert!(!workspace_member("other", package, root));
+        assert!(!workspace_member("crates/core/nested", package, root));
         // A crate with its own workspace table is a workspace of its own.
         assert!(!workspace_member(
-            &top,
             "crates/core",
-            "[package]\nname = \"demo\"\n\n[workspace]\n"
+            "[package]\nname = \"demo\"\n\n[workspace]\n",
+            root
         ));
-        std::fs::write(top.join("Cargo.toml"), "[package]\nname = \"root\"\n").unwrap();
-        assert!(!workspace_member(&top, "crates/core", package));
+        assert!(!workspace_member(
+            "crates/core",
+            package,
+            Some("[package]\nname = \"root\"\n")
+        ));
+        assert!(!workspace_member("crates/core", package, None));
+    }
+
+    #[test]
+    fn config_sets_reads_quiet_output_and_target_runners() {
+        for text in [
+            "[term]\nquiet = true\n",
+            "[term]\ncolor = \"auto\"\nquiet=true # less output\n",
+            "term.quiet = true\n",
+            "term = { quiet = true }\n",
+            "[target.x86_64-unknown-linux-gnu]\nrunner = \"qemu\"\n",
+            "[target.'cfg(target_os = \"linux\")']\nrunner = [\"run\", \"it\"]\n",
+            "target.x86_64-unknown-linux-gnu.runner = \"qemu\"\n",
+            "[target]\nx86_64-unknown-linux-gnu = { runner = \"qemu\" }\n",
+            "include = [\"more.toml\"]\n",
+        ] {
+            assert!(config_sets(text), "{text}");
+        }
+        for text in [
+            "",
+            "[term]\nquiet = false\n",
+            "[term]\n# quiet = true\ncolor = \"auto\"\n",
+            "[build]\nquiet = true\n",
+            "[target.'cfg(target_os = \"linux\")']\nrustflags = [\"-C\", \"split-debuginfo=unpacked\"]\n",
+            "[alias]\nrunner = \"run\"\n",
+            "[env]\ninclude = \"x\"\n",
+        ] {
+            assert!(!config_sets(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn environment_sets_reads_the_variables_that_cargo_reads() {
+        let vars = |pairs: &[(&str, &str)]| {
+            environment_sets(
+                pairs
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), value.to_string())),
+            )
+        };
+        assert!(vars(&[("CARGO_TERM_QUIET", "true")]));
+        assert!(vars(&[(
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER",
+            "qemu"
+        )]));
+        assert!(!vars(&[]));
+        assert!(!vars(&[
+            ("CARGO_TERM_QUIET", "false"),
+            ("CARGO_TERM_COLOR", "always"),
+            ("CARGO_TARGET_DIR", "target"),
+            ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", "cc"),
+        ]));
+    }
+
+    #[test]
+    fn ambient_reads_the_config_files_outside_the_repository() {
+        let outside = adlc_conformance::fixture::Scratch::temp("test-proof-ambient");
+        let top = outside.join("repo");
+        std::fs::create_dir_all(top.join(".cargo")).unwrap();
+        // A file inside the repository is not ambient: the change can write it.
+        std::fs::write(top.join(".cargo/config.toml"), "[term]\nquiet = true\n").unwrap();
+        let ambient = |files: Vec<PathBuf>| Ambient {
+            environment: false,
+            files,
+        };
+        let read = Ambient::read(&top);
+        assert!(!read.files.iter().any(|file| file.starts_with(&top)));
+        let parent = outside.join(".cargo/config.toml");
+        assert!(read.files.contains(&parent));
+        assert!(!ambient(vec![parent.clone()]).set());
+        std::fs::create_dir_all(parent.parent().unwrap()).unwrap();
+        std::fs::write(&parent, "[target.'cfg(unix)']\nrunner = \"run\"\n").unwrap();
+        assert!(ambient(vec![parent.clone()]).set());
+        std::fs::write(&parent, "[build]\njobs = 2\n").unwrap();
+        assert!(!ambient(vec![parent]).set());
+        assert!(
+            Ambient {
+                environment: true,
+                files: Vec::new()
+            }
+            .set()
+        );
     }
 
     #[test]
@@ -693,6 +941,13 @@ mod tests {
         assert_eq!(log.tests.get("busy"), Some(&Status::Ran));
         assert_eq!(log.tests.get("broken"), None);
         assert_eq!(log.tests.len(), 5);
+        // Words of the other stream can stand before a result line.
+        let mixed = Log::parse(
+            "     Runningtest zero_weight_is_free ... ok\n tests/free.rs (target/debug/deps/free-0)\n     Running unittests src/lib.rs test in_words ... ignored\n",
+        );
+        assert_eq!(mixed.tests.get("zero_weight_is_free"), Some(&Status::Ran));
+        assert_eq!(mixed.tests.get("in_words"), Some(&Status::Ignored));
+        assert_eq!(mixed.tests.len(), 2);
         let quiet = Log::parse("running 2 tests\n..\ntest result: ok. 2 passed\n");
         assert!(!quiet.prints_tests);
         // A pass in one target wins over an ignored test of the same name in another.
