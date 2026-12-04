@@ -147,3 +147,37 @@ fn added_edited_deleted_untracked_and_zero_count_hunks() {
             .is_empty()
     );
 }
+
+/// Only the hunk headers are read, so a changed line may hold any bytes.
+#[test]
+fn a_changed_line_that_is_not_utf8_still_reports_its_number() {
+    let top = support::scratch("changed-not-utf8");
+    std::fs::create_dir_all(top.join("assets")).unwrap();
+    std::fs::write(top.join("assets/logo.bin"), b"one\n\xff\xfe old\nthree\n").unwrap();
+    std::fs::write(top.join("notes.txt"), b"caf\xe9\nplain\n").unwrap();
+    support::commit(&top);
+    let base = git(&top, &["rev-parse", "HEAD"]);
+    std::fs::write(
+        top.join("assets/logo.bin"),
+        b"one\n\xff\xfe new\x00\nthree\n",
+    )
+    .unwrap();
+    std::fs::write(top.join("notes.txt"), b"caf\xe9s\nplain\n").unwrap();
+    std::fs::write(top.join("assets/added.bin"), b"\x89\xff\n\x00\xfe\n").unwrap();
+    git(&top, &["add", "assets/added.bin"]);
+    for (path, lines) in [
+        ("assets/logo.bin", vec![2usize]),
+        ("notes.txt", vec![1]),
+        ("assets/added.bin", vec![1, 2]),
+    ] {
+        assert_eq!(
+            changes::changed_lines(&top, &base, path)
+                .unwrap()
+                .unwrap()
+                .into_iter()
+                .collect::<Vec<_>>(),
+            lines,
+            "{path}"
+        );
+    }
+}
