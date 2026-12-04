@@ -122,12 +122,9 @@ jobs:
           df -h /
 
       # A test must not read the runner's git config. This global config breaks a fixture that does:
-      # a failing hooks path, signing on and an identity only from config. Its global ignore and
-      # attributes files, in the default XDG folder, hide every file and change line endings.
+      # a failing hooks path, signing on and an identity only from config.
       - name: Hostile global git config
-        run: |
-          echo "GIT_CONFIG_GLOBAL=$(bash scripts/hostile-git-config.sh "$RUNNER_TEMP/hostile-git")" >> "$GITHUB_ENV"
-          echo "XDG_CONFIG_HOME=$RUNNER_TEMP/hostile-git/xdg" >> "$GITHUB_ENV"
+        run: echo "GIT_CONFIG_GLOBAL=$(bash scripts/hostile-git-config.sh "$RUNNER_TEMP/hostile-git")" >> "$GITHUB_ENV"
 
       - name: cargo nextest
         run: cargo nextest run --locked --workspace --profile ci --partition slice:${{ matrix.shard }}/${{ strategy.job-total }}

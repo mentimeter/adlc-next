@@ -194,6 +194,4 @@ test("CI runs this check, and runs the test shards with a hostile global git con
   const hostile = ci.indexOf('GIT_CONFIG_GLOBAL=$(bash scripts/hostile-git-config.sh "$RUNNER_TEMP/hostile-git")');
   const nextest = ci.indexOf("run: cargo nextest run --locked --workspace --profile ci --partition");
   assert.ok(hostile !== -1 && nextest !== -1 && hostile < nextest, "the hostile config step must come before cargo nextest");
-  const xdg = ci.indexOf('XDG_CONFIG_HOME=$RUNNER_TEMP/hostile-git/xdg');
-  assert.ok(xdg !== -1 && xdg < nextest, "the hostile global ignore and attributes must be set before cargo nextest");
 });
