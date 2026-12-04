@@ -18,12 +18,28 @@ pub(crate) fn for_run(
 ) -> Result<Settings, Refusal> {
     crate::eval::check_process(mode, repo, st)?;
     if !st.eval {
-        return load_for_approval(&repo.top);
+        return for_person(repo, st);
     }
     Ok(Settings {
         signer: mode.expect("checked process").signer(repo)?,
         domain: None,
+        delegated_signers: None,
     })
+}
+/// The settings that sign a statement of a real run. A run that holds a run key signs
+/// with it in place of the git signer (contract §9.3, "Delegated run signers").
+pub(crate) fn for_person(
+    repo: &crate::git::Repo,
+    st: &crate::state::RunState,
+) -> Result<Settings, Refusal> {
+    let mut settings = load_for_approval(&repo.top)?;
+    if !st.eval
+        && matches!(settings.signer, Signer::Git)
+        && let Some(signer) = crate::run_signer::signer(repo, &st.run)
+    {
+        settings.signer = signer;
+    }
+    Ok(settings)
 }
 fn load_config(top: &Path, allow_unparsable: bool) -> Result<Settings, Refusal> {
     let text = match std::fs::read_to_string(top.join(".adlc/config.json")) {
@@ -44,6 +60,7 @@ fn load_config(top: &Path, allow_unparsable: bool) -> Result<Settings, Refusal> 
         return Ok(Settings {
             signer: Signer::Git,
             domain: None,
+            delegated_signers: None,
         });
     }
     adlc_evidence::signing_settings(&text)

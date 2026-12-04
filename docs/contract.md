@@ -674,6 +674,17 @@ cannot write it, and the builder adds it at `build`. A new test that needs new d
 id, so the test fails at `test-first` while the data is missing. The guard's denial of a write outside the test
 globs at `test-first` says so.
 
+A test can also need a file that is not a test and not test data. Examples are a schema, a protected data file and
+support code. Such a file lands at `build`:
+
+- The planner lists the file under `### Changes`, with the shape that the tests expect. The planner brief says so.
+- `test-first` does not write the file. The builder writes the tests and the test data in the planned shape, and they
+  fail until `build` adds the file. The `test-first` brief says so.
+- `test-first` refuses a change to such a file with `code-changed`, and freezes nothing. The next action says to
+  restore the file and that the change lands at `build`. The guard's denial says the same.
+- No approval lets `test-first` write such a file. When the planned shape is wrong, the builder reports the frozen
+  test at `build` ("A frozen test is wrong").
+
 #### Test data files
 
 **Test data** is a data file that tests read, such as a conformance vector. The repository config lists its globs in
@@ -713,8 +724,9 @@ A path that a glob matches is test data only when each of these is also true:
   base config (§5, §12).
 
 `test-first` and `base-proof` refuse a changed path that a glob matches but that is not test data, with the cause
-`code-changed`. The [test data vectors](../conformance/vectors/test-first/test-data.jsonl) pin which globs and paths
-pass.
+`code-changed`. At `test-first`, the next action also says that the change lands at `build` ("New test files"). The
+[test data vectors](../conformance/vectors/test-first/test-data.jsonl) pin which globs and paths pass. Their `atBuild`
+paths pin the paths that a glob matches and that `test-first` refuses.
 
 For example, this repository lists `conformance/vectors/**/*.jsonl`. A test that pins new vectors then writes them
 with the test at `test-first`.
@@ -3586,8 +3598,10 @@ compares `git config user.email` with the domain, as the gate does. A mismatch o
 
 - In a Claude Code cloud session (§8, "The `adlc_next` MCP tool"), the line is a `git-signing: note:` line. It names
   the email and the domain. It says that the gate records plan approvals through the prompt there as evidence-only
-  (§9.3) until a trusted cloud signer exists. It names `adlc-next approve --remote` (§7.2, "Remote decisions") on the
-  owner's own machine, with a key in `humanGates.grantKeys`, as the route to a certified approval. It has no `Fix:`.
+  (§9.3). It names `adlc-next approve --remote` (§7.2, "Remote decisions") on the
+  owner's own machine, with a key in `humanGates.grantKeys`, as the route to a certified approval. It says that
+  this approval also delegates the run's signer where the default branch allows `signing.delegatedSigners` (§9.3,
+  "Delegated run signers"). It has no `Fix:`.
 - Doctor prints no line when signing is `unsigned`, when no domain is set, or when the config cannot be read.
 - The line does not fail doctor. `git-signing: ok` keeps its meaning: git has a signing key.
 
@@ -5539,7 +5553,11 @@ release of the core on the machine that holds the run. The agent's core reads it
    when it records it (§9.3). The decision signs these signals, and the approval covers no other. Characters that a terminal can hide or that reorder text show as escapes:
    controls, format and bidirectional characters, invisible fillers, variation selectors, tag characters and private
    use characters.
-4. It asks the owner to type `approve`.
+4. It reads the run's signer key from origin, when origin's default branch allows delegated run signers (§9.3,
+   "Delegated run signers"). It then shows the key. It says that the approval delegates the run's signer for seven
+   days, that the key is on the agent's machine, and that the key proves no person. A signer ref that is not valid
+   refuses. Without a signer ref, the approval delegates nothing.
+5. It asks the owner to type `approve`.
 
 `stop --remote` and `archive --remote` show the run, the repository and what the decision does. They ask the owner
 to type `stop` or `archive`.
@@ -5593,7 +5611,8 @@ cannot compute the SHA-256 of the agent's build.
 After the owner types the word, the command:
 
 - writes the decision file, with `issued` now and `expires` 24 hours later, or one hour later for `update-core`, and
-  a new random `nonce`;
+  a new random `nonce`. An approval that delegates the run's signer also has `signer` and `signerExpires`, seven days
+  after `issued`;
 - signs it with `ssh-keygen -Y sign -n adlc-next-remote`;
 - writes a commit with no parent whose tree holds only `decision.json` and `decision.json.sig`;
 - names it `refs/adlc/remote/<id>/<name>`, where `<name>` is the UTC issue time `YYYYMMDDTHHMMSSZ`, `-` and the
@@ -6499,6 +6518,7 @@ another machine"). An owner key signs it. The agent's core checks it against the
 | `question` | For `approve`, `approval-` and digits 8 to 19 of `plan`: the approval question of that plan. For `reopen`, `reopen-` and the first 12 hex digits of `commit`: the reopen question of that certificate. For `answer`, the handover question id: `handover-` and 1 to 64 lowercase letters, digits and hyphens. Otherwise the action |
 | `plan`, `checks` | For `approve` only, both required: the covered digest (`Covered::hash`, schema 3) and the checks digest (§9.3) |
 | `signals` | For `approve` only: the gated signals (§7.1) that the approval covers, a list of distinct ids, which may be empty. `approve --remote` always writes it. An approval without it covers no gated signal |
+| `signer`, `signerExpires` | For `approve` only, optional, both or neither. `signer` is the run's signer key that the owner delegates (§9.3, "Delegated run signers"): `ssh-ed25519`, one space and the 68 base64 characters of the key, with no comment. `signerExpires` is the UTC time before which a statement that the key signs can certify. It is after `issued` and at most seven days later |
 | `commit` | For `reopen` only, required: the certified commit, 40 or 64 lowercase hex digits |
 | `round` | For `reopen` only, required: the feedback round that the decision opens, a whole number from 1 to 20 |
 | `items` | For `reopen` only, required: 1 to 20 distinct feedback item ids (§6), such as `review-comment-61` |
@@ -6547,6 +6567,9 @@ decision were there, and the next call tries again.
    plan in the working tree. Each gated signal that the approval statement would record is in `signals`. Otherwise
    the decision refuses `remote-signals`, and the agent calls `done` so that the ticket records the run's signals
    before the owner signs again.
+   After the other checks, a `signer` must be the public half of this run's signer key (§9.3, "Delegated run
+   signers"). A run without a run key accepts no `signer`. Otherwise the core refuses `remote-signer` and signs
+   nothing.
 8. For `reopen`: `commit` is the subject of the certificate at the tip of the run's chain, `round` is the number of
    the chain's `feedback-round` statements plus one, and `question` is the reopen question of that commit. A chain
    that does not end with a certificate binds no reopen.
@@ -6635,7 +6658,8 @@ The refusal codes are the codes of the
 [remote decision vectors](../conformance/vectors/signing/remote-decision.jsonl): `remote-invalid`, `remote-key`,
 `remote-repository`, `remote-run`, `remote-action`, `remote-question`, `remote-plan`, `remote-checks`,
 `remote-signals`, `remote-commit`, `remote-round`, `remote-item`, `remote-generation`, `remote-answer`, `remote-target`,
-`remote-binary`, `remote-expired`, `remote-not-yet` and `remote-used`. `remote-signals` means that the approval
+`remote-binary`, `remote-expired`, `remote-not-yet` and `remote-used`. The core also refuses `remote-signer`, for an
+approval that delegates a key other than the run's signer key. `remote-signals` means that the approval
 would cover a gated signal that the decision does not list. `remote-target` means that an update-core is
 for another kind of machine, or for a machine whose target the check does not know. `remote-binary` means that the
 release's executable on this machine does not have the signed SHA-256. `remote-generation` means that the decision is for another instance of the
@@ -7515,6 +7539,11 @@ A **step packet** is the answer to `start`, `next` and a successful `done`:
 `waitingFor` is `agent`, `owner`, `ci` or `engineer`. A reply may also say `subagent`. The core does not save this
 value in run state.
 
+`mayWrite` lists the paths that the agent may write whole. At `test-first`, a packet can also hold
+`mayWriteTestModules`. It lists each file that holds an [inline test module](#inline-test-modules). In such a file only
+the test modules may change, and `done` refuses any other change. The packet has the field only when the list is not
+empty, and its instruction then says the same.
+
 #### Packet field: `dispatch`
 
 `dispatch`, when present, keeps the workflow `role` and `gatewayModel` apart from the harness-ready `model` and
@@ -7815,6 +7844,8 @@ origin.
   its branch. It also holds `branchPushed` and `text`.
 - Before the packet is built, the core pushes the run branch to the plan commit, fast-forward only, as team review
   does (§9.3, "The run branch"). `branchPushed` says whether the push succeeded.
+- A run that holds a run key adds `signer`, its public key, after the core pushed the run's signer ref (§9.3,
+  "Delegated run signers").
 - The instruction ends with `text`. It tells the agent to give the owner the commands word for word, to use them from
   the owner's own clone, and to call `next` after the owner signs. When the push failed, it says why and asks the agent
   to push the branch first.
@@ -12550,6 +12581,7 @@ The core keeps one set of refs per ticket.
 | `refs/adlc/evidence/<shard>/<ticket id>` | Raw evidence as content-addressed files |
 | `refs/adlc/runs/<ticket id>` | Not built yet. The state of a run in progress, for resuming on another machine |
 | `refs/adlc/remote/<ticket id>/<name>` | One remote decision of the owner (§7.2, "Remote decisions") |
+| `refs/adlc/signer/<ticket id>` | The public half of the run's signer key (§9.3, "Delegated run signers") |
 
 `<shard>` is the first two hex characters of the SHA-256 of the ticket id. A normal clone downloads none of these refs.
 
@@ -13191,6 +13223,68 @@ committer email is in the organisation's email domain. The project stores no key
 - The outcomes are `certified`, `evidence-only`, `unsigned` and `eval` (§7.5).
 - Unsigned mode is available and always reported. An unsigned chain needs no host token.
 - Every statement must be certified to certify a chain. A mixed chain is evidence only.
+
+#### Delegated run signers
+
+An agent's machine, such as a cloud container, often has no signer of the allowed domain. Its statements are then
+evidence only. A **delegated run signer** is one key that the owner accepts for one run, for a limited time. It is
+off by default (`signing.delegatedSigners`, §12).
+
+**The run key.** The core makes one Ed25519 SSH key pair for a run, with no passphrase and no comment, as
+`signer-key` in the run folder (§12, "Where run state lives"). It makes the key when it builds `approveElsewhere`
+(§7.2) and all of these hold:
+
+- The run is real, not eval, and has no statement yet.
+- The run base allows delegated run signers, and its signing mode is `git` with a `signing.emailDomain`. The core
+  reads these from the run base commit, never from the working tree.
+- Git's committer email is outside that domain. So the host and the domain rule cannot certify the run's statements.
+
+A run that holds a run key signs every statement with it, in place of the git signer. Such a statement commit
+carries `Adlc-Signer: run-key`. The committer email only chooses the key that signs. It proves nothing.
+
+**Publication.** The core then writes a commit with no parent whose tree holds only `signer.pub`: `ssh-ed25519`, one
+space, the key's 68 base64 characters and one newline.
+
+- `refs/adlc/signer/<ticket id>` names it. The core pushes that ref to origin, or to the branch mirror (§9.1) when
+  origin refuses `refs/adlc/*`.
+- `approveElsewhere` then has `signer`, the public key, and its text says that the owner's approval also names the
+  key. When the push fails, the text says why, and the approval delegates nothing.
+- The owner's command does not change: `adlc-next approve --remote BRANCH --run ID`.
+
+**The delegation.** `approve --remote` reads the signer ref from origin (§7.1). The approval decision then names the
+key as `signer`, with `signerExpires` (§7.2, "Remote decisions").
+
+- One owner signature covers the repository, the run, the plan, the checks, the key and its expiry.
+- The agent's core applies such an approval only when `signer` is its run's key. Otherwise it refuses
+  `remote-signer`.
+- The gate decides what the key certifies (§10, "Delegated run signers").
+
+**Known limits.** The owner opts in knowingly.
+
+- A delegation makes the owner who signed it responsible for the run's statements. It does not prove that the core
+  ran the checks. A signer on a developer's machine has the same limit.
+- The run key is on the agent's machine. A process there can read it. It can then sign statements of this run until
+  the delegation expires.
+- The key proves no person. A person's decision under it counts only with the owner's own signed remote decision.
+- Whoever can push the run's signer ref before the owner signs chooses the key that the owner delegates.
+  `approve --remote` shows the key, and the agent's core refuses a key that is not its own.
+- A certified chain needs an owner key in `humanGates.grantKeys` that is not on the agent's machine. An owner without
+  such a key has no certified route.
+- A run whose plan the express lane or the human gate policy approves has no remote approval. So it has no
+  delegation.
+- A run whose harness offers a chat approval or the approval prompt gets no `approveElsewhere` (§7.2). So it makes
+  no run key.
+- The gate checks the expiry against its own clock, not only against the statement times that the run writes
+  (§10, "Delegated run signers"). So from the expiry on, every statement that only the delegated key certifies is
+  evidence only, whatever its time. This includes a pull request that is still open then, and a feedback round that
+  starts later. The run then needs a new remote plan approval.
+- The opt-in and the owner keys come from the trusted base. So a delegation is only as strong as the protection
+  of the default branch: whoever can change that branch can change both.
+
+The [remote decision tests](../crates/adlc-core/tests/remote_decision.rs)
+`the_owners_remote_approval_delegates_the_run_signer_where_the_base_allows_it` and
+`without_the_opt_in_no_run_key_exists_and_the_approval_delegates_nothing` cover the run key, its publication and
+the delegation.
 
 #### Actors and approvals
 
@@ -13997,13 +14091,54 @@ finding names the statement and `humanGates.promptApproval`.
   own identity outside that domain, so a prompt approval, like the run's other statements there, is evidence-only.
   The gate cannot tell a prompt approval that the core wrote from a commit with the same trailers that something else
   in the container signed, because the binding of §8 lives only in the run's state folder. So no setting trusts the
-  container's signer for prompt approvals.
+  container's signer for prompt approvals. A delegated run signer does not change this (see "Delegated run
+  signers").
 - The source is a record of how the core signed, not a proof of a person. A process in the agent's container that the
   guard does not see, such as one left running from an earlier step, can run the hooks with a forged input and get a
   `prompt` approval (§8, "Plan approval through the prompt"). Under Claude Code, the agent has no other way to sign a
   plan approval, so the opt-in gives that process a route. Allow prompt approvals only where that risk is acceptable.
 - The [gate test](../crates/adlc-gate/tests/gate.rs)
   `a_prompt_approval_holds_only_where_the_trusted_base_allows_it_contract` covers these rules.
+
+#### Delegated run signers
+
+A delegated run signer (§9.3) is a key that the owner's remote plan approval names. The gate uses a delegation only
+when all of these hold:
+
+- The trusted base allows delegated run signers: one of its files sets `signing.delegatedSigners` to `allowed`, and
+  no file sets `off` (§12).
+- The plan approval that names the key is a remote approval that holds (see "Remote approvals").
+- Its decision has `signer` and `signerExpires`.
+
+The gate first judges each statement by the host and the domain rule (§9.3). A delegation can change only the
+outcomes `signature-not-verified` and `identity-not-allowed`. For such a statement, the gate checks the commit's SSH
+signature against each delegated key, without the host. When one key verifies, these rules apply in order:
+
+1. A statement with the actor `person` must be a `plan-approval` or a `feedback-round` whose source is `remote`.
+   Any other one, such as a waiver or a prompt approval, is `evidence-only` with `delegated-signer-person`. The gate
+   checks the remote decision itself (see "Remote approvals" and "Remote reopens").
+2. A `plan-approval` must have the actor `person`. One with the actor `express` or `policy` is `evidence-only` with
+   `delegated-signer-approval`.
+3. The gate's own clock must be before `signerExpires`, and so must the statement's `time`, a UTC time. Otherwise
+   the statement is `evidence-only` with `delegated-signer-expired`. The run writes the statement's time, so a
+   statement with an earlier time does not outlive the delegation. The run then needs a new remote plan approval.
+4. Any other statement is `certified`.
+
+- So the key never stands for a person. Under it, a plan is approved only by the owner's signed remote decision.
+- A statement that no delegated key signed keeps its outcome. So do an unsigned statement, an eval statement and
+  an approval that §9.3 refuses.
+- Without the opt-in, the gate ignores `signer` and `signerExpires`. The chain is judged as before.
+- A delegation covers only the run of its decision: the remote approval binds the repository and the run.
+- A terminal grant (§12, "Run grants") is not a statement. The gate judges its commit by the host and the domain
+  only.
+- The status comment has one line for each delegation that certified a statement:
+  ``Signed by a delegated run signer: <n> statements under the owner's remote decision `<id>`. The key proves no person.``
+
+The [delegated signer vectors](../conformance/vectors/signing/delegated-signer.jsonl) pin the table. The
+[gate tests](../crates/adlc-gate/tests/gate.rs)
+`a_cloud_chain_under_an_owner_delegated_run_signer_certifies_contract` and
+`a_cloud_chain_without_a_holding_delegation_stays_evidence_only_contract` cover a certified chain and the chains
+that stay evidence only.
 
 #### Remote reopens
 
@@ -14566,6 +14701,8 @@ At `test-first`:
 - Besides `testFiles`, the edit guard lets `test-first` write each file that a rule covers and that holds a test
   module on disk. A file without a test module stays closed to `test-first`, as before. So a file cannot gain its
   first test module at `test-first`; put that test in a file that `testFiles` match.
+- The step packet lists these files in `mayWriteTestModules`, not in `mayWrite` (§7.2, "Step packet"). So the write
+  list offers no file that `done` then refuses as a whole.
 - The core compares each changed file that a rule covers at the comparison base and on disk. The comparison base is
   the run base, or the commit that `minimal` recorded ([`test-first` after `minimal`](#test-first-after-minimal)).
   A missing file has no modules and no tokens.
@@ -14576,6 +14713,8 @@ At `test-first`:
 - Otherwise the core compares the tokens outside the spans. Whitespace between tokens does not count. Comments,
   including doc comments, and string text are tokens. When the tokens differ, `test-first` refuses with
   `code-changed`. So adding `#[cfg(test)]` to a code module, or removing it from a test module, is a code change.
+  The next action says that the code change lands at `build` (§4, "New test files"). This also holds for a schema
+  or support code that sits beside the test module and that the new tests need.
 - When only the spans changed, the file counts as a test file. The format checks, static checks and lint run on it as
   on other changed tests.
 
@@ -16346,7 +16485,7 @@ Examples for each level:
 - Organisation: gate mode, signing, signal paths, locked rule packs. Not built yet: release channel, models per role, allowed models,
   consent guard, spend limit, locked signals.
 - Repository: test commands, signal paths, review rounds, gate mode,
-  `signing: { mode: "git" | "unsigned", emailDomain }`.
+  `signing: { mode: "git" | "unsigned", emailDomain, delegatedSigners }`.
 - Personal: the personal keys below.
 
 #### Personal settings
@@ -16686,6 +16825,14 @@ When `.adlc/config.json` cannot be parsed as JSON:
 
 A file that parses with an invalid `signing` section is refused.
 
+`signing.delegatedSigners` is `off` or `allowed`. The default is `off`.
+
+- `allowed` lets the owner's remote plan approval delegate a run's signer key (§9.3, "Delegated run signers"; §10,
+  "Delegated run signers").
+- It holds only when the repository config or the organisation policy sets `allowed` and neither sets `off`. So
+  the organisation policy can forbid it.
+- The gate and the core read it from the trusted base, never from a pull request's own config.
+
 #### Models
 
 The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`, `second-opinion`, `premortem`,
@@ -16720,6 +16867,8 @@ config (§7.5). No repository strength or effort override applies to it.
   answer can answer (§7.2, "Remote decisions").
 - `remote-update.json` in the same folder holds the `issued` time of the last update-core decision that the run
   applied (§7.2, "Remote decisions").
+- `signer-key` and `signer-key.pub` in the same folder are the run key of a delegated run signer (§9.3, "Delegated
+  run signers").
 - The log holds every request and its answer.
   - This includes a request that the core refuses after it finds the run and before it saves the state. The core
     logs that refusal and does not save the state.

@@ -463,7 +463,7 @@ pub fn signing_email_line(
     (!ok).then(|| {
         if cloud {
             format!(
-                "git-signing: note: {what}. In a cloud session, the gate records plan approvals through the prompt as evidence-only until a trusted cloud signer exists. For a certified approval, run adlc-next approve --remote <run branch> --run <id> on your own machine, with a key that humanGates.grantKeys lists"
+                "git-signing: note: {what}. In a cloud session, the gate records plan approvals through the prompt as evidence-only. For a certified approval, run adlc-next approve --remote <run branch> --run <id> on your own machine, with a key that humanGates.grantKeys lists. Where the default branch allows signing.delegatedSigners, that approval also lets the run's signer key certify the run's statements"
             )
         } else {
             format!(
