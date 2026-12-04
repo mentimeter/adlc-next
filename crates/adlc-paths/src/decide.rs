@@ -603,7 +603,7 @@ fn start_up_variable_denial(
         return None;
     }
     let command = args.get("command").and_then(Value::as_str)?;
-    let (name, family) = shell::start_up_assignment(command)?;
+    let (name, family) = shell::start_up_setting(command)?;
     let configured = root_workdir(&ctx.root, args)
         && shell::simple_runner(command)
             .is_some_and(|runner| listed.iter().any(|entry| entry.matches(ctx, &runner)));

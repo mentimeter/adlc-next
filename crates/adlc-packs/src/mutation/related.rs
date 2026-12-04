@@ -240,6 +240,10 @@ pub(crate) struct Planned {
     pub recheck: Option<(Vec<String>, manifest::RecheckForm)>,
     /// The commands that find the tested packages that depend on this file's package.
     pub dependents: Option<DependentsPlan>,
+    /// The kept options at the end of the related command, which stay last.
+    pub keep: Vec<String>,
+    /// How to measure which test units run a line, when the form says how.
+    pub coverage: Option<manifest::Coverage>,
 }
 
 /// The commands that list the tested packages and the dependents of one package, and the
@@ -370,6 +374,8 @@ pub(crate) fn planned(
                     same_build,
                     recheck: rule.recheck.clone().map(|form| (prefix.clone(), form)),
                     dependents,
+                    keep,
+                    coverage: rule.coverage.clone(),
                 },
             ))
         })
@@ -391,6 +397,9 @@ pub(crate) fn passed(record: &Value, key: &str, command: &str) -> bool {
 pub(crate) fn verified_kill(result: &Value, mutant: &Value) -> bool {
     if mutant["tests"] == "recheck" && mutant["outcome"] == "killed" && mutant["carried"] != true {
         return super::incremental::verified_recheck(result, mutant);
+    }
+    if mutant["tests"] == "covering" && mutant["outcome"] == "killed" && mutant["carried"] != true {
+        return super::coverage::verified(result, mutant);
     }
     // A carried kill was established under its source key, not this one.
     mutant["outcome"] != "killed"
@@ -524,6 +533,7 @@ fn with_dependents(
 }
 
 /// The related command for each file whose related baseline passed.
+#[cfg(test)]
 pub(crate) fn prepare(
     top: &Path,
     packs: &[Pack],
@@ -548,7 +558,13 @@ pub(crate) fn prepare_plans(
     mut verify: impl FnMut() -> Result<(), PackError>,
 ) -> Result<Prepared, PackError> {
     let mut outputs = BTreeMap::new();
-    let candidates: BTreeMap<_, _> = planned(top, packs, selected, mutants)
+    let planned = planned(top, packs, selected, mutants);
+    // A file keeps its coverage form also when its mutants run the selected command.
+    let coverage = planned
+        .iter()
+        .filter_map(|(file, plan)| Some((file.clone(), plan.coverage.clone()?)))
+        .collect();
+    let candidates: BTreeMap<_, _> = planned
         .into_iter()
         .filter_map(|(file, plan)| {
             with_dependents(top, &plan, deadline, &mut outputs).map(|plan| (file, plan))
@@ -627,6 +643,7 @@ pub(crate) fn prepare_plans(
     Ok(Prepared {
         related,
         plans: candidates,
+        coverage,
     })
 }
 
@@ -634,4 +651,6 @@ pub(crate) fn prepare_plans(
 pub(crate) struct Prepared {
     pub related: BTreeMap<String, String>,
     pub plans: BTreeMap<String, Planned>,
+    /// The coverage form of each file whose pack has one for the selected command.
+    pub coverage: BTreeMap<String, manifest::Coverage>,
 }

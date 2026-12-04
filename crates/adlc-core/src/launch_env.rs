@@ -31,6 +31,7 @@ pub const VARIABLES: &[&str] = &[
     "ADLC_NEXT_EVAL",
     crate::claude_code::SESSION_ENV,
     crate::claude_code::HARNESS_ENV,
+    crate::claude_code::PROJECT_ENV,
     "ADLC_CURL",
     "ADLC_AI_GATEWAY_URL",
     "AI_GATEWAY_API_KEY",

@@ -378,8 +378,10 @@ fn run_inner(
         let syntax_check = runner.take_syntax_check();
         let stopped_at = runner.take_stopped_at();
         let decided_by = runner.take_command();
+        let subset = runner.take_subset();
         restore.restore()?;
         let ran = ran?;
+        runner.after_restore(deadline)?;
         let cut = ran == RunResult::Cut || (ran == RunResult::TimedOut && allowed < timeout);
         if !cut {
             if let Some((command, tests)) = decided_by {
@@ -388,6 +390,7 @@ fn run_inner(
             }
             mutant.killing_file = killing_file.filter(|_| ran == RunResult::Failed);
             mutant.stopped_at = stopped_at.filter(|_| ran == RunResult::Failed);
+            mutant.subset = subset;
             mutant.syntax_check = Some(syntax_check.unwrap_or_else(SyntaxCheck::not_run));
             mutant.outcome = match ran {
                 RunResult::Passed => "survived",

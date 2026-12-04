@@ -2922,13 +2922,147 @@ The core saves the related baselines with `baselineMs` under the cache key. A fo
 
 This can add survivors. A kill needs a related command that passed on the unmutated tree, and its same-build checks.
 
-Each attempted mutant records `tests` (`related`, `selected` or `recheck`) and the command that decided its outcome.
+Each attempted mutant records `tests` (`related`, `selected`, `recheck` or `covering`) and the command that decided
+its outcome.
 
 The Rust checks are in [`mutation_related.rs`](../crates/adlc-packs/tests/mutation_related.rs), with
 `rust_related_scoped_command_runs_only_the_mutated_crate`,
 `rust_related_adds_only_the_tested_crates_that_depend_on_the_mutated_crate` and
 `rust_related_falls_back_on_a_word_the_options_do_not_name`, and in
 [`mutation_related_unit.rs`](../crates/adlc-packs/tests/support/mutation_related_unit.rs).
+
+#### Mutation: covering tests
+
+A mutant can first run only the test units that run its line. A pack turns this on with `coverage` in a related form.
+The Rust pack does. Its unit is a test target: the unit tests of a package, or one file in its `tests` folder.
+
+The **full command** of a mutant is the command that it runs without coverage. That is the related command when its
+baseline passed. Otherwise it is the selected command. The selected command has covering tests only when the pack's
+related form matches it, so only words that the form's `options` name follow the runner.
+
+Coverage only chooses which tests run first. It never decides an outcome. These rules keep the verdict as strict:
+
+- The covering tests can only kill a mutant. They never make a survivor, a timeout or an unviable mutant.
+- A kill needs the evidence of "Mutation: stopping at the first failed test". The run stops at the failed-test line
+  of a test that passed in the baseline of the full command. Then that test, run alone, fails with the same line.
+- A kill also needs a proof that the test passes alone without the mutant, in the build that the mutants use. The
+  proof is the same alone command on the unmutated tree: it exits 0 and prints the passed-test line of that test. The
+  measured build is no proof.
+- The core makes a proof after the first mutant that needs it, when the source is restored. That mutant runs the full
+  command. The core keeps each proof for the call, by alone command. A test that is not proven never kills here.
+- Anything else proves nothing. This covers a pass, a timeout, a build error, a unit that no longer exists, a failed
+  test that the baseline does not name and a test that passes alone. The `syntaxCheck` never makes a kill here.
+- Then the full command runs with `min(per-mutant limit, time left)` and decides the outcome as without coverage. So a
+  mutant is `survived` only after the full command passed.
+- A mutant on a line that no measured unit runs has no covering tests. It runs the full command at once.
+- When the full command gets less than the per-mutant limit and times out, or gets no time, the mutant stays `pending`.
+
+**The command.** The covering command is the full command with the words of each covering unit added. For a related
+command, they go before its kept options. For the selected command, they go at its end. The Rust pack adds `--lib`,
+`--test <name>` or `--bin <name>`. An example is `cargo test -p base -p app --test fees --offline`.
+
+- It keeps every word of the full command. So it selects the same packages and builds with the same features as the
+  command whose baseline passed.
+- It can run a unit of the same name in another package of the full command. That test is part of the full command
+  too.
+- It leaves out tests that are no unit, such as documentation tests. Only the full command runs them.
+
+**The measurement.** Before mutants run, the core measures each full command that has a coverage form, at least 4
+pending mutants, and an estimate of at least 600 s. The estimate is the pending mutants times the baseline time of
+the full command. Below that, the measurement costs more than it saves. All of it runs on the unmutated
+tree, with the pack's `env` set:
+
+| Step | Rust command | Result |
+|---|---|---|
+| Find the programs | `rustc --print target-libdir`, then `../bin` | The folder of `llvm-profdata` and `llvm-cov` |
+| Build and list | the full command with `--no-run --message-format=json` | The units and their programs |
+| Run one unit | the full command with the unit's words | Raw profiles in the coverage folder |
+| Merge | `llvm-profdata merge -sparse -o <profile> <raw folder>` | One profile for the unit |
+| Report | `llvm-cov export -format=lcov -instr-profile <profile> -object <program>… -sources <files>` | The lines that ran |
+
+- The list is the standard output of the build. A line counts when it is a JSON object with a string `executable`,
+  `target.kind`, `target.name` and `profile.test`. With `profile.test` true, it names a unit of the first kind in
+  `target.kind`. Otherwise it names a program that the report also reads, when the pack's `objects` list its kind.
+- The core leaves out a unit whose kind the pack does not name, and a unit whose name starts with `-`.
+- A unit that fails alone, or whose merge or report fails or is cut, is recorded as not passed. What it runs is
+  unknown, and a test in it can fail without any mutant. So a measurement with such a unit chooses no tests: every
+  mutant of that full command runs the full command at once. A unit that the end of the measurement's time cuts is
+  not recorded.
+- Each unit runs alone, and the core empties the raw profile folder before it.
+- The report is in the lcov form. A `DA:<line>,<count>` line with a count above zero, after the `SF:<file>` line of
+  a mutated file, means that the unit runs that line.
+- The Rust `env` builds into a folder of its own inside the run's state, outside the checkout. So the measured build
+  never replaces the build that the mutants use. The core removes that folder when no mutant is pending.
+- The measurement may use at most half of the time left when it starts. A later call with the same key measures the
+  units that are left. Until every unit is measured, the record chooses no tests and each mutant runs its full command.
+- Below either limit, the record has the status `skipped`, with `pending`, `minimumPending`, `estimateMs` and
+  `minimumMs`. The mutants run as without coverage.
+- After the measurement, the core checks that no file changed, as for a related baseline.
+
+**When coverage cannot be measured.** The mutants of that full command run as without coverage, and the record says
+why in `note`. The step summary repeats the note. This holds when:
+
+- a coverage program is missing. The note names it and gives the pack's `fix`,
+- the build and list command fails, or does not finish in its share of the time,
+- the list or a report is cut at 8 MiB,
+- the list names no unit,
+- a mutated file is behind a symbolic link or outside the checkout.
+
+With `tools`, a program counts only as a file in the folder that the active toolchain names. A program of the same
+name on `PATH` does not count.
+
+Doctor does not look for the programs, because it never runs a pack command (§7.1, "Pack tools"). The core looks for
+them only inside a run.
+
+**The record.** `result.json` saves each measurement in `coverage`, by full command, under the cache key:
+
+| Field | Meaning |
+|---|---|
+| `status` | `measured`, `unavailable` or `skipped` |
+| `note` | Why coverage is not used. Only with `unavailable`. |
+| `complete` | False while units are left to measure |
+| `units` | For each measured unit: `select`, `passed`, `ms` and `lines`, the mutated lines that it runs, by file |
+| `keep` | The kept options of a related command. Empty for the selected command. |
+| `ms` | The time that the measurement took |
+
+Each mutant with a measurement records `subset`:
+
+| Field | Meaning |
+|---|---|
+| `units` | How many measured units run its line |
+| `command` | The covering command. Absent when no unit runs the line. |
+| `ms` | The time of the covering command, with its confirming run |
+| `killed` | True when the covering command proved the kill |
+
+A mutant that the covering tests killed records `tests: covering` and the covering command. Any other mutant records
+the full command with `tests: related` or `tests: selected`. So `subset.killed`, `tests` and the outcome show how each mutant was decided,
+and `ms` less `subset.ms` is the time of the full command.
+
+A saved kill by covering tests is reused only with its own evidence under the same key: the passing baseline of its
+full command, and a complete measurement that gives the same covering command for the mutant's file and line.
+Otherwise the mutant runs again. A new cache key, such as after a source change, starts a new measurement.
+
+The checks are:
+
+- `only_a_named_baseline_test_that_fails_again_alone_is_a_kill_by_the_covering_tests`,
+  `a_test_that_fails_alone_without_the_mutant_never_kills_by_the_covering_tests`,
+  `a_full_run_after_the_covering_tests_without_its_full_limit_stays_pending`,
+  `a_mutant_without_a_covering_unit_runs_the_full_command_at_once`,
+  `measurement_keeps_the_units_that_pass_and_the_mutated_lines_they_run`,
+  `measurement_is_cut_at_its_share_of_the_time_and_a_later_call_measures_the_rest`,
+  `mutants_that_run_the_selected_command_measure_it_and_add_the_words_at_its_end`,
+  `few_pending_mutants_measure_nothing`, `pending_full_runs_that_would_take_little_time_measure_nothing`, `missing_programs_and_failed_lists_give_a_note_and_no_covering_tests` and
+  `a_saved_kill_by_covering_tests_needs_its_measurement_and_related_baseline` in
+  [`coverage_tests.rs`](../crates/adlc-packs/src/mutation/coverage_tests.rs),
+- `rust_mutant_runs_only_the_test_targets_that_cover_its_line`,
+  `rust_mutant_that_the_covering_tests_do_not_kill_runs_the_full_command`,
+  `rust_mutant_on_a_line_that_no_unit_covers_survives_only_after_the_full_command`,
+  `rust_target_that_fails_alone_never_kills_a_mutant` and `rust_run_with_few_mutants_measures_no_coverage` in
+  [`mutation_coverage.rs`](../crates/adlc-packs/tests/mutation_coverage.rs). They use the real toolchain. On a machine
+  without the coverage programs, they check the note and that every mutant runs the full command.
+- `coverage_contract_matches_the_rust_pack`, `coverage_contract_states_each_rule_that_keeps_the_verdict` and
+  `coverage_contract_names_its_checks` in
+  [`mutation_coverage_contract.rs`](../crates/adlc-conformance/tests/mutation_coverage_contract.rs).
 
 #### Mutation: carry-over
 
@@ -3034,6 +3168,18 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 - `mutation.related[].recheck`, with `args` and an optional `project` word list. `args` contains `{file}` once, as its
   own word, for the killing file as the runner reports it. `project` contains `{project}` once, as its own word. A form
   with `package` has no `recheck`.
+- `mutation.related[].coverage`, for a form with `package` only. See "Mutation: covering tests".
+  - `env` lists `name` and `value` pairs for the build, list and unit commands. In a value, `{dir}` stands for the
+    coverage folder. The unit processes must write their raw profiles to `{dir}/raw`.
+  - `list` holds the words that make the related command build and list the units.
+  - `units` lists a `kind` and its `select` words. In `select`, `{name}` stands for the unit's name.
+  - `objects` lists the kinds of listed programs that are no unit but hold measured code.
+  - `object` holds the report words for one program, with `{object}` once.
+  - `tools` is optional, with `dir` and `relative`. `dir` is a command that prints a folder. The merge and report
+    programs must be files in `relative` under it. Without `tools`, they come from `PATH`.
+  - `merge` and `report` hold the two commands. `merge` contains `{profile}` and `{raw}` once. `report` contains
+    `{profile}`, `{objects}` and `{sources}` once. A placeholder is its own word and never the program.
+  - `fix` says how to get the programs.
 - `mutation.relatedPrefixes`. An entry can contain `{dir}` once, as a word after the first word, to bind the runner's
   folder.
 - `mutation.stopAt`, with `prefix`, `suffix`, `passed` and `alone`. `alone` contains `{test}` once, as its own word.
@@ -3152,6 +3298,16 @@ progress.
 
 #### Mutation: known limits
 
+- **Covering tests.** The measurement uses a build with coverage instrumentation, which can differ from the build
+  that the mutants use. A unit can then miss a line. A test that starts a program without its environment loses that
+  program's coverage, so its lines look uncovered. Both cost a full run, not a survivor: a kill still needs a failed
+  test in the build that the mutants use.
+- **Where covering tests save time.** They save time for a mutant that a test in few units kills. They save little
+  for a mutant that the first unit of the full command kills, because the run stops there already. A survivor costs
+  more: the covering command and then the full command.
+- **Profiles outside the coverage folder.** The pack's `env` tells each measured program where to write its raw
+  profile. A test that starts a program without that environment can leave a profile file in the checkout. The core
+  then refuses with the cause `code-changed`, as for any test command that changes files.
 - **Recheck hints.** Hints come only from the last saved result. A call cut on an intermediate key can lose older hints.
   That costs time, not a kill.
 - **Carry-over.** A new test file can change how other tests run. Examples are a global setup file that a runner's
@@ -10474,6 +10630,8 @@ later shell commands of the session.
 
 - `ADLC_NEXT_HARNESS=claude-code`, `ADLC_NEXT_SESSION=<session_id>`, and `ADLC_NEXT_HARNESS_MODEL=<model>` when the
   hook input has `model`.
+- `ADLC_NEXT_PROJECT=<folder>`, the real top-level folder of the project's Git repository, when the hook finds one.
+  The project folder is `CLAUDE_PROJECT_DIR`, or the hook's folder when that is unset.
 - With `ADLC_NEXT_HARNESS=claude-code`, the command line uses `ADLC_NEXT_SESSION` when `--session` is absent.
 - `start` then reports the Claude Code capabilities. `start` and `next` report the `harness` object.
 - Any other value of `ADLC_NEXT_HARNESS` is a usage error.
@@ -10566,13 +10724,30 @@ backslash before a line break). The words of any other program are data. So `cd`
 commit message, a pull request title, `echo` text or a search pattern passes in the project's repository. A wrapper
 that keeps the folder, such as `timeout`, `npx`, `nohup`, `time`, `command` or an assignment, passes too.
 
-This hook rule is an early second layer. The barrier is the command line check of a project verb, which reads where the
-verb runs and not the shell line. Known limit of this layer: it reads only the text of the line, so it cannot see a
-program that changes its folder in a way the line does not show. Two examples are a script file that runs `cd`, and
+This hook rule is an early second layer. The barrier is the command line check of a project verb below, which reads
+where the verb runs and not the shell line. Known limit of this layer: it reads only the text of the line, so it cannot
+see a program that changes its folder in a way the line does not show. Two examples are a script file that runs `cd`, and
 text that a program decodes and passes to a shell. This layer gives no guarantee for these forms.
 
 The `claude-code.agent-verb-in-another-repository` and `claude-code.agent-verb-line-in-another-repository`
 [vectors](../conformance/vectors/adapter/claude-code.jsonl) pin this rule.
+
+The command line also checks the folder of a **project verb** itself. The project verbs are `start`, `next`, `done`,
+`answer` and `rebase`: the agent verbs that change run state or drive the gate. The check reads where the verb runs,
+not the shell line, so the form of the line cannot move a verb out of the project's repository.
+
+- It applies only with `ADLC_NEXT_HARNESS=claude-code`. OpenCode and a person at a terminal see no change.
+- The project is the folder in `ADLC_NEXT_PROJECT`. The check compares the Git common directories of the working
+  folder and of the project, as the guard does. A subfolder and another worktree of the same repository pass.
+- A nested repository, a sibling repository and a folder in no repository are refused.
+- A missing, empty or relative `ADLC_NEXT_PROJECT`, or one in which the core cannot read a repository, is refused too.
+- The refusal has the code `project-repository` and names both repositories. The command line exits 2, and no verb
+  runs.
+- `status` and `why` only read, so they run in any folder. The MCP server runs each verb in the project folder, so the
+  check does not apply to it.
+
+The `claude-code.project-verb-in-another-repository` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins
+this rule.
 
 A subagent shares the shell environment of its parent, and `ADLC_NEXT_SESSION` names the parent. So a `Bash` call with
 `agent_id` is denied when it may run an agent verb as another session:
@@ -11359,8 +11534,8 @@ With or without an open run, the guard also denies these calls:
 - A write to the session-start record folder, by any tool. The denial says "Agents must not write the core's
   session-start records."
 - A file write that names `ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION`, `ADLC_NEXT_HARNESS`,
-  `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH`, or a route variable, in its arguments, when its target
-  is one of the files below.
+  `ADLC_NEXT_PROJECT`, `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH`, or a route variable, in its
+  arguments, when its target is one of the files below.
 - A shell command that names one of those variables in its arguments and may write one of the files below:
   - When the shell scan knows every write of the command, the command counts only when a write target is one of the
     files, names one of them, or holds `$`, `%`, `` ` `` or `~`.
@@ -12855,20 +13030,32 @@ one, also in front of a known runner or a plain call.
 | Dynamic loader | Every name that starts with `LD_` or `DYLD_`, and `GCONV_PATH`. |
 | Program search path | `PATH`. |
 | Shell start-up | `BASH_ENV`, `ENV`, `ZDOTDIR`, `SHELLOPTS`, `BASHOPTS`, `PROMPT_COMMAND`, `PS4`, and every name that starts with `BASH_FUNC_`. |
-| Interpreter and runner options | `NODE_OPTIONS`, `NODE_PATH`, `NPM_CONFIG_NODE_OPTIONS`, `NPM_CONFIG_SCRIPT_SHELL`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `PYTHONUSERBASE`, `PERLLIB`, every name that starts with `PERL5`, `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`. |
+| Interpreter and runner options | `NODE_OPTIONS`, `NODE_PATH`, `NPM_CONFIG_NODE_OPTIONS`, `NPM_CONFIG_SCRIPT_SHELL`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `PYTHONUSERBASE`, `PYTEST_PLUGINS`, `PYTEST_DISABLE_PLUGIN_AUTOLOAD`, `PERLLIB`, every name that starts with `PERL5`, `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`. |
+| Rust compiler and Cargo tools | `RUSTC`, `RUSTDOC`, `CARGO_BUILD_RUSTC`, `CARGO_BUILD_RUSTDOC`, `CARGO_HOST_LINKER`, `CARGO_HOME`, `RUSTUP_TOOLCHAIN`, `RUSTUP_HOME`, and every name that starts with `CARGO_TARGET_` and ends with `_RUNNER` or `_LINKER`. |
+| Rust flags with a linker or tool option | `RUSTFLAGS`, `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `CARGO_BUILD_RUSTDOCFLAGS`, `CARGO_HOST_RUSTFLAGS`, and every name that starts with `CARGO_TARGET_` and ends with `_RUSTFLAGS`. The value counts only when it holds `link`, `extern`, `sysroot`, `codegen-backend`, `plugin`, `runtool`, `test-builder` or `@`, or when a word of it starts with `-L` or `-l`. |
+| Go flags with a tool-exec option | `GOFLAGS`. The value counts only when it holds `exec`, `overlay` or `extld`. |
+| pytest options | `PYTEST_ADDOPTS`. The value counts unless every word of it is a known safe option: `-q`, `-qq`, `--quiet`, `-v`, `-vv`, `-vvv`, `--verbose`, `-x`, `--exitfirst`, `-s`, `-l`, `--showlocals`, `--capture=` with `no`, `sys`, `fd` or `tee-sys`, `--tb=` with `auto`, `long`, `short`, `line`, `native` or `no`, `-ra`, `-rf`, `-rfE`, `-rs`, `--no-header`, `--no-summary`, `--disable-warnings`, `--strict-markers`, `--color=` with `yes`, `no` or `auto`, `--lf`, `--last-failed`, `--ff` and `--failed-first`. |
+| C and C++ compilers | `CC`, `CXX`, `HOST_CC`, `HOST_CXX`, `TARGET_CC`, `TARGET_CXX`, and every name that starts with `CC_` or `CXX_`. |
 
-- The names match without regard to letter case.
+- The names match without regard to letter case, and a `-` in a name counts as `_`.
+- A value condition matches without regard to letter case. The words of a value are split at white space, at the
+  separator of encoded flags, and at the quotes, brackets and commas of a TOML list. A value that the shell expands,
+  or one that the line does not show, such as after `export NAME`, always counts.
 - A line sets a variable when a `NAME=value` or `NAME+=value` word sets it: in front of a command, as a command of its
   own, or after `env`. A builtin that sets or exports a variable by its name, such as `export`, `declare`, `read` or
   `printf -v`, counts when it names one.
 - The check reads every command of the line, whatever its program.
+- A Cargo `--config` option after a `cargo` word, before `--`, counts when it can set a wrapper, runner or linker. That
+  is a file (a value without `=`, or one that ends with `.toml`), a value that the shell expands, a `KEY=VALUE` whose
+  text holds `wrapper`, `runner`, `link`, `rustc` or `rustdoc`, a key under `env`, or a flags key whose value holds a
+  word of the Rust flags row.
 - A line that the reader cannot read, or one with a command substitution, is read as text. Any `NAME=` or `NAME+=` of
-  the table counts.
+  the table counts, whatever its value, and so does a `--config` after `cargo`.
 - The check runs after the other rules, so an earlier denial keeps its reason.
 - A command from the repository's test configuration, as "Listed commands in review steps" matches it, skips this
   check.
-- The denial names the variable and its family. The next action asks the agent to run the command without it, or to
-  ask the person to add the command to the repository's test configuration.
+- The denial names the variable, or the `--config` option and its key, and its family. The next action asks the agent
+  to run the command without it, or to ask the person to add the command to the repository's test configuration.
 
 A broad step keeps its rules. The `tool-before.start-up-*` vectors in
 [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.

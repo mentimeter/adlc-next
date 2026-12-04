@@ -208,6 +208,15 @@ fn contract_states_the_hardened_adapter_rules() {
         "This hook rule is an early second layer.",
         "Known limit of this layer: it reads only the text of the line",
         "prove the folder it runs in\" when:",
+        "`ADLC_NEXT_PROJECT=<folder>`, the real top-level folder of the project's Git repository, when the hook finds one.",
+        "The command line also checks the folder of a **project verb** itself.",
+        "The project verbs are `start`, `next`, `done`, `answer` and `rebase`",
+        "The check reads where the verb runs, not the shell line",
+        "It applies only with `ADLC_NEXT_HARNESS=claude-code`. OpenCode and a person at a terminal see no change.",
+        "A nested repository, a sibling repository and a folder in no repository are refused.",
+        "A missing, empty or relative `ADLC_NEXT_PROJECT`, or one in which the core cannot read a repository, is refused too.",
+        "The refusal has the code `project-repository` and names both repositories.",
+        "`status` and `why` only read, so they run in any folder.",
     ] {
         assert!(adapter.contains(text), "§8 must say {text}");
     }
@@ -244,6 +253,7 @@ fn contract_states_the_hardened_adapter_rules() {
     for id in [
         "claude-code.agent-verb-in-another-repository",
         "claude-code.agent-verb-line-in-another-repository",
+        "claude-code.project-verb-in-another-repository",
         "claude-code.config-write-adapter-files",
         "claude-code.config-write-adapter-home-spellings",
     ] {
