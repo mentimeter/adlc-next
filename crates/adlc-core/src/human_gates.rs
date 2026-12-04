@@ -72,11 +72,17 @@ impl Policy {
         self.grant.as_ref().map(|held| &held.grant)
     }
 
+    /// The personal level of the run's standing grant, if it carries one.
+    fn level(&self) -> Option<adlc_signals::gates::Level> {
+        self.scope().and_then(|grant| grant.personal_level)
+    }
+
     /// The lowest gate value that a `paths` entry sets for `gate` through the plan's change
-    /// list, when it is below the table value. A plan without a change list meets every
+    /// list, when it is below the gate's value under the run's grant: the table value, as
+    /// the grant's personal level raises it. A plan without a change list meets every
     /// entry, so any cap then holds. `None`: the plan meets no cap of `gate`.
     fn planned_cap(&self, gate: &str) -> Option<GateValue> {
-        let value = self.table.value(gate, &[]);
+        let value = self.table.value_under(gate, &[], self.level());
         self.table
             .paths
             .iter()
@@ -203,6 +209,65 @@ impl Policy {
         }
     }
 
+    /// Why the changed paths now cap `gate`: the first changed path whose `paths` entry is
+    /// below the gate's value under the run's grant. `None` when no entry caps it.
+    fn cap_reason(&self, gate: &str) -> Option<(GateValue, String)> {
+        self.table
+            .path_cap_under(gate, &self.changed, self.level())
+            .map(|(path, value)| {
+                (
+                    value,
+                    format!(
+                        "humanGates.paths caps `{gate}` at `{}` for the changed path `{path}`",
+                        value.as_str()
+                    ),
+                )
+            })
+    }
+
+    /// Why a plan approval by the policy on `gates` no longer holds for the changed paths.
+    /// It has lapsed when the policy may approve the gates for no path, but not for the
+    /// paths that the run changed. `None` while it holds.
+    fn approval_lapse(&self, gates: &[String]) -> Option<String> {
+        let scope = self.scope();
+        if !self.table.allows_approval_with(gates, &[], scope)
+            || self.table.allows_approval_with(gates, &self.changed, scope)
+        {
+            return None;
+        }
+        let reason = gates
+            .iter()
+            .find_map(|gate| self.cap_reason(gate))
+            .map_or_else(
+                || "a `humanGates.paths` entry keeps it with a person for the changed paths".into(),
+                |(_, reason)| reason,
+            );
+        Some(format!(
+            "The human gate policy approved the plan, but {reason}."
+        ))
+    }
+
+    /// Why a decision after the plan by the policy on the floor gate `gate` no longer holds
+    /// for the changed paths: a `paths` entry caps the gate below `grant`, or the grant
+    /// opens the gate for no path but not for the paths that the run changed. `None` while
+    /// it holds.
+    fn decision_lapse(&self, gate: &str) -> Option<String> {
+        let scope = self.scope();
+        let cap = self.cap_reason(gate);
+        let opened = self.table.settles(gate, &[], scope) == Some(Settles::Grant);
+        let holds = self.table.settles(gate, &self.changed, scope) == Some(Settles::Grant);
+        let reason = match cap {
+            Some((value, reason)) if value < GateValue::Grant || (opened && !holds) => reason,
+            None if opened && !holds => {
+                "a `humanGates.paths` entry keeps it with a person for the changed paths".into()
+            }
+            _ => return None,
+        };
+        Some(format!(
+            "The human gate policy decided `{gate}` after the plan, but {reason}."
+        ))
+    }
+
     /// The id of the grant that a decision on these gates uses, if the grant opens one.
     pub(crate) fn grant_for(&self, gates: &[String]) -> Option<&str> {
         let held = self.grant.as_ref()?;
@@ -227,8 +292,13 @@ fn planned_paths(repo: &Repo, st: &RunState) -> Vec<String> {
             scope
                 .iter()
                 .filter_map(Value::as_str)
-                .map(|entry| entry.trim().trim_start_matches("./").to_string())
+                .map(str::trim)
                 .filter(|entry| !entry.is_empty())
+                // `./` alone names the whole repository, as `.` does.
+                .map(|entry| match entry.trim_start_matches("./") {
+                    "" => ".".to_string(),
+                    rest => rest.to_string(),
+                })
                 .collect()
         })
     })
@@ -236,21 +306,28 @@ fn planned_paths(repo: &Repo, st: &RunState) -> Vec<String> {
 }
 
 /// Whether a path under the glob `pattern` may also be under the plan entry `planned`,
-/// a path or a glob. A path entry must match the pattern. For a glob entry, the literal
-/// parts before the first wildcard must not part ways, so any doubt counts as a match.
+/// a path or a glob. A path entry meets the pattern when the pattern matches it, or else
+/// when it may be a folder that holds a matching path: it then counts as the glob
+/// `<entry>/**`, and `.` as the whole repository. For a glob, the literal parts before
+/// the first wildcard must not part ways, so any doubt counts as a match.
 fn may_overlap(pattern: &str, planned: &str) -> bool {
     const WILD: &[char] = &['*', '?', '[', '{'];
-    if !planned.contains(WILD) {
-        return adlc_paths::glob::matches(pattern, planned)
-            || adlc_paths::glob::matches(pattern, &format!("{}/", planned.trim_end_matches('/')))
-            || pattern
-                .strip_prefix(planned.trim_end_matches('/'))
-                .is_some_and(|rest| rest.starts_with('/'));
-    }
     let literal =
         |glob: &str| -> String { glob[..glob.find(WILD).unwrap_or(glob.len())].to_lowercase() };
-    let (a, b) = (literal(pattern), literal(planned));
-    a.starts_with(&b) || b.starts_with(&a)
+    let parts = |a: String, b: String| a.starts_with(&b) || b.starts_with(&a);
+    if planned.contains(WILD) {
+        return parts(literal(pattern), literal(planned));
+    }
+    let folder = planned.trim_end_matches('/');
+    if folder.is_empty() || folder == "." {
+        return true;
+    }
+    adlc_paths::glob::matches(pattern, planned)
+        || adlc_paths::glob::matches(pattern, &format!("{folder}/"))
+        || pattern
+            .strip_prefix(folder)
+            .is_some_and(|rest| rest.starts_with('/'))
+        || (pattern.contains(WILD) && parts(literal(pattern), format!("{folder}/").to_lowercase()))
 }
 
 /// Why a policy decision of this run no longer holds for the change as it is now, or
@@ -286,17 +363,6 @@ pub(crate) fn lapsed(
                     && statement.predicate.result == adlc_evidence::StepResult::Pass
             })
         })?;
-    let report = |gate: &str| {
-        policy
-            .table
-            .path_cap(gate, &policy.changed)
-            .map(|(path, value)| {
-                format!(
-                    "humanGates.paths caps `{gate}` at `{}` for the changed path `{path}`",
-                    value.as_str()
-                )
-            })
-    };
     let decided = decisions(repo, st);
     if adlc_evidence::actor(&repo.top, &commit).ok()? == "policy" {
         // The gates that the policy approved, and any that the run's signals add now.
@@ -311,16 +377,8 @@ pub(crate) fn lapsed(
                 gates.push(gate);
             }
         }
-        let scope = policy.scope();
-        if policy.table.allows_approval_with(&gates, &[], scope)
-            && !policy
-                .table
-                .allows_approval_with(&gates, &policy.changed, scope)
-            && let Some(reason) = gates.iter().find_map(|gate| report(gate))
-        {
-            return Some(format!(
-                "The human gate policy approved the plan, but {reason}."
-            ));
+        if let Some(reason) = policy.approval_lapse(&gates) {
+            return Some(reason);
         }
     }
     let after: Vec<&str> = st.answers[approval + 1..]
@@ -351,16 +409,7 @@ pub(crate) fn lapsed(
             gates[0]
         ));
     }
-    gates.iter().find_map(|gate| {
-        policy
-            .table
-            .path_cap(gate, &policy.changed)
-            .filter(|(_, value)| *value < GateValue::Grant)
-            .and_then(|_| report(gate))
-            .map(|reason| {
-                format!("The human gate policy decided `{gate}` after the plan, but {reason}.")
-            })
-    })
+    gates.iter().find_map(|gate| policy.decision_lapse(gate))
 }
 
 /// The approval notice of a plan approval that reopened because a policy decision no
@@ -1996,9 +2045,110 @@ mod tests {
             ("**/*.rs", "docs/**", true),
             ("ci/deploy.yml", "ci", true),
             ("ci/deploy.yml", "ci/build.yml", false),
+            // A folder entry counts as `<folder>/**`: a wildcard at the start of the cap
+            // may meet a path in it.
+            ("**/*.yml", "ci", true),
+            ("**/deploy/**", "services", true),
+            ("*/keys/**", "config", true),
+            ("src/**", "docs", false),
+            ("src", "srcs", false),
+            // `.` is the whole repository.
+            ("src/**", ".", true),
+            ("**/*.yml", ".", true),
+            ("**/*.yml", "./", true),
         ] {
             assert_eq!(may_overlap(pattern, planned), meets, "{pattern} {planned}");
         }
+    }
+
+    const SENSITIVE: &str = "planApproval.sensitive-code";
+
+    /// A policy at level standard with max autonomous, whose `paths` entry caps
+    /// `deploy/**` at person, under a standing grant with personal level autonomous that
+    /// names the sensitive-code plan approval and `refreeze`.
+    fn deploy_policy(planned: &[&str], changed: &[&str], refreeze: &str) -> Policy {
+        let section = adlc_signals::gates::HumanGates::from_config(&json!({"humanGates":{
+            "level":"standard","max":"autonomous","gates":{"refreeze":"grant"},
+            "paths":[
+                {"paths":["deploy/**"],"gate":"person"},
+                {"paths":["tests/**"],"gate":refreeze}
+            ]
+        }}))
+        .unwrap()
+        .unwrap();
+        Policy {
+            table: adlc_signals::gates::effective(Some(&section), None),
+            changed: changed.iter().map(|path| path.to_string()).collect(),
+            planned: planned.iter().map(|path| path.to_string()).collect(),
+            diff_signals: Vec::new(),
+            grant: Some(crate::grant::Held {
+                id: "grant-synthetic".into(),
+                grant: adlc_signals::grants::Grant {
+                    repository: "acme/app".into(),
+                    scope: vec![SENSITIVE.into(), "refreeze".into()],
+                    expires: "2999-01-01T00:00:00Z".into(),
+                    issued: None,
+                    request: None,
+                    personal_level: Some(adlc_signals::gates::Level::Autonomous),
+                },
+            }),
+        }
+    }
+
+    #[test]
+    fn a_cap_below_a_gate_that_a_personal_level_raised_keeps_the_plan_with_a_person() {
+        // The grant raises the gate from person to grant and opens it.
+        let open = deploy_policy(&["docs"], &[], "grant");
+        assert_eq!(open.settles(SENSITIVE), Some(Settles::Grant));
+        // A plan that names the capped folder needs a person, as a path, a folder or a glob.
+        for planned in ["deploy/app.yml", "deploy", "deploy/**", "."] {
+            let policy = deploy_policy(&[planned], &[], "grant");
+            assert_eq!(policy.planned_cap(SENSITIVE), Some(GateValue::Person));
+            assert_eq!(policy.settles(SENSITIVE), None, "{planned}");
+        }
+    }
+
+    #[test]
+    fn a_plan_approval_under_a_raised_gate_lapses_when_the_run_changes_a_capped_path() {
+        let gates = [SENSITIVE.to_string()];
+        assert_eq!(
+            deploy_policy(&["docs"], &["docs/guide.md"], "grant").approval_lapse(&gates),
+            None
+        );
+        let reason = deploy_policy(&["docs"], &["docs/guide.md", "deploy/app.yml"], "grant")
+            .approval_lapse(&gates)
+            .unwrap();
+        assert!(reason.contains("approved the plan"), "{reason}");
+        assert!(
+            reason.contains(&format!("caps `{SENSITIVE}` at `person`")),
+            "{reason}"
+        );
+        assert!(reason.contains("`deploy/app.yml`"), "{reason}");
+    }
+
+    #[test]
+    fn a_refreeze_by_the_policy_lapses_when_the_run_changes_a_path_capped_below_grant() {
+        assert_eq!(
+            deploy_policy(&["docs"], &["docs/guide.md"], "grant").decision_lapse("refreeze"),
+            None
+        );
+        let reason = deploy_policy(&["docs"], &["deploy/app.yml"], "grant")
+            .decision_lapse("refreeze")
+            .unwrap();
+        assert!(
+            reason.contains("decided `refreeze` after the plan"),
+            "{reason}"
+        );
+        assert!(reason.contains("`deploy/app.yml`"), "{reason}");
+        // A cap at grant still lets the grant decide; a cap at person does not.
+        assert_eq!(
+            deploy_policy(&["docs"], &["tests/a_test.rs"], "grant").decision_lapse("refreeze"),
+            None
+        );
+        let reason = deploy_policy(&["docs"], &["tests/a_test.rs"], "person")
+            .decision_lapse("refreeze")
+            .unwrap();
+        assert!(reason.contains("`tests/a_test.rs`"), "{reason}");
     }
 
     #[test]
