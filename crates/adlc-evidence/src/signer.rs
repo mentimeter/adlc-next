@@ -296,7 +296,7 @@ pub fn fetch_origin_signer(repo: &Path, run: &str) -> Result<Option<String>, Err
         [first, second] if first.0 == second.0 => *first,
         _ => return Err(invalid("names two different commits")),
     };
-    if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !crate::object_id(oid) {
         return Err(invalid("lists an invalid object id"));
     }
     let spec = format!("+{name}:{local}");
