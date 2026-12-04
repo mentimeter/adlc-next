@@ -19,10 +19,24 @@ cargo fetch
 
 The security lint needs no extra tool. It runs inside the core.
 
+### Mutation without a rebuild for each mutant
+
+The pack builds every mutant of a change once, in a private copy of the source. Each mutant is behind a switch, so a
+mutant costs one test run. [`rules.json`](rules.json) holds the text of the switch.
+
+- The copy and its build are in the run's state folder. The pack builds there with `CARGO_TARGET_DIR`, so your own
+  `target` folder and your source files stay as they are.
+- The copy holds the files that Git lists. A test command that needs an ignored file fails on the copy. Then each
+  mutant runs the classic way: the core writes it into your source, rebuilds and restores the source.
+- A mutant that does not compile behind a switch also runs the classic way. An example is a number in an array
+  length.
+- A crate without the standard library has no switch, because the switch reads a file.
+- [Switched build](../../docs/contract.md#mutation-switched-build) in the contract gives the rules.
+
 ### Optional: faster mutation
 
-Mutation can run only the test targets that cover a mutant's line first. For that, the pack needs `llvm-profdata` and
-`llvm-cov` from the toolchain:
+For a mutant without a switch, mutation can run only the test targets that cover its line first. For that, the pack
+needs `llvm-profdata` and `llvm-cov` from the toolchain:
 
 ```sh
 rustup component add llvm-tools
@@ -41,7 +55,7 @@ rustup component add llvm-tools
 |---|---|
 | `test-first` | `cargo fmt --check`, then Clippy for the nearest package of the changed tests, then the security lint on changed tests |
 | `static-checks` | `cargo fmt --check`, Clippy on the whole project and the security lint, with no exceptions |
-| `mutation` | `cargo check` on the unmutated code, and on each mutant that fails the tests |
+| `mutation` | `cargo check` on the unmutated code, on a switched copy that does not build, and on each mutant that fails the tests the classic way |
 
 When all changed files of a step share one package below the repository root, Clippy at `test-first` and in mutation's
 static checks runs with `--manifest-path <package>/Cargo.toml`. Otherwise it runs on the whole project.

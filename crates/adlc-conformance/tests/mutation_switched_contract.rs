@@ -1,0 +1,271 @@
+use adlc_conformance::vectors;
+use serde_json::{Value, json};
+use std::fs;
+
+/// The contract with each run of white space as one space, so a line break in a sentence
+/// does not hide it.
+fn contract() -> String {
+    fs::read_to_string(vectors::repo_root().join("docs/contract.md"))
+        .unwrap()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The contract's section on the switched build.
+fn section(contract: &str) -> &str {
+    let start = contract.find("#### Mutation: switched build").unwrap();
+    let end = contract[start..]
+        .find("#### Mutation: covering tests")
+        .unwrap();
+    &contract[start..start + end]
+}
+
+#[test]
+fn switched_contract_matches_the_rust_pack() {
+    let root = vectors::repo_root();
+    let contract = contract();
+    let section = section(&contract);
+    let pack: Value =
+        serde_json::from_slice(&fs::read(root.join("packs/rust/pack.json")).unwrap()).unwrap();
+    let forms = pack["mutation"]["related"].as_array().unwrap();
+    assert_eq!(forms.len(), 1);
+    // The switch form belongs to a form with a package, beside its coverage form.
+    assert!(forms[0]["package"].is_object() && forms[0]["coverage"].is_object());
+    assert_eq!(
+        forms[0]["switch"],
+        json!({
+            "env": [{"name":"CARGO_TARGET_DIR","value":"{dir}/build"}],
+            "list": ["--no-run", "--message-format=json"],
+            "units": [
+                {"kind":"lib","select":["--lib"]},
+                {"kind":"test","select":["--test","{name}"]},
+                {"kind":"bin","select":["--bin","{name}"]}
+            ],
+            "rest": ["--doc"],
+            "check": {"args":["--message-format=short"],"error":": error"}
+        })
+    );
+    // A kill needs the line of a failed test, and a broken copy needs the syntax check.
+    assert!(pack["mutation"]["stopAt"].is_object() && pack["syntaxCheck"].is_string());
+    // Every rule of the pack has a switch template and a node for it.
+    let rules: Value =
+        serde_json::from_slice(&fs::read(root.join("packs/rust/rules.json")).unwrap()).unwrap();
+    let templates = rules["switch"].as_object().unwrap();
+    for rule in rules["rules"].as_array().unwrap() {
+        let name = rule["switch"].as_str().unwrap_or_else(|| panic!("{rule}"));
+        assert!(templates.contains_key(name), "{rule}");
+        assert!(rule["query"].as_str().unwrap().contains("@wrap"), "{rule}");
+    }
+    for template in templates.values().map(|text| text.as_str().unwrap()) {
+        // The switch reads the active mutant from a file whose path is fixed in the source.
+        // The variable only names the reach record.
+        assert!(
+            template.contains("read_to_string(\"{dir}/active\")"),
+            "{template}"
+        );
+        assert!(
+            template.contains("::std::env::var(\"{name}\")"),
+            "{template}"
+        );
+        assert!(template.contains("\"{dir}/reach/{unit}\""), "{template}");
+        assert!(template.contains("\"none\""), "{template}");
+        assert!(template.contains("::std::process::abort()"), "{template}");
+        assert!(!template.contains('\n'));
+        for placeholder in ["{id}", "{mutated}", "{original}"] {
+            assert!(template.contains(placeholder), "{template}");
+        }
+    }
+    // The TypeScript pack has no switch, so its mutants run as before.
+    let typescript: Value =
+        serde_json::from_slice(&fs::read(root.join("packs/typescript/pack.json")).unwrap())
+            .unwrap();
+    for form in typescript["mutation"]["related"].as_array().unwrap() {
+        assert!(form.get("switch").is_none(), "{form}");
+    }
+    let typescript: Value =
+        serde_json::from_slice(&fs::read(root.join("packs/typescript/rules.json")).unwrap())
+            .unwrap();
+    assert!(typescript.get("switch").is_none());
+    assert!(
+        typescript["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|rule| rule.get("switch").is_none())
+    );
+    assert!(
+        section.contains("The TypeScript pack has no switch form, so its mutants run as before.")
+    );
+    // The pack form and the rule data are in the lists of pack data, with each field.
+    for field in [
+        "`mutation.related[].switch`, for a form with `package` only",
+        "`rest` is optional.",
+        "`check` has `args` and `error`",
+        "The rules file may hold `switch`, a set of named **switch templates**",
+        "its query then also captures `@wrap`",
+        "It holds `{id}`, and `{mutated}` and `{original}` once each.",
+    ] {
+        assert!(contract.contains(field), "contract must list {field}");
+    }
+}
+
+#[test]
+fn switched_contract_states_each_verdict_rule() {
+    let contract = contract();
+    let section = section(&contract);
+    for rule in [
+        "The switched build never writes into the builder's tree.",
+        "Anything that the switched build cannot decide runs the classic path.",
+        "The path of that file is fixed in the switched source at build time.",
+        "The environment adds only this to the switch.",
+        "The core chooses it for each cache key, after the tests are frozen and after the new-test lint passed.",
+        "The always-on lint rule `test-names-mutation-switch` (§11.3) refuses the prefix in a test file.",
+        "So a `done` call that the step budget cuts in a stage does not start over",
+        "A build or a baseline that the budget cuts in more than 3 calls is not used.",
+        "The core drops every mutant whose switch holds a reported line",
+        "A dropped mutant is recorded in `dropped` and runs the classic path, so the full command decides it.",
+        "The core runs at most 4 syntax checks for one cache key.",
+        "Then every mutant runs the classic path.",
+        "The tests must pass on the copy with the switch off, before the switched build decides any mutant.",
+        "When every unit passed alone and the `rest` run passed, these runs are the baseline.",
+        "Otherwise the whole full command must pass on the copy with the switch off.",
+        "When the baseline does not pass, the switched build is not used and every mutant runs the classic path.",
+        "The map replaces the coverage measurement for the mutants that have a switch in a ready build.",
+        "A test that passed in the switched baseline fails with the switch on. Then that test, run alone with the switch on, fails again with the same failed-test line. Then that test, run alone with the switch off, passes with its passed-test line.",
+        "The record is complete and every unit that reaches the mutant passed with the switch on.",
+        "so it is `survived` without a run.",
+        "The whole full command runs on the copy with the switch on, and decides by the same two rules.",
+        "**Anything else** runs the classic path.",
+        "the core takes no sample of the mutants.",
+        "Each attempted mutant of a file with a switch form records `path`, the path that decided it",
+        "Mutants run one after the other.",
+    ] {
+        assert!(section.contains(rule), "contract must state: {rule}");
+    }
+    // The limits and the lint rule have their own places.
+    let limits = &contract[contract.find("#### Mutation: known limits").unwrap()..];
+    for limit in [
+        "**The switch and the tests.**",
+        "That can add a survivor, never a kill.",
+        "**Tests that cannot run alone.**",
+        "**Files outside Git.**",
+    ] {
+        assert!(limits.contains(limit), "contract must state: {limit}");
+    }
+    assert!(contract.contains("#### The `test-names-mutation-switch` rule"));
+    // The lint rule is in the common rules, for test files only, as an error.
+    let rules: Value = serde_json::from_slice(
+        &fs::read(vectors::repo_root().join("crates/adlc-lint/rules/common.json")).unwrap(),
+    )
+    .unwrap();
+    let rule = rules["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|rule| rule["id"] == "test-names-mutation-switch")
+        .expect("the common rules hold the rule");
+    assert_eq!(rule["severity"], "error");
+    assert_eq!(rule["tests"], "only");
+    assert_eq!(rule["pattern"], "(?i)ADLC_SWITCH_");
+}
+
+#[test]
+fn switched_contract_names_its_checks() {
+    let root = vectors::repo_root();
+    let contract = contract();
+    let section = section(&contract);
+    // Each check that the section names exists in the file that it names.
+    for (file, tests) in [
+        (
+            "crates/adlc-packs/tests/mutation_switched.rs",
+            &[
+                "switch_verdict_vectors_pass",
+                "rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them",
+                "rust_mutant_that_no_test_reaches_survives_without_a_run",
+                "rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way",
+                "rust_mutant_outside_code_has_no_switch",
+                "rust_mutant_that_a_documentation_test_reaches_is_not_decided_by_the_units",
+                "rust_test_that_fails_alone_without_the_mutant_cannot_kill_on_the_switched_build",
+                "rust_child_with_a_cleared_environment_reads_the_switch_and_the_whole_command_decides",
+                "rust_switched_path_never_writes_the_source",
+            ][..],
+        ),
+        (
+            "crates/adlc-packs/src/mutation/switched_tests.rs",
+            &[
+                "the_stages_copy_build_measure_and_save_each_part",
+                "a_call_cut_in_the_build_goes_on_from_the_saved_stage",
+                "a_build_that_is_cut_too_often_runs_the_classic_way",
+                "mutants_on_the_lines_of_a_build_error_lose_their_switch",
+                "a_copy_that_still_does_not_build_runs_the_classic_way",
+                "a_baseline_that_fails_on_the_copy_runs_the_classic_way",
+                "a_unit_that_fails_alone_makes_the_whole_command_decide",
+                "a_report_without_a_test_unit_makes_the_whole_command_decide",
+                "a_reach_file_with_a_broken_line_is_not_complete",
+                "only_a_baseline_test_that_fails_alone_with_the_switch_on_and_passes_alone_with_it_off_is_a_kill",
+                "a_mutant_that_no_unit_reaches_survives_without_a_run",
+                "a_run_that_proves_nothing_goes_the_classic_way",
+                "the_switch_name_is_new_for_each_build_and_absent_from_mutant_runs",
+                "a_saved_outcome_of_the_switched_build_needs_that_build",
+            ][..],
+        ),
+        (
+            "crates/adlc-packs/tests/support/mutation_switched_steps.rs",
+            &[
+                "a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_without_a_rebuild",
+            ][..],
+        ),
+        (
+            "crates/adlc-mutator/tests/switched.rs",
+            &[
+                "each_mutant_stands_behind_its_own_switch_and_nested_nodes_nest",
+                "a_switch_that_does_not_parse_is_left_out",
+                "a_template_needs_its_placeholders_and_a_wrap_capture",
+            ][..],
+        ),
+        (
+            "crates/adlc-mutator/tests/run_loop.rs",
+            &["a_switched_mutant_is_decided_without_a_write_to_the_source"][..],
+        ),
+        (
+            "crates/adlc-conformance/tests/mutation_switched_contract.rs",
+            &[
+                "switched_contract_matches_the_rust_pack",
+                "switched_contract_states_each_verdict_rule",
+                "switched_contract_names_its_checks",
+            ][..],
+        ),
+    ] {
+        let source = fs::read_to_string(root.join(file)).unwrap();
+        for test in tests {
+            assert!(
+                section.contains(&format!("`{test}`")),
+                "contract must name {test}"
+            );
+            assert!(
+                source.contains(&format!("fn {test}()")),
+                "{file} must hold {test}"
+            );
+        }
+    }
+    // Each verdict vector is a case of the section, and the README says how they run.
+    let cases = vectors::load("mutator/switch-verdict.jsonl").unwrap();
+    assert!(cases.len() >= 12);
+    assert!(section.contains("conformance/vectors/mutator/switch-verdict.jsonl"));
+    let readme = fs::read_to_string(root.join("conformance/README.md")).unwrap();
+    assert!(
+        readme.contains(
+            "cargo test -p adlc-packs --test mutation_switched switch_verdict_vectors_pass"
+        )
+    );
+    // The pack schema accepts the form and refuses an unknown key in it.
+    let schema =
+        fs::read_to_string(root.join("crates/adlc-packs/schema/adlc.pack-1.schema.json")).unwrap();
+    let schema: Value = serde_json::from_str(&schema).unwrap();
+    let form =
+        &schema["properties"]["mutation"]["properties"]["related"]["items"]["properties"]["switch"];
+    assert_eq!(form["additionalProperties"], false);
+    assert_eq!(form["required"], json!(["env", "list", "units", "check"]));
+    assert_eq!(form["properties"]["check"]["additionalProperties"], false);
+}

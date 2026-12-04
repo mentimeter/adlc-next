@@ -2587,6 +2587,7 @@ is bounded by the worker kill. The other unbounded operations above can still pa
   a mutant with the same test command in this result. Carried mutants do not count. That mutant stays `pending`, and
   the next call gives it a whole budget. The first mutant of a call always starts.
 - A budget-cut mutant stays `pending` for the next call. The core never counts it as caught.
+- The stages of a switched build share that deadline, and its mutants run first (see "Mutation: switched build").
 - The work after the mutator loop starts only when at least 60 s remains. This work is `frozen.verify`, the change
   snapshot, the totals, the survivor check, the summary and the freeze.
 
@@ -2628,6 +2629,9 @@ Each reply with pending mutants ends with an estimate of the time left, so the a
 
 `progress_estimates_the_time_left_from_the_mutants_that_finished` in
 [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) pins this.
+
+A call that the budget cuts in a stage of a switched build follows the same rule: it adds no try when it resumed the
+same cache key and finished a part of the stages (see "Mutation: switched build").
 
 These calls count as a try:
 
@@ -2931,6 +2935,182 @@ The Rust checks are in [`mutation_related.rs`](../crates/adlc-packs/tests/mutati
 `rust_related_falls_back_on_a_word_the_options_do_not_name`, and in
 [`mutation_related_unit.rs`](../crates/adlc-packs/tests/support/mutation_related_unit.rs).
 
+#### Mutation: switched build
+
+A pack can build every mutant of the change at once. Each mutant is behind a **switch**: code that runs the
+replacement when that mutant is active, and the original otherwise. A mutant is then one test run with the switch
+set, without a rebuild. A pack turns this on with `switch` in a related form and a switch template for each rule. The
+Rust pack does.
+
+The switched build never writes into the builder's tree. The **classic path** does: the core writes one mutant into the
+source, runs the full command and restores the source (see "Mutation: restoring the source"). Anything that the
+switched build cannot decide runs the classic path. The full command of a mutant is the one of "Mutation: covering
+tests".
+
+**The copy.** The core makes a private copy of the source in the `switched/src` folder of the mutation state. The run's
+state is in the Git folder (§13), so the copy is no part of the checkout.
+
+- The copy holds every file that Git lists in the checkout, tracked or not, without ignored files and without `.adlc/`.
+- The core replaces each mutated file with its switched text. The mutator puts the text together from the rule data
+  (§11.1, "Grammars and mutation rules"). The mutator holds no language-specific form.
+- A mutant gets a switch only when its rule has a template, and its `wrap` node lies inside executable code, as the
+  `code` query names it. A switch that makes the file fail to parse is left out. A mutant without a switch runs the
+  classic path.
+- Each mutant has a number in the build. Nested nodes give nested switches, so only one mutant is ever active.
+- A file that already holds the same bytes is not written again. So a later build does not start over.
+- When the copy cannot be made, the switched build is not used. This holds also when Git does not list a mutated
+  file, or when the path of the state folder holds a quote, a backslash, a brace, `$` or a control character. Such a
+  character cannot stand in the text of a switch.
+
+**The switch.** The template of the Rust pack reads the active mutant from the file `active`. The path of that file is
+fixed in the switched source at build time. So a program that a test starts with a cleared environment reads the same
+switch as its test.
+
+- Each switch reads the file once in a process, at the first time that the process reaches it.
+- With the value `0`, the switch is off and the process appends one line to a reach record: the mutant's number and the
+  path of the program. The record is the file that the variable of the switch names: the number of a test unit, or `0`
+  for the `rest` run and the whole command. Without that variable, the record is the file `none`. The environment adds only this to the
+  switch. A process that cannot write its record stops with a failure.
+- With a mutant's number, that mutant runs its replacement. No process writes a record, and the core does not set the
+  variable.
+- With any other value, the switch is off and nothing is recorded.
+
+**The switch name.** The name of the variable and of the folder that holds `active` is `ADLC_SWITCH_` and 16 random
+hexadecimal digits. The core chooses it for each cache key, after the tests are frozen and after the new-test lint
+passed. So no test of the run can hold the name. The always-on lint rule `test-names-mutation-switch` (§11.3) refuses
+the prefix in a test file.
+
+**The stages.** The core saves each stage in `switched.json` in the mutation state when it finishes, under the cache
+key. `result.json` holds a copy in `switched`. The baseline of "Mutation: the per-mutant limit and the cache" is saved
+before the stages. So a `done` call that the step budget cuts in a stage does not start over:
+
+| Stage | What runs on the copy | Saved |
+|---|---|---|
+| Copy | Nothing | `name`, `numbers` and `copied` |
+| Build | The full command with the form's `list` words | `units`, for each full command |
+| Reach map | Each test unit alone, with the switch off and its own record. Then the full command with the form's `rest` words, with the record `0` | `reach`, one unit at a time |
+| Baseline | The full command with the record `0`, only when a part of the reach map did not pass | `baseline`, with `passedTests` and `reached` |
+
+- Every command on the copy runs with the form's `env`. The Rust `env` builds into `switched/build`, so the switched
+  build never replaces the build of the builder's tree.
+- The build keeps what it finished. A call that the budget cuts in the build, the baseline or the reach map replies
+  `not-ready` and asks for `done` again. It adds no try when it resumed the same cache key and finished a part. A
+  build or a baseline that the budget cuts in more than 3 calls is not used.
+- A new cache key gets a new name and a new copy, and keeps the build folder. So a call after new tests builds only
+  what changed. The core removes the `switched` folder when the mutation step passes.
+
+**A mutant that does not compile behind a switch.** When the build fails, the core runs the pack's `syntaxCheck` on
+the copy, with the form's `check.args`. Each output line with `check.error` after `<file>:<line>:<column>` is an
+error. The core drops every mutant whose switch holds a reported line, writes the copy again without their switches
+and repeats the check. A dropped mutant is recorded in `dropped` and runs the classic path, so the full command decides
+it.
+
+- The core runs at most 4 syntax checks for one cache key.
+- When the copy still does not pass, or no switch holds a reported line, or the copy passes the check and still does
+  not build, the switched build is not used. Then every mutant runs the classic path.
+
+**The baseline.** The tests must pass on the copy with the switch off, before the switched build decides any mutant.
+
+- The form's `rest` words make the full command run only the tests that are no unit. The Rust pack uses `--doc`, which
+  runs the documentation tests.
+- When every unit passed alone and the `rest` run passed, these runs are the baseline. Together they ran every test of
+  the full command.
+- Otherwise the whole full command must pass on the copy with the switch off. This holds when a unit failed alone, when
+  the `rest` run failed, such as for a package without documentation tests to build, and when the form has no `rest`
+  words.
+- The baseline must name at least one passed test (see "Mutation: stopping at the first failed test"). `passedTests`
+  holds the names from the runs that made the baseline.
+- When the baseline does not pass, the switched build is not used and every mutant runs the classic path.
+
+The pack needs `mutation.stopAt` and `syntaxCheck` for a switched build.
+
+**The reach map.** The reach map says which test units reached each mutant in the baseline. A unit is a test program,
+as for covering tests. The map replaces the coverage measurement for the mutants that have a switch in a ready build.
+The other mutants keep that measurement.
+
+The reach record of a mutant is **complete** when all of these hold:
+
+- Every unit of the full command ran alone and passed, and each of its records could be read whole.
+- The file `none` does not hold the mutant. A process wrote there because it did not have the variable of its test
+  unit, such as a program that a test starts with a cleared environment.
+- In the `rest` run, or in the baseline of the whole command, no program reached the mutant that no unit run shows
+  for that mutant. Such a program belongs to a test that is no unit, such as a documentation test.
+
+**The verdict.** These rules decide a mutant on the switched build. Nothing else does:
+
+- **Killed.** A test that passed in the switched baseline fails with the switch on. Then that test, run alone with the
+  switch on, fails again with the same failed-test line. Then that test, run alone with the switch off, passes with its
+  passed-test line. The core keeps the last proof for the call, by alone command.
+- **Survived.** The record is complete and every unit that reaches the mutant passed with the switch on. One command
+  runs these units: the full command with the words of each unit, as a covering command. A mutant that no unit reaches
+  has no such test, so it is `survived` without a run.
+- **An incomplete record.** The whole full command runs on the copy with the switch on, and decides by the same two
+  rules.
+- **Anything else** runs the classic path. This covers a failure without the failed-test line of a baseline test, a
+  test that passes alone with the switch on, a test that fails alone with the switch off, and a run that does not
+  finish within the full per-mutant limit.
+- A run that gets less than the per-mutant limit and does not finish leaves the mutant `pending`.
+- The mutants with a switch in a ready build run before the others. The rules of "Mutation: deadline" hold, and the
+  core takes no sample of the mutants. For a mutant with a switch, the longest finished time is that of the mutants
+  that the switched build decided in this result. For any other mutant, those mutants do not count.
+
+Each attempted mutant of a file with a switch form records `path`, the path that decided it:
+
+| `path` | Meaning |
+|---|---|
+| `switch` | The units that reach the mutant, on the switched build. |
+| `switch-whole` | The whole full command, on the switched build. |
+| `classic` | The mutant in the source and the full command, as without a switched build. |
+
+A mutant with a switch in a ready build also records `reach`:
+
+| Field | Meaning |
+|---|---|
+| `units` | How many units reached the mutant in the reach map |
+| `complete` | Whether the mutant's reach record is complete |
+| `command` | The command of the units that reach the mutant. Absent with an incomplete record, and when no unit reaches the mutant. |
+
+The mutant's own `command` and `tests` stay those of its full command, whatever the path. A saved outcome with the path
+`switch` or `switch-whole` is reused only with its own evidence under the same key: a ready build that holds the
+mutant.
+
+The step summary names how many mutants each path decided, the time of the stages and, when the switched build is
+not used, the reason from `note`.
+
+Mutants run one after the other. The TypeScript pack has no switch form, so its mutants run as before.
+
+The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator/switch-verdict.jsonl). The checks are:
+
+- `switch_verdict_vectors_pass`, `rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them`,
+  `rust_mutant_that_no_test_reaches_survives_without_a_run`,
+  `rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way`, `rust_mutant_outside_code_has_no_switch`,
+  `rust_mutant_that_a_documentation_test_reaches_is_not_decided_by_the_units`,
+  `rust_test_that_fails_alone_without_the_mutant_cannot_kill_on_the_switched_build`,
+  `rust_child_with_a_cleared_environment_reads_the_switch_and_the_whole_command_decides` and
+  `rust_switched_path_never_writes_the_source` in
+  [`mutation_switched.rs`](../crates/adlc-packs/tests/mutation_switched.rs). They use the real toolchain.
+- `the_stages_copy_build_measure_and_save_each_part`, `a_call_cut_in_the_build_goes_on_from_the_saved_stage`,
+  `a_build_that_is_cut_too_often_runs_the_classic_way`, `mutants_on_the_lines_of_a_build_error_lose_their_switch`,
+  `a_copy_that_still_does_not_build_runs_the_classic_way`, `a_baseline_that_fails_on_the_copy_runs_the_classic_way`,
+  `a_unit_that_fails_alone_makes_the_whole_command_decide`,
+  `a_report_without_a_test_unit_makes_the_whole_command_decide`, `a_reach_file_with_a_broken_line_is_not_complete`,
+  `only_a_baseline_test_that_fails_alone_with_the_switch_on_and_passes_alone_with_it_off_is_a_kill`,
+  `a_mutant_that_no_unit_reaches_survives_without_a_run`, `a_run_that_proves_nothing_goes_the_classic_way`,
+  `the_switch_name_is_new_for_each_build_and_absent_from_mutant_runs` and
+  `a_saved_outcome_of_the_switched_build_needs_that_build` in
+  [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs).
+- `a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_without_a_rebuild` in
+  [`mutation_switched_steps.rs`](../crates/adlc-packs/tests/support/mutation_switched_steps.rs). It runs the whole
+  mutation step.
+- `each_mutant_stands_behind_its_own_switch_and_nested_nodes_nest`, `a_switch_that_does_not_parse_is_left_out` and
+  `a_template_needs_its_placeholders_and_a_wrap_capture` in
+  [`switched.rs`](../crates/adlc-mutator/tests/switched.rs).
+- `a_switched_mutant_is_decided_without_a_write_to_the_source` in
+  [`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs).
+- `switched_contract_matches_the_rust_pack`, `switched_contract_states_each_verdict_rule` and
+  `switched_contract_names_its_checks` in
+  [`mutation_switched_contract.rs`](../crates/adlc-conformance/tests/mutation_switched_contract.rs).
+
 #### Mutation: covering tests
 
 A mutant can first run only the test units that run its line. A pack turns this on with `coverage` in a related form.
@@ -3180,6 +3360,14 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
   - `merge` and `report` hold the two commands. `merge` contains `{profile}` and `{raw}` once. `report` contains
     `{profile}`, `{objects}` and `{sources}` once. A placeholder is its own word and never the program.
   - `fix` says how to get the programs.
+- `mutation.related[].switch`, for a form with `package` only. See "Mutation: switched build".
+  - `env` lists `name` and `value` pairs for every command on the switched copy. In a value, `{dir}` stands for the
+    `switched` folder of the mutation state.
+  - `list` holds the words that make the full command build and list the units, as for `coverage`.
+  - `units` lists a `kind` and its `select` words. In `select`, `{name}` stands for the unit's name.
+  - `rest` is optional. It holds the words that make the full command run only the tests that are no unit.
+  - `check` has `args` and `error`. `args` are the words that the core adds to `syntaxCheck` on the copy. `error` is the
+    text after `<file>:<line>:<column>` in the output line of an error.
 - `mutation.relatedPrefixes`. An entry can contain `{dir}` once, as a word after the first word, to bind the runner's
   folder.
 - `mutation.stopAt`, with `prefix`, `suffix`, `passed` and `alone`. `alone` contains `{test}` once, as its own word.
@@ -3308,6 +3496,16 @@ progress.
 - **Profiles outside the coverage folder.** The pack's `env` tells each measured program where to write its raw
   profile. A test that starts a program without that environment can leave a profile file in the checkout. The core
   then refuses with the cause `code-changed`, as for any test command that changes files.
+- **The switch and the tests.** The tests of the run work as the same user as the core. A test that looks for the
+  switch on purpose can find it, for example with a list of the state folder. The random name makes that impossible by
+  accident, and the `test-names-mutation-switch` lint rule (§11.3) refuses the prefix that it can see on one line. A
+  kill on the switched build also needs a test that passes alone with the switch off.
+- **Switched build and the reach map.** The reach map comes from one baseline. A test that reaches a mutant only in
+  some runs can be missing from the map. That can add a survivor, never a kill.
+- **Tests that cannot run alone.** A documentation test of the Rust pack cannot run alone by its name. So a mutant that
+  only such a test kills runs the whole command on the copy and then the classic path.
+- **Files outside Git.** The copy holds no ignored file. A test command that needs one fails on the copy, and then
+  every mutant runs the classic path.
 - **Recheck hints.** Hints come only from the last saved result. A call cut on an intermediate key can lose older hints.
   That costs time, not a kill.
 - **Carry-over.** A new test file can change how other tests run. Examples are a global setup file that a runner's
@@ -16626,6 +16824,15 @@ The core refuses the result with a next action when:
 - The rules file may hold one `code` query that captures `@code`. Its captures are the executable code that mutation
   expects mutants on (§6). It follows the same text-predicate limits as a rule query. Without it, every token outside
   a grammar extra is code.
+- The rules file may hold `switch`, a set of named **switch templates**. A rule names one template in its own
+  `switch`, and its query then also captures `@wrap`: the node that the switch replaces. The node holds the target.
+  - A template is one line of text. It holds `{id}`, and `{mutated}` and `{original}` once each. It may hold `{name}`
+    and `{dir}`.
+  - `{id}` is the mutant's number in the build. `{mutated}` is the text of the node with the replacement. `{original}`
+    is the text of the node, with the switches of the nodes inside it.
+  - `{name}` is the switch name, and `{dir}` is the folder that holds the file `active` and the folder `reach`.
+  - The core puts the text together and does not read it. The template alone gives the switch its form (§6, "Mutation:
+    switched build").
 
 #### Test repository and tiers
 
@@ -17195,6 +17402,19 @@ line of a test file that reads a source file.
 
 The [common vectors](../conformance/vectors/lint/common.jsonl) pin the rule.
 
+#### The `test-names-mutation-switch` rule
+
+A test that reads the switch of a switched build (§6, "Mutation: switched build") can fail for every mutant. Then it
+kills mutants without a check of the code. The always-on common rule `test-names-mutation-switch` refuses a changed
+line of a test file that holds the prefix of the switch name, `ADLC_SWITCH_`, in any letter case.
+
+- It checks test files only, and it allows the usual reasoned ignore. Reviewers see the reason in the packet.
+- Its fix text says to call the code and to check its result. It also says never to build the name in parts to avoid
+  the check.
+- The rule reads one line. It does not see a name that the test builds from parts.
+
+The [common vectors](../conformance/vectors/lint/common.jsonl) pin the rule.
+
 #### Secret file names
 
 Two always-on common rules report a changed file by its name alone, at line 1:
@@ -17337,7 +17557,7 @@ Errors refuse static checks. Advice never fails them. The core does not lint sym
 
 The **lint core** is the set of floor rules: the engine rules and the
 [common rules](../crates/adlc-lint/rules/common.json). It holds the secret rules, the disable-comment rules, the
-ignore rules and the workflow rules. Every other built-in lint rule is in a `<language>-lint` rule pack (§11.2).
+ignore rules, the workflow rules and the rules for test files. Every other built-in lint rule is in a `<language>-lint` rule pack (§11.2).
 
 - The core runs at `test-first`, `static-checks`, `mutation` and in the review packet, on every changed file that
   still exists.

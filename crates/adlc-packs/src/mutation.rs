@@ -109,13 +109,17 @@ struct CommandRunner<'a> {
     /// For each test command, the tests that passed in its baseline. A mutant run of a command
     /// stops early only on a failed-test line that names one of them.
     passed_tests: BTreeMap<String, std::sync::Arc<std::collections::BTreeSet<String>>>,
+    /// The switched build of this call, when a pack of the change has a switch form.
+    switched: Option<switched::Build>,
 }
 pub(crate) mod carry;
 pub(crate) mod coverage;
 pub(crate) mod incremental;
 pub mod lint_worker;
 pub(crate) mod related;
+pub(crate) mod switched;
 pub(crate) mod test_report;
+pub use switched::verdict_reply as switch_verdict_reply;
 
 #[cfg(test)]
 thread_local! {
@@ -304,6 +308,30 @@ impl Runner for CommandRunner<'_> {
 
     fn take_subset(&mut self) -> Option<adlc_mutator::Subset> {
         self.rechecks.subset.take()
+    }
+
+    fn first(&self, mutant: &Mutant) -> bool {
+        self.switched
+            .as_ref()
+            .is_some_and(|build| build.plans.contains_key(&mutant.id))
+    }
+
+    fn switches(&self, mutant: &Mutant) -> bool {
+        self.switched
+            .as_ref()
+            .is_some_and(|build| build.files.contains(&mutant.file))
+    }
+
+    fn run_switched(
+        &mut self,
+        mutant: &Mutant,
+        timeout: Duration,
+    ) -> Result<Option<RunResult>, MutatorError> {
+        self.switched_run(mutant, timeout)
+    }
+
+    fn take_path(&mut self) -> Option<(adlc_mutator::DecidedBy, Option<adlc_mutator::Reach>)> {
+        self.switched.as_mut().and_then(|build| build.last.take())
     }
 
     fn after_restore(&mut self, deadline: Instant) -> Result<(), MutatorError> {
@@ -938,9 +966,48 @@ pub fn mutate_reply(input: &Value) -> Value {
         }
         let _ = fs::remove_dir_all(state.join("coverage"));
         let subsets = coverage::subsets(&prepared, command, &generated.mutants, "", &coverage);
+        // The one-off reply uses the switched build only when the caller asks for it.
+        let mut switched_record = Value::Null;
+        let mut build = None;
+        if input["switched"] == true {
+            let mut engine = builtin(id)?;
+            // The folder is new for each reply, so no stage is reused. It lies beside the
+            // repository, so the reply leaves no file in it.
+            let folder = one_off_switched(top)?;
+            let _ = fs::remove_dir_all(&folder);
+            let stages = switched::prepare(
+                &switched::Prepare {
+                    top,
+                    state: &folder,
+                    key: "one-off",
+                    deadline,
+                    selected: command,
+                    packs,
+                },
+                &prepared,
+                &generated.mutants,
+                &mut switched_record,
+                &mut |file, source, mutants, vars| {
+                    engine
+                        .switched(file, source, mutants, vars)
+                        .map_err(engine_error)
+                },
+            )?;
+            if stages == switched::Stages::Done {
+                build = switched::Build::new(
+                    &folder,
+                    &prepared,
+                    command,
+                    &generated.mutants,
+                    "one-off",
+                    &switched_record,
+                );
+            }
+        }
         let mut runner = CommandRunner {
             top,
             command,
+            switched: build,
             passed_tests: passed_tests(command, passed.as_deref(), "", &related_baselines),
             related: prepared.related,
             packs,
@@ -966,10 +1033,24 @@ pub fn mutate_reply(input: &Value) -> Value {
             &mut runner,
         )
         .map_err(|error| runner.into_pack_error(error))?;
+        if input["switched"] == true {
+            let _ = fs::remove_dir_all(one_off_switched(top)?);
+        }
         Ok(
-            json!({"mutants":generated.mutants,"skipped":generated.skipped,"unmatched":generated.unmatched,"relatedBaselines":related_baselines,"coverage":coverage}),
+            json!({"mutants":generated.mutants,"skipped":generated.skipped,"unmatched":generated.unmatched,"relatedBaselines":related_baselines,"coverage":coverage,"switched":switched_record}),
         )
     })
+}
+
+/// The state folder of the switched build of a one-off reply: a folder beside the repository.
+fn one_off_switched(top: &Path) -> Result<PathBuf, PackError> {
+    let top = top.canonicalize().map_err(|e| error(e.to_string()))?;
+    let mut name = top
+        .file_name()
+        .ok_or_else(|| error("The repository folder needs a name."))?
+        .to_os_string();
+    name.push(".adlc-switched");
+    Ok(top.with_file_name(name))
 }
 
 fn without_notes(ctx: &Ctx, mut snapshot: Value) -> Value {
@@ -1336,6 +1417,8 @@ fn reuse_outcome(mutant: &mut adlc_mutator::Mutant, old: &Value) -> Result<(), P
         mutant.killing_file = serde_json::from_value(old["killingFile"].clone()).ok();
         mutant.syntax_check = serde_json::from_value(old["syntaxCheck"].clone()).ok();
         mutant.stopped_at = old["stoppedAt"].as_str().map(str::to_owned);
+        mutant.path = serde_json::from_value(old["path"].clone()).ok();
+        mutant.reach = serde_json::from_value(old["reach"].clone()).ok();
     }
     Ok(())
 }
@@ -2356,6 +2439,90 @@ fn mutation_check(
             .and_then(|v| v["coverage"].as_object())
             .cloned()
             .unwrap_or_default();
+        if !reuse {
+            keep_previous(&state, cached.as_ref())?;
+        }
+        let mut switched_record = switched::load_record(&state, &key);
+        let mut value = json!({
+            "schema":"adlc.mutation-result/1","key":key,"base":base,"binaryVersion":crate::binary_version(),
+            "baselineMs":baseline.as_millis(),"passedTests":passed,"testCommand":command,"relatedBaselines":related_baselines,
+            "recheckBaselines":recheck_baselines,"coverage":coverage,"switched":switched_record,
+            "packAssets":assets,"carry":carry,"ms":previous_ms,"mutants":generated.mutants,
+            "skipped":generated.skipped,"unmatched":generated.unmatched,"noMutants":no_mutants
+        });
+        // The baseline is saved before the stages of the switched build, so a call that the
+        // time cuts in a stage does not run the baseline again.
+        adlc_mutator::save(&state, &value).map_err(engine_error)?;
+        let stages = {
+            let mut engines = BTreeMap::<String, Mutator>::new();
+            let mut render = |file: &str,
+                              source: &[u8],
+                              mutants: &[(usize, &Mutant)],
+                              vars: &adlc_mutator::SwitchVars|
+             -> Result<adlc_mutator::Switched, PackError> {
+                let pack = packs
+                    .iter()
+                    .find(|pack| pack.owns(file))
+                    .ok_or_else(|| error(format!("No pack owns mutant `{file}`.")))?;
+                if !engines.contains_key(&pack.id) {
+                    engines.insert(pack.id.clone(), load(pack, |name| read(pack, name))?);
+                }
+                engines
+                    .get_mut(&pack.id)
+                    .expect("loaded engine")
+                    .switched(file, source, mutants, vars)
+                    .map_err(engine_error)
+            };
+            switched::prepare(
+                &switched::Prepare {
+                    top: ctx.top,
+                    state: &state,
+                    key: &key,
+                    deadline: ctx.deadline,
+                    selected: &command,
+                    packs,
+                },
+                &prepared,
+                &generated.mutants,
+                &mut switched_record,
+                &mut render,
+            )?
+        };
+        value["switched"] = switched_record.clone();
+        if let switched::Stages::Cut { stage, advanced } = stages {
+            adlc_mutator::save(&state, &value).map_err(engine_error)?;
+            crate::trace::cause("mutants-pending");
+            let mut error = PackError::new(
+                format!(
+                    "The step budget ran out in {stage} of the switched build of the mutants; no mutant ran in this call."
+                ),
+                "Call done to continue. The next call goes on from the saved stage.",
+            );
+            if reuse && advanced {
+                error.kind = crate::ErrorKind::Progressed;
+            }
+            return Err(error);
+        }
+        let build = switched::Build::new(
+            &state,
+            &prepared,
+            &command,
+            &generated.mutants,
+            &key,
+            &switched_record,
+        );
+        // The switched build stands in for the coverage measurement of the mutants that it
+        // holds. The others keep that measurement.
+        let unswitched = generated
+            .mutants
+            .iter()
+            .filter(|mutant| {
+                build
+                    .as_ref()
+                    .is_none_or(|build| !build.plans.contains_key(&mutant.id))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
         coverage::measure(
             &coverage::Measure {
                 top: ctx.top,
@@ -2374,7 +2541,7 @@ fn mutation_check(
                 min_estimate: coverage::MIN_ESTIMATE,
             },
             &prepared,
-            &generated.mutants,
+            &unswitched,
             &mut coverage,
             || {
                 frozen.verify(ctx.top, ctx.run_dir)?;
@@ -2386,17 +2553,8 @@ fn mutation_check(
                 Ok(())
             },
         )?;
-        let subsets = coverage::subsets(&prepared, &command, &generated.mutants, &key, &coverage);
-        if !reuse {
-            keep_previous(&state, cached.as_ref())?;
-        }
-        let value = json!({
-            "schema":"adlc.mutation-result/1","key":key,"base":base,"binaryVersion":crate::binary_version(),
-            "baselineMs":baseline.as_millis(),"passedTests":passed,"testCommand":command,"relatedBaselines":related_baselines,
-            "recheckBaselines":recheck_baselines,"coverage":coverage,
-            "packAssets":assets,"carry":carry,"ms":previous_ms,"mutants":generated.mutants,
-            "skipped":generated.skipped,"unmatched":generated.unmatched,"noMutants":no_mutants
-        });
+        let subsets = coverage::subsets(&prepared, &command, &unswitched, &key, &coverage);
+        value["coverage"] = json!(coverage);
         adlc_mutator::save(&state, &value).map_err(engine_error)?;
         let recorded_before = generated
             .mutants
@@ -2406,6 +2564,7 @@ fn mutation_check(
         let mut runner = CommandRunner {
             top: ctx.top,
             command: &command,
+            switched: build,
             passed_tests,
             related: prepared.related,
             packs,
@@ -2559,11 +2718,14 @@ fn mutation_check(
             } else {
                 format!(" Ignored explanations: {}.", ignored.join(", "))
             } + &coverage::summary(&result)
+                + &switched::summary(&result)
         ),
     )?;
     freeze::freeze(ctx.top, &paths)?.save(ctx.top, ctx.run_dir)?;
     changes::save_built(ctx.run_dir, &before)?;
     save_explained(&state, &explained)?;
+    // The step passed. Until then, a call with new tests builds on the switched build.
+    let _ = fs::remove_dir_all(state.join("switched"));
     let mut totals = checked_totals(totals, ctx);
     if let Some(reason) = not_run {
         totals["notRun"] = json!(reason);
@@ -2622,3 +2784,6 @@ mod explained_tests;
 
 #[cfg(all(test, unix))]
 mod coverage_tests;
+
+#[cfg(all(test, unix))]
+mod switched_tests;

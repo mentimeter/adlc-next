@@ -14,6 +14,8 @@ struct Document {
     /// A query whose `@code` captures are executable code. Without it, every
     /// token outside a grammar extra counts as code.
     code: Option<String>,
+    /// Named templates that put one mutant behind a switch. A rule names one in `switch`.
+    switch: Option<std::collections::BTreeMap<String, String>>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,12 +25,65 @@ struct Rule {
     replacement: Option<String>,
     substitute: Option<Substitute>,
     grammars: Option<Vec<String>>,
+    /// The name of the switch template. The query then also captures `@wrap`.
+    switch: Option<String>,
 }
 pub(crate) struct LoadedRule {
     pub name: String,
     pub replacement: Option<String>,
     pub substitute: Option<Compiled>,
     pub queries: Vec<Option<Query>>,
+    /// The parsed switch template, when the rule has one.
+    pub switch: Option<Template>,
+}
+/// One part of a switch template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Part {
+    Text(String),
+    Number,
+    Name,
+    Dir,
+    Mutated,
+    Original,
+}
+/// A switch template: text around the mutated and the original code of one mutant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Template(pub Vec<Part>);
+const PLACEHOLDERS: [(&str, Part); 5] = [
+    ("{id}", Part::Number),
+    ("{name}", Part::Name),
+    ("{dir}", Part::Dir),
+    ("{mutated}", Part::Mutated),
+    ("{original}", Part::Original),
+];
+impl Template {
+    /// Splits the text at its placeholders. A template is one line, and holds `{mutated}`
+    /// and `{original}` once each, so a switched file keeps one copy of each.
+    fn parse(text: &str) -> Option<Self> {
+        if text.contains(['\r', '\n']) {
+            return None;
+        }
+        let mut parts = Vec::new();
+        let mut rest = text;
+        while !rest.is_empty() {
+            let next = PLACEHOLDERS
+                .iter()
+                .filter_map(|(word, part)| Some((rest.find(word)?, *word, part)))
+                .min_by_key(|(at, _, _)| *at);
+            let Some((at, word, part)) = next else {
+                parts.push(Part::Text(rest.to_owned()));
+                break;
+            };
+            if at > 0 {
+                parts.push(Part::Text(rest[..at].to_owned()));
+            }
+            parts.push(part.clone());
+            rest = &rest[at + word.len()..];
+        }
+        let once = |wanted: &Part| parts.iter().filter(|part| *part == wanted).count() == 1;
+        (once(&Part::Mutated) && once(&Part::Original) && parts.contains(&Part::Number))
+            .then_some(Self(parts))
+    }
 }
 fn text_predicates_only(source: &str) -> bool {
     let mut chars = source.chars().peekable();
@@ -132,6 +187,15 @@ pub(crate) fn load(text: &str, grammars: &[Loaded]) -> Result<LoadedRules, Mutat
         Some(text) => code_queries(text, grammars)?,
         None => grammars.iter().map(|_| None).collect(),
     };
+    let mut templates = std::collections::BTreeMap::new();
+    for (name, text) in document.switch.unwrap_or_default() {
+        let template = Template::parse(&text).ok_or_else(|| {
+            MutatorError::new(format!(
+                "Switch template `{name}`: write one line with {{id}}, and with {{mutated}} and {{original}} once each."
+            ))
+        })?;
+        templates.insert(name, template);
+    }
     let mut names = BTreeSet::new();
     let mut out = Vec::new();
     for rule in document.rules {
@@ -187,6 +251,9 @@ pub(crate) fn load(text: &str, grammars: &[Loaded]) -> Result<LoadedRules, Mutat
             if query.capture_index_for_name("target").is_none() {
                 return Err(error("query needs @target.".into()));
             }
+            if rule.switch.is_some() && query.capture_index_for_name("wrap").is_none() {
+                return Err(error("a rule with switch needs @wrap in its query.".into()));
+            }
             for index in 0..query.pattern_count() {
                 if !query.general_predicates(index).is_empty()
                     || !query.property_settings(index).is_empty()
@@ -197,11 +264,22 @@ pub(crate) fn load(text: &str, grammars: &[Loaded]) -> Result<LoadedRules, Mutat
             }
             queries.push(Some(query));
         }
+        let switch = rule
+            .switch
+            .as_ref()
+            .map(|name| {
+                templates
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| error(format!("unknown switch template `{name}`.")))
+            })
+            .transpose()?;
         out.push(LoadedRule {
             name: rule.name,
             replacement: rule.replacement,
             substitute,
             queries,
+            switch,
         });
     }
     Ok(LoadedRules { rules: out, code })

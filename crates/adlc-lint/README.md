@@ -309,3 +309,8 @@ the check. Its exclusions and limits are in
 The `test-reads-source-file` rule checks changed lines of test files. It reports a test that reads a source file,
 because such a test checks the text of the code and not what the code does. Its forms and limits are in
 [The test-reads-source-file rule](../../docs/contract.md#the-test-reads-source-file-rule).
+
+The `test-names-mutation-switch` rule checks changed lines of test files. It reports a line that holds `ADLC_SWITCH_`,
+the prefix of the switch that mutation builds into a copy of the code. A test that reads the switch can fail for every
+mutant. See
+[The test-names-mutation-switch rule](../../docs/contract.md#the-test-names-mutation-switch-rule).

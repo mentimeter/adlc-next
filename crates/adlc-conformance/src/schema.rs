@@ -2791,6 +2791,49 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "mutator/switch-verdict.jsonl",
+        id_prefix: "switch-verdict.",
+        fields: &[req("observed", Ty::Obj), req("expect", Ty::Obj)],
+        check: |v| {
+            check_fields(
+                &v["observed"],
+                &[
+                    req("complete", Ty::Bool),
+                    req("units", Ty::Count),
+                    opt(
+                        "run",
+                        Ty::OneOf(&["passed", "failed-baseline-test", "failed-other", "timeout"]),
+                    ),
+                    opt("failsAloneOn", Ty::Bool),
+                    opt("passesAloneOff", Ty::Bool),
+                    opt("cut", Ty::Bool),
+                ],
+                "observed",
+            )?;
+            check_fields(
+                &v["expect"],
+                &[
+                    req(
+                        "outcome",
+                        Ty::OneOf(&["killed", "survived", "classic", "pending", "needs-run"]),
+                    ),
+                    opt("path", Ty::OneOf(&["switch", "switch-whole", "classic"])),
+                    req("runs", Ty::StrList),
+                ],
+                "expect",
+            )?;
+            // Only a decided mutant has a path.
+            let decided = !matches!(
+                v["expect"]["outcome"].as_str(),
+                Some("pending" | "needs-run")
+            );
+            if decided != v["expect"]["path"].is_string() {
+                return Err("expect.path is present exactly for a decided mutant".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: TEST_REPO_FILE,
         id_prefix: "<pack>-test-repo.",
         fields: &[

@@ -244,6 +244,8 @@ pub(crate) struct Planned {
     pub keep: Vec<String>,
     /// How to measure which test units run a line, when the form says how.
     pub coverage: Option<manifest::Coverage>,
+    /// How to build the mutants behind switches, when the form says how.
+    pub switch: Option<manifest::Switch>,
 }
 
 /// The commands that list the tested packages and the dependents of one package, and the
@@ -376,6 +378,7 @@ pub(crate) fn planned(
                     dependents,
                     keep,
                     coverage: rule.coverage.clone(),
+                    switch: rule.switch.clone(),
                 },
             ))
         })
@@ -400,6 +403,11 @@ pub(crate) fn verified_kill(result: &Value, mutant: &Value) -> bool {
     }
     if mutant["tests"] == "covering" && mutant["outcome"] == "killed" && mutant["carried"] != true {
         return super::coverage::verified(result, mutant);
+    }
+    // An outcome of the switched build needs that build under this key.
+    if (mutant["path"] == "switch" || mutant["path"] == "switch-whole") && mutant["carried"] != true
+    {
+        return super::switched::verified(result, mutant);
     }
     // A carried kill was established under its source key, not this one.
     mutant["outcome"] != "killed"
@@ -564,6 +572,11 @@ pub(crate) fn prepare_plans(
         .iter()
         .filter_map(|(file, plan)| Some((file.clone(), plan.coverage.clone()?)))
         .collect();
+    // The same holds for its switch form.
+    let switch = planned
+        .iter()
+        .filter_map(|(file, plan)| Some((file.clone(), plan.switch.clone()?)))
+        .collect();
     let candidates: BTreeMap<_, _> = planned
         .into_iter()
         .filter_map(|(file, plan)| {
@@ -644,6 +657,7 @@ pub(crate) fn prepare_plans(
         related,
         plans: candidates,
         coverage,
+        switch,
     })
 }
 
@@ -653,4 +667,6 @@ pub(crate) struct Prepared {
     pub plans: BTreeMap<String, Planned>,
     /// The coverage form of each file whose pack has one for the selected command.
     pub coverage: BTreeMap<String, manifest::Coverage>,
+    /// The switch form of each file whose pack has one for the selected command.
+    pub switch: BTreeMap<String, manifest::Switch>,
 }

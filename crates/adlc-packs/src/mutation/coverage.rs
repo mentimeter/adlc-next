@@ -34,7 +34,7 @@ fn split<'a>(command: &'a str, keep: &[String]) -> Option<(&'a str, String)> {
 }
 
 /// The related command with `words` added before its kept options.
-fn with_words(command: &str, keep: &[String], words: &[String]) -> Option<String> {
+pub(super) fn with_words(command: &str, keep: &[String], words: &[String]) -> Option<String> {
     let (head, keep) = split(command, keep)?;
     let words = words
         .iter()

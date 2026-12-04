@@ -3,6 +3,9 @@ use adlc_mutator::TestFile;
 
 fn mutant(id: &str, line: usize, hash: &str, outcome: &str) -> Mutant {
     Mutant {
+        path: None,
+        reach: None,
+        wrap: None,
         id: id.into(),
         file: "src/calc.ts".into(),
         line,
@@ -233,6 +236,7 @@ fn run_with_recheck(
     let mut pack = packs.iter().find(|p| p.id == "rust").unwrap().clone();
     pack.syntax_check = Some("true".into());
     let mut runner = CommandRunner {
+        switched: None,
         top,
         command: "./check full",
         related: BTreeMap::new(),

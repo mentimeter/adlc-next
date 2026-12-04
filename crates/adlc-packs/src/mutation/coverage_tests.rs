@@ -52,11 +52,13 @@ const SELECTED: &str = "./runner test --all";
 
 fn prepared(form: manifest::Coverage) -> related::Prepared {
     related::Prepared {
+        switch: BTreeMap::new(),
         coverage: [("source.rs".to_owned(), form.clone())].into(),
         related: [("source.rs".to_owned(), RELATED.to_owned())].into(),
         plans: [(
             "source.rs".to_owned(),
             related::Planned {
+                switch: None,
                 command: RELATED.into(),
                 require_test: false,
                 same_build: vec![],
@@ -502,6 +504,7 @@ fn run_with_subset(
     let mut pack = packs.iter().find(|p| p.id == "rust").unwrap().clone();
     pack.syntax_check = Some("true".into());
     let mut runner = CommandRunner {
+        switched: None,
         top,
         command: "./check full",
         related: BTreeMap::new(),
@@ -692,6 +695,7 @@ fn a_mutant_without_a_covering_unit_runs_the_full_command_at_once() {
     pack.syntax_check = Some("true".into());
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut runner = CommandRunner {
+        switched: None,
         top,
         command: "./check full",
         related: BTreeMap::new(),

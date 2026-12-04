@@ -47,6 +47,7 @@ Each term has one meaning in these docs.
 | **Spec** | `spec.md`: the plan of a run, in plain prose. The owner approves the part above the `---` line. |
 | **Statement** | A small record that one step ran on one change, with its result. It is signed with the owner's git key. |
 | **Step** | One unit of work that the core gives to the agent. The core checks it before the next step. |
+| **Switched build** | One build of a private copy of the source that holds every mutant of a change, each behind a switch. A mutant is then one test run with its switch set, without a rebuild. See [the contract](contract.md#mutation-switched-build). |
 | **Ticket** | `ticket.json`: the machine data of a run, such as the request, signals, steps and answers. |
 | **Trust root** | A file that controls the process, such as CI workflows, agent instructions or `.adlc/config.json`. A change to one needs approval. |
 | **Verifier** | An AI subagent that checks each review finding against the code, to filter out invented ones. |
