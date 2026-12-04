@@ -184,6 +184,7 @@ impl Mutator {
                     recheck: None,
                     matched: false,
                     syntax_check: None,
+                    stopped_at: None,
                     start,
                     end,
                 };

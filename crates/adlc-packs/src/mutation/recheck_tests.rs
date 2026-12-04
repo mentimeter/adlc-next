@@ -21,6 +21,7 @@ fn mutant(id: &str, line: usize, hash: &str, outcome: &str) -> Mutant {
         recheck: None,
         matched: false,
         syntax_check: None,
+        stopped_at: None,
         start: 0,
         end: 0,
     }
@@ -254,6 +255,7 @@ fn run_with_recheck(
             deadline: Some(deadline),
         },
         decided_by: None,
+        stopped_at: None,
     };
     adlc_mutator::run(
         top,

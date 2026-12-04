@@ -87,6 +87,9 @@ pub struct Mutant {
         skip_serializing_if = "Option::is_none"
     )]
     pub syntax_check: Option<SyntaxCheck>,
+    /// The runner's line that reported the first failed test, when the run stopped there.
+    #[serde(default, rename = "stoppedAt", skip_serializing_if = "Option::is_none")]
+    pub stopped_at: Option<String>,
     #[serde(skip)]
     pub start: usize,
     #[serde(skip)]
@@ -216,6 +219,11 @@ pub trait Runner {
     /// What the pack's `syntaxCheck` did during the last `run_mutant` call, if the runner knows.
     /// Each call takes the value, so it never applies to a later mutant.
     fn take_syntax_check(&mut self) -> Option<SyntaxCheck> {
+        None
+    }
+    /// The line that stopped the last `run_mutant` call at its first failed test, if any.
+    /// Each call takes the value, so it never applies to a later mutant.
+    fn take_stopped_at(&mut self) -> Option<String> {
         None
     }
     /// Time left before `deadline` for the mutant whose command starts next.

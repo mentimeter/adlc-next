@@ -175,6 +175,9 @@ struct Capture {
     /// of their line. The log and the tail get whole lines, so that the bytes of one
     /// stream never stand inside a line of the other.
     partial: [Vec<u8>; 2],
+    /// The standard output line that ends the run early, and the first line that matched it.
+    stop: Option<crate::manifest::StopAt>,
+    stopped: Option<String>,
 }
 impl Capture {
     /// Take in bytes of one stream. Push its whole lines, and a part without a line end
@@ -188,6 +191,16 @@ impl Capture {
             None => return Ok(()),
         };
         let lines: Vec<u8> = self.partial[stream].drain(..end).collect();
+        if stream == 0
+            && self.stopped.is_none()
+            && let Some(stop) = &self.stop
+        {
+            self.stopped = String::from_utf8_lossy(&lines)
+                .split('\n')
+                .map(|line| line.strip_suffix('\r').unwrap_or(line))
+                .find(|line| stop.matches(line))
+                .map(str::to_owned);
+        }
         self.push(&lines)
     }
     /// Push the bytes of one stream that still wait for the end of their line.
@@ -295,6 +308,34 @@ pub fn run_with_env(
 /// Run a configured test command, using the optional Cargo wrapper.
 pub fn run_test(top: &Path, command: &str, limits: &Limits) -> Result<Ran, PackError> {
     run_test_with_env(top, command, limits, &[], &[]).map(|(ran, _)| ran)
+}
+
+thread_local! {
+    static STOP_AT: std::cell::RefCell<Option<crate::manifest::StopAt>> = const { std::cell::RefCell::new(None) };
+    static STOPPED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run a configured test command that stops at the first standard output line that `stop`
+/// matches. Also returns that line. Without a match the command runs to its end, as in
+/// [`run_test`].
+pub(crate) fn run_test_until(
+    top: &Path,
+    command: &str,
+    limits: &Limits,
+    stop: Option<&crate::manifest::StopAt>,
+) -> Result<(Ran, Option<String>), PackError> {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            STOP_AT.with(|cell| *cell.borrow_mut() = None);
+            STOPPED.with(|cell| *cell.borrow_mut() = None);
+        }
+    }
+    let _reset = Reset;
+    STOPPED.with(|cell| *cell.borrow_mut() = None);
+    STOP_AT.with(|cell| *cell.borrow_mut() = stop.cloned());
+    let ran = run_test(top, command, limits)?;
+    Ok((ran, STOPPED.with(|cell| cell.borrow_mut().take())))
 }
 
 /// Run a configured test command with caller-owned environment and isolation settings.
@@ -517,6 +558,8 @@ fn execute(
         stderr_prefix: Vec::new(),
         limit: limits.tail_bytes,
         partial: [Vec::new(), Vec::new()],
+        stop: STOP_AT.with(|stop| stop.borrow().clone()),
+        stopped: None,
     }));
     // Step setup can read certificate objects after the engine's boundary.
     // Reap those readers before the person's program starts.
@@ -581,6 +624,20 @@ fn execute(
         if let Some(status) = status {
             break status.code().map_or(Exit::Signal, Exit::Code);
         }
+        if capture
+            .lock()
+            .is_ok_and(|capture| capture.stopped.is_some())
+        {
+            kill(&mut child).map_err(|e| {
+                error(format!(
+                    "Cannot stop `{command}` after its first failed test: {e}. Stop its process group and retry."
+                ))
+            })?;
+            child
+                .wait()
+                .map_err(|e| error(format!("Cannot reap `{command}`: {e}.")))?;
+            break Exit::Signal;
+        }
         if timer.elapsed() >= limits.timeout {
             kill(&mut child).map_err(|e| {
                 error(format!(
@@ -609,9 +666,14 @@ fn execute(
     while !(stdout.is_finished() && stderr.is_finished()) && Instant::now() < drain_deadline {
         thread::sleep(Duration::from_millis(10));
     }
+    let stopped = capture
+        .lock()
+        .map_err(|_| error("Cannot read captured output. Retry the command."))?
+        .stopped
+        .clone();
     if !(stdout.is_finished() && stderr.is_finished()) {
         let _ = kill(&mut child);
-        if exit != Exit::TimedOut {
+        if exit != Exit::TimedOut && stopped.is_none() {
             return Err(error(format!(
                 "`{command}` exited but left a process holding its output; it was stopped."
             )));
@@ -650,6 +712,7 @@ fn execute(
     let whole_stderr = (capture.stderr_prefix.len() < LOG_BYTES).then(|| stderr.into_owned());
     let took = started.elapsed();
     record.took = Some(took);
+    STOPPED.with(|cell| *cell.borrow_mut() = stopped);
     Ok((
         Ran {
             exit,
@@ -704,5 +767,73 @@ mod cargo_program_tests {
         assert!(is_cargo_command("CARGO test"));
         #[cfg(not(any(windows, target_os = "macos")))]
         assert!(!is_cargo_command("CARGO test"));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod stop_tests {
+    use super::*;
+    use crate::manifest::StopAt;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn libtest() -> StopAt {
+        StopAt {
+            prefix: "test ".into(),
+            suffix: " ... FAILED".into(),
+        }
+    }
+
+    fn script(top: &Path, body: &str) {
+        let path = top.join("suite");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn limits(seconds: u64) -> Limits {
+        Limits {
+            timeout: Duration::from_secs(seconds),
+            ..Limits::default()
+        }
+    }
+
+    #[test]
+    fn a_run_stops_at_its_first_failed_test_line() {
+        let top = adlc_conformance::fixture::Scratch::temp("stop-first-failure");
+        script(
+            &top,
+            "printf 'test a ... ok\\ntest b ... FAILED\\n'; sleep 30; printf 'test c ... ok\\n'",
+        );
+        let started = Instant::now();
+        let (ran, stopped) =
+            run_test_until(&top, "./suite", &limits(60), Some(&libtest())).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(20), "{ran:?}");
+        assert_eq!(stopped.as_deref(), Some("test b ... FAILED"));
+        assert_eq!(ran.exit, Exit::Signal);
+        assert!(!ran.tail.contains("test c"), "{}", ran.tail);
+    }
+
+    #[test]
+    fn only_a_whole_standard_output_line_stops_a_run() {
+        let top = adlc_conformance::fixture::Scratch::temp("stop-only-stdout");
+        // A line on standard error, a line with more text after the suffix, and a bare
+        // prefix and suffix do not stop the run.
+        script(
+            &top,
+            "printf 'test e ... FAILED\\n' >&2; printf 'test f ... FAILED later\\ntest  ... FAILED\\n'; sleep 1; exit 3",
+        );
+        let (ran, stopped) =
+            run_test_until(&top, "./suite", &limits(60), Some(&libtest())).unwrap();
+        assert_eq!(stopped, None);
+        assert_eq!(ran.exit, Exit::Code(3));
+        // Without a pattern, nothing stops the run.
+        script(&top, "printf 'test b ... FAILED\\n'; sleep 1; exit 101");
+        let (ran, stopped) = run_test_until(&top, "./suite", &limits(60), None).unwrap();
+        assert_eq!(stopped, None);
+        assert_eq!(ran.exit, Exit::Code(101));
+        // A passing run that prints no failure ends normally.
+        script(&top, "printf 'test a ... ok\\n'");
+        let (ran, stopped) =
+            run_test_until(&top, "./suite", &limits(60), Some(&libtest())).unwrap();
+        assert_eq!((ran.exit, stopped), (Exit::Code(0), None));
     }
 }

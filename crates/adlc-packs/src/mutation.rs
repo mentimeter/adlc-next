@@ -104,6 +104,8 @@ struct CommandRunner<'a> {
     syntax_check: Option<adlc_mutator::SyntaxCheck>,
     rechecks: incremental::Rechecks,
     decided_by: Option<(String, TestSelection)>,
+    /// The line that stopped the last mutant run at its first failed test.
+    stopped_at: Option<String>,
 }
 pub(crate) mod carry;
 pub(crate) mod incremental;
@@ -216,6 +218,33 @@ impl CommandRunner<'_> {
             .map_err(|error| self.capture_error(error))
     }
 
+    /// Runs a mutant's tests, and stops at the first failed test that the owning pack's
+    /// `stopAt` line reports. A command with a `--` word passes options to the test binary,
+    /// such as one that prints test output, so it always runs to its end.
+    fn run_mutant_tests(
+        &mut self,
+        file: &str,
+        command: &str,
+        timeout: Duration,
+    ) -> Result<(command::Ran, Option<String>), MutatorError> {
+        let stop = self
+            .packs
+            .iter()
+            .find(|pack| pack.owns(file))
+            .and_then(|pack| pack.mutation.stop_at.as_ref())
+            .filter(|_| !command::words(command).iter().any(|word| word == "--"));
+        let limits = Limits {
+            kind: Kind::Mutant,
+            id: "mutant".into(),
+            timeout,
+            log: self.log.clone(),
+            tail_bytes: 64 * 1024,
+        };
+        command::run_test_until(self.top, command, &limits, stop)
+            .map_err(|error| crate::setup::program(error, None, "Test command", false))
+            .map_err(|error| self.capture_error(error))
+    }
+
     fn capture_error(&mut self, error: PackError) -> MutatorError {
         let mutator_error = MutatorError {
             message: error.message.clone(),
@@ -257,6 +286,10 @@ impl Runner for CommandRunner<'_> {
 
     fn take_command(&mut self) -> Option<(String, TestSelection)> {
         self.decided_by.take()
+    }
+
+    fn take_stopped_at(&mut self) -> Option<String> {
+        self.stopped_at.take()
     }
 
     fn test_command(&self, file: &str) -> Option<(&str, TestSelection)> {
@@ -326,7 +359,16 @@ impl CommandRunner<'_> {
         let start = Instant::now();
         self.killing_file = None;
         self.syntax_check = None;
-        let ran = self.run_tests(command, timeout)?;
+        self.stopped_at = None;
+        let (ran, stopped) = self.run_mutant_tests(file, command, timeout)?;
+        if let Some(line) = stopped
+            && ran.exit != Exit::Code(0)
+        {
+            // The runner reported a failed test, so the mutant compiled and a test caught it.
+            self.stopped_at = Some(line);
+            self.syntax_check = Some(adlc_mutator::SyntaxCheck::not_run());
+            return Ok(RunResult::Failed);
+        }
         match ran.exit {
             Exit::Code(0) => return Ok(RunResult::Passed),
             Exit::TimedOut => return Ok(RunResult::TimedOut),
@@ -639,6 +681,7 @@ pub fn mutate_reply(input: &Value) -> Value {
             syntax_check: None,
             rechecks: incremental::Rechecks::default(),
             decided_by: None,
+            stopped_at: None,
         };
         adlc_mutator::run(
             top,
@@ -1018,6 +1061,7 @@ fn reuse_outcome(mutant: &mut adlc_mutator::Mutant, old: &Value) -> Result<(), P
         mutant.carried = old["carried"] == true;
         mutant.killing_file = serde_json::from_value(old["killingFile"].clone()).ok();
         mutant.syntax_check = serde_json::from_value(old["syntaxCheck"].clone()).ok();
+        mutant.stopped_at = old["stoppedAt"].as_str().map(str::to_owned);
     }
     Ok(())
 }
@@ -2049,6 +2093,7 @@ fn mutation_check(
                 deadline: Some(ctx.deadline),
             },
             decided_by: None,
+            stopped_at: None,
         };
         let ran = adlc_mutator::run(
             ctx.top,

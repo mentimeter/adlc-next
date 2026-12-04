@@ -110,6 +110,21 @@ pub(crate) struct Mutation {
     pub related_prefixes: Vec<Vec<String>>,
     pub added_test_names: Option<Vec<String>>,
     pub added_test_forbidden_dirs: Vec<String>,
+    pub stop_at: Option<StopAt>,
+}
+/// The line of a test runner's own output that reports one failed test. A mutant run stops
+/// at the first such line on standard output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StopAt {
+    pub prefix: String,
+    pub suffix: String,
+}
+impl StopAt {
+    pub(crate) fn matches(&self, line: &str) -> bool {
+        line.len() > self.prefix.len() + self.suffix.len()
+            && line.starts_with(&self.prefix)
+            && line.ends_with(&self.suffix)
+    }
 }
 /// Items inside implementation files that count as tests (contract 11.1).
 #[derive(Debug, Clone)]
@@ -607,6 +622,25 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             .map(strings)
             .unwrap_or_default(),
         mutation: Mutation {
+            stop_at: mutation
+                .get("stopAt")
+                .map(|stop| {
+                    let text = |key: &str| stop[key].as_str().unwrap_or("").to_owned();
+                    let stop = StopAt {
+                        prefix: text("prefix"),
+                        suffix: text("suffix"),
+                    };
+                    if [&stop.prefix, &stop.suffix]
+                        .iter()
+                        .any(|part| part.trim().is_empty() || part.contains(['\r', '\n', '\0']))
+                    {
+                        return Err(error(
+                            "/mutation/stopAt needs a prefix and a suffix on one line.".to_owned(),
+                        ));
+                    }
+                    Ok(stop)
+                })
+                .transpose()?,
             related,
             related_prefixes,
             added_test_names: mutation
