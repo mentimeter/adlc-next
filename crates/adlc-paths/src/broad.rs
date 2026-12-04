@@ -1619,6 +1619,7 @@ mod tests {
             may_write: vec!["**".into()],
             frozen: vec![],
             harness_owned: vec![],
+            scratchpad: None,
         };
         let word = "{a,b}".repeat(9);
         assert_eq!(

@@ -21,10 +21,20 @@ pub(crate) use standard_questions;
 
 macro_rules! predict_test_edits {
     () => {
-        " Read tests beside changed files. Under ## Changed tests above ---, list each expected existing test edit (including behavior-preserving renames): - `<test file>`: <reason>. New tests only in {testFiles}."
+        " Read tests beside changed files. Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames): - `<test file>`: <reason>. New tests only in {testFiles}."
     };
 }
 pub(crate) use predict_test_edits;
+
+/// The planner sentence for a file that a test needs and `test-first` may not write, such as
+/// a schema (contract §4, "New test files"). Only plans with a `test-first` step carry it.
+macro_rules! build_route {
+    () => {
+        " Schemas/non-test files tests need: ### Changes; build adds them."
+    };
+}
+/// [`build_route`] for a brief at its word limit.
+const SHORT_BUILD_ROUTE: &str = " Schemas/code: build.";
 
 macro_rules! request_check_plan {
     () => {
@@ -65,27 +75,30 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
         .replacen(
             request_check_plan!(),
             // Not format!: the test edit text holds the `{testFiles}` placeholder.
-            &concat!("Check requirements vs code/tests/docs: conflicts, relied-on behavior, safety, hidden scope. {threshold} Name file/behavior; offer 2–3 choices; recommend one verbatim (existing behavior unless explicitly changed, never unsafe) with one-line reason; options:[]: suggest free text.", predict_test_edits!()).replacen("{threshold}", threshold, 1),
+            &concat!("Check requirements vs code/tests/docs: conflicts, relied-on behavior, safety, hidden scope. {threshold} Name file/behavior; 2–3 choices; recommend one verbatim (existing behavior unless explicitly changed, never unsafe); one-line reason; options:[]: free text.", predict_test_edits!()).replacen("{threshold}", threshold, 1),
             1,
         )
         .replacen(
             "Above ---, plain words for product managers,",
             "Plain words above ---,",
             1,
-        );
+        )
+        // The outside-states line takes the words of the long build route.
+        .replacen(build_route!(), SHORT_BUILD_ROUTE, 1);
     format!(
-        "{brief}\nOutside dependency reached? List reachable states under ## Outside states above ---: behavior, Test: file or Cannot happen: reason; otherwise omit the section."
+        "{brief}\nOutside dependency? List reachable states under ## Outside states above ---: behavior, Test: file or Cannot happen: reason; otherwise omit the section."
     )
 }
 
 const BRIEF: &str = concat!(
     r#"Read the full request verbatim in `{requestFile}` before planning; this brief does not copy it.
-Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options,recommended,reason}] (D1/D2/…). Preserve answers exactly. Decisions: sections above --- or noChange:true, specSection:null.
+Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options,recommended,reason}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null.
 Return without committing or calling done.
 Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
 {ticketShape}
 "#,
     request_check_plan!(),
+    build_route!(),
     r#"
 Above ---, plain words for product managers, paths only where asked; others/code/commands below. Intent: outcome sentence+issue link if any; 2–4 reason bullets; one boundary line. Done-when first lines read alone. {textLimits} Done-when line N: one Check N runnable here. Core runs the test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Require Intent, Done when, Out of scope, Checks; omit empty optional sections.
 spec.md:
@@ -116,6 +129,7 @@ const CHANGE_BRIEF: &str = concat!(
 Update .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. If the ticket is frozen, edit only spec.md.
 "#,
     request_check_plan!(),
+    build_route!(),
     r#"
 Under ### Test plan, name the CI step that installs each outside tool. Skip the test when the tool is missing outside CI and fail if missing in CI. Name edge values filters must reject, such as bare `--`.
 Keep one Check N under ### Checks per Done-when line. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep commands, other paths and code below ---. {textLimits}
@@ -241,12 +255,16 @@ pub(crate) fn brief_with_issue_context(
     if word_count(&shorter) <= MAX_BRIEF_WORDS {
         return shorter;
     }
-    // Last, shorten the test edit text. It keeps the test-file globs.
-    render(&template.replacen(
-        predict_test_edits!(),
-        " Read nearby tests; list expected existing test edits under ## Changed tests above ---: - `<test file>`: <reason>. New tests only in {testFiles}.",
-        1,
-    ))
+    // Last, shorten the test edit text. It keeps the test-file globs and the build route.
+    render(
+        &template
+            .replacen(
+                predict_test_edits!(),
+                " List expected edits to nearby tests under ## Changed tests after Out of scope: - `<test file>`: <reason>. New tests only in {testFiles}.",
+                1,
+            )
+            .replacen(build_route!(), SHORT_BUILD_ROUTE, 1),
+    )
 }
 
 pub(crate) fn commit_next(run: &str) -> String {
@@ -1045,6 +1063,7 @@ pub(crate) mod tests {
             may_write: vec![format!(".adlc/changes/{RUN}/**")],
             frozen: vec![],
             harness_owned: vec![],
+            scratchpad: None,
         };
         assert_eq!(
             adlc_paths::decide::decide(&ctx, "bash", &serde_json::json!({"command": command})),
@@ -1140,7 +1159,7 @@ pub(crate) mod tests {
 
     #[test]
     fn planner_variants_list_behavior_preserving_test_edits() {
-        let expected = "Under ## Changed tests above ---, list each expected existing test edit (including behavior-preserving renames): - `<test file>`: <reason>.";
+        let expected = "Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames): - `<test file>`: <reason>.";
         for brief in [BRIEF, CHANGE_BRIEF, EXISTING_CHANGE_BRIEF] {
             assert!(brief.contains(expected), "{brief}");
             for level in [
@@ -1196,7 +1215,7 @@ pub(crate) mod tests {
         );
         assert!(brief.contains("Don't test docs."), "{brief}");
         assert!(
-            brief.contains("Read tests beside changed files. Under ## Changed tests above ---, list each expected existing test edit (including behavior-preserving renames)"),
+            brief.contains("Read tests beside changed files. Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames)"),
             "{brief}"
         );
     }
@@ -1619,7 +1638,7 @@ pub(crate) mod tests {
             "omit empty optional sections",
             "(D1/D2/…)",
             "Write .adlc/changes/{run}/ticket.json and spec.md.",
-            "Decisions: sections above --- or noChange:true, specSection:null.",
+            "Decisions: sections changed above ---, else noChange:true, specSection:null.",
             "no pipes/redirects/`;`/`&&`/`$`; use scripts",
             "<visible-to-users/APIs/teams/CI>",
             "Read the full request verbatim in `{requestFile}` before planning; this brief does not copy it.",
@@ -1663,7 +1682,7 @@ pub(crate) mod tests {
             "Recommend existing behavior",
             "unless explicitly changed",
             "## Changed tests",
-            "Under ## Changed tests above ---, list each expected existing test edit (including behavior-preserving renames)",
+            "Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames)",
             "- `<test file>`: <reason>",
             "CI-installed tools",
             "filters reject `--`",
@@ -1698,7 +1717,7 @@ pub(crate) mod tests {
                 input: None,
             }
             .brief_for(RUN, &"Change the outcome. ".repeat(200), file);
-            assert!(brief.contains("Under ## Changed tests above ---, list each expected existing test edit (including behavior-preserving renames)"), "{brief}");
+            assert!(brief.contains("Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames)"), "{brief}");
             assert!(brief.contains(required), "{brief}");
             assert!(brief.contains("installs each outside tool"), "{brief}");
             assert!(brief.contains("bare `--`"), "{brief}");

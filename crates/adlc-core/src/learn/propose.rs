@@ -215,7 +215,8 @@ impl Learning {
         if self.evidence.is_empty()
             || self.evidence.len() > MAX_EVIDENCE
             || self.evidence.iter().any(|reference| {
-                !super::field_ok(&reference.ticket) || !hex(&reference.certificate, &[40, 64])
+                !super::field_ok(&reference.ticket)
+                    || !adlc_evidence::object_id(&reference.certificate)
             })
         {
             return Some("evidence");
@@ -225,7 +226,10 @@ impl Learning {
         {
             return Some("baseline");
         }
-        if self.window.days == 0 || self.window.runs == 0 || !hex(&self.window.base, &[40, 64]) {
+        if self.window.days == 0
+            || self.window.runs == 0
+            || !adlc_evidence::object_id(&self.window.base)
+        {
             return Some("window");
         }
         let digest_ok = self
@@ -711,7 +715,7 @@ pub(crate) fn base_file(
     base: &str,
     path: &str,
 ) -> Result<Option<String>, &'static str> {
-    let listing = crate::git::git(top, &["ls-tree", "-z", base, "--", path])
+    let listing = crate::git::git_read(top, &["ls-tree", "-z", base, "--", path])
         .map_err(|_| "base-unreadable")?;
     let Some(entry) = listing.split('\0').find(|entry| !entry.is_empty()) else {
         return Ok(None);
@@ -728,7 +732,7 @@ pub(crate) fn base_file(
     if !["100644", "100755"].contains(&mode) {
         return Err("target-not-file");
     }
-    crate::git::git(top, &["cat-file", "blob", object])
+    crate::git::git_read(top, &["cat-file", "blob", object])
         .map(Some)
         .map_err(|_| "base-unreadable")
 }
@@ -1322,7 +1326,7 @@ impl GitHubHost {
 }
 
 fn sha_ok(sha: &str) -> bool {
-    hex(sha, &[40, 64])
+    adlc_evidence::object_id(sha)
 }
 
 impl Host for GitHubHost {
@@ -1739,6 +1743,13 @@ mod tests {
         let mut bad = good.clone();
         bad.id = "learn-0000000000000000".into();
         assert_eq!(bad.problem(), Some("id"));
+        // The verifier reads lowercase object ids only, so the proposer refuses upper case.
+        let mut bad = good.clone();
+        bad.window.base = "B".repeat(40);
+        assert_eq!(bad.problem(), Some("window"));
+        let mut bad = good.clone();
+        bad.evidence[0].certificate = "A".repeat(40);
+        assert_eq!(bad.problem(), Some("evidence"));
         let mut text = serde_json::to_value(&good).unwrap();
         text["note"] = json!("Synthetic free text");
         assert!(serde_json::from_value::<Learning>(text).is_err());

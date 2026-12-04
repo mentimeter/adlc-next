@@ -35,6 +35,9 @@ pub struct StepContext {
     pub may_write: Vec<String>,
     pub frozen: Vec<String>,
     pub harness_owned: Vec<String>,
+    /// The harness's own per-session notes folder, as its hook input names it.
+    /// Plain writes may land inside it (contract 8, "Agent notes").
+    pub scratchpad: Option<String>,
 }
 
 /// Extra guard permissions that do not change the public step packet.
@@ -478,6 +481,46 @@ fn decide_line(
     test_config_repair: TestConfigRepair,
     hooks_confirmed: bool,
 ) -> Decision {
+    let decision = decide_line_by_rules(
+        ctx,
+        listed,
+        tool,
+        args,
+        number,
+        test_config_repair,
+        hooks_confirmed,
+    );
+    // A forced or orphan branch moves a ref or leaves the run's branch. Only a step
+    // that may write the whole worktree may do that. An earlier denial keeps its reason.
+    if decision == Decision::Allow
+        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && !ctx.may_write.iter().any(|pattern| pattern == "**")
+        && args
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(crate::shell::moves_or_orphans_branch)
+    {
+        return deny(
+            format!(
+                "Step `{}` may not force-create a branch or make an orphan branch.",
+                ctx.step
+            ),
+            "Create a new branch with `git checkout -b <name>`, or stay on the branch of the run."
+                .into(),
+        );
+    }
+    decision
+}
+
+fn decide_line_by_rules(
+    ctx: &StepContext,
+    listed: &[Listed],
+    tool: &str,
+    args: &Value,
+    number: Option<u64>,
+    test_config_repair: TestConfigRepair,
+    hooks_confirmed: bool,
+) -> Decision {
     if let Some(denial) = eval_boundary(tool, args, &[]) {
         return denial;
     }
@@ -500,7 +543,7 @@ fn decide_line(
     // "Message tools").
     let message = crate::tools::is_message_tool(&ctx.harness, tool)
         || crate::tools::has_message_ids(&ctx.harness, tool);
-    if (crate::tools::is_render_tool(tool) || message)
+    if (crate::tools::scans_as_page(tool) || message)
         && let Some(denial) = signing_scan(ctx, args, message)
     {
         return denial;
@@ -691,16 +734,15 @@ fn decide_line(
     );
     // A literal read-only session call or catalog lookup is proven to run nothing else
     // ("Session discovery in planning steps"). Its code keeps the path reading only.
-    if matches!(access, Access::Unknown { .. })
-        && ctx.harness == "opencode"
+    let proven_session_call = ctx.harness == "opencode"
         && matches!(
             crate::session_tools::session_call(tool, args),
             Some(
                 crate::session_tools::SessionCall::ReadOnly
                     | crate::session_tools::SessionCall::Discovery
             )
-        )
-    {
+        );
+    if matches!(access, Access::Unknown { .. }) && proven_session_call {
         let targets = crate::tools::guessed_targets(args, Some(std::path::Path::new(&ctx.root)));
         access = if targets.is_empty() {
             Access::Read
@@ -735,6 +777,34 @@ fn decide_line(
         return deny(
             "This command has an unquoted `\\`, which bash reads as an escape and cmd reads as a folder separator.".into(),
             "Quote the word that holds `\\`, such as `';'`, or write paths with `/`.".into(),
+        );
+    }
+    // A narrow step, or one with frozen files, allows only tools that the guard knows. An
+    // unlisted tool can write or run under argument names that the guard does not read
+    // (contract section 8, "Unlisted tools in narrow steps").
+    if matches!(access, Access::Read)
+        && !proven_session_call
+        && (is_narrow(&ctx.may_write) || !ctx.frozen.is_empty())
+        && crate::tools::unlisted_tool(&ctx.harness, tool, args)
+    {
+        return deny(
+            format!(
+                "`{tool}` is not on the guard's tool lists, and step `{}` {}, so it allows only tools the guard knows. An unlisted tool can write or run under argument names that the guard does not read.",
+                ctx.step,
+                if is_narrow(&ctx.may_write) {
+                    "writes only some paths"
+                } else {
+                    "has frozen files"
+                }
+            ),
+            format!(
+                "Use {} for this step's work, or call done. If the owner needs this tool in such a step, ask them to add it to the guard's tool lists.",
+                if ctx.harness == "claude-code" {
+                    "Read, Grep, Glob, WebSearch, WebFetch or the file tools"
+                } else {
+                    "read, grep, glob, webfetch or the file tools"
+                }
+            ),
         );
     }
     match access {
@@ -960,7 +1030,7 @@ fn check_line_writes(
         }
     }
     for target in &targets {
-        if let Some(denial) = check_write_target(ctx, target, false, test_config_repair) {
+        if let Some(denial) = check_write_target(ctx, target, false, test_config_repair, true) {
             return Some(denial);
         }
     }
@@ -1327,6 +1397,7 @@ fn signing_denial(denial: shell::SigningDenial, harness: &str) -> Decision {
         shell::SigningDenial::HookCommand => deny("`adlc-next hook` is the command that Claude Code's hooks run, not an agent command.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next. The owner answers prompts in Claude Code itself.".into()),
         shell::SigningDenial::HookCopy => deny("This command passes a Claude Code hook event to a script or a renamed program, as Claude Code's hooks do. Only Claude Code runs the adapter's hook.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next. The owner answers prompts in Claude Code itself.".into()),
         shell::SigningDenial::UnreadProgram => deny("Cannot read the program name of this command, and an argument names a reserved adlc-next verb or hook event.".into(), "Spell the program literally, such as cargo or git in place of $CARGO or $GIT. If it is adlc-next: hook and mcp are for Claude Code, and update, grant, archive, reopen and answer --remote are for the owner.".into()),
+        shell::SigningDenial::ServeVerb => deny("`adlc-next serve` is the request interface that a harness plugin starts, not an agent command.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next.".into()),
         shell::SigningDenial::McpServer => deny("`adlc-next mcp` is the MCP server that Claude Code starts, not an agent command.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next.".into()),
         shell::SigningDenial::VariableVerb => deny("Cannot establish that this adlc-next command avoids a reserved action.".into(), "Write the verb and reserved arguments literally. For an owner decision, use the `confirm` action with the appropriate kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`.".into()),
         // Claude Code's adlc_next tool has no approve action, so the owner approves outside it.
@@ -2277,7 +2348,7 @@ fn list_or_none(patterns: &[String]) -> String {
     if patterns.is_empty() {
         "nothing".to_string()
     } else if patterns.len() > LISTED_WRITES {
-        "the paths in the step packet's `mayWrite`".to_string()
+        "the paths in the step packet's write lists".to_string()
     } else {
         patterns.join(", ")
     }
@@ -2295,7 +2366,7 @@ fn allowed_near(patterns: &[String], path: &str) -> String {
         return list_or_none(patterns);
     }
     match closest_entry(patterns, path) {
-        Some(near) => format!("the paths in the step packet's `mayWrite`, such as {near}"),
+        Some(near) => format!("the paths in the step packet's write lists, such as {near}"),
         None => list_or_none(patterns),
     }
 }
@@ -2432,6 +2503,12 @@ fn frozen_denial(ctx: &StepContext, path: &str, reason: String) -> Decision {
 fn check_held_frozen(ctx: &StepContext, target: &Target, lexical: bool) -> Option<Decision> {
     let mut paths = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
         Ok(paths) => paths,
+        // The scratchpad is outside the repository, so it holds no frozen file.
+        Err(ResolveError::Path(PathError::OutsideRoot { .. }))
+            if !lexical && scratchpad_write(ctx, target, false) =>
+        {
+            return None;
+        }
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
     if lexical && paths.text.is_some() {
@@ -2479,18 +2556,39 @@ fn holds_frozen(root: &str, pattern: &str, path: &str) -> bool {
     }
 }
 
-fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Option<Decision> {
-    check_write_target(ctx, target, directory, TestConfigRepair::Inactive)
+/// Whether `target` is a plain write inside the harness's scratchpad folder.
+fn scratchpad_write(ctx: &StepContext, target: &Target, directory: bool) -> bool {
+    crate::scratchpad::allows(
+        &ctx.root,
+        ctx.scratchpad.as_deref(),
+        target.cwd.as_deref(),
+        &target.raw,
+        directory,
+    )
 }
 
+/// The check for a link's place and target. It never uses the scratchpad.
+fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Option<Decision> {
+    check_write_target(ctx, target, directory, TestConfigRepair::Inactive, false)
+}
+
+/// The denial for one written path, or `None` when it may be written. With
+/// `scratchpad`, a plain write into the harness's notes folder passes too. A link
+/// passes no `scratchpad`, so no link is made in that folder.
 fn check_write_target(
     ctx: &StepContext,
     target: &Target,
     directory: bool,
     test_config_repair: TestConfigRepair,
+    scratchpad: bool,
 ) -> Option<Decision> {
     let paths = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
         Ok(paths) => paths,
+        Err(ResolveError::Path(PathError::OutsideRoot { .. }))
+            if scratchpad && scratchpad_write(ctx, target, directory) =>
+        {
+            return None;
+        }
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
     let frozen = frozen_spellings(ctx, false);
@@ -2578,9 +2676,18 @@ fn repair_path(
 
 /// The next action for a write outside the repository. Agents often reach for a scratch folder
 /// such as the system temp folder, so the action names where notes may go instead.
+/// When the harness names a usable scratchpad, the action names it first.
 fn outside_next(ctx: &StepContext) -> String {
+    let scratchpad = ctx
+        .scratchpad
+        .as_deref()
+        .filter(|raw| crate::scratchpad::folder(&ctx.root, raw).is_some())
+        .map(|raw| {
+            format!("For notes, use a new file in your scratchpad folder {raw}. Otherwise, ")
+        })
+        .unwrap_or_else(|| "For notes, ".into());
     format!(
-        "Use a path inside {}. For notes, use a folder that `harnessOwned` in .adlc/config.json lists, or keep them in your reply.",
+        "Use a path inside {}. {scratchpad}use a folder that `harnessOwned` in .adlc/config.json lists, or keep them in your reply.",
         ctx.root
     )
 }
@@ -2728,23 +2835,25 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
     None
 }
 
-/// The note on new test files in a `test-first` denial. A folder glob in the packet's `mayWrite`
-/// does not open a new file: the guard allows only files that hold a test module now.
-pub const TEST_FIRST_NEW_TEST_NEXT: &str = "A file without an inline test module stays closed, also inside a folder glob of the packet's mayWrite, so put a new test in a file that a testFiles glob matches, such as tests.rs.";
-
-/// The note on new data files in a `test-first` denial for a write outside the test globs.
-pub const TEST_FIRST_DATA_NEXT: &str = "A data file outside the test globs, such as a vector file, waits for build. A test that names its new data fails at test-first while the data is missing, so write the test now and the data at build.";
+/// The note in a `test-first` denial for a write outside the test globs: a file that a test
+/// needs, such as new data or a schema, lands at `build`.
+pub const TEST_FIRST_DATA_NEXT: &str = "A data file outside the test globs, such as a vector file, waits for build. So does a schema, a protected file or other code that a test needs. A test that names the missing piece fails at test-first, so write the test now and that file at build.";
 
 /// The denial for a write into git's own folder that no frozen path covers. Such a path is
 /// outside every step's write list, even when a write-list pattern would match it.
 fn git_dir_denial(ctx: &StepContext, path: &str) -> Decision {
-    match outside_step(ctx, path) {
-        Decision::Deny { reason, next } => deny(
-            format!("{reason} No step writes inside the `.git` folder."),
-            next,
+    let (reason, next) = match outside_step(ctx, path) {
+        Decision::Deny { reason, next } => (reason, next),
+        // `outside_step` always denies. Should that change, the `.git` folder stays closed.
+        Decision::Allow => (
+            format!("{} is inside the `.git` folder.", place_first(path)),
+            format!("Call next to see what step `{}` may write.", ctx.step),
         ),
-        Decision::Allow => Decision::Allow,
-    }
+    };
+    deny(
+        format!("{reason} No step writes inside the `.git` folder."),
+        next,
+    )
 }
 
 fn outside_step(ctx: &StepContext, path: &str) -> Decision {
@@ -2767,7 +2876,7 @@ fn outside_step(ctx: &StepContext, path: &str) -> Decision {
             ),
             if ctx.step == "test-first" {
                 format!(
-                    "Write only inside {allowed}, or call next to see the open step. {TEST_FIRST_NEW_TEST_NEXT} {TEST_FIRST_DATA_NEXT}"
+                    "Write only inside {allowed}, or call next to see the open step. {TEST_FIRST_DATA_NEXT}"
                 )
             } else {
                 format!("Write only inside {allowed}, or call next to see the open step.")
@@ -2967,6 +3076,7 @@ fn decide_outside(run: &str, guarded: &GuardedStep, tool: &str, args: &Value) ->
         step: OUTSIDE_STEP.into(),
         may_write: Vec::new(),
         harness_owned: Vec::new(),
+        scratchpad: None,
         ..guarded.context.clone()
     };
     match decide_guarded(
@@ -3196,5 +3306,32 @@ fn names(
             })
             .any(|(_, v)| names(v, cwd, folders, unknown, depth + 1, file_content)),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod git_dir_tests {
+    use super::*;
+
+    #[test]
+    fn the_git_folder_denial_always_denies() {
+        for may_write in [vec![], vec!["**".to_string()], vec![".git/**".to_string()]] {
+            let ctx = StepContext {
+                harness: "opencode".into(),
+                root: "/work/repo".into(),
+                step: "build".into(),
+                may_write,
+                frozen: vec![],
+                harness_owned: vec![],
+                scratchpad: None,
+            };
+            match git_dir_denial(&ctx, "/work/repo/.git/config") {
+                Decision::Deny { reason, next } => {
+                    assert!(reason.contains("No step writes inside the `.git` folder."));
+                    assert!(!next.is_empty());
+                }
+                Decision::Allow => panic!("the .git folder was opened"),
+            }
+        }
     }
 }

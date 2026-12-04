@@ -88,8 +88,7 @@ impl BaseRun {
         }
         let id = |key: &str| -> Option<String> {
             let id = value[key].as_str()?;
-            ([40, 64].contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit()))
-                .then(|| id.to_string())
+            adlc_evidence::object_id(id).then(|| id.to_string())
         };
         let failed = match &value["failed"] {
             Value::Null => None,
@@ -211,12 +210,18 @@ fn result_line(run: &BaseRun, log: &Path) -> String {
 /// Runs the build test command once on the tree at HEAD and records the result, for
 /// `doctor --run-base-tests`. Writes the start line before the command runs.
 pub(crate) fn doctor(repo: &Repo, out: &mut impl std::io::Write) -> std::io::Result<()> {
-    doctor_with_limit(repo, adlc_packs::steps::STEP_BUDGET, out)
+    // A core that runs inside another core's heavy check takes no machine lock (§13).
+    // scratch: allow: the machine lock lives in the system temporary folder; no test folder.
+    let locks = (!crate::machine_lock::inherited()).then(std::env::temp_dir);
+    doctor_with_limit(repo, adlc_packs::steps::STEP_BUDGET, locks.as_deref(), out)
 }
 
+/// `locks` is the folder of the machine-wide lock of heavy steps, or `None` to run
+/// without it.
 fn doctor_with_limit(
     repo: &Repo,
     limit: Duration,
+    locks: Option<&Path>,
     out: &mut impl std::io::Write,
 ) -> std::io::Result<()> {
     let command = match adlc_packs::config::test_command(&repo.top) {
@@ -265,6 +270,33 @@ fn doctor_with_limit(
             return writeln!(out, "{}", not_run(&error.message, "fix the repository"));
         }
     }
+    // The base tests are a test suite: they take the machine-wide lock of heavy
+    // steps, so they never run beside another run's build (§13).
+    let _machine = match locks.map(|dir| {
+        crate::machine_lock::acquire(
+            dir,
+            "doctor --run-base-tests",
+            crate::machine_lock::WAIT_CAP,
+            &mut |text| {
+                // Say what doctor waits for before the wait starts.
+                let _ = writeln!(out, "base-tests: waiting for the machine-wide lock. {text}");
+                let _ = out.flush();
+            },
+        )
+    }) {
+        Some(Err(refusal)) => {
+            return writeln!(
+                out,
+                "{}",
+                not_run(
+                    refusal.message.trim_end_matches('.'),
+                    "let the other run's step finish"
+                )
+            );
+        }
+        Some(Ok(guard)) => guard,
+        None => None,
+    };
     let dir = shared_dir(&repo.common_dir);
     let record = dir.join(FILE);
     let log = dir.join(LOG);
@@ -292,6 +324,21 @@ fn doctor_with_limit(
             );
         }
     };
+    // The result is for the tree at HEAD only when HEAD stayed put while the tests ran.
+    match adlc_evidence::subject(&repo.top, "HEAD", None) {
+        Ok(now) if now.git_commit == head.git_commit => {}
+        now => {
+            let now = now.map_or_else(
+                |_| "no commit".to_string(),
+                |now| now.git_commit[..12].to_string(),
+            );
+            return writeln!(
+                out,
+                "base-tests: not recorded: HEAD moved from {} to {now} while the tests ran, so the result belongs to no one tree. Fix: leave HEAD in place until the tests end, then run adlc-next doctor {FLAG} again",
+                &head.git_commit[..12]
+            );
+        }
+    }
     let (outcome, exit) = match ran.exit {
         Exit::Code(0) => (Outcome::Passed, Some(0)),
         Exit::Code(code) => (Outcome::Failed, Some(code)),
@@ -335,7 +382,7 @@ pub(crate) fn adopt(repo: &Repo, run_dir: &Path) -> Option<String> {
     let _ = std::fs::remove_file(run_dir.join(FILE));
     let run = read(&shared_dir(&repo.common_dir).join(FILE))?;
     let base = adlc_packs::changes::base(run_dir).ok()?;
-    let tree = crate::git::git(
+    let tree = crate::git::git_read(
         &repo.top,
         &["rev-parse", "--verify", &format!("{base}^{{tree}}")],
     )
@@ -596,8 +643,14 @@ mod tests {
     }
 
     fn doctor_lines(repo: &Repo, limit: Duration) -> Vec<String> {
+        let locks = repo.common_dir.join("machine-lock");
+        std::fs::create_dir_all(&locks).unwrap();
+        doctor_lines_with(repo, limit, Some(&locks))
+    }
+
+    fn doctor_lines_with(repo: &Repo, limit: Duration, locks: Option<&Path>) -> Vec<String> {
         let mut out = Vec::new();
-        doctor_with_limit(repo, limit, &mut out).unwrap();
+        doctor_with_limit(repo, limit, locks, &mut out).unwrap();
         String::from_utf8(out)
             .unwrap()
             .lines()
@@ -726,5 +779,62 @@ mod tests {
         );
         assert!(!top.join("runs.txt").exists());
         assert!(!repo.common_dir.join("adlc-next").join(FILE).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_records_nothing_when_head_moves_while_the_tests_run() {
+        let (_top, repo) = repo_with(
+            "base-tests-moved",
+            "./cargo test",
+            "#!/bin/sh\ngit commit -q --allow-empty -m moved\nexit 0\n",
+        );
+        let before = adlc_evidence::subject(&repo.top, "HEAD", None).unwrap();
+        let lines = doctor_lines(&repo, Duration::from_secs(60));
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[1].starts_with(&format!(
+                "base-tests: not recorded: HEAD moved from {} to ",
+                &before.git_commit[..12]
+            )),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].ends_with("run adlc-next doctor --run-base-tests again"),
+            "{lines:?}"
+        );
+        assert!(!repo.common_dir.join("adlc-next").join(FILE).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_waits_for_the_machine_lock_of_heavy_steps() {
+        let (top, repo) = repo_with(
+            "base-tests-lock",
+            "./cargo test",
+            "#!/bin/sh\necho ran >> runs.txt\nexit 0\n",
+        );
+        let locks = repo.common_dir.join("machine-lock");
+        std::fs::create_dir_all(&locks).unwrap();
+        let held =
+            crate::machine_lock::acquire(&locks, "T-other at build", Duration::ZERO, &mut |_| {})
+                .unwrap()
+                .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        let lines = doctor_lines_with(&repo, Duration::from_secs(60), Some(&locks));
+        release.join().unwrap();
+        assert!(
+            lines[0].starts_with("base-tests: waiting for the machine-wide lock."),
+            "{lines:?}"
+        );
+        assert!(lines[0].contains("T-other at build"), "{lines:?}");
+        assert!(lines[2].starts_with("base-tests: ok"), "{lines:?}");
+        assert_eq!(
+            std::fs::read_to_string(top.join("runs.txt")).unwrap(),
+            "ran\n"
+        );
     }
 }

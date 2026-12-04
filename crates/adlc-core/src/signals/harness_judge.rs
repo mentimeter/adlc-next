@@ -215,6 +215,7 @@ pub(crate) fn guard_denial(
         may_write: vec!["**".into()],
         frozen: vec![format!("{folder}/**"), folder.clone(), parent.clone()],
         harness_owned: vec![],
+        scratchpad: None,
     };
     // The step guard names the protected path it would change. Act only on the judge folder.
     let Decision::Deny { reason, .. } = decide(&context, tool, args) else {

@@ -5,6 +5,7 @@
 //! adapter maps its tools to these names first. A tool the map does not know is
 //! checked by the names of its arguments.
 
+use crate::quote::shell_quote;
 use crate::{patch, shell};
 use serde_json::Value;
 use std::path::Path;
@@ -167,6 +168,52 @@ pub const OPAQUE_TOOLS: &[(&str, &str)] = &[
     ("claude-code", "REPL"),
 ];
 
+/// Harness tools that keep only the harness's own state, by harness (contract section 8,
+/// "Unlisted tools in narrow steps"). Each writes no file and runs no command. A name must
+/// match exactly, in the same letter case, under its own harness. The guard still reads their
+/// arguments as those of an unmapped tool. The list only exempts them from the denial of an
+/// unlisted tool in a narrow step.
+pub const HARNESS_STATE_TOOLS: &[(&str, &str)] = &[
+    // The task list.
+    ("claude-code", "TaskCreate"),
+    ("claude-code", "TaskGet"),
+    ("claude-code", "TaskList"),
+    ("claude-code", "TaskUpdate"),
+    ("claude-code", "TaskOutput"),
+    ("claude-code", "TaskStop"),
+    // Plan mode.
+    ("claude-code", "EnterPlanMode"),
+    ("claude-code", "ExitPlanMode"),
+    // Tool search, agents and notifications, in any argument shape.
+    ("claude-code", "ToolSearch"),
+    ("claude-code", "ListAgents"),
+    ("claude-code", "ReadNotifications"),
+    ("claude-code", "PushNotification"),
+    // MCP resources, read through the harness.
+    ("claude-code", "ListMcpResourcesTool"),
+    ("claude-code", "ReadMcpResourceTool"),
+];
+
+/// Whether `tool` is a harness-state tool of `harness`.
+pub fn is_harness_state_tool(harness: &str, tool: &str) -> bool {
+    HARNESS_STATE_TOOLS
+        .iter()
+        .any(|(name, state)| *name == harness && *state == tool)
+}
+
+/// Whether `tool` of `harness` is on none of the guard's lists: not mapped, not a message
+/// tool, not a harness read or state tool, and not an opaque tool. A narrow step denies such a
+/// tool even when its arguments name no path and no command (contract section 8, "Unlisted
+/// tools in narrow steps").
+pub fn unlisted_tool(harness: &str, tool: &str, args: &Value) -> bool {
+    !known_tool(tool)
+        && !is_message_tool(harness, tool)
+        && !has_message_ids(harness, tool)
+        && !is_harness_read_tool(harness, tool, args)
+        && !is_harness_state_tool(harness, tool)
+        && !is_opaque_tool(harness, tool)
+}
+
 /// Whether `tool` of `harness` can run or write in a form the guard cannot read.
 pub fn is_opaque_tool(harness: &str, tool: &str) -> bool {
     OPAQUE_TOOLS
@@ -212,9 +259,39 @@ fn without_message_ids(harness: &str, tool: &str, args: &Value) -> Option<Value>
     removed.then_some(Value::Object(object))
 }
 
-/// A harness page renderer, independent of its namespace prefix.
+/// The name of the OpenChamber page renderer.
+pub const RENDER_TOOL: &str = "openchamber_render";
+
+/// The harness's own language-server tools (contract section 8, "Language-server tools"). Each
+/// only reads. A name must match one of these exactly, without regard to letter case. A tool
+/// that only starts with `lsp`, such as one of an MCP server, is read as an unmapped tool.
+pub const LSP_TOOLS: &[&str] = &["lsp", "lsp_hover", "lsp_diagnostics"];
+
+/// Whether `tool` is a language-server tool of the harness.
+pub fn is_lsp_tool(tool: &str) -> bool {
+    LSP_TOOLS.iter().any(|lsp| lsp.eq_ignore_ascii_case(tool))
+}
+
+/// Whether `tool` is the OpenChamber page renderer: [`RENDER_TOOL`] alone, or after one MCP
+/// namespace and `_`, without regard to letter case. A name that only ends in the renderer's
+/// name, such as `xopenchamber_render`, is not the renderer.
 pub fn is_render_tool(tool: &str) -> bool {
-    tool.to_ascii_lowercase().ends_with("openchamber_render")
+    let name = tool.to_ascii_lowercase();
+    name == RENDER_TOOL
+        || name.strip_suffix(RENDER_TOOL).is_some_and(|namespace| {
+            namespace.len() > 1
+                && namespace.ends_with('_')
+                && namespace
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
+}
+
+/// Whether the signing scan reads every string of the arguments of `tool` as page text: the
+/// renderer, and any tool whose name ends in the renderer's name. The second covers a look-alike
+/// that the guard does not read as the renderer.
+pub(crate) fn scans_as_page(tool: &str) -> bool {
+    tool.to_ascii_lowercase().ends_with(RENDER_TOOL)
 }
 
 /// Tools with an explicit mapping, including the adapter's own entry point.
@@ -222,7 +299,7 @@ pub fn known_tool(tool: &str) -> bool {
     let name = tool.to_ascii_lowercase();
     is_render_tool(tool)
         || READ_TOOLS.contains(&name.as_str())
-        || name.starts_with("lsp")
+        || is_lsp_tool(tool)
         || matches!(
             name.as_str(),
             "write"
@@ -236,10 +313,10 @@ pub fn known_tool(tool: &str) -> bool {
         )
 }
 
-/// The adapter does not enumerate LSP tools. Keep their read classification,
-/// but do not let an arbitrary LSP-prefixed tool bypass command checks.
+/// Whether the command-argument checks read the arguments of `tool`: an unmapped tool, a
+/// language-server tool and any tool that the signing scan reads as a page.
 pub(crate) fn check_command_arguments(tool: &str) -> bool {
-    !known_tool(tool) || tool.to_ascii_lowercase().starts_with("lsp") || is_render_tool(tool)
+    !known_tool(tool) || is_lsp_tool(tool) || scans_as_page(tool)
 }
 
 fn command_key(key: &str) -> String {
@@ -250,43 +327,11 @@ fn command_key(key: &str) -> String {
 }
 
 fn command_argument(key: &str) -> bool {
-    [
-        "command",
-        "cmd",
-        "commands",
-        "commandline",
-        "cmdline",
-        "run",
-        "bin",
-        "binary",
-        "exe",
-        "script",
-        "code",
-        "program",
-        "exec",
-        "shell",
-        "args",
-        "argv",
-        "arguments",
-        "params",
-        "parameters",
-        "input",
-        "stdin",
-        "keys",
-        "data",
-        "text",
-        "line",
-        "lines",
-    ]
-    .contains(&key)
+    COMMAND_KEYS.contains(&key) || SIGNING_TEXT_KEYS.contains(&key)
 }
 
 fn argv_key(key: &str) -> bool {
-    ["args", "argv", "arguments", "params", "parameters"].contains(&key)
-}
-
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
+    ARGV_KEYS.contains(&key)
 }
 
 fn quoted_argv(value: &Value) -> Option<String> {
@@ -340,21 +385,10 @@ pub fn command_texts(args: &Value) -> Result<Vec<String>, String> {
                 for (key, value) in object {
                     walk(value, &command_key(key), depth + 1, strings, texts)?;
                 }
-                for (_, program) in object.iter().filter(|(key, _)| {
-                    [
-                        "command",
-                        "cmd",
-                        "program",
-                        "file",
-                        "executable",
-                        "cmdline",
-                        "run",
-                        "bin",
-                        "binary",
-                        "exe",
-                    ]
-                    .contains(&command_key(key).as_str())
-                }) {
+                for (_, program) in object
+                    .iter()
+                    .filter(|(key, _)| PROGRAM_KEYS.contains(&command_key(key).as_str()))
+                {
                     let Some(program) = program.as_str() else {
                         continue;
                     };
@@ -412,10 +446,14 @@ const PATH_KEYS: &[&str] = &[
     "from",
 ];
 
-/// Argument names that hold a command or code to run, for a tool the map does not know.
-/// Names are compared after `command_key`. A nonempty string under such a key, at any
-/// depth, makes the call one whose writes the guard cannot read.
-const EXEC_KEYS: &[&str] = &[
+/// Argument names that hold a command, code, or input to a running program, for a tool the map
+/// does not know (contract section 8, "Command keys"). Names are compared after `command_key`:
+/// in lower case, without `_` and `-`. The signing scan reads the strings under them, a
+/// nonempty string under one at any depth makes the call one whose writes the guard cannot
+/// read, and a broad step scans them as commands. Input keys are here because a tool that
+/// feeds text to a terminal or a process can run a command in it.
+pub const COMMAND_KEYS: &[&str] = &[
+    // Commands and code.
     "command",
     "commands",
     "cmd",
@@ -433,9 +471,42 @@ const EXEC_KEYS: &[&str] = &[
     "sh",
     "powershell",
     "pwsh",
-    "argv",
+    "run",
+    "bin",
+    "binary",
+    "exe",
+    // Argument lists.
     "args",
+    "argv",
     "arguments",
+    "params",
+    "parameters",
+    // Input to a terminal or a running process.
+    "input",
+    "stdin",
+    "keys",
+    "data",
+    "line",
+    "lines",
+];
+
+/// Keys that the signing scan reads besides [`COMMAND_KEYS`]. Text under them can carry
+/// signing words to a person or a terminal, but a tool that saves a file also names its
+/// content so, so the key alone does not make a call one whose writes the guard cannot read.
+const SIGNING_TEXT_KEYS: &[&str] = &["text"];
+
+/// Command keys whose array is one argv: its strings are one command's words, not separate
+/// commands.
+const ARGV_KEYS: &[&str] = &["args", "argv", "arguments", "params", "parameters"];
+
+/// Keys that name a program, which the signing scan joins with an argv in the same object.
+const PROGRAM_KEYS: &[&str] = &[
+    "command",
+    "cmd",
+    "program",
+    "file",
+    "executable",
+    "cmdline",
     "run",
     "bin",
     "binary",
@@ -448,6 +519,12 @@ const CONTENT_KEYS: &[&str] = &["content", "contents", "oldstring", "newstring"]
 /// Classifies one tool call of `harness`.
 pub fn classify(harness: &str, tool: &str, args: &Value) -> Access {
     classify_for_step(harness, tool, args, None, None)
+}
+
+/// Classifies one tool call of `harness`, with relative paths read against the repository at
+/// `root`.
+pub fn classify_at(harness: &str, tool: &str, args: &Value, root: &Path) -> Access {
+    classify_for_step(harness, tool, args, None, Some(root))
 }
 
 pub(crate) fn classify_for_step(
@@ -478,7 +555,7 @@ pub(crate) fn classify_for_step(
     }
     let name = tool.to_ascii_lowercase();
     match name.as_str() {
-        n if READ_TOOLS.contains(&n) || n.starts_with("lsp") || is_render_tool(n) => Access::Read,
+        n if READ_TOOLS.contains(&n) || is_lsp_tool(n) || is_render_tool(n) => Access::Read,
         "write" | "edit" | "multiedit" => write_access(&name, args),
         "apply_patch" | "patch" => match text(args, "patchText") {
             Some(patch_text) => match patch::targets(patch_text) {
@@ -609,7 +686,10 @@ fn guess(args: &Value, root: Option<&Path>) -> Result<Found, String> {
                 {
                     found.command_key = Some(key.to_string());
                 }
-                if !text.is_empty() && (under_path_key || path_like(text, root)) {
+                // A `file:` URI names a path under any key.
+                if let Some(path) = file_uri_path(text)? {
+                    found.targets.push(Target::new(path));
+                } else if !text.is_empty() && (under_path_key || path_like(text, root)) {
                     found.targets.push(Target::new(text.as_str()));
                 }
             }
@@ -636,7 +716,7 @@ fn guess(args: &Value, root: Option<&Path>) -> Result<Found, String> {
                         found.command_key = Some(key.to_string());
                     }
                     let key = command_key(name);
-                    let exec = if EXEC_KEYS.contains(&key.as_str()) {
+                    let exec = if COMMAND_KEYS.contains(&key.as_str()) {
                         Some(name.as_str())
                     } else {
                         under_exec_key
@@ -738,7 +818,7 @@ pub(crate) fn exec_texts(args: &Value) -> Result<Vec<String>, String> {
             }
             Value::Object(object) => {
                 for (name, value) in object {
-                    if EXEC_KEYS.contains(&command_key(name).as_str()) {
+                    if COMMAND_KEYS.contains(&command_key(name).as_str()) {
                         let mut parts = Vec::new();
                         strings(value, depth + 1, count, &mut parts)?;
                         let text = parts.join(" ");
@@ -798,6 +878,63 @@ pub(crate) fn workdir_values(args: &Value) -> Vec<&str> {
     let mut out = Vec::new();
     walk(args, 0, &mut out);
     out
+}
+
+/// The path that a `file:` URI names, for a tool the map does not know. The scheme is matched
+/// without regard to letter case. The host must be empty or `localhost`, and `%XX` escapes are
+/// decoded. `None` when the text is not a `file:` URI. An error when it is one that the guard
+/// cannot read, so the call is denied.
+pub(crate) fn file_uri_path(text: &str) -> Result<Option<String>, String> {
+    let trimmed = text.trim_start();
+    if trimmed.len() < 5 || !trimmed[..5].eq_ignore_ascii_case("file:") {
+        return Ok(None);
+    }
+    let unreadable = || {
+        format!(
+            "cannot read the file URI `{}`; name the file by its path",
+            text.chars().take(200).collect::<String>()
+        )
+    };
+    let rest = &trimmed[5..];
+    let path = match rest.strip_prefix("//") {
+        Some(authority_and_path) => {
+            let (host, path) = match authority_and_path.find('/') {
+                Some(slash) => authority_and_path.split_at(slash),
+                None => (authority_and_path, ""),
+            };
+            if !(host.is_empty() || host.eq_ignore_ascii_case("localhost")) || path.is_empty() {
+                return Err(unreadable());
+            }
+            path
+        }
+        None => rest,
+    };
+    // A query or a fragment is not part of the path.
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut chars = path.bytes();
+    while let Some(byte) = chars.next() {
+        if byte == b'%' {
+            let high = chars.next().and_then(|c| (c as char).to_digit(16));
+            let low = chars.next().and_then(|c| (c as char).to_digit(16));
+            match (high, low) {
+                (Some(high), Some(low)) => bytes.push((high * 16 + low) as u8),
+                _ => return Err(unreadable()),
+            }
+        } else {
+            bytes.push(byte);
+        }
+    }
+    let mut path = String::from_utf8(bytes).map_err(|_| unreadable())?;
+    if path.is_empty() || path.contains('\0') {
+        return Err(unreadable());
+    }
+    // `file:///C:/x` names the Windows path `C:/x`.
+    let drive = path.as_bytes();
+    if drive.len() >= 3 && drive[0] == b'/' && drive[1].is_ascii_alphabetic() && drive[2] == b':' {
+        path.remove(0);
+    }
+    Ok(Some(path))
 }
 
 /// Whether a string under a key that is not a path key still names a path: an

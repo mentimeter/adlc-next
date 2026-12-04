@@ -55,6 +55,10 @@ pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
         "CLAUDECODE",
         "CLAUDE_CODE_REMOTE",
         "CLAUDE_CODE_SESSION_ID",
+        // A developer may share one Cargo target folder outside the checkout. Fixture repositories
+        // then build in it, reuse each other's builds, and doctor warns about it.
+        "CARGO_TARGET_DIR",
+        "CARGO_BUILD_TARGET_DIR",
     ] {
         command.env_remove(name);
     }

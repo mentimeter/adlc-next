@@ -993,3 +993,116 @@ fn a_wrapped_unchanged_entry_keeps_its_files() {
         ]
     );
 }
+
+#[test]
+fn changed_tests_refusal_says_how_to_wrap_an_entry() {
+    let text = fixture("good");
+    let plan =
+        |section: &str| text.replace("\n---", &format!("\n## Changed tests\n{section}\n\n---"));
+    let hint = |section: &str, needle: &str| {
+        let plan = plan(section);
+        let line = plan.lines().position(|line| line.contains(needle)).unwrap() + 1;
+        spec::parse(&plan)
+            .unwrap_err()
+            .into_iter()
+            .find(|p| p.line == Some(line))
+            .map(|p| p.next)
+            .unwrap_or_default()
+    };
+    // An unindented line right after an entry reads as a wrapped line.
+    let next = hint(
+        "- `tests/rows.rs`: Rows now have a header, so the\nexpected output changes.",
+        "expected output",
+    );
+    assert!(next.contains("indent it by two spaces"), "{next}");
+    assert!(next.contains("- `<test file>`: <why it changes>"), "{next}");
+    // A reason that starts on the next line belongs on the first line.
+    let next = hint(
+        "- `tests/rows.rs`:\n  Rows now have a header.",
+        "Rows now have",
+    );
+    assert!(
+        next.contains("Put the reason on the entry's first line"),
+        "{next}"
+    );
+    // A line after a blank line, or a list item, is not a wrapped line.
+    for (section, needle) in [
+        ("- `tests/rows.rs`: Valid.\n\nOrphan line.", "Orphan line."),
+        (
+            "- `tests/rows.rs`: Valid.\n- tests/other.rs: No backticks.",
+            "No backticks",
+        ),
+    ] {
+        let next = hint(section, needle);
+        assert!(!next.contains("indent it"), "{section}: {next}");
+        assert!(
+            next.starts_with("List each changed test file"),
+            "{section}: {next}"
+        );
+    }
+}
+
+/// A spec whose covered text holds terminal controls and bidirectional characters.
+/// The characters are built at run time.
+fn spec_with_hidden_characters() -> String {
+    let esc = char::from(0x1b);
+    fixture("good")
+        .replace(
+            "Keep exported rows readable.",
+            &format!("Keep exported rows readable.{esc}[1A{esc}[2K"),
+        )
+        .replace("Empty input works.", "Empty input\u{202E} works.\u{200B}")
+        .replace(
+            "- Rows export as plain text.",
+            "- Rows export\tas plain text.",
+        )
+        .replace("Add a text writer.", "Add a text\u{202E} writer.")
+}
+
+#[test]
+fn hidden_characters_above_the_line_are_refused_by_line() {
+    let text = spec_with_hidden_characters();
+    let problems = spec::check_hidden_characters(&text);
+    let lines: Vec<_> = problems.iter().map(|p| p.line).collect();
+    // The escape on line 4 and the bidirectional and zero-width marks on line 8.
+    // A tab is allowed, and the Appendix is not covered.
+    assert_eq!(lines, [Some(4), Some(8)], "{problems:?}");
+    assert!(problems[0].message.contains("U+001B"), "{problems:?}");
+    assert!(
+        problems[1].message.contains("U+202E, U+200B"),
+        "{problems:?}"
+    );
+    assert!(problems.iter().all(|p| p.file == "spec.md"));
+    assert!(spec::check_hidden_characters(&fixture("good")).is_empty());
+    let carriage = fixture("good").replace("Remote storage.", "Remote\rstorage.");
+    assert_eq!(spec::check_hidden_characters(&carriage)[0].line, Some(14));
+    let windows = fixture("good").replace('\n', "\r\n");
+    assert!(spec::check_hidden_characters(&windows).is_empty());
+}
+
+#[test]
+fn plan_check_refuses_hidden_characters_in_the_covered_text() {
+    let top = scratch();
+    let ticket: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+    let run = ticket["id"].as_str().unwrap();
+    let dir = top.join(".adlc/changes").join(run);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
+    std::fs::write(dir.join("spec.md"), spec_with_hidden_characters()).unwrap();
+    let Err(problems) = adlc_ticket::plan::check_plan(&top, run, &lookup(&top)) else {
+        panic!("plan check accepted hidden characters");
+    };
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.line == Some(4) && p.message.contains("U+001B")),
+        "{problems:?}"
+    );
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.line == Some(8) && p.message.contains("U+202E")),
+        "{problems:?}"
+    );
+}

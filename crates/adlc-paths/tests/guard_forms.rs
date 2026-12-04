@@ -9,6 +9,7 @@ fn context(step: &str) -> StepContext {
         may_write: vec![".adlc/changes/T-x/**".into()],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     }
 }
 

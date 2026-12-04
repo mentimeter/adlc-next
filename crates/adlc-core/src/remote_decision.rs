@@ -62,6 +62,10 @@ struct Seen {
 struct SeenEntry {
     /// The last part of the decision's ref name.
     name: String,
+    /// The commit that the ref named. Older records have none: they name the ref by its
+    /// name only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commit: Option<String>,
     /// The decision id, when the ref held a readable decision file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<String>,
@@ -70,15 +74,41 @@ struct SeenEntry {
 }
 
 impl Seen {
-    fn load(dir: &Path) -> Self {
-        std::fs::read(dir.join(FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+    /// The checked refs. Only a missing file is empty: an unreadable or invalid record
+    /// refuses, so a damaged record never lets a used decision act again, and the core
+    /// never rewrites it.
+    fn load(dir: &Path) -> Result<Self, Refusal> {
+        let unreadable = |cause: String| {
+            Refusal::new(
+                "state-io",
+                format!(
+                    "Cannot read {FILE} in the run folder: {cause}, so no remote decision was checked."
+                ),
+                format!(
+                    "Restore {FILE} from a backup of the run folder, or stop the run and start a new one."
+                ),
+            )
+        };
+        let bytes = match std::fs::read(dir.join(FILE)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(unreadable(error.to_string())),
+        };
+        serde_json::from_slice(&bytes).map_err(|_| unreadable("it is not a valid record".into()))
     }
 
-    fn has_name(&self, name: &str) -> bool {
-        self.entries.iter().any(|entry| entry.name == name)
+    /// Whether the record names the listed ref: its name and commit, or its name alone
+    /// in an older record.
+    fn has_ref(&self, listed: &adlc_evidence::ListedDecision) -> bool {
+        self.entries.iter().any(|entry| {
+            entry.name == listed.name
+                && entry
+                    .commit
+                    .as_deref()
+                    .is_none_or(|commit| commit == listed.oid)
+        })
     }
 
     fn has_id(&self, id: &str) -> bool {
@@ -88,7 +118,7 @@ impl Seen {
     }
 
     fn add(dir: &Path, entry: SeenEntry) -> Result<(), Refusal> {
-        let mut seen = Self::load(dir);
+        let mut seen = Self::load(dir)?;
         seen.entries.push(entry);
         let bytes = serde_json::to_vec(&seen).expect("remote decisions");
         let temp = dir.join(format!("{FILE}.tmp"));
@@ -300,14 +330,24 @@ pub(crate) fn pickup_with(
         Ok(None) | Err(_) => return false,
     };
     let dir = state::run_dir(&repo.common_dir, &st.run);
-    let seen = Seen::load(&dir);
+    let seen = match Seen::load(&dir) {
+        Ok(seen) => seen,
+        Err(error) => {
+            notice(
+                json!({"outcome":error.code,"reason":format!("{} {}", error.message, error.next)}),
+            );
+            return false;
+        }
+    };
     let mut unseen: Vec<_> = listed
         .into_iter()
-        .filter(|decision| !seen.has_name(&decision.name))
+        .filter(|decision| !seen.has_ref(decision))
         .collect();
     // Newest first by name; a name sorts by its time. Both namespaces may list one name.
-    unseen.sort_by(|a, b| b.name.cmp(&a.name));
-    unseen.dedup_by(|a, b| a.name == b.name);
+    // The same commit counts once; different commits are checked apart, so a ref in one
+    // namespace cannot hide the other.
+    unseen.sort_by(|a, b| b.name.cmp(&a.name).then_with(|| a.oid.cmp(&b.oid)));
+    unseen.dedup_by(|a, b| a.name == b.name && a.oid == b.oid);
     unseen.truncate(remote::MAX_UNSEEN);
     if unseen.is_empty() {
         return false;
@@ -317,7 +357,9 @@ pub(crate) fn pickup_with(
         Ok(false) | Err(_) => return false,
     }
     for listed in unseen {
-        let (id, result) = check_one(engine, repo, &st.run, &listed, snapshot);
+        // One time for the decision's checks, the statement it signs and the log.
+        let at = adlc_evidence::timestamp();
+        let (id, result) = check_one(engine, repo, &st.run, &listed, snapshot, &at);
         let (action, outcome, reason, archived) = match &result {
             Ok((action, archived)) => (Some(*action), "applied", None, *archived),
             Err((code, reason)) => (None, *code, Some(reason.clone()), false),
@@ -326,6 +368,7 @@ pub(crate) fn pickup_with(
             "ts": crate::engine::now_millis(),
             "event": "remote-decision",
             "name": listed.name,
+            "at": at,
             "decision": id,
             "action": action.map(Action::as_str),
             "outcome": outcome,
@@ -349,6 +392,7 @@ pub(crate) fn pickup_with(
             &dir,
             SeenEntry {
                 name: listed.name.clone(),
+                commit: Some(listed.oid.clone()),
                 id: id.clone(),
                 outcome: outcome.into(),
             },
@@ -379,6 +423,7 @@ fn check_one(
     run: &str,
     listed: &adlc_evidence::ListedDecision,
     snapshot: crate::reopen::Snapshot<'_>,
+    at: &str,
 ) -> (Option<String>, Checked) {
     let invalid = |reason: String| Err((Refused::Invalid.as_str(), reason));
     if !adlc_evidence::valid_remote_decision_name(&listed.name) {
@@ -390,7 +435,8 @@ fn check_one(
             ),
         );
     }
-    let local = match adlc_evidence::remote_decision_ref(run, &listed.name)
+    let local = match listed
+        .local_ref(run)
         .and_then(|reference| adlc_evidence::resolve_ref(&repo.top, &reference))
     {
         Ok(Some(commit)) => commit,
@@ -402,7 +448,16 @@ fn check_one(
     };
     let id = remote::id(&bytes);
     let dir = state::run_dir(&repo.common_dir, run);
-    if Seen::load(&dir).has_id(&id) {
+    let seen = match Seen::load(&dir) {
+        Ok(seen) => seen,
+        Err(error) => {
+            return (
+                Some(id),
+                Err((error.code, format!("{} {}", error.message, error.next))),
+            );
+        }
+    };
+    if seen.has_id(&id) {
         return (
             Some(id),
             Err((
@@ -420,7 +475,7 @@ fn check_one(
             ),
         );
     }
-    let result = apply(engine, repo, run, &id, &bytes, &signature, snapshot);
+    let result = apply(engine, repo, run, &id, &bytes, &signature, snapshot, at);
     (Some(id), result)
 }
 
@@ -439,6 +494,7 @@ fn record(id: &str, bytes: &[u8], signature: &[u8]) -> Result<Record, (&'static 
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply(
     engine: &crate::engine::Engine,
     repo: &Repo,
@@ -447,6 +503,7 @@ fn apply(
     bytes: &[u8],
     signature: &[u8],
     snapshot: crate::reopen::Snapshot<'_>,
+    at: &str,
 ) -> Checked {
     let table = &engine.table;
     let refused = |why: Refused, reason: String| Err((why.as_str(), reason));
@@ -463,7 +520,6 @@ fn apply(
         Err(reason) => return refused(Refused::Key, reason),
     };
     let repository = crate::grant::repository(repo);
-    let at = adlc_evidence::timestamp();
     let mut expected = Expected {
         repository: repository.as_deref(),
         run,
@@ -478,7 +534,7 @@ fn apply(
         generation: None,
         answers: None,
         options: None,
-        at: &at,
+        at,
     };
     let dir = state::run_dir(&repo.common_dir, run);
     let (open, plan, checks, approved, certified, reopen_question, generation, options);
@@ -566,6 +622,15 @@ fn apply(
     }
     match decision.action {
         Action::Approve => {
+            // A delegation is for the key that signs this run's statements, or for none.
+            if let Some(key) = &decision.signer
+                && crate::run_signer::public_key(repo, run).as_ref() != Some(key)
+            {
+                return refused(
+                    Refused::Signer,
+                    "The decision delegates a signer key that is not this run's signer key, so nothing was signed. Ask the owner to sign a new approval with adlc-next approve --remote after the agent calls next.".into(),
+                );
+            }
             let record = record(id, bytes, signature)?;
             let record = serde_json::to_vec(&record).expect("remote record");
             struct Accept;
@@ -581,9 +646,11 @@ fn apply(
                 run,
                 crate::approve::Source::Remote {
                     id,
+                    plan: decision.plan.as_deref().unwrap_or_default(),
                     checks: decision.checks.as_deref().unwrap_or_default(),
                     signals: decision.signals.as_deref().unwrap_or_default(),
                     record: &record,
+                    at,
                 },
                 &mut Accept,
             )
@@ -680,6 +747,7 @@ fn apply(
                     commit: decision.commit.as_deref().unwrap_or_default(),
                     round: decision.round.unwrap_or_default(),
                     record,
+                    at,
                 },
             )
             .map(|_| (Action::Reopen, false))
@@ -743,7 +811,22 @@ pub(crate) fn approve_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
             error.message
         ));
     }
-    Some(json!({"approve": approve, "stop": stop, "branchPushed": pushed.is_ok(), "text": text}))
+    let mut elsewhere =
+        json!({"approve": approve, "stop": stop, "branchPushed": pushed.is_ok(), "text": text});
+    // A run with a run key publishes its public half, so the owner's approval can
+    // delegate the run's signer (contract §9.3, "Delegated run signers").
+    match crate::run_signer::offer(repo, st) {
+        Some(Ok(key)) => {
+            text.push_str(" The owner's approval also names this run's signer key, so that the gate can certify the run's statements.");
+            elsewhere["signer"] = json!(key);
+        }
+        Some(Err(reason)) => text.push_str(&format!(
+            " The core could not publish the run's signer key, so the owner's approval cannot delegate the run's signer: {reason}"
+        )),
+        None => {}
+    }
+    elsewhere["text"] = json!(text);
+    Some(elsewhere)
 }
 
 /// How the agent passes an owner question to another session. The message tools refuse a
@@ -846,8 +929,8 @@ fn usage(message: impl Into<String>, next: impl Into<String>) -> Refusal {
 }
 
 /// Shows agent-written text safely: control, zero-width and bidirectional characters
-/// become escapes. Line breaks stay.
-fn escaped(text: &str) -> String {
+/// become escapes. Line breaks stay. Every terminal approval and waiver prompt uses it.
+pub(crate) fn escaped(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -1145,6 +1228,8 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         plan: None,
         checks: None,
         signals: None,
+        signer: None,
+        signer_expires: None,
         commit: None,
         round: None,
         items: None,
@@ -1248,6 +1333,19 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
             decision.plan = Some(plan);
             decision.checks = Some(checks);
             decision.signals = Some(signals);
+            // The run's signer key, when origin's default branch allows delegated signers
+            // and the run published one. The expiry is set when the owner signs.
+            let delegates = adlc_gate::policy::BasePolicy::read(top, default_tip, None)
+                .is_ok_and(|policy| policy.delegated_signers);
+            let mut shown = shown;
+            if delegates
+                && let Some(key) = adlc_evidence::fetch_origin_signer(top, run).map_err(evidence)?
+            {
+                shown.push_str(&format!(
+                    "\n\nRun signer key: {key}\nThis approval also delegates the run's signer. The gate lets this key certify statements of this run for seven days. The key is on the agent's machine: it proves no person, and whoever holds it can sign statements of this run. A person's decision under this key counts only with your signed remote decision."
+                ));
+                decision.signer = Some(key);
+            }
             escaped(&shown)
         }
         Action::Stop => format!(
@@ -1399,6 +1497,11 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         LIFETIME_SECONDS
     };
     decision.expires = adlc_evidence::timestamp_at(now + lifetime);
+    if decision.signer.is_some() {
+        decision.signer_expires = Some(adlc_evidence::timestamp_at(
+            now + remote::MAX_LIFETIME_SECONDS,
+        ));
+    }
     let random = crate::forward::random().map_err(|_| {
         usage(
             "Cannot read random bytes for the decision's nonce.",

@@ -1,6 +1,6 @@
 use crate::Result;
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -71,7 +71,7 @@ pub(crate) fn text(top: &Path, args: &[&str]) -> Result<String> {
         .map_err(|_| "Review input is not UTF-8. Use UTF-8 paths and text and retry done.".into())
 }
 pub(crate) fn object(id: &str) -> Result<()> {
-    if ![40, 64].contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !adlc_evidence::object_id(id) {
         return Err("Invalid review tree id. Restore the run base and retry done.".into());
     }
     Ok(())
@@ -119,24 +119,96 @@ pub fn tree(top: &Path) -> Result<String> {
     .map_err(|_| "Cannot read review tree. Check git and retry done.".to_string())?;
     Ok(tree.trim().into())
 }
+/// A bare scratch repository that shares the clone's object store. A diff that runs in it
+/// reads no `.gitattributes` file of the working tree or the index, and no `info/attributes`
+/// file. So an attribute never changes what a reviewer sees.
+pub(crate) struct Plain {
+    top: PathBuf,
+    dir: PathBuf,
+    objects: PathBuf,
+}
+
+impl Drop for Plain {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Plain {
+    pub(crate) fn open(top: &Path) -> Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        const PREPARE: &str = "Cannot prepare the review diff. Check that the git folder is writable, then retry done.";
+        let git_dir = text(top, &["rev-parse", "--absolute-git-dir"])?;
+        let objects = text(
+            top,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "objects",
+            ],
+        )?;
+        let format = text(top, &["rev-parse", "--show-object-format"])?;
+        let dir = Path::new(git_dir.trim_end_matches(['\r', '\n'])).join(format!(
+            "adlc-review-plain-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let plain = Self {
+            top: top.to_path_buf(),
+            dir,
+            objects: PathBuf::from(objects.trim_end_matches(['\r', '\n'])),
+        };
+        let config = if format.trim() == "sha256" {
+            "[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tobjectformat = sha256\n"
+        } else {
+            "[core]\n\trepositoryformatversion = 0\n\tbare = true\n"
+        };
+        std::fs::create_dir_all(plain.dir.join("refs"))
+            .and_then(|()| std::fs::write(plain.dir.join("HEAD"), "ref: refs/heads/unused\n"))
+            .and_then(|()| std::fs::write(plain.dir.join("config"), config))
+            .map_err(|_| PREPARE.to_string())?;
+        Ok(plain)
+    }
+
+    fn command(&self) -> Result<Command> {
+        let mut command = command(&self.top)?;
+        command
+            .env("GIT_DIR", &self.dir)
+            .env("GIT_OBJECT_DIRECTORY", &self.objects);
+        Ok(command)
+    }
+
+    /// The diff from `from` to `to` as bytes, of one path or of every path. Git reads each
+    /// file as text, so no attribute and no content turns a file into `Binary files differ`.
+    pub(crate) fn diff(&self, from: &str, to: &str, path: Option<&str>) -> Result<Vec<u8>> {
+        object(from)?;
+        object(to)?;
+        output(
+            self.command()?
+                .args([
+                    "-c",
+                    "core.quotePath=false",
+                    "--literal-pathspecs",
+                    "diff",
+                    "--no-color",
+                    "--text",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-renames",
+                    "--unified=0",
+                    from,
+                    to,
+                    "--",
+                ])
+                .args(path),
+        )
+    }
+}
+
 pub fn unified_diff(top: &Path, from: &str, to: &str) -> Result<String> {
-    object(from)?;
-    object(to)?;
-    text(
-        top,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--unified=0",
-            from,
-            to,
-            "--",
-        ],
-    )
+    String::from_utf8(Plain::open(top)?.diff(from, to, None)?)
+        .map_err(|_| "Review input is not UTF-8. Use UTF-8 paths and text and retry done.".into())
 }
 pub fn paths(top: &Path, from: &str, to: &str) -> Result<Vec<String>> {
     diff_paths(top, from, to, &[])

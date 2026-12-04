@@ -16,6 +16,11 @@ function main(args) {
   if (args[0] === 'publish') {
     const [, version, folder] = args;
     if (args.length !== 3) throw new Error('Use: node release/npm/pack.mjs publish <version> <tarballs-folder>.');
+    // release.yml skips npm publishing for pre-releases. Refuse here too, so a pre-release can
+    // never take the latest dist-tag.
+    if (version.includes('-')) {
+      throw new Error(`${version} is a pre-release, and pre-releases are not published to npm. Publish a stable version.`);
+    }
     const names = Object.keys(targets).map((platform) => `@mentimeter/adlc-next-${platform}`).concat('@mentimeter/adlc-next');
     for (const name of names) {
       const tarball = join(resolve(folder), `${name.slice(1).replace('/', '-')}-${version}.tgz`);
@@ -33,10 +38,7 @@ function main(args) {
           console.log(`Already published ${name}@${version} with matching integrity; skipping.`);
           continue;
         }
-        execFileSync('npm', [
-          'publish', tarball, '--provenance', '--access', 'public',
-          ...(version.includes('-') ? ['--tag', 'next'] : []),
-        ], { stdio: 'inherit' });
+        execFileSync('npm', ['publish', tarball, '--provenance', '--access', 'public'], { stdio: 'inherit' });
       } catch (error) {
         throw new Error(`${error.message}. ${error.nextAction ?? `Check npm trusted publishing for ${name}, then re-run the failed job.`}`);
       }

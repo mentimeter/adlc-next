@@ -128,6 +128,7 @@ pub(crate) fn commit(
         Signer::Unsigned => "unsigned",
         Signer::Git => "git",
         Signer::Eval { .. } => "eval",
+        Signer::RunKey { .. } => "run-key",
     };
     let source = source.map_or(String::new(), |source| {
         format!("Adlc-Approval-Source: {}\n", source.as_str())
@@ -142,6 +143,8 @@ pub(crate) fn commit(
     }
     let key;
     let ssh;
+    let run_ssh;
+    let run_signing_key;
     if let Signer::Eval { key: eval_key } = signer {
         args.splice(
             0..0,
@@ -163,7 +166,25 @@ pub(crate) fn commit(
             args.splice(0..0, ["-c", &key]);
         }
     }
+    if let Signer::RunKey { key: run_key } = signer {
+        eval_key_path(run_key)?;
+        let program = crate::program::trusted_program("ssh-keygen", repo)?;
+        run_ssh = format!("gpg.ssh.program={}", config_path(&program.executable));
+        run_signing_key = format!("user.signingkey={}", config_path(run_key));
+        args.splice(
+            0..0,
+            [
+                "-c",
+                "gpg.format=ssh",
+                "-c",
+                &run_ssh,
+                "-c",
+                &run_signing_key,
+            ],
+        );
+    }
     args.push(match signer {
+        Signer::RunKey { .. } => "-S",
         Signer::Unsigned => "--no-gpg-sign",
         Signer::Git => "-S",
         Signer::Eval { key: Some(_) } => "-S",
@@ -193,6 +214,7 @@ pub(crate) fn commit(
                 Signer::Unsigned => error,
                 Signer::Git => Error::new(error.message, "Set git user.signingkey and gpg.format for your GPG or SSH key, or set signing.mode to unsigned in .adlc/config.json, then retry."),
                 Signer::Eval { .. } => Error::new(error.message, "Use an unencrypted SSH eval key outside the repository, then restart the eval process."),
+                Signer::RunKey { .. } => Error::new(error.message, "Start a new run; its core makes a new signer key."),
             }
         }
     })
@@ -357,6 +379,15 @@ pub fn approval_source(repo: &Path, commit: &str) -> Result<Option<ApprovalSourc
         ["prompt"] => Some(ApprovalSource::Prompt),
         _ => None,
     })
+}
+
+impl ApprovalSource {
+    /// Reads the value of an `Adlc-Approval-Source` trailer.
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Terminal, Self::Chat, Self::Remote, Self::Prompt]
+            .into_iter()
+            .find(|source| source.as_str() == text)
+    }
 }
 
 pub(crate) fn verify(repo: &Path, commit: &str, verify: &Verify) -> Result<(), Error> {

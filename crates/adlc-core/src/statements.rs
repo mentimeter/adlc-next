@@ -10,7 +10,6 @@ use adlc_evidence::{
 };
 use serde_json::Value;
 use std::path::Path;
-use std::{io::Write, process::Stdio};
 
 pub(crate) fn checked(step: &str) -> bool {
     matches!(
@@ -204,29 +203,13 @@ pub(crate) fn usage_evidence(repo: &Repo, st: &RunState) -> Option<Vec<u8>> {
 }
 
 fn git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
-    git_with_input(top, args, None)
-}
-
-fn git_with_input(top: &Path, args: &[&str], input: Option<&[u8]>) -> Result<String, Refusal> {
     let mut command = adlc_evidence::git_read_command(top).map_err(failure)?;
     command.env("GIT_NO_REPLACE_OBJECTS", "1").args(args);
-    let output = (|| -> std::io::Result<_> {
-        if adlc_evidence::git_deadline().is_some() {
-            return adlc_evidence::git_output(&mut command, input.unwrap_or_default());
-        }
-        let Some(input) = input else {
-            return command.output();
-        };
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let write = child.stdin.take().expect("piped stdin").write_all(input);
-        let output = child.wait_with_output();
-        write?;
-        output
-    })()
+    let output = if adlc_evidence::git_deadline().is_some() {
+        adlc_evidence::git_output(&mut command, &[])
+    } else {
+        command.output()
+    }
     .map_err(|error| {
         Refusal::new(
             "evidence",
@@ -942,45 +925,6 @@ fn record_flaky(
     Ok(())
 }
 
-/// Name the review rerun that a passing build reused instead of running the full
-/// test command again. The marker counts only for the tree it ran on.
-fn record_reused_rerun(
-    repo: &Repo,
-    st: &RunState,
-    tree: &str,
-    evidence: &mut Vec<adlc_evidence::EvidenceRef>,
-    notices: &mut Vec<String>,
-) -> Result<(), Refusal> {
-    let Some(reused) = adlc_packs::review_rerun::reused(&state::run_dir(&repo.common_dir, &st.run))
-        .map_err(|e| Refusal::new("evidence", e.message, e.next))?
-    else {
-        return Ok(());
-    };
-    if reused["tree"] != tree {
-        return Ok(());
-    }
-    let bytes = serde_json::to_vec(&reused).map_err(|e| {
-        Refusal::new(
-            "evidence",
-            format!("Cannot encode the reused review rerun: {e}."),
-            "Call done to rerun build.",
-        )
-    })?;
-    evidence.push(structured_evidence(
-        &repo.top,
-        &st.run,
-        "reused-review-rerun",
-        &bytes,
-    )?);
-    let rerun = &reused["reusedRerun"];
-    notices.push(format!(
-        "Step `build` reused the passing full test run from {} round {} on the same tree.",
-        rerun["step"].as_str().unwrap_or("review"),
-        rerun["round"]
-    ));
-    Ok(())
-}
-
 /// Name the static commands that `static-checks` reused from build's run beside its tests,
 /// with each one's time. The record counts only for the tree it names.
 fn record_reused_static(
@@ -1281,9 +1225,6 @@ pub(crate) fn record(
         && !static_without_test
     {
         record_test_scope(repo, st, step, &mut evidence, &mut notices)?;
-    }
-    if step == "build" && full_after_review {
-        record_reused_rerun(repo, st, &digest.git_tree, &mut evidence, &mut notices)?;
     }
     if matches!(step, "build" | "static-checks") {
         record_flaky(

@@ -31,6 +31,13 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # The same as ci.yml: a test that skips for a missing tool fails here instead. Every hosted
+  # macOS and Windows runner has ssh-keygen and a recent git. Windows has no mode bits, so the
+  # permission tests never skip there and the permissions variable has no effect.
+  # See crates/adlc-conformance/src/test_env.rs.
+  ADLC_TEST_REQUIRE_SSH_KEYGEN: "1"
+  ADLC_TEST_REQUIRE_PERMISSIONS: "1"
+  ADLC_TEST_REQUIRE_GIT_FEATURES: "1"
 
 jobs:
   macos:

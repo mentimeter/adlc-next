@@ -63,6 +63,19 @@ pub(crate) fn no_approve_action(st: &RunState) -> bool {
     st.capabilities.get(crate::native_question::CAPABILITY) == Some(&true)
 }
 
+/// The refusal of an owner op that reaches `adlc-next serve` for a run whose adapter reports
+/// `nativeQuestion`. Such a run has no harness plugin on serve, so the request came from
+/// somewhere else, such as an agent's shell (contract §8, "The serve verb").
+pub(crate) fn serve_native_refusal(op: &str) -> Refusal {
+    Refusal::new(
+        "serve-native-question",
+        format!(
+            "`{op}` through adlc-next serve is refused for this run: its adapter asks the owner through the harness prompt, and no harness plugin serves it."
+        ),
+        "Ask the owner to approve or confirm in their own terminal, or in the harness prompt when the packet's nativeQuestion offers it. Then call next.",
+    )
+}
+
 /// The `plan-approval` instruction as the run's harness can follow it. The packet and the
 /// turn-end nudge both use it, so they never disagree about the `approve` action.
 pub(crate) fn approval_text(st: &RunState, instruction: &str) -> String {
@@ -93,6 +106,10 @@ pub struct Engine {
     /// False in a core that a command of another core's check started. That
     /// core already holds the machine-wide lock, so a wait here would deadlock.
     machine_lock: bool,
+    /// Whether requests come through `adlc-next serve`, the request interface of harness
+    /// plugins. A run whose adapter reports `nativeQuestion` has no plugin there, so serve
+    /// refuses its owner ops (contract §8, "The serve verb").
+    serve: bool,
 }
 
 fn record_dispatch(dir: &Path, st: &RunState, reply: &Value) -> Result<(), Refusal> {
@@ -181,8 +198,8 @@ fn lock_start_once(
 ) -> Result<Option<StartLock>, Refusal> {
     let lock = match open_start_lock(path) {
         Ok(lock) => lock,
-        // Another start removed the file while we opened it.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        // Another start removed or replaced the file while we opened it.
+        Err(error) if start_lock_gone(&error) => return Ok(None),
         Err(error) => return Err(state_io(path, &error)),
     };
     let held = |file| StartLock {
@@ -192,7 +209,7 @@ fn lock_start_once(
     match lock.try_lock() {
         Ok(()) => match verify_start_lock(&lock, path) {
             Ok(()) => Ok(Some(held(lock))),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) if start_lock_gone(&error) => Ok(None),
             Err(error) => Err(state_io(path, &error)),
         },
         Err(std::fs::TryLockError::WouldBlock) => {
@@ -212,7 +229,7 @@ fn lock_start_once(
             lock.lock().map_err(|error| state_io(path, &error))?;
             match verify_start_lock(&lock, path) {
                 Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) if start_lock_gone(&error) => return Ok(None),
                 Err(error) => return Err(state_io(path, &error)),
             }
             Ok(Some(held(lock)))
@@ -261,10 +278,32 @@ fn verify_start_lock(file: &std::fs::File, path: &Path) -> io::Result<()> {
     {
         use std::os::unix::fs::MetadataExt;
         if (opened.dev(), opened.ino()) != (current.dev(), current.ino()) {
-            return Err(io::Error::other("the start lock changed while opening"));
+            return Err(io::Error::other(StartLockReplaced));
         }
     }
     Ok(())
+}
+
+/// Another start removed the lock file and made a new one after this start
+/// opened it. The lock this start holds no longer guards anything.
+#[derive(Debug)]
+struct StartLockReplaced;
+
+impl std::fmt::Display for StartLockReplaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the start lock changed while opening")
+    }
+}
+
+impl std::error::Error for StartLockReplaced {}
+
+/// Whether the start lock file that this start opened is gone or replaced, so
+/// the start opens the lock again instead of refusing.
+fn start_lock_gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+        || error
+            .get_ref()
+            .is_some_and(|inner| inner.is::<StartLockReplaced>())
 }
 
 fn unrelated_existing_work() -> Refusal {
@@ -346,6 +385,9 @@ fn start_git_timeout() -> Refusal {
     )
 }
 
+/// How long a packet waits for the gateway catalogue before it keeps the resolved model.
+pub(crate) const DISPATCH_DISCOVERY_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub(crate) fn check_start_git_deadline(phased: bool) -> Result<(), Refusal> {
     if phased && adlc_evidence::git_deadline_expired() {
         Err(start_git_timeout())
@@ -403,7 +445,14 @@ impl Engine {
             // scratch: allow: production code; the shared machine-wide lock folder.
             machine_lock_dir: std::env::temp_dir(),
             machine_lock: !crate::machine_lock::inherited(),
+            serve: false,
         }
+    }
+
+    /// Marks this engine as the one behind `adlc-next serve`.
+    pub fn with_serve(mut self) -> Self {
+        self.serve = true;
+        self
     }
 
     /// Tests put the machine-wide lock in their own folder.
@@ -649,6 +698,11 @@ impl Engine {
             // pull request feedback of a feedback round, read from GitHub.
             announce(ReplyBudget::Work(Duration::from_secs(120)));
         }
+        if op == "tool-before" && self.eval.is_none() && git::outside_any_checkout(&self.cwd) {
+            // No checkout holds a run, so the guard has nothing to protect. The adapters'
+            // outage rule lets the same calls pass (contract section 8).
+            return Ok(json!({"ok": true, "decision": "allow"}));
+        }
         let repo = git::discover(&self.cwd)?;
         check_start_git_deadline(phased)?;
         // The question of where a request runs comes before any run exists.
@@ -746,7 +800,7 @@ impl Engine {
                 }
             }
             return if obj.contains_key("reply") {
-                crate::confirm::relay(&repo, obj, &session)
+                crate::confirm::relay(&repo, obj, &session, self.serve)
             } else {
                 crate::confirm::request(&repo, obj, &session)
             };
@@ -874,6 +928,17 @@ impl Engine {
             }
             refusal
         })?;
+        // A reopen that stopped after its statement was signed completes first, from the
+        // statement's round evidence (contract §6).
+        let st = if matches!(op, "next" | "done" | "status")
+            && self.eval.is_none()
+            && st.status == state::RunStatus::Finished
+            && crate::reopen::recover(&repo, &st.run, &self.table)?
+        {
+            state::load(&repo.common_dir, &st.run)?
+        } else {
+            st
+        };
         let dir = state::run_dir(&repo.common_dir, &st.run);
         // An owner's signed decision from another machine acts before the run lock is
         // taken here, because it takes the lock itself (contract §7.2, "Remote decisions").
@@ -892,6 +957,9 @@ impl Engine {
             let result = (|| {
                 if self.eval.is_some() || st.eval {
                     return Err(crate::approve::eval_refusal());
+                }
+                if self.serve && no_approve_action(&st) {
+                    return Err(serve_native_refusal("approve"));
                 }
                 let (Some(question), Some(reply)) = (
                     obj.get("question")
@@ -1204,14 +1272,22 @@ impl Engine {
             && result
                 .as_ref()
                 .is_err_and(|refusal| refusal.code == "waiting-for-owner");
-        let policy_settled = self.eval.is_none()
+        let (policy_settled, unrecorded) = if self.eval.is_none()
             && !(judge_timeout || hygiene_refusal)
             && (result.is_ok() || waiting_done)
-            && self.settle_policy(&repo, &mut st, eval_deadline);
-        let result = if waiting_done && policy_settled {
-            Ok(json!({}))
+        {
+            match self.settle_policy(&repo, &mut st, eval_deadline) {
+                Ok(settled) => (settled, None),
+                // The model approver escalated, but the log cannot make it final.
+                Err(refusal) => (true, Some(refusal)),
+            }
         } else {
-            result
+            (false, None)
+        };
+        let result = match unrecorded {
+            Some(refusal) => Err(refusal),
+            None if waiting_done && policy_settled => Ok(json!({})),
+            None => result,
         };
         // A refusal that stopped the run during settlement is the reply to a
         // packet request, as if the packet itself had refused.
@@ -1425,9 +1501,21 @@ impl Engine {
                 ));
             }
         };
+        // The harness's per-session notes folder, from its own hook input.
+        let scratchpad = match obj.get("scratchpad") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(folder)) => Some(folder.as_str()),
+            Some(_) => {
+                return Err(bad_request(
+                    "`scratchpad` must be a folder path.",
+                    "Pass the folder that the harness names as its scratchpad, or leave `scratchpad` out.",
+                ));
+            }
+        };
         let runs = StoreLookup::new(repo, &self.table, session, parent)
             .with_eval(self.eval.as_ref())
-            .with_harness(harness);
+            .with_harness(harness)
+            .with_scratchpad(scratchpad);
         if let Err(refusal) = runs.check_table_binding() {
             return Ok(
                 json!({"ok": true, "decision": "deny", "reason": refusal.message, "next": refusal.next}),
@@ -2377,7 +2465,7 @@ impl Engine {
                     self.settle_eval(repo, &mut st, mode, None);
                 }
             } else {
-                adlc_evidence::with_git_deadline(None, || self.settle_policy(repo, &mut st, None));
+                adlc_evidence::with_git_deadline(None, || self.settle_policy(repo, &mut st, None))?;
             }
             let mut reply = timing::phase("packet", || self.packet_inner(&st, repo, &settings))?;
             if let Some(notice) = crate::human_gates::notice(repo, &st) {
@@ -4390,7 +4478,7 @@ impl Engine {
         repo: &Repo,
         settings: &Settings,
     ) -> Result<Value, Refusal> {
-        let catalogue_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let catalogue_deadline = std::time::Instant::now() + DISPATCH_DISCOVERY_BUDGET;
         let (step, mut instruction, mut may_write) = match self.open_step(st,repo) {
             Some(step) => (
                 json!(step.id),
@@ -4500,6 +4588,7 @@ impl Engine {
         {
             instruction = text;
         }
+        let mut test_modules = Vec::new();
         if step == "mutation" {
             // List only the test globs of the packs this run's changes use.
             may_write = adlc_packs::steps::may_write_mutation_in_use(&repo.top, &state_dir)
@@ -4510,10 +4599,11 @@ impl Engine {
         }
         if step == "test-first" {
             // List only the test globs of the packs this repository uses, and its test data.
-            // Files with inline test modules show as folder globs where possible.
             may_write = adlc_packs::steps::may_write_test_first_in_use(&repo.top);
             may_write.extend(adlc_packs::steps::test_data_globs(&repo.top, &state_dir));
-            may_write.extend(adlc_packs::steps::test_module_globs(&repo.top));
+            // A file with an inline test module is not wholly writable, so it has its own
+            // list: done refuses a change outside the module (contract 11.1).
+            test_modules = adlc_packs::steps::test_module_files(&repo.top);
         }
         if step == "plan-approval"
             && let Some(paths) = crate::planning::frozen_approval_writes(&ctx)
@@ -4564,6 +4654,10 @@ impl Engine {
         let joined = crate::build_steps::joined(&state_dir, &self.table);
         if step == "test-first" && joined {
             instruction = crate::build_steps::JOINED_TEST_INSTRUCTION.into();
+        }
+        if !test_modules.is_empty() {
+            instruction.push(' ');
+            instruction.push_str(crate::build_steps::TEST_MODULES_ONLY);
         }
         let late_test_first = step == "test-first" && st.minimal_head.is_some();
         const PROOF_TREE: &str =
@@ -5041,6 +5135,9 @@ impl Engine {
             "questions": questions,
             "waitingFor": st.waiting_for,
         });
+        if !test_modules.is_empty() {
+            packet["mayWriteTestModules"] = json!(test_modules);
+        }
         if let Some(flight) = &in_flight {
             flight.waiting_packet(&mut packet);
         }
@@ -5382,6 +5479,7 @@ fn question_page(st: &RunState, repo: &Repo) -> Option<Value> {
         may_write: vec![],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     (adlc_paths::decide::decide(&context, "openchamber_render", &page)
         == adlc_paths::decide::Decision::Allow)
@@ -5787,7 +5885,38 @@ pub(crate) fn persist(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dispatch_discovery_waits_two_seconds() {
+        // dispatch_fallback.rs checks that a stalled catalogue cannot hold a packet past this
+        // budget by a wide margin; this pins the budget itself.
+        assert_eq!(
+            super::DISPATCH_DISCOVERY_BUDGET,
+            std::time::Duration::from_secs(2)
+        );
+    }
+
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_start_lock_is_opened_again_not_refused() {
+        let dir = crate::testutil::temp_dir("start-lock-replaced");
+        let path = dir.join("start.lock");
+        let first = open_start_lock(&path).unwrap();
+        // Another start finishes and a third start makes a new lock file.
+        std::fs::remove_file(&path).unwrap();
+        let second = open_start_lock(&path).unwrap();
+        let error = verify_start_lock(&first, &path).unwrap_err();
+        assert!(start_lock_gone(&error), "{error}");
+        assert!(verify_start_lock(&second, &path).is_ok());
+        std::fs::remove_file(&path).unwrap();
+        let error = verify_start_lock(&second, &path).unwrap_err();
+        assert!(start_lock_gone(&error), "{error}");
+        // A lock that is not a regular file is still an error.
+        std::fs::create_dir(&path).unwrap();
+        let error = open_start_lock(&path).unwrap_err();
+        assert!(!start_lock_gone(&error), "{error}");
+    }
     use crate::steps::stubs;
     use crate::testutil::temp_repo;
     use serde_json::json;

@@ -33,6 +33,8 @@ fn the_base_test_run_reports_before_build_and_skips_no_check() {
         "so the owner hears it before any build work. It only reports: it skips no check, and no answer makes `build` pass without its checks.",
         "`adlc-next doctor --run-base-tests` runs the build test command once, on the tree at `HEAD`",
         "The time limit is the 1500 s step budget of `build`.",
+        "The run takes the machine-wide lock of heavy steps (§13).",
+        "When `HEAD` moves while the command runs, doctor saves no record and says so.",
         "`<git dir>/adlc-next/base-tests.json`, schema `adlc.base-tests/1`",
         "the duration in seconds and the failed Cargo test targets",
         "`start` copies that record into the run folder when its tree is the tree of the run base.",
@@ -88,5 +90,9 @@ fn the_machine_lock_is_unlocked_before_its_file_closes() {
     assert!(
         section.contains("The core unlocks the file before it closes it."),
         "§13 must say the core unlocks the machine lock before it closes the file"
+    );
+    assert!(
+        section.contains("The base test run of `doctor --run-base-tests` (§6) takes the lock too."),
+        "§13 must say the base test run takes the machine lock"
     );
 }

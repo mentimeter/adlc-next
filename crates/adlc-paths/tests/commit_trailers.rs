@@ -11,6 +11,7 @@ fn test_first() -> StepContext {
         may_write: vec!["tests/**/*.rs".into()],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     }
 }
 

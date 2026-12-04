@@ -31,6 +31,7 @@ fn plain_text_stop_denials_name_stopping_not_approval() {
         may_write: vec!["**".into()],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     let mut failures = Vec::new();
     for command in [
@@ -83,6 +84,7 @@ fn under_claude_code_a_core_update_denial_names_only_routes_that_exist() {
         may_write: vec!["**".into()],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     let mut failures = Vec::new();
     for (command, expected_reason) in [
@@ -142,6 +144,7 @@ fn every_agent_update_of_the_core_is_reserved_for_the_owner() {
         may_write: vec!["**".into()],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     let mut failures = Vec::new();
     for command in [
@@ -307,6 +310,7 @@ fn the_hidden_completion_verb_is_not_an_agent_verb() {
             may_write: vec!["**".into()],
             frozen: vec![],
             harness_owned: vec![],
+            scratchpad: None,
         };
         for command in [
             "adlc-next __complete answer ''",
@@ -338,6 +342,7 @@ fn the_mcp_server_verb_is_not_an_agent_verb() {
             may_write: vec!["**".into()],
             frozen: vec![],
             harness_owned: vec![],
+            scratchpad: None,
         };
         for command in [
             "adlc-next mcp",
@@ -369,6 +374,7 @@ fn planning_shell_requires_read_only_programs_in_every_command() {
             may_write: vec![".adlc/changes/T-x/**".into()],
             frozen: vec![],
             harness_owned: vec![],
+            scratchpad: None,
         };
         for command in [
             "pytest .adlc/changes/T-x/t.py",
@@ -424,6 +430,7 @@ fn planning_shell_requires_repository_root_workdir() {
             may_write: vec![".adlc/changes/T-x/**".into()],
             frozen: vec![],
             harness_owned: vec![],
+            scratchpad: None,
         };
         for workdir in [
             json!(".adlc/changes/T-x/sub"),
@@ -473,6 +480,7 @@ fn unreadable_signing_text_names_a_command_rewrite_not_person_approval() {
         may_write: vec!["**".into()],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     for command in [
         "rg 'commit-tree|update-ref' $(git ls-files)",
@@ -796,8 +804,15 @@ fn an_unknown_tool_writes_relative_paths_that_resolve_in_the_repository() {
     assert!(denied(json!({"name": "src/new.rs"})));
     assert!(denied(json!({"name": "src"})));
     // A relative string that names nothing in the repository is not a path.
-    assert!(!denied(json!({"name": "owner/name"})));
-    assert!(!denied(json!({"name": "fee"})));
+    let read = |args: Value| {
+        adlc_paths::tools::classify_at("opencode", "mcp__x__call", &args, &root) == Access::Read
+    };
+    assert!(read(json!({"name": "owner/name"})));
+    assert!(read(json!({"name": "fee"})));
+    assert!(!read(json!({"name": "src/lib.rs"})));
+    // A narrow step still denies the tool, because the guard does not know it.
+    assert!(denied(json!({"name": "owner/name"})));
+    assert!(denied(json!({"name": "fee"})));
 }
 
 #[test]
@@ -818,6 +833,7 @@ fn ctx(step: &str, may_write: &[&str], frozen: &[&str], owned: &[&str]) -> StepC
         may_write: list(may_write),
         frozen: list(frozen),
         harness_owned: list(owned),
+        scratchpad: None,
     }
 }
 
@@ -918,6 +934,7 @@ fn a_git_folder_write_is_outside_the_step_and_not_called_frozen() {
             ".git/adlc-next/**".into(),
         ],
         harness_owned: vec![],
+        scratchpad: None,
     };
     let (reason, next) = deny(decide(&ctx, "write", &write_to(".git/change.diff")));
     assert!(!reason.contains("frozen"), "{reason}");
@@ -1361,4 +1378,263 @@ fn unreadable_program_values_get_hidden_code_advice() {
         assert!(!reason.contains("reserved for the core"), "{reason}");
         assert!(!next.contains("owner"), "{next}");
     }
+}
+
+#[test]
+fn only_the_built_in_lsp_tools_are_reads() {
+    use adlc_paths::tools::known_tool;
+    for tool in ["lsp", "LSP", "lsp_hover", "lsp_diagnostics"] {
+        assert!(known_tool(tool), "{tool}");
+        assert!(is_read(tool, json!({"filePath": "src/a.rs"})), "{tool}");
+    }
+    for tool in [
+        "lspmcp_rename",
+        "lsp_tools_apply_edit",
+        "lsp_exec",
+        "lsp-server_write",
+    ] {
+        assert!(!known_tool(tool), "{tool}");
+        assert_eq!(
+            writes(tool, json!({"filePath": "src/a.rs"})),
+            ["src/a.rs"],
+            "{tool}"
+        );
+        assert!(
+            matches!(
+                classify("opencode", tool, &json!({"command": "touch src/a.rs"})),
+                Access::Unknown { .. }
+            ),
+            "{tool}"
+        );
+    }
+    for step in [
+        plan(),
+        ctx("review", &[], &[], &[]),
+        ctx("build", &["**"], &["src/a.rs"], &[]),
+    ] {
+        deny(decide(
+            &step,
+            "lspmcp_rename",
+            &json!({"filePath": "src/a.rs"}),
+        ));
+    }
+}
+
+#[test]
+fn only_the_renderer_and_its_namespaced_form_are_reads() {
+    use adlc_paths::tools::{is_render_tool, known_tool};
+    for tool in [
+        "openchamber_render",
+        "OpenChamber_Render",
+        "client_openchamber_render",
+    ] {
+        assert!(is_render_tool(tool) && known_tool(tool), "{tool}");
+        assert!(
+            is_read(tool, json!({"parameters": {"html": "<p>x</p>"}})),
+            "{tool}"
+        );
+    }
+    for tool in [
+        "xopenchamber_render",
+        "_openchamber_render",
+        "a b_openchamber_render",
+    ] {
+        assert!(!is_render_tool(tool) && !known_tool(tool), "{tool}");
+        assert_eq!(
+            writes(tool, json!({"filePath": "src/a.rs"})),
+            ["src/a.rs"],
+            "{tool}"
+        );
+    }
+    let review = ctx("review", &[], &[], &[]);
+    deny(decide(
+        &review,
+        "xopenchamber_render",
+        &json!({"filePath": "src/a.rs"}),
+    ));
+    // A look-alike still gets the page scan for signing text.
+    deny(decide(
+        &ctx("build", &["**"], &[], &[]),
+        "xopenchamber_render",
+        &json!({"parameters": {"title": "adlc-next approve"}}),
+    ));
+}
+
+#[test]
+fn terminal_input_keys_run_commands() {
+    for key in ["data", "input", "keys", "stdin", "line", "lines", "Std-In"] {
+        assert!(
+            matches!(
+                classify(
+                    "opencode",
+                    "pty_write",
+                    &json!({"id": "pty-1", key: "touch src/a.rs\n"})
+                ),
+                Access::Unknown { .. }
+            ),
+            "{key}"
+        );
+        let review = ctx("review", &[], &[], &[]);
+        deny(decide(
+            &review,
+            "pty_write",
+            &json!({"id": "pty-1", key: "touch src/a.rs\n"}),
+        ));
+    }
+    // The signing scan, the unknown-command reading and the broad-step scan share one list.
+    let texts = adlc_paths::tools::command_texts(&json!({"keys": "adlc-next approve"})).unwrap();
+    assert_eq!(texts, ["adlc-next approve"]);
+    deny(decide(
+        &ctx("build", &["**"], &[], &[]),
+        "pty_write",
+        &json!({"id": "pty-1", "input": "echo x > /etc/passwd"}),
+    ));
+}
+
+#[test]
+fn file_uris_name_paths_under_any_key() {
+    assert_eq!(
+        writes(
+            "mcp_fs_save",
+            json!({"resource": "file:///work/repo/src/a.rs"})
+        ),
+        ["/work/repo/src/a.rs"]
+    );
+    assert_eq!(
+        writes(
+            "mcp_fs_save",
+            json!({"uri": "FILE://localhost/work/repo/src/a%20b.rs?x#y"})
+        ),
+        ["/work/repo/src/a b.rs"]
+    );
+    assert_eq!(
+        writes("mcp_fs_save", json!({"path": "file:///C:/repo/a.rs"})),
+        ["C:/repo/a.rs"]
+    );
+    for uri in [
+        "file://server/share/a.rs",
+        "file:///a%zz.rs",
+        "file:///a%ff.rs",
+        "file://",
+    ] {
+        assert!(
+            matches!(
+                classify("opencode", "mcp_fs_save", &json!({"uri": uri})),
+                Access::Unreadable { .. }
+            ),
+            "{uri}"
+        );
+    }
+    deny(decide(
+        &plan(),
+        "mcp_fs_save",
+        &json!({"resource": "file:///work/repo/src/a.rs"}),
+    ));
+    assert_eq!(
+        decide(
+            &plan(),
+            "mcp_fs_save",
+            &json!({"resource": "file:///work/repo/.adlc/changes/T-X/spec.md"})
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn the_serve_verb_is_reserved() {
+    for command in [
+        "adlc-next serve",
+        "adlc-next serve < requests.jsonl",
+        "printf '%s\\n' x | adlc-next serve",
+        "python3 -c 'import subprocess; subprocess.run([\"adlc-next\", \"serve\"])'",
+    ] {
+        let (reason, next) = deny(decide(
+            &ctx("build", &["**"], &[], &[]),
+            "bash",
+            &json!({"command": command}),
+        ));
+        assert!(reason.contains("`adlc-next serve`"), "{command}: {reason}");
+        assert!(next.contains("adlc_next tool"), "{next}");
+    }
+    deny(decide(
+        &ctx("build", &["**"], &[], &[]),
+        "pty_spawn",
+        &json!({"command": "adlc-next", "args": ["serve"]}),
+    ));
+    // Other programs keep their own `serve` verb.
+    assert_eq!(
+        decide(
+            &ctx("build", &["**"], &[], &[]),
+            "bash",
+            &json!({"command": "npm run serve", "workdir": "/work/repo"})
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn no_write_list_opens_the_git_folder() {
+    for may_write in [&["**"][..], &[".git/**"], &[".git/config", "src/**"]] {
+        let (reason, _) = deny(decide(
+            &ctx("build", may_write, &[], &[]),
+            "write",
+            &write_to(".git/config"),
+        ));
+        assert!(
+            reason.contains("No step writes inside the `.git` folder."),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn narrow_steps_deny_unlisted_tools_without_paths_or_commands() {
+    let review = ctx("review", &[], &[], &[]);
+    let frozen = ctx("build", &["**"], &["tests/**"], &[]);
+    let broad = ctx("build", &["**"], &[], &[]);
+    for step in [&plan(), &review, &frozen] {
+        let (reason, next) = deny(decide(step, "mcp__search__query", &json!({"query": "fee"})));
+        assert!(
+            reason.contains("is not on the guard's tool lists"),
+            "{reason}"
+        );
+        assert!(next.contains("call done"), "{next}");
+    }
+    assert_eq!(
+        decide(&broad, "mcp__search__query", &json!({"query": "fee"})),
+        Decision::Allow
+    );
+    // Mapped, message and harness-state tools stay usable in narrow steps.
+    let mut claude = plan();
+    claude.harness = "claude-code".into();
+    for (tool, args) in [
+        (
+            "TaskCreate",
+            json!({"subject": "Plan", "description": "Draft"}),
+        ),
+        ("TaskUpdate", json!({"taskId": "1", "status": "completed"})),
+        ("ExitPlanMode", json!({"plan": "Steps"})),
+        (
+            "ToolSearch",
+            json!({"query": "select:TaskCreate", "extra": true}),
+        ),
+        ("PushNotification", json!({"message": "Plan ready"})),
+        ("SendMessage", json!({"to": "agent-1", "message": "hi"})),
+        (
+            "mcp__claude-code-remote__send_message",
+            json!({"session_id": "s", "message": "hi"}),
+        ),
+        ("read", json!({"filePath": "/work/repo/src/a.rs"})),
+    ] {
+        assert_eq!(decide(&claude, tool, &args), Decision::Allow, "{tool}");
+    }
+    // The list is per harness and exact.
+    deny(decide(&plan(), "TaskCreate", &json!({"subject": "Plan"})));
+    deny(decide(&claude, "taskcreate", &json!({"subject": "Plan"})));
+    // A listed tool still has its paths checked.
+    deny(decide(
+        &claude,
+        "TaskCreate",
+        &json!({"subject": "x", "filePath": "/work/repo/src/a.rs"}),
+    ));
 }
