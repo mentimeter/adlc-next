@@ -481,6 +481,46 @@ fn decide_line(
     test_config_repair: TestConfigRepair,
     hooks_confirmed: bool,
 ) -> Decision {
+    let decision = decide_line_by_rules(
+        ctx,
+        listed,
+        tool,
+        args,
+        number,
+        test_config_repair,
+        hooks_confirmed,
+    );
+    // A forced or orphan branch moves a ref or leaves the run's branch. Only a step
+    // that may write the whole worktree may do that. An earlier denial keeps its reason.
+    if decision == Decision::Allow
+        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && !ctx.may_write.iter().any(|pattern| pattern == "**")
+        && args
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(crate::shell::moves_or_orphans_branch)
+    {
+        return deny(
+            format!(
+                "Step `{}` may not force-create a branch or make an orphan branch.",
+                ctx.step
+            ),
+            "Create a new branch with `git checkout -b <name>`, or stay on the branch of the run."
+                .into(),
+        );
+    }
+    decision
+}
+
+fn decide_line_by_rules(
+    ctx: &StepContext,
+    listed: &[Listed],
+    tool: &str,
+    args: &Value,
+    number: Option<u64>,
+    test_config_repair: TestConfigRepair,
+    hooks_confirmed: bool,
+) -> Decision {
     if let Some(denial) = eval_boundary(tool, args, &[]) {
         return denial;
     }
@@ -2749,8 +2789,9 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
     None
 }
 
-/// The note on new data files in a `test-first` denial for a write outside the test globs.
-pub const TEST_FIRST_DATA_NEXT: &str = "A data file outside the test globs, such as a vector file, waits for build. A test that names its new data fails at test-first while the data is missing, so write the test now and the data at build.";
+/// The note in a `test-first` denial for a write outside the test globs: a file that a test
+/// needs, such as new data or a schema, lands at `build`.
+pub const TEST_FIRST_DATA_NEXT: &str = "A data file outside the test globs, such as a vector file, waits for build. So does a schema, a protected file or other code that a test needs. A test that names the missing piece fails at test-first, so write the test now and that file at build.";
 
 /// The denial for a write into git's own folder that no frozen path covers. Such a path is
 /// outside every step's write list, even when a write-list pattern would match it.

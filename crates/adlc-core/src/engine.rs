@@ -698,6 +698,11 @@ impl Engine {
             // pull request feedback of a feedback round, read from GitHub.
             announce(ReplyBudget::Work(Duration::from_secs(120)));
         }
+        if op == "tool-before" && self.eval.is_none() && git::outside_any_checkout(&self.cwd) {
+            // No checkout holds a run, so the guard has nothing to protect. The adapters'
+            // outage rule lets the same calls pass (contract section 8).
+            return Ok(json!({"ok": true, "decision": "allow"}));
+        }
         let repo = git::discover(&self.cwd)?;
         check_start_git_deadline(phased)?;
         // The question of where a request runs comes before any run exists.
@@ -4595,6 +4600,7 @@ impl Engine {
         {
             instruction = text;
         }
+        let mut test_modules = Vec::new();
         if step == "mutation" {
             // List only the test globs of the packs this run's changes use.
             may_write = adlc_packs::steps::may_write_mutation_in_use(&repo.top, &state_dir)
@@ -4607,7 +4613,9 @@ impl Engine {
             // List only the test globs of the packs this repository uses, and its test data.
             may_write = adlc_packs::steps::may_write_test_first_in_use(&repo.top);
             may_write.extend(adlc_packs::steps::test_data_globs(&repo.top, &state_dir));
-            may_write.extend(adlc_packs::steps::test_module_files(&repo.top));
+            // A file with an inline test module is not wholly writable, so it has its own
+            // list: done refuses a change outside the module (contract 11.1).
+            test_modules = adlc_packs::steps::test_module_files(&repo.top);
         }
         if step == "plan-approval"
             && let Some(paths) = crate::planning::frozen_approval_writes(&ctx)
@@ -4658,6 +4666,10 @@ impl Engine {
         let joined = crate::build_steps::joined(&state_dir, &self.table);
         if step == "test-first" && joined {
             instruction = crate::build_steps::JOINED_TEST_INSTRUCTION.into();
+        }
+        if !test_modules.is_empty() {
+            instruction.push(' ');
+            instruction.push_str(crate::build_steps::TEST_MODULES_ONLY);
         }
         let late_test_first = step == "test-first" && st.minimal_head.is_some();
         const PROOF_TREE: &str =
@@ -5135,6 +5147,9 @@ impl Engine {
             "questions": questions,
             "waitingFor": st.waiting_for,
         });
+        if !test_modules.is_empty() {
+            packet["mayWriteTestModules"] = json!(test_modules);
+        }
         if let Some(flight) = &in_flight {
             flight.waiting_packet(&mut packet);
         }

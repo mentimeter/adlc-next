@@ -181,8 +181,6 @@ pub(crate) fn advance(
         (false, None)
     };
     step::advance_with_tests_and_plan(review, kind, approved_plan, reopen, &|round, paths| {
-        // Only the last rerun counts. A scoped or failing rerun leaves nothing to reuse.
-        adlc_packs::review_rerun::clear(ctx.state_dir).map_err(|e| e.to_string())?;
         let Some(selected) = adlc_packs::config::select_review_tests(ctx.top, frozen_run, paths)
             .map_err(|e| e.to_string())?
         else {
@@ -197,10 +195,6 @@ pub(crate) fn advance(
             }),
         )
         .map_err(|e| format!("Cannot log the review test commands: {e}. Make the run folder writable, then call done."))?;
-        let tree = selected
-            .full
-            .then(|| adlc_review::snapshot::tree(ctx.top))
-            .transpose()?;
         adlc_packs::steps::review_tests(
             &crate::build_steps::pack_context(ctx),
             kind.id(),
@@ -211,25 +205,7 @@ pub(crate) fn advance(
                 "{} Fix the code or test setup without editing frozen files, commit the fix, then call done.",
                 adlc_review::scrub::evidence_text(&e.message)
             )
-        })?;
-        let (Some(tree), [command]) = (tree, selected.commands.as_slice()) else {
-            return Ok(());
-        };
-        // A command that edits files gives no result for the tree it started on.
-        if adlc_review::snapshot::tree(ctx.top)? != tree {
-            return Ok(());
-        }
-        adlc_packs::review_rerun::save(
-            ctx.top,
-            ctx.state_dir,
-            &adlc_packs::review_rerun::FullRerun {
-                step: kind.id(),
-                round: round.into(),
-                tree: &tree,
-                command,
-            },
-        )
-        .map_err(|e| e.to_string())
+        })
     })
 }
 
