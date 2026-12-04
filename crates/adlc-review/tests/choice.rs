@@ -494,3 +494,38 @@ fn unreadable_base_and_non_directory_config_parent_do_not_use_defaults() {
         "{error}"
     );
 }
+
+#[test]
+fn a_change_cannot_raise_its_rounds_limit_or_pick_its_models() {
+    let mut repo = Repo::default();
+    base_config(
+        &mut repo,
+        json!({"review": {"rounds": 1}, "models": {"roles": {"reviewer": "frontier"}}}),
+    );
+    repo.write(
+        ".adlc/config.json",
+        &json!({"review": {"rounds": 5}, "models": {"roles": {"reviewer": "cheap"}}}).to_string(),
+    );
+    assert_eq!(adlc_review::config::rounds(&repo.top).unwrap(), 5);
+    assert_eq!(
+        adlc_review::config::rounds_at(&repo.top, &repo.base).unwrap(),
+        1
+    );
+    let text = adlc_review::config::text_at_base(&repo.top, &repo.base)
+        .unwrap()
+        .unwrap();
+    assert!(
+        text.contains("frontier") && !text.contains("cheap"),
+        "{text}"
+    );
+    // A working tree may still lower the limit.
+    base_config(&mut repo, json!({"review": {"rounds": 4}}));
+    repo.write(
+        ".adlc/config.json",
+        &json!({"review": {"rounds": 2}}).to_string(),
+    );
+    assert_eq!(
+        adlc_review::config::rounds_at(&repo.top, &repo.base).unwrap(),
+        2
+    );
+}

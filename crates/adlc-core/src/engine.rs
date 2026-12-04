@@ -953,6 +953,11 @@ impl Engine {
                 "text": "The owner's signed remote decision archived this run. Start new work only when the owner asks.",
             }));
         }
+        // These operations may call a model, the advisory database or GitHub, so the route
+        // variables must be those of run start. Status and stop stay open.
+        if matches!(op, "next" | "done" | "answer" | "approve") {
+            crate::routes::check_run(&st.run, st.routes.as_ref(), &crate::routes::for_run())?;
+        }
         if op == "approve" {
             let result = (|| {
                 if self.eval.is_some() || st.eval {
@@ -2358,6 +2363,7 @@ impl Engine {
                 start_context,
                 start_compaction,
                 started_at,
+                routes: crate::routes::pin_at_start(self.eval.is_some()),
                 root_session: Some(session.to_string()),
                 builder: None,
                 builder_step: None,

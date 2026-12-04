@@ -517,7 +517,7 @@ fn fresh(ctx: &StepContext) -> Result<State> {
     Ok(State {
         schema: "adlc.review/1".into(),
         round: 1,
-        limit: crate::config::rounds(ctx.top)?,
+        limit: crate::config::rounds_at(ctx.top, ctx.base)?,
         phase: Phase::Reviewing,
         from: ctx.base.into(),
         to: tree.clone(),
