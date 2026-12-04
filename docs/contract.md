@@ -2950,7 +2950,8 @@ These tests pin the limits:
 #### Review: rounds
 
 Review runs one full round. Then it re-reviews each fix's diff with the reviewer that fits. Then the fixer fixes what
-that re-review finds. The number of rounds is a repository setting.
+that re-review finds. The number of rounds is a repository setting, `review.rounds`. The limit is the smaller of the
+values in the run base and in the working tree, so a change cannot raise its own limit.
 
 - Low findings become follow-ups. The verifier does not check them and the fixer does not fix them.
 - A high or critical finding that the verifier dismisses needs a person.
@@ -5033,6 +5034,7 @@ object on stdin: `{"session": S, "input": <question arguments>, "answers": [[lab
 
 - The adapter keeps the last 64 nonces in memory.
 - It removes `forward` before the agent sees the reply.
+- It keeps the nonce of a reply that arrives after its limit too, such as a late `start` reply.
 - It forwards the nonces only on stdin.
 
 **When it signs.** `approve --chat` signs only when all of these are true:
@@ -8676,8 +8678,9 @@ The adapter starts a new timer for each valid limit. Only the oldest pending req
 
 When the oldest request misses its limit, the adapter keeps the core. What it does next depends on the request:
 
-- **`tool-before`**: the adapter rejects it and applies the outage rule of §8. The rejection says that the core is
-  still running. It names the operation, a retry, `adlc-next doctor` and an OpenCode restart.
+- **`tool-before`**: the adapter denies the call, with or without a run entry. A late core is still running, so the
+  outage rule of §8 does not apply. The denial says that the core is still running. It names the operation, a retry,
+  `adlc-next doctor` and an OpenCode restart.
 - **`done` or `turn-ended`**: the adapter waits for the actual reply or for the core to stop. So a late wake or nudge
   is not lost, and a successful `done` does not invite a retry. If the core stops, the error says to call `next`
   before retrying `done`.
@@ -9365,7 +9368,7 @@ The adapter owns these naming facts. The core applies the mapping in one place:
 
 The core compares a base with the gateway base by these rules:
 
-- The base must use HTTPS or loopback HTTP. It must have no credentials, query or fragment.
+- The base must use HTTPS. Only a test build also accepts loopback HTTP. It must have no credentials, query or fragment.
 - Scheme and host are compared without case.
 - Default ports are dropped. Trailing slashes are trimmed.
 - Paths must match exactly.
@@ -9631,6 +9634,11 @@ The `claude-code.other-session-write-denied` and `claude-code.detached-head-fail
 When the core cannot start or fails, known reads (`read`, `glob`, `grep`, `list`) still pass. Other tools pass or block
 by the check below. The adapter holds this logic because the core is down.
 
+When `ADLC_NEXT_EVAL` is set in the adapter's environment, the adapter denies every guarded call during an outage,
+reads included, with or without a run entry. Without the core it cannot apply the rules of eval mode (§7.5).
+The `claude-code.binary-missing.eval-denies-reads` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this
+rule.
+
 The adapter cannot validate saved run state without the core. So it fails closed: it blocks other tools whenever a run
 entry exists, whatever that run's status or branch. It reads only these facts:
 
@@ -9642,7 +9650,9 @@ The adapter does not read `GIT_CEILING_DIRECTORIES`. It blocks other tools when:
 
 - a run entry exists, as a folder or as any other kind of entry;
 - `GIT_DIR` or `GIT_COMMON_DIR` is set, because the adapter does not guess which Git directory the core would use;
-- the project path or the `.git` entry does not resolve, or the runs folder is unreadable.
+- the project path or the `.git` entry does not resolve, or the runs folder is unreadable;
+- the first `.git` entry above the project path does not lead to a Git folder with a `HEAD` file, such as an empty
+  `.git` folder or a `.git` file that names another kind of folder.
 
 Otherwise other tools pass. This trades availability for safety:
 
@@ -9653,6 +9663,7 @@ Otherwise other tools pass. This trades availability for safety:
 | Only finished or stopped runs | Blocked |
 | A run that belongs to another worktree of the same repository | Blocked |
 | A run entry or state that is unreadable or invalid | Blocked |
+| A `.git` entry that does not lead to a Git folder with a `HEAD` file | Blocked |
 
 The owner restores the core, for example with `adlc-next doctor`, to use other tools again. The adapter shows one repair
 notice per session per outage when it lets other tools pass.
@@ -10339,6 +10350,7 @@ the working folder first, and the agent can write there:
 3. `adlc-next` in the first absolute `PATH` folder that holds it, as `adlc-next.exe` on Windows. Relative and empty
    `PATH` entries are skipped. When no folder holds it, the core cannot start.
 
+When the core fails for a reason other than the deadline, `hook.mjs` runs it once more within the same deadline.
 When `hook.mjs` cannot run the core, it applies the rule of "When the core cannot start":
 
 - It starts at the real path of `CLAUDE_PROJECT_DIR`, or of the current folder when that is unset.
@@ -10348,6 +10360,8 @@ When `hook.mjs` cannot run the core, it applies the rule of "When the core canno
   through when it cancels a hook, so this deadline is shorter than the hook timeout of 60 seconds in
   [settings.json](../adapters/claude-code/settings.json). `ADLC_NEXT_HOOK_TIMEOUT_MS` can only shorten the deadline. The
   reason says that the core did not answer in time.
+- An error inside `hook.mjs` itself also counts as a core that cannot start, so it never lets a call through
+  unchecked.
 - For other events, the file prints the install message and exits 1.
 - It shows no repair notice when other tools pass. A one-shot hook cannot count notices per session.
 
@@ -10368,6 +10382,8 @@ Doctor always prints one `claude-code-hooks:` line, and the line does not fail d
 - Its command is exactly `adlc-next hook <event>` or `node <path>/hook.mjs <event>`. Plain words, quotes, `~`,
   `$NAME` and `${NAME}` are allowed. Any other shell form, such as a list, a pipe, a comment or a substitution, is not.
 - The `hook.mjs` path is absolute and the file exists. A binary path with a folder also exists.
+- `node` starts: a `node` path with a folder exists, and a bare `node` is in an absolute folder of doctor's `PATH`.
+  Without node, the hook cannot run and Claude Code passes every call.
 
 The line is one of:
 
@@ -10839,7 +10855,8 @@ session to `<git common dir>/adlc-next/claude-code/`. The record holds:
 
 - the SHA-256 of the `ADLC_NEXT_GRANT` value, or null when the variable is unset or empty;
 - the SHA-256 of the `ADLC_NEXT_EVAL` value, or null;
-- the path that `CLAUDE_ENV_FILE` names.
+- the path that `CLAUDE_ENV_FILE` names;
+- under `routes`, the route variables that are set, as "Route variables" below holds them.
 
 A later session-start of the same session replaces the record. With `ADLC_NEXT_HARNESS=claude-code`, the command line
 checks the record before it reads a grant or an eval config:
@@ -10847,17 +10864,22 @@ checks the record before it reads a grant or an eval config:
 - It reads the record of the call's session, from `--session` or `ADLC_NEXT_SESSION`.
 - Each of `ADLC_NEXT_GRANT` and `ADLC_NEXT_EVAL` that is set must have the digest that the record holds.
 - A missing, unreadable or invalid record holds no grant and no eval mode. No Git repository holds no record.
+- Each route variable must be set as the record holds it, or be unset when the record does not hold it. A missing
+  record, or a record without `routes` from an older core, allows only unset route variables. The home folder is
+  always set, so it counts only against a record that holds `routes`. An unreadable or invalid record refuses when
+  a route variable is set.
 - A failed check prints a `launch-environment` refusal for the owner and exits 2. No verb runs.
 
-To use a grant or eval mode under Claude Code, the person sets the variable before starting Claude Code.
+To use a grant, eval mode or a route variable under Claude Code, the person sets the variable before starting Claude
+Code. The MCP server applies the same checks to each call.
 
 With or without an open run, the guard also denies these calls:
 
 - A write to the session-start record folder, by any tool. The denial says "Agents must not write the core's
   session-start records."
 - A file write that names `ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION`, `ADLC_NEXT_HARNESS`,
-  `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH` in its arguments, when its target is one of the files
-  below.
+  `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH`, or a route variable, in its arguments, when its target
+  is one of the files below.
 - A shell command that names one of those variables in its arguments and may write one of the files below:
   - When the shell scan knows every write of the command, the command counts only when a write target is one of the
     files, names one of them, or holds `$`, `%`, `` ` `` or `~`.
@@ -10886,6 +10908,43 @@ The files are:
 The denial says "The launch environment is set only by the person who starts the harness." Other writes to the shell
 files stay allowed. Writes to Claude Code's config files are denied by "Claude Code's config files" below. The `claude-code.launch-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) pin these
 rules.
+
+#### Route variables
+
+The **route variables** choose where the core sends model packets, keys and GitHub calls, and which programs send
+them. A process with other values could send every packet and the real key to its own program, or answer every
+reviewer with "no findings". So the core pins them.
+
+| Variable | What it selects | Held as |
+|---|---|---|
+| `ADLC_CURL` | The curl program for the gateway, the judge endpoint and the advisory database. | SHA-256 |
+| `ADLC_AI_GATEWAY_URL` | The gateway base URL. | SHA-256 |
+| `AI_GATEWAY_API_KEY` | The gateway key. Without it, review takes the harness route. | Presence |
+| `ADLC_JUDGE_URL`, `ADLC_JUDGE_MODEL` | The judge endpoint and its model. | SHA-256 |
+| `ADLC_JUDGE_API_KEY` | The judge endpoint key. | Presence |
+| `ADLC_NEXT_GH`, `GH_HOST`, `GH_CONFIG_DIR`, `GITHUB_API_URL` | The `gh` program, its host and login, and the GitHub API. | SHA-256 |
+| `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN` | GitHub tokens. | Presence |
+| `ADLC_NEXT_STEP_TABLE`, `ADLC_NEXT_SETTINGS`, `ADLC_NEXT_REPOS` | The step table, the personal settings file and the repository list. | SHA-256 |
+| `HOME`, or `USERPROFILE` on Windows | The home folder, which holds the personal settings file when `ADLC_NEXT_SETTINGS` is unset. | SHA-256 |
+| `ADLC_NEXT_CARGO_TEST_WRAPPER` | The program that runs configured Cargo test commands. Its exit code decides the test checks. | SHA-256 |
+| `ADLC_NEXT_NOTIFIER` | The program that shows owner notifications. | SHA-256 |
+
+The core holds a set variable as the SHA-256 of its value, or as `true` for a secret. It never holds a key or a token.
+An unset or empty variable is left out, so a variable that was unset at start must stay unset. The home folder is
+pinned but is not a launch variable: the startup-file guard of "The launch environment under Claude Code" does not
+read it, because shell files name it for many reasons.
+
+- Under Claude Code, the session-start record holds the launch environment's route variables ("The launch environment
+  under Claude Code").
+- `start` holds the route variables of its process in the run state, under `routes`. It leaves out
+  `ADLC_NEXT_STEP_TABLE`, because the run already binds its step table.
+- `next`, `done`, `answer` and `approve` refuse `route-changed` for the owner when a route variable differs from run
+  start. The refusal names the variables. `status` and `stop` stay open.
+- A run state without `routes` is not checked. An older core and an eval run write none. An eval run pins its
+  gateway inputs in `eval.json` (§7.4). A test build writes `routes` only when `ADLC_TEST_PIN_ROUTES` is `1`.
+
+The gateway base and the judge endpoint must use HTTPS. Only a test build accepts plain HTTP on loopback, for its
+fixtures.
 
 #### Claude Code's config files
 
@@ -16978,6 +17037,8 @@ The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`
 - `init` writes `"virtualFamilies": []`. The built-in setting is an empty list.
 - Each step that only reads a packet can run through a provider or through the harness. A provider runs it in
   parallel and the core counts its cost. The harness lets plan credits be used.
+- `review` and `second-opinion` read the `models` settings from `.adlc/config.json` at the run base, not from the
+  working tree. So a change cannot pick its own reviewer models or families.
 
 The built-in model settings equal the settings that `init` writes. Both use one shared default list. That list is
 checked offline against the saved gateway catalogue.
