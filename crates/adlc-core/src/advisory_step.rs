@@ -55,7 +55,8 @@ pub(crate) fn run(ctx: &CheckCtx, client: &Client) -> Result<Outcome, Refusal> {
     let st = crate::state::load_from_dir(ctx.state_dir, ctx.run)?;
     let base = crate::signals::recorded_run_base(ctx.top, ctx.state_dir, st.signal_base.as_ref())?;
     let base_config = crate::signals::base_config(ctx.top, base.as_deref())?;
-    let working_config = match std::fs::read(ctx.top.join(".adlc/config.json")) {
+    let working_config = match adlc_paths::config::read_regular(&ctx.top.join(".adlc/config.json"))
+    {
         Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => {

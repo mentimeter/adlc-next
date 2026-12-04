@@ -871,7 +871,7 @@ pub fn step_at<'a>(dir: &Path, table: &'a StepTable, index: usize) -> Option<&'a
         .and_then(|i| table.steps().get(i))
 }
 pub(crate) fn config(top: &Path) -> Result<Option<String>, io::Error> {
-    match std::fs::read_to_string(top.join(".adlc/config.json")) {
+    match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
         Ok(t) => Ok(Some(t)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
