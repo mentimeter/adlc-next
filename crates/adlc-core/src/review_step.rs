@@ -1,7 +1,7 @@
 //! Thin workflow adapter; the review crate owns packets and checks.
 use crate::state::Question;
 use crate::steps::{CheckCtx, Dispatch, DispatchInput, Outcome, Step};
-use adlc_models::{GatewayProvider, Provider};
+use adlc_models::Provider;
 use adlc_review::step::{self, Action, Context, Kind};
 
 macro_rules! review_loop {
@@ -62,8 +62,13 @@ pub fn step() -> Step {
     }
 }
 fn check(ctx: &CheckCtx) -> Outcome {
-    let provider = GatewayProvider::from_env().ok();
-    check_with_provider(ctx, provider.as_ref().map(|p| p as &dyn Provider))
+    // The provider comes from the run's pinned routes, never from the live environment
+    // alone (contract §8, "Route variables").
+    let route = match crate::second_opinion_step::pinned_review_route(ctx) {
+        Ok(route) => route,
+        Err(refusal) => return Outcome::Refused(refusal),
+    };
+    check_with_provider(ctx, route.provider.as_ref().map(|p| p as &dyn Provider))
 }
 pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> Outcome {
     let result = || -> Result<Action, String> {

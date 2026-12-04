@@ -560,6 +560,26 @@ fn clean_pass_writes_exactly_one_rich_review_statement() {
     assert_eq!(run.reviews(), before);
 }
 
+/// A review statement names the endpoint that judged it, from the run's routes. This
+/// fixture pins no routes and reads no provider environment, so it is the harness route
+/// (contract §9.2, "Review endpoint evidence").
+#[test]
+fn a_review_statement_names_its_endpoint() {
+    let run = Run::new(clean, false);
+    let reply = run.call("done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let statement = run.assert_rich(StepResult::Pass);
+    let endpoints: Vec<_> = statement
+        .predicate
+        .evidence
+        .iter()
+        .filter(|entry| entry.name.starts_with(adlc_core::routes::ENDPOINT_EVIDENCE))
+        .collect();
+    assert_eq!(endpoints.len(), 1, "{:?}", statement.predicate.evidence);
+    assert_eq!(endpoints[0].name, "review-endpoint:harness");
+    assert!(endpoints[0].digest.starts_with("sha256:"));
+}
+
 /// Moves the modification time of `path` past the index's stat record.
 fn touch_later(path: &std::path::Path) {
     std::fs::OpenOptions::new()
