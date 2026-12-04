@@ -274,7 +274,8 @@ fn mutation_manifest_accepts_literal_related_forms_and_added_test_globs() {
             {"endsWith":["suite"],"args":["--include","{file}"],"requireTest":false}
         ],
         "addedTestNames":["*.case.*"],
-        "addedTestForbiddenDirs":["__fakes__"]
+        "addedTestForbiddenDirs":["__fakes__"],
+        "parallel":{"shared":{"dir":"deps","nextTo":"deps.toml","ownDirs":[".cache"]}}
     });
     assert!(parse("rust", &value.to_string()).is_ok());
     for (pointer, invalid) in [
@@ -289,6 +290,11 @@ fn mutation_manifest_accepts_literal_related_forms_and_added_test_globs() {
         ("/mutation/addedTestNames", json!(["../*.case.*"])),
         ("/mutation/addedTestForbiddenDirs", json!(["a/b"])),
         ("/mutation/addedTestForbiddenDirs", json!([""])),
+        ("/mutation/parallel", json!(true)),
+        ("/mutation/parallel/unknown", json!(true)),
+        ("/mutation/parallel/shared/dir", json!("a/b")),
+        ("/mutation/parallel/shared/nextTo", json!("..")),
+        ("/mutation/parallel/shared/ownDirs", json!(["a/b"])),
     ] {
         let mut changed = value.clone();
         if pointer.ends_with("/unknown") {

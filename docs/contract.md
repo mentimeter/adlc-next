@@ -2705,18 +2705,62 @@ A reported test failure proves that the mutant compiled. The core accepts:
 
 - libtest's failed-test count above zero,
 - Node's TAP or spec assertion diagnostic within a failing test record,
-- a complete vitest summary.
+- a complete vitest report,
+- a complete Jest report.
 
 A complete vitest report meets all of these:
 
-- Exactly one `RUN  v` banner is its first non-empty captured line.
+- It has exactly one `RUN  v` banner.
+- Each non-empty line before the banner is a harmless preamble line (see below).
 - Its `Tests` failed count is above zero.
 - That count matches the `Failed Tests` count and the number of `FAIL` test headers.
-- Each failed test shows an `AssertionError`. Grouped headers may share that diagnostic.
+- Each failed test shows an accepted diagnostic. Grouped headers may share one diagnostic.
 - It has no `Failed Suites`, no `Errors`, no failed `Type Errors` and no load, syntax or transform diagnostics.
 
+A complete Jest report meets all of these:
+
+- Its summary has exactly one line each of `Test Suites:`, `Tests:`, `Snapshots:`, `Time:` and `Ran all test suites`,
+  in that order.
+- The `Test Suites:` and `Tests:` lines each start with a failed count above zero.
+- The `Tests:` failed count matches the number of `  ● ` test headers under `FAIL` file lines before the summary.
+- Each failed test shows an accepted diagnostic as its first non-empty line.
+- It has no `Test suite failed to run`, no load, syntax, transform or TypeScript compile diagnostics, no rejected
+  `.resolves` and no `.not.toThrow()`.
+
+An accepted diagnostic is one of these:
+
+- An assertion: vitest's `AssertionError:`, or Jest's `expect(` matcher message or `AssertionError`. A vitest
+  `.resolves` that saw a rejected promise and a `.not.toThrow()` that saw an error do not count.
+- A thrown `TypeError:`, `ReferenceError:`, `RangeError:` or `TestingLibraryElementError:`, with a stack frame in the
+  failed test's own file. That frame shows that the error came from code that ran from the test body.
+
+The load diagnostics include a failed dynamic import of a module (`Failed to fetch dynamically imported module`,
+`error loading dynamically imported module`, `Importing a module script failed`) and `Unknown file extension`, also
+when a `TypeError` carries them.
+
+A load failure is not a failed test. A file that does not parse fails its suite to load, and vitest reports it under
+`Failed Suites`, Jest under `Test suite failed to run`. An import inside a test body that fails shows a load or syntax
+diagnostic, or in Jest with ts-jest, no diagnostic at all. So a mutant that breaks syntax never gives a complete report.
+A test can still catch a load failure and then fail. That test proves no more with a thrown error than with an
+assertion, so the core treats both the same.
+
+A harmless preamble line is one of these, and holds none of `RUN`, `FAIL`, `PASS`, `Test`, `Failed`, `Error`, `✓`,
+`×`, `❯`, `●` and `⎯`:
+
+- an npm or pnpm script line, which starts with `> `,
+- a yarn 1 line, which is `yarn run v` and a version or starts with `$ `,
+- a Node warning, `(node:<pid>) ` and text with `Warning: `, and the hint after it, which starts with
+  ``(Use `node --trace-``.
+
+So a test command that is a package script, or that prints a Node deprecation warning, gives a complete report.
+
 The core ignores colour codes. A failed-test count alone does not prove that the file loaded. A vitest import or
-transform failure falls back to `syntaxCheck`. This includes a dynamic import reported as a failed test.
+transform failure falls back to `syntaxCheck`. This includes a dynamic import reported as a failed test. Jest prints a
+second copy of each failed test under `Summary of all failing tests` when many files ran. That doubles the headers, so
+such a report falls back to `syntaxCheck`.
+
+The [`kill-evidence` vectors](../conformance/vectors/mutator/kill-evidence.jsonl) pin these rules with real vitest
+3.2.4 and Jest 29.7 output and with forged variants.
 
 A TAP `not ok` alone is not enough, because it can be a build or import failure. Mutation test runs keep the last 64 KiB
 of output for this. The core reads only the current command's captured output. Unknown or truncated reports fall back to
@@ -3132,7 +3176,8 @@ mutant.
 The step summary names how many mutants each path decided, the time of the stages and, when the switched build is
 not used, the reason from `note`.
 
-Mutants run one after the other. The TypeScript pack has no switch form, so its mutants run as before.
+The mutants of a switched build run one after the other, never in worker copies. The TypeScript pack has no switch
+form, so its mutants run as before.
 
 The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator/switch-verdict.jsonl). The checks are:
 
@@ -3364,7 +3409,7 @@ the time left when they start. A plan without a passing recheck baseline runs in
 A mutant with a plan runs in two phases:
 
 1. The recheck command runs with `min(per-mutant limit, max(60000, 5 * recheck baselineMs))` milliseconds. Only a
-   complete vitest assertion report whose `FAIL` headers all name the killing file is a kill. The mutant records
+   complete vitest report whose `FAIL` headers all name the killing file is a kill. The mutant records
    `tests: recheck`, the recheck command and the killing file. Its `syntaxCheck` is `not-run`.
 2. Anything else runs the full command, as without a plan, with `min(per-mutant limit, time left)`. This covers a pass,
    a timeout, a load or build error and a failure in another file.
@@ -3429,9 +3474,97 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
   folder.
 - `mutation.stopAt`, with `prefix`, `suffix`, `passed` and `alone`. `alone` contains `{test}` once, as its own word.
 - `mutation.addedTestNames`,
-- `mutation.addedTestForbiddenDirs`.
+- `mutation.addedTestForbiddenDirs`,
+- `mutation.parallel`, an object that allows workers. Its optional `shared` holds `dir`, `nextTo` and `ownDirs`, each
+  a plain name or a list of plain names. See "Mutation: parallel workers".
 
 The manifest loader refuses unknown or malformed keys. The mutation code holds no language-specific form.
+
+#### Mutation: parallel workers
+
+A worker is a copy of the tree in which the core runs mutants, so that several mutants run at the same time. Workers
+change only the speed of the step. A worker decides an outcome only when the sequential loop would decide the same.
+
+Workers run only when all of these hold:
+
+- The repository setting `mutation.workers` in `.adlc/config.json` at the run base is an integer from 2 to 8. Absent
+  means 1, and 1 turns workers off. Any other value refuses the step, and the next action names the allowed values. A
+  change to the file during the run does not change the setting.
+- The pack that owns the mutant's file has `mutation.parallel`. The TypeScript pack has it; the Rust pack does not.
+- The mutant is `pending` and has no recheck plan and no covering tests.
+- At least two such mutants are pending, the machine has at least two cores, and it supports symbolic links.
+
+The core uses the smallest of the setting, the number of such mutants and the number of cores.
+
+Each worker gets its own copy:
+
+- The copies are in the system temporary folder, because the run's state is in the Git folder and some test runners
+  ignore every file under a `.git` folder.
+- The run's parent folder there is `adlc-next-mutants-` and 16 hexadecimal characters from the run's mutation state
+  folder. Only the owner can enter it. The core refuses, and never reuses, a parent that is a link, that another user
+  owns or that others can enter. Then no worker runs.
+- Each call makes a new folder with a random name in that parent, as `mkdtemp` does. Before it makes the folder, the
+  core records its path in the run's `workers.json` in the mutation state folder.
+- The guard denies agent writes there. The folder is outside the repository, and the scratchpad rule never allows a
+  path with a part that starts with `adlc-next-mutants-` (see "Agent notes").
+- A copy holds the tracked and untracked files that Git lists, not the ignored ones. A tracked link is copied as a
+  link only when its target stays inside the tree. When a listed link has an absolute target or one that climbs above
+  the tree, no worker runs, so a copy never holds a link into the builder's tree.
+- Each installed folder that `mutation.parallel.shared` names becomes a folder of symbolic links to the shared entries.
+  The core looks for `dir` at the top of the tree and next to each listed `nextTo` file. Each entry in `ownDirs` is an
+  empty folder of the worker's own, because test runners write caches there. The TypeScript pack names `node_modules`
+  next to `package.json`, with the cache folders `.cache`, `.vite` and `.vitest`.
+- Each worker writes its mutants in its copy, with its own restore journal (see "Mutation: restoring the source"). The
+  core never writes a mutant into the builder's tree on this path.
+
+Before its first mutant with a test command, a worker runs that command once on its unmutated copy. When the command
+does not exit 0, the worker runs it again while no other worker runs a test. When it fails again, the worker stops and
+decides nothing. Its mutant stays `pending`.
+
+After that run and after each mutant, the core compares the copy with the copy as it was made: each file's bytes and
+mode, each link's target and each folder. The contents of the worker's own cache folders do not count. Any difference
+means that a command changed the copy. Then the worker keeps no outcome for that mutant and runs no more mutants.
+
+A worker runs each mutant as the sequential loop does: the same command, the same per-mutant limit, the same stop at the
+first failed test and the same `syntaxCheck`. It keeps only a `killed`, `survived` or `unviable` outcome. Anything else
+stays `pending`: a `timeout`, which the load of the other workers can cause, a cut, an error and a crash.
+
+The load of the other workers can make a test fail, but it cannot make a failing test pass. So a worker keeps a
+`survived` outcome as it is. A `killed` or `unviable` outcome counts only when the worker runs the mutant again while no
+other worker runs a test, and that run gives the same outcome. The mutant then records that second run. Otherwise the
+mutant stays `pending`. After the
+workers, the sequential loop runs every mutant that is still `pending`, as usual.
+
+The time rules of "Mutation: deadline" hold for each start. No mutant starts when no time is left. After a mutant
+finished in the call, none starts when the time left is shorter than the longest finished time of a mutant with its test
+command. Up to one mutant per worker can start before any mutant finished. The sequential loop after the workers keeps
+this rule too.
+
+The core compares the names and modified times of the shared folders' entries before and after the workers. A
+change means that a test could have written into the shared folder and changed the verdict of another worker. Then the
+core keeps none of the workers' outcomes, and the sequential loop runs those mutants again.
+
+This check sees only the entries of each shared folder and of its scope folders. It does not see a write deeper inside
+an installed package. Such a write cannot add a kill, because each kill counts only after a run with no other worker
+running a test. The sequential path has the same exposure to a test that writes into its installed packages.
+
+The core removes the copies after the workers stop, and at the start of each mutation call. It removes the folder
+that `workers.json` records and each folder in the run's parent folder, and never follows a link. So a cut or killed
+call leaves a mutant in no file after the next call starts. A copy is never in the builder's tree.
+
+The tests in [`parallel_tests.rs`](../crates/adlc-packs/src/mutation/parallel_tests.rs) pin these rules:
+`workers_decide_the_same_verdicts_as_the_sequential_loop_and_never_write_the_builders_tree`,
+`a_cut_batch_leaves_no_mutated_file_and_the_next_call_finishes_with_the_same_verdicts`,
+`a_crashed_worker_leaves_its_mutant_to_the_others_and_the_sequential_loop`,
+`a_copy_that_does_not_pass_unmutated_decides_nothing`,
+`a_test_that_changes_its_worker_copy_voids_that_verdict`,
+`a_parent_folder_that_others_can_enter_is_refused_not_reused` and
+`a_write_into_the_shared_modules_folder_discards_the_workers_verdicts`,
+`a_kill_under_load_counts_only_when_it_fails_again_alone` and
+`a_tracked_link_that_leaves_the_tree_keeps_every_mutant_on_the_sequential_path`.
+`mutation_workers_come_from_the_config_at_the_run_base` in [`config.rs`](../crates/adlc-packs/tests/config.rs) and the
+`tool-before.mutant-worker-copy-*` vectors in
+[`tool-before.jsonl`](../conformance/vectors/path-rules/tool-before.jsonl) pin the setting and the guard.
 
 #### Mutation: files that are not mutated
 
@@ -11614,6 +11747,7 @@ real place on disk must also be inside the folder. These writes keep the denial 
   repository's rules;
 - a broken link, or an existing file with more than one hard link;
 - a part named `.git` or ending in `.git`;
+- a part that starts with `adlc-next-mutants-`, the name of the mutant worker copies (see "Mutation: parallel workers");
 - a link or hard link made in the folder, and a removal or move of a path in it;
 - any write during the test config repair, as for `harnessOwned`.
 
@@ -11872,8 +12006,9 @@ checks the record before it reads a grant or an eval config:
 - Each of `ADLC_NEXT_GRANT` and `ADLC_NEXT_EVAL` that is set must have the digest that the record holds.
 - A missing, unreadable or invalid record holds no grant and no eval mode. No Git repository holds no record.
 - Each route variable must be set as the record holds it, or be unset when the record does not hold it. A missing
-  record, or a record without `routes` from an older core, allows only unset route variables. The home folder is
-  always set, so it counts only against a record that holds `routes`. An unreadable or invalid record refuses when
+  record, or a record without `routes` from an older core, allows only unset route variables. The home folder,
+  `curl-program`, `XDG_CONFIG_HOME` and the proxy and CA variables are often held for other reasons, so they count
+  only against a record that holds `routes`. An unreadable or invalid record refuses when
   a route variable is set.
 - `ADLC_NEXT_HARNESS` must be the `harness` that the record holds. `ADLC_NEXT_PROJECT` must be in the same repository
   as the record's `project`, with the same top-level folder. So another worktree of the project is refused. A missing
@@ -11945,11 +12080,15 @@ reviewer with "no findings". So the core pins them.
 | Variable | What it selects | Held as |
 |---|---|---|
 | `ADLC_CURL` | The curl program for the gateway, the judge endpoint and the advisory database. | SHA-256 |
+| `curl-program` | Not a variable: the curl program that the core runs. See the list below the table. | SHA-256 of the path and the file |
+| `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, each also in lower case | The proxy that curl sends packets and keys through. | SHA-256 |
+| `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR` | The certificates that curl trusts. | SHA-256 |
 | `ADLC_AI_GATEWAY_URL` | The gateway base URL. | SHA-256 |
 | `AI_GATEWAY_API_KEY` | The gateway key. Without it, review takes the harness route. | Presence |
 | `ADLC_JUDGE_URL`, `ADLC_JUDGE_MODEL` | The judge endpoint and its model. | SHA-256 |
 | `ADLC_JUDGE_API_KEY` | The judge endpoint key. | Presence |
 | `ADLC_NEXT_GH`, `GH_HOST`, `GH_CONFIG_DIR`, `GITHUB_API_URL` | The `gh` program, its host and login, and the GitHub API. | SHA-256 |
+| `XDG_CONFIG_HOME` | The `gh` login when `GH_CONFIG_DIR` is unset: `gh` reads `$XDG_CONFIG_HOME/gh`. | SHA-256 |
 | `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN` | GitHub tokens. | Presence |
 | `ADLC_NEXT_STEP_TABLE`, `ADLC_NEXT_SETTINGS`, `ADLC_NEXT_REPOS` | The step table, the personal settings file and the repository list. | SHA-256 |
 | `HOME`, or `USERPROFILE` on Windows | The home folder, which holds the personal settings file when `ADLC_NEXT_SETTINGS` is unset. | SHA-256 |
@@ -11960,6 +12099,20 @@ The core holds a set variable as the SHA-256 of its value, or as `true` for a se
 An unset or empty variable is left out, so a variable that was unset at start must stay unset. The home folder is
 pinned but is not a launch variable: the startup-file guard of "The launch environment under Claude Code" does not
 read it, because shell files name it for many reasons.
+
+The core never starts curl by a bare name, because the agent's shell can change the program search path. The
+`curl-program` entry pins the program that the core starts:
+
+- The core resolves curl to an absolute path. A set `ADLC_CURL` with a folder part is made absolute. A bare name, or
+  `curl` when `ADLC_CURL` is unset, is the first executable file of that name in an absolute folder of `PATH`. A
+  relative folder of `PATH` is skipped.
+- The entry holds the SHA-256 of the path and of the file's bytes. It also holds them for `curl` on `PATH` when
+  `ADLC_CURL` is set, because GitHub API calls take curl from `PATH`. A program that is not found has a digest of its
+  own.
+- The core starts curl by that path. So a program placed earlier on the search path, a changed file or a new
+  `ADLC_CURL` changes the entry.
+- The entry is always held. A pin or a session-start record without it comes from an older core. For such a pin or
+  record, the core does not check `curl-program`, `XDG_CONFIG_HOME` or the proxy and CA variables.
 
 - Under Claude Code, the session-start record holds the launch environment's route variables ("The launch environment
   under Claude Code").
@@ -11977,9 +12130,12 @@ Review and `second-opinion` choose their model route from the run's pinned route
 
 - The gateway route is used only when the pin holds `AI_GATEWAY_API_KEY`. Otherwise review takes the harness route,
   and a key or gateway base set after start is ignored.
-- With a pinned key, `ADLC_CURL`, `ADLC_AI_GATEWAY_URL` and the presence of `AI_GATEWAY_API_KEY` must match the pin.
-  A gateway base that was unset at start means the default base. Any other value refuses `route-changed` for the
-  owner, also when the value was added after start.
+- With a pinned key, `ADLC_CURL`, `curl-program`, the proxy and CA variables, `ADLC_AI_GATEWAY_URL` and the
+  presence of `AI_GATEWAY_API_KEY` must match the pin. A gateway base that was unset at start means the default base.
+  Any other value refuses `route-changed` for the owner, also when the value was added after start.
+- With a pinned key, a gateway that cannot be built refuses `route-unusable` for the owner. Examples are a base that
+  is not HTTPS and a malformed key. The refusal names the cause. Review never moves to the harness route while the
+  pin holds the key. A run that may take its route from the process refuses the same way when a key is set.
 - A run without pinned routes refuses `route-unpinned` for the owner. The refusal says that the run was started before
   routes were pinned. Its next action asks the person to stop the run and start a new one. An eval run takes its route from the process, which `eval.json` pins (§7.4). A test build does
   so too when it pins no routes.

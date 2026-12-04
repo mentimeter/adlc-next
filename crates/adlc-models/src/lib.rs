@@ -4,6 +4,7 @@
 mod curl;
 pub use curl::{
     CURL_FLAG_VERSIONS, MIN_CURL_VERSION, check_curl, curl_program, parse_curl_version,
+    resolve_curl,
 };
 
 pub mod call;

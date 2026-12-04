@@ -139,7 +139,7 @@ fn switched_contract_states_each_verdict_rule() {
         "**Anything else** runs the classic path.",
         "the core takes no sample of the mutants.",
         "Each attempted mutant of a file with a switch form records `path`, the path that decided it",
-        "Mutants run one after the other.",
+        "The mutants of a switched build run one after the other, never in worker copies.",
     ] {
         assert!(section.contains(rule), "contract must state: {rule}");
     }

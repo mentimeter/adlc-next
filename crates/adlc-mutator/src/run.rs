@@ -335,7 +335,7 @@ fn run_inner(
         // finish. It stays pending, and the next call gives it a whole budget.
         let fast = runner.first(&mutants[index]);
         if finished_here
-            && expected(
+            && expected_of_kind(
                 mutants,
                 runner.test_command(&mutants[index].file).map(|(c, _)| c),
                 fast,
@@ -451,11 +451,18 @@ fn run_inner(
     Ok(())
 }
 
+/// The longest time of a finished mutant that ran `command` in this result. Carried mutants
+/// ran under another result, so they do not count. Mutants that a switched build decided
+/// do not count either. `None` without such a mutant.
+pub fn expected(mutants: &[Mutant], command: Option<&str>) -> Option<Duration> {
+    expected_of_kind(mutants, command, false)
+}
+
 /// The longest time of a finished mutant of the same kind in this result. For a mutant that
 /// the runner decides without a rebuild, the kind is every mutant that the switched build
 /// decided. For any other mutant, it is every other mutant that ran `command`. Carried
 /// mutants ran under another result, so they do not count. `None` without such a mutant.
-fn expected(mutants: &[Mutant], command: Option<&str>, fast: bool) -> Option<Duration> {
+fn expected_of_kind(mutants: &[Mutant], command: Option<&str>, fast: bool) -> Option<Duration> {
     let switched = |m: &Mutant| {
         matches!(
             m.path,

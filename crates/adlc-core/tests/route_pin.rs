@@ -106,3 +106,51 @@ fn a_test_build_pins_only_when_the_test_asks() {
     let (_, reply) = run(&repo, &["next"], &[("ADLC_CURL", "/tmp/own-curl")]);
     assert_ne!(reply["refusal"]["code"], "route-changed", "{reply}");
 }
+
+#[test]
+fn a_run_refuses_a_curl_proxy_ca_or_gh_login_that_changed_after_start() {
+    let repo = scratch_repo("route-pin-transport");
+    let key = ["synthetic", "gateway", "key"].join("-");
+    let started_with = [("AI_GATEWAY_API_KEY", key.as_str())];
+    let (code, started) = run(&repo, &["start", "Export rows"], &started_with);
+    assert_eq!(code, 0, "{started}");
+
+    // An own curl placed before every folder of the search path.
+    let own = repo.join(".git").join("own-bin");
+    std::fs::create_dir_all(&own).unwrap();
+    let curl = own.join(if cfg!(windows) { "curl.exe" } else { "curl" });
+    std::fs::write(&curl, "#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let earlier =
+        std::env::join_paths(std::iter::once(own.clone()).chain(std::env::split_paths(&path)))
+            .unwrap()
+            .into_string()
+            .unwrap();
+    let own_dir = own.to_str().unwrap();
+    for (extra, name) in [
+        (("PATH", earlier.as_str()), "curl-program"),
+        (("HTTPS_PROXY", "http://127.0.0.1:9"), "HTTPS_PROXY"),
+        (("CURL_CA_BUNDLE", own_dir), "CURL_CA_BUNDLE"),
+        (("SSL_CERT_DIR", own_dir), "SSL_CERT_DIR"),
+        (("XDG_CONFIG_HOME", own_dir), "XDG_CONFIG_HOME"),
+    ] {
+        let env = [started_with[0], extra];
+        for op in ["next", "done"] {
+            let (code, reply) = run(&repo, &[op], &env);
+            assert_ne!(code, 0, "{op}: {reply}");
+            assert_eq!(reply["refusal"]["code"], "route-changed", "{op}: {reply}");
+            assert!(
+                reply["refusal"]["message"].as_str().unwrap().contains(name),
+                "{op}: {reply}"
+            );
+        }
+    }
+    // The start values pass the pin.
+    let (_, reply) = run(&repo, &["next"], &started_with);
+    assert_ne!(reply["refusal"]["code"], "route-changed", "{reply}");
+}

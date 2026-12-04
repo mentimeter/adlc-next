@@ -7,6 +7,7 @@
   "mutation": {
     "addedTestNames": ["*.test.*", "*.spec.*"],
     "addedTestForbiddenDirs": ["__mocks__"],
+    "parallel": { "shared": { "dir": "node_modules", "nextTo": "package.json", "ownDirs": [".cache", ".vite", ".vitest"] } },
     "relatedPrefixes": [
       ["node"], ["npx"], ["npx", "--no-install"], ["bunx"], ["bunx", "--no-install"],
       ["npm", "exec", "--"], ["npm", "exec", "--no", "--"], ["pnpm", "exec"], ["pnpm", "exec", "--"],

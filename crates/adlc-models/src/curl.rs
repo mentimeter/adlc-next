@@ -2,9 +2,10 @@
 
 use crate::{ApiKey, ProviderError};
 use serde_json::Value;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -30,8 +31,66 @@ pub const CURL_FLAG_VERSIONS: &[(&str, (u32, u32, u32))] = &[
     ("--noproxy", (7, 19, 4)),
 ];
 
+/// The curl program that the core runs: [`resolve_curl`] of this process's environment.
+/// When nothing resolves, the bare name, which then fails to start.
 pub fn curl_program() -> std::ffi::OsString {
-    std::env::var_os(crate::GatewayProvider::CURL_ENV).unwrap_or_else(|| "curl".into())
+    let get = |name: &str| std::env::var_os(name);
+    resolve_curl(get).map_or_else(
+        || {
+            std::env::var_os(crate::GatewayProvider::CURL_ENV)
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "curl".into())
+        },
+        PathBuf::into_os_string,
+    )
+}
+
+/// The absolute path of the curl program that the environment `get` selects:
+/// - `ADLC_CURL` when it is set. A value with a folder part is made absolute; a bare name is
+///   searched on the program search path;
+/// - else `curl` on the program search path.
+///
+/// The search reads only absolute folders of `PATH`. A relative folder would search the
+/// current folder, which the agent can write. `None` when no file is found.
+pub fn resolve_curl(get: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let selected = get(crate::GatewayProvider::CURL_ENV).filter(|value| !value.is_empty());
+    let name = match selected {
+        Some(value)
+            if Path::new(&value).components().count() > 1 || Path::new(&value).is_absolute() =>
+        {
+            return std::path::absolute(Path::new(&value)).ok();
+        }
+        Some(value) => value,
+        None => OsString::from("curl"),
+    };
+    let path = get("PATH").unwrap_or_default();
+    let names: Vec<OsString> = if cfg!(windows) && Path::new(&name).extension().is_none() {
+        let mut with_exe = name.clone();
+        with_exe.push(".exe");
+        vec![with_exe, name]
+    } else {
+        vec![name]
+    };
+    std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .find(|candidate| executable(candidate))
+}
+
+/// Whether `path` is a file that the program search would start.
+fn executable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
 }
 
 pub fn parse_curl_version(text: &str) -> Option<(u32, u32, u32)> {

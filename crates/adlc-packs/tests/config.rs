@@ -666,3 +666,61 @@ fn test_scope_dependents_refuse_unknown_names_repeats_and_cycles() {
         assert!(error.next.contains("call done"), "{error}");
     }
 }
+
+#[test]
+fn mutation_workers_default_to_one_and_refuse_values_outside_one_to_eight() {
+    use adlc_packs::config::mutation_workers_from;
+    use serde_json::json;
+    for (config, workers) in [
+        (json!({}), 1),
+        (json!({"mutation":{}}), 1),
+        (json!({"mutation":{"workers":1}}), 1),
+        (json!({"mutation":{"workers":4}}), 4),
+        (json!({"mutation":{"workers":8}}), 8),
+    ] {
+        assert_eq!(mutation_workers_from(&config.to_string()).unwrap(), workers);
+    }
+    for value in [
+        json!(0),
+        json!(9),
+        json!(2.5),
+        json!("4"),
+        json!(-1),
+        json!(null),
+    ] {
+        let error =
+            mutation_workers_from(&json!({"mutation":{"workers":value}}).to_string()).unwrap_err();
+        assert!(error.message.contains("mutation.workers"), "{error}");
+        assert!(error.next.contains("from 1 to 8"), "{error}");
+    }
+}
+
+#[test]
+fn mutation_workers_come_from_the_config_at_the_run_base() {
+    let top = support::scratch("mutation-workers-base");
+    std::fs::write(top.join("README.md"), "base\n").unwrap();
+    support::commit(&top);
+    let first = support::git(&top, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        adlc_packs::mutation::workers_at_base(&top, &first).unwrap(),
+        1
+    );
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    std::fs::write(
+        top.join(".adlc/config.json"),
+        r#"{"mutation":{"workers":3}}"#,
+    )
+    .unwrap();
+    support::commit(&top);
+    let base = support::git(&top, &["rev-parse", "HEAD"]);
+    // A later change in the working tree cannot raise the run's setting.
+    std::fs::write(
+        top.join(".adlc/config.json"),
+        r#"{"mutation":{"workers":8}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        adlc_packs::mutation::workers_at_base(&top, &base).unwrap(),
+        3
+    );
+}

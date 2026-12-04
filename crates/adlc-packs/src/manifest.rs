@@ -206,6 +206,23 @@ pub(crate) struct Mutation {
     pub added_test_names: Option<Vec<String>>,
     pub added_test_forbidden_dirs: Vec<String>,
     pub stop_at: Option<StopAt>,
+    /// Mutants of this pack may run in worker copies of the tree (`mutation.parallel`).
+    pub parallel: Option<Parallel>,
+}
+/// How worker copies of the tree hold a pack's installed dependency folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Parallel {
+    /// The name of an installed folder that worker copies share by links, if the pack has one.
+    pub shared: Option<SharedDir>,
+}
+/// An installed folder that sits next to a manifest file, such as one per package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SharedDir {
+    pub dir: String,
+    pub next_to: String,
+    /// Entries of the shared folder that each worker gets as its own empty folder, because
+    /// test runners write caches there.
+    pub own_dirs: Vec<String>,
 }
 /// The line of a test runner's own output that reports one failed test. A mutant run stops
 /// at the first such line on standard output.
@@ -1047,6 +1064,41 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 })
                 .transpose()?
                 .unwrap_or_default(),
+            parallel: mutation
+                .get("parallel")
+                .map(|parallel| {
+                    let plain = |name: &str| {
+                        !name.is_empty()
+                            && !matches!(name, "." | "..")
+                            && !name.contains(['/', '\\', '\0', '\r', '\n'])
+                    };
+                    let shared = parallel
+                        .get("shared")
+                        .map(|shared| {
+                            let field = |key: &str| shared[key].as_str().unwrap_or("").to_owned();
+                            let own_dirs = strings(&shared["ownDirs"]);
+                            let shared = SharedDir {
+                                dir: field("dir"),
+                                next_to: field("nextTo"),
+                                own_dirs,
+                            };
+                            for (key, bad) in [
+                                ("dir", !plain(&shared.dir)),
+                                ("nextTo", !plain(&shared.next_to)),
+                                ("ownDirs", !shared.own_dirs.iter().all(|dir| plain(dir))),
+                            ] {
+                                if bad {
+                                    return Err(error(format!(
+                                        "/mutation/parallel/shared/{key} must hold plain folder or file names without slashes."
+                                    )));
+                                }
+                            }
+                            Ok(shared)
+                        })
+                        .transpose()?;
+                    Ok(Parallel { shared })
+                })
+                .transpose()?,
         },
         test: TestSpec {
             command: None,

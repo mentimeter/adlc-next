@@ -2846,6 +2846,18 @@ pub const SPECS: &[Spec] = &[
         check: check_test_repo,
     },
     Spec {
+        file: "mutator/kill-evidence.jsonl",
+        id_prefix: "kill-evidence.",
+        fields: &[
+            // The captured output of a failed mutant test run, one line per entry.
+            req("report", Ty::StrList),
+            // `killed`: the output is a reported test failure, so no syntaxCheck runs.
+            // `no-report`: the outcome falls back to syntaxCheck.
+            req("expect", Ty::OneOf(&["killed", "no-report"])),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
         file: "mutator/rust-fixture-mutants.jsonl",
         id_prefix: "rust-fixture-mutant.",
         fields: &[
