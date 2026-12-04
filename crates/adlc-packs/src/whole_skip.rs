@@ -1,7 +1,7 @@
 //! Whether the frozen bytes of a test file skip each of its tests (contract §11.1, "A frozen
-//! file that leaves its own tests out"). The runners that write `jest-json` results, vitest
-//! and jest, run JavaScript and TypeScript test files, so the reading knows their test
-//! functions.
+//! file that leaves its own tests out"). It belongs to the `jest-json` result format: the
+//! runners that write it, vitest and jest, run JavaScript test files, so the reading knows
+//! their test functions.
 //!
 //! The reading is lexical and errs toward "no". The file skips each of its tests when each
 //! call of a test or suite function skips, or sits inside the arguments of a call that
