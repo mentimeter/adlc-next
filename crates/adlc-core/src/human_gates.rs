@@ -417,6 +417,8 @@ struct PolicySettler<'a> {
     approver: adlc_evidence::Approver,
     /// The questions that wait for the model approver in a later `done`.
     pending: Vec<String>,
+    /// The first escalation that the run log could not record.
+    unrecorded: Option<Refusal>,
     /// The floor gate and the reason of the decision after the plan that `choose`
     /// returned, if it returned one.
     floor: Option<(&'static str, String)>,
@@ -459,7 +461,10 @@ impl PolicySettler<'_> {
                 Choice::Leave
             }
             crate::approver::Verdict::Escalate(cause) => {
-                crate::approver::log_escalation(repo, st, &q.id, gates, cause);
+                if let Err(refusal) = crate::approver::log_escalation(repo, st, &q.id, gates, cause)
+                {
+                    self.unrecorded.get_or_insert(refusal);
+                }
                 Choice::Leave
             }
         }
@@ -834,21 +839,23 @@ impl Engine {
 
     /// Settles the open questions that the human gate policy decides. Returns whether
     /// the state changed. Real runs only. `deadline` is set only in `done`: only then
-    /// does the model approver decide what a grant opens.
+    /// does the model approver decide what a grant opens. An escalation that the run log
+    /// cannot record is an error, after the rest of the settlement.
     pub(crate) fn settle_policy(
         &self,
         repo: &Repo,
         st: &mut RunState,
         deadline: Option<std::time::Instant>,
-    ) -> bool {
+    ) -> Result<bool, Refusal> {
         if st.eval || st.status != RunStatus::Open || st.questions.is_empty() {
-            return false;
+            return Ok(false);
         }
         let Some(policy) = Policy::of_run(repo, st) else {
-            return false;
+            return Ok(false);
         };
         let before = st.answers.len();
         let mut pending = Vec::new();
+        let mut unrecorded = None;
         if st.questions.iter().any(|q| {
             q.id.starts_with("approval-") || q.id.starts_with("not-run-") || gate(&q.id).is_some()
         }) {
@@ -864,10 +871,12 @@ impl Engine {
                 provider: provider.as_ref().map(|p| p as &dyn adlc_models::Provider),
                 approver: adlc_evidence::Approver::Rules,
                 pending: Vec::new(),
+                unrecorded: None,
                 floor: None,
             };
             self.settle(repo, st, &mut settler);
             pending = settler.pending;
+            unrecorded = settler.unrecorded;
         }
         let changed = st.answers.len() != before;
         if changed && st.status == RunStatus::Open && st.questions.is_empty() {
@@ -882,9 +891,9 @@ impl Engine {
         {
             let gates = self.needed_gates(repo, st, &policy, &q);
             stop_for_person(repo, st, &q, &gates);
-            return true;
+            return unrecorded.map_or(Ok(true), Err);
         }
-        changed
+        unrecorded.map_or(Ok(changed), Err)
     }
 }
 
@@ -941,7 +950,7 @@ pub(crate) fn refreeze(
         crate::approver::Verdict::Approve => {}
         crate::approver::Verdict::Later => return Ok(None),
         crate::approver::Verdict::Escalate(cause) => {
-            crate::approver::log_escalation(repo, st, question, &gates, cause);
+            crate::approver::log_escalation(repo, st, question, &gates, cause)?;
             return Ok(None);
         }
     }
@@ -1753,7 +1762,11 @@ mod tests {
             }];
             st.waiting_for = state::WaitingFor::Owner;
             let engine = Engine::new(repo.top.clone(), crate::steps::stubs());
-            assert_eq!(engine.settle_policy(&repo, &mut st, None), stops, "{value}");
+            assert_eq!(
+                engine.settle_policy(&repo, &mut st, None).unwrap(),
+                stops,
+                "{value}"
+            );
             if stops {
                 assert_eq!(st.status, RunStatus::Stopped);
                 assert!(st.questions.is_empty());

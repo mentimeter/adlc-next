@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::{fs, io, path::Path};
 
 const FILE: &str = "dispatch-wait.json";
+/// Serializes each read-modify-write of [`FILE`] across sessions and processes.
+const LOCK: &str = "dispatch-wait.lock";
 
 /// How long after the holder's dispatch call turn ends stop counting.
 pub const WAIT_LIMIT_MS: u64 = 30 * 60_000;
@@ -59,7 +61,18 @@ fn write(dir: &Path, wait: &Wait) -> io::Result<()> {
     crate::state::save_json_atomic(dir, FILE, wait)
 }
 
+/// Holds the record's lock. Every change reads and writes the record under it,
+/// so two sessions never lose each other's flags.
+fn guard(dir: &Path) -> io::Result<crate::file_lock::Held> {
+    crate::file_lock::exclusive(&dir.join(LOCK))
+}
+
 pub(crate) fn clear(dir: &Path) -> io::Result<()> {
+    let _guard = guard(dir)?;
+    remove(dir)
+}
+
+fn remove(dir: &Path) -> io::Result<()> {
     match fs::remove_file(dir.join(FILE)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
@@ -76,6 +89,7 @@ pub(crate) fn record_offer(
     role: &str,
     holder: &str,
 ) -> io::Result<()> {
+    let _guard = guard(dir)?;
     if read(dir).is_some_and(|old| {
         old.open == open && old.step == step && old.role == role && old.holder == holder
     }) {
@@ -98,8 +112,9 @@ pub(crate) fn record_offer(
 
 /// Clears a record of another open step.
 pub(crate) fn clear_for_open(dir: &Path, open: usize) -> io::Result<()> {
+    let _guard = guard(dir)?;
     if read(dir).is_some_and(|wait| wait.open != open) {
-        clear(dir)?;
+        remove(dir)?;
     }
     Ok(())
 }
@@ -107,6 +122,7 @@ pub(crate) fn clear_for_open(dir: &Path, open: usize) -> io::Result<()> {
 /// The holder's allowed subagent call issues the offered dispatch. Only the
 /// first call starts the wait window.
 pub(crate) fn record_issue(dir: &Path, session: &str, now: u64) -> io::Result<()> {
+    let _guard = guard(dir)?;
     let Some(mut wait) = read(dir) else {
         return Ok(());
     };
@@ -120,6 +136,7 @@ pub(crate) fn record_issue(dir: &Path, session: &str, now: u64) -> io::Result<()
 /// A turn end of another session in the run may be the subagent's return.
 /// The holder's next turn end reads it.
 pub(crate) fn record_turn_end(dir: &Path, session: &str) -> io::Result<()> {
+    let _guard = guard(dir)?;
     match read(dir) {
         Some(mut wait) if wait.issued_at.is_some() && wait.holder != session && !wait.returned => {
             wait.returned = true;
@@ -168,6 +185,7 @@ pub(crate) fn state(
 
 /// Notes that the holder got the wait nudge.
 pub(crate) fn mark_told(dir: &Path) -> io::Result<()> {
+    let _guard = guard(dir)?;
     match read(dir) {
         Some(mut wait) if !wait.told => {
             wait.told = true;
@@ -267,5 +285,32 @@ mod tests {
         clear_for_open(&dir, 2).unwrap();
         assert!(!dir.join(FILE).exists());
         assert_eq!(state(&dir, &top, "h", 1, "premortem", 200), State::None);
+    }
+
+    #[test]
+    fn concurrent_changes_keep_both_flags() {
+        let (top, dir) = setup("wait-race");
+        for round in 0..50 {
+            clear(&dir).unwrap();
+            record_offer(&dir, "T-1", "review", round, "reviewer", "h").unwrap();
+            record_issue(&dir, "h", 100).unwrap();
+            let barrier = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    mark_told(&dir).unwrap();
+                });
+                scope.spawn(|| {
+                    barrier.wait();
+                    record_turn_end(&dir, "child").unwrap();
+                });
+            });
+            let wait = read(&dir).unwrap();
+            assert!(wait.told && wait.returned, "round {round}: {wait:?}");
+            assert_eq!(
+                state(&dir, &top, "h", round, "review", 200),
+                State::Returned
+            );
+        }
     }
 }

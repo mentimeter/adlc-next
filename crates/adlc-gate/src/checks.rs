@@ -466,6 +466,19 @@ pub(crate) fn check(
         .iter()
         .map(|statement| (statement.predicate.step.as_str(), statement))
         .collect();
+    // A feedback round reopens the run. An earlier certificate does not cover it:
+    // until the round's own certificate exists, the check fails (§10).
+    if let Some(round) = statements
+        .iter()
+        .rposition(|statement| statement.predicate.step == adlc_evidence::FEEDBACK_ROUND_STEP)
+        && !statements[round + 1..]
+            .iter()
+            .any(|statement| statement.predicate.step == "certificate")
+    {
+        findings.push(
+            "The last feedback round has no certificate; finish the round's steps so the run publishes its certificate.".into(),
+        );
+    }
     let change_context = adlc_evidence::Change { base, run: id };
     // The tree in which the latest passing mutation re-froze the tests it grew.
     let mutation_tree = latest

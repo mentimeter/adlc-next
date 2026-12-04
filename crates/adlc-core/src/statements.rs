@@ -10,7 +10,6 @@ use adlc_evidence::{
 };
 use serde_json::Value;
 use std::path::Path;
-use std::{io::Write, process::Stdio};
 
 pub(crate) fn checked(step: &str) -> bool {
     matches!(
@@ -204,29 +203,13 @@ pub(crate) fn usage_evidence(repo: &Repo, st: &RunState) -> Option<Vec<u8>> {
 }
 
 fn git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
-    git_with_input(top, args, None)
-}
-
-fn git_with_input(top: &Path, args: &[&str], input: Option<&[u8]>) -> Result<String, Refusal> {
     let mut command = adlc_evidence::git_read_command(top).map_err(failure)?;
     command.env("GIT_NO_REPLACE_OBJECTS", "1").args(args);
-    let output = (|| -> std::io::Result<_> {
-        if adlc_evidence::git_deadline().is_some() {
-            return adlc_evidence::git_output(&mut command, input.unwrap_or_default());
-        }
-        let Some(input) = input else {
-            return command.output();
-        };
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let write = child.stdin.take().expect("piped stdin").write_all(input);
-        let output = child.wait_with_output();
-        write?;
-        output
-    })()
+    let output = if adlc_evidence::git_deadline().is_some() {
+        adlc_evidence::git_output(&mut command, &[])
+    } else {
+        command.output()
+    }
     .map_err(|error| {
         Refusal::new(
             "evidence",
