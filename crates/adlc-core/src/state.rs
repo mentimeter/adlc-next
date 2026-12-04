@@ -932,9 +932,22 @@ pub fn sessions_dir(common_dir: &Path) -> PathBuf {
     common_dir.join("adlc-next").join("sessions")
 }
 
-/// Session ids are free text, so the file name is the id in hex.
+/// The longest session id, in bytes, whose file name is the id in hex. Its
+/// name with a `.root` or `.tmp` extension still fits a 255-byte file name.
+const HEX_SESSION_LIMIT: usize = 125;
+
+/// Session ids are free text, so the file name is the id in hex. A longer id
+/// gets `sha256-` and the hex SHA-256 of the id, which is never a hex name.
 fn session_file(common_dir: &Path, session: &str) -> PathBuf {
-    let name: String = session.bytes().map(|b| format!("{b:02x}")).collect();
+    let name: String = if session.len() <= HEX_SESSION_LIMIT {
+        session.bytes().map(|b| format!("{b:02x}")).collect()
+    } else {
+        use sha2::{Digest, Sha256};
+        format!(
+            "sha256-{}",
+            adlc_evidence::lower_hex(&Sha256::digest(session.as_bytes()))
+        )
+    };
     sessions_dir(common_dir).join(name)
 }
 
@@ -1396,6 +1409,38 @@ mod tests {
         let meta = std::fs::symlink_metadata(dir.join("value.json")).unwrap();
         assert!(meta.file_type().is_file());
         assert!(!dir.join("value.json.tmp").exists());
+    }
+
+    #[test]
+    fn a_long_session_id_gets_a_hashed_file_name() {
+        let common = temp_dir("state-long-session");
+        let short = "s".repeat(HEX_SESSION_LIMIT);
+        let name = |session: &str| {
+            session_file(&common, session)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
+        // Short ids keep their hex name, so existing records stay valid.
+        assert_eq!(name(&short), "73".repeat(HEX_SESSION_LIMIT));
+        for long in ["s".repeat(HEX_SESSION_LIMIT + 1), "x".repeat(4096)] {
+            let file = name(&long);
+            assert!(file.starts_with("sha256-") && file.len() < 100, "{file}");
+            assert_ne!(file, name(&format!("{long}y")));
+            record_parent(&common, &long, "synthetic-parent").unwrap();
+            assert_eq!(
+                parent_checked(&common, &long).unwrap().as_deref(),
+                Some("synthetic-parent")
+            );
+            record_root(&common, &format!("{long}-root")).unwrap();
+        }
+        record_root(&common, &short).unwrap();
+        record_parent(&common, &short, "synthetic-parent").unwrap();
+        assert_eq!(
+            parent_checked(&common, &short).unwrap().as_deref(),
+            Some("synthetic-parent")
+        );
     }
 
     #[test]
