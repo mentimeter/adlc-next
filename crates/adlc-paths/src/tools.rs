@@ -628,6 +628,13 @@ fn guess(args: &Value, root: Option<&Path>) -> Result<Found, String> {
             }
             Value::Object(object) => {
                 for (name, value) in object {
+                    // A key inside a command value can hold the command too.
+                    if let Some(key) = under_exec_key
+                        && !name.trim().is_empty()
+                        && found.command_key.is_none()
+                    {
+                        found.command_key = Some(key.to_string());
+                    }
                     let key = command_key(name);
                     let exec = if EXEC_KEYS.contains(&key.as_str()) {
                         Some(name.as_str())
@@ -663,6 +670,134 @@ fn guess(args: &Value, root: Option<&Path>) -> Result<Found, String> {
     };
     walk(args, false, None, root, 0, &mut 0, &mut found)?;
     Ok(found)
+}
+
+/// The command texts of a call that a broad step scans (contract section 8, "Broad steps:
+/// tools the guard cannot read"). Each value under a command key gives one text: its
+/// strings, at any depth, joined by spaces. Command keys count at any depth, also under a
+/// content key. A call nested more than 8 levels deep, or with more than 1,024 strings, is
+/// an error, so the step denies it.
+pub(crate) fn exec_texts(args: &Value) -> Result<Vec<String>, String> {
+    fn too_deep() -> String {
+        "arguments are nested more than 8 levels; send a shallower call".into()
+    }
+    fn too_many() -> String {
+        "arguments hold more than 1,024 string values; send a smaller call".into()
+    }
+    fn strings<'a>(
+        value: &'a Value,
+        depth: usize,
+        count: &mut usize,
+        out: &mut Vec<&'a str>,
+    ) -> Result<(), String> {
+        if depth > 8 {
+            return Err(too_deep());
+        }
+        match value {
+            Value::String(text) => {
+                *count += 1;
+                if *count > 1024 {
+                    return Err(too_many());
+                }
+                out.push(text);
+            }
+            Value::Array(values) => {
+                for value in values {
+                    strings(value, depth + 1, count, out)?;
+                }
+            }
+            Value::Object(object) => {
+                // A tool can read its command from a key, so keys count as text too.
+                for (key, value) in object {
+                    *count += 1;
+                    if *count > 1024 {
+                        return Err(too_many());
+                    }
+                    out.push(key);
+                    strings(value, depth + 1, count, out)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn walk(
+        value: &Value,
+        depth: usize,
+        count: &mut usize,
+        texts: &mut Vec<String>,
+    ) -> Result<(), String> {
+        if depth > 8 {
+            return Err(too_deep());
+        }
+        match value {
+            Value::Array(values) => {
+                for value in values {
+                    walk(value, depth + 1, count, texts)?;
+                }
+            }
+            Value::Object(object) => {
+                for (name, value) in object {
+                    if EXEC_KEYS.contains(&command_key(name).as_str()) {
+                        let mut parts = Vec::new();
+                        strings(value, depth + 1, count, &mut parts)?;
+                        let text = parts.join(" ");
+                        if !text.trim().is_empty() {
+                            texts.push(text);
+                        }
+                    } else {
+                        walk(value, depth + 1, count, texts)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    let mut texts = Vec::new();
+    walk(args, 0, &mut 0, &mut texts)?;
+    Ok(texts)
+}
+
+/// Argument names that set the working folder of a command, compared after `command_key`.
+const WORKDIR_KEYS: &[&str] = &[
+    "workdir",
+    "cwd",
+    "workingdir",
+    "workingdirectory",
+    "currentdir",
+    "currentdirectory",
+    "chdir",
+    "dir",
+];
+
+/// The string values under a working-folder key of a call, at any depth. A broad step
+/// scans a tool's command from each of them. The depth and string limits of
+/// `exec_texts` apply.
+pub(crate) fn workdir_values(args: &Value) -> Vec<&str> {
+    fn walk<'a>(value: &'a Value, depth: usize, out: &mut Vec<&'a str>) {
+        if depth > 8 {
+            return;
+        }
+        match value {
+            Value::Array(values) => values.iter().for_each(|value| walk(value, depth + 1, out)),
+            Value::Object(object) => {
+                for (name, value) in object {
+                    if WORKDIR_KEYS.contains(&command_key(name).as_str())
+                        && let Some(dir) = value.as_str()
+                        && !out.contains(&dir)
+                    {
+                        out.push(dir);
+                    }
+                    walk(value, depth + 1, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(args, 0, &mut out);
+    out
 }
 
 /// Whether a string under a key that is not a path key still names a path: an

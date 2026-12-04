@@ -291,6 +291,166 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
     scan_risk(&mask_quoted_globs(command), workdir, root).map(|why| unmask_globs(&why))
 }
 
+/// The longest command text of a tool call that the broad scan reads.
+pub(crate) const MAX_TOOL_COMMAND: usize = 64 * 1024;
+
+/// Scan the command text of a tool call that the guard cannot read, such as PowerShell or
+/// an MCP tool with a command key (contract section 8, "Broad steps: tools the guard cannot
+/// read"). The text gets the shell scan of `risk`. The guard does not know the language of
+/// the text, so it fails closed: it also reads the text with code punctuation as word
+/// breaks, with PowerShell and cmd escapes removed, and with Windows path forms. `windows`
+/// marks a PowerShell or cmd tool, where a leading `\` and `C:name` are paths.
+pub(crate) fn tool_command_risk(
+    command: &str,
+    workdir: Option<&str>,
+    root: &str,
+    windows: bool,
+) -> Option<String> {
+    if command.len() > MAX_TOOL_COMMAND {
+        return Some(format!(
+            "is longer than {MAX_TOOL_COMMAND} bytes, which the scan does not read"
+        ));
+    }
+    if let Some(risk) = risk(command, workdir, root) {
+        return Some(risk);
+    }
+    let unescaped: String = command
+        .chars()
+        .filter(|c| !matches!(c, '`' | '^'))
+        .collect();
+    let mut disk_work = MAX_DISK_WORK;
+    for text in [command, unescaped.as_str()] {
+        if let Some(risk) = foreign_risk(text, workdir, root, windows, &mut disk_work) {
+            return Some(risk);
+        }
+    }
+    None
+}
+
+/// Characters that separate words or values in other shells and languages, but not in a
+/// path. `$`, `~`, `.`, `/`, `\`, `:`, `*`, `?` and `-` stay, as they start or join a path.
+const FOREIGN_BREAKS: &str = "()[]{},;=+<>|&!'\"`@%^";
+
+/// Escapes that spell the `.` of `.git` in common languages, in lower case.
+const GIT_ESCAPES: &[&str] = &["\\x2egit", "\\u002egit", "\\056git", "%2egit", "\\x2e\\x67"];
+
+fn foreign_risk(
+    text: &str,
+    workdir: Option<&str>,
+    root: &str,
+    windows: bool,
+    disk_work: &mut usize,
+) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    if let Some(escape) = GIT_ESCAPES.iter().find(|escape| lower.contains(**escape)) {
+        return Some(format!("spells `.git` with the escape `{escape}`"));
+    }
+    if let Some(variable) = environment_path(&lower) {
+        return Some(format!(
+            "contains a path starting with the environment variable `{variable}`"
+        ));
+    }
+    if let Some(name) = git_segment(text) {
+        return Some(format!(
+            "names `.git` as `{name}`, and the guard cannot read the language of the command"
+        ));
+    }
+    for word in text.split(|c: char| c.is_whitespace() || FOREIGN_BREAKS.contains(c)) {
+        if word.is_empty() || word.contains("://") {
+            continue;
+        }
+        if let Some(risk) = windows_path_risk(word, windows) {
+            return Some(risk);
+        }
+        for piece in path_pieces(word) {
+            // `name:` is a key or a label in code. `C:\` and `C:/` stay drive paths.
+            if has_drive(piece) && !piece[2..].starts_with(['/', '\\']) {
+                continue;
+            }
+            if let Some(risk) = path_risk(piece, workdir, root, false, disk_work, false, false) {
+                return Some(risk);
+            }
+        }
+    }
+    None
+}
+
+/// A PowerShell `$env:NAME` or cmd `%NAME%` variable in lower-case `text` that starts a
+/// path: a separator follows it, or its name holds `home`, `profile` or `appdata`.
+fn environment_path(text: &str) -> Option<&str> {
+    let name_at = |at: usize| {
+        let len = text[at..]
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(text.len() - at);
+        (len > 0).then(|| (&text[at..at + len], &text[at + len..]))
+    };
+    let homes = |name: &str| {
+        ["home", "profile", "appdata"]
+            .iter()
+            .any(|home| name.contains(home))
+    };
+    for (at, _) in text.match_indices("$env:") {
+        if let Some((name, rest)) = name_at(at + 5)
+            && (homes(name) || rest.starts_with(['/', '\\']))
+        {
+            return Some(&text[at..at + 5 + name.len()]);
+        }
+    }
+    for (at, _) in text.match_indices('%') {
+        if let Some((name, rest)) = name_at(at + 1)
+            && let Some(rest) = rest.strip_prefix('%')
+            && (homes(name) || rest.starts_with(['/', '\\']))
+        {
+            return Some(&text[at..at + name.len() + 2]);
+        }
+    }
+    None
+}
+
+/// A path segment of `text` that can name `.git`: `.git` or its short name `git~1`, in any
+/// letter case and with trailing dots or spaces, or a glob with a letter of `git` that
+/// matches `.git` without the shell's leading-dot rule. Separators are `/`, `\`, white
+/// space and code punctuation.
+fn git_segment(text: &str) -> Option<&str> {
+    text.split(|c: char| {
+        !(c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ' | '*' | '?' | '[' | ']' | '~'))
+    })
+    .flat_map(|part| part.split(char::is_whitespace).chain([part]))
+    .map(|segment| segment.trim_start().trim_end_matches(['.', ' ']))
+    .find(|name| {
+        let lower = name.to_ascii_lowercase();
+        lower == ".git"
+            || lower == "git~1"
+            || (lower.contains(['*', '?', '['])
+                && lower.contains(['g', 'i', 't'])
+                && crate::glob::matches(&wide_segment(&lower), ".git"))
+    })
+}
+
+/// Windows path forms that the shell scan does not read: UNC and device paths, provider paths such as
+/// `HKCU:\`, and rooted `\name\…` paths. For PowerShell and cmd, also a bare rooted `\…`
+/// and a drive-relative `C:name`.
+fn windows_path_risk(word: &str, windows: bool) -> Option<String> {
+    let bytes = word.as_bytes();
+    let rooted_name = word
+        .strip_prefix('\\')
+        .filter(|rest| !rest.starts_with('\\'))
+        .and_then(|rest| rest.split(['\\', '/']).next().map(|first| (rest, first)));
+    let risky = word.starts_with("\\\\")
+        || word.contains("::\\")
+        || word.contains("::/")
+        || (bytes.len() > 2
+            && bytes.iter().take_while(|b| b.is_ascii_alphabetic()).count() >= 2
+            && word
+                .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+                .starts_with(":\\"))
+        || rooted_name
+            .is_some_and(|(rest, first)| windows || (first.len() >= 2 && rest.len() > first.len()))
+        || (windows && word == "\\")
+        || (windows && has_drive(word) && bytes.len() > 2 && !matches!(bytes[2], b'/' | b'\\'));
+    risky.then(|| format!("contains a Windows path `{word}` not known to be inside the worktree"))
+}
+
 fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String> {
     if let Some(risk) = workdir_risk(workdir, root) {
         return Some(risk);

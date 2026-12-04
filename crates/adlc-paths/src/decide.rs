@@ -1070,6 +1070,9 @@ fn transfer_folder(ctx: &StepContext, cmd: &shell::CommandWrites, target: &Targe
         })
 }
 
+/// The next action when a broad step denies a tool call whose command it cannot read.
+const BROAD_TOOL_NEXT: &str = "Run the command with the shell tool, so the core can read it. Name only paths inside the worktree, and none in `.git`.";
+
 /// The one commit form that steps with a commit scope accept from the shell.
 const SCOPED_COMMIT_NEXT: &str = "Stage and commit in this exact form: `git add -- <paths>`, then `git commit -m \"<message>\" -- <paths>`. Run them from the repository root, alone or joined by `&&`, with no other options. A second `-m` may hold only `Key: value` trailer lines. Put a body paragraph inside the first `-m`. Name files or a folder inside this step's mayWrite.";
 
@@ -1995,6 +1998,71 @@ fn decide_unknown(
             && let Some(risk) = crate::broad::risk(command, args["workdir"].as_str(), &ctx.root)
         {
             return broad_denial(ctx, why, &risk);
+        }
+        // Another tool with a command key gets the same scan, and fails closed where the
+        // guard cannot read the command's language (contract section 8, "Broad steps:
+        // tools the guard cannot read"). A tool with no command key stays allowed.
+        if !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
+            let texts = match crate::tools::exec_texts(args) {
+                Ok(texts) => texts,
+                Err(read) => return deny(read, BROAD_TOOL_NEXT.into()),
+            };
+            if texts.is_empty() {
+                return Decision::Allow;
+            }
+            let lower = tool.to_ascii_lowercase();
+            let windows = lower.contains("powershell") || lower.contains("pwsh") || lower == "cmd";
+            let mut workdirs: Vec<Option<&str>> = crate::tools::workdir_values(args)
+                .into_iter()
+                .map(Some)
+                .collect();
+            if workdirs.len() > 4 {
+                return deny(
+                    format!(
+                        "This tool call names {} working folders, and step `{}` scans at most 4.",
+                        workdirs.len(),
+                        ctx.step
+                    ),
+                    BROAD_TOOL_NEXT.into(),
+                );
+            }
+            let denial = |risk: String| {
+                let risk: String = if risk.chars().count() > 300 {
+                    risk.chars().take(300).chain("…".chars()).collect()
+                } else {
+                    risk
+                };
+                deny(
+                    format!(
+                        "Cannot find what this tool call writes ({why}), and its command {risk}; step `{}` may write only inside {} and never in `.git`.",
+                        ctx.step, ctx.root
+                    ),
+                    BROAD_TOOL_NEXT.into(),
+                )
+            };
+            for dir in workdirs.iter().flatten() {
+                // A working folder set by a variable or a home path is not known.
+                if dir.contains(['$', '%', '~']) {
+                    return denial(format!(
+                        "has a working folder `{dir}` not known to be inside the worktree"
+                    ));
+                }
+                if let Some(risk) = crate::broad::tool_command_risk(dir, None, &ctx.root, windows) {
+                    return denial(risk);
+                }
+            }
+            if workdirs.is_empty() {
+                workdirs.push(None);
+            }
+            for text in &texts {
+                for dir in &workdirs {
+                    if let Some(risk) =
+                        crate::broad::tool_command_risk(text, *dir, &ctx.root, windows)
+                    {
+                        return denial(risk);
+                    }
+                }
+            }
         }
         return Decision::Allow;
     }
