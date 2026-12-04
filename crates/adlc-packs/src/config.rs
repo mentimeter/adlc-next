@@ -9,7 +9,7 @@ pub fn static_checks(
     top: &Path,
     packs: &[crate::manifest::Pack],
 ) -> Result<std::collections::BTreeMap<String, String>, PackError> {
-    let text = match std::fs::read_to_string(top.join(".adlc/config.json")) {
+    let text = match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(e) => return Err(static_check_error(format!("Cannot read the file: {e}."))),
@@ -69,7 +69,7 @@ pub fn test_results(
     top: &Path,
     packs: &[crate::manifest::Pack],
 ) -> Result<std::collections::BTreeMap<String, String>, PackError> {
-    match std::fs::read_to_string(top.join(".adlc/config.json")) {
+    match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
         Ok(text) => test_results_from(&text, packs),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
         Err(e) => Err(results_error(format!("Cannot read the file: {e}."))),
@@ -189,7 +189,7 @@ pub fn check_test_settings(text: &str) -> Result<(), PackError> {
 /// The strict check for the repository's `.adlc/config.json`. A missing file, or one that
 /// is not JSON, passes: the step that runs the test command refuses those itself.
 pub fn check_repo_test_settings(top: &Path) -> Result<(), PackError> {
-    match std::fs::read_to_string(top.join(".adlc/config.json")) {
+    match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
         Ok(text) if serde_json::from_str::<serde_json::Value>(&text).is_err() => Ok(()),
         Ok(text) => check_test_settings(&text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -442,7 +442,7 @@ fn with_dependents(scopes: &[ScopedCommand], start: Vec<usize>) -> Vec<bool> {
 }
 
 fn test_config(top: &Path) -> Result<Option<TestSettings>, PackError> {
-    let text = match std::fs::read_to_string(top.join(".adlc/config.json")) {
+    let text = match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {

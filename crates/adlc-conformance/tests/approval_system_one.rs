@@ -121,7 +121,7 @@ fn check(bin: &Path, response: Response, signs: bool, model: &str, suffix: &str)
         refused["text"],
         "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`."
     );
-    let certificate = std::process::Command::new("git")
+    let certificate = adlc_conformance::test_env::git()
         .current_dir(&repo.0)
         .args([
             "show-ref",

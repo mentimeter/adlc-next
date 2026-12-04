@@ -85,6 +85,8 @@ impl GitHubPullRequests {
                 "id":value["id"].as_u64().filter(|n| *n > 0)?,
                 "login":value["user"]["login"].as_str()?,
                 "userType":value["user"]["type"].as_str()?,
+                // The reviewer's relation to the repository, such as `MEMBER`. Absent stays null.
+                "association":value["author_association"].as_str(),
                 "state":value["state"].as_str().filter(|s| ["APPROVED", "CHANGES_REQUESTED", "DISMISSED", "COMMENTED", "PENDING"].contains(s))?,
                 "commit":value["commit_id"].as_str().filter(|sha| valid_commit(sha))?,
                 "submittedAt":match &value["submitted_at"] { Value::String(s) if s.len() == 20 && s.ends_with('Z') => s.as_str(), Value::Null if value["state"] == "PENDING" => "", _ => return None },

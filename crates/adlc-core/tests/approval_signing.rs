@@ -18,7 +18,7 @@ use std::{
 };
 
 fn git_cmd(repo: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .current_dir(repo)
         .env("HOME", repo)
         .env("GIT_CONFIG_GLOBAL", repo.join("no-global"))
@@ -3750,5 +3750,36 @@ fn a_signed_approval_that_origin_refuses_stays_signed_and_done_publishes_it() {
             &["rev-parse", &mirror_name(&format!("refs/adlc/cert/{run}"))]
         ),
         chain[0].0
+    );
+}
+
+#[test]
+fn terminal_prompts_show_hidden_characters_as_escapes() {
+    // Terminal controls and bidirectional characters, built at run time.
+    let esc = char::from(0x1b);
+    let text = format!(
+        "## Intent\nShip it.{esc}[1A{esc}[2K\n\n## Done when\n1. Works\u{202E}.\u{200B}\rDone."
+    );
+    let shown = approve::terminal_text(&text);
+    assert!(
+        !shown.contains(|c: char| c == esc || c == '\r' || ('\u{200B}'..='\u{202E}').contains(&c)),
+        "{shown:?}"
+    );
+    assert!(shown.contains("\\u{001B}[1A"), "{shown:?}");
+    assert!(
+        shown.contains("Works\\u{202E}.\\u{200B}\\u{000D}Done."),
+        "{shown:?}"
+    );
+    // Line breaks stay, so the covered plan still reads as a document.
+    assert_eq!(shown.lines().count(), text.split('\n').count());
+
+    let waiver = adlc_core::waive::prompt("build", &format!("Skipped.{esc}]0;title\u{7}"));
+    assert!(
+        !waiver.contains(esc) && !waiver.contains('\u{7}'),
+        "{waiver:?}"
+    );
+    assert!(
+        waiver.contains("Skipped.\\u{001B}]0;title\\u{0007}"),
+        "{waiver:?}"
     );
 }

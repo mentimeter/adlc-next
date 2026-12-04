@@ -232,7 +232,7 @@ impl<'a> StoreLookup<'a> {
 /// The branches checked out in the other worktrees of the clone, or `None` when git
 /// cannot list them.
 fn branches_checked_out_elsewhere(repo: &Repo) -> Option<BTreeSet<String>> {
-    let list = crate::git::git(&repo.top, &["worktree", "list", "--porcelain", "-z"]).ok()?;
+    let list = crate::git::git_read(&repo.top, &["worktree", "list", "--porcelain", "-z"]).ok()?;
     let here = repo.top.canonicalize().ok()?;
     let mut branches = BTreeSet::new();
     let mut other = false;
@@ -485,6 +485,38 @@ fn read_listed_commands(
     )
 }
 
+/// The harness-owned folders of the run's config: the frozen config once the run froze it,
+/// and before that the config at the run base. A later change to the config in the worktree
+/// has no effect. A config that cannot be read, that no longer matches its frozen digest, or
+/// that is invalid, holds no folders.
+fn base_harness_owned(repo: &crate::git::Repo, run: &state::RunState) -> Vec<String> {
+    let dir = state::run_dir(&repo.common_dir, &run.run);
+    let frozen = match adlc_packs::freeze::Frozen::load(&dir) {
+        Ok(frozen) => frozen,
+        Err(_) => return Vec::new(),
+    };
+    let bytes = match frozen {
+        Some(frozen) if frozen.lists(".adlc/config.json") => {
+            frozen.read_matching(&repo.top, ".adlc/config.json")
+        }
+        _ => {
+            let Ok(base) = crate::signals::trusted_run_base(repo, run) else {
+                return Vec::new();
+            };
+            crate::signals::base_config(&repo.top, base.as_deref())
+                .ok()
+                .flatten()
+        }
+    };
+    let Some(bytes) = bytes else {
+        return Vec::new();
+    };
+    std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|text| config::harness_owned_folders(Some(text)).ok())
+        .unwrap_or_default()
+}
+
 fn committed_test_config(top: &Path) -> Option<Vec<u8>> {
     let mut path = top.to_path_buf();
     for component in [".adlc", "config.json"] {
@@ -497,8 +529,9 @@ fn committed_test_config(top: &Path) -> Option<Vec<u8>> {
             return None;
         }
     }
-    let current = std::fs::read(top.join(".adlc/config.json")).ok()?;
-    let committed = crate::git::git(top, &["show", "HEAD:.adlc/config.json"]).ok()?;
+    let current = adlc_paths::config::read_regular(&top.join(".adlc/config.json")).ok()?;
+    let committed =
+        crate::git::git_read(top, &["cat-file", "blob", "HEAD:.adlc/config.json"]).ok()?;
     let current_commands =
         adlc_packs::config::test_commands_from(std::str::from_utf8(&current).ok()?).ok()?;
     let committed_commands = adlc_packs::config::test_commands_from(&committed).ok()?;
@@ -587,7 +620,7 @@ impl StoreLookup<'_> {
         let harness_owned = if test_repair {
             Vec::new()
         } else {
-            config::load_harness_owned(&self.repo.top).unwrap_or_default()
+            base_harness_owned(self.repo, run)
         };
         let mut frozen = adlc_packs::freeze::whole_frozen_paths(&state::run_dir(
             &self.repo.common_dir,
@@ -765,7 +798,7 @@ mod tests {
             ("first", "h1", "tests/first.rs"),
             ("second", "h2", "tests/second.rs"),
         ] {
-            crate::git::git(
+            crate::testutil::git(
                 &top,
                 &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")],
             )
@@ -845,7 +878,7 @@ mod tests {
         let alone = engine.handle(&json!({"session":"parent", "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}}));
         assert_eq!(alone["decision"], "allow", "{alone}");
         crate::state::record_parent(&repo.common_dir, "child", "parent").unwrap();
-        crate::git::git(&top, &["symbolic-ref", "HEAD", "refs/heads/child-run"]).unwrap();
+        crate::testutil::git(&top, &["symbolic-ref", "HEAD", "refs/heads/child-run"]).unwrap();
         let second =
             engine.handle(&json!({"session":"child", "op":"start", "request":"Add a check"}));
         assert_eq!(second["ok"], true, "{second}");
@@ -1169,7 +1202,7 @@ mod tests {
     }
 
     fn commit_all(top: &std::path::Path) {
-        crate::git::git(top, &["commit", "--quiet", "--allow-empty", "-m", "base"]).unwrap();
+        crate::testutil::git(top, &["commit", "--quiet", "--allow-empty", "-m", "base"]).unwrap();
     }
 
     #[test]
@@ -1264,7 +1297,7 @@ mod tests {
             engine.handle(&json!({"session":"holder", "op":"start", "request":"Add a check"}));
         assert_eq!(started["ok"], true, "{started}");
         let linked = top.join("linked");
-        crate::git::git(
+        crate::testutil::git(
             &top,
             &[
                 "worktree",
@@ -1321,7 +1354,7 @@ mod tests {
         let write = json!({"session":"other", "parentSession":null, "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}});
         // A linked worktree on a detached HEAD while the run's branch is checked out here.
         let linked = top.join("linked");
-        crate::git::git(
+        crate::testutil::git(
             &top,
             &[
                 "worktree",
@@ -1336,7 +1369,7 @@ mod tests {
         let reply = other.handle(&write);
         assert_eq!(reply["decision"], "allow", "{reply}");
         // The run's own worktree on a detached HEAD: no worktree names the branch.
-        crate::git::git(&top, &["checkout", "--quiet", "--detach"]).unwrap();
+        crate::testutil::git(&top, &["checkout", "--quiet", "--detach"]).unwrap();
         for engine in [&engine, &other] {
             let reply = engine.handle(&write);
             assert_eq!(reply["decision"], "deny", "{reply}");

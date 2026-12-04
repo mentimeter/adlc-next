@@ -121,6 +121,11 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
 
+      # A test must not read the runner's git config. This global config breaks a fixture that does:
+      # a failing hooks path, signing on and an identity only from config.
+      - name: Hostile global git config
+        run: echo "GIT_CONFIG_GLOBAL=$(bash scripts/hostile-git-config.sh "$RUNNER_TEMP/hostile-git")" >> "$GITHUB_ENV"
+
       - name: cargo nextest
         run: cargo nextest run --locked --workspace --profile ci --partition slice:${{ matrix.shard }}/${{ strategy.job-total }}
 
@@ -229,6 +234,10 @@ jobs:
       # The same command as the scripts test scope in .adlc/config.json.
       - name: node --test
         run: node .github/scripts/run-tests.ts
+
+      # A test fixture starts git through adlc_conformance::test_env::git(), so the runner's git setup stays out.
+      - name: test git starts
+        run: node .github/scripts/test-git-starts.ts
 
   # The website in apps/site. It runs when a pull request changes a path that the site reads,
   # and on every other event. It is not a required check.

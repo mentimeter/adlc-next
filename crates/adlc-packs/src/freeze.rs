@@ -26,7 +26,7 @@ fn hash(top: &Path, path: &str) -> Result<String, PackError> {
     Ok(adlc_evidence::lower_hex(&Sha256::digest(read(top, path)?)))
 }
 fn read(top: &Path, path: &str) -> Result<Vec<u8>, PackError> {
-    std::fs::read(top.join(path)).map_err(|e| {
+    adlc_paths::config::read_regular(&top.join(path)).map_err(|e| {
         PackError::new(
             format!("Cannot read frozen file `{path}`: {e}."),
             format!("Make `{path}` readable, then call done again."),
@@ -102,6 +102,11 @@ pub(crate) fn boundary(run_dir: &Path) -> &'static str {
     if existing { "base-proof" } else { "test-first" }
 }
 impl Frozen {
+    /// Whether the freeze records `path`.
+    pub fn lists(&self, path: &str) -> bool {
+        self.files.iter().any(|file| file.path == path)
+    }
+
     /// Read a file only if these exact bytes match its frozen digest.
     pub fn read_matching(&self, top: &Path, path: &str) -> Option<Vec<u8>> {
         let file = self.files.iter().find(|file| file.path == path)?;
@@ -898,7 +903,8 @@ impl FrozenFile {
         adlc_evidence::lower_hex(&Sha256::digest(bytes)) == self.sha256
     }
 }
-/// Why a changed file with frozen test modules was checked as a whole file, if it was.
+/// What the reader must know about a changed file with frozen test modules: that the core
+/// checked it as a whole file, or what its digest covers besides the module texts.
 fn unparsed_note(top: &Path, frozen: &Frozen, changed: &[String]) -> String {
     let mut notes = String::new();
     for file in frozen
@@ -906,14 +912,24 @@ fn unparsed_note(top: &Path, frozen: &Frozen, changed: &[String]) -> String {
         .iter()
         .filter(|file| file.modules.is_some() && changed.contains(&file.path))
     {
-        if let Ok(bytes) = read(top, &file.path)
-            && let Some(crate::test_modules::Modules::Unparsed(reason)) =
-                crate::test_modules::find(&file.path, &bytes)
-        {
-            notes.push_str(&format!(
+        let Ok(bytes) = read(top, &file.path) else {
+            continue;
+        };
+        match crate::test_modules::find(&file.path, &bytes) {
+            Some(crate::test_modules::Modules::Unparsed(reason)) => notes.push_str(&format!(
                 " The core cannot parse `{}` ({reason}), so it cannot find the test module and treats the whole file as frozen.",
                 file.path
-            ));
+            )),
+            Some(modules) => {
+                let outside = modules.outside_note();
+                if !outside.is_empty() {
+                    notes.push_str(&format!(
+                        " The frozen test modules of `{}` include the items around each module and each definition or import of an assertion name outside them.{outside} Undo each of these that is new since the freeze.",
+                        file.path
+                    ));
+                }
+            }
+            None => {}
         }
     }
     notes

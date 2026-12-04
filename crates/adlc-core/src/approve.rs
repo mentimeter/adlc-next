@@ -92,6 +92,13 @@ pub fn covered_text(covered: &Covered) -> String {
     covered.text()
 }
 
+/// The covered text and notices as the terminal shows them. Controls other than a line
+/// break, and format, bidirectional and invisible characters, show as escapes, so the
+/// text cannot hide or repaint a line. The digest still covers the text as written.
+pub fn terminal_text(text: &str) -> String {
+    crate::remote_decision::escaped(text)
+}
+
 /// A covered section as a Markdown list. Numbered outcomes join indented wraps.
 /// A section that already holds list items or a code fence stays as written.
 fn listed(text: &str, numbered: bool) -> String {
@@ -656,7 +663,7 @@ fn approve_person(
     confirm.recheck(&st, &current)?;
     check_plan_and_answers(repo, &st)?;
     check_team_review(repo, &st, &covered, skip)?;
-    let signer = signing::load_for_approval(&repo.top)?.signer;
+    let signer = signing::for_person(repo, &st)?.signer;
     // `build` reads the Appendix checks at this commit (contract §4).
     let plan_commit = crate::statements::head(repo)?;
     let mut statement = planning::approval_statement(&repo.top, run, &covered)?;

@@ -3,7 +3,7 @@ mod support;
 use adlc_evidence::Signer;
 use adlc_models::{ModelsConfig, Role, resolve, resolve_reviewer};
 use adlc_packs::config::{select_test_command, static_checks, test_command};
-use std::{collections::BTreeSet, path::Path, process::Command};
+use std::{collections::BTreeSet, path::Path};
 
 #[test]
 fn repository_config_is_accepted_by_every_reader() {
@@ -206,7 +206,7 @@ fn repository_config_is_accepted_by_every_reader() {
         vec!["commit", "--quiet", "-m", "Repository config fixture"],
     ] {
         assert!(
-            Command::new("git")
+            adlc_conformance::test_env::git()
                 .current_dir(&snapshot)
                 .args(args)
                 .status()

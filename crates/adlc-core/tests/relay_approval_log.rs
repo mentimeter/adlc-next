@@ -2,10 +2,10 @@ mod support;
 
 use adlc_core::{engine::Engine, git, state, steps};
 use serde_json::{Value, json};
-use std::{path::Path, process::Command};
+use std::path::Path;
 
 fn git_cmd(repo: &Path, args: &[&str]) {
-    let output = Command::new("git")
+    let output = adlc_conformance::test_env::git()
         .current_dir(repo)
         .env("HOME", repo)
         .env("GIT_CONFIG_GLOBAL", repo.join("no-global"))

@@ -5,6 +5,7 @@
 //! adapter maps its tools to these names first. A tool the map does not know is
 //! checked by the names of its arguments.
 
+use crate::quote::shell_quote;
 use crate::{patch, shell};
 use serde_json::Value;
 use std::path::Path;
@@ -331,10 +332,6 @@ fn command_argument(key: &str) -> bool {
 
 fn argv_key(key: &str) -> bool {
     ARGV_KEYS.contains(&key)
-}
-
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 fn quoted_argv(value: &Value) -> Option<String> {
