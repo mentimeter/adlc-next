@@ -61,8 +61,12 @@ pub(crate) fn reports_failed_test(output: &str) -> bool {
 
 /// Load, syntax and transform diagnostics. Any of them anywhere in the output means
 /// that a file may not have loaded, so the report proves no kill.
-const LOAD_ERRORS: [&str; 8] = [
+const LOAD_ERRORS: [&str; 12] = [
     "Transform failed",
+    "Failed to fetch dynamically imported module",
+    "error loading dynamically imported module",
+    "Importing a module script failed",
+    "Unknown file extension",
     "SyntaxError",
     "Failed to load url",
     "Failed to resolve import",

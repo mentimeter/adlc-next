@@ -2712,6 +2712,10 @@ An accepted diagnostic is one of these:
 - A thrown `TypeError:`, `ReferenceError:`, `RangeError:` or `TestingLibraryElementError:`, with a stack frame in the
   failed test's own file. That frame shows that the error came from code that ran from the test body.
 
+The load diagnostics include a failed dynamic import of a module (`Failed to fetch dynamically imported module`,
+`error loading dynamically imported module`, `Importing a module script failed`) and `Unknown file extension`, also
+when a `TypeError` carries them.
+
 A load failure is not a failed test. A file that does not parse fails its suite to load, and vitest reports it under
 `Failed Suites`, Jest under `Test suite failed to run`. An import inside a test body that fails shows a load or syntax
 diagnostic, or in Jest with ts-jest, no diagnostic at all. So a mutant that breaks syntax never gives a complete report.
