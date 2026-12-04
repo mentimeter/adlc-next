@@ -156,10 +156,6 @@ pub fn build(
     }
 }
 
-fn hex(text: &str, lengths: &[usize]) -> bool {
-    lengths.contains(&text.len()) && text.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 fn version_ok(version: &str) -> bool {
     (1..=64).contains(&version.len())
         && version
@@ -230,7 +226,7 @@ pub fn check(value: &Value) -> Result<Export, &'static str> {
     if export.schema != EXPORT_SCHEMA {
         return Err("schema");
     }
-    if !hex(&export.base, &[40, 64]) {
+    if !adlc_evidence::object_id(&export.base) {
         return Err("base");
     }
     if !version_ok(&export.tool.version) {

@@ -600,9 +600,11 @@ pub(crate) fn discard_stale_on_start(repo: &Repo, session: &str) -> Result<bool,
     };
     validate(&pending, session, &tree)?;
     let oid = |key: &str| {
-        pending.work.get(key).and_then(Value::as_str).filter(|oid| {
-            matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())
-        })
+        pending
+            .work
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|oid| adlc_evidence::object_id(oid))
     };
     let head = oid("head").ok_or_else(invalid_record)?;
     let base = oid("base").ok_or_else(invalid_record)?;
