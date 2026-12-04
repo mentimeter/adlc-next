@@ -92,6 +92,10 @@ The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `sig
 - A core test builds its fixture repository with `crate::testutil::git` in
   [testutil.rs](crates/adlc-core/src/testutil.rs), not with the product helper `crate::git::git`. The product helper
   runs git with the person's config. The same script rejects the product helper in test code.
+- A unit test in another crate builds its fixture with `test_env::git_in`, or `test_env::git_in_with_input` when git
+  reads standard input. A unit test does not write its own git helper function or closure around `test_env::git()`.
+  It calls `test_env::git()` directly in the test function only when it needs the raw command. The same script
+  rejects a local git helper in unit-test code.
 - A test whose code under test runs git in the test process starts with `test_env::in_git_isolated_child()`.
 - The test shards run with the global git config of
   [hostile-git-config.sh](scripts/hostile-git-config.sh): a failing hooks path, signing on and an identity only from

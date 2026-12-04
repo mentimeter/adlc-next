@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { PRODUCT_GIT_ALLOWED, findGitStarts, findProductGitCalls } from "./test-git-starts.ts";
+import { PRODUCT_GIT_ALLOWED, findGitStarts, findLocalGitHelpers, findProductGitCalls } from "./test-git-starts.ts";
 
 const find = (files: Record<string, string>) => findGitStarts(new Map(Object.entries(files)));
 
@@ -186,6 +186,112 @@ test("an allowed file may name the product git helper", () => {
 
 test("no test file may name the product git helper today", () => {
   assert.deepEqual(PRODUCT_GIT_ALLOWED, []);
+});
+
+const findLocal = (files: Record<string, string>) => findLocalGitHelpers(new Map(Object.entries(files)));
+
+test("a local helper function in a unit-test module that starts the isolating command is found", () => {
+  const source = [
+    "pub fn product() { adlc_conformance::test_env::git(); }",
+    "#[cfg(test)]",
+    "mod tests {",
+    "    fn git(dir: &Path, args: &[&str]) {",
+    "        let status = adlc_conformance::test_env::git()",
+    "            .args(args)",
+    "            .current_dir(dir)",
+    "            .status()",
+    "            .unwrap();",
+    "        assert!(status.success());",
+    "    }",
+    "}",
+  ].join("\n");
+  assert.deepEqual(findLocal({ "crates/a/src/step.rs": source }), [{ path: "crates/a/src/step.rs", line: 5 }]);
+});
+
+test("a closure in a test function that starts the isolating command is found", () => {
+  const source = [
+    "#[cfg(test)]",
+    "mod tests {",
+    "    #[test]",
+    "    fn block() {",
+    "        let git = |args: &[&str]| {",
+    "            adlc_conformance::test_env::git().args(args).output().unwrap()",
+    "        };",
+    "    }",
+    "    #[test]",
+    "    fn expression() {",
+    "        let commit = move || test_env::git().arg(\"commit\").status().unwrap();",
+    "        let all: Vec<_> = names.iter().map(|name| test_env::git().arg(name).output()).collect();",
+    "    }",
+    "}",
+  ].join("\n");
+  assert.deepEqual(
+    findLocal({ "crates/a/src/step.rs": source }).map((finding) => finding.line),
+    [6, 11, 12],
+  );
+});
+
+test("a test function may start the isolating command directly", () => {
+  const source = [
+    "#[cfg(test)]",
+    "mod tests {",
+    "    #[cfg(unix)]",
+    "    #[test]",
+    "    fn exit_code() {",
+    "        let out = adlc_conformance::test_env::git().args([\"diff\", \"--quiet\"]).output().unwrap();",
+    "        assert!(ok || adlc_conformance::test_env::git().status().unwrap().success());",
+    "        let git = |args: &[&str]| crate::testutil::git(top, args).unwrap();",
+    "    }",
+    "}",
+  ].join("\n");
+  assert.deepEqual(findLocal({ "crates/a/src/step.rs": source }), []);
+});
+
+test("a helper in a module file declared under cfg(test) is found", () => {
+  const files = {
+    "crates/a/src/lib.rs": "#[cfg(test)]\nmod lib_tests;\n",
+    "crates/a/src/lib_tests.rs": "fn git() -> String { test_env::git().output(); }\n",
+  };
+  assert.deepEqual(findLocal(files), [{ path: "crates/a/src/lib_tests.rs", line: 1 }]);
+});
+
+test("an import or a function value of the isolating command in a unit-test module is found", () => {
+  const source = [
+    "#[cfg(test)]",
+    "mod tests {",
+    "    use adlc_conformance::test_env::git;",
+    "    use adlc_conformance::test_env::{git, init_repo};",
+    "    use adlc_conformance::test_env::git as raw;",
+    "    use adlc_conformance::test_env::{git_in, git_in_with_input, skip};",
+    "    use adlc_conformance::test_env::git_in as git;",
+    "    fn f() { let start = test_env::git; }",
+    "}",
+  ].join("\n");
+  assert.deepEqual(
+    findLocal({ "crates/a/src/step.rs": source }).map((finding) => finding.line),
+    [3, 4, 5, 8],
+  );
+});
+
+test("integration tests, the shared helpers, product code, strings and comments are not local helpers", () => {
+  const helper = "fn git() { test_env::git().output(); }\n";
+  const unit = [
+    "#[cfg(test)]",
+    "mod tests {",
+    "    // fn git() { test_env::git() }",
+    "    const TEXT: &str = \"fn git() { test_env::git() }\";",
+    "}",
+  ].join("\n");
+  const files = {
+    "crates/a/tests/repo.rs": helper,
+    "crates/a/tests/support/mod.rs": helper,
+    "crates/adlc-conformance/src/test_env.rs": `#[cfg(test)]\nmod t { ${helper} }\n`,
+    "crates/adlc-core/src/lib.rs": "#[cfg(test)]\nmod testutil;\n",
+    "crates/adlc-core/src/testutil.rs": helper,
+    "crates/a/src/product.rs": helper,
+    "crates/a/src/unit.rs": unit,
+  };
+  assert.deepEqual(findLocal(files), []);
 });
 
 test("CI runs this check, and runs the test shards with a hostile global git config", () => {

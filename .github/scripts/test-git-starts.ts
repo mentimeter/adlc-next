@@ -3,6 +3,9 @@
 // global and system git config and inherited GIT_* variables out of the test.
 // Also rejects test code that names the product git helper `crate::git::git`, which runs git with the
 // person's config. A test builds its fixture repository with `crate::testutil::git` instead.
+// Also rejects a local git helper in a unit-test module: a helper function or closure that starts
+// `test_env::git()` itself. A unit test calls the shared `test_env::git_in` (`crate::testutil::git` in
+// the core), or starts `test_env::git()` directly in the test function when it needs the raw command.
 // Run it from the repository root: node .github/scripts/test-git-starts.ts
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -21,6 +24,13 @@ export const PRODUCT_GIT_ALLOWED: readonly string[] = [];
 const PRODUCT_GIT = /\bgit\s*::\s*(?:git\b|\{[^{}]*\bgit\b(?!\s*::))/g;
 
 export type Finding = { path: string; line: number };
+
+// The isolating command in any spelling: a call, and an import or a function value that names it.
+const RAW_GIT_CALL = /\btest_env\s*::\s*git\s*\(\s*\)/g;
+const RAW_GIT_NAME = /\btest_env\s*::\s*(?:git\b(?!\s*\()|\{[^{}]*\bgit\b(?!\s*::))/g;
+
+// The shared test helper files of a crate, which may wrap the isolating command.
+const SHARED_HELPER = /^crates\/[^/]+\/src\/testutil(?:\.rs$|\/)/;
 
 // The end of the token that starts at `at`, if `at` starts a string, char, or comment. Otherwise -1.
 function skipToken(source: string, at: number): number {
@@ -218,6 +228,97 @@ export function findProductGitCalls(
   return sorted(findings);
 }
 
+// The function bodies in a source file, with whether each is a `#[test]` function.
+function functions(source: string, skipped: [number, number][]): { from: number; to: number; test: boolean }[] {
+  const found: { from: number; to: number; test: boolean }[] = [];
+  for (const match of source.matchAll(/\bfn\s+[A-Za-z_][A-Za-z0-9_]*/g)) {
+    if (skipped.some(([from, to]) => match.index >= from && match.index < to)) continue;
+    let i = match.index + match[0].length;
+    while (i < source.length && source[i] !== "{" && source[i] !== ";") {
+      const end = skipToken(source, i);
+      i = end === -1 ? i + 1 : end;
+    }
+    if (source[i] !== "{") continue;
+    // The attributes of the function stand between the end of the item before it and `fn`.
+    let start = match.index;
+    while (start > 0 && !";{}".includes(source[start - 1])) start -= 1;
+    const head = source.slice(start, match.index);
+    found.push({ from: i, to: closingBrace(source, i), test: /#\[\s*test\s*\]/.test(head) });
+  }
+  return found;
+}
+
+// The closure bodies in a source file.
+function closures(source: string, skipped: [number, number][]): [number, number][] {
+  const found: [number, number][] = [];
+  for (const match of source.matchAll(/(?:[=(,]|\bmove)\s*(?:move\s+)?\|[^|]*\|/g)) {
+    if (skipped.some(([from, to]) => match.index >= from && match.index < to)) continue;
+    let i = match.index + match[0].length;
+    while (/\s/.test(source[i] ?? "")) i += 1;
+    if (source.startsWith("->", i)) {
+      while (i < source.length && source[i] !== "{") i += 1;
+    }
+    if (source[i] === "{") {
+      found.push([i, closingBrace(source, i)]);
+      continue;
+    }
+    // An expression body ends at a `,` or `;` at its own depth, or at the bracket that closes around it.
+    let depth = 0;
+    let j = i;
+    while (j < source.length) {
+      const end = skipToken(source, j);
+      if (end !== -1) {
+        j = end;
+        continue;
+      }
+      const c = source[j];
+      if ("([{".includes(c)) depth += 1;
+      if (")]}".includes(c)) {
+        if (depth === 0) break;
+        depth -= 1;
+      }
+      if ((c === "," || c === ";") && depth === 0) break;
+      j += 1;
+    }
+    found.push([i, j]);
+  }
+  return found;
+}
+
+// The local git helpers in unit-test code, given every Rust file under crates/ and its source: a start of
+// `test_env::git()` in a helper function or a closure, and a name of `test_env::git` other than a call.
+// Integration tests under a `tests` folder, the isolating helper and a crate's `testutil` are not checked.
+export function findLocalGitHelpers(files: Map<string, string>): Finding[] {
+  const isTest = testCode(files);
+  const findings: Finding[] = [];
+  for (const [path, source] of files) {
+    if (path === HELPER || SHARED_HELPER.test(path) || path.split("/").includes("tests")) continue;
+    const calls = [...source.matchAll(RAW_GIT_CALL)].filter((match) => isTest(path, match.index));
+    const names = [...source.matchAll(RAW_GIT_NAME)].filter((match) => isTest(path, match.index));
+    if (calls.length === 0 && names.length === 0) continue;
+    const skipped = stringsAndComments(source);
+    const code = (at: number) => !skipped.some(([from, to]) => at >= from && at < to);
+    const bodies = functions(source, skipped);
+    const lambdas = closures(source, skipped);
+    for (const match of calls) {
+      const at = match.index;
+      if (!code(at)) continue;
+      const inside = bodies.filter(({ from, to }) => at >= from && at < to);
+      const own = inside.reduce<(typeof inside)[number] | undefined>(
+        (innermost, body) => (innermost === undefined || body.from > innermost.from ? body : innermost),
+        undefined,
+      );
+      const inClosure = own !== undefined && lambdas.some(([from, to]) => from > own.from && at >= from && at < to);
+      if (own?.test && !inClosure) continue;
+      findings.push({ path, line: lineOf(source, at) });
+    }
+    for (const match of names) {
+      if (code(match.index)) findings.push({ path, line: lineOf(source, match.index) });
+    }
+  }
+  return sorted(findings);
+}
+
 function main(): void {
   const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
   const paths = execFileSync("git", ["ls-files", "-z", "--", "crates/*.rs"], { cwd: root, encoding: "utf8" })
@@ -226,8 +327,11 @@ function main(): void {
   const files = new Map(paths.map((path) => [path, readFileSync(join(root, path), "utf8")]));
   const starts = findGitStarts(files);
   const productCalls = findProductGitCalls(files);
-  if (starts.length === 0 && productCalls.length === 0) {
-    console.log(`No direct git starts and no product git helper in test code (${files.size} Rust files read).`);
+  const localHelpers = findLocalGitHelpers(files);
+  if (starts.length === 0 && productCalls.length === 0 && localHelpers.length === 0) {
+    console.log(
+      `No direct git starts, no product git helper and no local git helper in test code (${files.size} Rust files read).`,
+    );
     return;
   }
   for (const { path, line } of starts) console.error(`${path}:${line}: starts git directly.`);
@@ -244,6 +348,14 @@ function main(): void {
       `${productCalls.length} test uses of crate::git::git run git with the person's config. ` +
         `Build the fixture with crate::testutil::git (or adlc_conformance::test_env::git()) instead. ` +
         `If the test checks the product helper itself, add its file to PRODUCT_GIT_ALLOWED with a reason.`,
+    );
+  }
+  for (const { path, line } of localHelpers) console.error(`${path}:${line}: starts git in a local helper.`);
+  if (localHelpers.length > 0) {
+    console.error(
+      `${localHelpers.length} local git helpers in unit-test code start test_env::git() themselves. ` +
+        `Call adlc_conformance::test_env::git_in (crate::testutil::git in the core), or git_in_with_input for ` +
+        `standard input. A test function that needs the raw command calls test_env::git() directly, not in a closure.`,
     );
   }
   process.exitCode = 1;
