@@ -4630,6 +4630,22 @@ fn review_verdict(run: &Run, verdict: &str) {
         .iter()
         .map(|finding| json!({"id":finding.id,"verdict":verdict,"reason":"Checked the change","checked":{"paths":[finding.path],"commands":[]}}))
         .collect();
+    if verdict == "dismissed" {
+        // The provider checks each dismissal, and upholds it here.
+        let checks: Vec<_> = state
+            .verifier_findings()
+            .iter()
+            .map(|finding| json!({"id":finding.id,"upheld":true,"reason":"The diff shows no defect."}))
+            .collect();
+        run.models.push(Response::json(
+            200,
+            json!({
+                "model":"synthetic/reviewer",
+                "choices":[{"message":{"content":json!({"checks":checks}).to_string()}}],
+                "usage":{"prompt_tokens":1,"completion_tokens":1}
+            }),
+        ));
+    }
     run.repo.commit(
         &format!(".adlc/changes/{}/review-verdicts.json", run.id),
         &json!({"verdicts":verdicts}).to_string(),

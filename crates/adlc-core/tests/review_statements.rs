@@ -1291,11 +1291,12 @@ fn assert_pending_review_can_finish_after_commit(run: &mut Run, expected_confirm
             .run
             .calls,
         if expected_confirmed == 0 {
-            calls
+            // The committed dismissal gets one provider check.
+            calls + 1
         } else {
             calls + 3
         },
-        "only the committed fix may trigger its re-review"
+        "only the committed verdicts or fix may trigger a provider call"
     );
     run.use_builtin();
     assert_eq!(run.call("done")["step"], "static-checks");
