@@ -5010,8 +5010,7 @@ fn other_repo_verb_denial(repo: &Repo, tool: &str, args: &Value, harness: &str) 
             let verb = adlc_paths::shell::agent_verb_pipeline(command)
                 .or_else(|| crate::claude_code::names_agent_verb(command))?;
             let start = workdir.map_or_else(|| repo.top.clone(), PathBuf::from);
-            match adlc_paths::shell::line_folders(command, &start, crate::claude_code::program_word)
-            {
+            match adlc_paths::shell::line_folders(command, &start) {
                 Ok(folders) => (folders, Some(verb)),
                 Err(why) => {
                     return Some(json!({

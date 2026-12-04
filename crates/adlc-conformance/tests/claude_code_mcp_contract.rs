@@ -203,7 +203,8 @@ fn contract_states_the_hardened_adapter_rules() {
         "It covers every `Bash` line that names an agent verb",
         "The **effective folder** of a line is `cwd`, or the project folder without `cwd`, followed by each leading `cd`.",
         "Every folder that the line may run in must pass.",
-        "The core cannot prove the effective folder of a line that names an agent verb in these cases.",
+        "After the leading `cd` commands, the rest of the line must not change the folder.",
+        "Known limit: the core reads only the text of the line.",
         "\"cannot prove the folder it runs in\"",
     ] {
         assert!(adapter.contains(text), "§8 must say {text}");
