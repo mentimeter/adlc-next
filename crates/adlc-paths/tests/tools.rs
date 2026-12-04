@@ -804,8 +804,15 @@ fn an_unknown_tool_writes_relative_paths_that_resolve_in_the_repository() {
     assert!(denied(json!({"name": "src/new.rs"})));
     assert!(denied(json!({"name": "src"})));
     // A relative string that names nothing in the repository is not a path.
-    assert!(!denied(json!({"name": "owner/name"})));
-    assert!(!denied(json!({"name": "fee"})));
+    let read = |args: Value| {
+        adlc_paths::tools::classify_at("opencode", "mcp__x__call", &args, &root) == Access::Read
+    };
+    assert!(read(json!({"name": "owner/name"})));
+    assert!(read(json!({"name": "fee"})));
+    assert!(!read(json!({"name": "src/lib.rs"})));
+    // A narrow step still denies the tool, because the guard does not know it.
+    assert!(denied(json!({"name": "owner/name"})));
+    assert!(denied(json!({"name": "fee"})));
 }
 
 #[test]
@@ -1578,4 +1585,56 @@ fn no_write_list_opens_the_git_folder() {
             "{reason}"
         );
     }
+}
+
+#[test]
+fn narrow_steps_deny_unlisted_tools_without_paths_or_commands() {
+    let review = ctx("review", &[], &[], &[]);
+    let frozen = ctx("build", &["**"], &["tests/**"], &[]);
+    let broad = ctx("build", &["**"], &[], &[]);
+    for step in [&plan(), &review, &frozen] {
+        let (reason, next) = deny(decide(step, "mcp__search__query", &json!({"query": "fee"})));
+        assert!(
+            reason.contains("is not on the guard's tool lists"),
+            "{reason}"
+        );
+        assert!(next.contains("call done"), "{next}");
+    }
+    assert_eq!(
+        decide(&broad, "mcp__search__query", &json!({"query": "fee"})),
+        Decision::Allow
+    );
+    // Mapped, message and harness-state tools stay usable in narrow steps.
+    let mut claude = plan();
+    claude.harness = "claude-code".into();
+    for (tool, args) in [
+        (
+            "TaskCreate",
+            json!({"subject": "Plan", "description": "Draft"}),
+        ),
+        ("TaskUpdate", json!({"taskId": "1", "status": "completed"})),
+        ("ExitPlanMode", json!({"plan": "Steps"})),
+        (
+            "ToolSearch",
+            json!({"query": "select:TaskCreate", "extra": true}),
+        ),
+        ("PushNotification", json!({"message": "Plan ready"})),
+        ("SendMessage", json!({"to": "agent-1", "message": "hi"})),
+        (
+            "mcp__claude-code-remote__send_message",
+            json!({"session_id": "s", "message": "hi"}),
+        ),
+        ("read", json!({"filePath": "/work/repo/src/a.rs"})),
+    ] {
+        assert_eq!(decide(&claude, tool, &args), Decision::Allow, "{tool}");
+    }
+    // The list is per harness and exact.
+    deny(decide(&plan(), "TaskCreate", &json!({"subject": "Plan"})));
+    deny(decide(&claude, "taskcreate", &json!({"subject": "Plan"})));
+    // A listed tool still has its paths checked.
+    deny(decide(
+        &claude,
+        "TaskCreate",
+        &json!({"subject": "x", "filePath": "/work/repo/src/a.rs"}),
+    ));
 }
