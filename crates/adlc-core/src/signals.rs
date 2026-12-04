@@ -1490,6 +1490,16 @@ pub(crate) fn base_config(top: &Path, base: Option<&str>) -> Result<Option<Vec<u
     let Some(base) = base else {
         return Ok(None);
     };
+    commit_config(top, base, "base commit")
+}
+
+/// `.adlc/config.json` as committed at `commit`, or `None` when that commit has
+/// no such file. `what` names the commit in messages, for example "HEAD commit".
+pub(crate) fn commit_config(
+    top: &Path,
+    base: &str,
+    what: &str,
+) -> Result<Option<Vec<u8>>, Refusal> {
     let unreadable = |message| {
         Refusal::new(
             "base-config-unreadable",
@@ -1500,14 +1510,11 @@ pub(crate) fn base_config(top: &Path, base: Option<&str>) -> Result<Option<Vec<u
         )
     };
     let read = |args: &[&str]| {
-        let output = adlc_evidence::git_output(reader(top)?.args(args), &[]).map_err(|e| {
-            unreadable(format!(
-                "Cannot read the base commit's .adlc/config.json: {e}."
-            ))
-        })?;
+        let output = adlc_evidence::git_output(reader(top)?.args(args), &[])
+            .map_err(|e| unreadable(format!("Cannot read the {what}'s .adlc/config.json: {e}.")))?;
         if !output.status.success() {
             return Err(unreadable(format!(
-                "Cannot read the base commit's .adlc/config.json with git {}. {}",
+                "Cannot read the {what}'s .adlc/config.json with git {}. {}",
                 args[0],
                 git_stderr(args[0], &output.stderr)
             )));
@@ -1520,7 +1527,14 @@ pub(crate) fn base_config(top: &Path, base: Option<&str>) -> Result<Option<Vec<u
     if kind != "commit" {
         return Err(Refusal::new(
             "signals-diff",
-            format!("The run base {base} is a {kind}, not a commit."),
+            format!(
+                "The {} {base} is a {kind}, not a commit.",
+                if what == "base commit" {
+                    "run base"
+                } else {
+                    what
+                }
+            ),
             "Start a new run with start, then retry.",
         ));
     }
@@ -1529,23 +1543,28 @@ pub(crate) fn base_config(top: &Path, base: Option<&str>) -> Result<Option<Vec<u
         return Ok(None);
     }
     if !directory.starts_with(b"040000 tree ") {
-        return Err(config_error("Make .adlc a directory in the base commit."));
+        return Err(config_error(format!(
+            "Make .adlc a directory in the {what}."
+        )));
     }
     let listing = read(&["ls-tree", "-z", base, "--", ".adlc/config.json"])?;
     if listing.is_empty() {
         return Ok(None);
     }
-    let malformed =
-        || unreadable("Cannot read the base commit's .adlc/config.json tree entry.".into());
+    let malformed = || {
+        unreadable(format!(
+            "Cannot read the {what}'s .adlc/config.json tree entry."
+        ))
+    };
     let listing = std::str::from_utf8(&listing).map_err(|_| malformed())?;
     let Some((metadata, ".adlc/config.json\0")) = listing.split_once('\t') else {
         return Err(malformed());
     };
     let fields: Vec<_> = metadata.split(' ').collect();
     let ["100644" | "100755", "blob", oid] = fields.as_slice() else {
-        return Err(config_error(
-            "Make .adlc/config.json a regular file in the base commit.",
-        ));
+        return Err(config_error(format!(
+            "Make .adlc/config.json a regular file in the {what}."
+        )));
     };
     read(&["cat-file", "blob", oid]).map(Some)
 }

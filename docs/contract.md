@@ -1146,6 +1146,7 @@ Other rules:
 
 `advisory-check` looks up known advisories for the dependency versions that a change adds. It runs after
 `static-checks`, and again after each new `build`. The agent does nothing in this step and may write no file.
+`done` requires a clean tree before the check, as for a checked step (§9.2).
 
 What the core reads:
 
@@ -8409,8 +8410,8 @@ A scheduled wake after expiry nudges as an unscheduled turn end would. An expire
 stopped, so that nudge, and each unscheduled nudge while the record stays expired, says the child may still be
 running. The core does not dispatch on its own. It never starts a second child from expiry.
 
-For the holder's `done`, a `not-ready` or refused step-check result adds no try for the first 10 in a row. The limit is
-`WAIT_LIMIT`, the same limit as for verifier waits below.
+For the holder's `done`, a `not-ready` or refused step-check result adds no try for the first 10 at a step. The limit is
+`WAIT_LIMIT`, the same limit and the same wait count as for verifier waits below.
 
 - The next action starts with "The <role> for <step> may still be running. If it is, wait for it to return, then call
   done. If it has returned, act on the refusal:". The step's own next action follows. Some harnesses report no child
@@ -8536,16 +8537,18 @@ dispatch again.
 
 The wait is bounded:
 
-- The first 10 consecutive waits (`WAIT_LIMIT`) add no tries. They keep the earlier try and nudge counts.
+- The first 10 waits at a step (`WAIT_LIMIT`) add no tries. They keep the earlier try and nudge counts.
 - Each further wait refuses and spends a normal try.
-- A non-waiting `done`, a step change, or an owner's `retry` resets the wait count.
+- A pass of the step, an owner's answer or a reopen of the step resets the wait count.
+- A `done` that the core refuses before the step check, such as for a dirty tree, keeps the wait count.
 - Calling `next` or dispatching the verifier again does not reset it.
 
 The pinning tests are `a_running_verifier_does_not_spend_tries`, `a_waiting_verifier_keeps_an_earlier_count`,
-`a_stale_verdict_refuses_without_a_try`, `a_builder_done_while_the_verifier_runs_hands_back_without_a_try`, and
-`waits_past_the_limit_count_as_tries` in [`review.rs`](../crates/adlc-core/tests/review.rs). They also include
-`second_opinion_waits_for_a_new_verdict_each_round` and `second_opinion_waits_without_redispatching_a_running_verifier`
-in [`second_opinion.rs`](../crates/adlc-core/tests/second_opinion.rs).
+`a_stale_verdict_refuses_without_a_try`, `a_builder_done_while_the_verifier_runs_hands_back_without_a_try`,
+`waits_past_the_limit_count_as_tries`, and `an_early_refused_done_keeps_the_wait_count` in
+[`review.rs`](../crates/adlc-core/tests/review.rs). They also include `second_opinion_waits_for_a_new_verdict_each_round`
+and `second_opinion_waits_without_redispatching_a_running_verifier` in
+[`second_opinion.rs`](../crates/adlc-core/tests/second_opinion.rs).
 
 #### Rules for `done`: planning steps
 
@@ -13564,7 +13567,7 @@ the same rules as the statement check below.
 The core writes a checked-step or closing statement only from a clean working tree. A clean tree has no tracked changes
 and no untracked files.
 
-- Before a checked-step or minimal check, the core requires a clean tree and records HEAD.
+- Before a checked-step, minimal or `advisory-check` check, the core requires a clean tree and records HEAD.
 - After the check, the core refuses a changed HEAD or a dirty tree before it writes a statement. This holds even when
   the check itself reports failure.
 - Plan-approval statements, not-run statements and non-signal-driven step tables are exempt. Planning checks keep
@@ -16962,7 +16965,8 @@ optional.
   at most 300 characters.
 - An accepted id matches the advisory id or one of its aliases, such as a CVE id. An accepted advisory is not asked
   about. `advisories.json` lists it with its reason and `by: config`.
-- The core takes the accepted entries of the run base and of the working tree. A change to `.adlc/config.json` raises
+- The core takes the accepted entries of the run base and of the `HEAD` commit. An uncommitted edit to
+  `.adlc/config.json` does not count. A change to `.adlc/config.json` raises
   `trust-root-change`, or `gate-policy-change` with a `humanGates` section (§5). So a person approves a new entry in
   the plan.
 - Unknown keys and invalid entries refuse `config` with the key and its fix.
@@ -18088,6 +18092,8 @@ the last core-owned `runFields`.
 - Before the core replaces `signals.json`, it saves the new digest and the digest of the previous file. It does not
   save unfinished workflow progress with them.
 - During recovery, the core accepts either digest.
+- The first save of `state.json` after `signals.json` holds the new digest clears `previous_signals_sha256`. From then
+  on, the core refuses the previous file.
 - A refused operation may roll back workflow progress, but not this digest transition. This keeps the run resumable
   across a refusal, or across a crash on either side of the signals-file rename.
 - The unkeyed digest detects edits to `signals.json` alone.
