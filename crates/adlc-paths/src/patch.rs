@@ -15,6 +15,11 @@
 //! Only a line that starts with `*** ` in the first column is a header. A line
 //! that starts with `+`, `-`, a space or `@@` is content, whatever it says, so
 //! text inside a file cannot name another file.
+//!
+//! Another reader can trim more than this one does. So the text cannot be read
+//! when a file path holds a control, zero-width or byte-order-mark character,
+//! or when a line other than a header reads as a header after leading blanks
+//! and invisible characters are trimmed.
 
 /// The paths a patch writes, in the order the patch names them, or why the
 /// text cannot be read. A move writes both its source and its destination.
@@ -40,13 +45,22 @@ pub fn targets(patch_text: &str) -> Result<Vec<String>, String> {
             }
             return Err(format!("line {number} comes after `*** End Patch`"));
         }
-        if let Some(header) = line.strip_prefix("*** ") {
-            let header = header.trim_end();
+        if let Some(untrimmed) = line.strip_prefix("*** ") {
+            let header = untrimmed.trim_end();
             if header == "End Patch" {
                 ended = true;
             } else if header == "End of File" {
                 // Marks the end of a hunk; it names no file.
-            } else if let Some(path) = file_header(header) {
+            } else if let Some(raw) = file_header(untrimmed) {
+                // Check before trimming: readers trim different characters.
+                if let Some(c) = raw.chars().find(|&c| hidden(c)) {
+                    return Err(format!(
+                        "line {number}: the path holds the invisible or control character U+{:04X}; \
+                         write the path without it",
+                        u32::from(c)
+                    ));
+                }
+                let path = raw.trim();
                 if path.is_empty() {
                     return Err(format!("line {number}: `{line}` names no file"));
                 }
@@ -54,6 +68,12 @@ pub fn targets(patch_text: &str) -> Result<Vec<String>, String> {
             } else {
                 return Err(format!("line {number}: unknown header `{line}`"));
             }
+        } else if looks_like_header(line) {
+            return Err(format!(
+                "line {number}: `{}` reads as a header after its leading blanks; \
+                 start a header in the first column, and a context line with one space",
+                line.escape_debug()
+            ));
         } else if line.is_empty() || line.starts_with(['+', '-', ' ']) || line.starts_with("@@") {
             // Content of a file, or the start of a hunk.
         } else {
@@ -68,11 +88,62 @@ pub fn targets(patch_text: &str) -> Result<Vec<String>, String> {
     Ok(files)
 }
 
-/// The path of an `Add File:`, `Update File:`, `Delete File:` or `Move to:`
-/// header, trimmed. `None` when the header is another kind.
+/// The text after an `Add File:`, `Update File:`, `Delete File:` or `Move to:`
+/// header, untrimmed. `None` when the header is another kind.
 fn file_header(header: &str) -> Option<&str> {
     ["Add File:", "Update File:", "Delete File:", "Move to:"]
         .iter()
         .find_map(|kind| header.strip_prefix(kind))
-        .map(str::trim)
+}
+
+/// The words that follow `***` in a header line, in lower case.
+const HEADER_WORDS: [&str; 7] = [
+    "begin patch",
+    "end patch",
+    "end of file",
+    "add file:",
+    "update file:",
+    "delete file:",
+    "move to:",
+];
+
+/// Whether a line that is not a header in the first column becomes one when a
+/// reader trims leading blanks and invisible characters, or reads `***` and the
+/// header words without the space or in another letter case.
+fn looks_like_header(line: &str) -> bool {
+    let trimmed = line.trim_start_matches(|c: char| c.is_whitespace() || hidden(c));
+    let Some(rest) = trimmed.strip_prefix("***") else {
+        return false;
+    };
+    let rest = rest
+        .trim_start_matches(|c: char| c.is_whitespace() || hidden(c))
+        .to_lowercase();
+    HEADER_WORDS.iter().any(|word| rest.starts_with(word))
+}
+
+/// A control character, or a character that takes no space: zero-width
+/// spaces and joiners, the byte-order mark, and direction and other
+/// invisible format marks.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{17B4}'
+                | '\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFF8}'
+                | '\u{E0000}'..='\u{E0FFF}'
+        )
 }
