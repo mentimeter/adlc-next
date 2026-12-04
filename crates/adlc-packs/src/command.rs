@@ -162,14 +162,42 @@ pub fn words(command: &str) -> Vec<String> {
         .collect()
 }
 
+/// The most bytes of one stream that wait for the end of their line.
+const PARTIAL_LINE_BYTES: usize = 64 * 1024;
+
 struct Capture {
     log: Option<File>,
     written: usize,
     tail: VecDeque<u8>,
     stderr_prefix: Vec<u8>,
     limit: usize,
+    /// The bytes of the standard output and of the standard error that wait for the end
+    /// of their line. The log and the tail get whole lines, so that the bytes of one
+    /// stream never stand inside a line of the other.
+    partial: [Vec<u8>; 2],
 }
 impl Capture {
+    /// Take in bytes of one stream. Push its whole lines, and a part without a line end
+    /// once it passes [`PARTIAL_LINE_BYTES`].
+    fn take(&mut self, stream: usize, bytes: &[u8]) -> std::io::Result<()> {
+        self.partial[stream].extend_from_slice(bytes);
+        let pending = &self.partial[stream];
+        let end = match pending.iter().rposition(|byte| *byte == b'\n') {
+            Some(at) => at + 1,
+            None if pending.len() >= PARTIAL_LINE_BYTES => pending.len(),
+            None => return Ok(()),
+        };
+        let lines: Vec<u8> = self.partial[stream].drain(..end).collect();
+        self.push(&lines)
+    }
+    /// Push the bytes of one stream that still wait for the end of their line.
+    fn flush(&mut self, stream: usize) -> std::io::Result<()> {
+        let rest = std::mem::take(&mut self.partial[stream]);
+        if rest.is_empty() {
+            return Ok(());
+        }
+        self.push(&rest)
+    }
     fn push(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         let count = bytes.len().min(LOG_BYTES.saturating_sub(self.written));
         if let Some(file) = &mut self.log {
@@ -194,21 +222,27 @@ fn reader(
 ) -> thread::JoinHandle<std::io::Result<()>> {
     thread::spawn(move || {
         let mut buffer = [0; 8192];
+        let index = usize::from(stderr);
         loop {
-            let count = stream.read(&mut buffer)?;
-            if count == 0 {
-                return Ok(());
-            }
+            let read = stream.read(&mut buffer);
             let mut capture = capture
                 .lock()
                 .map_err(|_| std::io::Error::other("Output reader lock failed"))?;
+            let count = match read {
+                Ok(0) => return capture.flush(index),
+                Ok(count) => count,
+                Err(error) => {
+                    capture.flush(index)?;
+                    return Err(error);
+                }
+            };
             if stderr && capture.stderr_prefix.len() < LOG_BYTES {
                 let remaining = LOG_BYTES - capture.stderr_prefix.len();
                 capture
                     .stderr_prefix
                     .extend_from_slice(&buffer[..count.min(remaining)]);
             }
-            capture.push(&buffer[..count])?;
+            capture.take(index, &buffer[..count])?;
         }
     })
 }
@@ -482,6 +516,7 @@ fn execute(
         tail: VecDeque::new(),
         stderr_prefix: Vec::new(),
         limit: limits.tail_bytes,
+        partial: [Vec::new(), Vec::new()],
     }));
     // Step setup can read certificate objects after the engine's boundary.
     // Reap those readers before the person's program starts.
@@ -590,9 +625,15 @@ fn execute(
                 .map_err(|e| error(format!("Cannot capture command output: {e}.")))?;
         }
     }
-    let capture = capture
+    let mut capture = capture
         .lock()
         .map_err(|_| error("Cannot read captured output. Retry the command."))?;
+    // A reader that is still open holds the start of a line. Keep it in the output.
+    for stream in 0..2 {
+        capture
+            .flush(stream)
+            .map_err(|e| error(format!("Cannot capture command output: {e}.")))?;
+    }
     let bytes: Vec<_> = capture.tail.iter().copied().collect();
     // Lossy decoding can expand a partial character; still honor the byte cap.
     let mut tail = String::from_utf8_lossy(&bytes).into_owned();
