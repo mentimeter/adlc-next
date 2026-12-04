@@ -21,6 +21,7 @@ fn context(step: &str) -> StepContext {
             vec!["tests/**".into()]
         },
         harness_owned: vec![],
+        scratchpad: None,
     }
 }
 
@@ -133,6 +134,7 @@ fn a_frozen_write_beside_these_forms_is_still_denied_in_a_broad_step() {
         may_write: vec!["**".into()],
         frozen: vec!["tests/a.rs".into()],
         harness_owned: vec![],
+        scratchpad: None,
     };
     for command in [
         "PATH=bin cp src/a.rs tests/a.rs",
