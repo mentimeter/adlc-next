@@ -26,7 +26,7 @@ mod signing;
 mod transfer;
 
 use crate::tools::Target;
-pub use folder::{could_form, line_folders};
+pub use folder::{code_parts, could_form, line_folders};
 use git::*;
 pub(crate) use lexer::*;
 pub(crate) use reads::*;

@@ -10518,26 +10518,44 @@ A leading `cd` is a `cd` before any other command of the line, joined by `&&`, `
 - When every later separator of the line is `&&` or `|`, a failed `cd` runs nothing more. The folder before the `cd`
   then drops out. Otherwise both folders count.
 
-After the leading `cd` commands, the rest of the line must not change the folder. The core reads every word, quoted
-text included, because another program can run a quoted word as code. It splits each word at blanks, shell operators
-and `=`, and removes quotes and backslashes. The core denies the line with "cannot prove the folder it runs in" when:
+After the leading `cd` commands, no command of the line may change the folder. The core denies the line with "cannot
+prove the folder it runs in" when:
 
 - the reader cannot read the line, such as a substitution, a backtick or parentheses;
-- a part is `cd`, `pushd` or `popd`;
-- a part is a folder option: a short option with `C`, such as `env -C` or `git -C`, a long option `--chdir`, `--cwd`,
-  `--directory`, `--git-dir`, `--prefix`, `--work-tree` or `--workdir`, or the `find` action `-execdir` or `-okdir`;
-- a part names `CDPATH`, `PWD`, `OLDPWD` or a Git variable that picks the repository, such as `GIT_DIR` or
-  `GIT_WORK_TREE`;
-- a part has an expansion, a glob or braces with a `,` or `..` that could form one of these words. An expansion such
-  as `$x` can form any word. Literal text around it must fit the word, so `$HOME/notes.md` cannot form `cd`.
+- a command runs `cd`, `chdir`, `pushd` or `popd`, also behind a wrapper such as `command`, `builtin`, `exec`, `env`,
+  `nohup`, `time` or `timeout`, or behind a keyword such as `if`, `then`, `do` or `!`;
+- a word is `autocd`, which makes a shell run `cd` for a bare folder name;
+- a word is a folder option: a short option with `C`, such as `env -C`, `git -C` or `npm -C`, a long option `--chdir`,
+  `--cwd`, `--dir`, `--directory`, `--git-dir`, `--prefix`, `--work-tree` or `--workdir`, or the `find` action
+  `-execdir` or `-okdir`. Programs that read `-C` as a count of context lines, such as `grep`, `rg` and `diff`, are
+  exempt;
+- a command sets `CDPATH`, `PWD`, `OLDPWD` or a Git variable that picks the repository, such as `GIT_DIR`, by an
+  assignment or a builtin such as `export`;
+- the program name, or a word of a program that is not exempt, has an expansion, a glob or braces with a `,` or `..`
+  that could form a folder word or option. An expansion such as `$x` can form any word. Literal text around it must
+  fit, so `$HOME/notes.md` cannot form `cd`. `$?`, `$#`, `$$`, `$!` and `$-` expand to digits or option letters, so
+  they form no such word;
+- a command is a **code runner**, and the code it runs names the `adlc-next` program or an agent verb, or could change
+  the folder by the rules above.
 
-Any other line runs in its effective folder. So the program word inside a quoted argument, such as a commit message, a
-pull request title, `echo` text or a search pattern, passes in the project's repository. A wrapper that keeps the
-folder, such as `timeout`, `npx`, `nohup`, `time`, `command` or an assignment, passes too.
+A code runner runs an argument as code or as a command line:
 
-Known limit: the core reads only the text of the line. A program can change its folder in a way that the line does not
-show. Two examples are a script file that runs `cd`, and text that a program decodes and passes to a shell. The rule
-gives no guarantee for these forms.
+- a shell, such as `sh`, `bash` or `zsh`, and `eval`, `source`, `.` and `alias`;
+- an interpreter with a code option, such as `python -c`, `perl -e`, `node -e` or `ruby -e`, and `awk`;
+- a command runner, such as `xargs`, `find`, `parallel`, `watch` or `cmake`;
+- a session or job starter, such as `tmux`, `screen`, `setsid`, `sudo`, `su` or `ssh`;
+- `git` with a word that runs a command: `-c`, `submodule foreach`, `bisect run`, `rebase --exec` or `-x`,
+  `filter-branch`, or an `alias.` setting.
+
+The core splits the code into parts at blanks, shell operators and `=`. It removes quotes, backslashes and line joins (a
+backslash before a line break). The words of any other program are data. So `cd`, `-C` or the program word inside a
+commit message, a pull request title, `echo` text or a search pattern passes in the project's repository. A wrapper
+that keeps the folder, such as `timeout`, `npx`, `nohup`, `time`, `command` or an assignment, passes too.
+
+This hook rule is an early second layer. The barrier is the command line check of a project verb, which reads where the
+verb runs and not the shell line. Known limit of this layer: it reads only the text of the line, so it cannot see a
+program that changes its folder in a way the line does not show. Two examples are a script file that runs `cd`, and
+text that a program decodes and passes to a shell. This layer gives no guarantee for these forms.
 
 The `claude-code.agent-verb-in-another-repository` and `claude-code.agent-verb-line-in-another-repository`
 [vectors](../conformance/vectors/adapter/claude-code.jsonl) pin this rule.

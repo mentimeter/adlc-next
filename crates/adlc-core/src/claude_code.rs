@@ -517,7 +517,10 @@ pub(crate) fn names_agent_verb(command: &str) -> Option<&'static str> {
     if let Some((verb, _)) = agent_command(command) {
         return Some(verb);
     }
-    let text: String = command
+    // A backslash before a line break joins the lines, also inside quoted code that a
+    // shell runs with `-c`.
+    let joined = command.replace("\\\n", "");
+    let text: String = joined
         .chars()
         .filter(|c| !matches!(c, '\'' | '"' | '+' | '\\'))
         .collect::<String>()
@@ -529,10 +532,14 @@ pub(crate) fn names_agent_verb(command: &str) -> Option<&'static str> {
         pipelines
             .iter()
             .filter(|pipeline| {
-                pipeline
-                    .iter()
-                    .flat_map(|(words, _)| words)
-                    .any(|word| program_words(&word.to_ascii_lowercase()))
+                pipeline.iter().flat_map(|(words, _)| words).any(|word| {
+                    let word: String = word
+                        .replace("\\\n", "")
+                        .chars()
+                        .filter(|c| !matches!(c, '+' | '\\'))
+                        .collect();
+                    program_words(&word.to_ascii_lowercase())
+                })
             })
             .all(|pipeline| inert_pipeline(pipeline))
     }) {
@@ -544,6 +551,26 @@ pub(crate) fn names_agent_verb(command: &str) -> Option<&'static str> {
         .copied()
         .find(|verb| words.contains(verb))
         .or_else(|| expanded_agent_verb(command))
+}
+
+/// Whether one part of a shell word, as [`adlc_paths::shell::code_parts`] splits it,
+/// names the `adlc-next` program or an agent verb, or could be formed into one by the
+/// rules of [`expanded_agent_verb`].
+pub(crate) fn names_verb_part(part: &str) -> bool {
+    let part = part.to_ascii_lowercase();
+    let name = part.rsplit(['/', '\\']).next().unwrap_or(&part);
+    let expanded = name.contains(['$', '*', '?', '[', '{']);
+    program_word(name)
+        || AGENT_VERBS.contains(&part.as_str())
+        || (expanded
+            && !adlc_paths::shell::could_form(name, "")
+            && PROGRAM_NAMES
+                .iter()
+                .any(|program| adlc_paths::shell::could_form(name, program)))
+        || (part.contains('$')
+            && AGENT_VERBS
+                .iter()
+                .any(|verb| adlc_paths::shell::could_form(&part, verb)))
 }
 
 /// The program names of [`program_word`], for [`expanded_agent_verb`].
@@ -564,17 +591,9 @@ const PROGRAM_NAMES: &[&str] = &[
 /// verb word, literal or formed. Words split at blanks and shell operators, with quotes
 /// and backslashes removed.
 fn expanded_agent_verb(command: &str) -> Option<&'static str> {
-    let parts: Vec<String> = command
-        .split(|c: char| {
-            c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>' | '`' | '=')
-        })
-        .map(|part| {
-            part.chars()
-                .filter(|c| !matches!(c, '\'' | '"' | '\\'))
-                .collect::<String>()
-                .to_ascii_lowercase()
-        })
-        .filter(|part| !part.is_empty())
+    let parts: Vec<String> = adlc_paths::shell::code_parts(command)
+        .into_iter()
+        .map(|part| part.to_ascii_lowercase())
         .collect();
     let expanded = |part: &str| part.contains(['$', '*', '?', '[', '{']);
     // Only the last path part names a program.
@@ -2804,6 +2823,8 @@ mod tests {
             ("adlc-next st$x", "start"),
             ("adlc-next $verb", "start"),
             ("${x}-next $verb", "start"),
+            ("adlc-ne\\\nxt start x", "start"),
+            ("sh -c 'adlc-ne\\\nxt st\\\nart x'", "start"),
         ] {
             assert_eq!(names_agent_verb(command), Some(verb), "{command}");
         }
@@ -2815,6 +2836,7 @@ mod tests {
             "cp ${src}-old.txt start.txt",
             "echo '{}' > .mcp.json",
             "ls * && adlc-next mcp",
+            "echo $? && npm start",
         ] {
             assert_eq!(names_agent_verb(command), None, "{command}");
         }

@@ -4,14 +4,16 @@
 use super::*;
 use std::path::{Component, Path, PathBuf};
 
-/// Words that change the shell's folder.
-const FOLDER_WORDS: &[&str] = &["cd", "pushd", "popd"];
+/// Words that change the shell's folder when they run as a command. `autocd` makes a
+/// shell run `cd` for a bare folder name.
+const FOLDER_WORDS: &[&str] = &["autocd", "cd", "chdir", "popd", "pushd"];
 
 /// Long options with which a program picks the folder that it, or a program it runs,
 /// works in. A word counts when it is the option or starts with the option and `=`.
 const FOLDER_OPTIONS: &[&str] = &[
     "--chdir",
     "--cwd",
+    "--dir",
     "--directory",
     "--git-dir",
     "--prefix",
@@ -38,8 +40,115 @@ const FOLDER_VARIABLES: &[&str] = &[
     "PWD",
 ];
 
+/// Programs that run an argument as code or as a command line: shells, interpreters with
+/// a code option, `awk`, command runners, and session or job starters. `eval`, `source`
+/// and `.` run code in the shell itself. `find` runs `-exec`, and `cmake -E chdir` runs a
+/// command in another folder.
+const CODE_RUNNERS: &[&str] = &[
+    ".",
+    "alias",
+    "ash",
+    "awk",
+    "bash",
+    "bun",
+    "busybox",
+    "chroot",
+    "cmake",
+    "csh",
+    "dash",
+    "deno",
+    "doas",
+    "eval",
+    "expect",
+    "find",
+    "fish",
+    "flock",
+    "gawk",
+    "ksh",
+    "lua",
+    "mawk",
+    "mksh",
+    "nawk",
+    "node",
+    "nodejs",
+    "nsenter",
+    "osascript",
+    "parallel",
+    "perl",
+    "php",
+    "powershell",
+    "pwsh",
+    "pypy",
+    "pypy3",
+    "python",
+    "python2",
+    "python3",
+    "rscript",
+    "ruby",
+    "runuser",
+    "screen",
+    "script",
+    "setsid",
+    "sh",
+    "source",
+    "ssh",
+    "su",
+    "sudo",
+    "tclsh",
+    "tcsh",
+    "tmux",
+    "unshare",
+    "watch",
+    "xargs",
+    "zsh",
+];
+
+/// `git` words that run a command: an inline config such as an alias, `submodule
+/// foreach`, `bisect run`, `rebase --exec` and `filter-branch`.
+const GIT_RUNNER_WORDS: &[&str] = &[
+    "--exec",
+    "-c",
+    "-x",
+    "exec",
+    "filter-branch",
+    "foreach",
+    "run",
+];
+
+/// Wrappers that run the next word as the program in the same folder, after their own
+/// options, numbers and assignments.
+const WRAPPERS: &[&str] = &[
+    "builtin", "chrt", "command", "env", "exec", "ionice", "nice", "nohup", "npx", "stdbuf",
+    "taskset", "time", "timeout",
+];
+
+/// Shell keywords that run the next word as a command.
+const KEYWORDS: &[&str] = &[
+    "!", "{", "do", "elif", "else", "if", "then", "until", "while",
+];
+
+/// Programs that read `-C` as a count of context lines or columns, not a folder.
+const CONTEXT_PROGRAMS: &[&str] = &[
+    "ag", "ack", "cat", "cut", "diff", "echo", "egrep", "fgrep", "gh", "grep", "head", "jq",
+    "less", "ls", "more", "printf", "rg", "sort", "tail", "uniq", "wc",
+];
+
+/// Builtins that set a variable named in their words.
+const VARIABLE_SETTERS: &[&str] = &[
+    "declare",
+    "export",
+    "local",
+    "mapfile",
+    "printf",
+    "read",
+    "readarray",
+    "readonly",
+    "typeset",
+];
+
 /// The folders that the commands of `command` may run in, when the shell starts in
-/// `workdir`.
+/// `workdir`. `names_verb` says whether a part of a word names the agent program or an
+/// agent verb, or could be formed into one.
 ///
 /// The folders are `workdir` and each folder of a leading `cd`. Leading `cd` commands
 /// come first in the line, each with one literal folder. A relative folder starts at the
@@ -47,17 +156,29 @@ const FOLDER_VARIABLES: &[&str] = &[
 /// nothing more, so the old folder drops out. Folders are read as the shell reads them by
 /// default: `..` removes the folder name before it.
 ///
-/// After the leading `cd` commands, no part of the line may change the folder. The reader
-/// looks into every word, quoted text included, because another program can run a quoted
-/// word as code. The error says why the folder cannot be proven:
+/// After the leading `cd` commands, no command may change the folder. The error says why
+/// the folder cannot be proven:
 /// - the reader cannot read the line, such as a substitution, a backtick or parentheses;
-/// - a part of a word is `cd`, `pushd` or `popd` ([`FOLDER_WORDS`]);
-/// - a part is a folder option: a short option with `C`, such as `env -C` or `git -C`, a
-///   long option of [`FOLDER_OPTIONS`], or a `find` action of [`FOLDER_ACTIONS`];
-/// - a part names a variable of [`FOLDER_VARIABLES`];
-/// - a part has an expansion, a glob or braces that could form one of these words
-///   ([`could_form`]).
-pub fn line_folders(command: &str, workdir: &Path) -> Result<Vec<PathBuf>, String> {
+/// - a command runs `cd`, `chdir`, `pushd` or `popd`, also behind a wrapper of
+///   [`WRAPPERS`] or a keyword of [`KEYWORDS`], or a word is `autocd` ([`FOLDER_WORDS`]);
+/// - outside [`CONTEXT_PROGRAMS`], a word is a folder option, or an expanded word could
+///   be one: a short option with `C`, such as `env -C` or `git -C`, a long option of
+///   [`FOLDER_OPTIONS`], or a `find` action of [`FOLDER_ACTIONS`];
+/// - a command sets a variable of [`FOLDER_VARIABLES`];
+/// - the program name has an expansion, a glob or braces that could form a folder word
+///   or a code runner ([`could_form`]);
+/// - a command is a code runner ([`CODE_RUNNERS`], or `git` with a word of
+///   [`GIT_RUNNER_WORDS`]), and the code it runs names the program or a verb, or could
+///   change the folder by the rules above. The reader splits that code into parts at
+///   blanks, shell operators and `=`, with quotes, backslashes and line joins removed.
+///
+/// The words of any other program are data. So `cd` or `-C` inside a commit message, a
+/// pull request title or a search pattern is plain text.
+pub fn line_folders(
+    command: &str,
+    workdir: &Path,
+    names_verb: impl Fn(&str) -> bool,
+) -> Result<Vec<PathBuf>, String> {
     if command.contains(['\0', '\r']) {
         return Err("the line has a control character".into());
     }
@@ -87,79 +208,196 @@ pub fn line_folders(command: &str, workdir: &Path) -> Result<Vec<PathBuf>, Strin
             continue;
         }
         leading = false;
-        for text in words
-            .iter()
-            .chain(cmd.redirects.iter().map(|(_, word)| word))
-            .map(|word| word.text.as_str())
-        {
-            if let Some(why) = folder_change(text) {
-                return Err(why);
-            }
+        if let Some(why) = command_folder_change(words, &names_verb) {
+            return Err(why);
         }
     }
     folders.dedup();
     Ok(folders)
 }
 
-/// Why `text`, read as a word or as code that another program runs, can change the
-/// folder. `None` when it cannot.
-fn folder_change(text: &str) -> Option<String> {
-    for part in code_parts(text) {
-        let dynamic = part.contains(['$', '*', '?', '[', '{']);
-        if FOLDER_WORDS.contains(&part.as_str())
-            || FOLDER_ACTIONS.contains(&part.as_str())
-            || short_folder_option(&part)
-            || FOLDER_OPTIONS.iter().any(|option| {
-                part.strip_prefix(option)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
-            })
-        {
-            return Some(format!("`{part}` can change the folder"));
-        }
-        if let Some(name) = FOLDER_VARIABLES.iter().find(|name| {
-            part.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .any(|word| word == **name)
-        }) {
+/// Why the command of `words` can change the folder of the line. `None` when it cannot.
+fn command_folder_change(words: &[Word], names_verb: &impl Fn(&str) -> bool) -> Option<String> {
+    let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
+    // A variable of the command or of a setter builtin.
+    let setter = program_at(words)
+        .is_some_and(|at| VARIABLE_SETTERS.contains(&base_name(&words[at].text).as_str()));
+    for word in words {
+        let name = word.text.split('=').next().unwrap_or_default();
+        if FOLDER_VARIABLES.contains(&name) && (word.assignment || setter) {
             return Some(format!("`{name}` can change the folder or the repository"));
         }
-        if dynamic
-            && FOLDER_WORDS
-                .iter()
-                .chain(FOLDER_ACTIONS)
-                .chain(FOLDER_OPTIONS)
-                .chain(FOLDER_VARIABLES)
-                .chain(&["-C"])
-                .any(|word| could_form(&part, word))
-        {
+        if word.text == "autocd" {
+            return Some("`autocd` makes the shell change the folder".into());
+        }
+    }
+    let at = program_at(words)?;
+    let program = &words[at];
+    let name = base_name(&program.text);
+    if FOLDER_WORDS.contains(&name.as_str()) {
+        return Some(format!("`{name}` changes the folder"));
+    }
+    if expanded(program)
+        && FOLDER_WORDS
+            .iter()
+            .chain(CODE_RUNNERS)
+            .chain(WRAPPERS)
+            .any(|word| could_form(&program.text, word))
+    {
+        return Some(format!(
+            "the program name `{}` is expanded by the shell and could change the folder",
+            program.text
+        ));
+    }
+    let args = &texts[at + 1..];
+    if !CONTEXT_PROGRAMS.contains(&name.as_str()) {
+        if let Some(option) = texts.iter().find(|text| folder_option(text)) {
+            return Some(format!("`{option}` can change the folder"));
+        }
+        // An expanded word could be a folder option.
+        if let Some(word) = words.iter().find(|word| {
+            expanded(word)
+                && FOLDER_OPTIONS
+                    .iter()
+                    .chain(FOLDER_ACTIONS)
+                    .chain(&["-C"])
+                    .any(|option| could_form(&word.text, option))
+        }) {
             return Some(format!(
-                "`{part}` is expanded by the shell and could change the folder"
+                "`{}` is expanded by the shell and could be a folder option",
+                word.text
             ));
+        }
+    }
+    let runner = CODE_RUNNERS.contains(&name.as_str())
+        || (name == "git" && args.iter().any(|text| GIT_RUNNER_WORDS.contains(text)))
+        || args.iter().any(|text| text.starts_with("alias."));
+    if !runner {
+        return None;
+    }
+    for text in args {
+        for part in code_parts(text) {
+            if names_verb(&part) {
+                return Some(format!(
+                    "`{name}` runs code that names `{part}`, and that code can choose its own folder"
+                ));
+            }
+            if let Some(why) = part_folder_change(&part) {
+                return Some(why);
+            }
         }
     }
     None
 }
 
-/// A short option word with `C`, such as `-C` or `-iC`: `env`, `git`, `make` and `tar`
-/// read it as a folder.
-fn short_folder_option(part: &str) -> bool {
-    part.strip_prefix('-')
-        .is_some_and(|flags| !flags.starts_with('-') && flags.contains('C'))
+/// The index of the program of `words`: the first word that is not an assignment, after
+/// the wrappers of [`WRAPPERS`] and their options, numbers and assignments.
+fn program_at(words: &[Word]) -> Option<usize> {
+    let mut at = words.iter().position(|word| !word.assignment)?;
+    loop {
+        let name = base_name(&words[at].text);
+        if KEYWORDS.contains(&name.as_str()) {
+            at += 1;
+            words.get(at)?;
+            continue;
+        }
+        if !WRAPPERS.contains(&name.as_str()) {
+            break;
+        }
+        at += 1;
+        while words.get(at).is_some_and(|word| {
+            word.assignment
+                || word.text.starts_with('-')
+                || word.text.contains('=')
+                || word
+                    .text
+                    .strip_suffix(['s', 'm', 'h', 'd'])
+                    .map_or(duration(&word.text), duration)
+        }) {
+            at += 1;
+        }
+        words.get(at)?;
+    }
+    Some(at)
+}
+
+/// Whether `text` is a number such as `60` or `1.5`, as `timeout` and `nice` take.
+fn duration(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_digit())
+        && text.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+}
+
+/// Why one part of code that another program runs can change the folder.
+fn part_folder_change(part: &str) -> Option<String> {
+    if FOLDER_WORDS.contains(&part) || folder_option(part) {
+        return Some(format!("`{part}` can change the folder"));
+    }
+    if FOLDER_VARIABLES.contains(&part) {
+        return Some(format!("`{part}` can change the folder or the repository"));
+    }
+    if part.contains(['$', '*', '?', '[', '{'])
+        && FOLDER_WORDS
+            .iter()
+            .chain(FOLDER_ACTIONS)
+            .chain(FOLDER_OPTIONS)
+            .chain(FOLDER_VARIABLES)
+            .chain(&["-C"])
+            .any(|word| could_form(part, word))
+    {
+        return Some(format!(
+            "`{part}` is expanded by the shell and could change the folder"
+        ));
+    }
+    None
+}
+
+/// Whether `text` is a folder option: a short option with `C`, a long option of
+/// [`FOLDER_OPTIONS`] alone or with `=`, or a `find` action of [`FOLDER_ACTIONS`].
+fn folder_option(text: &str) -> bool {
+    FOLDER_ACTIONS.contains(&text)
+        || text
+            .strip_prefix('-')
+            .is_some_and(|flags| !flags.starts_with('-') && flags.contains('C'))
+        || FOLDER_OPTIONS.iter().any(|option| {
+            text.strip_prefix(option)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+        })
+}
+
+/// Whether the shell expands part of `word`: a variable, a glob or braces.
+fn expanded(word: &Word) -> bool {
+    word.dollar || word.glob
+}
+
+/// The last path part of a program word, in lower case and without a Windows program
+/// extension.
+fn base_name(text: &str) -> String {
+    let name = text
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(text)
+        .to_ascii_lowercase();
+    match name.rsplit_once('.') {
+        Some((stem, "exe" | "cmd" | "bat" | "com")) if !stem.is_empty() => stem.to_string(),
+        _ => name,
+    }
 }
 
 /// The parts of `text` that a shell would read as words if another program ran `text`
-/// as code: split at blanks, shell operators and `=`, with quotes and backslashes
-/// removed.
-fn code_parts(text: &str) -> Vec<String> {
-    text.split(|c: char| {
-        c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>' | '`' | '=')
-    })
-    .map(|part| {
-        part.chars()
-            .filter(|c| !matches!(c, '\'' | '"' | '\\'))
-            .collect::<String>()
-    })
-    .filter(|part| !part.is_empty())
-    .collect()
+/// as code: split at blanks, shell operators and `=`, with line joins (a backslash before
+/// a line break), quotes and backslashes removed.
+pub fn code_parts(text: &str) -> Vec<String> {
+    text.replace("\\\n", "")
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>' | '`' | '=')
+        })
+        .map(|part| {
+            part.chars()
+                .filter(|c| !matches!(c, '\'' | '"' | '\\'))
+                .collect::<String>()
+        })
+        .filter(|part| !part.is_empty())
+        .collect()
 }
 
 /// Whether the shell could expand `pattern` to `target`. An expansion (`$NAME`,
@@ -178,6 +416,13 @@ pub fn could_form(pattern: &str, target: &str) -> bool {
             '$' => match chars.peek() {
                 Some('{') => Some('}'),
                 Some('(') => Some(')'),
+                // `$?`, `$#`, `$$`, `$!` and `$-` expand to digits or option letters, which
+                // form no word here. They stay as a character that matches nothing.
+                Some('?' | '#' | '$' | '!' | '-') => {
+                    chars.next();
+                    fragments.last_mut().expect("one fragment").push('\0');
+                    continue;
+                }
                 _ => {
                     while chars
                         .peek()
@@ -185,7 +430,7 @@ pub fn could_form(pattern: &str, target: &str) -> bool {
                     {
                         chars.next();
                     }
-                    if matches!(chars.peek(), Some('@' | '*' | '#' | '?' | '!' | '-')) {
+                    if matches!(chars.peek(), Some('@' | '*')) {
                         chars.next();
                     }
                     None
@@ -274,8 +519,13 @@ mod tests {
     use super::{could_form, line_folders};
     use std::path::{Path, PathBuf};
 
+    fn names_verb(part: &str) -> bool {
+        part.rsplit('/').next() == Some("adlc-next")
+            || ["start", "next", "done", "status"].contains(&part)
+    }
+
     fn folders(command: &str) -> Result<Vec<PathBuf>, String> {
-        line_folders(command, Path::new("/work/project/sub"))
+        line_folders(command, Path::new("/work/project/sub"), names_verb)
     }
 
     fn paths(list: &[&str]) -> Vec<PathBuf> {
@@ -306,6 +556,14 @@ mod tests {
             "cargo clippy -- -D warnings && adlc-next done",
             "cat \"$HOME/notes.md\" && adlc-next next",
             "find . -name '*.md' -exec cat {} ';' && adlc-next next",
+            "git commit -m 'cd into the folder, then run git -C there' -- a.md && adlc-next done",
+            "gh pr create --title 'cd and -C in a title' --body 'adlc-next start' && adlc-next next",
+            "echo 'cd /other && adlc-next start' > notes.txt && adlc-next next",
+            "rg -n -C 3 'cd /other' docs && adlc-next status",
+            "grep -rn 'chdir' src | head; adlc-next status",
+            "echo $? && adlc-next status",
+            "test $# -eq 0 && adlc-next status",
+            "echo $$ > pid.txt && adlc-next status",
         ] {
             assert_eq!(
                 folders(command),
@@ -379,6 +637,28 @@ mod tests {
             "{c,x}d /other; adlc-next start x",
             "sh -c '$0 /other; adlc-next start x' cd",
             "npx --prefix /other adlc-next start x",
+            "chdir /other && adlc-next start x",
+            "sh -c 'c\\\nd /other; adlc-next start x'",
+            "sh -c 'adlc-ne\\\nxt start x'",
+            "bash -O autocd -c '/other; adlc-next start x'",
+            "shopt -s autocd; /other; adlc-next start x",
+            "python3 -c 'import os; os.system(\"adlc-next start x\")'",
+            "perl -e 'system q(adlc-next start x)'",
+            "node -e 'require(\"child_process\").execSync(\"adlc-next start x\")'",
+            "ruby -e 'system %q(adlc-next start x)'",
+            "awk 'BEGIN { system(\"adlc-next start x\") }'",
+            "echo start | xargs adlc-next",
+            "tmux new-session -d 'adlc-next start x'",
+            "screen -dm adlc-next start x",
+            "nohup sh -c 'adlc-next start x' &",
+            "sudo -u me adlc-next start x",
+            "git submodule foreach 'adlc-next start x'",
+            "git -c alias.go='!adlc-next start x' go",
+            "git config alias.go '!adlc-next start x'",
+            "cmake -E chdir /other adlc-next start x",
+            "pnpm --dir /other exec adlc-next start x",
+            "npm -C /other exec adlc-next start x",
+            "git $opt /other status && adlc-next start x",
         ] {
             assert!(
                 folders(command).is_err(),
