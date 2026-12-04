@@ -3017,6 +3017,8 @@ it.
 - The core runs at most 4 syntax checks for one cache key.
 - When the copy still does not pass, or no switch holds a reported line, or the copy passes the check and still does
   not build, the switched build is not used. Then every mutant runs the classic path.
+- When no switch holds a reported line, `note` also holds the start of the check's output, without colour codes: at
+  most 40 lines and 4000 characters.
 
 **The baseline.** The tests must pass on the copy with the switch off, before the switched build decides any mutant.
 

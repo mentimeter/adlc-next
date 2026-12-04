@@ -182,10 +182,9 @@ fn numbers_of(records: &BTreeSet<(u64, String)>) -> BTreeSet<u64> {
     records.iter().map(|(number, _)| *number).collect()
 }
 
-/// The files and lines of the errors in the output of the syntax check. A line counts when
-/// `marker` follows `<file>:<line>:<column>`.
-pub(crate) fn error_lines(output: &str, marker: &str, copy: &Path) -> BTreeSet<(String, usize)> {
-    // A tool can colour its output. The colour codes are no part of the text.
+/// The text without colour codes. A tool can colour its output, and the codes are no part
+/// of the text.
+fn without_colour(output: &str) -> String {
     let mut plain = String::new();
     let mut chars = output.chars();
     while let Some(c) = chars.next() {
@@ -199,6 +198,26 @@ pub(crate) fn error_lines(output: &str, marker: &str, copy: &Path) -> BTreeSet<(
             plain.push(c);
         }
     }
+    plain
+}
+
+/// The start of a failed command's output for a note: at most 40 lines and 4000 characters.
+fn output_start(output: &str) -> String {
+    without_colour(output)
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .take(40)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .chars()
+        .take(4000)
+        .collect()
+}
+
+/// The files and lines of the errors in the output of the syntax check. A line counts when
+/// `marker` follows `<file>:<line>:<column>`.
+pub(crate) fn error_lines(output: &str, marker: &str, copy: &Path) -> BTreeSet<(String, usize)> {
+    let plain = without_colour(output);
     plain
         .lines()
         .filter_map(|line| {
@@ -720,7 +739,10 @@ fn stages(
                     if found.is_empty() {
                         unavailable(
                             record,
-                            "the switched copy does not pass the syntax check, and no switch is on a reported line.",
+                            format!(
+                                "the switched copy does not pass the syntax check, and no switch is on a reported line. The check printed:\n{}",
+                                output_start(&ran.tail)
+                            ),
                         );
                         return Ok(Stages::Done);
                     }

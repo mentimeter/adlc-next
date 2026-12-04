@@ -611,10 +611,9 @@ fn a_copy_that_still_does_not_build_runs_the_classic_way() {
     );
     assert_eq!(record["status"], "unavailable");
     assert!(
-        record["note"]
-            .as_str()
-            .unwrap()
-            .contains("no switch is on a reported line")
+        record["note"].as_str().unwrap().contains(
+            "no switch is on a reported line. The check printed:\nother.rs:2:9: error: bad"
+        )
     );
     assert!(record["dropped"].is_null());
     // A copy that passes the check and does not build is not used.
