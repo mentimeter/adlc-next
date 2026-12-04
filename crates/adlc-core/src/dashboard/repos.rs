@@ -80,6 +80,7 @@ pub fn add_at(path: &Path, common_dir: &Path) -> io::Result<()> {
         .write(true)
         .open(suffixed(path, ".lock"))?;
     lock_bounded(&lock)?;
+    let _lock = crate::file_lock::Held::new(lock);
     let mut repos = match read(path) {
         Ok(repos) => repos,
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {

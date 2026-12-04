@@ -381,7 +381,7 @@ pub(crate) fn ask(
 
 // Unlike archive_lock, a presence check must not recreate a missing lock file.
 // Use the same file lock and reject a replaced or linked file on Unix.
-fn lock_existing(dir: &Path) -> Result<fs::File, Refusal> {
+fn lock_existing(dir: &Path) -> Result<crate::file_lock::Held, Refusal> {
     let path = dir.join("state.lock");
     let mut options = OpenOptions::new();
     options.read(true).write(true);
@@ -391,7 +391,7 @@ fn lock_existing(dir: &Path) -> Result<fs::File, Refusal> {
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let file = options.open(&path).map_err(io_error)?;
-    let verify = || -> Result<(), Refusal> {
+    let verify = |file: &fs::File| -> Result<(), Refusal> {
         let opened = file.metadata().map_err(io_error)?;
         let current = fs::symlink_metadata(&path).map_err(io_error)?;
         if !opened.is_file() || !current.file_type().is_file() {
@@ -406,10 +406,11 @@ fn lock_existing(dir: &Path) -> Result<fs::File, Refusal> {
         }
         Ok(())
     };
-    verify()?;
+    verify(&file)?;
     file.lock().map_err(io_error)?;
-    verify()?;
-    Ok(file)
+    let held = crate::file_lock::Held::new(file);
+    verify(held.file())?;
+    Ok(held)
 }
 
 /// Check for a valid pending question without comparing its Git snapshot.

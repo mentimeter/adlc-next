@@ -81,7 +81,11 @@ fn open_private(path: &Path) -> std::io::Result<File> {
 pub(crate) fn probe(dir: &Path) -> Option<String> {
     let opened = open_private(&dir.join(lock_file()))
         .and_then(|file| match file.try_lock() {
-            Ok(()) | Err(std::fs::TryLockError::WouldBlock) => Ok(()),
+            Ok(()) => {
+                drop(crate::file_lock::Held::new(file));
+                Ok(())
+            }
+            Err(std::fs::TryLockError::WouldBlock) => Ok(()),
             Err(std::fs::TryLockError::Error(error)) => Err(error),
         })
         .and_then(|()| open_private(&dir.join(holder_file())).map(drop));
