@@ -6114,10 +6114,10 @@ mod tests {
     #[test]
     fn start_refuses_a_branch_inside_the_branch_mirror() {
         let top = temp_repo("mirror-branch-start");
-        git::git(&top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
-        let home = git::git(&top, &["symbolic-ref", "--short", "HEAD"]).unwrap();
+        crate::testutil::git(&top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
+        let home = crate::testutil::git(&top, &["symbolic-ref", "--short", "HEAD"]).unwrap();
         for branch in ["adlc/feature", "adlc"] {
-            git::git(&top, &["checkout", "-q", "-b", branch]).unwrap();
+            crate::testutil::git(&top, &["checkout", "-q", "-b", branch]).unwrap();
             let refused = ask(
                 &engine(&top),
                 "start",
@@ -6134,8 +6134,8 @@ mod tests {
                     .contains("refs/heads/adlc/*"),
                 "{refused}"
             );
-            git::git(&top, &["checkout", "-q", home.trim()]).unwrap();
-            git::git(&top, &["branch", "-q", "-D", branch]).unwrap();
+            crate::testutil::git(&top, &["checkout", "-q", home.trim()]).unwrap();
+            crate::testutil::git(&top, &["branch", "-q", "-D", branch]).unwrap();
         }
     }
 

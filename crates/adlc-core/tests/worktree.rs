@@ -615,6 +615,9 @@ fn a_failed_branch_move_attaches_the_session_checkout_again() {
 #[test]
 fn a_failed_claim_after_the_branch_moves_gives_the_branch_back() {
     use std::os::unix::fs::PermissionsExt;
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let f = Fixture::new("worktree-carry-claim");
     dirty_topic(&f);
     let before = state(&f.main);
@@ -659,6 +662,9 @@ fn a_failed_claim_after_the_branch_moves_gives_the_branch_back() {
 
 #[test]
 fn a_branch_named_like_a_file_moves_as_a_branch() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let f = Fixture::new("worktree-carry-file-name");
     git(&f.main, &["checkout", "--quiet", "-b", "README.md"]);
     std::fs::write(f.main.join("README.md"), "edited on the branch\n").unwrap();

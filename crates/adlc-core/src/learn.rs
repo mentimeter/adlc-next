@@ -955,7 +955,7 @@ mod tests {
     fn a_signed_default_branch_counts_only_runs_the_host_certifies() {
         let scratch = crate::testutil::temp_repo("learn-identity");
         let top = scratch.path.as_path();
-        let git = |args: &[&str]| crate::git::git(top, args).unwrap();
+        let git = |args: &[&str]| crate::testutil::git(top, args).unwrap();
         std::fs::write(top.join("README.md"), "Synthetic\n").unwrap();
         git(&["add", "-A"]);
         git(&["commit", "--quiet", "-m", "Base"]);
