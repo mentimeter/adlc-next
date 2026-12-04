@@ -198,8 +198,8 @@ fn lock_start_once(
 ) -> Result<Option<StartLock>, Refusal> {
     let lock = match open_start_lock(path) {
         Ok(lock) => lock,
-        // Another start removed the file while we opened it.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        // Another start removed or replaced the file while we opened it.
+        Err(error) if start_lock_gone(&error) => return Ok(None),
         Err(error) => return Err(state_io(path, &error)),
     };
     let held = |file| StartLock {
@@ -209,7 +209,7 @@ fn lock_start_once(
     match lock.try_lock() {
         Ok(()) => match verify_start_lock(&lock, path) {
             Ok(()) => Ok(Some(held(lock))),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) if start_lock_gone(&error) => Ok(None),
             Err(error) => Err(state_io(path, &error)),
         },
         Err(std::fs::TryLockError::WouldBlock) => {
@@ -229,7 +229,7 @@ fn lock_start_once(
             lock.lock().map_err(|error| state_io(path, &error))?;
             match verify_start_lock(&lock, path) {
                 Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) if start_lock_gone(&error) => return Ok(None),
                 Err(error) => return Err(state_io(path, &error)),
             }
             Ok(Some(held(lock)))
@@ -278,10 +278,32 @@ fn verify_start_lock(file: &std::fs::File, path: &Path) -> io::Result<()> {
     {
         use std::os::unix::fs::MetadataExt;
         if (opened.dev(), opened.ino()) != (current.dev(), current.ino()) {
-            return Err(io::Error::other("the start lock changed while opening"));
+            return Err(io::Error::other(StartLockReplaced));
         }
     }
     Ok(())
+}
+
+/// Another start removed the lock file and made a new one after this start
+/// opened it. The lock this start holds no longer guards anything.
+#[derive(Debug)]
+struct StartLockReplaced;
+
+impl std::fmt::Display for StartLockReplaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the start lock changed while opening")
+    }
+}
+
+impl std::error::Error for StartLockReplaced {}
+
+/// Whether the start lock file that this start opened is gone or replaced, so
+/// the start opens the lock again instead of refusing.
+fn start_lock_gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+        || error
+            .get_ref()
+            .is_some_and(|inner| inner.is::<StartLockReplaced>())
 }
 
 fn unrelated_existing_work() -> Refusal {
@@ -5814,6 +5836,27 @@ pub(crate) fn persist(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_start_lock_is_opened_again_not_refused() {
+        let dir = crate::testutil::temp_dir("start-lock-replaced");
+        let path = dir.join("start.lock");
+        let first = open_start_lock(&path).unwrap();
+        // Another start finishes and a third start makes a new lock file.
+        std::fs::remove_file(&path).unwrap();
+        let second = open_start_lock(&path).unwrap();
+        let error = verify_start_lock(&first, &path).unwrap_err();
+        assert!(start_lock_gone(&error), "{error}");
+        assert!(verify_start_lock(&second, &path).is_ok());
+        std::fs::remove_file(&path).unwrap();
+        let error = verify_start_lock(&second, &path).unwrap_err();
+        assert!(start_lock_gone(&error), "{error}");
+        // A lock that is not a regular file is still an error.
+        std::fs::create_dir(&path).unwrap();
+        let error = open_start_lock(&path).unwrap_err();
+        assert!(!start_lock_gone(&error), "{error}");
+    }
     use crate::steps::stubs;
     use crate::testutil::temp_repo;
     use serde_json::json;
