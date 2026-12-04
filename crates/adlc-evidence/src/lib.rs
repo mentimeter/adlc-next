@@ -111,3 +111,9 @@ pub fn timestamp() -> String {
 pub fn timestamp_at(seconds: u64) -> String {
     time::format_utc(seconds)
 }
+
+/// Seconds since the Unix epoch of a UTC time in the form `YYYY-MM-DDTHH:MM:SSZ`. Any other form,
+/// a field out of range and a time before 1970 give `None`.
+pub fn utc_seconds(text: &str) -> Option<u64> {
+    time::utc_seconds(text)
+}
