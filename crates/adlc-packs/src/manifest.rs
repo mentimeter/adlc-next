@@ -101,6 +101,19 @@ pub struct TestModules {
     pub attribute: String,
     /// Attribute text prefixes, without whitespace, that stop an item from being a test module.
     pub exclude_attributes: Vec<String>,
+    /// The grammar node kind of an attribute inside an item, such as `inner_attribute_item`.
+    pub inner_attribute_item: Option<String>,
+    /// Prefixes of the inner attributes, without whitespace, that can switch off what they
+    /// are in, such as `#![cfg`.
+    pub condition_attributes: Vec<String>,
+    /// The names that the assertions of a test use, such as `assert_eq`.
+    pub assertion_names: Vec<String>,
+    /// The grammar node kinds of an item that defines a name, such as `macro_definition`.
+    pub definition_items: Vec<String>,
+    /// The grammar node kind of an import, such as `use_declaration`.
+    pub import_item: Option<String>,
+    /// The token between the parts of an import path, such as `::`.
+    pub path_separator: Option<String>,
 }
 #[derive(Debug, Clone)]
 pub struct Pack {
@@ -496,6 +509,21 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                         .get("excludeAttributes")
                         .map(strings)
                         .unwrap_or_default(),
+                    inner_attribute_item: rule["innerAttributeItem"].as_str().map(String::from),
+                    condition_attributes: rule
+                        .get("conditionAttributes")
+                        .map(strings)
+                        .unwrap_or_default(),
+                    assertion_names: rule
+                        .get("assertionNames")
+                        .map(strings)
+                        .unwrap_or_default(),
+                    definition_items: rule
+                        .get("definitionItems")
+                        .map(strings)
+                        .unwrap_or_default(),
+                    import_item: rule["importItem"].as_str().map(String::from),
+                    path_separator: rule["pathSeparator"].as_str().map(String::from),
                 })
             })
             .transpose()?,

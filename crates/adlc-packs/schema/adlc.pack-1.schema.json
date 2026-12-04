@@ -18,7 +18,13 @@
         "item": { "type": "string", "minLength": 1 },
         "attributeItem": { "type": "string", "minLength": 1 },
         "attribute": { "type": "string", "minLength": 1 },
-        "excludeAttributes": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+        "excludeAttributes": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "innerAttributeItem": { "type": "string", "minLength": 1 },
+        "conditionAttributes": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "assertionNames": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "definitionItems": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "importItem": { "type": "string", "minLength": 1 },
+        "pathSeparator": { "type": "string", "minLength": 1 }
       }
     },
     "testFocusSkipMarkers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
