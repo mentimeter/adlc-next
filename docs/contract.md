@@ -2006,6 +2006,10 @@ After `test-first` or `base-proof`, frozen files stay unchanged. `base-proof` al
 Even without required tests, a passing `base-proof` statement is required before build or static checks. Skip
 preparation cannot replace it.
 
+The symlink check on frozen paths applies only in a run with `base-proof`. Such a run refuses a frozen path that is a
+symlink or has a symlinked parent. A run with `test-first` reads a frozen file through a symlink and compares the
+bytes that it reads.
+
 Mutation requires tests when either of these requires them:
 
 - the sealed ticket's `tests.required`,
@@ -14321,7 +14325,24 @@ adds a `file` attribute to each `testsuite`, with the path of the test file from
   "item": "mod_item",
   "attributeItem": "attribute_item",
   "attribute": "#[cfg(test)]",
-  "excludeAttributes": ["#[path"]
+  "excludeAttributes": ["#[path"],
+  "innerAttributeItem": "inner_attribute_item",
+  "conditionAttributes": ["#![cfg"],
+  "assertionNames": [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "panic",
+    "unreachable",
+    "todo",
+    "unimplemented"
+  ],
+  "definitionItems": ["macro_definition"],
+  "importItem": "use_declaration",
+  "pathSeparator": "::"
 }
 ```
 
@@ -14362,6 +14383,8 @@ Freezing a file with test modules:
 
 - The `frozen.json` entry keeps the whole-file `sha256` and adds `testModules`. This is the SHA-256 of the spans in file
   order. For each span, the hash input is its byte length in decimal, a `:` and then its bytes.
+- The digest also covers what can stop a test module from running or from checking
+  ([what is around a test module](#what-is-around-a-test-module)).
 - Later checks compare only `testModules`. So an edit outside the modules stays allowed, and the edit guard does not
   block the file. An edit inside a module refuses with `frozen-changed`.
 - When the file on disk cannot be parsed, the check compares the whole file with `sha256`. A refusal then says that the
@@ -14374,12 +14397,55 @@ The trade-off: the guard closes each file without a test module, but the core do
 at `test-first` when the change reaches it in another way. That change is not a test, and the test command must still
 fail at HEAD.
 
-The [test-module vectors](../conformance/vectors/packs/test-modules.jsonl) pin the spans, the digests and the
-`test-first` change rule. The pinning tests are `test_first_freezes_only_the_inline_test_module`,
-`a_frozen_module_file_that_cannot_be_parsed_is_frozen_whole`,
-`test_first_refuses_code_changes_outside_inline_test_modules` and
-`test_first_refuses_an_inline_module_file_that_cannot_be_parsed` in
+The [test-module vectors](../conformance/vectors/packs/test-modules.jsonl) pin the spans, the digests, the
+`test-first` change rule and what keeps or changes a frozen digest. The pinning tests are
+`test_first_freezes_only_the_inline_test_module`, `a_frozen_module_file_that_cannot_be_parsed_is_frozen_whole`,
+`test_first_refuses_code_changes_outside_inline_test_modules`,
+`test_first_refuses_an_inline_module_file_that_cannot_be_parsed`,
+`a_new_item_around_a_frozen_inline_test_module_is_refused` and
+`a_new_assertion_macro_beside_a_frozen_inline_test_module_is_refused` in
 [`steps.rs`](../crates/adlc-packs/tests/steps.rs).
+
+##### What is around a test module
+
+Code outside a test module can stop the module from running, or can make its assertions check nothing. So the
+`testModules` digest covers two more things. A file that has neither keeps the digest of its spans alone.
+
+**The items around a span.** For each span, the core lists each node between the root of the file and the test
+module, outermost first. The four optional `testModules` fields below name the grammar nodes. Each line ends with a
+newline:
+
+- For a node below the root: its node kind, a space and the text of its `name` field, if it has one.
+- For a node below the root: each `attributeItem` node right before it, in file order, with its whitespace removed.
+- For each node, the root included: each child of the `innerAttributeItem` kind whose text, with its whitespace
+  removed, starts with an entry of `conditionAttributes`. In Rust, these are `#![cfg(…)]` and `#![cfg_attr(…)]`.
+
+When a span has such lines, the hash input after the bytes of the span is `around `, the byte length of the lines in
+decimal, a `:` and then the lines. So a new item around a test module, a new name or attribute of such an item, and a
+new condition on the file each refuse with `frozen-changed`. Other code inside an item around the module stays open.
+
+**The assertion names.** `assertionNames` lists the names that the assertions of a test use. The core collects each
+of these names that the file defines or imports outside its spans:
+
+- A definition is a node of a `definitionItems` kind whose `name` field is an assertion name. In Rust, this is a
+  `macro_rules!` definition.
+- An import is a node of the `importItem` kind. It binds each token that is an assertion name, unless the
+  `pathSeparator` token follows that token. So `use std::panic::catch_unwind;` binds no assertion name, and
+  `use std::panic;` binds `panic`.
+
+When a file with a span has such names, the hash input after the last span is `shadows `, the byte length of the
+names in decimal, a `:` and then the names. The names are sorted, each one time, and each ends with a newline. So a
+new macro or import with the name of an assertion refuses with `frozen-changed`. A definition that the file had at
+the freeze stays allowed.
+
+The refusal names the items around each test module and the assertion names that the file has now. It tells the
+builder to undo each of these that is new since the freeze.
+
+Limits:
+
+- The core reads only the file with the test module. It does not see a condition on the `mod` line of that file in
+  another file, or an assertion name that another file defines and a glob import brings in.
+- The core does not expand macros. It does not see what an attribute macro on an item around the module does.
 
 #### Scoped test commands
 
