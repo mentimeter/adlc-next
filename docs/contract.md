@@ -6054,7 +6054,8 @@ Nonces:
 - A confirmation page consumes its nonce before it acts. A relayed confirmation uses no nonce.
 - Directory sync after consuming is best effort.
 - Without a match, the prompt or page signs nothing and confirms nothing.
-- Replies of CLI verbs other than `serve` never carry `forward`.
+- Replies of CLI verbs other than `serve` never carry `forward`. A `serve` reply for a run whose adapter reports
+  `nativeQuestion` never carries it either (§8, "The serve verb").
 
 Known limits:
 
@@ -10105,6 +10106,25 @@ requests could name any session. The denial says "`adlc-next mcp` is the MCP ser
 agent command." The `claude-code.mcp-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) and the
 `tool-before.mcp-server-verb*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
 
+#### The serve verb
+
+`adlc-next serve` is the request interface that a harness plugin, such as the OpenCode adapter, starts. It is not an
+agent command.
+
+- The guard denies an agent command that runs it, in the shell, in inline code or in the arguments of an unmapped
+  tool. From a tool call, its requests could name any session and reach owner ops, and its replies carry the
+  `forward` nonce. The denial says "`adlc-next serve` is the request interface that a harness plugin starts, not an
+  agent command."
+- A program other than `adlc-next` keeps its own `serve` verb, such as `npm run serve`.
+- A run whose adapter reports `nativeQuestion` has no plugin on serve. Through serve, the core refuses `approve` and a
+  relayed `confirm` for such a run with `serve-native-question`. A run state that the core cannot read counts as such
+  a run.
+- Serve sends such a run no `forward` nonce. It removes `approvalPrompt`, `approvalPage`, `confirmPrompt` and
+  `confirmPage` from the reply. The run is the one the reply names, or else the one that the session's pending
+  confirmation names.
+- The `tool-before.serve-verb*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) and
+  [serve_native_question.rs](../crates/adlc-core/tests/serve_native_question.rs) pin these rules.
+
 When `hook.mjs` cannot run the core, it applies the rule of "When the core cannot start":
 
 - It starts at the real path of `CLAUDE_PROJECT_DIR`, or of the current folder when that is unset.
@@ -10248,14 +10268,22 @@ guard reads its path-like values as write targets and judges them by the normal 
   case and without `_` and `-`. So `file_path`, `filepath` and `FILE-PATH` are the same key.
 - The guard reads path keys at any depth, in nested objects and arrays. Every nonempty string under a path key is a
   write target.
+- A `file:` URI names a path under any key. The guard matches the scheme without case, decodes `%XX` escapes and
+  drops a query or a fragment. `file:///C:/x` names `C:/x`. A URI whose host is not empty or `localhost`, or that the
+  guard cannot decode, denies the call.
 - Under any other key, a string is path-like when it is one line, is not a URL, and:
   - is an absolute path, a drive path such as `C:\`, or a home path that starts with `~`;
   - is `.` or `..`, or starts with `./` or `../`;
   - names a file or folder that exists in the repository, or a path whose parent folder below the root exists.
 - `content`, `contents`, `old_string` and `new_string` hold file text, not paths. The guard does not read them.
-- A command key is an argument name such as `command`, `cmd`, `script`, `code`, `program`, `exec`, `shell`, `argv`,
-  `args`, `run` or `bin` (`EXEC_KEYS` in [tools.rs](../crates/adlc-paths/src/tools.rs)). The guard compares names as
-  for path keys and reads them at any depth, also inside an object or a list under a content key.
+- A command key is a name in `COMMAND_KEYS` in [tools.rs](../crates/adlc-paths/src/tools.rs). The guard compares
+  names as for path keys and reads them at any depth, also inside an object or a list under a content key. The list
+  has three groups:
+  - commands and code, such as `command`, `cmd`, `script`, `code`, `program`, `exec`, `shell`, `run` and `bin`;
+  - argument lists: `args`, `argv`, `arguments`, `params` and `parameters`;
+  - input to a terminal or a running process: `input`, `stdin`, `keys`, `data`, `line` and `lines`. A tool that feeds
+    text to a terminal can run a command there, so such text is a command, not a read.
+- The signing check, this reading and the broad-step scan use the same list. The signing check also reads `text`.
 - The list of command keys is a heuristic. A tool can name its command with a key that is not on the list.
 - A string or an object key under a command key that is not empty or blank makes the call a command whose writes the
   guard cannot read. The guard never guesses that such a call only reads. Its path-like values pass the normal rules
@@ -10266,6 +10294,14 @@ guard reads its path-like values as write targets and judges them by the normal 
 - An unmapped tool writes nothing only when its arguments hold no path-like value and no command.
 - Arguments nested more than 8 levels deep, or with more than 1,024 strings, deny the call.
 - Tools on the read list of the map stay reads. The eval-folder check applies to every tool.
+- A tool name must match a mapped name exactly, without regard to letter case. A tool that only starts or ends like
+  a mapped tool is an unmapped tool. See "Language-server tools" and "Planning steps" for the page renderer.
+
+##### Language-server tools
+
+The harness's own language-server tools only read: `lsp`, `lsp_hover` and `lsp_diagnostics` (`LSP_TOOLS` in
+[tools.rs](../crates/adlc-paths/src/tools.rs)). Claude Code's `LSP` tool is `lsp`. Any other tool whose name starts
+with `lsp`, such as a tool of an MCP server, is an unmapped tool. The `tool-before.lsp-*` vectors pin this rule.
 
 #### Arithmetic in expansions
 
@@ -10446,7 +10482,7 @@ verb. Extra or dynamic arguments do not get this exception. The check also reads
   - The check reads a program and its argv in the same object together.
   - Command keys include `cmdline` and `run`. Program keys also include `bin`, `binary` and `exe`.
   - File-tool content is not command text.
-  - The adapter does not list LSP tool names. So `lsp*` keeps its read classification. It still gets the
+  - The language-server tools ("Language-server tools") keep their read classification. They still get the
     command-argument checks in every step, planning included.
 
 #### Eval mode
@@ -11143,9 +11179,12 @@ commit forms are the exception.
   The next action asks the agent to reply that the push waits for a later step of the run, and to end its turn.
 - The `tool-before.*-git-push-waits` vectors pin this rule.
 
-Tools whose names end in `openchamber_render` are read tools in every step.
+The page renderer is a read tool in every step. Its name is `openchamber_render`, alone or after one MCP namespace and
+`_`, such as `client_openchamber_render`, without regard to letter case. The namespace holds only letters, digits,
+`_` and `-`. A tool whose name only ends in `openchamber_render`, such as `xopenchamber_render`, is an unmapped tool.
 
-- Their arguments still pass the signing scan.
+- The renderer's arguments still pass the signing scan. So do the arguments of every tool whose name ends in
+  `openchamber_render`.
 - One exception: while `plan-approval` is open, the guard allows arguments that equal the core's current
   `approvalPage` exactly (§7.2). The core scanned that page's text when it built the page. Any change to the
   arguments gets the full scan again.
@@ -11655,7 +11694,7 @@ For the other broad-scan denials, the next action is "Run the commands separatel
 
 A broad step scans a tool call that the guard reads as an unknown command, when the tool is not the shell tool and
 the call has a command key. Examples are PowerShell, an opaque tool, and an unmapped tool such as an MCP tool. A
-command key is a name in `EXEC_KEYS` (see "How `tool-before` reads a call").
+command key is a name in `COMMAND_KEYS` (see "How `tool-before` reads a call").
 
 - Each value under a command key is one command. Its strings and object keys, at any depth, are joined with spaces.
   So an argv list such as `["rm","-rf",".git"]` is one command.
@@ -11710,6 +11749,9 @@ and the `claude-code-tools.powershell-broad-*` vectors in
 
 `.git` at the root and every path below it are frozen in every step. This does not make a broad step narrow. Git still
 writes there through its own commands.
+
+- No `mayWrite` pattern opens the folder, `**` and `.git/**` included. The denial says "No step writes inside the
+  `.git` folder." Vector `tool-before.git-dir-write-listed` pins this rule.
 
 - Runner words and broad-scan words that name a path there are denied.
 - An unquoted, unescaped glob in the root path segment that can match `.git` is denied. It need not exist on disk.

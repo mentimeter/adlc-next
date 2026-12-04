@@ -1,6 +1,6 @@
 import { observe, sessionTitles, undoReports } from "./undo.mjs";
 import { spawn } from "node:child_process"; import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs"; import { createHash } from
-  "node:crypto"; import {dirname,isAbsolute,join,resolve} from "node:path"; import {createInterface} from "node:readline"; export default { id: "adlc-next",
+  "node:crypto"; import {dirname,isAbsolute,join,resolve} from "node:path"; import {createInterface} from "node:readline"; const RENDER=/^(?:[a-z0-9_-]+_)?openchamber_render$/i; export default { id: "adlc-next",
   async setup(ctx) { const install = "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. It retries on a later call.";
   const recover = "adlc-next stopped or sent an invalid reply. Run adlc-next doctor or restart OpenCode. Call status before retrying start or "+
   "answer, and next before retrying done, approve or confirm.", miss=op=>(/^(start|answer)$/.test(op)?unsure:slow)(op), unsure=op=>"adlc-next missed "+
@@ -63,7 +63,7 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   p.on("close", () => { clearTimeout(t); try { resolve(JSON.parse(out)); } catch { resolve(null); } }); }); await ctx.tool.hook("execute.after", async e => {
   const dispatch=calls.get(callID(e))?.dispatch; finish(e); const {result,sessionID}=e, child=e.tool === "subagent" && (result?.output?.sessionID ??
   result?.metadata?.sessionID); if(dispatch && typeof child === "string" && child) void report(child,sessionID,dispatch,[]).catch(()=>{}); if(e.status !==
-  "completed" || !result || (e.tool !== "question" && !e.tool.toLowerCase().endsWith("openchamber_render"))) return; const r=await chat({...result.output,
+  "completed" || !result || (e.tool !== "question" && !RENDER.test(e.tool))) return; const r=await chat({...result.output,
   ...result,session:sessionID,tool:e.tool,input:e.input,nonces:[...nonces]}); if(r?.text) result.content=[...(e.tool==="question" ? [] : result.content ?? []),
   {type:"text",text:r.text}]; }); const titleWriter=sessionTitles(ctx,abort.signal), applyTitle=titleWriter.apply, undo=undoReports(ctx,ask,titleWriter);
   const capabilities = { toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true, questions: true, notifications:
@@ -84,7 +84,7 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   args.harness={modelProvider:providerID,modelNaming:"provider-prefix",agents:["general"],defaultAgent:"general"};let timer;try{const base=(await Promise.race([
   ctx.provider?.get({providerID}),new Promise(resolve=>{timer=setTimeout(resolve,2000)})]))?.settings?.baseURL;if(typeof base==="string"){const u=new URL(base);
   args.harness.modelBaseURL=u.origin+u.pathname}}catch{}finally{clearTimeout(timer)}}if(action==="start")args.capabilities={...capabilities,approvalPage:(await
-  ctx.tool.list().catch(()=>[])).some(t=>/openchamber_render$/i.test(t.id))};const settle=r=>{if((action==="start"||resume)&&r.ok===true){startedRun=r.run;
+  ctx.tool.list().catch(()=>[])).some(t=>RENDER.test(t.id))};const settle=r=>{if((action==="start"||resume)&&r.ok===true){startedRun=r.run;
   undo.started(sessionID,resume?{startMessage:true}:captured,r.run)}else if(r.refusal?.code==="judge-dispatch")undo.judging(sessionID,captured);
   if(action==="start"&&(r.ok===true||r.refusal?.code==="run-open")&&requests.get(sessionID)?.id===req?.id)requests.delete(sessionID)};
   const r=await ask(sessionID,action,{...args,...captured},undefined,settle);if(typeof r.forward==="string"){nonces.push(r.forward);
