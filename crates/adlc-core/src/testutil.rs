@@ -83,25 +83,4 @@ pub fn git(dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Makes `dir`, an existing folder, a git repository with no commit in it.
-pub fn init_repo(dir: &std::path::Path) {
-    let status = adlc_conformance::test_env::git()
-        .args(["init", "--quiet", "--initial-branch=master"])
-        .current_dir(dir)
-        .status()
-        .expect("git is needed for these tests");
-    assert!(status.success(), "git init failed in {}", dir.display());
-    for (key, value) in [
-        ("user.name", "Fixture"),
-        ("user.email", "fixture@example.test"),
-        ("commit.gpgsign", "false"),
-        ("core.autocrlf", "false"),
-    ] {
-        let status = adlc_conformance::test_env::git()
-            .args(["config", "--local", key, value])
-            .current_dir(dir)
-            .status()
-            .unwrap();
-        assert!(status.success(), "cannot set {key} in {}", dir.display());
-    }
-}
+pub use adlc_conformance::test_env::init_repo;
