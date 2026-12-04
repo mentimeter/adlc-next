@@ -1425,9 +1425,21 @@ impl Engine {
                 ));
             }
         };
+        // The harness's per-session notes folder, from its own hook input.
+        let scratchpad = match obj.get("scratchpad") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(folder)) => Some(folder.as_str()),
+            Some(_) => {
+                return Err(bad_request(
+                    "`scratchpad` must be a folder path.",
+                    "Pass the folder that the harness names as its scratchpad, or leave `scratchpad` out.",
+                ));
+            }
+        };
         let runs = StoreLookup::new(repo, &self.table, session, parent)
             .with_eval(self.eval.as_ref())
-            .with_harness(harness);
+            .with_harness(harness)
+            .with_scratchpad(scratchpad);
         if let Err(refusal) = runs.check_table_binding() {
             return Ok(
                 json!({"ok": true, "decision": "deny", "reason": refusal.message, "next": refusal.next}),
@@ -5381,6 +5393,7 @@ fn question_page(st: &RunState, repo: &Repo) -> Option<Value> {
         may_write: vec![],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     (adlc_paths::decide::decide(&context, "openchamber_render", &page)
         == adlc_paths::decide::Decision::Allow)

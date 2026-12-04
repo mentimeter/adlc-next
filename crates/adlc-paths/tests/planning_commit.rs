@@ -22,6 +22,7 @@ fn build_context(step: &str, root: &str) -> StepContext {
         may_write: may_write.into_iter().map(String::from).collect(),
         frozen: vec!["tests/old.rs".into(), "tests".into(), "".into()],
         harness_owned: vec![],
+        scratchpad: None,
     }
 }
 
@@ -172,6 +173,7 @@ fn windows_planning_commits_deny_unquoted_backslashes() {
             may_write: vec![".adlc/changes/T-x/**".into()],
             frozen: vec![".adlc/changes/T-x/ticket.json".into()],
             harness_owned: vec![],
+            scratchpad: None,
         };
         for command in [
             r"git add -- .adlc/changes/T-x/..\..\..\src",
@@ -199,6 +201,7 @@ fn planning_commits_accept_only_literal_scoped_forms() {
             may_write: vec![".adlc/changes/T-x/**".into()],
             frozen: vec![],
             harness_owned: vec![],
+            scratchpad: None,
         };
         for command in [
             "git add -- .adlc/changes/T-x",

@@ -376,6 +376,7 @@ fn signing_commands_are_denied_even_with_broad_writes() {
         may_write: vec!["**".into()],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     for command in [
         "adlc-next approve",
@@ -422,6 +423,7 @@ fn team_review_skip_is_terminal_only_and_marking_ready_is_step_scoped() {
         may_write: vec![".adlc/changes/**".into()],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     for command in [
         "adlc-next approve --without-team-review",
@@ -678,4 +680,48 @@ fn a_closed_run_state_that_does_not_load_does_not_block_other_work() {
     assert_eq!(reply["decision"], "allow", "{reply}");
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
     assert!(started["run"].is_string(), "{started}");
+}
+
+/// The guard uses the scratchpad only where it checks real places on disk.
+#[cfg(unix)]
+#[test]
+fn the_harness_scratchpad_takes_plain_notes_but_no_escapes() {
+    let mut model = Model::new("tool-before-scratchpad");
+    model.one(Call::send_with("start", json!({ "request": "Add a note" })));
+    let pad = std::env::temp_dir().join(format!(
+        "adlc-tool-before-scratchpad-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&pad).unwrap();
+    let pad = std::fs::canonicalize(pad).unwrap();
+    let mut write = |path: &str, scratchpad: Value| {
+        model.one(Call::send_with(
+            "tool-before",
+            json!({
+                "session": "s-1",
+                "tool": "write",
+                "args": { "filePath": path, "content": "x" },
+                "scratchpad": scratchpad,
+            }),
+        ))
+    };
+    let folder = pad.to_string_lossy().into_owned();
+    let notes = pad.join("notes.md").to_string_lossy().into_owned();
+    let reply = write(&notes, json!(folder));
+    assert_eq!(reply["decision"], "allow", "{reply}");
+    // Without the harness's folder, the same write is outside the repository.
+    let reply = write(&notes, Value::Null);
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    // A link out of the folder keeps the denial.
+    std::os::unix::fs::symlink(std::env::temp_dir(), pad.join("out")).unwrap();
+    let out = pad.join("out/notes.md").to_string_lossy().into_owned();
+    let reply = write(&out, json!(folder));
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    let reply = write(&notes, json!(7));
+    assert_eq!(reply["ok"], false, "{reply}");
+    std::fs::remove_dir_all(pad).unwrap();
 }

@@ -89,6 +89,12 @@ fn tool_before_or_hook_reply(input: &Value) -> Value {
                 object.remove("hook");
                 object.insert("request".into(), json!({"tool": tool, "args": args}));
             }
+            // The hook's own scratchpad field, as `pre-tool-use` sends it to the core.
+            if let Some(folder) = crate::claude_code::scratchpad(hook)
+                && let Some(context) = input["context"].as_object_mut()
+            {
+                context.insert("scratchpad".into(), json!(folder));
+            }
             tool_before_reply(&input)
         }
         Err((reason, next)) => {

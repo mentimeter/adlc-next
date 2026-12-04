@@ -31,6 +31,7 @@ fn plain_text_stop_denials_name_stopping_not_approval() {
         may_write: vec!["**".into()],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     let mut failures = Vec::new();
     for command in [
@@ -83,6 +84,7 @@ fn under_claude_code_a_core_update_denial_names_only_routes_that_exist() {
         may_write: vec!["**".into()],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     let mut failures = Vec::new();
     for (command, expected_reason) in [
@@ -142,6 +144,7 @@ fn every_agent_update_of_the_core_is_reserved_for_the_owner() {
         may_write: vec!["**".into()],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     let mut failures = Vec::new();
     for command in [
@@ -307,6 +310,7 @@ fn the_hidden_completion_verb_is_not_an_agent_verb() {
             may_write: vec!["**".into()],
             frozen: vec![],
             harness_owned: vec![],
+            scratchpad: None,
         };
         for command in [
             "adlc-next __complete answer ''",
@@ -338,6 +342,7 @@ fn the_mcp_server_verb_is_not_an_agent_verb() {
             may_write: vec!["**".into()],
             frozen: vec![],
             harness_owned: vec![],
+            scratchpad: None,
         };
         for command in [
             "adlc-next mcp",
@@ -369,6 +374,7 @@ fn planning_shell_requires_read_only_programs_in_every_command() {
             may_write: vec![".adlc/changes/T-x/**".into()],
             frozen: vec![],
             harness_owned: vec![],
+            scratchpad: None,
         };
         for command in [
             "pytest .adlc/changes/T-x/t.py",
@@ -424,6 +430,7 @@ fn planning_shell_requires_repository_root_workdir() {
             may_write: vec![".adlc/changes/T-x/**".into()],
             frozen: vec![],
             harness_owned: vec![],
+            scratchpad: None,
         };
         for workdir in [
             json!(".adlc/changes/T-x/sub"),
@@ -473,6 +480,7 @@ fn unreadable_signing_text_names_a_command_rewrite_not_person_approval() {
         may_write: vec!["**".into()],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     for command in [
         "rg 'commit-tree|update-ref' $(git ls-files)",
@@ -818,6 +826,7 @@ fn ctx(step: &str, may_write: &[&str], frozen: &[&str], owned: &[&str]) -> StepC
         may_write: list(may_write),
         frozen: list(frozen),
         harness_owned: list(owned),
+        scratchpad: None,
     }
 }
 
@@ -918,6 +927,7 @@ fn a_git_folder_write_is_outside_the_step_and_not_called_frozen() {
             ".git/adlc-next/**".into(),
         ],
         harness_owned: vec![],
+        scratchpad: None,
     };
     let (reason, next) = deny(decide(&ctx, "write", &write_to(".git/change.diff")));
     assert!(!reason.contains("frozen"), "{reason}");

@@ -34,6 +34,7 @@ fn context(scratch: &Scratch, broad: bool) -> StepContext {
             vec!["tests/unit/fee_test.rs".into()]
         },
         harness_owned: vec![],
+        scratchpad: None,
     }
 }
 

@@ -8359,6 +8359,7 @@ mod carry_tests {
             may_write: vec!["src/**".into()],
             frozen: vec![],
             harness_owned: vec![],
+            scratchpad: None,
         };
         let result = crate::decide::decide(
             &ctx,
@@ -8410,6 +8411,7 @@ mod carry_tests {
             may_write: vec!["src/**".into()],
             frozen: vec![],
             harness_owned: vec![],
+            scratchpad: None,
         };
         for command in ["git restore src/loop/file", "git checkout -- src/loop/file"] {
             let result =
@@ -8434,6 +8436,7 @@ mod carry_tests {
             may_write: vec!["*.rs".into()],
             frozen: vec![],
             harness_owned: vec![],
+            scratchpad: None,
         };
         let result = crate::decide::decide(
             &ctx,
@@ -8473,6 +8476,7 @@ mod carry_tests {
                 may_write: vec![may_write.into()],
                 frozen: vec![],
                 harness_owned: vec![],
+                scratchpad: None,
             };
             let result = crate::decide::decide(
                 &ctx,
@@ -8515,6 +8519,7 @@ mod carry_tests {
                 may_write: vec!["src/*.rs".into()],
                 frozen: vec![],
                 harness_owned: vec![],
+                scratchpad: None,
             };
             let result =
                 crate::decide::decide(&ctx, "bash", &serde_json::json!({"command": command}));
