@@ -346,6 +346,7 @@ pub fn remote_decision_reply(v: &Value) -> Value {
     let e = &v["expected"];
     let items = e.get("items").map(strings);
     let options = e.get("options").map(strings);
+    let signals = e.get("signals").map(strings);
     let expected = Expected {
         repository: e["repository"].as_str(),
         run: e["run"].as_str().unwrap_or_default(),
@@ -353,6 +354,7 @@ pub fn remote_decision_reply(v: &Value) -> Value {
         question: e["question"].as_str(),
         plan: e["plan"].as_str(),
         checks: e["checks"].as_str(),
+        signals: signals.as_deref(),
         commit: e["commit"].as_str(),
         round: e["round"].as_u64(),
         items: items.as_deref(),
