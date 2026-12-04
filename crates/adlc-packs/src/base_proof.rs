@@ -425,7 +425,7 @@ fn run_ab(
                         .join("output")
                         .join(step)
                         .join(format!("{a_id}.log"));
-                    let bytes = std::fs::read(path).ok()?;
+                    let bytes = command::read_regular(&path).ok()?;
                     let output = String::from_utf8_lossy(&bytes);
                     output
                         .split_inclusive('\n')
