@@ -222,17 +222,8 @@ pub(crate) fn sentence(dir: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::temp_repo;
+    use crate::testutil::{git, temp_repo};
     use adlc_evidence::{Statement, StepResult};
-
-    fn git(dir: &Path, args: &[&str]) {
-        let status = adlc_conformance::test_env::git()
-            .args(args)
-            .current_dir(dir)
-            .status()
-            .unwrap();
-        assert!(status.success(), "{args:?}");
-    }
 
     /// A synthetic 4x3 PNG of one color.
     fn png(rgb: [u8; 3]) -> Vec<u8> {
@@ -280,8 +271,8 @@ if [ -f "shots/retake-$ADLC_VISUAL_RETAKE/noise.png" ]; then cp "shots/retake-$A
             ],
         );
         write(&repo, base);
-        git(&repo, &["add", "-A"]);
-        git(&repo, &["commit", "--quiet", "-m", "Synthetic base"]);
+        git(&repo, &["add", "-A"]).unwrap();
+        git(&repo, &["commit", "--quiet", "-m", "Synthetic base"]).unwrap();
         let engine = crate::engine::Engine::new(repo.to_path_buf(), crate::steps::stubs());
         let reply = crate::testutil::serve_once(
             &engine,
@@ -293,8 +284,8 @@ if [ -f "shots/retake-$ADLC_VISUAL_RETAKE/noise.png" ]; then cp "shots/retake-$A
             &[("src/pages/Home.tsx", b"export const a = 1;\n".to_vec())],
         );
         write(&repo, head);
-        git(&repo, &["add", "-A"]);
-        git(&repo, &["commit", "--quiet", "-m", "Synthetic change"]);
+        git(&repo, &["add", "-A"]).unwrap();
+        git(&repo, &["commit", "--quiet", "-m", "Synthetic change"]).unwrap();
         (repo, run)
     }
 
@@ -404,7 +395,8 @@ if [ -f "shots/retake-$ADLC_VISUAL_RETAKE/noise.png" ]; then cp "shots/retake-$A
                 "origin",
                 "https://github.com/example/project.git",
             ],
-        );
+        )
+        .unwrap();
         let statements = record_for(&repo, &run);
         let st = visual(&statements);
         assert_eq!(st.predicate.result, StepResult::NeedsAttention);

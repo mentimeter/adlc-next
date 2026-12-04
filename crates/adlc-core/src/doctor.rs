@@ -427,6 +427,8 @@ fn dry_run_line(
 pub enum GitHubAccess {
     /// A token read the repository.
     Reads(String),
+    /// A token read the repository, and GitHub says the account cannot push to it.
+    ReadsWithoutPush(String),
     /// A token exists, but there is no GitHub repository to read.
     TokenOnly(&'static str),
     /// The GitHub API URL or repository setting is wrong. The text names the fix.
@@ -451,6 +453,9 @@ fn github_line(env: &impl Fn(&str) -> Option<String>, access: &GitHubAccess) -> 
     const TOKENS: &str = "no GH_TOKEN or GITHUB_TOKEN is set";
     match access {
         GitHubAccess::Reads(repository) => format!("gh-auth: ok (reads {repository})"),
+        GitHubAccess::ReadsWithoutPush(repository) => format!(
+            "gh-auth: warning: the token reads {repository}, but GitHub says it cannot push to it, so a run cannot push its branch or open its pull request. Fix: use a token with write access to {repository}, in GH_TOKEN or through gh auth login"
+        ),
         GitHubAccess::TokenOnly(why) => format!("gh-auth: ok (token found; {why})"),
         GitHubAccess::Invalid(message) => format!("gh-auth: missing: {message}"),
         GitHubAccess::NoGh => format!(
@@ -665,10 +670,11 @@ fn github_access(top: Option<&Path>) -> GitHubAccess {
     let path = format!("/repos/{repository}");
     // A stalled read keeps its own 30 s curl limit; doctor stops waiting sooner.
     std::thread::spawn(move || {
-        let _ = send.send(client.api_call("GET", &path, None).map(|_| ()));
+        let _ = send.send(client.api_call("GET", &path, None));
     });
     match receive.recv_timeout(GITHUB_READ_LIMIT) {
-        Ok(Ok(())) => GitHubAccess::Reads(repository),
+        Ok(Ok(answer)) if push_denied(&answer) => GitHubAccess::ReadsWithoutPush(repository),
+        Ok(Ok(_)) => GitHubAccess::Reads(repository),
         Ok(Err(error)) => {
             let status = error
                 .message
@@ -685,6 +691,76 @@ fn github_access(top: Option<&Path>) -> GitHubAccess {
         }
         Err(_) => GitHubAccess::Timeout { repository },
     }
+}
+
+/// Whether GitHub's answer to a repository read says that the account cannot push.
+///
+/// GitHub fills `permissions` for an authenticated read. Without the field, doctor cannot tell,
+/// so it does not warn.
+pub fn push_denied(answer: &serde_json::Value) -> bool {
+    answer
+        .get("permissions")
+        .and_then(|permissions| permissions.get("push"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(false)
+}
+
+/// Signing problems that `git-signing: ok` would hide. Each is a `git-signing: missing:` line.
+///
+/// `key` and `format` are git's `user.signingkey` and `gpg.format`. `exists` tells whether a file
+/// exists. `clone_programs` is the signer's own check of the clone's git config
+/// ([`adlc_evidence::signing_programs`]). Its refusal is the one that a signed write would give.
+pub fn signing_problems(
+    key: Option<&str>,
+    format: Option<&str>,
+    home: Option<&Path>,
+    exists: impl Fn(&Path) -> bool,
+    clone_programs: Option<&adlc_evidence::Error>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let key = key.map(str::trim).filter(|key| !key.is_empty());
+    let ssh = format.map(str::trim) == Some("ssh");
+    // A literal key (`key::` or a bare `ssh-` key) names no file.
+    if let Some(key) =
+        key.filter(|key| ssh && !key.starts_with("key::") && !key.starts_with("ssh-"))
+    {
+        let path = match (key.strip_prefix("~/"), home) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => PathBuf::from(key),
+        };
+        if !exists(&path) {
+            lines.push(format!(
+                "git-signing: missing: user.signingkey names the file {key}, which does not exist, so git cannot sign. Fix: git config user.signingkey <path of your SSH key file>, or create the key with ssh-keygen"
+            ));
+        }
+    }
+    if let Some(error) = clone_programs {
+        lines.push(format!(
+            "git-signing: missing: {} Fix: {}",
+            error.message, error.next
+        ));
+    }
+    lines
+}
+
+/// Put the signing problems in place of `git-signing: ok`, or after the `git-signing` line.
+pub fn with_signing_problems(mut lines: Vec<String>, problems: Vec<String>) -> Vec<String> {
+    if problems.is_empty() {
+        return lines;
+    }
+    match lines.iter().position(|line| line == "git-signing: ok") {
+        Some(at) => {
+            lines.splice(at..=at, problems);
+        }
+        None => {
+            let at = lines
+                .iter()
+                .position(|line| line.starts_with("git-signing:"))
+                .map_or(0, |at| at + 1);
+            lines.splice(at..at, problems);
+        }
+    }
+    lines
 }
 
 /// Outside a repository there is nothing to read and no clone to resolve a trusted
@@ -1611,11 +1687,24 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         Err(message) => writeln!(out, "curl: warning: {message}")?,
     }
     writeln!(out, "{}", git_line(git_version.as_deref()))?;
-    for line in prerequisite_checks(
+    let lines = prerequisite_checks(
         |name| std::env::var(name).ok(),
         prerequisite_command,
         &github,
-    ) {
+    );
+    let git_config = |name: &str| prerequisite_command("git", &["config", "--get", name]);
+    // The signer refuses a signing program from the clone's own config, so doctor asks it too.
+    let clone_programs = repo
+        .as_ref()
+        .and_then(|repo| adlc_evidence::signing_programs(&repo.top).err());
+    let problems = signing_problems(
+        git_config("user.signingkey").as_deref(),
+        git_config("gpg.format").as_deref(),
+        std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+        Path::exists,
+        clone_programs.as_ref(),
+    );
+    for line in with_signing_problems(lines, problems) {
         writeln!(out, "{line}")?;
     }
     if let Some(repo) = &repo {
@@ -1762,7 +1851,6 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         )?;
     }
     model_checks(out)?;
-    let git_config = |name: &str| prerequisite_command("git", &["config", "--get", name]);
     writeln!(
         out,
         "{}",
@@ -2177,15 +2265,7 @@ mod tests {
     fn shallow_line_reports_only_a_shallow_clone() {
         let scratch = crate::testutil::temp_dir("doctor-shallow");
         let top: &Path = &scratch;
-        let git = |args: &[&str]| {
-            let status = adlc_conformance::test_env::git()
-                .arg("-C")
-                .arg(top)
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(status.success(), "{args:?}");
-        };
+        let git = |args: &[&str]| crate::testutil::git(top, args).unwrap();
         git(&["init", "-q"]);
         assert_eq!(shallow_line(top), None);
         std::fs::write(top.join(".git/shallow"), "0".repeat(40) + "\n").unwrap();

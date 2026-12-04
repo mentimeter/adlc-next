@@ -94,7 +94,8 @@ fn contract_describes_runner_results_at_build() {
             "Yarn 2 and later, pnpm before 10, and Windows are not checked.",
             "**A frozen file with a marker.** In a frozen test file that holds a skip or focus marker, the core cannot tell which of its tests the marker covers.",
             "So a filter or a skip from outside the file can leave other tests of that file out, and their status passes.",
-            "Such a file passes also when none of its tests ran.",
+            "One test that passed is enough.",
+            "**A frozen file that skips each of its tests.** The reading of the text is lexical. Code in the arguments of a call that skips still runs when the runner loads the file",
             "A marker in a comment or in a string counts as a marker.",
             // A frozen file that leaves its own tests out.
             "\"skipMarkers\": [\".todo\"]",
@@ -108,6 +109,20 @@ fn contract_describes_runner_results_at_build() {
             "The core reads the file only when its bytes have the frozen digest. A file with other bytes holds no marker.",
             "so the change of a run cannot add a marker",
             "The rule is for the whole file. It does not name the tests that a marker covers.",
+            "The frozen file holds a skip marker, and none of its tests passed. One case passes: the frozen file skips each of its tests",
+            "It says that such a file still needs a test that passed, unless the frozen file skips each of its tests.",
+            "A file with a marker still needs a test that passed. A filter from outside the file can leave out every test of the file",
+            "each test of the file in the results is `skipped`, `pending` or `todo`, and the frozen text of the file skips each of its tests. The refusal names the file and the reason",
+            // Which frozen text skips each of its tests.
+            "The text skips each of its tests when each call of `describe`, `it`, `test`, `suite`, `xdescribe`, `xit`, `xtest`, `fdescribe` or `fit` skips, or sits inside the brackets of a call that skips.",
+            "A call skips when its name is `xdescribe`, `xit` or `xtest`. A call also skips when one of its member names before the first bracket is `skip` or `todo`",
+            "So a top-level `describe.skip` holds each test inside it, and a call after it is not inside.",
+            "`.only`, `.skipIf`, `.runIf`, `.each` and a bracket member such as `describe['skip']` do not skip.",
+            "Strings, comments, member names after a `.` and the names in an `import` declaration are no calls. Any other use of such a name counts as a call, also an alias or a key.",
+            "The reading is lexical, and it errs toward a refusal.",
+            "a `/` outside a comment, because the core cannot tell a regular expression from a division;",
+            "a template literal with `${`;",
+            "../crates/adlc-packs/src/whole_skip.rs",
             "A failed test refuses. Another status, such as `disabled`, refuses. In a frozen file without a marker, each test that did not run refuses.",
             "**A test file of another runner.** `build` refuses a frozen `.test.` or `.spec.` file that the runner of a covering command never runs",
             "`.adlc/config.json` and the script text are frozen, so the change of a run cannot do either.",
@@ -123,6 +138,8 @@ fn contract_describes_runner_results_at_build() {
         "build_refuses_a_frozen_test_that_the_runner_reports_as_skipped",
         "build_allows_a_not_run_test_in_a_frozen_file_that_holds_a_skip_marker",
         "build_refuses_what_a_skip_marker_in_the_frozen_file_does_not_allow",
+        "build_allows_a_frozen_file_that_skips_each_of_its_tests",
+        "build_refuses_a_marked_frozen_file_in_which_no_test_passed",
         "a_skip_marker_that_the_change_adds_to_a_frozen_file_allows_nothing",
         "build_keeps_its_reporter_arguments_when_the_runner_config_sets_a_reporter",
         "build_refuses_a_missing_results_file_of_the_runner",
@@ -283,6 +300,7 @@ fn runner_results_vectors_cover_each_refusal_and_a_pass() {
         "The results are not JSON",
         "no `testResults` list",
         "not a path inside the repository",
+        "no test of this file passed, and the frozen file does not skip each of its tests",
     ] {
         assert!(
             reasons.iter().any(|found| found.contains(reason)),
@@ -344,4 +362,46 @@ fn runner_results_vectors_cover_each_refusal_and_a_pass() {
         count("refuse", true) >= 2,
         "keep the vectors that refuse in a marked file"
     );
+    // Both sides of the rule for a marked file in which no test passed: it passes only when
+    // its frozen text skips each of its tests.
+    let none_passed = |case: &&vectors::Case| {
+        marked(case)
+            && case.value["results"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line.as_str()?).ok())
+                .all(|results| {
+                    results["testResults"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .flat_map(|file| file["assertionResults"].as_array().into_iter().flatten())
+                        .all(|test| test["status"] != "passed")
+                })
+    };
+    let none_passed_count = |expect: &str| {
+        cases
+            .iter()
+            .filter(|case| case.value["expect"] == expect)
+            .filter(not_run)
+            .filter(none_passed)
+            .count()
+    };
+    assert!(
+        none_passed_count("pass") >= 2,
+        "add vectors in which a marked file that skips each of its tests passes with no test that passed"
+    );
+    assert!(
+        none_passed_count("refuse") >= 3,
+        "add vectors in which a marked file with no test that passed refuses"
+    );
+    // A marked vector gives the frozen text of its file.
+    for case in cases.iter().filter(marked) {
+        assert!(
+            case.value.get("texts").is_some(),
+            "{}: give the frozen text of the marked file",
+            case.at()
+        );
+    }
 }

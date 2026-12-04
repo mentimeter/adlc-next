@@ -175,6 +175,9 @@ struct Capture {
     /// of their line. The log and the tail get whole lines, so that the bytes of one
     /// stream never stand inside a line of the other.
     partial: [Vec<u8>; 2],
+    /// The stream whose last pushed bytes did not end their line. A push of the other
+    /// stream ends that line first.
+    open: Option<usize>,
     /// What the run watches for in its standard output, and what it saw.
     watch: Option<Watch>,
     watched: Watched,
@@ -222,7 +225,7 @@ impl Capture {
                 }
             }
         }
-        self.push(&lines)
+        self.push(stream, &lines)
     }
     /// Push the bytes of one stream that still wait for the end of their line.
     fn flush(&mut self, stream: usize) -> std::io::Result<()> {
@@ -230,9 +233,16 @@ impl Capture {
         if rest.is_empty() {
             return Ok(());
         }
-        self.push(&rest)
+        self.push(stream, &rest)
     }
-    fn push(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+    fn push(&mut self, stream: usize, bytes: &[u8]) -> std::io::Result<()> {
+        if self.open.is_some_and(|open| open != stream) {
+            self.append(b"\n")?;
+        }
+        self.open = (!bytes.ends_with(b"\n")).then_some(stream);
+        self.append(bytes)
+    }
+    fn append(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         let count = bytes.len().min(LOG_BYTES.saturating_sub(self.written));
         if let Some(file) = &mut self.log {
             file.write_all(&bytes[..count])?;
@@ -607,6 +617,7 @@ fn execute(
         stderr_prefix: Vec::new(),
         limit: limits.tail_bytes,
         partial: [Vec::new(), Vec::new()],
+        open: None,
         watch: WATCH.with(|watch| watch.borrow().clone()),
         watched: Watched::default(),
     }));
@@ -817,6 +828,40 @@ mod cargo_program_tests {
         assert!(is_cargo_command("CARGO test"));
         #[cfg(not(any(windows, target_os = "macos")))]
         assert!(!is_cargo_command("CARGO test"));
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_that_ends_mid_line_never_joins_a_line_of_the_other_stream() {
+        // The order of the flaky run: the standard output closes on a part without a line
+        // end before the standard error finishes its line.
+        let mut capture = Capture {
+            log: None,
+            written: 0,
+            tail: VecDeque::new(),
+            stderr_prefix: Vec::new(),
+            limit: 1024,
+            partial: [Vec::new(), Vec::new()],
+            open: None,
+            watch: None,
+            watched: Watched::default(),
+        };
+        capture.take(1, b"     Running").unwrap();
+        capture.take(0, b"test one ... ok\n").unwrap();
+        capture.take(0, b"no line end").unwrap();
+        capture.flush(0).unwrap();
+        capture.take(1, b" tests/one.rs\n").unwrap();
+        capture.take(1, b"more").unwrap();
+        capture.flush(1).unwrap();
+        let tail: Vec<u8> = capture.tail.into_iter().collect();
+        assert_eq!(
+            String::from_utf8(tail).unwrap(),
+            "test one ... ok\nno line end\n     Running tests/one.rs\nmore"
+        );
     }
 }
 

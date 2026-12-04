@@ -1,0 +1,692 @@
+//! Git global options, nested repositories, `git rm` and `git restore` operands.
+
+use super::*;
+
+/// Strip only global options whose effects the path guard can account for.
+/// Git applies each -C to the preceding directory; it does not change the
+/// shell's directory or the base used for redirects and later commands.
+pub(super) fn git_global_options(
+    words: &[Word],
+    before: &Directories,
+    root: Option<&str>,
+    validate_root: bool,
+    separate: bool,
+) -> Result<(Vec<Word>, Directories, bool), ReadError> {
+    let mut folders = before.clone();
+    let mut changed_folders = Vec::new();
+    let mut ambiguous_folder = false;
+    let mut i = 1;
+    while let Some(word) = words.get(i) {
+        let text = word
+            .literal()
+            .map_err(|why| ReadError::Unknown(format!("cannot read git global option: {why}")))?;
+        if !text.starts_with('-') {
+            break;
+        }
+        // `git --version` as the last word prints the version, as `git version` does.
+        if text == "--version" && i + 1 == words.len() {
+            break;
+        }
+        if matches!(text, "-P" | "--no-pager" | "--no-optional-locks") {
+            i += 1;
+            continue;
+        }
+        if text == "-c" {
+            let setting = words.get(i + 1).filter(|value| !value.ansi_escape);
+            match setting.map(Word::literal) {
+                Some(Ok(setting)) if display_git_config(setting) => {
+                    i += 2;
+                    continue;
+                }
+                Some(Ok(setting)) => {
+                    let key = setting.split_once('=').map_or(setting, |(key, _)| key);
+                    return Err(ReadError::Unknown(format!(
+                        "git -c `{key}` is not a display key such as `color.ui`; omit it"
+                    )));
+                }
+                _ => {
+                    return Err(ReadError::Unknown(
+                        "git -c needs a literal display key such as `color.ui=never`".into(),
+                    ));
+                }
+            }
+        }
+        let (dir, consumed) = if text == "-C" {
+            let value = words
+                .get(i + 1)
+                .ok_or_else(|| ReadError::Unknown("git -C needs a literal folder".into()))?;
+            if value.ansi_escape {
+                return Err(ReadError::Unknown(
+                    "git -C has an encoded folder; write it literally".into(),
+                ));
+            }
+            (
+                value.literal().map_err(|why| {
+                    ReadError::Unknown(format!("cannot read git -C folder: {why}"))
+                })?,
+                2,
+            )
+        } else {
+            return Err(ReadError::Unknown(format!(
+                "unsupported git global option `{text}`; omit it"
+            )));
+        };
+        // A leading separator without a drive is rooted on the current Windows
+        // drive or share, not relative to the previous -C folder.
+        ambiguous_folder |= root.is_some_and(|root| has_drive(root) || root.starts_with("\\\\"))
+            && dir.starts_with(['/', '\\']);
+        let mut next = Vec::new();
+        for cwd in &folders {
+            union(&mut next, &[join_folder(cwd, dir)]);
+        }
+        changed_folders.extend(next.iter().cloned());
+        folders = next;
+        i += consumed;
+    }
+    if validate_root && ambiguous_folder {
+        return Err(ReadError::Directory(
+            "git -C has a Windows-rooted folder; use a drive-qualified or relative path".into(),
+        ));
+    }
+    // Reads have no known worktree writes. For known writers, validate every
+    // -C transition, including directories subsequently replaced by an absolute -C.
+    if validate_root
+        && words
+            .get(i)
+            .is_some_and(|word| matches!(word.text.as_str(), "rm" | "mv" | "restore" | "checkout"))
+        && let Some(root) = root
+    {
+        for cwd in &changed_folders {
+            if separate && separate_repository(root, cwd.as_deref()) {
+                continue;
+            }
+            let paths = crate::resolve::resolve(root, cwd.as_deref(), ".").map_err(|_| {
+                ReadError::Directory("git -C folder is not known to be inside the worktree".into())
+            })?;
+            if paths.text.iter().chain(&paths.written).any(|path| {
+                path.split('/')
+                    .next()
+                    .is_some_and(|part| part.eq_ignore_ascii_case(".git"))
+            }) {
+                return Err(ReadError::Directory(
+                    "git -C cannot use the repository's .git folder".into(),
+                ));
+            }
+            check_git_folder(root, cwd.as_deref())?;
+        }
+    }
+    let mut parsed = vec![words[0].clone()];
+    parsed.extend_from_slice(&words[i..]);
+    Ok((parsed, folders, ambiguous_folder))
+}
+
+/// True when the folder is the top of a separate repository outside the worktree, and
+/// git there can only write below that folder. The proof reads the repository without
+/// running git and fails closed:
+///
+/// - the folder exists, and neither it nor the worktree contains the other;
+/// - its `.git` is a real folder that git accepts as a repository, so git does not
+///   search the parent folders;
+/// - it is not a linked worktree, and its config sets only keys on a short list. So
+///   `core.worktree`, includes, filters, hooks paths and `extensions.worktreeConfig`
+///   are refused;
+/// - its hooks folder holds only `*.sample` files.
+///
+/// Global and system config cannot move the worktree. They belong to the person.
+pub(super) fn separate_repository(root: &str, cwd: Option<&str>) -> bool {
+    use std::path::Path;
+    let Ok(root) = Path::new(root).canonicalize() else {
+        return false;
+    };
+    let Ok(dir) = root.join(cwd.unwrap_or(".")).canonicalize() else {
+        return false;
+    };
+    if dir.starts_with(&root) || root.starts_with(&dir) {
+        return false;
+    }
+    let git = dir.join(".git");
+    let real_dir = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+    if !real_dir(&git) || !git.join("objects").is_dir() || !git.join("refs").is_dir() {
+        return false;
+    }
+    for name in ["commondir", "gitdir", "config.worktree"] {
+        if !matches!(std::fs::symlink_metadata(git.join(name)), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        {
+            return false;
+        }
+    }
+    let head = std::fs::symlink_metadata(git.join("HEAD"))
+        .is_ok_and(|meta| meta.is_file())
+        .then(|| std::fs::read_to_string(git.join("HEAD")).ok())
+        .flatten();
+    if !head.is_some_and(|head| valid_head(head.trim_end())) {
+        return false;
+    }
+    let config = git.join("config");
+    if !std::fs::symlink_metadata(&config)
+        .is_ok_and(|meta| meta.is_file() && meta.len() <= 64 * 1024)
+    {
+        return false;
+    }
+    if !std::fs::read_to_string(&config).is_ok_and(|text| plain_repository_config(&text)) {
+        return false;
+    }
+    match std::fs::read_dir(git.join("hooks")) {
+        Ok(entries) => entries.into_iter().all(|entry| {
+            entry.is_ok_and(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.ends_with(".sample"))
+            })
+        }),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound && !git.join("hooks").exists(),
+    }
+}
+
+pub(super) fn valid_head(head: &str) -> bool {
+    head.strip_prefix("ref: refs/").is_some_and(|name| {
+        !name.is_empty() && !name.contains("..") && name.bytes().all(|b| b > b' ' && b != 0x7f)
+    }) || (matches!(head.len(), 40 | 64) && head.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// True when every line of a repository config is blank, a comment, a section header
+/// or a key on the list below. These keys run no program and do not move the worktree.
+pub(super) fn plain_repository_config(text: &str) -> bool {
+    const KEYS: &[(&str, &[&str])] = &[
+        (
+            "core",
+            &[
+                "repositoryformatversion",
+                "filemode",
+                "bare",
+                "logallrefupdates",
+                "ignorecase",
+                "precomposeunicode",
+                "symlinks",
+                "autocrlf",
+                "eol",
+                "safecrlf",
+            ],
+        ),
+        ("remote", &["url", "pushurl", "fetch", "tagopt"]),
+        ("branch", &["remote", "merge", "rebase"]),
+        ("user", &["name", "email"]),
+        ("commit", &["gpgsign"]),
+        ("tag", &["gpgsign"]),
+        ("extensions", &["objectformat"]),
+        ("init", &["defaultbranch"]),
+    ];
+    let mut section: Option<String> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            continue;
+        }
+        // A continued value could hide the next line from this reading.
+        if line.ends_with('\\') {
+            return false;
+        }
+        if let Some(header) = line.strip_prefix('[') {
+            let Some(header) = header.strip_suffix(']') else {
+                return false;
+            };
+            // Only `[name]` and `[name "subsection"]`; no dotted or nested forms.
+            let (name, sub) = match header.split_once(' ') {
+                Some((name, sub)) => (name, Some(sub)),
+                None => (header, None),
+            };
+            let name = name.to_ascii_lowercase();
+            let has_sub = matches!(name.as_str(), "remote" | "branch");
+            let sub_ok = sub.is_some_and(|sub| {
+                sub.len() >= 2
+                    && sub.starts_with('"')
+                    && sub.ends_with('"')
+                    && !sub[1..sub.len() - 1].contains(['"', '\\'])
+            });
+            if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                || has_sub != sub_ok
+                || (!has_sub && sub.is_some())
+            {
+                return false;
+            }
+            section = Some(name);
+            continue;
+        }
+        let key = line
+            .split(['=', ' ', '\t'])
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let allowed = section.as_deref().is_some_and(|section| {
+            KEYS.iter()
+                .any(|(name, keys)| *name == section && keys.contains(&key.as_str()))
+        });
+        if !allowed {
+            return false;
+        }
+    }
+    true
+}
+
+// A nested repository can select a different worktree or executable config.
+// Do not run git there based on path checks for the enclosing repository.
+pub(super) fn check_git_folder(root: &str, cwd: Option<&str>) -> Result<(), ReadError> {
+    use std::path::Path;
+    let root = Path::new(root);
+    if !root.is_dir() {
+        return Ok(());
+    }
+    let unknown = || {
+        ReadError::Directory(
+            "cannot inspect the git -C folder; use an existing folder in this worktree".into(),
+        )
+    };
+    let root = root.canonicalize().map_err(|_| unknown())?;
+    let dir = root
+        .join(cwd.unwrap_or("."))
+        .canonicalize()
+        .map_err(|_| unknown())?;
+    if !dir.starts_with(&root) {
+        return Err(unknown());
+    }
+    for ancestor in dir.ancestors().take_while(|dir| *dir != root) {
+        match std::fs::symlink_metadata(ancestor.join(".git")) {
+            Ok(_) => {
+                return Err(ReadError::Directory(
+                    "git -C enters a nested repository; run git from the intended worktree".into(),
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(unknown()),
+        }
+        if ancestor.join("HEAD").is_file()
+            && ancestor.join("objects").is_dir()
+            && ancestor.join("refs").is_dir()
+        {
+            return Err(ReadError::Directory(
+                "git -C enters a bare repository; run git from the intended worktree".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `args`, the words after `git` and its global options, are exactly the
+/// literal `--version`. It prints the version and reads no repository.
+pub(super) fn git_version(args: &[Word]) -> bool {
+    matches!(args, [only] if only.plain && only.text == "--version")
+}
+
+/// `git rm|mv|checkout|restore` write their path arguments; a few commands
+/// only read.
+pub(super) fn git(args: &[Word]) -> Result<Vec<String>, String> {
+    let Some(subcommand) = args.first() else {
+        return Err("git with no command".into());
+    };
+    if subcommand.text.starts_with('-') && !git_version(args) {
+        return Err("git with an option before its command".into());
+    }
+    let rest = &args[1..];
+    let sub = subcommand.text.as_str();
+    if git_version(args) {
+        return Ok(Vec::new());
+    }
+    if GIT_READ_ONLY.contains(&sub) {
+        // `--output=<file>` writes a file, and a git that reads short forms reads
+        // `--out` the same way. A longer name, such as `--output-indicator-new`, is
+        // a display option.
+        if rest.iter().any(|a| {
+            a.text.strip_prefix("--").is_some_and(|long| {
+                spells_long_option(
+                    long.split_once('=').map_or(long, |(key, _)| key),
+                    &["output"],
+                )
+            })
+        }) {
+            return Err(format!("git {sub} with an output file"));
+        }
+        // `git grep -O<program>` runs the program. Git reads the long name by any
+        // unique prefix.
+        if sub == "grep"
+            && rest.iter().take_while(|a| a.text != "--").any(|a| {
+                // The option may sit in a cluster of short options, such as `-nO`.
+                (a.text.starts_with('-') && !a.text.starts_with("--") && a.text.contains('O'))
+                    || a.text.strip_prefix("--").is_some_and(|long| {
+                        spells_long_option(
+                            long.split_once('=').map_or(long, |(key, _)| key),
+                            &["open-files-in-pager"],
+                        )
+                    })
+            })
+        {
+            return Err("git grep with a program to open files".into());
+        }
+        Ok(Vec::new())
+    } else if (sub == "branch"
+        && rest.len() == 1
+        && matches!(rest[0].literal()?, "--show-current" | "--list"))
+        || (sub == "worktree"
+            && rest
+                .first()
+                .is_some_and(|word| word.literal() == Ok("list")))
+    {
+        Ok(Vec::new())
+    } else if matches!(sub, "checkout" | "restore") {
+        Ok(git_restore(sub, rest)?.targets)
+    } else if sub == "rm" {
+        let mut options_end = false;
+        for word in rest {
+            if !options_end && word.text == "--" {
+                options_end = true;
+            } else if !options_end && word.text.starts_with("--") {
+                git_rm_long_option(&word.text)?;
+            }
+        }
+        operands(rest, &[])
+    } else if sub == "mv" {
+        operands(rest, &[])
+    } else {
+        Err(format!("git {sub}"))
+    }
+}
+
+pub(super) fn git_rm_long_option(option: &str) -> Result<(), String> {
+    const OPTIONS: &[&str] = &[
+        "dry-run",
+        "quiet",
+        "cached",
+        "force",
+        "ignore-unmatch",
+        "sparse",
+        "pathspec-file-nul",
+        "pathspec-from-file",
+    ];
+    let name = option.split_once('=').map_or(option, |(name, _)| name);
+    let name = name.strip_prefix("--").unwrap_or(name);
+    let name = name.strip_prefix("no-").unwrap_or(name);
+    let found = if OPTIONS.contains(&name) {
+        Some(name)
+    } else {
+        let mut matches = OPTIONS
+            .iter()
+            .filter(|candidate| candidate.starts_with(name));
+        let first = matches.next().copied();
+        if matches.next().is_some() {
+            None
+        } else {
+            first
+        }
+    };
+    match found {
+        Some("pathspec-from-file") => {
+            Err("git rm --pathspec-from-file has unknown paths; name the paths directly".into())
+        }
+        Some(_) if !option.contains('=') => Ok(()),
+        _ => Err(format!(
+            "unknown or ambiguous git rm option {option}; use a supported plain option"
+        )),
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Removal {
+    pub(super) operands: Vec<String>,
+    pub(super) places: Vec<String>,
+    pub(super) worktree: bool,
+}
+
+pub(super) fn recursive_removal(words: &[Word]) -> Result<Removal, String> {
+    let program = program_name(&words[0])?;
+    let git = program == "git" && words.get(1).is_some_and(|word| word.text == "rm");
+    let args = if program == "rm" {
+        &words[1..]
+    } else if git {
+        &words[2..]
+    } else {
+        return Ok(Removal::default());
+    };
+    let recursive = args
+        .iter()
+        .take_while(|word| word.text != "--")
+        .any(|word| {
+            let text = word.text.as_str();
+            if text.starts_with("--") {
+                !git && "--recursive".starts_with(text)
+            } else {
+                text.starts_with('-')
+                    && text[1..].contains(if git { &['r'][..] } else { &['r', 'R'][..] })
+            }
+        });
+    let mut removal = Removal::default();
+    let mut pathspecs = Vec::new();
+    for operand in operands(args, &[])? {
+        if git
+            && (operand.starts_with(':')
+                || operand.contains(['*', '?', '[', '\\'])
+                || recursive && operand.split('/').any(|part| part == ".."))
+        {
+            pathspecs.push(operand);
+        } else if recursive {
+            removal.operands.push(operand);
+        }
+    }
+    let (places, worktree) = pathspec_places(&pathspecs);
+    removal.places = places.into_iter().map(|place| place.raw).collect();
+    removal.worktree = worktree;
+    Ok(removal)
+}
+
+#[derive(Default)]
+pub(super) struct GitRestore {
+    pub(super) targets: Vec<String>,
+    pub(super) places: Vec<PathspecPlace>,
+    pub(super) worktree: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum GitRestoreOption {
+    Flag,
+    Value,
+    OptionalValue,
+}
+
+/// Git 2.56's checkout/restore option lists, including their negated forms.
+/// Keep the complete lists: an omitted name could make a prefix falsely unique.
+pub(super) fn git_restore_long_option(
+    checkout: bool,
+    option: &str,
+) -> Result<(&'static str, GitRestoreOption, bool), String> {
+    use GitRestoreOption::*;
+    const COMMON: &[(&str, GitRestoreOption)] = &[
+        ("quiet", Flag),
+        ("recurse-submodules", OptionalValue),
+        ("progress", Flag),
+        ("merge", Flag),
+        ("conflict", Value),
+        ("ours", Flag),
+        ("theirs", Flag),
+        ("patch", Flag),
+        ("unified", Value),
+        ("inter-hunk-context", Value),
+        ("ignore-skip-worktree-bits", Flag),
+        ("pathspec-from-file", Value),
+        ("pathspec-file-nul", Flag),
+    ];
+    const CHECKOUT: &[(&str, GitRestoreOption)] = &[
+        ("guess", Flag),
+        ("overlay", Flag),
+        ("auto-advance", Flag),
+        ("detach", Flag),
+        ("track", OptionalValue),
+        ("force", Flag),
+        ("orphan", Value),
+        ("overwrite-ignore", Flag),
+        ("ignore-other-worktrees", Flag),
+    ];
+    const RESTORE: &[(&str, GitRestoreOption)] = &[
+        ("source", Value),
+        ("staged", Flag),
+        ("worktree", Flag),
+        ("ignore-unmerged", Flag),
+        ("overlay", Flag),
+    ];
+    let name = option.strip_prefix("--").unwrap_or(option);
+    let (name, negated) = name
+        .strip_prefix("no-")
+        .map_or((name, false), |name| (name, true));
+    let options = COMMON
+        .iter()
+        .chain(if checkout { CHECKOUT } else { RESTORE });
+    let mut found = None;
+    let mut ambiguous = false;
+    for &(candidate, kind) in options {
+        if negated
+            && matches!(
+                candidate,
+                "ours" | "theirs" | "unified" | "inter-hunk-context"
+            )
+        {
+            continue;
+        }
+        if candidate == name {
+            return Ok((candidate, if negated { Flag } else { kind }, negated));
+        }
+        if candidate.starts_with(name) {
+            ambiguous |= found.is_some();
+            found = Some((candidate, if negated { Flag } else { kind }, negated));
+        }
+    }
+    if ambiguous {
+        return Err(format!(
+            "ambiguous git option {option}; spell out the option"
+        ));
+    }
+    found.ok_or_else(|| format!("unknown git option {option}; use a supported plain option"))
+}
+
+pub(super) fn git_restore_value(
+    sub: &str,
+    name: &str,
+    attached: Option<&str>,
+    args: &mut std::slice::Iter<'_, Word>,
+) -> Result<(), String> {
+    let value = match attached {
+        Some(value) => value,
+        None => args
+            .next()
+            .ok_or_else(|| format!("git {sub} {name} needs a value"))?
+            .literal()?,
+    };
+    if value.is_empty() || value.starts_with('-') {
+        return Err(format!("git {sub} {name} needs a plain nonempty value"));
+    }
+    Ok(())
+}
+
+/// Git pathspecs may restore links absent from disk, not just ordinary files.
+pub(super) fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String> {
+    let checkout = sub == "checkout";
+    let mut restore = GitRestore::default();
+    let mut args = args.iter();
+    let mut options_end = false;
+    let mut branch_without_start = false;
+    let mut ref_before_end = false;
+    let mut forced = false;
+    let mut patch = false;
+    while let Some(word) = args.next() {
+        let text = word.literal()?;
+        if !options_end && text == "--" {
+            options_end = true;
+            if checkout {
+                // The last operand before -- is a ref, never a pathspec.
+                ref_before_end = restore.targets.pop().is_some();
+            }
+        } else if !options_end && text.starts_with("--") {
+            let (name, attached) = text
+                .split_once('=')
+                .map_or((text, None), |(name, value)| (name, Some(value)));
+            let (name, kind, negated) = git_restore_long_option(checkout, name)?;
+            if name == "pathspec-from-file" && !negated {
+                return Err(format!(
+                    "git {sub} --pathspec-from-file has unknown paths; name the paths directly"
+                ));
+            }
+            branch_without_start |= checkout && !negated && matches!(name, "orphan" | "detach");
+            match name {
+                "force" => forced = !negated,
+                "patch" => patch = !negated,
+                _ => {}
+            }
+            match kind {
+                GitRestoreOption::Value => git_restore_value(sub, name, attached, &mut args)?,
+                GitRestoreOption::Flag if attached.is_some() => {
+                    return Err(format!("git {sub} --{name} takes no value"));
+                }
+                _ => {}
+            }
+        } else if !options_end && text.starts_with('-') && text != "-" {
+            for (at, flag) in text[1..].char_indices() {
+                branch_without_start |= checkout && matches!(flag, 'b' | 'B' | 'd');
+                forced |= checkout && flag == 'f';
+                patch |= flag == 'p';
+                if flag == 'U' || checkout && matches!(flag, 'b' | 'B') || !checkout && flag == 's'
+                {
+                    let value = &text[1 + at + flag.len_utf8()..];
+                    git_restore_value(
+                        sub,
+                        &format!("-{flag}"),
+                        (!value.is_empty()).then_some(value),
+                        &mut args,
+                    )?;
+                    break;
+                }
+            }
+        } else {
+            restore.targets.push(text.into());
+        }
+    }
+    restore.worktree = if checkout {
+        (!options_end && restore.targets.len() == 1)
+            || (restore.targets.is_empty() && (!branch_without_start || forced || ref_before_end))
+    } else {
+        patch && restore.targets.is_empty()
+    };
+    let (places, worktree) = pathspec_places(&restore.targets);
+    restore.places = places;
+    restore.worktree |= worktree;
+    Ok(restore)
+}
+
+pub(super) struct PathspecPlace {
+    pub(super) raw: String,
+    pub(super) glob: bool,
+}
+
+pub(super) fn pathspec_places(paths: &[String]) -> (Vec<PathspecPlace>, bool) {
+    let mut places = Vec::new();
+    let mut worktree = false;
+    for path in paths {
+        if path.starts_with(':') {
+            worktree = true;
+        } else if let Some(glob) = path.find(['*', '?', '[', '\\']) {
+            if path[glob..].split('/').any(|part| part == "..") {
+                worktree = true;
+                continue;
+            }
+            let folder = path[..glob].rsplit_once('/').map_or(".", |(folder, _)| {
+                if folder.is_empty() { "/" } else { folder }
+            });
+            places.push(PathspecPlace {
+                raw: folder.into(),
+                glob: true,
+            });
+        } else {
+            places.push(PathspecPlace {
+                raw: path.clone(),
+                glob: false,
+            });
+        }
+    }
+    (places, worktree)
+}

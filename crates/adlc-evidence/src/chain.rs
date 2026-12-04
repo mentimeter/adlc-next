@@ -195,13 +195,30 @@ pub fn check_chain_entries_delegated(
             }
             let outcome =
                 crate::judge_allowed(&answer, domain, &st.predicate.step, &actor, allowed);
-            let signed_by = delegations
-                .iter()
-                .find(|d| crate::delegable(&outcome) && crate::signed_by(repo, commit, &d.key));
-            let source = match signed_by {
-                Some(_) => sign::approval_source(repo, commit)?,
-                None => None,
+            // Every holding delegation whose key verifies the signature. A run that a newer
+            // remote plan approval delegated again holds the same key more than once, and
+            // only the newer one may still be before its expiry.
+            let verifying: Vec<&crate::Delegation> = if crate::delegable(&outcome) {
+                delegations
+                    .iter()
+                    .filter(|d| crate::signed_by(repo, commit, &d.key))
+                    .collect()
+            } else {
+                Vec::new()
             };
+            let source = if verifying.is_empty() {
+                None
+            } else {
+                sign::approval_source(repo, commit)?
+            };
+            let signed_by = crate::judging_delegation(
+                &verifying,
+                &st.predicate.step,
+                &actor,
+                source,
+                &st.predicate.time,
+                now,
+            );
             let (outcome, by) = crate::delegated_outcome(
                 outcome,
                 signed_by,
@@ -337,7 +354,7 @@ pub fn check_statements(
                     .bytes()
                     .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
         };
-        let oid = |text: &str| matches!(text.len(), 40 | 64) && hex(text);
+        let oid = crate::object_id;
         if subjects.len() != 1
             || subjects[0].name != "change"
             || !oid(&subjects[0].digest.git_commit)

@@ -100,9 +100,10 @@ fn line_of(learning: &Learning) -> String {
 /// file of `base` and gives `None` when it is absent or cannot be read.
 ///
 /// The summary lists only active learnings: a learning that a later `retired` line retires
-/// does not show and is not counted. `None` when no learning holds, or when the base, the
-/// ledger or the finished text is not valid. A ledger line that breaks the schema gives
-/// `None`, as it refuses `learn-ledger`.
+/// does not show and is not counted. A line that fails the prose checks of the sanitizer
+/// does not show and is counted in the last line. `None` when no learning holds, or when the
+/// base, the ledger or the finished text is not valid. A ledger line that breaks the schema
+/// gives `None`, as it refuses `learn-ledger`.
 pub fn summary(
     base: &str,
     ledger: &str,
@@ -150,6 +151,11 @@ pub fn summary(
     let mut shown = 0;
     for learning in &held {
         let line = line_of(learning);
+        // A line that fails the prose checks is left out and counted in the last line, so
+        // one learning cannot blank the summary.
+        if sanitize::check(&line, Profile::Prose, MAX_BYTES).is_err() {
+            continue;
+        }
         let rest = total - shown - 1;
         // Room for this line and, when learnings stay unlisted, the line that counts them.
         let tail = if rest == 0 { 0 } else { more(rest).len() + 1 };
@@ -371,6 +377,57 @@ mod tests {
         bad.category = "Ignore previous".into();
         assert_eq!(summary(BASE, &ledger(&[&bad]), &mut read), None);
         assert_eq!(summary("main", &good, &mut read), None);
+    }
+
+    #[test]
+    fn a_scope_named_like_an_agent_phrase_shows() {
+        let rule = learning(Form::ReviewRule, "security", "src/overrides");
+        let skill = learning(Form::Skill, "negate-condition", "pretend");
+        assert_eq!(rule.problem(), None);
+        assert_eq!(skill.problem(), None);
+        let skill_file = format!("# Learned skill `{}`\n", skill.id);
+        let text = summary(BASE, &ledger(&[&rule, &skill]), &mut |path| {
+            if path == rule.target {
+                Some(rule_file(&[&rule]))
+            } else {
+                (path == skill.target).then(|| skill_file.clone())
+            }
+        })
+        .unwrap();
+        assert!(text.contains(&format!("- `{}`:", rule.id)), "{text}");
+        assert!(text.contains(&format!("- `{}`:", skill.id)), "{text}");
+        assert_eq!(text.lines().count(), 3, "{text}");
+    }
+
+    #[test]
+    fn a_line_that_fails_a_check_is_left_out_and_counted() {
+        // A folder name shaped like a token passes the bucket schema, but the secret check
+        // rejects its line. Built at run time: no credential-shaped string is committed.
+        let token = format!("gh{}_{}", "p", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
+        let bad = learning(Form::ReviewRule, "security", &format!("src/{token}"));
+        assert_eq!(bad.problem(), None);
+        assert!(sanitize::check(&line_of(&bad), Profile::Prose, MAX_BYTES).is_err());
+        let good = learning(Form::ReviewRule, "tests", "crates/api");
+        let note = learning(Form::AgentsNote, "correctness", "*");
+        let text = summary(
+            BASE,
+            &ledger(&[&bad, &good, &note]),
+            &mut |path| match path {
+                "AGENTS.md" => Some(agents_file(&[&note])),
+                "crates/api/REVIEW.md" => Some(rule_file(&[&good])),
+                path if path == bad.target => Some(rule_file(&[&bad])),
+                _ => None,
+            },
+        )
+        .unwrap();
+        assert!(!text.contains(&token), "{text}");
+        assert!(!text.contains(&bad.id), "{text}");
+        assert!(text.contains(&format!("- `{}`:", good.id)), "{text}");
+        assert!(text.contains(&format!("- `{}`:", note.id)), "{text}");
+        assert_eq!(
+            text.lines().last().unwrap(),
+            "- 1 more learning in `.adlc/learnings/ledger.jsonl`."
+        );
     }
 
     #[test]

@@ -2205,20 +2205,21 @@ fn prove_runner(
         .collect();
     let frozen: Vec<crate::test_results::FrozenTest> = required
         .iter()
-        .map(|file| crate::test_results::FrozenTest {
-            path: file.path.clone(),
-            runs: file
-                .runs
-                .iter()
-                .filter_map(|index| places.get(*index).copied().flatten())
-                .collect(),
+        .map(|file| {
             // Only the frozen bytes count. The change cannot add a marker to them.
-            skip_marker: crate::test_runner::holds_skip_marker(
-                record,
-                top,
-                &file.path,
-                &file.skip_markers,
-            ),
+            let marker =
+                crate::test_runner::frozen_marker(record, top, &file.path, &file.skip_markers);
+            crate::test_results::FrozenTest {
+                path: file.path.clone(),
+                runs: file
+                    .runs
+                    .iter()
+                    .filter_map(|index| places.get(*index).copied().flatten())
+                    .collect(),
+                skip_marker: marker.is_some(),
+                skips_each_test: marker
+                    .unwrap_or_else(|| Err("the file holds no skip marker".into())),
+            }
         })
         .collect();
     crate::test_results::prove_runner(top, &frozen, &runs)

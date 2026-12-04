@@ -582,10 +582,7 @@ pub fn remove_created_refs(
 ) -> Result<(), Error> {
     let allowed = refs(ticket)?;
     if seen.iter().any(|(name, oid)| {
-        !allowed.contains(name)
-            || !matches!(oid.len(), 40 | 64)
-            || !oid.bytes().all(|b| b.is_ascii_hexdigit())
-            || oid.bytes().all(|b| b == b'0')
+        !allowed.contains(name) || !crate::object_id(oid) || oid.bytes().all(|b| b == b'0')
     }) {
         return Err(Error::new(
             "A ref or object id is not a valid ticket evidence snapshot.",

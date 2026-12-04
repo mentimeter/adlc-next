@@ -1230,6 +1230,14 @@ fn doctor_outside_a_repository_says_that_it_skipped_the_repository_checks() {
 /// A loopback GitHub API. `Some(status)` answers each request with that status;
 /// `None` reads the request and never answers.
 fn github_api(status: Option<u16>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    github_api_answering(status, r#"{"full_name":"acme/widget"}"#)
+}
+
+/// [`github_api`] that answers with `body`.
+fn github_api_answering(
+    status: Option<u16>,
+    body: &'static str,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::{BufRead, BufReader, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1250,7 +1258,6 @@ fn github_api(status: Option<u16>) -> (String, std::sync::Arc<std::sync::Mutex<V
             record.lock().unwrap().extend(lines);
             match status {
                 Some(code) => {
-                    let body = r#"{"full_name":"acme/widget"}"#;
                     let _ = write!(
                         stream,
                         "HTTP/1.1 {code} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -2207,6 +2214,76 @@ fn doctor_says_the_core_is_older_than_the_repository_for_a_newer_key() {
             && text.contains("does not know humanGates.futureKey, and a newer adlc-next may. If so, do not remove the key. Fix: ")
             && text.contains("adlc-next update --remote")
             && !text.contains("\ncore: older"),
+        "{text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_warns_about_a_token_that_github_says_cannot_push() {
+    let (root, _origin) = bound_repo("doctor-github-no-push");
+    let tools = tools("doctor-github-no-push-tools", &["git", "curl"]);
+    let path = std::env::join_paths([binary_dir(), tools.path.as_path()]).unwrap();
+    let token = ["synthetic", "no-push", &std::process::id().to_string()].join("-");
+    let (url, _seen) = github_api_answering(
+        Some(200),
+        r#"{"full_name":"acme/widget","permissions":{"pull":true,"push":false}}"#,
+    );
+    let output = repo_doctor(
+        &root,
+        &path,
+        &[
+            ("GH_TOKEN", token.as_ref()),
+            ("GITHUB_API_URL", url.as_ref()),
+            ("GITHUB_REPOSITORY", "acme/widget".as_ref()),
+        ],
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    let line = line_with(&text, "gh-auth:");
+    assert!(
+        line.starts_with(
+            "gh-auth: warning: the token reads acme/widget, but GitHub says it cannot push to it"
+        ) && line.contains("Fix: use a token with write access to acme/widget"),
+        "{text}"
+    );
+    assert!(!text.contains(&token), "{text}");
+}
+
+#[test]
+fn doctor_names_a_missing_key_file_and_a_signing_program_in_clone_config() {
+    use evidence_support::git;
+    let root = scratch_repo("doctor-signing-problems");
+    let key = root.join("no-such-key");
+    git(&root, &["config", "gpg.format", "ssh"]);
+    git(&root, &["config", "user.signingkey", key.to_str().unwrap()]);
+    let stub = adlc_models::stub::Stub::start(vec![]);
+    let output = model_doctor(&root, &stub, false);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !text.lines().any(|line| line == "git-signing: ok"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "\ngit-signing: missing: user.signingkey names the file {}, which does not exist, so git cannot sign. Fix: ",
+            key.display()
+        )),
+        "{text}"
+    );
+
+    // A signing program path in the clone's own config is refused by the signer, so doctor says so.
+    std::fs::write(&key, "").unwrap();
+    git(&root, &["config", "gpg.ssh.program", "/fixture/bin/signer"]);
+    let output = model_doctor(&root, &stub, false);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !text.lines().any(|line| line == "git-signing: ok"),
+        "{text}"
+    );
+    let line = line_with(&text, "git-signing: missing:");
+    assert!(
+        line.contains("gpg.ssh.program") && line.contains("Fix: Move gpg.ssh.program"),
         "{text}"
     );
 }

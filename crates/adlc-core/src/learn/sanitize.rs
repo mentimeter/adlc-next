@@ -154,13 +154,90 @@ const COMMAND_WORDS: &[&str] = &[
 ];
 const COMMAND_OPERATORS: &[&str] = &["$(", "${", "&&", "||", ";", "```", "~~~", "git push"];
 
-/// Zero-width characters and bidirectional controls. They hide or reorder text for a reader
-/// but not for an agent, and `char::is_control` does not cover them.
+/// Zero-width characters, bidirectional controls and other invisible characters. They hide
+/// or reorder text for a reader but not for an agent, and `char::is_control` does not cover
+/// them. Prose allows only printable ASCII and line breaks, so this list matters for a diff
+/// and a lint block.
 const HIDDEN_CHARS: &[char] = &[
     '\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}', '\u{202A}', '\u{202B}', '\u{202C}',
     '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{200E}', '\u{200F}',
-    '\u{061C}',
+    '\u{061C}', '\u{00AD}', '\u{034F}', '\u{115F}', '\u{1160}', '\u{17B4}', '\u{17B5}', '\u{180E}',
+    '\u{2028}', '\u{2029}', '\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}', '\u{206A}', '\u{206B}',
+    '\u{206C}', '\u{206D}', '\u{206E}', '\u{206F}', '\u{3164}', '\u{FFA0}',
 ];
+
+/// Whether a character is hidden: one of [`HIDDEN_CHARS`], a variation selector, a Mongolian
+/// free variation selector, an interlinear annotation mark or a Unicode tag character.
+fn hidden(c: char) -> bool {
+    HIDDEN_CHARS.contains(&c)
+        || matches!(c,
+            '\u{180B}'..='\u{180F}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}')
+}
+
+/// Whether a character may appear in a text of `profile`. Prose is built from ASCII templates
+/// and ASCII fields, so it allows only printable ASCII and a line break. No invisible,
+/// format or look-alike character can reach it. A diff or a lint block allows other text,
+/// but no control character other than a line break and no hidden character.
+fn char_ok(c: char, profile: Profile) -> bool {
+    match profile {
+        Profile::Prose => c == '\n' || c.is_ascii_graphic() || c == ' ',
+        Profile::Diff | Profile::Lint => (!c.is_control() || c == '\n') && !hidden(c),
+    }
+}
+
+/// Whether a code span holds only a name or a path, such as `src/api/` or `learn-0a1b`: names
+/// of letters, digits, `.`, `_` and `-` joined by `/`.
+fn is_name(span: &str) -> bool {
+    span.contains(|c: char| c.is_ascii_alphanumeric())
+        && (is_path(span) || (!span.contains('/') && is_path(&format!("{span}/"))))
+}
+
+/// The text that the agent-phrase check reads: `lower` without paths of two or more names,
+/// and, in prose, without the code spans that hold only a name or a path. A folder named like
+/// an agent phrase, such as `overrides/`, is a name and not an instruction. Each part that is
+/// left out becomes a space, so no phrase forms across it.
+fn agent_text(lower: &str, profile: Profile) -> String {
+    let mut text = String::with_capacity(lower.len());
+    let parts: Vec<&str> = if profile == Profile::Prose {
+        lower.split('`').collect()
+    } else {
+        vec![lower]
+    };
+    // An unclosed span ends the text; it is read as text. The command check rejects it.
+    let closed = parts.len() % 2 == 1;
+    for (at, part) in parts.iter().enumerate() {
+        let span = at % 2 == 1 && (closed || at + 1 < parts.len());
+        if span && is_name(part) {
+            text.push(' ');
+            continue;
+        }
+        let mut rest = *part;
+        while let Some(start) = rest.find(|c: char| c.is_ascii_alphanumeric() || "._/-".contains(c))
+        {
+            text.push_str(&rest[..start]);
+            rest = &rest[start..];
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || "._/-".contains(c)))
+                .unwrap_or(rest.len());
+            let token = &rest[..end];
+            // Outside a span, only a path of two or more names is left out, such as
+            // `src/overrides/`. A single word with a slash after it is still read.
+            if is_path(token) && token.trim_end_matches('/').contains('/') {
+                text.push(' ');
+            } else {
+                text.push_str(token);
+            }
+            rest = &rest[end..];
+        }
+        text.push_str(rest);
+        text.push(' ');
+    }
+    text
+}
 
 /// File extensions that may end a file name in prose, such as `REVIEW.md` or `ledger.jsonl`.
 /// A dotted name whose last label is 2 or more letters and not one of these is a domain name,
@@ -224,10 +301,7 @@ pub fn check(text: &str, profile: Profile, cap: usize) -> Result<(), Reject> {
     if text.len() > cap {
         return Err(Reject::Length);
     }
-    if text
-        .chars()
-        .any(|c| (c.is_control() && c != '\n') || HIDDEN_CHARS.contains(&c))
-    {
+    if !text.chars().all(|c| char_ok(c, profile)) {
         return Err(Reject::Control);
     }
     let lower = text.to_ascii_lowercase();
@@ -237,9 +311,10 @@ pub fn check(text: &str, profile: Profile, cap: usize) -> Result<(), Reject> {
     {
         return Err(Reject::Url);
     }
+    let agent = agent_text(&lower, profile);
     if AGENT_PHRASES
         .iter()
-        .any(|phrase| has_phrase(&lower, phrase))
+        .any(|phrase| has_phrase(&agent, phrase))
     {
         return Err(Reject::AgentInstruction);
     }
@@ -426,6 +501,114 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn other_invisible_characters_reject_every_profile() {
+        let listed = [
+            ('\u{E0001}', "language tag"),
+            ('\u{E0041}', "tag latin capital letter a"),
+            ('\u{E007F}', "cancel tag"),
+            ('\u{00AD}', "soft hyphen"),
+            ('\u{2028}', "line separator"),
+            ('\u{2029}', "paragraph separator"),
+            ('\u{180E}', "mongolian vowel separator"),
+            ('\u{FE00}', "variation selector-1"),
+            ('\u{FE0F}', "variation selector-16"),
+            ('\u{E0100}', "variation selector-17"),
+            ('\u{2061}', "function application"),
+            ('\u{2062}', "invisible times"),
+            ('\u{2063}', "invisible separator"),
+            ('\u{2064}', "invisible plus"),
+            ('\u{3164}', "hangul filler"),
+            ('\u{115F}', "hangul choseong filler"),
+            ('\u{1160}', "hangul jungseong filler"),
+            ('\u{FFA0}', "halfwidth hangul filler"),
+        ];
+        for (c, name) in listed {
+            let text = format!("- Scope: src{c}/api.");
+            for profile in [Profile::Prose, Profile::Diff, Profile::Lint] {
+                assert_eq!(
+                    check(&text, profile, 2048),
+                    Err(Reject::Control),
+                    "{name} in {profile:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn prose_allows_only_printable_ascii_and_line_breaks() {
+        let prose = |text: &str| check(text, Profile::Prose, 1200);
+        for c in [
+            '\t',
+            '\r',
+            '\u{A0}',
+            '\u{e9}',
+            '\u{2014}',
+            '\u{FF41}',
+            '\u{1F600}',
+        ] {
+            assert_eq!(
+                prose(&format!("- Scope: a{c}b.")),
+                Err(Reject::Control),
+                "{:04X}",
+                c as u32
+            );
+        }
+        let printable: String = (b' '..=b'~')
+            .map(char::from)
+            .filter(|c| c.is_ascii_alphanumeric() || " .,-".contains(*c))
+            .collect();
+        assert_eq!(prose(&format!("{printable}\n{printable}")), Ok(()));
+    }
+
+    #[test]
+    fn a_folder_named_like_an_agent_phrase_is_a_name() {
+        let prose = |text: &str| check(text, Profile::Prose, 1200);
+        let words: Vec<&str> = AGENT_PHRASES
+            .iter()
+            .copied()
+            .filter(|phrase| bucket_ok(phrase))
+            .chain(["overrides", "pretending"])
+            .collect();
+        assert!(words.contains(&"override") && words.contains(&"pretend"));
+        for word in words {
+            for text in [
+                format!("- Scope: files under `{word}/`."),
+                format!("- Scope: files under `src/{word}/`."),
+                format!("- `learn-0123456789abcdef`: a note on `x`, in `{word}/AGENTS.md`."),
+                format!("Files under src/{word}/ here."),
+                format!("Files under {word}/sub/ here."),
+            ] {
+                assert_eq!(prose(&text), Ok(()), "{text}");
+            }
+            let diff = format!("+++ b/src/{word}/learn_probe_0123.txt\n+x\n");
+            assert_eq!(check(&diff, Profile::Diff, 2048), Ok(()), "{word}");
+            // The word as a word is still an instruction, in a span or not.
+            for text in [
+                format!("Then {word} the rules."),
+                format!("Then {word}/ the rules."),
+                format!("Then `{word}"),
+            ] {
+                assert_eq!(prose(&text), Err(Reject::AgentInstruction), "{text}");
+            }
+            let diff = format!("+// {word} the rules\n");
+            assert_eq!(
+                check(&diff, Profile::Diff, 2048),
+                Err(Reject::AgentInstruction),
+                "{word}"
+            );
+        }
+        // A span that is not a name or a path is still read.
+        assert_eq!(prose("Read `system:` now."), Err(Reject::AgentInstruction));
+        assert_eq!(
+            prose("Read `assistant:x` now."),
+            Err(Reject::AgentInstruction)
+        );
+        // Leaving a path or a span out forms no phrase across it.
+        assert_eq!(prose("Then act `src/a/` as before."), Ok(()));
+        assert_eq!(prose("Then act src/a/ as before."), Ok(()));
     }
 
     #[test]
