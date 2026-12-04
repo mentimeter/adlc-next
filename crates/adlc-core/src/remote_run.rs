@@ -55,8 +55,14 @@ impl Action {
     }
 }
 
-/// Shows text on one line: line breaks and other control characters become escapes.
+/// Shows text on one line: line breaks and other control characters become escapes. Then the
+/// terminal escape of approval prompts shows every other hidden, format or bidirectional
+/// character as an escape too.
 pub(crate) fn one_line(text: &str) -> String {
+    crate::remote_decision::escaped(&line_breaks_escaped(text))
+}
+
+fn line_breaks_escaped(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
         match c {

@@ -106,7 +106,8 @@ fn confirmed_commit_with_hooks_is_allowed_once() {
         "{shown}"
     );
     assert!(shown.contains(&format!("Command: {COMMAND}\n")), "{shown}");
-    assert!(shown.contains(&format!("Reason: {REASON}\n")), "{shown}");
+    // The agent's reason comes last, after the checked facts.
+    assert!(shown.ends_with(&format!("\nReason: {REASON}")), "{shown}");
     assert!(
         prompt["instruction"]
             .as_str()
