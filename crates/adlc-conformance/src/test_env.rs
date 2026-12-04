@@ -78,7 +78,12 @@ fn config_from_parent() -> bool {
 ///   tests, or a `GIT_CONFIG_COUNT` that adds config. A `GIT_TRACE*` variable stays: it only records
 ///   what git does, and a parent test sets it to count the git commands of its child.
 /// - `GIT_CONFIG_GLOBAL` names a file in a folder that does not exist, and `GIT_CONFIG_NOSYSTEM` is `1`.
-/// - A parent test that sets [`GIT_CONFIG_FROM_PARENT`] keeps its chosen config locations.
+/// - `XDG_CONFIG_HOME` names that same folder. Git reads its default global ignore and attributes files,
+///   `git/ignore` and `git/attributes`, from there (or from `~/.config` without it), also when it reads
+///   no global config. So a global ignore of the computer cannot hide a fixture file, and a global `eol`
+///   attribute cannot change its line endings.
+/// - A parent test that sets [`GIT_CONFIG_FROM_PARENT`] keeps its chosen config locations, and its
+///   `XDG_CONFIG_HOME` when it sets one.
 ///
 /// A test that needs another config or another `GIT_*` variable sets it on `command` after this call.
 pub fn isolate_git_config(command: &mut Command) -> &mut Command {
@@ -91,13 +96,16 @@ pub fn isolate_git_config(command: &mut Command) -> &mut Command {
             command.env_remove(&key);
         }
     }
+    let folder = format!("adlc-absent-git-config-{}", std::process::id());
+    // A folder that is never created: git reads no global config, ignore or attributes file from it,
+    // and a `git config --global` write fails instead of leaving a file for a later process.
+    // scratch: allow: this folder is never created.
+    let absent = std::env::temp_dir().join(folder);
     if !from_parent || std::env::var_os("GIT_CONFIG_GLOBAL").is_none() {
-        let folder = format!("adlc-absent-git-config-{}", std::process::id());
-        // A file in a folder that is never created: git reads no global config, and a
-        // `git config --global` write fails instead of leaving a file for a later process.
-        // scratch: allow: this folder is never created.
-        let absent = std::env::temp_dir().join(folder).join("gitconfig");
-        command.env("GIT_CONFIG_GLOBAL", absent);
+        command.env("GIT_CONFIG_GLOBAL", absent.join("gitconfig"));
+    }
+    if !from_parent || std::env::var_os("XDG_CONFIG_HOME").is_none() {
+        command.env("XDG_CONFIG_HOME", &absent);
     }
     if !from_parent
         || (std::env::var_os("GIT_CONFIG_SYSTEM").is_none()
