@@ -656,10 +656,22 @@ fn checked_run_id<'a>(
 }
 
 /// Save one current confirmation for this session. Nothing is acted on here.
+#[cfg(test)]
 pub(crate) fn request(
     repo: &Repo,
     obj: &serde_json::Map<String, Value>,
     session: &str,
+) -> Result<Value, Refusal> {
+    request_with_budget(repo, obj, session, &mut |_| ())
+}
+
+/// Like [`request`]. `announce` receives the reply budget of a request whose answer can
+/// take longer than the usual reply time: a re-freeze that the model approver may decide.
+pub(crate) fn request_with_budget(
+    repo: &Repo,
+    obj: &serde_json::Map<String, Value>,
+    session: &str,
+    announce: &mut dyn FnMut(crate::engine::ReplyBudget),
 ) -> Result<Value, Refusal> {
     let params = obj.get("params").unwrap_or(&Value::Null);
     checked_run_id(obj, params)?;
@@ -779,6 +791,7 @@ pub(crate) fn request(
                 reason,
                 plan_digest.as_deref(),
                 &detail,
+                announce,
             )? {
                 return Ok(reply);
             }

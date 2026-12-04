@@ -1,3 +1,5 @@
+import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 // Forward OpenCode's revert evidence. The core decides whether it proves an undo.
 // Also forward OpenChamber answers that arrive as messages; the core decides whether one answers its form.
 export function observe(ctx, signal, wake, reportTurn, undo, chat, nonces) {
@@ -232,4 +234,64 @@ export function undoReports(ctx, ask, titles) {
   const resumes = (action, args) => action === "answer" && typeof args.question === "string" &&
     args.question.startsWith("existing-work-choice-");
   return { capture, starting, judging, started, before, event, resumes, current: sessionID => known.get(sessionID) };
+}
+
+// The facts that the outage rule of contract section 8 reads while the core is down or late.
+
+// The core binary: ADLC_NEXT_BIN, else the absolute path in `binary.json` beside the plugin at
+// `plugin` (its module URL), else adlc-next in the first absolute PATH folder that holds it. A bare name
+// is never run: Windows looks for one in the working folder first. Throws when no core is found.
+export function coreBinary(plugin) {
+  try {
+    const path = process.env.ADLC_NEXT_BIN || pinned(new URL("./binary.json", plugin));
+    if (path) return path;
+  } catch {
+    // A missing or unreadable pin falls back to PATH.
+  }
+  const windows = process.platform === "win32";
+  for (const folder of (process.env.PATH || "").split(windows ? ";" : ":")) {
+    if (!isAbsolute(folder)) continue;
+    const file = join(folder, windows ? "adlc-next.exe" : "adlc-next");
+    if (statSync(file, { throwIfNoEntry: false })?.isFile()) return file;
+  }
+  throw new Error("adlc-next is not on PATH");
+}
+
+function pinned(pin) {
+  const path = JSON.parse(text(pin));
+  return typeof path === "string" && isAbsolute(path) && statSync(path, { throwIfNoEntry: false })?.isFile() && path;
+}
+
+function text(path) {
+  if (!statSync(path).isFile()) throw new Error("Not a file");
+  return readFileSync(path, "utf8").trim();
+}
+
+// True when a run entry exists in the repository that holds `start`, or when the check cannot prove
+// that none does. The first `.git` entry above `start` must lead to a real Git folder, one with a
+// HEAD file; an empty folder or a `.git` file that names no Git folder fails closed.
+export function runEntry(start) {
+  const present = path => !!lstatSync(path, { throwIfNoEntry: false });
+  const directory = (base, path) => {
+    if (!path) throw new Error("Missing Git directory");
+    const dir = realpathSync(resolve(base, path));
+    if (!statSync(dir).isDirectory()) throw new Error("Not a Git directory");
+    return dir;
+  };
+  try {
+    if (process.env.GIT_DIR !== undefined || process.env.GIT_COMMON_DIR !== undefined) return true;
+    let dir = realpathSync(start), dot = join(dir, ".git");
+    while (!present(dot)) {
+      const up = dirname(dir);
+      if (up === dir) return false;
+      dir = up;
+      dot = join(dir, ".git");
+    }
+    const git = directory(dir, statSync(dot).isDirectory() ? dot : /^gitdir: (.+)$/.exec(text(dot))?.[1]);
+    if (!statSync(join(git, "HEAD")).isFile()) return true;
+    const common = join(git, "commondir"), runs = join(present(common) ? directory(git, text(common)) : git, "adlc-next", "runs");
+    return present(runs) && readdirSync(runs).some(name => /^T-[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(name));
+  } catch {
+    return true;
+  }
 }

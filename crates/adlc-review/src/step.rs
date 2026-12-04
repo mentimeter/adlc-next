@@ -448,6 +448,7 @@ fn fresh(ctx: &StepContext) -> Result<State> {
                 plan,
             )?;
         }
+        crate::choose::include_mutation_explanations(ctx.top, ctx.run, &mut choices);
         choices
     } else {
         vec![]
@@ -455,7 +456,7 @@ fn fresh(ctx: &StepContext) -> Result<State> {
     Ok(State {
         schema: "adlc.review/1".into(),
         round: 1,
-        limit: crate::config::rounds(ctx.top)?,
+        limit: crate::config::rounds_at(ctx.top, ctx.base)?,
         phase: Phase::Reviewing,
         from: ctx.base.into(),
         to: tree.clone(),
@@ -649,9 +650,13 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         let mut variant = approved_packet.take().unwrap_or_else(|| packet.clone());
         variant.add_test_neighbors(ctx.top, ctx.base)?;
         variant.add_mutation_tests(ctx.top, ctx.run);
+        variant.add_mutation_explanations(ctx.top, ctx.run);
         variant.add_flaky_tests(ctx.top, ctx.run);
-        (variant.has_new_tests() || variant.has_changed_tests() || variant.has_flaky_tests())
-            .then_some(variant)
+        (variant.has_new_tests()
+            || variant.has_changed_tests()
+            || variant.has_flaky_tests()
+            || variant.has_mutation_explanations())
+        .then_some(variant)
     } else {
         None
     };

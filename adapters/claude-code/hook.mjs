@@ -26,59 +26,79 @@ try {
   // An unreadable stdin reaches the core as an empty input, which the core refuses.
 }
 
-// The core is ADLC_NEXT_BIN, else the absolute path that enable pinned beside this file, else
-// adlc-next in an absolute PATH folder. A bare name is never run: Windows would look in the
-// working folder first, which the agent can write.
-const bin = process.env.ADLC_NEXT_BIN || pinned() || onPath();
-const core = bin
-  ? spawnSync(bin, ["hook", event], {
-      input,
-      encoding: "utf8",
-      maxBuffer: 16 * 1024 * 1024,
-      windowsHide: true,
-      timeout: deadline,
-      killSignal: "SIGKILL",
-    })
-  : { error: new Error("adlc-next is not on PATH") };
-const late = core.error?.code === "ETIMEDOUT";
-const failure = late ? SLOW : INSTALL;
+const guard = event === "pre-tool-use";
+// In eval mode an outage denies every guarded call, reads included: the guard cannot check the eval
+// boundary without the core.
+const evalMode = !!process.env.ADLC_NEXT_EVAL;
+try {
+  // The core is ADLC_NEXT_BIN, else the absolute path that enable pinned beside this file, else
+  // adlc-next in an absolute PATH folder. A bare name is never run: Windows would look in the
+  // working folder first, which the agent can write.
+  const bin = process.env.ADLC_NEXT_BIN || pinned() || onPath();
+  const started = Date.now();
+  let core = runCore(bin, deadline);
+  // A core that failed is tried once more before the outage rule applies. A late core is not: the
+  // retry would pass the hook timeout.
+  const left = deadline - (Date.now() - started);
+  if (!answered(core) && core.error?.code !== "ETIMEDOUT" && left > 1000) core = runCore(bin, left);
+  if (answered(core)) {
+    process.stdout.write(core.stdout ?? "");
+    process.stderr.write(core.stderr ?? "");
+    process.exit(core.status);
+  }
+  outage(core.error?.code === "ETIMEDOUT" ? SLOW : INSTALL);
+} catch {
+  // An unexpected failure here is an outage too, so it never lets a call through unchecked.
+  outage(INSTALL);
+}
+
+function runCore(bin, timeout) {
+  if (!bin) return { error: new Error("adlc-next is not on PATH") };
+  return spawnSync(bin, ["hook", event], {
+    input,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+    windowsHide: true,
+    timeout,
+    killSignal: "SIGKILL",
+  });
+}
 
 // The core exits 0, or 1 for a notice that Claude Code shows and passes over.
 // Claude Code passes over a tool call whose hook exits 1, so for the tool guard only exit 0 with nothing
 // or a deny decision on stdout is a core answer. Anything else is a failed core.
-const guard = event === "pre-tool-use";
-const answered = guard ? core.status === 0 && guardReply(core.stdout) : core.status === 0 || core.status === 1;
-if (!core.error && answered) {
-  process.stdout.write(core.stdout ?? "");
-  process.stderr.write(core.stderr ?? "");
-  process.exit(core.status);
+function answered(core) {
+  if (core.error) return false;
+  return guard ? core.status === 0 && guardReply(core.stdout) : core.status === 0 || core.status === 1;
 }
 
-if (!guard) {
-  // Only the tool guard must fail closed. Other hooks pass over a failed core.
-  process.stderr.write(`${failure}\n`);
-  process.exit(1);
-}
-
-let tool = "";
-try {
-  tool = JSON.parse(input).tool_name ?? "";
-} catch {
-  // An unknown tool is not a known read.
-}
-if (READS.has(tool) || !openRun(process.env.CLAUDE_PROJECT_DIR || process.cwd())) {
+// The outage rule of contract section 8. Other hooks pass over a failed core. The tool guard lets
+// known reads pass, and other tools when no run entry exists, except in eval mode.
+function outage(failure) {
+  if (!guard) {
+    process.stderr.write(`${failure}\n`);
+    process.exit(1);
+  }
+  let tool = "";
+  try {
+    tool = JSON.parse(input).tool_name ?? "";
+  } catch {
+    // An unknown tool is not a known read.
+  }
+  if (!evalMode && (READS.has(tool) || !openRun(process.env.CLAUDE_PROJECT_DIR || process.cwd()))) {
+    process.exit(0);
+  }
+  process.stdout.write(
+    `${JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: failure,
+      },
+    })}\n`,
+  );
   process.exit(0);
 }
-process.stdout.write(
-  `${JSON.stringify({
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "deny",
-      permissionDecisionReason: failure,
-    },
-  })}\n`,
-);
-process.exit(0);
 
 // The absolute core path in binary.json beside this file, when it names a regular file.
 function pinned() {
@@ -131,7 +151,8 @@ function guardReply(stdout) {
   }
 }
 
-// True when a run entry exists, or when the check cannot prove that none does.
+// True when a run entry exists, or when the check cannot prove that none does. The first .git entry
+// must lead to a real Git folder, one with a HEAD file.
 function openRun(start) {
   const present = (path) => !!lstatSync(path, { throwIfNoEntry: false });
   const text = (path) => {
@@ -155,6 +176,8 @@ function openRun(start) {
       dot = join(dir, ".git");
     }
     const git = directory(dir, statSync(dot).isDirectory() ? dot : /^gitdir: (.+)$/.exec(text(dot))?.[1]);
+    // An empty folder or a .git file that names no Git folder is not a repository: fail closed.
+    if (!statSync(join(git, "HEAD")).isFile()) return true;
     const common = join(git, "commondir");
     const runs = join(present(common) ? directory(git, text(common)) : git, "adlc-next", "runs");
     return present(runs) && readdirSync(runs).some((name) => /^T-[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(name));
