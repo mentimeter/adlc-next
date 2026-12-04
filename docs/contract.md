@@ -836,6 +836,8 @@ General rules:
   its statement records them (§9.3).
 - When the run has such a signal that the latest passing plan approval does not record, the core reopens
   `plan-approval` as the next step. This happens, for example, when the build writes a trust-root path.
+- A policy decision that a capped or floor path, changed since, no longer allows also reopens `plan-approval` (§7.2,
+  "Policy answers").
 - The reopened approval request names each such signal and the changed paths that raised it, under
   `Raised after the last approval`. The owner approves again. The new approval records the signal.
 - The core merges the signals from the checked statement chain into the run before it derives the run's steps.
@@ -7112,8 +7114,21 @@ uses the same settlement loop as eval mode (§7.5), with `by: policy`.
   approver" below).
 - The policy reads only the run's base: `.adlc/config.json` and the policy file that it names, as the gate does (§10).
   A section only in the working tree decides nothing.
-- A `paths` entry caps each human gate for a change under its globs. The core matches the paths that the run changed
-  from its base to HEAD.
+- A `paths` entry caps each human gate for a change under its globs. The core matches two lists:
+  - the paths that the run changed from its base to HEAD;
+  - the plan's change list: the ticket's `scope` entries (§3). Before the run changes a file, only the plan says where
+    the change goes. An entry that is a path meets a cap when the cap's glob matches it or a path in that folder. An
+    entry that is a glob meets a cap when the literal parts before the first wildcard of the two globs do not part
+    ways. Any doubt counts as a meeting.
+  - A plan without a change list meets every cap: when any `paths` entry caps a gate, a person decides it.
+- The core checks the policy decisions of the run again at each `done` after the plan. A decision that the run's
+  change no longer allows reopens `plan-approval` for a person, as a late signal does (§5):
+  - a plan approval by the policy, when a `paths` entry now caps one of its gates for a path that the run changed;
+  - a decision after the plan by the policy since the latest plan approval, when the run now changes a floor path
+    (see "Decisions after the plan"), or a `paths` entry caps the decision's gate below `grant`.
+- Such a policy approval no longer covers the plan, and the policy does not approve the reopened plan. The request
+  says why under `A policy decision no longer holds`. The end gate still refuses the earlier policy decision for this
+  change, so the request tells the person to revert the change to that path, or to stop the run and start a new one.
 - Each decision logs `policy-decision` with `gate`, `question`, `answer` and `approver`: `rules`, or `model` for a
   decision that the grant opened. Such a decision also has `grant`: the grant's id.
 - A decision that signs a statement, a plan approval or a waiver, logs `policy-decision` before it signs. So a
@@ -7148,6 +7163,9 @@ share.
     (§5). The core also refuses a change in another run's folder under `.adlc/changes/`; the gate does not;
   - a changed path that a `floorPaths` entry of the base's `.adlc/config.json` or of the organisation policy matches,
     or that lies in a folder that the entry names;
+  - in the core only, an entry of the plan's change list that meets a `floorPaths` entry or `.adlc/` outside the
+    run's own folder, by the same rule as for `paths` caps. A `paths` cap below `grant` that the change list meets
+    also keeps the decision with a person;
   - a change to the organisation policy file, which holds the grant keys too;
   - a change to a CODEOWNERS file.
 - A decision after the plan in a run that changes the trust root (`trust-root-change`) needs a person, unless the

@@ -352,6 +352,108 @@ fn a_paths_entry_keeps_a_person_for_changes_under_it() {
     assert_eq!(reply["waitingFor"], "owner", "{reply}");
 }
 
+/// Like [`ask`], with `scope` as the plan's change list in the ticket.
+fn ask_scoped(model: &mut Model, run: &str, signals: &[&str], scope: Value) -> Value {
+    let mut ticket: Value = serde_json::from_str(TICKET).unwrap();
+    ticket["scope"] = scope;
+    ticket["id"] = json!(run);
+    ticket["decisions"] = json!([]);
+    ticket["signals"] = json!(
+        signals
+            .iter()
+            .map(|id| json!({"id":id,"from":"request","reason":"Synthetic signal"}))
+            .collect::<Vec<_>>()
+    );
+    write(model, run, "ticket.json", &ticket.to_string());
+    write(model, run, "spec.md", SPEC);
+    write(
+        model,
+        run,
+        "questions.json",
+        r#"[{"id":"D1","text":"Which format?","options":[],"recommended":"CSV","reason":"Keeps rows portable."}]"#,
+    );
+    model.one(Call::send("done"))
+}
+
+fn src_person() -> Option<Value> {
+    Some(json!({"level":"standard","paths":[{"paths":["src/**"],"gate":"person"}]}))
+}
+
+/// No file is changed yet at plan time: the plan's change list meets the cap. The run
+/// commits no source file before it asks.
+#[test]
+fn a_paths_entry_that_the_plan_names_keeps_a_person_before_any_change() {
+    for (label, scope) in [
+        ("gates-plan-path", json!(["src/lib.rs"])),
+        ("gates-plan-glob", json!(["src/export/**"])),
+        ("gates-plan-folder", json!(["src"])),
+        // A plan without a change list could go anywhere: any cap holds.
+        ("gates-plan-none", json!([])),
+    ] {
+        let (mut model, run) = start(label, src_person());
+        let reply = ask_scoped(&mut model, &run, &["unclear-request"], scope);
+        assert_eq!(reply["waitingFor"], "owner", "{label}: {reply}");
+        assert_eq!(reply["questions"][0]["id"], "D1", "{label}: {reply}");
+        assert!(
+            state(&model, &run)["answers"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn a_plan_outside_every_cap_is_settled_by_rules() {
+    let (mut model, run) = start("gates-plan-outside", src_person());
+    let reply = ask_scoped(&mut model, &run, &["unclear-request"], json!(["docs/**"]));
+    assert_eq!(reply["waitingFor"], "agent", "{reply}");
+    let reply = link(&mut model, &run);
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    assert!(reply["questions"].is_null(), "{reply}");
+    assert_eq!(
+        approval_actor(&model.repo, &run),
+        ("policy".into(), Some("rules"))
+    );
+}
+
+/// The plan said `docs/**`, then the run changed a capped path. The next `done` reopens
+/// plan approval for a person, who sees why.
+#[test]
+fn a_capped_path_changed_after_a_policy_approval_reopens_it() {
+    let (mut model, run) = start("gates-plan-drift", src_person());
+    ask_scoped(&mut model, &run, &["unclear-request"], json!(["docs/**"]));
+    link(&mut model, &run);
+    assert_eq!(
+        approval_actor(&model.repo, &run),
+        ("policy".into(), Some("rules"))
+    );
+    std::fs::create_dir_all(model.repo.join("src")).unwrap();
+    std::fs::write(model.repo.join("src/lib.rs"), "// synthetic\n").unwrap();
+    git(&model.repo, &["add", "--", "src/lib.rs"]);
+    git(
+        &model.repo,
+        &["commit", "-q", "--no-gpg-sign", "-m", "Source"],
+    );
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    let text = reply["questions"][0]["text"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("A policy decision no longer holds"),
+        "{reply}"
+    );
+    assert!(text.contains("`src/lib.rs`"), "{reply}");
+    // The policy does not approve the reopened plan again.
+    assert_eq!(
+        approval_actor(&model.repo, &run),
+        ("policy".into(), Some("rules"))
+    );
+    let again = model.one(Call::send("done"));
+    assert_eq!(again["waitingFor"], "owner", "{again}");
+}
+
 fn handover_engine(
     label: &str,
     gates: Option<Value>,

@@ -2575,7 +2575,13 @@ fn reopens_approval(
     {
         return Ok(false);
     }
-    Ok(!late_signals(repo, st, run)?.is_empty())
+    if !late_signals(repo, st, run)?.is_empty() {
+        return Ok(true);
+    }
+    // A policy decision that a capped or floor path, changed since, no longer covers
+    // reopens the approval too, so a person sees it before the end gate does.
+    let ids: Vec<SignalId> = run.signals.iter().map(|signal| signal.id).collect();
+    Ok(crate::human_gates::lapsed(repo, st, &ids).is_some())
 }
 
 /// In an open run past `plan-approval`, an approval with a schema 2 digest covers

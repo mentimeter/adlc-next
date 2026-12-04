@@ -15,7 +15,7 @@ use crate::{
     settle::{Choice, Failure, Settler},
     state::{self, AnswerBy, Question, RunState, RunStatus},
 };
-use adlc_signals::gates::{Effective, Settles};
+use adlc_signals::gates::{Effective, GateValue, Settles};
 use serde_json::{Value, json};
 
 /// The gate of planner questions.
@@ -25,11 +25,15 @@ pub(crate) const HANDOVER: &str = "handover";
 /// The approver of a decision that the rules settle alone.
 pub(crate) const APPROVER: &str = "rules";
 
-/// The effective table of the run base, with the paths that the run changed and the
-/// run's grant while it holds.
+/// The effective table of the run base, with the paths that the run changed, the paths
+/// that its plan names and the run's grant while it holds.
 pub(crate) struct Policy {
     table: Effective,
     changed: Vec<String>,
+    /// The plan's change list: the ticket's `scope` entries, paths or globs. Empty when
+    /// the plan has none yet. Before the run changes a file, only the plan says where the
+    /// change goes, so the `paths` caps and the floor paths also match these.
+    planned: Vec<String>,
     /// The signals that the base's rules raise on the run's diff, as the gate computes
     /// them. They do not depend on the run folder.
     diff_signals: Vec<adlc_signals::SignalId>,
@@ -59,6 +63,7 @@ impl Policy {
             table,
             diff_signals,
             changed: diff.files.into_iter().map(|file| file.path).collect(),
+            planned: planned_paths(repo, st),
             grant: crate::grant::held(repo, st),
         })
     }
@@ -67,9 +72,51 @@ impl Policy {
         self.grant.as_ref().map(|held| &held.grant)
     }
 
-    /// Who settles `gate` in this run without a person, if anyone.
+    /// The lowest gate value that a `paths` entry sets for `gate` through the plan's change
+    /// list, when it is below the table value. A plan without a change list meets every
+    /// entry, so any cap then holds. `None`: the plan meets no cap of `gate`.
+    fn planned_cap(&self, gate: &str) -> Option<GateValue> {
+        let value = self.table.value(gate, &[]);
+        self.table
+            .paths
+            .iter()
+            .filter(|rule| rule.gate < value)
+            .filter(|rule| {
+                self.planned.is_empty()
+                    || rule.paths.iter().any(|pattern| {
+                        self.planned
+                            .iter()
+                            .any(|planned| may_overlap(pattern, planned))
+                    })
+            })
+            .map(|rule| rule.gate)
+            .min()
+    }
+
+    /// Whether the plan's change list meets a `floorPaths` entry or `.adlc/` outside the
+    /// run's own folder. A plan without a change list meets none: the diff check holds.
+    fn plans_floor_path(&self, st: &RunState) -> bool {
+        let own = format!(".adlc/changes/{}/", st.run);
+        self.planned.iter().any(|planned| {
+            (may_overlap(".adlc/**", planned) && !planned.starts_with(&own))
+                || self.table.floor_paths.iter().any(|pattern| {
+                    may_overlap(pattern, planned)
+                        || may_overlap(&format!("{}/**", pattern.trim_end_matches('/')), planned)
+                })
+        })
+    }
+
+    /// Who settles `gate` in this run without a person, if anyone. A cap that the plan's
+    /// change list meets holds as a cap that the diff meets.
     pub(crate) fn settles(&self, gate: &str) -> Option<Settles> {
-        self.table.settles(gate, &self.changed, self.scope())
+        let settles = self.table.settles(gate, &self.changed, self.scope())?;
+        match self.planned_cap(gate) {
+            None | Some(GateValue::Policy) => Some(settles),
+            Some(GateValue::Grant) => (settles == Settles::Grant
+                || self.scope().is_some_and(|grant| grant.covers(gate)))
+            .then_some(Settles::Grant),
+            Some(GateValue::Person) => None,
+        }
     }
 
     /// Whether the rules settle `gate` in this run, with or without the grant.
@@ -79,8 +126,7 @@ impl Policy {
 
     /// Whether the rules may approve a plan with these plan-approval gates.
     pub(crate) fn allows_approval(&self, gates: &[String]) -> bool {
-        self.table
-            .allows_approval_with(gates, &self.changed, self.scope())
+        !gates.is_empty() && gates.iter().all(|gate| self.settles(gate).is_some())
     }
 
     /// Who settles a decision after the plan in this run: the policy `answer` to
@@ -97,26 +143,37 @@ impl Policy {
         question: &str,
         answer: &str,
     ) -> Option<Settles> {
+        if self.changes_floor_path(st) || self.plans_floor_path(st) {
+            return None;
+        }
+        let signals = self.run_signals(repo, st)?;
+        self.table
+            .settles_decision(
+                gate,
+                question,
+                answer,
+                &self.changed,
+                &signals,
+                self.scope(),
+            )
+            .filter(|_| {
+                self.planned_cap(gate)
+                    .is_none_or(|cap| cap >= GateValue::Grant)
+            })
+    }
+
+    /// Whether the run's diff changes a `floorPaths` entry or `.adlc/` outside the run's
+    /// own folder. Then every decision after the plan needs a person.
+    fn changes_floor_path(&self, st: &RunState) -> bool {
         let own = format!(".adlc/changes/{}/", st.run);
-        if self.changed.iter().any(|path| {
+        self.changed.iter().any(|path| {
             (path.starts_with(".adlc/") && !path.starts_with(&own))
                 || self
                     .table
                     .floor_paths
                     .iter()
                     .any(|pattern| adlc_paths::glob::matches(pattern, path))
-        }) {
-            return None;
-        }
-        let signals = self.run_signals(repo, st)?;
-        self.table.settles_decision(
-            gate,
-            question,
-            answer,
-            &self.changed,
-            &signals,
-            self.scope(),
-        )
+        })
     }
 
     /// The run's recorded signals and the signals that the base's rules raise on the
@@ -154,6 +211,173 @@ impl Policy {
             .any(|gate| self.settles(gate) == Some(Settles::Grant))
             .then_some(held.id.as_str())
     }
+}
+
+/// The plan's change list: the `scope` entries of the run's ticket in the working tree.
+/// Empty when the ticket is missing or unreadable.
+fn planned_paths(repo: &Repo, st: &RunState) -> Vec<String> {
+    std::fs::read(
+        repo.top
+            .join(format!(".adlc/changes/{}/ticket.json", st.run)),
+    )
+    .ok()
+    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    .and_then(|ticket| {
+        ticket["scope"].as_array().map(|scope| {
+            scope
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|entry| entry.trim().trim_start_matches("./").to_string())
+                .filter(|entry| !entry.is_empty())
+                .collect()
+        })
+    })
+    .unwrap_or_default()
+}
+
+/// Whether a path under the glob `pattern` may also be under the plan entry `planned`,
+/// a path or a glob. A path entry must match the pattern. For a glob entry, the literal
+/// parts before the first wildcard must not part ways, so any doubt counts as a match.
+fn may_overlap(pattern: &str, planned: &str) -> bool {
+    const WILD: &[char] = &['*', '?', '[', '{'];
+    if !planned.contains(WILD) {
+        return adlc_paths::glob::matches(pattern, planned)
+            || adlc_paths::glob::matches(pattern, &format!("{}/", planned.trim_end_matches('/')))
+            || pattern
+                .strip_prefix(planned.trim_end_matches('/'))
+                .is_some_and(|rest| rest.starts_with('/'));
+    }
+    let literal =
+        |glob: &str| -> String { glob[..glob.find(WILD).unwrap_or(glob.len())].to_lowercase() };
+    let (a, b) = (literal(pattern), literal(planned));
+    a.starts_with(&b) || b.starts_with(&a)
+}
+
+/// Why a policy decision of this run no longer holds for the change as it is now, or
+/// `None` while each holds. The core checks again at each `done` after the plan:
+/// - a plan approval by the policy, when a `paths` entry now caps one of the plan's
+///   approval gates for a path that the run changed;
+/// - a decision after the plan by the policy since that approval, when the run now
+///   changes a floor path or `.adlc/` outside its own folder, or a `paths` entry caps the
+///   decision's gate below `grant`.
+///
+/// A decision made before the path changed did not see it, and the gate refuses it.
+pub(crate) fn lapsed(
+    repo: &Repo,
+    st: &RunState,
+    signals: &[adlc_signals::SignalId],
+) -> Option<String> {
+    if st.eval || st.status != RunStatus::Open {
+        return None;
+    }
+    let policy = Policy::of_run(repo, st)?;
+    let approval = st
+        .answers
+        .iter()
+        .rposition(|answer| answer.question.starts_with("approval-"))?;
+    let (commit, _) = adlc_evidence::read_chain(&repo.top, &st.run)
+        .ok()?
+        .into_iter()
+        .rev()
+        .find(|(_, bytes)| {
+            serde_json::from_slice::<adlc_evidence::Statement>(bytes).is_ok_and(|statement| {
+                statement.predicate.step == "plan-approval"
+                    && statement.predicate.eval == st.eval
+                    && statement.predicate.result == adlc_evidence::StepResult::Pass
+            })
+        })?;
+    let report = |gate: &str| {
+        policy
+            .table
+            .path_cap(gate, &policy.changed)
+            .map(|(path, value)| {
+                format!(
+                    "humanGates.paths caps `{gate}` at `{}` for the changed path `{path}`",
+                    value.as_str()
+                )
+            })
+    };
+    let decided = decisions(repo, st);
+    if adlc_evidence::actor(&repo.top, &commit).ok()? == "policy" {
+        // The gates that the policy approved, and any that the run's signals add now.
+        let question = st.answers[approval].question.as_str();
+        let mut gates: Vec<String> = decided
+            .iter()
+            .filter(|decision| decision["question"] == question)
+            .filter_map(|decision| decision["gate"].as_str().map(str::to_owned))
+            .collect();
+        for gate in adlc_signals::gates::approval_gates(signals) {
+            if !gates.contains(&gate) {
+                gates.push(gate);
+            }
+        }
+        let scope = policy.scope();
+        if policy.table.allows_approval_with(&gates, &[], scope)
+            && !policy
+                .table
+                .allows_approval_with(&gates, &policy.changed, scope)
+            && let Some(reason) = gates.iter().find_map(|gate| report(gate))
+        {
+            return Some(format!(
+                "The human gate policy approved the plan, but {reason}."
+            ));
+        }
+    }
+    let after: Vec<&str> = st.answers[approval + 1..]
+        .iter()
+        .filter(|answer| answer.by == AnswerBy::Policy)
+        .map(|answer| answer.question.as_str())
+        .collect();
+    let gates: Vec<&str> = decided
+        .iter()
+        .filter(|decision| after.contains(&decision["question"].as_str().unwrap_or_default()))
+        .filter_map(|decision| decision["gate"].as_str())
+        .filter(|gate| adlc_signals::gates::DECISION_GATES.contains(gate))
+        .collect();
+    if gates.is_empty() {
+        return None;
+    }
+    let own = format!(".adlc/changes/{}/", st.run);
+    if let Some(path) = policy.changed.iter().find(|path| {
+        (path.starts_with(".adlc/") && !path.starts_with(&own))
+            || policy
+                .table
+                .floor_paths
+                .iter()
+                .any(|pattern| adlc_paths::glob::matches(pattern, path))
+    }) {
+        return Some(format!(
+            "The human gate policy decided `{}` after the plan, but the run now changes `{path}`, which keeps every decision after the plan with a person.",
+            gates[0]
+        ));
+    }
+    gates.iter().find_map(|gate| {
+        policy
+            .table
+            .path_cap(gate, &policy.changed)
+            .filter(|(_, value)| *value < GateValue::Grant)
+            .and_then(|_| report(gate))
+            .map(|reason| {
+                format!("The human gate policy decided `{gate}` after the plan, but {reason}.")
+            })
+    })
+}
+
+/// The approval notice of a plan approval that reopened because a policy decision no
+/// longer holds ([`lapsed`]). Empty when every policy decision holds.
+pub(crate) fn lapsed_notice(repo: &Repo, st: &RunState) -> String {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    // The decision's own logged gates suffice; the run's signals may add more.
+    let ids: Vec<adlc_signals::SignalId> = crate::signals::load(&dir)
+        .ok()
+        .flatten()
+        .map(|run| run.signals.iter().map(|signal| signal.id).collect())
+        .unwrap_or_default();
+    lapsed(repo, st, &ids).map_or_else(String::new, |reason| {
+        format!(
+            "\n\n#### A policy decision no longer holds\n{reason} The end gate refuses that decision for this change, even after a person approves. Revert the change to that path, or stop this run and start a new one.",
+        )
+    })
 }
 
 /// The gate that decides `question`, when the policy can ever settle it.
@@ -1754,6 +1978,83 @@ mod tests {
         let budgets = refreeze_budgets(&repo, &st);
         assert_eq!(budgets, [REFREEZE_REPLY_LIMIT], "{budgets:?}");
         assert!(REFREEZE_REPLY_LIMIT > crate::eval::OWNER_SETTLE_LIMIT);
+    }
+
+    #[test]
+    fn a_plan_entry_meets_a_glob_when_their_paths_may_meet() {
+        for (pattern, planned, meets) in [
+            ("src/**", "src/lib.rs", true),
+            ("src/**", "src", true),
+            ("src/**", "src/", true),
+            ("src/**", "src/export/**", true),
+            ("src/export/**", "src/**", true),
+            ("src/**", "docs/**", false),
+            ("src/**", "docs/guide.md", false),
+            ("src/*.rs", "src/lib.rs", true),
+            ("src/*.rs", "srcs/lib.rs", false),
+            // A wildcard at the start meets every glob entry: any doubt is a match.
+            ("**/*.rs", "docs/**", true),
+            ("ci/deploy.yml", "ci", true),
+            ("ci/deploy.yml", "ci/build.yml", false),
+        ] {
+            assert_eq!(may_overlap(pattern, planned), meets, "{pattern} {planned}");
+        }
+    }
+
+    #[test]
+    fn a_floor_path_or_cap_that_the_plan_names_keeps_decisions_with_a_person() {
+        let keys = crate::testutil::temp_dir("planned-floor-keys");
+        let Some((key, public)) = grant_key(&keys) else {
+            return;
+        };
+        let (_top, repo, st) = run(
+            "planned-floor",
+            json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"autonomous","grantKeys":[public],
+                "gates":{"refreeze":"grant"},"floorPaths":["ci/**"],
+                "paths":[{"paths":["deploy/**"],"gate":"person"}]}}),
+        );
+        git(
+            &repo.top,
+            &["remote", "add", "origin", "https://github.com/acme/app.git"],
+        );
+        std::fs::write(
+            state::run_dir(&repo.common_dir, &st.run).join("signals.json"),
+            json!({"base":null,"signals":[],"steps":["build"],"notRun":[],"reviewers":[],"size":"standard"})
+                .to_string(),
+        )
+        .unwrap();
+        let path = signed_grant(&keys, &key, &grant_body(&["refreeze"]));
+        let launch = crate::grant::LaunchGrant::from_value(Some(path.as_os_str()))
+            .unwrap()
+            .unwrap();
+        crate::grant::bind(&repo, &st, &launch).unwrap();
+        let mut policy = Policy::of_run(&repo, &st).unwrap();
+        let decide = |policy: &Policy| {
+            policy.settles_decision(
+                &repo,
+                &st,
+                adlc_signals::gates::REFREEZE,
+                adlc_signals::gates::REFREEZE_UNLOCK,
+                "unlock",
+            )
+        };
+        for (planned, settles) in [
+            (vec!["docs/**"], Some(Settles::Grant)),
+            (vec!["ci/build.yml"], None),
+            (vec!["ci"], None),
+            (vec![".adlc/config.json"], None),
+            (vec!["deploy/run.sh"], None),
+            // The run's own folder is not a floor path.
+            (
+                vec![format!(".adlc/changes/{}/spec.md", st.run).leak() as &str],
+                Some(Settles::Grant),
+            ),
+            // Without a change list, any cap holds: a person decides.
+            (vec![], None),
+        ] {
+            policy.planned = planned.iter().map(|path| path.to_string()).collect();
+            assert_eq!(decide(&policy), settles, "{planned:?}");
+        }
     }
 
     #[test]
