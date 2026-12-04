@@ -3757,8 +3757,14 @@ impl Engine {
         repo: &Repo,
         report: &str,
     ) -> Result<Value, Refusal> {
-        let text = crate::refreeze::report_text(repo, st, report)?;
-        Self::open_handover(st, "build", text);
+        let question = crate::refreeze::report_text(repo, st, report)?;
+        let (id, _) = Self::open_handover(st, "build", question.text);
+        if let Some((answer, reason)) = question.recommended
+            && let Some(open) = st.questions.iter_mut().find(|q| q.id == id)
+        {
+            open.recommended = Some(answer);
+            open.reason = Some(reason);
+        }
         self.packet(st, repo)
     }
 

@@ -1132,6 +1132,10 @@ struct Reruns {
     frozen: BTreeSet<String>,
     /// Cargo test targets of the test files that the change touches.
     changed: BTreeSet<String>,
+    /// The frozen paths and the paths that the change touches, to find where a failed unit
+    /// test is defined.
+    frozen_files: Vec<String>,
+    changed_files: Vec<String>,
     flaky: Vec<adlc_evidence::FlakyRerun>,
     /// Whether a frozen or changed Rust file under a `tests/` folder is no target of its
     /// own, such as a shared helper module. Any target can then use it, so no failed
@@ -1163,41 +1167,79 @@ impl Reruns {
                 && crate::test_targets::cargo_target_of(path).is_none()
         });
         let frozen = targets(&frozen_paths);
+        let changed_files = changed.to_vec();
         let changed = targets(changed);
         Ok(Self {
             protected: frozen.union(&changed).cloned().collect(),
             frozen,
             changed,
+            frozen_files: frozen_paths,
+            changed_files,
             flaky: Vec::new(),
             unsure,
             failed: crate::test_failure::TestFailure::default(),
         })
     }
 
-    /// Records the failed test targets of a test command that did not pass. Returns the
-    /// targets that the run did not freeze or change, for the refusal.
-    fn note_failure(&mut self, check: &CheckCommand, ran: &command::Ran) -> Vec<String> {
+    /// Records the failed test targets and test names of a test command that did not pass.
+    /// Returns the targets, and the names of failed tests in other targets, that the run did
+    /// not freeze or change, for the refusal.
+    fn note_failure(
+        &mut self,
+        ctx: &Ctx,
+        step: &str,
+        check: &CheckCommand,
+        ran: &command::Ran,
+    ) -> (Vec<String>, Vec<String>) {
         if self.unsure
             || !matches!(check.source, CheckSource::Test { .. })
             || !matches!(ran.exit, Exit::Code(_))
         {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
-        let Some(failed) =
-            crate::test_targets::cargo_failed_test_targets(&check.command, &ran.tail)
-        else {
-            return Vec::new();
-        };
         let mut untouched = Vec::new();
-        for target in failed {
-            let frozen = self.frozen.contains(&target);
-            let changed = self.changed.contains(&target);
-            if !frozen && !changed {
-                untouched.push(target.clone());
+        if let Some(failed) =
+            crate::test_targets::cargo_failed_test_targets(&check.command, &ran.tail)
+        {
+            for target in failed {
+                let frozen = self.frozen.contains(&target);
+                let changed = self.changed.contains(&target);
+                if !frozen && !changed {
+                    untouched.push(target.clone());
+                }
+                self.failed.add(target, frozen, changed);
             }
-            self.failed.add(target, frozen, changed);
         }
-        untouched
+        let mut named = Vec::new();
+        let output = full_output(ctx, step, check, ran);
+        if let Some(found) = crate::test_targets::cargo_failed_tests(&check.command, &output) {
+            for test in found.tests {
+                let (frozen, changed) = self.kind_of(ctx, &test);
+                let listed = test
+                    .integration_target()
+                    .is_some_and(|target| untouched.iter().any(|t| t == target));
+                if !frozen && !changed && !listed && !named.contains(&test.name) {
+                    named.push(test.name.clone());
+                }
+                self.failed.add_test(test.name, frozen, changed);
+            }
+        }
+        (untouched, named)
+    }
+
+    /// Whether `test` is a test that the run froze, and whether the change touches it. An
+    /// integration test counts by its target. A unit test counts by the frozen or changed
+    /// Rust files that define a function of its name, so a name it shares with a frozen or
+    /// changed test makes it one of the run's own tests.
+    fn kind_of(&self, ctx: &Ctx, test: &crate::test_targets::FailedTest) -> (bool, bool) {
+        if let Some(target) = test.integration_target() {
+            return (self.frozen.contains(target), self.changed.contains(target));
+        }
+        let function = test.name.rsplit("::").next().unwrap_or(&test.name);
+        (
+            defines_function(ctx.top, &self.frozen_files, function),
+            defines_function(ctx.top, &self.changed_files, function),
+        )
     }
 
     /// Rerun only the failed test files of `check` once.
@@ -1212,7 +1254,7 @@ impl Reruns {
         }
         let Some(failed) = crate::test_targets::cargo_failed_targets(&check.command, &ran.tail)
         else {
-            return Rerun::None;
+            return self.attempt_by_name(ctx, step, check, ran, exit);
         };
         if failed.iter().any(|target| self.protected.contains(target)) {
             return Rerun::None;
@@ -1225,17 +1267,7 @@ impl Reruns {
             // The rerun covers no frozen test, so the first run's results still prove them.
             source: CheckSource::Test { results: None },
         };
-        let log = |id: &str| {
-            let path = ctx
-                .run_dir
-                .join("output")
-                .join(step)
-                .join(format!("{id}.log"));
-            std::fs::read(path).map_or_else(
-                |_| adlc_evidence::flaky_log(ran.tail.as_bytes()),
-                |bytes| adlc_evidence::flaky_log(&bytes),
-            )
-        };
+        let log = |id: &str| flaky_log(ctx, step, id, ran);
         let first_log = log(&check.id);
         match rerun.run(ctx, step) {
             Ok(second) if second.passed() => Rerun::Passed(adlc_evidence::FlakyRerun {
@@ -1255,6 +1287,152 @@ impl Reruns {
             )),
         }
     }
+
+    /// Rerun the failed tests of `check` once, alone, by name, when every one of them is
+    /// outside the change and outside the frozen set (contract §6, "`build`: a failed test
+    /// command"). A fail-fast command never ran the targets after the failed one, so after
+    /// the failed tests pass alone, the whole command runs once more and must pass too.
+    fn attempt_by_name(
+        &self,
+        ctx: &Ctx,
+        step: &str,
+        check: &CheckCommand,
+        ran: &command::Ran,
+        exit: i32,
+    ) -> Rerun {
+        if self.unsure {
+            return Rerun::None;
+        }
+        let output = full_output(ctx, step, check, ran);
+        let Some(found) = crate::test_targets::cargo_failed_tests(&check.command, &output) else {
+            return Rerun::None;
+        };
+        if found.tests.iter().any(|test| {
+            let (frozen, changed) = self.kind_of(ctx, test);
+            frozen || changed
+        }) {
+            return Rerun::None;
+        }
+        let alone = crate::test_targets::cargo_rerun_tests(&check.command, &found.tests);
+        let rerun = CheckCommand {
+            id: format!("{}-rerun", check.id),
+            label: format!("{} (rerun of the failed tests alone)", check.label),
+            command: alone.clone(),
+            // The rerun covers no frozen test, so the first run's results still prove them.
+            source: CheckSource::Test { results: None },
+        };
+        let first_log = flaky_log(ctx, step, &check.id, ran);
+        match rerun.run(ctx, step) {
+            Ok(second) if second.passed() => {}
+            Ok(second) => {
+                return Rerun::Failed(format!(
+                    "The rerun of only the failed tests, alone (`{alone}`), failed too, so this is a real failure.\n{}",
+                    shown_output(ctx, step, &rerun, &second)
+                ));
+            }
+            Err(error) => {
+                return Rerun::Failed(format!(
+                    "The rerun of only the failed tests, alone (`{alone}`), did not run, so this counts as a real failure: {error}"
+                ));
+            }
+        }
+        let (command, rerun_log) = if found.fail_fast {
+            let results = match &check.source {
+                CheckSource::Test { results } => results.clone(),
+                _ => None,
+            };
+            // The whole run writes the results that prove the frozen tests afresh.
+            if let Some(path) = &results
+                && let Err(error) = std::fs::remove_file(path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Rerun::Failed(format!(
+                    "The failed tests passed alone (`{alone}`), but the core cannot remove the first run's test results file: {error}. This counts as a real failure."
+                ));
+            }
+            let whole = CheckCommand {
+                id: format!("{}-full", check.id),
+                label: format!(
+                    "{} (whole command after the failed tests passed alone)",
+                    check.label
+                ),
+                command: check.command.clone(),
+                source: CheckSource::Test { results },
+            };
+            match whole.run(ctx, step) {
+                Ok(third) if third.passed() => (
+                    format!("{alone} && {}", check.command),
+                    flaky_log(ctx, step, &whole.id, &third),
+                ),
+                Ok(third) => {
+                    return Rerun::Failed(format!(
+                        "The failed tests passed alone (`{alone}`), but the whole test command failed when it ran once more, so this is a real failure.\n{}",
+                        shown_output(ctx, step, &whole, &third)
+                    ));
+                }
+                Err(error) => {
+                    return Rerun::Failed(format!(
+                        "The failed tests passed alone (`{alone}`), but the whole test command did not run once more, so this counts as a real failure: {error}"
+                    ));
+                }
+            }
+        } else {
+            (alone, flaky_log(ctx, step, &rerun.id, ran))
+        };
+        let mut failed: Vec<String> = found.tests.into_iter().map(|test| test.name).collect();
+        failed.sort();
+        failed.dedup();
+        Rerun::Passed(adlc_evidence::FlakyRerun {
+            command: check.command.clone(),
+            exit,
+            failed,
+            rerun: command,
+            first_log,
+            rerun_log,
+        })
+    }
+}
+
+/// The end of the log of command `id`, or of `ran`'s tail when the log cannot be read, for
+/// a flaky-pass record.
+fn flaky_log(ctx: &Ctx, step: &str, id: &str, ran: &command::Ran) -> String {
+    std::fs::read(log_path(ctx, step, id)).map_or_else(
+        |_| adlc_evidence::flaky_log(ran.tail.as_bytes()),
+        |bytes| adlc_evidence::flaky_log(&bytes),
+    )
+}
+
+/// The whole output of a check from its log, or its tail when the log is missing or cut at
+/// its size limit.
+fn full_output(ctx: &Ctx, step: &str, check: &CheckCommand, ran: &command::Ran) -> String {
+    std::fs::read(log_path(ctx, step, &check.id))
+        .ok()
+        .filter(|bytes| bytes.len() < command::LOG_BYTES)
+        .map_or_else(
+            || ran.tail.clone(),
+            |bytes| String::from_utf8_lossy(&bytes).into_owned(),
+        )
+}
+
+/// Whether one of the Rust `files` defines a function named `function`. A file that exists
+/// but cannot be read counts as defining it.
+fn defines_function(top: &Path, files: &[String], function: &str) -> bool {
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let needle = format!("fn {function}");
+    files
+        .iter()
+        .filter(|file| file.ends_with(".rs"))
+        .any(|file| match std::fs::read(top.join(file)) {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                text.match_indices(&needle).any(|(at, _)| {
+                    let before = at.checked_sub(1).map(|i| text.as_bytes()[i]);
+                    let after = text.as_bytes().get(at + needle.len()).copied();
+                    !before.is_some_and(word) && !after.is_some_and(word)
+                })
+            }
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        })
 }
 
 fn run_checks_with(
@@ -1287,9 +1465,9 @@ fn run_checks_with(
                     Rerun::Failed(message) => Some(message),
                     Rerun::None => None,
                 };
-                let untouched = reruns
+                let (untouched, named) = reruns
                     .as_deref_mut()
-                    .map(|reruns| reruns.note_failure(&check, &ran))
+                    .map(|reruns| reruns.note_failure(ctx, step, &check, &ran))
                     .unwrap_or_default();
                 crate::trace::cause(
                     if matches!(step, "static-checks" | "mutation-static-checks") {
@@ -1324,6 +1502,13 @@ fn run_checks_with(
                     failure.push_str(&format!(
                         "\nThe failed test targets {} are tests that this run did not freeze or change.",
                         backticked(&untouched)
+                    ));
+                    outside = true;
+                }
+                if !named.is_empty() {
+                    failure.push_str(&format!(
+                        "\nThe failed tests {} are tests that this run did not freeze or change.",
+                        backticked(&named)
                     ));
                     outside = true;
                 }

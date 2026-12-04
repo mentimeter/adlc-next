@@ -399,6 +399,18 @@ pub(crate) fn handover_text(run_dir: &Path, untouched: &[String]) -> String {
         (Outcome::Passed, _) => &[],
         (Outcome::Failed, Some(failed)) => failed,
     };
+    // A failed unit test has no integration test target that the record can name.
+    if untouched.is_empty() {
+        return if run.outcome == Outcome::Passed {
+            format!(
+                "{ran} passed, so these tests did not fail there. Something since the base, such as the change, can cause the failure."
+            )
+        } else {
+            format!(
+                "{ran} failed, but its record names only failed integration test targets, so the core cannot say whether these tests failed there."
+            )
+        };
+    }
     let (before, new): (Vec<String>, Vec<String>) = untouched
         .iter()
         .cloned()
@@ -506,6 +518,29 @@ mod tests {
                 text.starts_with("The base test run before this run (`adlc-next doctor --run-base-tests`, on 111111111111, 3 min 5 s)"),
                 "{text}"
             );
+            assert!(text.contains(expected), "{expected}: {text}");
+        }
+    }
+
+    #[test]
+    fn the_handover_for_failed_unit_tests_only_says_what_the_record_can_tell() {
+        let dir = crate::testutil::temp_dir("base-tests-handover-unit");
+        for (run, expected) in [
+            (
+                record(Outcome::Passed, Some(&[])),
+                "passed, so these tests did not fail there.",
+            ),
+            (
+                record(Outcome::Failed, Some(&["report"])),
+                "names only failed integration test targets, so the core cannot say",
+            ),
+            (
+                record(Outcome::Failed, None),
+                "named no failed test target, so the core cannot say",
+            ),
+        ] {
+            std::fs::write(dir.join(FILE), run.to_json().to_string()).unwrap();
+            let text = handover_text(&dir, &[]);
             assert!(text.contains(expected), "{expected}: {text}");
         }
     }
