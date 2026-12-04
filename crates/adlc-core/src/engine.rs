@@ -1473,6 +1473,7 @@ impl Engine {
             crate::launch_env::adapter_paths(|name| std::env::var(name).ok(), &projects);
         if let Some(denial) = crate::launch_env::adapter_write_denial(
             &repo.top,
+            adlc_paths::decide::home_folder().as_deref(),
             &adapter_files,
             &adapter_folders,
             tool,
