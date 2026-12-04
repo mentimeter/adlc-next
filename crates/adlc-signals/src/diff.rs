@@ -521,13 +521,44 @@ fn beyond_symlink(top: &Path, path: &[u8]) -> io::Result<bool> {
     Ok(false)
 }
 
-/// The text of one side of a file. A side that is not UTF-8 has text only when the path has a
-/// code file type. Then each invalid byte becomes the replacement character, so no byte hides
-/// code from the rules that read text. A link's side is its target, which stays exact bytes.
+/// The first bytes in which one NUL byte makes text unreadable. Git uses the same window to
+/// call a file binary.
+pub const UNREADABLE_PREFIX_BYTES: usize = 8000;
+
+/// Whether these lines are mostly unreadable: a NUL byte in their first
+/// [`UNREADABLE_PREFIX_BYTES`], or more than half of the lines that are not empty hold a NUL
+/// byte or bytes that are not UTF-8. Each line counts with one byte for its line break.
+pub fn mostly_unreadable<'a>(lines: impl IntoIterator<Item = &'a [u8]>) -> bool {
+    let (mut offset, mut counted, mut unreadable) = (0usize, 0usize, 0usize);
+    for line in lines {
+        let window = UNREADABLE_PREFIX_BYTES.saturating_sub(offset);
+        if line[..line.len().min(window)].contains(&0) {
+            return true;
+        }
+        offset = offset.saturating_add(line.len() + 1);
+        if line.is_empty() {
+            continue;
+        }
+        counted += 1;
+        if line.contains(&0) || std::str::from_utf8(line).is_err() {
+            unreadable += 1;
+        }
+    }
+    unreadable * 2 > counted
+}
+
+/// The text of one side of a file. A side that is not UTF-8 has text when the path has a code
+/// file type, or when the side is not mostly unreadable ([`mostly_unreadable`]). Then each
+/// invalid byte becomes the replacement character, so no byte hides text from the rules that
+/// read it. A link's side is its target, which stays exact bytes.
 pub(crate) fn side_text(path: &str, bytes: Vec<u8>, link: bool) -> Option<String> {
     match String::from_utf8(bytes) {
         Ok(text) => Some(text),
-        Err(error) if !link && crate::code_file(path) => {
+        Err(error)
+            if !link
+                && (crate::code_file(path)
+                    || !mostly_unreadable(error.as_bytes().split(|byte| *byte == b'\n'))) =>
+        {
             Some(String::from_utf8_lossy(error.as_bytes()).into_owned())
         }
         Err(_) => None,
