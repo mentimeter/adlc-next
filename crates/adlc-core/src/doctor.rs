@@ -1970,7 +1970,7 @@ mod tests {
     fn base_line_reports_origin_without_a_default_branch_ref() {
         let repo = crate::testutil::temp_repo("doctor-base-line");
         let top: &Path = &repo;
-        let git = |args: &[&str]| crate::git::git(top, args).unwrap();
+        let git = |args: &[&str]| crate::testutil::git(top, args).unwrap();
         git(&["commit", "-q", "--allow-empty", "-m", "Base"]);
         // Without origin, start keeps HEAD as the run base.
         assert_eq!(base_line(top), None);
