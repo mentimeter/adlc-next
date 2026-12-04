@@ -434,6 +434,12 @@ const EXEC_KEYS: &[&str] = &[
     "powershell",
     "pwsh",
     "argv",
+    "args",
+    "arguments",
+    "run",
+    "bin",
+    "binary",
+    "exe",
 ];
 
 /// Argument names that hold file text, not a path, for a tool the map does not know.
@@ -623,15 +629,27 @@ fn guess(args: &Value, root: Option<&Path>) -> Result<Found, String> {
             Value::Object(object) => {
                 for (name, value) in object {
                     let key = command_key(name);
-                    if CONTENT_KEYS.contains(&key.as_str()) {
-                        continue;
-                    }
-                    let under = under_path_key || PATH_KEYS.contains(&key.as_str());
                     let exec = if EXEC_KEYS.contains(&key.as_str()) {
                         Some(name.as_str())
                     } else {
                         under_exec_key
                     };
+                    if CONTENT_KEYS.contains(&key.as_str()) {
+                        // File text is not a path, but a command key nested under a
+                        // content key still runs.
+                        if !value.is_string() {
+                            let mut inner = Found {
+                                targets: Vec::new(),
+                                command_key: None,
+                            };
+                            walk(value, false, exec, None, depth + 1, strings, &mut inner)?;
+                            if found.command_key.is_none() {
+                                found.command_key = inner.command_key;
+                            }
+                        }
+                        continue;
+                    }
+                    let under = under_path_key || PATH_KEYS.contains(&key.as_str());
                     walk(value, under, exec, root, depth + 1, strings, found)?;
                 }
             }

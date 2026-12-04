@@ -10107,10 +10107,10 @@ guard reads its path-like values as write targets and judges them by the normal 
   - is `.` or `..`, or starts with `./` or `../`;
   - names a file or folder that exists in the repository, or a path whose parent folder below the root exists.
 - `content`, `contents`, `old_string` and `new_string` hold file text, not paths. The guard does not read them.
-- A command key is an argument name such as `command`, `commands`, `cmd`, `cmdline`, `script`, `code`, `program`,
-  `exec`, `executable`, `shell`, `bash`, `sh`, `powershell`, `pwsh` or `argv` (`EXEC_KEYS` in
-  [tools.rs](../crates/adlc-paths/src/tools.rs)). The guard compares names as for path keys and reads them at any
-  depth.
+- A command key is an argument name such as `command`, `cmd`, `script`, `code`, `program`, `exec`, `shell`, `argv`,
+  `args`, `run` or `bin` (`EXEC_KEYS` in [tools.rs](../crates/adlc-paths/src/tools.rs)). The guard compares names as
+  for path keys and reads them at any depth, also inside an object or a list under a content key.
+- The list of command keys is a heuristic. A tool can name its command with a key that is not on the list.
 - A string under a command key that is not empty or blank makes the call a command whose writes the guard cannot
   read. The guard never guesses that such a call only reads. Its path-like values pass the normal rules first. Then a
   step with frozen files or a narrow `mayWrite` denies the call.

@@ -281,7 +281,13 @@ pub fn tool_call(tool: &str, input: &Value) -> (String, Value) {
         return ("bash".to_string(), input.clone());
     }
     // A subagent in its own worktree or machine writes outside this worktree's guard.
-    if matches!(tool, "Task" | "Agent") && input.get("isolation").is_some() {
+    if matches!(tool, "Task" | "Agent")
+        && input.as_object().is_some_and(|object| {
+            object
+                .keys()
+                .any(|key| key.eq_ignore_ascii_case("isolation"))
+        })
+    {
         return (tool.to_string(), input.clone());
     }
     let name = match tool {
