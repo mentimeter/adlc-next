@@ -260,15 +260,7 @@ fn changed_head_or_branch_revokes_the_permission() {
     // The branch changes after the click, at the same commit.
     let prompt = f.ask();
     assert_eq!(f.click(&prompt, YES)["ok"], true);
-    let branch = String::from_utf8(
-        adlc_conformance::test_env::git()
-            .args(["symbolic-ref", "-q", "HEAD"])
-            .current_dir(&f.top)
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap();
+    let branch = testutil::git(&f.top, &["symbolic-ref", "-q", "HEAD"]).unwrap();
     testutil::git(&f.top, &["update-ref", "refs/heads/other-branch", "HEAD"]).unwrap();
     testutil::git(&f.top, &["symbolic-ref", "HEAD", "refs/heads/other-branch"]).unwrap();
     assert_eq!(f.commit(COMMAND)["decision"], "deny");

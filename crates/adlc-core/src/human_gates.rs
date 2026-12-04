@@ -1687,17 +1687,10 @@ mod tests {
         let top = crate::testutil::temp_repo("decided-without-you");
         std::fs::write(top.join("README.md"), "Synthetic\n").unwrap();
         for args in [
-            vec!["add", "--", "README.md"],
-            vec!["commit", "-q", "-m", "Base"],
+            &["add", "--", "README.md"][..],
+            &["commit", "-q", "-m", "Base"],
         ] {
-            assert!(
-                adlc_conformance::test_env::git()
-                    .args(args)
-                    .current_dir(&top)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            git(&top, args).unwrap();
         }
         let engine = Engine::new(top.to_path_buf(), crate::steps::stubs());
         let started = engine
