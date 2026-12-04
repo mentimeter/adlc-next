@@ -1386,6 +1386,32 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "packs/runner-results.jsonl",
+        id_prefix: "runner-results.",
+        fields: &[
+            req("format", Ty::OneOf(&["jest-json"])),
+            // The frozen test files that the one test command covers.
+            req("frozen", Ty::StrList),
+            // The lines of the results file. Absent: the runner wrote no file.
+            opt("results", Ty::StrList),
+            // `older`: the time of the file is before the start of the command.
+            // `symlink`: the results path is a symlink to the results.
+            opt("setup", Ty::OneOf(&["older", "symlink"])),
+            req("expect", Ty::OneOf(&["pass", "refuse"])),
+            // Text that the refusal must contain.
+            opt("reason", Ty::NonEmptyStr),
+        ],
+        check: |v| {
+            if v.get("setup").is_some() && v.get("results").is_none() {
+                return Err("a setup vector needs results".into());
+            }
+            if (v["expect"] == "refuse") != v.get("reason").is_some() {
+                return Err("a refuse vector names its reason, and only a refuse vector".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "evidence/scrub.jsonl",
         id_prefix: "scrub.",
         fields: &[

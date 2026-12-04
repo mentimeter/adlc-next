@@ -89,6 +89,296 @@ fn test_results_vectors_pass() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+#[test]
+fn runner_results_vectors_pass() {
+    const FILE: &str = "packs/runner-results.jsonl";
+    const ARGS: &str = "--reporter=json --outputFile={results}";
+    let cases = adlc_conformance::vectors::load(FILE).unwrap();
+    assert!(!cases.is_empty(), "add vectors to {FILE}");
+    let mut failures = Vec::new();
+    for case in &cases {
+        adlc_conformance::schema::check_vector(FILE, &case.value)
+            .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
+        let id = case.str("id");
+        let scratch = Scratch::new(id);
+        let file = scratch.0.to_path_buf().join("test.results");
+        let setup = case.value.get("setup").and_then(|v| v.as_str());
+        if cfg!(not(unix)) && setup == Some("symlink") {
+            continue;
+        }
+        // The core checks the path and marks the start before the command runs.
+        test_results::prepare(&file).unwrap();
+        if let Some(lines) = case.value.get("results") {
+            let lines: Vec<&str> = lines
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|line| line.as_str().unwrap())
+                .collect();
+            let target = if setup == Some("symlink") {
+                scratch.0.to_path_buf().join("target.results")
+            } else {
+                file.clone()
+            };
+            std::fs::write(&target, lines.join("\n")).unwrap();
+            if setup == Some("older") {
+                let earlier =
+                    std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800);
+                std::fs::File::options()
+                    .write(true)
+                    .open(&target)
+                    .unwrap()
+                    .set_modified(earlier)
+                    .unwrap();
+            }
+            #[cfg(unix)]
+            if setup == Some("symlink") {
+                std::os::unix::fs::symlink(&target, &file).unwrap();
+            }
+        }
+        // One test command covers every frozen file of the vector.
+        let frozen: Vec<(String, Vec<usize>)> = case.value["frozen"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|path| (path.as_str().unwrap().to_owned(), vec![0]))
+            .collect();
+        let runs = [test_results::RunnerResults {
+            command: "vitest run",
+            file: &file,
+            format: case.str("format"),
+            args: ARGS,
+        }];
+        let result = test_results::prove_runner(Path::new("/repo"), &frozen, &runs);
+        match (case.str("expect"), result) {
+            ("pass", Ok(())) => {}
+            ("refuse", Err(error)) => {
+                let reason = case.str("reason");
+                if !error.message.contains(reason) {
+                    failures.push(format!(
+                        "{}: refused without {reason:?}: {}",
+                        case.at(),
+                        error.message
+                    ));
+                }
+                if !error.next.contains(ARGS) || !error.next.contains("runner config") {
+                    failures.push(format!(
+                        "{}: next names no reporter arguments or runner config: {}",
+                        case.at(),
+                        error.next
+                    ));
+                }
+            }
+            (expect, result) => {
+                failures.push(format!("{}: expected {expect}, got {result:?}", case.at()))
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn runner_results_of_several_commands_prove_the_files_that_each_covers() {
+    let scratch = Scratch::new("runner-several");
+    let first = scratch.0.to_path_buf().join("test.results");
+    let second = scratch.0.to_path_buf().join("test-2.results");
+    let entry = |path: &str| {
+        format!(
+            r#"{{"testResults":[{{"name":"/repo/{path}","status":"passed","assertionResults":[{{"title":"adds","status":"passed"}}]}}]}}"#
+        )
+    };
+    for (file, path) in [(&first, "web/a.test.ts"), (&second, "api/b.test.ts")] {
+        test_results::prepare(file).unwrap();
+        std::fs::write(file, entry(path)).unwrap();
+    }
+    let run = |command: &'static str, file| test_results::RunnerResults {
+        command,
+        file,
+        format: "jest-json",
+        args: "--json --outputFile={results}",
+    };
+    let runs = [run("npx jest web", &first), run("npx jest api", &second)];
+    let top = Path::new("/repo");
+    let frozen = [
+        ("web/a.test.ts".to_owned(), vec![0]),
+        ("api/b.test.ts".to_owned(), vec![1]),
+    ];
+    test_results::prove_runner(top, &frozen, &runs).unwrap();
+    // The entry in the results of a command that does not cover the file does not count.
+    let frozen = [("web/a.test.ts".to_owned(), vec![1])];
+    let error = test_results::prove_runner(top, &frozen, &runs).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("`web/a.test.ts`: the runner results hold no entry for this file"),
+        "{}",
+        error.message
+    );
+    // A file that two commands cover needs its entry in the results of one of them.
+    let frozen = [("api/b.test.ts".to_owned(), vec![0, 1])];
+    test_results::prove_runner(top, &frozen, &runs).unwrap();
+    // A command that the core asked needs its results file, also when it covers no file.
+    std::fs::remove_file(&first).unwrap();
+    let error = test_results::prove_runner(top, &frozen, &runs).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("`npx jest web`: the command passed, but the runner wrote no results file"),
+        "{}",
+        error.message
+    );
+    // With no command to ask, there is nothing to read.
+    test_results::prove_runner(top, &[], &[]).unwrap();
+}
+
+#[test]
+fn a_results_file_without_a_start_mark_is_refused() {
+    // Only `prepare` marks the start of the command. Without it, the core cannot tell that
+    // the file is from this run.
+    let scratch = Scratch::new("runner-unmarked");
+    let file = scratch.0.to_path_buf().join("test.results");
+    std::fs::write(&file, r#"{"testResults":[]}"#).unwrap();
+    let runs = [test_results::RunnerResults {
+        command: "jest",
+        file: &file,
+        format: "jest-json",
+        args: "--json --outputFile={results}",
+    }];
+    let error = test_results::prove_runner(Path::new("/repo"), &[], &runs).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("the core cannot read the time of the results file"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn the_shipped_typescript_pack_names_its_runner_forms_in_the_manifest() {
+    // The core holds no runner name. The manifest names the commands, the reporter
+    // arguments and the format.
+    let text =
+        std::str::from_utf8(manifest::builtin_file("typescript", "pack.json").unwrap()).unwrap();
+    let value: serde_json::Value = serde_json::from_str(text).unwrap();
+    let runners = &value["test"]["runners"];
+    let forms = runners["forms"].as_array().unwrap();
+    let form = |words: serde_json::Value| {
+        forms
+            .iter()
+            .find(|form| form["words"] == words)
+            .unwrap_or_else(|| panic!("no form for {words}"))
+    };
+    let vitest = form(serde_json::json!(["vitest", "run"]));
+    assert_eq!(
+        vitest["args"],
+        serde_json::json!([
+            "--reporter=default",
+            "--reporter=json",
+            "--outputFile={results}"
+        ])
+    );
+    assert_eq!(
+        vitest["refuseArgs"],
+        serde_json::json!(["--reporter", "--outputFile"])
+    );
+    let jest = form(serde_json::json!(["jest"]));
+    assert_eq!(
+        jest["args"],
+        serde_json::json!(["--json", "--outputFile={results}"])
+    );
+    assert_eq!(
+        jest["refuseArgs"],
+        serde_json::json!(["--json", "--outputFile"])
+    );
+    for form in forms {
+        assert_eq!(form["results"], "jest-json");
+        let files = form["files"].as_array().unwrap();
+        assert!(files.contains(&serde_json::json!("**/*.test.ts")), "{form}");
+        // A file under `__tests__` without a test name can be a helper.
+        assert!(
+            !files.contains(&serde_json::json!("**/__tests__/**")),
+            "{form}"
+        );
+    }
+    let prefixes = runners["prefixes"].as_array().unwrap();
+    assert!(prefixes.contains(&serde_json::json!(["npx"])));
+    assert!(prefixes.contains(&serde_json::json!(["yarn", "exec", "--"])));
+    // `yarn exec` without `--` reads the options itself.
+    assert!(!prefixes.contains(&serde_json::json!(["yarn", "exec"])));
+    // The other shipped packs name no runner form.
+    let rust = std::str::from_utf8(manifest::builtin_file("rust", "pack.json").unwrap()).unwrap();
+    let rust: serde_json::Value = serde_json::from_str(rust).unwrap();
+    assert!(rust["test"].get("runners").is_none());
+}
+
+#[test]
+fn a_manifest_with_a_broken_runner_form_is_refused() {
+    let text =
+        std::str::from_utf8(manifest::builtin_file("typescript", "pack.json").unwrap()).unwrap();
+    let base: serde_json::Value = serde_json::from_str(text).unwrap();
+    let with = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut value = base.clone();
+        edit(&mut value["test"]["runners"]);
+        manifest::parse("typescript", &value.to_string())
+    };
+    with(&|_| {}).unwrap();
+    for (label, edit, reason) in [
+        (
+            "no results placeholder",
+            (&|r: &mut serde_json::Value| r["forms"][0]["args"] = serde_json::json!(["--json"]))
+                as &dyn Fn(&mut serde_json::Value),
+            "args must be options that hold {results} exactly once",
+        ),
+        (
+            "two results placeholders",
+            &|r| {
+                r["forms"][0]["args"] =
+                    serde_json::json!(["--a={results}", "--outputFile={results}"])
+            },
+            "args must be options that hold {results} exactly once",
+        ),
+        (
+            "an operand argument",
+            &|r| r["forms"][0]["args"] = serde_json::json!(["--outputFile={results}", "src"]),
+            "args must be options",
+        ),
+        (
+            "an option as the program",
+            &|r| r["forms"][0]["words"] = serde_json::json!(["--run"]),
+            "words must name the program",
+        ),
+        (
+            "an unknown format",
+            &|r| r["forms"][0]["results"] = serde_json::json!("junit"),
+            "/test/runners/forms/0/results",
+        ),
+        (
+            "no form",
+            &|r| r["forms"] = serde_json::json!([]),
+            "/test/runners/forms",
+        ),
+        (
+            "an unknown field",
+            &|r| r["forms"][0]["shell"] = serde_json::json!(true),
+            "/test/runners/forms/0",
+        ),
+        (
+            "a folder as the first prefix word",
+            &|r| r["prefixes"][0] = serde_json::json!(["{dir}", "exec"]),
+            "may contain {dir} once as a noninitial word",
+        ),
+        (
+            "a line break in a word",
+            &|r| r["forms"][0]["refuseArgs"] = serde_json::json!(["--a\n"]),
+            "must list literal words",
+        ),
+    ] {
+        let error = with(edit).unwrap_err();
+        assert!(error.message.contains(reason), "{label}: {}", error.message);
+    }
+}
+
 fn typescript(results: &str) -> manifest::Pack {
     let text = std::str::from_utf8(manifest::builtin_file("typescript", "pack.json").unwrap())
         .unwrap()

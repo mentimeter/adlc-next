@@ -22,7 +22,35 @@
       { "endsWith": ["jest"], "args": ["--findRelatedTests", "{file}", "--bail"], "requireTest": true }
     ]
   },
-  "test": { "command": null, "results": null },
+  "test": {
+    "command": null,
+    "results": null,
+    "runners": {
+      "prefixes": [
+        ["node"], ["npx"], ["npx", "--no-install"], ["bunx"],
+        ["npm", "exec", "--"], ["pnpm", "exec"], ["pnpm", "exec", "--"],
+        ["pnpm", "--dir", "{dir}", "exec"], ["pnpm", "--dir", "{dir}", "exec", "--"],
+        ["pnpm", "-C", "{dir}", "exec"], ["pnpm", "-C", "{dir}", "exec", "--"],
+        ["yarn", "exec", "--"]
+      ],
+      "forms": [
+        {
+          "words": ["vitest", "run"],
+          "args": ["--reporter=default", "--reporter=json", "--outputFile={results}"],
+          "refuseArgs": ["--reporter", "--outputFile"],
+          "results": "jest-json",
+          "files": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.tsx", "**/*.spec.tsx", "**/*.test.js", "**/*.spec.js", "**/*.test.jsx", "**/*.spec.jsx", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs"]
+        },
+        {
+          "words": ["jest"],
+          "args": ["--json", "--outputFile={results}"],
+          "refuseArgs": ["--json", "--outputFile"],
+          "results": "jest-json",
+          "files": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.tsx", "**/*.spec.tsx", "**/*.test.js", "**/*.spec.js", "**/*.test.jsx", "**/*.spec.jsx", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs"]
+        }
+      ]
+    }
+  },
   "staticChecks": [
     {
       "id": "typecheck",

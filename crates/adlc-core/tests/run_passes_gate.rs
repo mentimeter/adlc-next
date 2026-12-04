@@ -1954,6 +1954,76 @@ fn refreeze_refuses_tests_that_pass_on_the_code_frozen_at_test_first() {
 }
 
 #[test]
+fn build_statement_records_frozen_tests_that_the_core_did_not_prove() {
+    if fixture::isolated("build_statement_records_frozen_tests_that_the_core_did_not_prove") {
+        return;
+    }
+    // The test command is no runner form that the core can ask for per-file results.
+    let run = Run::open_with_command(true, Some("test -f src/ready.txt"));
+    run.repo.commit(
+        "tests/expected.test.js",
+        "test('answers', () => { expect(answer()).toBe(42); });\n",
+    );
+    let red = run.call(&["done"]);
+    assert_eq!(red["step"], "build", "{red}");
+    assert!(
+        !red["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("did not prove"),
+        "{red}"
+    );
+    run.repo.commit("src/ready.txt", "ready\n");
+    let built = run.call(&["done"]);
+    assert_eq!(built["step"], "static-checks", "{built}");
+    // Build passed on the exit code, and the builder reads that in the reply.
+    let notice = built["notice"].as_str().unwrap_or_default();
+    assert!(
+        notice.contains(
+            "Step `build` passed on the exit code of the test command. The core did not prove that the frozen tests of `tests/expected.test.js` ran: it cannot ask `test -f src/ready.txt` for per-file results."
+        ) && notice.contains("the `tests` reviewer and the gate comment name it"),
+        "{built}"
+    );
+    // The build statement carries the record, for the reviewer packet and the gate.
+    let chain = run.chain();
+    let statement = &chain
+        .iter()
+        .find(|(_, st)| st.predicate.step == "build")
+        .unwrap()
+        .1;
+    let entry = statement
+        .predicate
+        .evidence
+        .iter()
+        .find(|entry| entry.name == adlc_evidence::UNPROVEN_EVIDENCE)
+        .expect("the build statement carries the unproven-tests evidence");
+    let record: adlc_evidence::UnprovenTests = serde_json::from_slice(
+        &adlc_evidence::read_evidence(&run.repo.0, &run.id, entry)
+            .unwrap()
+            .expect("the evidence ref holds the record"),
+    )
+    .unwrap();
+    assert_eq!(record.shape_problem(), None);
+    assert_eq!(record.step, "build");
+    assert_eq!(record.files, ["tests/expected.test.js"]);
+    assert_eq!(record.commands, ["test -f src/ready.txt"]);
+    assert_eq!(record.tree, statement.subject[0].digest.git_tree);
+    // The test-first statement ran the same command and carries no such record.
+    let first = &chain
+        .iter()
+        .find(|(_, st)| st.predicate.step == "test-first")
+        .unwrap()
+        .1;
+    assert!(
+        first
+            .predicate
+            .evidence
+            .iter()
+            .all(|entry| entry.name != adlc_evidence::UNPROVEN_EVIDENCE)
+    );
+}
+
+#[test]
 fn scoped_test_command_is_named_in_test_first_and_build_statements() {
     if fixture::isolated("scoped_test_command_is_named_in_test_first_and_build_statements") {
         return;

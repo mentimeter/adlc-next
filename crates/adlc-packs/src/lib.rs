@@ -22,6 +22,7 @@ mod test_imports;
 pub mod test_modules;
 mod test_proof;
 pub mod test_results;
+mod test_runner;
 pub mod test_targets;
 pub mod trace;
 pub mod visual_capture;

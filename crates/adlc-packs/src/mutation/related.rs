@@ -2,7 +2,7 @@ use super::*;
 use adlc_ticket::program::{Word, words};
 use std::collections::BTreeSet;
 
-fn literal(word: &str) -> Option<String> {
+pub(crate) fn literal(word: &str) -> Option<String> {
     if word.contains(['\r', '\n']) {
         return None;
     }
@@ -38,7 +38,7 @@ fn program_name(word: &str) -> &str {
         .unwrap_or(name)
 }
 
-fn matches_words(actual: &[Word], expected: &[String]) -> bool {
+pub(crate) fn matches_words(actual: &[Word], expected: &[String]) -> bool {
     let Some(((first, tail), (name, args))) = actual.split_first().zip(expected.split_first())
     else {
         return false;
@@ -46,7 +46,7 @@ fn matches_words(actual: &[Word], expected: &[String]) -> bool {
     program_name(&first.text) == name && tail.iter().map(|word| &word.text).eq(args.iter())
 }
 
-fn match_prefix<'a>(actual: &'a [Word], expected: &[String]) -> Option<Option<&'a str>> {
+pub(crate) fn match_prefix<'a>(actual: &'a [Word], expected: &[String]) -> Option<Option<&'a str>> {
     let (first, tail) = actual.split_first()?;
     let (name, args) = expected.split_first()?;
     if program_name(&first.text) != name || tail.len() != args.len() {

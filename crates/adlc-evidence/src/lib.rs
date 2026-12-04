@@ -31,6 +31,7 @@ mod sign;
 mod signer;
 mod statement;
 mod time;
+mod unproven;
 pub mod visual;
 mod waiver;
 pub use atomic::{sync_dir, write_atomic};
@@ -110,6 +111,7 @@ pub use signer::{
     judge_delegated, publish_signer, run_public_key, signed_by, signer_ref, valid_signer_key,
 };
 pub use statement::*;
+pub use unproven::{UNPROVEN_EVIDENCE, UNPROVEN_SCHEMA, UnprovenTests};
 /// Current statement timestamp in UTC.
 pub fn timestamp() -> String {
     time::now()

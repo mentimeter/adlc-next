@@ -35,6 +35,10 @@ pub fn read(format: &str, text: &str) -> Result<Vec<Case>, String> {
         "junit" => read_junit(text),
         "tap" => read_tap(text),
         "libtest-json" => read_libtest_json(text),
+        JEST_JSON => Ok(read_jest_json(text)?
+            .into_iter()
+            .flat_map(|file| file.cases)
+            .collect()),
         other => Err(format!("The core cannot read `{other}` test results.")),
     }
 }
@@ -44,8 +48,12 @@ pub fn readable(format: &str) -> bool {
     FORMATS.contains(&format)
 }
 
-/// The result formats that the core reads.
+/// The result formats that a pack or a repository can name in `test.results`.
 pub const FORMATS: [&str; 3] = ["junit", "tap", "libtest-json"];
+
+/// The format of the JSON reporters of vitest and jest. Only a runner form of a pack names
+/// it (contract §11.1, "Runner results at `build`").
+pub const JEST_JSON: &str = "jest-json";
 
 /// Check that every frozen test file has at least one case, and that each of its
 /// cases passed. Returns one line for each problem, in frozen path order.
@@ -166,6 +174,194 @@ pub fn prove(top: &Path, needed: &[(String, String)], files: &[PathBuf]) -> Resu
     }
 }
 
+/// One test command that the core asked for runner results.
+pub struct RunnerResults<'a> {
+    /// The test command as the repository configures it.
+    pub command: &'a str,
+    /// The results file that the core named to the runner.
+    pub file: &'a Path,
+    /// The format that the pack names for the runner.
+    pub format: &'a str,
+    /// The arguments that the core added, for the next action.
+    pub args: &'a str,
+}
+
+/// The path of `name` from the repository top, when `name` is an absolute path inside one
+/// of `tops`. `\` counts as `/`. A path with a `.` or `..` part is not inside.
+fn inside(tops: &[String], name: &str) -> Option<String> {
+    let name = slashes(name);
+    tops.iter().find_map(|top| {
+        let top = top.trim_end_matches('/');
+        // Windows tools differ in the case of the drive letter.
+        let head = name.get(..top.len())?;
+        let same = if cfg!(windows) {
+            head.eq_ignore_ascii_case(top)
+        } else {
+            head == top
+        };
+        let rest = name[top.len()..].strip_prefix('/')?;
+        (same && !rest.is_empty() && rest.split('/').all(|part| !matches!(part, "" | "." | "..")))
+            .then(|| rest.to_string())
+    })
+}
+
+/// The files of one results file by their path from the repository top, or the reason why
+/// the core does not accept the file.
+fn runner_files(
+    tops: &[String],
+    run: &RunnerResults<'_>,
+) -> Result<Vec<(String, FileResult)>, String> {
+    let Some((bytes, meta)) = read_file_meta(run.file)? else {
+        return Err(
+            "the command passed, but the runner wrote no results file, so the core cannot tell which test files ran."
+                .into(),
+        );
+    };
+    let started = std::fs::metadata(start_marker(run.file)).and_then(|marker| marker.modified());
+    match (started, meta.modified()) {
+        (Ok(started), Ok(written)) if written >= started => {}
+        (Ok(_), Ok(_)) => {
+            return Err(
+                "the results file is older than the start of the command, so the results are not the results of this run."
+                    .into(),
+            );
+        }
+        _ => {
+            return Err(
+                "the core cannot read the time of the results file, so it cannot tell that the results are the results of this run."
+                    .into(),
+            );
+        }
+    }
+    let files = String::from_utf8(bytes)
+        .map_err(|_| "The results are not UTF-8.".to_string())
+        .and_then(|text| read_runner(run.format, &text))
+        .map_err(|error| format!("the core cannot read the results file of the runner. {error}"))?;
+    files
+        .into_iter()
+        .map(|file| match inside(tops, &file.file) {
+            Some(path) => Ok((path, file)),
+            None => Err(format!(
+                "the results name the test file `{}`, which is not a path inside the repository. So the results are not the results of this run.",
+                file.file
+            )),
+        })
+        .collect()
+}
+
+/// Prove from runner results that each frozen test file ran and passed (contract §11.1,
+/// "Runner results at `build`"). `frozen` names each file with the indexes of the `runs`
+/// that cover it.
+///
+/// Each run needs its results file: a regular file, written after the command started,
+/// that holds only test files inside the repository. Each frozen file needs an entry with
+/// at least one test in the results of a covering run, and each of its tests passed.
+pub fn prove_runner(
+    top: &Path,
+    frozen: &[(String, Vec<usize>)],
+    runs: &[RunnerResults<'_>],
+) -> Result<(), PackError> {
+    if runs.is_empty() {
+        return Ok(());
+    }
+    let mut tops = vec![slashes(&top.to_string_lossy())];
+    if let Ok(real) = top.canonicalize() {
+        let real = slashes(&real.to_string_lossy());
+        // Windows gives a verbatim path. The runners do not.
+        let real = real.strip_prefix("//?/").unwrap_or(&real).to_string();
+        if !tops.contains(&real) {
+            tops.push(real);
+        }
+    }
+    let mut problems = Vec::new();
+    // For each run: its files, or `None` when the core does not accept its results file.
+    let mut read: Vec<Option<Vec<(String, FileResult)>>> = Vec::new();
+    for run in runs {
+        match runner_files(&tops, run) {
+            Ok(files) => read.push(Some(files)),
+            Err(error) => {
+                problems.push(format!("`{}`: {error}", run.command));
+                read.push(None);
+            }
+        }
+    }
+    for (path, covering) in frozen {
+        let results: Vec<&Vec<(String, FileResult)>> = covering
+            .iter()
+            .filter_map(|index| read.get(*index)?.as_ref())
+            .collect();
+        if results.is_empty() {
+            // The problem of each covering run is in the list already.
+            continue;
+        }
+        let own: Vec<&FileResult> = results
+            .iter()
+            .flat_map(|files| files.iter())
+            .filter(|(file, _)| file == path)
+            .map(|(_, result)| result)
+            .collect();
+        if own.is_empty() {
+            problems.push(format!(
+                "`{path}`: the runner results hold no entry for this file, so the runner did not run it."
+            ));
+            continue;
+        }
+        if own.iter().all(|file| file.cases.is_empty()) {
+            problems.push(format!(
+                "`{path}`: the runner results hold no test of this file, so none of its tests ran."
+            ));
+        }
+        for file in own {
+            if file.failed {
+                problems.push(format!("`{path}`: the runner reports the file as failed."));
+            }
+            for case in &file.cases {
+                match case.status {
+                    Status::Passed => {}
+                    Status::Skipped => problems.push(format!(
+                        "`{path}`: test `{}` was skipped or filtered out.",
+                        case.name
+                    )),
+                    Status::Failed => {
+                        problems.push(format!("`{path}`: test `{}` did not pass.", case.name));
+                    }
+                }
+            }
+        }
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    let mut args: Vec<&str> = runs.iter().map(|run| run.args).collect();
+    args.sort_unstable();
+    args.dedup();
+    Err(PackError::new(
+        format!(
+            "The runner results do not prove that every frozen test ran and passed:\n- {}",
+            problems.join("\n- ")
+        ),
+        format!(
+            "Make the test command run every frozen test again, then call done. Look at what the change does to the runner config (the patterns that include or exclude test files, a test name filter, the projects), to the setup files and to the files that load the tests. Do not change or skip a frozen test. The core adds `{}` to the test command itself and reads the file that the runner writes there, so the change must not send that output to another file. When a frozen test file itself skips a test, tell the owner: the builder cannot change a frozen test.",
+            args.join("` or `")
+        ),
+    )
+    .with_cause("test-failed"))
+}
+
+/// Read runner results in the named format, one entry for each test file.
+fn read_runner(format: &str, text: &str) -> Result<Vec<FileResult>, String> {
+    match format {
+        JEST_JSON => read_jest_json(text),
+        other => Err(format!("The core cannot read `{other}` runner results.")),
+    }
+}
+
+/// The file whose time marks the start of the command that writes the results file `path`.
+/// The core writes it in [`prepare`], in the same folder, so both times come from one clock.
+fn start_marker(path: &Path) -> PathBuf {
+    path.with_extension("start")
+}
+
 /// A fresh folder for the results files of one `build`. The core creates it
 /// outside the working tree and removes it when the folder is dropped.
 pub struct Folder {
@@ -216,7 +412,18 @@ impl Drop for Folder {
 /// command runs. Only the command may create the file.
 pub fn prepare(path: &Path) -> Result<(), PackError> {
     match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        // The time of this file is the start of the command.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::write(start_marker(path), b"").map_err(|e| {
+                PackError::new(
+                    format!(
+                        "Cannot mark the start of the test command beside `{}`: {e}.",
+                        path.display()
+                    ),
+                    "Make the system temporary folder writable, then call done.",
+                )
+            })
+        }
         Err(e) => Err(PackError::new(
             format!("Cannot check the test results path `{}`: {e}.", path.display()),
             "Make the system temporary folder readable, then call done.",
@@ -234,6 +441,11 @@ pub fn prepare(path: &Path) -> Result<(), PackError> {
 
 /// Read a results file without following a symlink. `None` when it is absent.
 fn read_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    Ok(read_file_meta(path)?.map(|(bytes, _)| bytes))
+}
+
+/// Read a results file as [`read_file`] does, with the metadata of the open file.
+fn read_file_meta(path: &Path) -> Result<Option<(Vec<u8>, std::fs::Metadata)>, String> {
     let shown = path.display();
     let before = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -263,7 +475,7 @@ fn read_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(&mut file, &mut bytes)
         .map_err(|e| format!("Cannot read `{shown}`: {e}."))?;
-    Ok(Some(bytes))
+    Ok(Some((bytes, after)))
 }
 
 fn slashes(path: &str) -> String {
@@ -650,6 +862,77 @@ pub fn read_libtest_json(text: &str) -> Result<Vec<Case>, String> {
     Ok(cases)
 }
 
+/// One test file from runner results.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileResult {
+    /// The path that the runner gives for the file.
+    pub file: String,
+    /// Whether the runner reports the file itself as failed.
+    pub failed: bool,
+    pub cases: Vec<Case>,
+}
+
+/// Read the JSON that the vitest `json` reporter and `jest --json` write: one object with
+/// `testResults`, a list of test files. Each file has its path in `name` and its tests in
+/// `assertionResults`. A test passed only when its `status` is `passed`. `failed` did not
+/// pass. Any other status, such as `skipped`, `pending`, `todo` or `disabled`, was skipped.
+/// The core refuses text that is not this JSON.
+pub fn read_jest_json(text: &str) -> Result<Vec<FileResult>, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|_| "The results are not JSON.".to_owned())?;
+    let files = value
+        .get("testResults")
+        .and_then(|files| files.as_array())
+        .ok_or("The results have no `testResults` list.")?;
+    files
+        .iter()
+        .map(|file| {
+            let name = file
+                .get("name")
+                .and_then(|name| name.as_str())
+                .filter(|name| !name.is_empty())
+                .ok_or("The results have a test file with no `name`.")?;
+            let tests = file
+                .get("assertionResults")
+                .and_then(|tests| tests.as_array())
+                .ok_or_else(|| {
+                    format!("The results have no `assertionResults` list for `{name}`.")
+                })?;
+            let cases = tests
+                .iter()
+                .map(|test| {
+                    let status = test
+                        .get("status")
+                        .and_then(|status| status.as_str())
+                        .ok_or_else(|| {
+                            format!("The results have a test of `{name}` with no `status`.")
+                        })?;
+                    let title = ["fullName", "title"]
+                        .iter()
+                        .filter_map(|key| test.get(*key).and_then(|title| title.as_str()))
+                        .find(|title| !title.is_empty())
+                        .unwrap_or_default();
+                    Ok(Case {
+                        name: title.to_owned(),
+                        files: vec![name.to_owned()],
+                        status: match status {
+                            "passed" => Status::Passed,
+                            "failed" => Status::Failed,
+                            _ => Status::Skipped,
+                        },
+                    })
+                })
+                .collect::<Result<Vec<Case>, String>>()?;
+            Ok(FileResult {
+                file: name.to_owned(),
+                failed: file.get("status").and_then(|status| status.as_str()) == Some("failed"),
+                cases,
+            })
+        })
+        .collect()
+}
+
 fn after<'a>(text: &'a str, end: &str) -> Result<&'a str, String> {
     text.find(end)
         .map(|at| &text[at + end.len()..])
@@ -776,6 +1059,97 @@ mod tests {
             "<testsuites a=b/>",
         ] {
             assert!(read_junit(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn jest_json_reads_each_file_and_the_status_of_each_test() {
+        let files = read_jest_json(
+            r#"{"numTotalTests":5,"testResults":[
+  {"name":"/repo/src/a.test.ts","status":"passed","assertionResults":[
+    {"title":"adds","fullName":"sum adds","status":"passed"},
+    {"title":"skips","fullName":"sum skips","status":"skipped"},
+    {"title":"waits","fullName":"","status":"pending"},
+    {"title":"later","status":"todo"},
+    {"fullName":"sum breaks","status":"failed"}]},
+  {"name":"/repo/src/b.test.js","status":"failed","assertionResults":[]}
+]}"#,
+        )
+        .unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].file, "/repo/src/a.test.ts");
+        assert!(!files[0].failed);
+        let cases: Vec<_> = files[0]
+            .cases
+            .iter()
+            .map(|case| (case.name.as_str(), case.status))
+            .collect();
+        assert_eq!(
+            cases,
+            [
+                ("sum adds", Status::Passed),
+                ("sum skips", Status::Skipped),
+                ("waits", Status::Skipped),
+                ("later", Status::Skipped),
+                ("sum breaks", Status::Failed),
+            ]
+        );
+        assert_eq!(files[0].cases[0].files, ["/repo/src/a.test.ts"]);
+        assert!(files[1].failed && files[1].cases.is_empty());
+        // The general reader gives the same cases.
+        assert_eq!(read(JEST_JSON, r#"{"testResults":[]}"#), Ok(Vec::new()));
+        // A repository cannot name this format in `test.results`: only a runner form does.
+        assert!(!readable(JEST_JSON));
+    }
+
+    #[test]
+    fn jest_json_refuses_text_that_is_not_the_json_of_the_reporter() {
+        for text in [
+            "",
+            "Test Files  1 passed (1)",
+            "[]",
+            "{}",
+            r#"{"testResults":{}}"#,
+            r#"{"testResults":[{"status":"passed","assertionResults":[]}]}"#,
+            r#"{"testResults":[{"name":"","assertionResults":[]}]}"#,
+            r#"{"testResults":[{"name":"/repo/a.test.ts"}]}"#,
+            r#"{"testResults":[{"name":"/repo/a.test.ts","assertionResults":[{"title":"adds"}]}]}"#,
+            r#"{"testResults":[{"name":"/repo/a.test.ts","assertionResults":[{"status":1}]}]}"#,
+            r#"{"testResults":[]} trailing"#,
+        ] {
+            assert!(read_jest_json(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn inside_accepts_only_an_absolute_path_below_a_top() {
+        let tops = ["/repo".to_string(), "/private/repo/".to_string()];
+        let path = |name: &str| inside(&tops, name);
+        assert_eq!(
+            path("/repo/src/a.test.ts").as_deref(),
+            Some("src/a.test.ts")
+        );
+        assert_eq!(
+            path(r"\repo\src\a.test.ts").as_deref(),
+            Some("src/a.test.ts")
+        );
+        assert_eq!(
+            path("/private/repo/a.test.ts").as_deref(),
+            Some("a.test.ts")
+        );
+        for outside in [
+            "src/a.test.ts",
+            "./src/a.test.ts",
+            "/repo",
+            "/repo/",
+            "/repo-copy/src/a.test.ts",
+            "/elsewhere/repo/src/a.test.ts",
+            "/repo/../elsewhere/a.test.ts",
+            "/repo/src/./a.test.ts",
+            "/repo//src/a.test.ts",
+            "",
+        ] {
+            assert_eq!(path(outside), None, "{outside}");
         }
     }
 

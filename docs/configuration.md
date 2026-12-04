@@ -50,9 +50,12 @@ Commit the file before you start a run.
 - `test.results` is optional. It turns on per-test results for a shipped pack, for example
   `"results": { "typescript": "junit" }`. The value is `"junit"`, `"tap"` or `"libtest-json"`. The test command then
   writes results in that format to the file that
-  `ADLC_NEXT_TEST_RESULTS` names, and `build` refuses when a frozen test has no passing case there. Without the
-  setting, `build` trusts the exit code only. Each pack README shows a reporter setup, and
-  [the contract](contract.md#per-test-results-at-build) has the exact rule.
+  `ADLC_NEXT_TEST_RESULTS` names, and `build` refuses when a frozen test has no passing case there. Each pack README
+  shows a reporter setup, and [the contract](contract.md#per-test-results-at-build) has the exact rule.
+- Without `test.results`, `build` asks a plain `vitest run` or `jest` command for its own results. It adds the
+  reporter options itself and refuses when a frozen test file did not run. For any other command, `build` trusts the
+  exit code and records the frozen tests that it did not prove.
+  [The contract](contract.md#runner-results-at-build) has the exact rule.
 
 - `test.dataFiles` is optional. It lists globs of data files that tests read, such as
   `"dataFiles": ["conformance/vectors/**/*.jsonl"]`. `test-first` may write them, and they freeze with the tests.
