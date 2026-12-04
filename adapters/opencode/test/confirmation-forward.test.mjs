@@ -62,7 +62,9 @@ test("a slow confirmation waits for the core instead of inviting a retry", async
     return child;
   });
   const realSetTimeout = globalThis.setTimeout;
-  const timer = t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => realSetTimeout(fn, ms === 10000 ? 100 : ms, ...args));
+  // The shortened limit also bounds the plugin's other core calls, such as tool-before.
+  // It leaves a loaded host time to start the fake core, and stays well under its 3 s delay.
+  const timer = t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => realSetTimeout(fn, ms === 10000 ? 1500 : ms, ...args));
   syncBuiltinESMExports();
   const fake = fakeContext(dir);
   let cleanup;
