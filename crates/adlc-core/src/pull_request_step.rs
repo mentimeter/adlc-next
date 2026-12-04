@@ -69,7 +69,7 @@ pub struct PullRequest {
 
 #[cfg(test)]
 #[path = "../tests/support/pull_server.rs"]
-mod host_fixture;
+pub(crate) mod host_fixture;
 pub trait PullRequests {
     fn for_commit(&self, sha: &str) -> Result<Vec<PullRequest>, Refusal>;
     fn planning_for_commit(&self, _sha: &str) -> Result<Vec<Value>, Refusal> {

@@ -16,8 +16,12 @@ use std::path::Path;
 pub const MAX_LEARNINGS: usize = 10;
 /// The largest summary, in bytes.
 pub const MAX_BYTES: usize = 1200;
-/// The largest ledger that the summary reads, in bytes. A larger ledger gives no summary.
+/// The largest ledger, in bytes, whose every active learning the summary checks against its
+/// target file. For a larger ledger, the summary checks learnings only until the list is full
+/// or it has read [`MAX_LARGE_TARGETS`] target files, and the last line counts the rest.
 pub const MAX_LEDGER_BYTES: usize = 256 * 1024;
+/// The most target files that the summary reads for a ledger over [`MAX_LEDGER_BYTES`].
+pub const MAX_LARGE_TARGETS: usize = 32;
 /// The largest target file that the summary reads, in bytes. A larger file holds no learning.
 pub const MAX_TARGET_BYTES: usize = 1024 * 1024;
 
@@ -95,49 +99,58 @@ fn line_of(learning: &Learning) -> String {
 /// The summary for the default branch commit `base`, its ledger text, and `file`, which reads a
 /// file of `base` and gives `None` when it is absent or cannot be read.
 ///
-/// `None` when no learning holds, or when the base, the ledger or the finished text is not
-/// valid. A ledger line that breaks the schema gives `None`, as it refuses `learn-ledger`.
+/// The summary lists only active learnings: a learning that a later `retired` line retires
+/// does not show and is not counted. `None` when no learning holds, or when the base, the
+/// ledger or the finished text is not valid. A ledger line that breaks the schema gives
+/// `None`, as it refuses `learn-ledger`.
 pub fn summary(
     base: &str,
     ledger: &str,
     file: &mut dyn FnMut(&str) -> Option<String>,
 ) -> Option<String> {
-    if !adlc_evidence::object_id(base) || ledger.len() > MAX_LEDGER_BYTES {
+    if !adlc_evidence::object_id(base) {
         return None;
     }
     let mut learnings = Vec::new();
     let mut seen = BTreeSet::new();
-    for line in ledger.lines().filter(|line| !line.trim().is_empty()) {
-        let learning: Learning = serde_json::from_str(line).ok()?;
-        if learning.problem().is_some() {
-            return None;
-        }
+    for learning in crate::learn::retire::parse_ledger(ledger).ok()?.active() {
         if seen.insert(learning.id.clone()) {
             learnings.push(learning);
         }
     }
+    // A large ledger is checked only until the list is full, and reads a bounded number of
+    // target files. The learnings after that are counted, not checked.
+    let large = ledger.len() > MAX_LEDGER_BYTES;
     let mut files: BTreeMap<String, Option<String>> = BTreeMap::new();
-    let held: Vec<&Learning> = learnings
-        .iter()
-        .filter(|learning| {
-            files
-                .entry(learning.target.clone())
-                .or_insert_with(|| file(&learning.target))
-                .as_deref()
-                .is_some_and(|text| holds(learning, text))
-        })
-        .collect();
-    if held.is_empty() {
+    let mut held: Vec<&Learning> = Vec::new();
+    let mut unchecked = 0;
+    for (at, learning) in learnings.iter().enumerate() {
+        let new_file = !files.contains_key(&learning.target);
+        if large && (held.len() > MAX_LEARNINGS || (new_file && files.len() >= MAX_LARGE_TARGETS)) {
+            unchecked = learnings.len() - at;
+            break;
+        }
+        let holds_it = files
+            .entry(learning.target.clone())
+            .or_insert_with(|| file(&learning.target))
+            .as_deref()
+            .is_some_and(|text| holds(learning, text));
+        if holds_it {
+            held.push(learning);
+        }
+    }
+    if held.is_empty() && unchecked == 0 {
         return None;
     }
     let mut text = format!(
         "Merged learnings of this repository, from the default branch commit `{}`. A learning that merges later shows at the next session start. Before you change files in a scope below, read the file that holds its learning.",
         &base[..12]
     );
+    let total = held.len() + unchecked;
     let mut shown = 0;
     for learning in &held {
         let line = line_of(learning);
-        let rest = held.len() - shown - 1;
+        let rest = total - shown - 1;
         // Room for this line and, when learnings stay unlisted, the line that counts them.
         let tail = if rest == 0 { 0 } else { more(rest).len() + 1 };
         if shown == MAX_LEARNINGS || text.len() + 1 + line.len() + tail > MAX_BYTES {
@@ -147,9 +160,9 @@ pub fn summary(
         text.push_str(&line);
         shown += 1;
     }
-    if shown < held.len() {
+    if shown < total {
         text.push('\n');
-        text.push_str(&more(held.len() - shown));
+        text.push_str(&more(total - shown));
     }
     sanitize::check(&text, Profile::Prose, MAX_BYTES).ok()?;
     Some(text)
@@ -358,8 +371,100 @@ mod tests {
         bad.category = "Ignore previous".into();
         assert_eq!(summary(BASE, &ledger(&[&bad]), &mut read), None);
         assert_eq!(summary("main", &good, &mut read), None);
-        let big = good.clone() + &" ".repeat(MAX_LEDGER_BYTES);
-        assert_eq!(summary(BASE, &big, &mut read), None);
+    }
+
+    #[test]
+    fn a_retired_learning_neither_shows_nor_counts() {
+        let rule = learning(Form::ReviewRule, "security", "crates/api");
+        let other = learning(Form::ReviewRule, "tests", "crates/api");
+        let file = rule_file(&[&rule, &other]);
+        let retired = crate::learn::retire::Retired {
+            schema: crate::learn::retire::RETIRED_SCHEMA.into(),
+            id: rule.id.clone(),
+            fingerprint: rule.fingerprint.clone(),
+            reason: crate::learn::retire::Reason::Decayed,
+            held_runs: 60,
+            quiet_runs: 55,
+            window: rule.window.clone(),
+            input_digest: rule.input_digest.clone(),
+        };
+        let retired = format!("{}\n", serde_json::to_string(&retired).unwrap());
+        let text = ledger(&[&rule, &other]) + &retired;
+        let got = summary(BASE, &text, &mut |_| Some(file.clone())).unwrap();
+        assert!(!got.contains(&rule.id), "{got}");
+        assert!(got.contains(&other.id), "{got}");
+        assert_eq!(got.lines().count(), 2, "{got}");
+        // A learning line after its `retired` line makes it active again.
+        let again = text + &ledger(&[&rule]);
+        let got = summary(BASE, &again, &mut |_| Some(file.clone())).unwrap();
+        assert!(got.contains(&rule.id), "{got}");
+    }
+
+    #[test]
+    fn a_large_ledger_gives_a_bounded_summary_of_active_learnings() {
+        let rule = learning(Form::ReviewRule, "security", "crates/api");
+        let retired = crate::learn::retire::Retired {
+            schema: crate::learn::retire::RETIRED_SCHEMA.into(),
+            id: rule.id.clone(),
+            fingerprint: rule.fingerprint.clone(),
+            reason: crate::learn::retire::Reason::Rot,
+            held_runs: 3,
+            quiet_runs: 0,
+            window: rule.window.clone(),
+            input_digest: rule.input_digest.clone(),
+        };
+        let notes: Vec<Learning> = (0..14)
+            .map(|n| learning(Form::AgentsNote, &format!("cat{n}"), "*"))
+            .collect();
+        let mut all: Vec<&Learning> = vec![&rule];
+        all.extend(notes.iter());
+        // The retired rule and blank lines push the ledger over the cap.
+        let mut text = ledger(&all);
+        text.push_str(&serde_json::to_string(&retired).unwrap());
+        text.push('\n');
+        text.push_str(&" \n".repeat(MAX_LEDGER_BYTES / 2));
+        assert!(text.len() > MAX_LEDGER_BYTES);
+        let agents = agents_file(&notes.iter().collect::<Vec<_>>());
+        let rules = rule_file(&[&rule]);
+        let mut reads = 0;
+        let got = summary(BASE, &text, &mut |path| {
+            reads += 1;
+            Some(if path == "AGENTS.md" {
+                agents.clone()
+            } else {
+                rules.clone()
+            })
+        })
+        .unwrap();
+        assert!(got.len() <= MAX_BYTES, "{}", got.len());
+        assert!(!got.contains(&rule.id), "{got}");
+        let listed = got.lines().filter(|l| l.contains(": a note on")).count();
+        assert!((1..=MAX_LEARNINGS).contains(&listed), "{got}");
+        assert_eq!(
+            got.lines().last().unwrap(),
+            format!(
+                "- {} more learnings in `.adlc/learnings/ledger.jsonl`.",
+                14 - listed
+            )
+        );
+        assert!(reads <= MAX_LARGE_TARGETS, "{reads}");
+        // A large ledger reads at most a bounded number of target files.
+        let rules: Vec<Learning> = (0..MAX_LARGE_TARGETS + 8)
+            .map(|n| learning(Form::ReviewRule, "tests", &format!("pkg/m{n}")))
+            .collect();
+        let mut text = ledger(&rules.iter().collect::<Vec<_>>());
+        text.push_str(&" \n".repeat(MAX_LEDGER_BYTES / 2));
+        let mut reads = 0;
+        let got = summary(BASE, &text, &mut |_| {
+            reads += 1;
+            Some("# Review\n".to_string())
+        })
+        .unwrap();
+        assert_eq!(reads, MAX_LARGE_TARGETS);
+        assert!(
+            got.ends_with("- 8 more learnings in `.adlc/learnings/ledger.jsonl`."),
+            "{got}"
+        );
     }
 
     #[test]

@@ -431,18 +431,6 @@ pub fn progress(tracked: &Tracked, runs: &[(&RunInput, bool)]) -> Value {
     })
 }
 
-/// The learning ids in the ledger of a commit. A ledger that cannot be read holds none.
-fn ledger_ids(top: &Path, commit: &str) -> BTreeSet<String> {
-    super::propose::base_ledger_text(top, commit)
-        .ok()
-        .flatten()
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter_map(|line| line["id"].as_str().map(str::to_string))
-        .collect()
-}
-
 /// The `stats` counts of recurring findings: the window counts of `learn report`, the
 /// recurrence per 10 runs, and the rate of each ledger learning before and after.
 pub(crate) fn stats_findings(top: &Path) -> Value {
@@ -469,7 +457,7 @@ pub(crate) fn stats_findings(top: &Path) -> Value {
         gathered
             .runs
             .iter()
-            .map(|(_, subject)| ledger_ids(top, subject))
+            .map(|(_, subject)| super::retire::held_ids(top, subject))
             .collect()
     };
     let learnings: Vec<Value> = ledger
