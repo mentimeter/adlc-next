@@ -2199,6 +2199,10 @@ The core reruns a failed test command only when all of these hold:
 - No failed test file is a test that `test-first` or `base-proof` froze, and none is a test file that the run's
   change adds or edits. When the pack names failed tests, none is such a test by the kinds of "A test outside the
   change fails". A failure of the run's own tests is always a real failure.
+- The run's change and its frozen tests hold no Rust file under a `tests/` folder that is no test target of its own,
+  such as `tests/common/mod.rs`. Any target can use such a file, so each failed target can be the run's own.
+- The whole output of the command agrees with the failed test files that the pack selected (§11.1, "Rerun: the whole
+  output must agree"). The tests of the run print into that output, so its last lines alone prove nothing.
 
 The pack selects the failed test files when it can. Otherwise it reruns the failed tests alone, by name. The rerun runs
 the pack's rerun command under the same step budget. Its log is `output/build/<id>-rerun.log`, such as
@@ -2234,6 +2238,7 @@ too. `test-first`, `base-proof`, mutation, the quick test rerun before re-review
 The pinning tests are `build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files`,
 `a_test_that_fails_on_its_rerun_too_is_a_real_failure`, `a_test_command_stopped_at_its_time_limit_gets_no_rerun`,
 `a_failed_frozen_test_is_never_rerun`, `a_fail_fast_cargo_run_gets_no_rerun`,
+`a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files`,
 `a_failed_unit_test_outside_the_change_that_passes_alone_is_a_flaky_pass_by_name` and
 `a_fail_fast_flake_needs_the_whole_command_to_pass_once_more` in
 [`steps.rs`](../crates/adlc-packs/tests/steps.rs).
@@ -2717,6 +2722,8 @@ A carried mutant keeps its saved outcome, command and time, and records `carried
 runs again for a new key.
 
 The saved result is run state under the path rules, not a signed record.
+A limit follows: the tests and scripts of the run work as the same user as the core, so they can write this file. The
+core does not prove that a saved outcome comes from its own mutant run.
 
 #### Mutation: rechecking earlier kills
 
@@ -3145,9 +3152,9 @@ A failing review test rerun counts as a `not-ready` try and keeps the fixer open
 After a code-changing review fix passes review, build reopens with the full `test.command`. Then the scheduled static
 checks and mutation run again before certification. The reopened build packet has `dispatch: null`, and the core
 records no builder offer for it. Its instruction tells the agent to call `done` to rerun the checks, and to dispatch
-the builder only if a check fails. Build can reuse the last quick test rerun instead of running
-`test.command` again. See "Build reuse of the quick test rerun". Review reopens only for code that changes again. It checks only
-that new diff. A reopened round at the limit also needs an owner decision.
+the builder only if a check fails. Build runs `test.command` itself, also after a quick test rerun that ran it. See
+"Build after the quick test rerun". Review reopens only for code that changes again. It checks only that new diff. A
+reopened round at the limit also needs an owner decision.
 
 A fix after the review passed stays on the same pull request. The core reviews it on its own diff.
 
@@ -14363,7 +14370,6 @@ test ran, because a filter or a skip can leave it out. So, at `build`, the core 
   did not pass. A filtered-out test is reported as skipped or not at all, so it refuses too. Empty results refuse
   the same way.
 - `build` also refuses a results file that it cannot read, and frozen tests whose packs name different formats.
-- When a frozen test needs results, `build` does not reuse the quick test rerun, because that rerun wrote no results.
 
 The core reads these parts of JUnit XML:
 
@@ -14577,13 +14583,16 @@ At `build`, the core reruns only the failed test files of a failed test command 
   It has no target, test name filter or `--` argument. Without `--no-fail-fast`, Cargo stops at the first failed
   target, so later targets never ran.
 - The output ends with Cargo's `error: <n> target failed:` or `error: <n> targets failed:` list. Only blank lines follow
-  it. The list has exactly `<n>` entries.
+  it. The list has exactly `<n>` entries. The core reads the end of the standard error first, because Cargo prints the
+  list there. Then it reads the end of the whole output.
 - Each entry is `--test <name>`, with an optional `-p <package>` before it. The name has only ASCII letters, digits,
   `_` and `-`. A failed library, binary or doc test target is not a test file, so the command gets no rerun.
 
 The rerun command is the configured command with one `--test <name>` for each failed target, in name order. The core
 matches the run's own tests by target name: `<crate>/tests/<name>.rs` and `<crate>/tests/<name>/main.rs` are target
 `<name>`. A failed target with the name of such a frozen or changed test file gets no rerun.
+
+The whole output must agree with this list. See "Rerun: the whole output must agree".
 
 Other packs select no failed test files, so their failed test commands get no rerun.
 
@@ -14613,6 +14622,43 @@ configured command with each failed target once, in output order, then `-- --exa
 The checks are `cargo_failed_tests_names_each_failed_test_by_target_and_name` and
 `cargo_failed_tests_refuses_what_it_cannot_name` in [`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs).
 
+
+#### Rerun: the whole output must agree
+
+The tests of the run write into the output of the test command. A test, or a process that it starts, can print text
+that looks like Cargo's lines. So the end of the output selects the failed tests, and every other line must agree with
+it. The Rust pack allows a rerun only when all of these hold:
+
+- No line names a failed integration test target that the selection leaves out. A line names a target when it ends
+  with `` `--test <name>` `` or `` `-p <package> --test <name>` ``. Cargo's list entries and its `to rerun pass` lines
+  end this way. Text before the quoted target does not matter, so text in front of a Cargo line hides nothing.
+- No line names a target of a frozen test or of a test file that the change touches.
+- The output holds at most one failed-target list. A line that holds `target failed:` or `targets failed:` starts a
+  list. A command without `--no-fail-fast` prints no list, so its output must hold none.
+- The core holds the whole standard error of the command. It keeps the first 1 MiB. Longer standard error gets no
+  rerun.
+- No process held the output open 100 ms after the core saw the command exit. Such a process can write below Cargo's
+  last line.
+
+The core applies these rules two times: to the standard error that it kept in its own memory, and to the log of the
+command. The log is a file in the run folder, so the copy in memory is the one that the run cannot edit. Cargo prints
+its lines on standard error.
+
+When a rule fails, the command gets no rerun and the first failure is real. The rules never make a failed command pass.
+
+The limit of the last rule: the core cannot see a process that wrote and closed the output within those 100 ms. The
+other rules still hold for what it wrote. A program that leaves a background process behind gets no rerun, also when
+that process is harmless.
+
+The pinning tests are `a_flaky_pass_reads_the_failed_targets_from_the_whole_output`,
+`a_second_failed_target_list_gets_no_rerun`, `a_frozen_target_named_anywhere_in_the_output_gets_no_rerun`,
+`a_process_that_holds_the_output_after_the_test_command_exits_gets_no_rerun` and
+`a_frozen_target_named_in_the_output_gets_no_rerun_by_name` in [`steps.rs`](../crates/adlc-packs/tests/steps.rs),
+`cargo_named_failures_reads_every_line` in [`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs), and
+`a_process_that_holds_the_output_past_the_settle_time_is_late_output` and
+`a_command_that_closes_its_output_at_exit_has_no_late_output` in
+[`command.rs`](../crates/adlc-packs/tests/command.rs).
+
 #### Quick test rerun before re-review
 
 Before re-review, the core tests the diff of the fix. The diff includes changed tests and deleted paths. It
@@ -14631,31 +14677,18 @@ These quick checks are not statement evidence.
 
 This rerun keeps its own rule. It does not use the selection of "Scoped test commands".
 
-#### Build reuse of the quick test rerun
+#### Build after the quick test rerun
 
-Build after review reuses the last quick test rerun only when all of these are true:
+Build after review always runs `test.command` itself. It does not reuse the result of a quick test rerun.
 
-- The rerun ran only the full `test.command`, not a scope, and it passed.
-- The command did not change the tree while it ran.
-- The final `HEAD` tree is the tree the rerun ran on.
-- `.adlc/config.json` and `ADLC_NEXT_CARGO_TEST_WRAPPER` are the same as for the rerun.
-- No frozen test needs per-test results. See "Per-test results at `build`".
+- The quick test rerun leaves no record for build. Build reads none.
+- The run can write the run folder, and the tests of the change run with the same access. So a file there cannot prove
+  that a test command ran and passed. A file in the run folder that claims an earlier pass changes nothing.
+- Build still runs every done-when check.
 
-Otherwise build runs `test.command` as usual. Each new quick rerun replaces the last one, so a later scoped or failed
-rerun leaves nothing to reuse. Build still runs every done-when check.
-
-The `build` statement then records the same evidence as a fresh build after review. It adds one `reused-review-rerun`
-evidence entry with these fields:
-
-| Field | Value |
-| --- | --- |
-| `schema` | `adlc.review-rerun/1` |
-| `reusedRerun` | The `step` and `round` of the reused rerun |
-| `tree` | The tree the command ran on |
-| `command` | The full `test.command` |
-| `full` | `true` |
-| `exit` | `0` |
-| `configDigest` | The SHA-256 digest of `.adlc/config.json` |
+The pinning tests are `build_runs_the_full_command_again_after_a_full_review_rerun` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs) and
+`a_review_rerun_keeps_no_record_for_build` in [`review.rs`](../crates/adlc-core/tests/review.rs).
 
 #### Static checks
 
