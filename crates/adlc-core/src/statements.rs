@@ -1928,9 +1928,9 @@ mod tests {
     }
 
     fn config_hooks_supported(test: &str, top: &std::path::Path) -> bool {
-        let output = adlc_conformance::test_env::git()
-            .current_dir(top)
-            .args([
+        let supported = crate::testutil::git(
+            top,
+            &[
                 "-c",
                 "hook.probe.command=true",
                 "-c",
@@ -1938,11 +1938,9 @@ mod tests {
                 "hook",
                 "list",
                 "pre-commit",
-            ])
-            .output()
-            .unwrap();
-        let supported =
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("probe");
+            ],
+        )
+        .is_ok_and(|listed| listed.contains("probe"));
         if !supported {
             adlc_conformance::test_env::skip_for_missing_git_feature(
                 test,
@@ -1984,9 +1982,9 @@ mod tests {
     fn submodule_repo() -> Flagged {
         let mut repo = flagged_repo("clean-submodule");
         let source = flagged_repo("submodule-source");
-        let output = adlc_conformance::test_env::git()
-            .current_dir(&repo.top)
-            .args([
+        crate::testutil::git(
+            &repo.top,
+            &[
                 "-c",
                 "protocol.file.allow=always",
                 "-c",
@@ -1995,14 +1993,9 @@ mod tests {
                 "add",
                 source.top.to_str().unwrap(),
                 "sub",
-            ])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+            ],
+        )
+        .unwrap();
         super::git(
             &repo.top,
             &[

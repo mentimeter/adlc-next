@@ -679,15 +679,6 @@ fn digest(top: &Path, path: &str) -> Result<String, Refusal> {
 mod tests {
     use super::*;
 
-    fn git_in(dir: &Path, args: &[&str]) {
-        let status = adlc_conformance::test_env::git()
-            .args(args)
-            .current_dir(dir)
-            .status()
-            .unwrap();
-        assert!(status.success(), "git {args:?}");
-    }
-
     fn write(dir: &Path, path: &str, text: &str) {
         let path = dir.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -700,8 +691,8 @@ mod tests {
         let tmp = crate::testutil::temp_repo("ignore-baseline");
         let top = tmp.to_path_buf();
         write(&top, ".gitignore", "*.log\n");
-        git_in(&top, &["add", ".gitignore"]);
-        git_in(&top, &["commit", "--quiet", "-m", "base"]);
+        crate::testutil::git(&top, &["add", ".gitignore"]).unwrap();
+        crate::testutil::git(&top, &["commit", "--quiet", "-m", "base"]).unwrap();
         write(
             &top,
             ".opencode/.gitignore",
@@ -889,10 +880,11 @@ mod tests {
     fn a_configured_excludes_file_is_named_as_the_source() {
         let (_tmp, repo) = repo();
         write(&repo.top, ".git/local-ignore", "scratch.txt\n");
-        git_in(
+        crate::testutil::git(
             &repo.top,
             &["config", "core.excludesFile", ".git/local-ignore"],
-        );
+        )
+        .unwrap();
         write(&repo.top, "scratch.txt", "owner notes\n");
         let baseline = current(&repo).unwrap();
         assert_eq!(

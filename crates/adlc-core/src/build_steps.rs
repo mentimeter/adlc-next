@@ -1240,12 +1240,7 @@ mod tests {
         .unwrap();
         std::fs::create_dir(top.join("tests")).unwrap();
         std::fs::write(top.join("tests/lib.rs"), "// synthetic neighbor\n").unwrap();
-        let status = adlc_conformance::test_env::git()
-            .args(["add", "--", "tests/lib.rs"])
-            .current_dir(&top)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        crate::testutil::git(&top, &["add", "--", "tests/lib.rs"]).unwrap();
         let ctx = CheckCtx {
             top: &top,
             run: "T-00000000000000000000000000",
@@ -1293,15 +1288,7 @@ mod tests {
         .unwrap();
         std::fs::create_dir(top.join("tests")).unwrap();
         std::fs::write(top.join("tests/lib.rs"), "// synthetic test-first test\n").unwrap();
-        let git = |args: &[&str]| {
-            let output = adlc_conformance::test_env::git()
-                .args(args)
-                .current_dir(&top)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
-            String::from_utf8(output.stdout).unwrap()
-        };
+        let git = |args: &[&str]| crate::testutil::git(&top, args).unwrap();
         git(&["add", "--", "tests/lib.rs"]);
         // The run base is the empty tree, so the run created tests/lib.rs and froze it.
         let empty = git(&["hash-object", "-t", "tree", "/dev/null"]);
@@ -1517,14 +1504,11 @@ mod tests {
     fn frozen_base_uses_the_saved_run_start_and_refuses_a_changed_cache() {
         let top = crate::testutil::temp_repo("checked-frozen-base");
         let commit = || {
-            assert!(
-                adlc_conformance::test_env::git()
-                    .args(["commit", "--allow-empty", "--quiet", "-m", "fixture"])
-                    .current_dir(&top)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            crate::testutil::git(
+                &top,
+                &["commit", "--allow-empty", "--quiet", "-m", "fixture"],
+            )
+            .unwrap();
             adlc_evidence::subject(&top, "HEAD", None)
                 .unwrap()
                 .git_commit
@@ -1570,14 +1554,11 @@ mod tests {
     #[test]
     fn build_refuses_a_missing_passing_test_first_statement() {
         let top = crate::testutil::temp_repo("missing-test-first-statement");
-        assert!(
-            adlc_conformance::test_env::git()
-                .args(["commit", "--allow-empty", "--quiet", "-m", "fixture"])
-                .current_dir(&top)
-                .status()
-                .unwrap()
-                .success()
-        );
+        crate::testutil::git(
+            &top,
+            &["commit", "--allow-empty", "--quiet", "-m", "fixture"],
+        )
+        .unwrap();
         let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::build_steps());
         let started = engine.handle(
             &json!({"session":"missing-statement", "op":"start", "request":"Synthetic change"}),

@@ -22,6 +22,7 @@ fn mutant(id: &str, line: usize, hash: &str, outcome: &str) -> Mutant {
         matched: false,
         syntax_check: None,
         stopped_at: None,
+        subset: None,
         start: 0,
         end: 0,
     }
@@ -253,6 +254,7 @@ fn run_with_recheck(
             .collect(),
             limit,
             deadline: Some(deadline),
+            ..Default::default()
         },
         decided_by: None,
         stopped_at: None,

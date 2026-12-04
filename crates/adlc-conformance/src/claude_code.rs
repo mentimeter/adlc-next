@@ -197,21 +197,27 @@ fn hook_step(
     includes(&env, expect, "envIncludes")
 }
 
+/// Runs the binary in the repository, or in the step's `cwd` folder below it.
 fn cli_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
     let session = step["session"].as_str().unwrap();
     let mut command = core::isolated_command(bin);
-    command
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .envs(step_env(step, cwd));
+    let folder = step["cwd"]
+        .as_str()
+        .map_or_else(|| cwd.to_path_buf(), |dir| cwd.join(dir));
+    command.current_dir(folder).stdin(Stdio::null());
     if step["claude"] == true {
-        // What the session-start hook leaves for later shell commands.
+        // What the session-start hook leaves for later shell commands. The hook runs with
+        // the repository as the project folder.
+        let project = cwd.canonicalize().map_err(|e| e.to_string())?;
         command
             .env("ADLC_NEXT_HARNESS", "claude-code")
-            .env("ADLC_NEXT_SESSION", session);
+            .env("ADLC_NEXT_SESSION", session)
+            .env("ADLC_NEXT_PROJECT", project);
     } else {
         command.args(["--session", session]);
     }
+    // The step's `env` comes last, so a vector can change what the hook left.
+    command.envs(step_env(step, cwd));
     let args: Vec<&str> = step["cli"]
         .as_array()
         .unwrap()
