@@ -23,6 +23,8 @@ pub enum Modules {
         around: Vec<Vec<u8>>,
         /// The assertion names that the file defines or imports outside the spans, sorted.
         shadows: Vec<String>,
+        /// A line for each attribute outside the spans that imports macros, sorted.
+        macros: Vec<String>,
     },
     /// The file cannot be parsed. The reason names why.
     Unparsed(String),
@@ -36,12 +38,15 @@ impl Modules {
     /// that has lines around it come `around `, the byte length of those lines in decimal, a
     /// `:` and the lines. After the last module of a file that shadows an assertion name come
     /// `shadows `, the byte length of the names in decimal, a `:` and the names, each with a
-    /// newline. A file without such lines and names has the digest of [`digest`].
+    /// newline. After them, for a file with a span and a macro import, come `macros `, the byte
+    /// length of the lines in decimal, a `:` and the lines, each with a newline. A file without
+    /// such lines and names has the digest of [`digest`].
     pub fn digest(&self, bytes: &[u8]) -> Option<String> {
         let Modules::Parsed {
             spans,
             around,
             shadows,
+            macros,
             ..
         } = self
         else {
@@ -61,17 +66,23 @@ impl Modules {
             hash.update(format!("shadows {}:", names.len()).as_bytes());
             hash.update(names.as_bytes());
         }
+        if !spans.is_empty() && !macros.is_empty() {
+            let lines: String = macros.iter().map(|line| format!("{line}\n")).collect();
+            hash.update(format!("macros {}:", lines.len()).as_bytes());
+            hash.update(lines.as_bytes());
+        }
         Some(adlc_evidence::lower_hex(&hash.finalize()))
     }
 
     /// What the digest covers besides the module texts, for a refusal: one sentence for each
-    /// module that an item encloses and one for the shadowed assertion names. Empty when the
-    /// digest covers only the module texts.
+    /// module that an item encloses, one for the shadowed assertion names and one for the macro
+    /// imports. Empty when the digest covers only the module texts.
     pub fn outside_note(&self) -> String {
         let Modules::Parsed {
             spans,
             around,
             shadows,
+            macros,
             ..
         } = self
         else {
@@ -96,6 +107,16 @@ impl Modules {
                 shadows
                     .iter()
                     .map(|name| format!("`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if !spans.is_empty() && !macros.is_empty() {
+            note.push_str(&format!(
+                " The file imports macros outside its test modules with these attributes: {}.",
+                macros
+                    .iter()
+                    .map(|line| format!("`{line}`"))
                     .collect::<Vec<_>>()
                     .join(", ")
             ));
@@ -231,11 +252,16 @@ fn find_with(pack: &Pack, rule: &TestModules, path: &str, bytes: &[u8]) -> Modul
         shadowed(root, rule, &spans, bytes, &mut shadows);
         shadows.sort();
         shadows.dedup();
+        let mut macros = Vec::new();
+        macro_imports(root, rule, &spans, bytes, &mut macros);
+        macros.sort();
+        macros.dedup();
         Modules::Parsed {
             spans,
             outside,
             around,
             shadows,
+            macros,
         }
     })
 }
@@ -383,6 +409,80 @@ fn shadowed(
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         shadowed(child, rule, spans, bytes, names);
+    }
+}
+
+/// Collect a line for each attribute outside the spans that can import macros.
+///
+/// An attribute imports macros when its text, without whitespace, holds an entry of
+/// `macroImportAttributes`. The core reads two kinds of attribute:
+/// - an `attributeItem` node right before a node of a `macroImportItems` kind. The line is the
+///   attribute text without whitespace, a space, the item kind, a space and the text of the
+///   item's `name` field;
+/// - an `innerAttributeItem` node. The line is the attribute text without whitespace, a space,
+///   the kind of the node that holds it, a space and the text of that node's `name` field.
+///
+/// In Rust, `#[macro_use] mod helpers;` brings the macros of `helpers.rs` into the code after it.
+/// A new macro there with the name of an assertion makes the assertions of a frozen module check
+/// nothing, and the file with the module does not show the macro.
+fn macro_imports(
+    node: Node<'_>,
+    rule: &TestModules,
+    spans: &[Range<usize>],
+    bytes: &[u8],
+    lines: &mut Vec<String>,
+) {
+    if rule.macro_import_attributes.is_empty() {
+        return;
+    }
+    let inside = |range: Range<usize>| {
+        spans
+            .iter()
+            .any(|span| span.start <= range.start && range.end <= span.end)
+    };
+    if inside(node.byte_range()) {
+        return;
+    }
+    let imports = |text: &[u8]| {
+        rule.macro_import_attributes.iter().any(|entry| {
+            text.windows(entry.len().max(1))
+                .any(|window| window == entry.as_bytes())
+        })
+    };
+    let line = |attribute: Node<'_>, item: Node<'_>| {
+        let name = item
+            .child_by_field_name("name")
+            .map(|name| String::from_utf8_lossy(&bytes[name.byte_range()]).into_owned())
+            .unwrap_or_default();
+        format!(
+            "{} {} {name}",
+            String::from_utf8_lossy(&squeezed(attribute, bytes)),
+            item.kind()
+        )
+    };
+    let mut cursor = node.walk();
+    let children: Vec<_> = node.children(&mut cursor).collect();
+    for (index, child) in children.iter().enumerate() {
+        if inside(child.byte_range()) {
+            continue;
+        }
+        if rule
+            .macro_import_items
+            .iter()
+            .any(|kind| kind == child.kind())
+        {
+            for attribute in attributes_before(&children, index, rule) {
+                if imports(&squeezed(attribute, bytes)) {
+                    lines.push(line(attribute, *child));
+                }
+            }
+        }
+        if Some(child.kind()) == rule.inner_attribute_item.as_deref()
+            && imports(&squeezed(*child, bytes))
+        {
+            lines.push(line(*child, node));
+        }
+        macro_imports(*child, rule, spans, bytes, lines);
     }
 }
 

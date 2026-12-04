@@ -964,7 +964,7 @@ fn unparsed_note(top: &Path, frozen: &Frozen, changed: &[String]) -> String {
                 let outside = modules.outside_note();
                 if !outside.is_empty() {
                     notes.push_str(&format!(
-                        " The frozen test modules of `{}` include the items around each module and each definition or import of an assertion name outside them.{outside} Undo each of these that is new since the freeze.",
+                        " The frozen test modules of `{}` include the items around each module, each definition or import of an assertion name and each macro import outside them.{outside} Undo each of these that is new since the freeze.",
                         file.path
                     ));
                 }

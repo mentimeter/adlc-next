@@ -3222,16 +3222,24 @@ The core finds a use with text rules, not with a compiler. A **code file** is a 
 that is no test file. The core searches the tracked and the untracked files of the checkout. A code file uses a changed
 test file when one of these holds:
 
-- A line of the code file holds `import`, `require`, `from`, `include` or `#[path`, and a quoted text on that line names
-  the test file. The text is a path from the folder of the code file or from the repository top. It names the file with
-  its extension, without it or with another one. A folder names its `index` or `mod` file.
-- On such a line, a quoted path that is not relative, such as a path alias, ends with the last folder and the name of
-  the test file.
+- A line of the code file holds `import`, `require`, `from`, `include` or `#[path`, and a quoted text in its statement
+  names the test file. The statement is the line, and each next line while a bracket is open or the text ends with one
+  of these words, up to 10 lines. So `require(` with the path on the next line counts.
+- The quoted text is a path from the folder of the code file or from the repository top. It names the file with its
+  extension, without it or with another one. A folder names its `index` or `mod` file.
+- In such a statement, a quoted path that is not relative, such as a path alias, ends with the last folder and the
+  name of the test file.
 - For Rust, the code file declares the module of the test file with `mod <name>;`. The test file is in the folder where
   that code file declares its modules.
 
 A line that is for tests only does not count. That is a line inside an [inline test module](#inline-test-modules), or a
-line with `#[cfg(test)]` among the attribute lines right before it. So `#[cfg(test)] mod tests;` is no use.
+Rust line with `#[cfg(test)]` among the attributes right before it. So `#[cfg(test)] mod tests;` is no use.
+
+- The core reads these attributes from the Rust text without comments and without the text of strings and characters.
+  So `#[cfg(test)]` in a comment or a string does not count.
+- An attribute line holds only whole attributes. Blank lines and comment lines between attribute lines do not count.
+  A line with other code ends the attributes.
+- On the line of `mod <name>;`, only attributes and a visibility, such as `pub(crate)`, can come before it.
 
 When a rule cannot tell, it names the file. The owner then decides at the question.
 
@@ -16162,7 +16170,9 @@ The pinning tests are `build_notes_frozen_tests_that_an_unknown_command_form_doe
   ],
   "definitionItems": ["macro_definition"],
   "importItem": "use_declaration",
-  "pathSeparator": "::"
+  "pathSeparator": "::",
+  "macroImportItems": ["mod_item", "extern_crate_declaration"],
+  "macroImportAttributes": ["macro_use"]
 }
 ```
 
@@ -16226,14 +16236,15 @@ The [test-module vectors](../conformance/vectors/packs/test-modules.jsonl) pin t
 `test_first_freezes_only_the_inline_test_module`, `a_frozen_module_file_that_cannot_be_parsed_is_frozen_whole`,
 `test_first_refuses_code_changes_outside_inline_test_modules`,
 `test_first_refuses_an_inline_module_file_that_cannot_be_parsed`,
-`a_new_item_around_a_frozen_inline_test_module_is_refused` and
-`a_new_assertion_macro_beside_a_frozen_inline_test_module_is_refused` in
+`a_new_item_around_a_frozen_inline_test_module_is_refused`,
+`a_new_assertion_macro_beside_a_frozen_inline_test_module_is_refused` and
+`a_new_macro_import_beside_a_frozen_inline_test_module_is_refused` in
 [`steps.rs`](../crates/adlc-packs/tests/steps.rs).
 
 ##### What is around a test module
 
 Code outside a test module can stop the module from running, or can make its assertions check nothing. So the
-`testModules` digest covers two more things. A file that has neither keeps the digest of its spans alone.
+`testModules` digest covers three more things. A file that has neither keeps the digest of its spans alone.
 
 **The items around a span.** For each span, the core lists each node between the root of the file and the test
 module, outermost first. The four optional `testModules` fields below name the grammar nodes. Each line ends with a
@@ -16262,13 +16273,30 @@ names in decimal, a `:` and then the names. The names are sorted, each one time,
 new macro or import with the name of an assertion refuses with `frozen-changed`. A definition that the file had at
 the freeze stays allowed.
 
-The refusal names the items around each test module and the assertion names that the file has now. It tells the
+**The macro imports.** An attribute can bring the macros of another file into the file, and such a macro can have
+the name of an assertion. An attribute imports macros when its text, with its whitespace removed, holds an entry of
+`macroImportAttributes`. The core collects a line for each such attribute outside the spans:
+
+- For an `attributeItem` node right before a node of a `macroImportItems` kind: the attribute text without
+  whitespace, a space, the node kind, a space and the text of the node's `name` field. In Rust, these are
+  `#[macro_use] mod helpers;` and `#[macro_use] extern crate quiet;`. An attribute such as
+  `#[cfg_attr(all(), macro_use)]` holds the entry too.
+- For each `innerAttributeItem` node: the attribute text without whitespace, a space, the kind of the node that holds
+  it, a space and the text of that node's `name` field, if it has one.
+
+When a file with a span has such lines, the hash input after the names is `macros `, the byte length of the lines in
+decimal, a `:` and then the lines. The lines are sorted, each one time, and each ends with a newline. So a new macro
+import refuses with `frozen-changed`, and one that the file had at the freeze stays allowed.
+
+The refusal names the items around each test module, the assertion names and the macro imports that the file has
+now. It tells the
 builder to undo each of these that is new since the freeze.
 
 Limits:
 
 - The core reads only the file with the test module. It does not see a condition on the `mod` line of that file in
-  another file, or an assertion name that another file defines and a glob import brings in.
+  another file, or an assertion name that another file defines and a glob import brings in. It also does not see an
+  inner `#![macro_use]` attribute at the top of another file that a plain `mod` line of this file declares.
 - The core does not expand macros. It does not see what an attribute macro on an item around the module does.
 
 #### Scoped test commands
