@@ -246,7 +246,11 @@ fn order_dependent_workspace(name: &str) -> adlc_conformance::fixture::Scratch {
         "pub fn unused(n: u32) -> u32 {\n    if n > 3 {\n        return 1;\n    }\n    2\n}\n",
     )
     .unwrap();
-    let marker = "std::env::temp_dir().join(format!(\"adlc-coverage-marker-{}\", std::os::unix::process::parent_id()))";
+    // The marker is in the scratch folder, which the guard removes.
+    let marker = format!(
+        "std::path::Path::new({:?}).join(format!(\"marker-{{}}\", std::os::unix::process::parent_id()))",
+        top.to_str().unwrap()
+    );
     fs::write(
         top.join("base/tests/a_first.rs"),
         format!(
