@@ -1257,6 +1257,8 @@ fn a_long_review_with_honest_rounds_passes_without_the_owner() {
         ".adlc/config.json",
         r#"{"review":{"rounds":5},"signing":{"mode":"unsigned"}}"#,
     );
+    // The rounds limit is the smaller of the run base's and the working tree's.
+    commit(&repo);
     let engine = Engine::new(
         repo.top.clone(),
         StepTable::new(vec![Step {
