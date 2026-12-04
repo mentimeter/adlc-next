@@ -1,0 +1,1120 @@
+//! The `start` verb: the start lock, the checks before a run opens, and the new run folder.
+
+use super::{
+    Engine, HOST_REPLY_LIMIT, ReplyBudget, adapter, bad_request, check_start_git_deadline,
+    no_approve_action, notifier, pending_existing_work_conflict, record_dispatch,
+    stale_existing_work_choice, start_git_timeout, state_io, unrelated_existing_work,
+};
+use crate::git::{self, Repo};
+use crate::ids;
+use crate::refusal::Refusal;
+use crate::settings::Settings;
+use crate::state::{self, RunState, RunStatus, WaitingFor};
+use crate::timing;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The held start lock. Dropping it removes the lock file while the lock is
+/// still held, then releases the lock. A start that waited on the old file sees
+/// that it is gone and opens a new one, so exclusion holds.
+pub(crate) struct StartLock {
+    _file: crate::file_lock::Held,
+    path: PathBuf,
+}
+
+impl Drop for StartLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+pub(super) fn lock_start(
+    repo: &Repo,
+    announce: &mut dyn FnMut(ReplyBudget),
+    phased: bool,
+) -> Result<(Option<StartLock>, bool), Refusal> {
+    let Some(branch) = &repo.branch else {
+        return Ok((None, false));
+    };
+    let digest = adlc_evidence::lower_hex(&Sha256::digest(branch.as_bytes()));
+    let dir = repo.common_dir.join("adlc-next");
+    std::fs::create_dir_all(&dir).map_err(|error| state_io(&dir, &error))?;
+    let path = dir.join(format!("start-{digest}.lock"));
+    let mut waited = false;
+    loop {
+        // A holder removes the file when it finishes. Open again when the
+        // file we waited on is gone.
+        if let Some(lock) = lock_start_once(announce, phased, &path, &mut waited)? {
+            if waited {
+                if git::discover(&repo.top)?.branch.as_deref() != Some(branch.as_str()) {
+                    return Err(Refusal::new(
+                        "start-branch-changed",
+                        "The branch changed while another start was running.",
+                        "Check the current branch and repeat start.",
+                    ));
+                }
+                if phased {
+                    announce(ReplyBudget::Staged(Duration::from_secs(20), "git"));
+                }
+            }
+            return Ok((Some(lock), waited));
+        }
+    }
+}
+
+fn lock_start_once(
+    announce: &mut dyn FnMut(ReplyBudget),
+    phased: bool,
+    path: &Path,
+    waited: &mut bool,
+) -> Result<Option<StartLock>, Refusal> {
+    let lock = match open_start_lock(path) {
+        Ok(lock) => lock,
+        // Another start removed or replaced the file while we opened it.
+        Err(error) if start_lock_gone(&error) => return Ok(None),
+        Err(error) => return Err(state_io(path, &error)),
+    };
+    let held = |file| StartLock {
+        _file: crate::file_lock::Held::new(file),
+        path: path.to_path_buf(),
+    };
+    match lock.try_lock() {
+        Ok(()) => match verify_start_lock(&lock, path) {
+            Ok(()) => Ok(Some(held(lock))),
+            Err(error) if start_lock_gone(&error) => Ok(None),
+            Err(error) => Err(state_io(path, &error)),
+        },
+        Err(std::fs::TryLockError::WouldBlock) => {
+            // Wait only for another start, never for an open run's operation.
+            // Legacy adapters get one combined window for the wait and this start.
+            let limit = (HOST_REPLY_LIMIT
+                + crate::signals::START_JUDGE_LIMIT
+                + crate::named_issue::TIMEOUT
+                + Duration::from_secs(20))
+                * 2;
+            announce(if phased {
+                ReplyBudget::Staged(limit, "git")
+            } else {
+                ReplyBudget::Work(limit)
+            });
+            *waited = true;
+            lock.lock().map_err(|error| state_io(path, &error))?;
+            match verify_start_lock(&lock, path) {
+                Ok(()) => {}
+                Err(error) if start_lock_gone(&error) => return Ok(None),
+                Err(error) => return Err(state_io(path, &error)),
+            }
+            Ok(Some(held(lock)))
+        }
+        Err(std::fs::TryLockError::Error(error)) => Err(state_io(path, &error)),
+    }
+}
+
+// A lock is an empty file in the existing state directory. Opening an existing
+// lock read-only also works when the creator's umask removed write permission.
+fn open_start_lock(path: &Path) -> io::Result<std::fs::File> {
+    let mut create = std::fs::OpenOptions::new();
+    create.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        create
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = match create.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let mut read = std::fs::OpenOptions::new();
+            read.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                read.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            }
+            read.open(path)?
+        }
+        Err(error) => return Err(error),
+    };
+    verify_start_lock(&file, path)?;
+    Ok(file)
+}
+
+fn verify_start_lock(file: &std::fs::File, path: &Path) -> io::Result<()> {
+    let opened = file.metadata()?;
+    let current = std::fs::symlink_metadata(path)?;
+    if !opened.is_file() || !current.file_type().is_file() {
+        return Err(io::Error::other("the start lock is not a regular file"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (opened.dev(), opened.ino()) != (current.dev(), current.ino()) {
+            return Err(io::Error::other(StartLockReplaced));
+        }
+    }
+    Ok(())
+}
+
+/// Another start removed the lock file and made a new one after this start
+/// opened it. The lock this start holds no longer guards anything.
+#[derive(Debug)]
+struct StartLockReplaced;
+
+impl std::fmt::Display for StartLockReplaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the start lock changed while opening")
+    }
+}
+
+impl std::error::Error for StartLockReplaced {}
+
+/// Whether the start lock file that this start opened is gone or replaced, so
+/// the start opens the lock again instead of refusing.
+fn start_lock_gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+        || error
+            .get_ref()
+            .is_some_and(|inner| inner.is::<StartLockReplaced>())
+}
+
+fn created_start_refs<'a>(
+    before: &[(String, String)],
+    seen: &'a [(String, String)],
+) -> Vec<&'a str> {
+    seen.iter()
+        .filter(|(name, _)| !before.iter().any(|(old, _)| old == name))
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
+fn failed_start_refs_note(
+    created: &[&str],
+    remaining: Option<Result<&[(String, String)], ()>>,
+    origin: bool,
+) -> String {
+    let local: Vec<_> = match remaining {
+        Some(Ok(refs)) => created
+            .iter()
+            .copied()
+            .filter(|name| refs.iter().any(|(refname, _)| refname == name))
+            .collect(),
+        _ => Vec::new(),
+    };
+    if origin && !created.is_empty() {
+        let names = created
+            .iter()
+            .map(|name| {
+                if local.contains(name) {
+                    format!("{name} (still local)")
+                } else {
+                    name.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let prefix = match remaining {
+            Some(Ok(_)) => " Could not remove local evidence refs; origin",
+            Some(Err(())) => " Could not verify local evidence cleanup; origin",
+            None => " Origin",
+        };
+        format!("{prefix} may still hold this start's evidence refs: {names}.")
+    } else {
+        match remaining {
+            Some(Ok(_)) if !local.is_empty() => format!(
+                " Could not remove local evidence refs; check: {}.",
+                local.join(", ")
+            ),
+            Some(Ok(_)) => " Could not remove local evidence refs; verify cleanup.".into(),
+            Some(Err(())) => " Could not verify local evidence cleanup.".into(),
+            None => String::new(),
+        }
+    }
+}
+
+/// Makes the folder of a new run. A folder that exists means an id clash, so
+/// a new id is minted.
+fn new_run_dir(common_dir: &Path) -> Result<(String, PathBuf), Refusal> {
+    let runs = state::runs_dir(common_dir);
+    std::fs::create_dir_all(&runs).map_err(|e| state_io(&runs, &e))?;
+    for _ in 0..8 {
+        let run = ids::new_ticket_id();
+        let dir = runs.join(&run);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok((run, dir)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(state_io(&dir, &e)),
+        }
+    }
+    Err(Refusal::new(
+        "state-io",
+        "Could not find a free run id after 8 tries.",
+        "Repeat the request. If it fails again, tell the owner.",
+    ))
+}
+
+impl Engine {
+    /// `start`, where a config key that this core does not know says that the core is older than
+    /// the repository (contract §7.1, "A core older than the repository").
+    pub(super) fn start(
+        &self,
+        repo: &Repo,
+        obj: &Map<String, Value>,
+        session: &str,
+        announce: &mut dyn FnMut(ReplyBudget),
+        phased: bool,
+        approved_work: Option<&Value>,
+    ) -> Result<Value, Refusal> {
+        self.start_checked(repo, obj, session, announce, phased, approved_work)
+            .map_err(|refusal| {
+                // Claude Code's adapter reports `nativeQuestion`; its tool has no `confirm` action.
+                let claude_code = obj
+                    .get("capabilities")
+                    .and_then(|capabilities| capabilities.get(crate::native_question::CAPABILITY))
+                    == Some(&Value::Bool(true))
+                    || crate::claude_code::inside_claude_code(&|name| std::env::var(name).ok());
+                crate::stale_core::explain(refusal, &repo.top, claude_code)
+            })
+    }
+
+    fn start_checked(
+        &self,
+        repo: &Repo,
+        obj: &Map<String, Value>,
+        session: &str,
+        announce: &mut dyn FnMut(ReplyBudget),
+        phased: bool,
+        approved_work: Option<&Value>,
+    ) -> Result<Value, Refusal> {
+        if let Some(mode) = &self.eval {
+            mode.check(repo)?;
+        }
+        let start_message = match obj.get("startMessage") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(id)) if !id.trim().is_empty() => Some(id.clone()),
+            _ => {
+                return Err(bad_request(
+                    "`startMessage` must be non-empty text or null.",
+                    "Pass the starting user message id, or omit it.",
+                ));
+            }
+        };
+        let start_context = obj
+            .get("startContext")
+            .map(|value| adapter::message_ids(value, "startContext"))
+            .transpose()?
+            .flatten();
+        let context_discarded = obj.contains_key("startContext") && start_context.is_none();
+        if let Some(context) = &start_context
+            && start_message
+                .as_deref()
+                .is_none_or(|start| context.last().map(String::as_str) != Some(start))
+        {
+            return Err(bad_request(
+                "`startContext` must end with `startMessage`.",
+                "Pass the ordered context through the starting user message, or omit it.",
+            ));
+        }
+        let mut start_compaction = obj
+            .get("startCompaction")
+            .map(|value| adapter::compaction(value, "startCompaction"))
+            .transpose()?;
+        if context_discarded {
+            start_compaction = None;
+        } else if start_compaction.is_some() && start_context.is_none() {
+            return Err(bad_request(
+                "`startCompaction` needs `startContext`.",
+                "Pass both fields from the same context result, or omit them.",
+            ));
+        }
+        let started_at = match obj.get("startedAt") {
+            None => None,
+            Some(value) => Some(value.as_u64().ok_or_else(|| {
+                bad_request(
+                    "`startedAt` must be a Unix millisecond timestamp.",
+                    "Pass a non-negative integer timestamp, or omit it.",
+                )
+            })?),
+        };
+        let capabilities = adapter::parse_capabilities(obj.get("capabilities"))?;
+        let harness = adapter::parse_harness(obj.get("harness"))?;
+        let harness_base_gateway = if approved_work.is_some() {
+            obj.get("_pendingHarnessBaseGateway")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        } else {
+            harness.as_ref().is_some_and(adapter::harness_base_gateway)
+        };
+        let judge_replies = crate::signals::harness_judge::replies(
+            obj.get(crate::signals::harness_judge::REPLIES_FIELD),
+        )?;
+        // An answer that resumes start cannot carry judge replies, so it keeps the conservative path.
+        let harness_judge = approved_work
+            .is_none()
+            .then(|| {
+                crate::signals::harness_judge::for_point(
+                    crate::signals::harness_judge::Point::Start,
+                    session,
+                    &repo.common_dir,
+                    &repo.top,
+                    &capabilities,
+                    harness.clone(),
+                    judge_replies,
+                )
+            })
+            .flatten();
+        let harness = harness.map(|report| report.to_value());
+        let request = match obj.get("request") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(r)) => (!r.trim().is_empty()).then(|| r.to_string()),
+            Some(_) => {
+                return Err(bad_request(
+                    "The request must be text.",
+                    "Use text or omit request to check existing commits.",
+                ));
+            }
+        };
+        let Some(branch) = &repo.branch else {
+            return Err(Refusal::new(
+                "detached-head",
+                "HEAD is detached, so a run has no branch to belong to.",
+                "Check out a branch, then call start again.",
+            ));
+        };
+        // Evidence can publish to the branch mirror refs/heads/adlc/*. A run branch there would
+        // be pushed into that namespace.
+        if adlc_evidence::in_branch_mirror(branch) {
+            return Err(Refusal::new(
+                "publication-refused",
+                format!(
+                    "The run branch `{}` is inside the branch mirror refs/heads/adlc/*, which holds run evidence.",
+                    crate::remote_run::one_line(branch)
+                ),
+                "Rename the branch outside adlc/, for example with `git branch -m <new name>`, then call start again.",
+            )
+            .for_owner());
+        }
+        // A run that does not load may be the open run of this branch. Do not
+        // open a second run beside it.
+        if state::find_run(&repo.common_dir, branch).is_none_or(|run| run.status != RunStatus::Open)
+            && let Some(refusal) = state::damaged_run(&repo.common_dir)
+        {
+            return Err(refusal);
+        }
+        let unreadable_open_ancestry = state::find_run(&repo.common_dir, branch)
+            .is_some_and(|run| run.status == RunStatus::Open)
+            && crate::adoption::checked_chain(&repo.common_dir, session).is_err();
+        if approved_work.is_none() && !unreadable_open_ancestry {
+            if state::find_run(&repo.common_dir, branch)
+                .is_some_and(|run| run.status == RunStatus::Open)
+                && crate::existing_work::pending::exists(repo, session)?
+            {
+                return Err(pending_existing_work_conflict());
+            }
+            crate::existing_work::pending::discard_stale_on_start(repo, session)?;
+        }
+        if approved_work.is_none()
+            && !unreadable_open_ancestry
+            && let Some(pending) = crate::existing_work::pending::peek(repo, session)?
+        {
+            if state::find_run(&repo.common_dir, branch)
+                .is_some_and(|run| run.status == RunStatus::Open)
+            {
+                return Err(pending_existing_work_conflict());
+            }
+            if request.as_deref() == pending["request"].as_str() {
+                return Ok(pending);
+            }
+            return Err(Refusal::new(
+                "existing-work-choice-pending",
+                "This session already has a pending question about unchecked commits.",
+                "Call next and answer that question, or start the other request in a new session.",
+            ));
+        }
+        if let Some(open) = state::find_run(&repo.common_dir, branch)
+            && open.status == RunStatus::Open
+        {
+            let dir = state::run_dir(&repo.common_dir, &open.run);
+            // This lock is independent of the run lock, which a long operation may hold.
+            let _policy_lock = crate::adoption::lock(&dir)?;
+            let open = state::load(&repo.common_dir, &open.run)?;
+            if open.status != RunStatus::Open {
+                return Err(Refusal::new(
+                    "run-closed",
+                    format!("Run {} closed while start was checking it.", open.run),
+                    "Call start again for the new work.",
+                ));
+            }
+            self.table.check_binding(&dir)?;
+            let mut policy = crate::adoption::Policy::load(&dir)?;
+            let different = request
+                .as_deref()
+                .is_some_and(|text| text.trim() != open.request.trim());
+            if different {
+                let related = match crate::adoption::related(&repo.common_dir, &open, session) {
+                    Ok(related) => related,
+                    Err(error) => {
+                        // An unreadable chain cannot establish that this session
+                        // belongs to the run. Keep the conflict across a retry.
+                        if session != open.session && !open.sessions.contains(session) {
+                            crate::eval::check_process(self.eval.as_ref(), repo, &open)?;
+                            policy.record(&open, session)?;
+                            policy.save(&dir)?;
+                        }
+                        return Err(error);
+                    }
+                };
+                if !related {
+                    crate::eval::check_process(self.eval.as_ref(), repo, &open)?;
+                    policy.record(&open, session)?;
+                    policy.save(&dir)?;
+                }
+            }
+            let blocked = policy.blocks_session(&repo.common_dir, &open, session)?;
+            if state::load(&repo.common_dir, &open.run)?.status != RunStatus::Open {
+                return Err(Refusal::new(
+                    "run-closed",
+                    format!("Run {} closed while start was checking it.", open.run),
+                    "Call start again for the new work.",
+                ));
+            }
+            let next = if blocked && open.eval {
+                "Continue in the eval run's holder session, or stop the eval and start it again."
+                    .into()
+            } else if blocked {
+                format!(
+                    "Ask the owner whether to resume {}. Request confirm in the session whose start was refused, with kind `resume-run`, params containing that run id, and a reason. A child session must relay the page to an eligible ancestor.",
+                    open.run
+                )
+            } else {
+                format!("Call next to resume {}.", open.run)
+            };
+            return Err(Refusal::new(
+                "run-open",
+                format!("Branch `{branch}` already has an open run, {}.", open.run),
+                next,
+            ));
+        }
+        let clean_next = (
+            crate::existing_work::entry::DIRTY_NEXT,
+            crate::existing_work::entry::DIRTY_HIDDEN_NEXT,
+        );
+        // Decide before the ignore-file repair can commit anything. A refusal or
+        // owner question must leave the branch and its unchecked work alone.
+        let mut screened_work = None;
+        let mut relation_work_frame = false;
+        if let Some(text) = request.as_deref() {
+            match crate::existing_work::local::gather(repo) {
+                Ok(work) => {
+                    if self.table.signal_driven() {
+                        crate::statements::require_clean_with_baseline(repo, "start", clean_next)?;
+                    }
+                    let relation = if let Some(approved) = approved_work {
+                        if approved != &work {
+                            return Err(stale_existing_work_choice());
+                        }
+                        crate::existing_work::relation::Relation::Related
+                    } else if crate::worktree::carried(repo, text) {
+                        // The owner already chose this branch before the hand-off.
+                        crate::existing_work::relation::Relation::Related
+                    } else {
+                        crate::existing_work::relation::classify(
+                            repo,
+                            text,
+                            &work,
+                            &mut |budget| match budget {
+                                ReplyBudget::Work(limit) if !phased => {
+                                    relation_work_frame = true;
+                                    announce(ReplyBudget::Work(
+                                        limit
+                                            + crate::signals::START_JUDGE_LIMIT
+                                            + crate::named_issue::TIMEOUT,
+                                    ));
+                                }
+                                other => announce(other),
+                            },
+                            phased,
+                        )?
+                    };
+                    if git::discover(&repo.top)?.branch != repo.branch
+                        || crate::existing_work::local::gather(repo).ok().as_ref() != Some(&work)
+                    {
+                        return Err(stale_existing_work_choice());
+                    }
+                    if state::find_run(&repo.common_dir, branch)
+                        .is_some_and(|run| run.status == RunStatus::Open)
+                    {
+                        return Err(Refusal::new(
+                            "run-open",
+                            format!("Branch `{branch}` already has an open run."),
+                            "Call next to resume it.",
+                        ));
+                    }
+                    match relation {
+                        crate::existing_work::relation::Relation::Related => {
+                            screened_work = Some(work);
+                        }
+                        crate::existing_work::relation::Relation::Unrelated => {
+                            return Err(unrelated_existing_work());
+                        }
+                        crate::existing_work::relation::Relation::Unclear => {
+                            if self.eval.is_some() {
+                                return Err(Refusal::new(
+                                    "eval-existing-work-unclear",
+                                    "The eval request cannot be matched to the unchecked commits.",
+                                    "Use an unambiguous request or start on a branch without unchecked commits.",
+                                ));
+                            }
+                            let mut start = Map::new();
+                            start.insert("request".into(), json!(text));
+                            start.insert("capabilities".into(), json!(capabilities));
+                            if let Some(message) = &start_message {
+                                start.insert("startMessage".into(), json!(message));
+                            }
+                            if let Some(context) = &start_context {
+                                start.insert("startContext".into(), json!(context));
+                            }
+                            if let Some(compaction) = &start_compaction {
+                                start.insert("startCompaction".into(), compaction.clone());
+                            }
+                            if let Some(at) = started_at {
+                                start.insert("startedAt".into(), json!(at));
+                            }
+                            if let Some(harness) = &harness {
+                                start.insert("harness".into(), harness.clone());
+                            }
+                            start.insert(
+                                "_pendingHarnessBaseGateway".into(),
+                                json!(harness_base_gateway),
+                            );
+                            return crate::existing_work::pending::ask(
+                                repo, session, &start, &work,
+                            );
+                        }
+                    }
+                }
+                Err(_) if approved_work.is_some() => return Err(stale_existing_work_choice()),
+                Err(error)
+                    if matches!(
+                        error.code,
+                        "no-existing-work"
+                            | "existing-work-has-ticket"
+                            | "existing-work-no-base"
+                            | "existing-work-many-bases"
+                            | "existing-work-on-default-branch"
+                    ) => {}
+                Err(error) => return Err(error),
+            }
+        } else if approved_work.is_some() {
+            return Err(stale_existing_work_choice());
+        }
+        let repair_notice = crate::run_documents::repair_for_start(repo, clean_next)?;
+        let report_repair = |mut refusal: Refusal| {
+            if let Some(notice) = &repair_notice {
+                refusal.message = format!("{notice} {}", refusal.message);
+            }
+            refusal
+        };
+        let mut ignore_baseline = None;
+        if self.table.signal_driven() || request.is_none() || repair_notice.is_some() {
+            ignore_baseline =
+                crate::statements::require_clean_with_baseline(repo, "start", clean_next)
+                    .map_err(&report_repair)?;
+        }
+        check_start_git_deadline(phased).map_err(&report_repair)?;
+        if repair_notice.is_some() && !phased {
+            crate::run_documents::finish_start_repair(repo).map_err(&report_repair)?;
+        }
+        // A start that skips the clean check still saves what it can; without a
+        // baseline, later checks use the strict rule (#509).
+        let ignore_baseline =
+            ignore_baseline.or_else(|| crate::ignore_baseline::current(repo).ok());
+        let mut existing_work = match crate::existing_work::local::gather(repo) {
+            Ok(work) => Some(work),
+            Err(error)
+                if request.is_some()
+                    && matches!(
+                        error.code,
+                        "no-existing-work"
+                            | "existing-work-has-ticket"
+                            | "existing-work-no-base"
+                            | "existing-work-many-bases"
+                            | "existing-work-on-default-branch"
+                    ) =>
+            {
+                None
+            }
+            Err(error) => return Err(report_repair(error)),
+        };
+        if request.is_some() && screened_work.is_some() && existing_work.is_none() {
+            return Err(report_repair(stale_existing_work_choice()));
+        }
+        if request.is_some()
+            && let Some(work) = &existing_work
+        {
+            let Some(screened) = &screened_work else {
+                return Err(report_repair(stale_existing_work_choice()));
+            };
+            let same_work = if repair_notice.is_none() {
+                screened == work
+            } else {
+                let old = screened["head"].as_str().unwrap_or("");
+                let new = work["head"].as_str().unwrap_or("");
+                screened["base"] == work["base"]
+                    && crate::existing_work::local::read(
+                        &repo.top,
+                        &["rev-list", "--count", &format!("{old}..{new}")],
+                    )? == "1"
+                    && crate::existing_work::local::read(
+                        &repo.top,
+                        &["diff", "--name-only", old, new, "--"],
+                    )? == ".gitignore"
+                    && crate::existing_work::local::output(
+                        &repo.top,
+                        &["merge-base", "--is-ancestor", old, new],
+                    )?
+                    .status
+                    .success()
+            };
+            if !same_work {
+                return Err(report_repair(stale_existing_work_choice()));
+            }
+        }
+        if request.is_some()
+            && let Some(work) = &mut existing_work
+        {
+            work["intent"] = json!({"source":"request"});
+        }
+        let request = request.unwrap_or_else(|| {
+            format!(
+                "Check the {} commits on this branch that no run has checked.",
+                existing_work.as_ref().unwrap()["commitCount"]
+            )
+        });
+        let settings = if self.eval.is_some() {
+            Settings::default()
+        } else {
+            Settings::load().unwrap_or_else(|_| Settings {
+                session_title_rule: String::new(),
+                ..Settings::default()
+            })
+        };
+        check_start_git_deadline(phased).map_err(&report_repair)?;
+        let (run, dir) = new_run_dir(&repo.common_dir).map_err(&report_repair)?;
+        // This fresh ticket's folder was created exclusively by this start, so its
+        // new refs belong to it. Refs already present in the snapshot are never touched.
+        let before = adlc_evidence::local_refs(&repo.top, &run);
+        let id = run.clone();
+        let mut result: Result<_, Refusal> = (|| {
+            check_start_git_deadline(phased)?;
+            let recorded = if let Some(work) = &existing_work {
+                adlc_packs::changes::record_base_at(&repo.top, &dir, work["base"].as_str().unwrap())
+            } else {
+                adlc_packs::changes::record_base(&repo.top, &dir)
+            };
+            recorded.map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+            check_start_git_deadline(phased)?;
+            if let Some(baseline) = &ignore_baseline {
+                crate::ignore_baseline::save(&dir, baseline)?;
+            }
+            // A base test run of this base's tree, from doctor: it only informs (§6).
+            let base_tests_notice = crate::base_tests::adopt(repo, &dir);
+            self.table.bind(&dir).map_err(|e| state_io(&dir, &e))?;
+            let mut st = RunState {
+                eval: self.eval.is_some(),
+                interventions: self.eval.as_ref().map(|_| BTreeMap::new()),
+                stopped: None,
+                last_notified_moment: None,
+                existing_work,
+                named_issue: None,
+                run,
+                request,
+                branch: Some(branch.clone()),
+                session: session.to_string(),
+                start_session: Some(session.to_string()),
+                start_message,
+                start_context,
+                start_compaction,
+                started_at,
+                routes: crate::routes::pin_at_start(self.eval.is_some()),
+                root_session: Some(session.to_string()),
+                builder: None,
+                builder_step: None,
+                sessions: Default::default(),
+                open: 0,
+                status: RunStatus::Open,
+                close: None,
+                pull_request_held: false,
+                flail: BTreeMap::new(),
+                setup_refusals: BTreeMap::new(),
+                waits: BTreeMap::new(),
+                counted_refusal: None,
+                planning_dirty: None,
+                plan_problems: BTreeMap::new(),
+                test_command_commit: None,
+                test_command_recovery: false,
+                waiting_for: WaitingFor::Agent,
+                questions: Vec::new(),
+                answers: Vec::new(),
+                refused_replies: Vec::new(),
+                stopped_at: None,
+                stopped_step: None,
+                decision_record: None,
+                team_review_skip: None,
+                rebases: Vec::new(),
+                refreeze: None,
+                asked: BTreeMap::new(),
+                planning_questions: BTreeMap::new(),
+                capabilities,
+                harness,
+                harness_base_gateway,
+                nudges: BTreeMap::new(),
+                ended_turns: BTreeMap::new(),
+                turn_epoch: 0,
+                turn_wakes: BTreeMap::new(),
+                stop_repeats: BTreeMap::new(),
+                pending_turns: BTreeMap::new(),
+                signal_base: None,
+                minimal_head: None,
+                minimal_head_advanced: false,
+                signals_sha256: None,
+                previous_signals_sha256: None,
+                published_refs: vec![],
+                branch_pushed: None,
+                publication: adlc_evidence::Namespace::Adlc,
+            };
+            if let Some(mode) = &self.eval {
+                mode.write_record(&dir, &st.run)?;
+            }
+            st.include_session(&repo.common_dir, session);
+            if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
+                let path = dir.join("request.txt");
+                std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
+            }
+            check_start_git_deadline(phased)?;
+            let mut issue_budget = false;
+            let mut issue_notice = None;
+            if st.eval
+                && let Some(reference) = crate::named_issue::first(&st.request)
+            {
+                // Eval runs stay hermetic: no issue read, no issue.md and no named-issue question.
+                issue_notice = Some(format!(
+                    "Eval: issue {} was not read; the planner uses the request alone.",
+                    reference.label()
+                ));
+            } else if !st.eval
+                && let Some(reference) = crate::named_issue::first(&st.request)
+            {
+                let crate::named_issue::Capture {
+                    issue,
+                    markdown,
+                    failure,
+                } = reference.capture(repo, || {
+                    issue_budget = true;
+                    if phased {
+                        announce(ReplyBudget::Staged(
+                            crate::named_issue::TIMEOUT + Duration::from_secs(5),
+                            "issue",
+                        ));
+                    } else if !relation_work_frame {
+                        // Legacy adapters accept one work frame per request.
+                        announce(ReplyBudget::Work(
+                            crate::named_issue::TIMEOUT
+                                + crate::signals::START_JUDGE_LIMIT
+                                + Duration::from_secs(10),
+                        ));
+                    }
+                });
+                check_start_git_deadline(phased)?;
+                if phased && issue_budget {
+                    announce(ReplyBudget::Staged(Duration::from_secs(20), "git"));
+                }
+                let path = dir.join("issue.md");
+                std::fs::write(&path, markdown).map_err(|e| state_io(&path, &e))?;
+                if let Some(reason) = failure {
+                    if crate::named_issue::alone(&st.request) {
+                        st.questions
+                            .push(crate::named_issue::question(&issue.reference, &reason));
+                        st.waiting_for = WaitingFor::Owner;
+                    } else {
+                        issue_notice = Some(format!(
+                            "The core could not read issue {}: {reason}. The planner uses the request alone.",
+                            issue.reference
+                        ));
+                    }
+                }
+                st.named_issue = Some(issue);
+            }
+            // Eval runs stay hermetic: they list no links, so no link rule applies.
+            if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
+                Self::save_links(&st, &dir)?;
+            }
+            let base_notice = crate::signals::start(
+                repo,
+                &mut st,
+                &self.table,
+                self.eval.as_ref(),
+                &mut |budget| {
+                    if phased {
+                        match budget {
+                            ReplyBudget::Work(limit) => {
+                                announce(ReplyBudget::Staged(limit, "judge"))
+                            }
+                            other => announce(other),
+                        }
+                    } else if !(issue_budget || relation_work_frame)
+                        || !matches!(budget, ReplyBudget::Work(_))
+                    {
+                        announce(budget);
+                    }
+                },
+                harness_judge.as_ref(),
+                |announce| {
+                    check_start_git_deadline(phased)?;
+                    announce(ReplyBudget::Publication(HOST_REPLY_LIMIT));
+                    Ok(())
+                },
+            )?;
+            check_start_git_deadline(phased)?;
+            self.probe(&mut st, repo);
+            check_start_git_deadline(phased)?;
+            self.refresh_team_review(&st, repo, announce)?;
+            check_start_git_deadline(phased)?;
+            // A grant binds only to a real run; eval mode settles by its own config.
+            let mut grant_notice = None;
+            if !st.eval {
+                grant_notice = self.bind_grant(repo, &st, obj)?;
+            }
+            if let Some(mode) = &self.eval {
+                if phased {
+                    // Eval settlement can sign or write refs; do not kill its children.
+                    adlc_evidence::with_git_deadline(None, || {
+                        self.settle_eval(repo, &mut st, mode, None)
+                    });
+                } else {
+                    self.settle_eval(repo, &mut st, mode, None);
+                }
+            } else {
+                adlc_evidence::with_git_deadline(None, || self.settle_policy(repo, &mut st, None))?;
+            }
+            let mut reply = timing::phase("packet", || self.packet_inner(&st, repo, &settings))?;
+            if let Some(notice) = crate::human_gates::notice(repo, &st) {
+                reply["notice"] = json!(notice);
+            }
+            if st.eval {
+                crate::eval::update_reply(&mut reply, &st);
+            }
+            let route_notice =
+                crate::remote_decision::no_route_notice(repo, &st, self.cloud_session);
+            // A base key that this core does not know: the core is older than the repository.
+            let core_notice = crate::stale_core::start_notice(
+                repo,
+                &st,
+                no_approve_action(&st)
+                    || crate::claude_code::inside_claude_code(&|name| std::env::var(name).ok()),
+            );
+            for notice in [
+                base_notice,
+                base_tests_notice,
+                issue_notice,
+                grant_notice,
+                route_notice,
+                core_notice,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let combined = reply["notice"]
+                    .as_str()
+                    .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));
+                reply["notice"] = json!(combined);
+            }
+            self.add_session_title_with_settings(&mut reply, &st, repo, session, &settings);
+            check_start_git_deadline(phased)?;
+            // A timed-out phased start must leave a completed repair pending for retry.
+            if phased && repair_notice.is_some() {
+                crate::run_documents::finish_start_repair(repo)?;
+            }
+            check_start_git_deadline(phased)?;
+            let request = Value::Object(
+                obj.iter()
+                    .filter(|(key, _)| {
+                        (!context_discarded
+                            || !matches!(key.as_str(), "startContext" | "startCompaction"))
+                            && key.as_str() != crate::signals::harness_judge::REPLIES_FIELD
+                    })
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect(),
+            );
+            notifier::Transition::start(settings.notify_waiting)
+                .persist(repo, &dir, &mut st, &request, &mut reply, None)?;
+            let _ = record_dispatch(&dir, &st, &reply);
+            Ok(reply)
+        })();
+        if phased && adlc_evidence::git_deadline_expired() && result.is_ok() {
+            result = Err(start_git_timeout());
+        }
+        if let Err(refusal) = &mut result {
+            // Cleanup must finish even when the read deadline expired.
+            if phased {
+                adlc_evidence::set_git_deadline(None);
+            }
+            match adlc_evidence::local_refs(&repo.top, &id) {
+                Ok(seen) => {
+                    if let Ok(before) = &before {
+                        let created = created_start_refs(before, &seen);
+                        let remaining =
+                            adlc_evidence::remove_created_refs(&repo.top, &id, before, &seen)
+                                .err()
+                                .map(|_| adlc_evidence::local_refs(&repo.top, &id).map_err(|_| ()));
+                        refusal.next.push_str(&failed_start_refs_note(
+                            &created,
+                            remaining
+                                .as_ref()
+                                .map(|result| result.as_deref().map_err(|_| ())),
+                            crate::publication::has_origin(repo).unwrap_or(false),
+                        ));
+                    } else {
+                        refusal.next.push_str(" Could not snapshot local evidence refs before start; check them by hand.");
+                    }
+                }
+                Err(_) => refusal.next.push_str(
+                    " Could not read local evidence refs after start; check them by hand.",
+                ),
+            }
+            let spend = dir.join("spend.jsonl");
+            if spend.try_exists().unwrap_or(true) {
+                let id = dir.file_name().unwrap().to_string_lossy();
+                let archive = repo.common_dir.join("adlc-next/refused-starts");
+                let saved = archive.join(format!("{id}.jsonl"));
+                let saved = if std::fs::create_dir_all(&archive)
+                    .and_then(|()| std::fs::rename(&spend, &saved))
+                    .is_ok()
+                {
+                    saved
+                } else {
+                    // This path is not a ticket, and only spend needs to survive cleanup.
+                    let fallback = dir.with_file_name(format!(".refused-start-{id}.jsonl"));
+                    if std::fs::rename(&spend, &fallback).is_err() {
+                        // If the filesystem refuses both moves, don't delete paid evidence.
+                        refusal.next.push_str(&format!(" Restore write access and move {} out of runs before retrying start; keep its spend.jsonl.", dir.display()));
+                        return result.map_err(&report_repair);
+                    }
+                    fallback
+                };
+                refusal
+                    .next
+                    .push_str(&format!(" Paid usage is in {}.", saved.display()));
+            }
+            // Preserve the startup refusal even if cleanup also fails.
+            if std::fs::remove_dir_all(&dir).is_err() {
+                // Lookups skip folders without state.json; otherwise the next start refuses run-open.
+                let state = dir.join("state.json");
+                if std::fs::remove_file(&state)
+                    .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound)
+                {
+                    refusal.next.push_str(&format!(" Remove {} by hand before retrying start; otherwise start refuses run-open.", state.display()));
+                }
+            }
+        } else if let Some(path) = &self.repo_list {
+            // A personal-state failure must not refuse a persisted start.
+            let _ = if crate::dashboard::repos::named_by_environment() {
+                crate::dashboard::repos::add_named(path, &repo.common_dir)
+            } else {
+                crate::dashboard::repos::add_at(path, &repo.common_dir)
+            };
+        }
+        if let (Some(notice), Ok(reply)) = (&repair_notice, &mut result) {
+            let combined = reply["notice"]
+                .as_str()
+                .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));
+            reply["notice"] = json!(combined);
+        }
+        // Name the files that only a clone-local exclude hides; start accepted them.
+        if let (Some(notice), Ok(reply)) = (
+            ignore_baseline
+                .as_ref()
+                .and_then(crate::ignore_baseline::Baseline::local_notice),
+            &mut result,
+        ) {
+            let combined = reply["notice"]
+                .as_str()
+                .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));
+            reply["notice"] = json!(combined);
+        }
+        result.map_err(report_repair)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_start_lock_is_opened_again_not_refused() {
+        let dir = crate::testutil::temp_dir("start-lock-replaced");
+        let path = dir.join("start.lock");
+        let first = open_start_lock(&path).unwrap();
+        // Another start finishes and a third start makes a new lock file.
+        std::fs::remove_file(&path).unwrap();
+        let second = open_start_lock(&path).unwrap();
+        let error = verify_start_lock(&first, &path).unwrap_err();
+        assert!(start_lock_gone(&error), "{error}");
+        assert!(verify_start_lock(&second, &path).is_ok());
+        std::fs::remove_file(&path).unwrap();
+        let error = verify_start_lock(&second, &path).unwrap_err();
+        assert!(start_lock_gone(&error), "{error}");
+        // A lock that is not a regular file is still an error.
+        std::fs::create_dir(&path).unwrap();
+        let error = open_start_lock(&path).unwrap_err();
+        assert!(!start_lock_gone(&error), "{error}");
+    }
+
+    #[test]
+    fn failed_start_ref_notes_only_name_created_refs_once() {
+        let refs = |names: &[&str]| -> Vec<(String, String)> {
+            names
+                .iter()
+                .map(|name| (name.to_string(), "oid".into()))
+                .collect()
+        };
+        let before = refs(&["refs/adlc/cert/T-one"]);
+        let seen = refs(&[
+            "refs/adlc/cert/T-one",
+            "refs/adlc/reviewed/T-one",
+            "refs/adlc/evidence/shard/T-one",
+        ]);
+        let created = created_start_refs(&before, &seen);
+        let remaining = refs(&["refs/adlc/cert/T-one", "refs/adlc/reviewed/T-one"]);
+        let both = failed_start_refs_note(&created, Some(Ok(&remaining)), true);
+        assert!(!both.contains("refs/adlc/cert/T-one"), "{both}");
+        assert_eq!(
+            both.matches("refs/adlc/reviewed/T-one").count(),
+            1,
+            "{both}"
+        );
+        assert_eq!(
+            both.matches("refs/adlc/evidence/shard/T-one").count(),
+            1,
+            "{both}"
+        );
+        assert!(both.contains("may still hold"), "{both}");
+        assert!(
+            both.contains("refs/adlc/reviewed/T-one (still local)"),
+            "{both}"
+        );
+        let local = failed_start_refs_note(&created, Some(Ok(&remaining)), false);
+        assert!(local.contains("refs/adlc/reviewed/T-one"), "{local}");
+        assert!(!local.contains("refs/adlc/evidence/shard/T-one"), "{local}");
+        let empty = created_start_refs(&seen, &seen);
+        assert!(failed_start_refs_note(&empty, None, true).is_empty());
+        let unknown = failed_start_refs_note(&created, Some(Err(())), true);
+        assert!(unknown.contains("Could not verify"), "{unknown}");
+        assert!(!unknown.contains("still local"), "{unknown}");
+    }
+}
