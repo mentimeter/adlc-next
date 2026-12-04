@@ -401,11 +401,7 @@ fn write_if_changed(target: &Path, shell: &str) -> io::Result<bool> {
     }
     let dir = target.parent().expect("script path has a folder");
     std::fs::create_dir_all(dir)?;
-    let temp = dir.join(format!(".adlc-next-completion-{}.tmp", std::process::id()));
-    std::fs::write(&temp, &text)?;
-    std::fs::rename(&temp, target).inspect_err(|_| {
-        let _ = std::fs::remove_file(&temp);
-    })?;
+    adlc_evidence::write_atomic(target, text.as_bytes())?;
     Ok(true)
 }
 

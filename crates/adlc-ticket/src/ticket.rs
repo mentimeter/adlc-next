@@ -246,8 +246,6 @@ fn write_json_bytes(path: &Path, value: &Value) -> io::Result<Vec<u8>> {
     text.push('\n');
     let bytes = text.into_bytes();
     // Same-directory rename leaves readers with a complete old or new document.
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, &bytes)?;
-    std::fs::rename(tmp, path)?;
+    adlc_evidence::write_atomic(path, &bytes)?;
     Ok(bytes)
 }

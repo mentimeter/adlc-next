@@ -3083,12 +3083,15 @@ These tests pin the limits:
 
 #### Review: rounds
 
-Review runs one full round. Then it re-reviews each fix's diff with the reviewer that fits. Then the fixer fixes what
-that re-review finds. The number of rounds is a repository setting, `review.rounds`. The limit is the smaller of the
-values in the run base and in the working tree, so a change cannot raise its own limit.
+Review runs one full round. Then it re-reviews each fix's diff with the reviewers that fit (see "Review: choosing
+reviewers"). Then the fixer fixes what that re-review finds. The number of rounds is a repository setting,
+`review.rounds`. The limit is the smaller of the values in the run base and in the working tree, so a change cannot
+raise its own limit.
 
 - Low findings become follow-ups. The verifier does not check them and the fixer does not fix them.
 - A high or critical finding that the verifier dismisses needs a person.
+- A medium finding that the verifier dismisses needs a person, unless a provider upheld the dismissal (see "Review:
+  proof of reviewer answers and verdicts").
 
 The core shows the follow-ups of `review` and `second-opinion` to the owner. Each entry has `step`, `reviewer`, `path`,
 `line` and `text`, `review` first.
@@ -3156,6 +3159,9 @@ The verifier writes one verdict for each finding in `review-verdicts.json` (`sec
 | `checked.paths` | Each repository path the verifier read. It includes the finding's path, exactly as the finding gives it. |
 | `checked.commands` | Each command the verifier ran, as `{"command": ..., "exit": <exit code>}`. Empty when it ran none. |
 
+The core adds `providerCheck` to the recorded verdict of each dismissal that a provider checked. It holds `model`,
+`upheld` and `reason`. The verifier does not write this field.
+
 The core refuses a reply with a missing, repeated or unknown verdict, a verdict without `checked`, or an empty path or
 command. It also refuses a verdict whose `checked.paths` does not cite the finding's path. The refusal names each bad
 verdict or finding by its id, or by its place in the list when it has no id, with the reason for each. The pinning test is
@@ -3176,8 +3182,22 @@ The choice and the `why` preview name `approved-test` as a reason.
 The core also includes the `tests` reviewer when the last passing `mutation` statement records an explained survivor
 (§6, "Mutation: explained survivors"). The choice and the `why` preview name `mutation-explanation` as a reason.
 
-Later rounds run the reviewers that raised confirmed findings, on the fix's diff. When a fix changes a listed test or a
-possible moved destination, the `tests` reviewer also runs on that fix. It runs even if it raised no confirmed findings.
+A later round reviews the diff of the fix. The core chooses its reviewers again, from that diff:
+
+- each reviewer that raised a confirmed finding;
+- each reviewer of a signal that the diff rules (§5) raise on the diff of the fix, or cannot decide without a
+  judgment;
+- each reviewer that a path or size rule chooses for the diff of the fix.
+
+So a fix that changes files outside the confirmed finding's area gets the reviewers of those files. The signal rules
+and the base reviewer rules come from the run's base, so a fix cannot turn them off. A fix that changes only run data
+adds no reviewer.
+
+When a fix changes a listed test or a possible moved destination, the `tests` reviewer also runs on that fix. It runs
+even if it raised no confirmed findings.
+
+The pinning test is `a_fix_round_adds_the_reviewers_that_the_diff_of_the_fix_chooses` in
+[`provenance.rs`](../crates/adlc-review/tests/provenance.rs).
 
 #### Review: the later-round packet
 
@@ -3381,7 +3401,52 @@ such path. Its next action names the one restore line that the path guard then a
 refusal asks for"). When a path is frozen or cannot be named safely, the next action asks the owner to restore the files.
 
 The statement records the mapped gateway model from the reviewer dispatch. When no model was mapped, it records
-`unknown`, with `reviewer-other-family` missing. The core cannot prove which model the harness used.
+`unknown`, with `reviewer-other-family` missing. The core cannot prove which model the harness used. So every statement
+with a harness-route answer also has `reviewer-model-proof` missing.
+
+#### Review: proof of reviewer answers and verdicts
+
+A harness-route reviewer answer and every verifier verdict file are files in the branch. The main agent can write
+them. The core cannot see who wrote a file. It applies these rules:
+
+| Rule | Applies | Effect |
+| --- | --- | --- |
+| Statement mark | Every statement with a harness-route reviewer answer | `missingCapabilities` holds `reviewer-model-proof` (§9.2). The gate and the owner see it. |
+| Subagent call | The harness reports `toolHook` and `subagents` (§7.4) | `done` takes a reviewer answer or a verdict file only after the holder's allowed `task` or `subagent` call for that role. |
+| Provider check | A provider key exists | The provider checks each dismissal. A dismissal stands only when the provider upholds it. |
+| Owner | A dismissal that no provider checked, or a dismissed high or critical finding | The step hands over to the owner. |
+
+**Subagent call.** The core keeps the call for the round, apart from the wait record
+(§7.2, "Rules for `done`: a dispatched subagent of any role"):
+
+- The call counts for the role that the step waits for when the holder makes it: `reviewer.<id>` for the reviewer
+  whose answer is due, or `verifier`.
+- Only the core writes the record, from the tool hook. It is in the run's state folder, which the path guard denies
+  to every agent write (§8).
+- `done` refuses a changed answer or verdict file without that call. The next action is to dispatch the role as given.
+  A record that is missing, unreadable or changed never counts as present.
+- On a harness that does not report both capabilities, `done` does not refuse.
+
+**Provider check.** The check is a packet-only call as `reviewer.dismissal`. `models.roles` can set that role.
+
+- Its packet holds each dismissed finding, the verifier's reason and the diff of each cited file.
+- The answer has one `{"id", "upheld", "reason"}` check for each dismissed finding.
+- A dismissal that the provider does not uphold counts as confirmed. Its recorded verdict becomes `confirmed`, and
+  the finding goes to the fixer.
+- A failed or invalid check refuses `done`. The next action is to call `done` again.
+- The verifier itself stays a harness subagent, because it reads the repository and runs code.
+
+**Limits.** These rules do not prove who wrote a file:
+
+- The subagent call shows that the holder dispatched a subagent while the step waited for the role. It does not show
+  that the subagent wrote the file, that it read its packet, or which model ran.
+- The provider check reads the diff and the verifier's reason. It does not read the repository or run code.
+- The verifier does not check low findings. They are follow-ups for the owner.
+- A `confirmed` verdict has no check. A wrong confirmation costs a fix and hides nothing.
+
+The pinning tests are in [`provenance.rs`](../crates/adlc-review/tests/provenance.rs). They include
+`keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it` in
+[`review.rs`](../crates/adlc-core/tests/review.rs).
 
 #### Review: fixes
 
@@ -6971,9 +7036,15 @@ uses the same settlement loop as eval mode (§7.5), with `by: policy`.
   A section only in the working tree decides nothing.
 - A `paths` entry caps each human gate for a change under its globs. The core matches the paths that the run changed
   from its base to HEAD.
-- A failed policy decision restores the question for a person and logs `policy-skipped`.
 - Each decision logs `policy-decision` with `gate`, `question`, `answer` and `approver`: `rules`, or `model` for a
   decision that the grant opened. Such a decision also has `grant`: the grant's id.
+- A decision that signs a statement, a plan approval or a waiver, logs `policy-decision` before it signs. So a
+  signed policy statement always has its logged decision.
+- A failed policy decision restores the question for a person and logs `policy-skipped`. When the decision had
+  already logged `policy-decision`, `policy-skipped` has `void: true`, and that line no longer counts as a decision.
+- A decision that fails after its statement is in the chain keeps its policy answer, so the run state matches the
+  chain. It logs `policy-incomplete` with the refusal's `code`, and the reply is that refusal. A retry of a waiver
+  finds the signed waiver and does not sign again.
 - The reply that follows a decision has the notice `Decided without you by the human gate policy: <id> (<gate>):
   <answer>; …`.
 - `status` has `automated`: one entry `{gate, question, answer, by: "policy", approver, at}` for each decision, in
@@ -8893,6 +8964,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `builder` | Subagent | mid | The harness | `test-first` and `build`, for every change; one session from `test-first` through `mutation` when `behavior-change` is the only signal |
 | `reviewer.<id>` | Direct calls in parallel with a key; fresh-context subagents one at a time without one | mid, from a model family other than the builder's, unless its model is pinned | A provider, or the harness | One review angle on a packet |
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
+| `reviewer.dismissal` | Direct call, only with a key | mid, from a model family other than the builder's, unless its model is pinned | A provider | Upholding or rejecting each dismissal of the verifier (§6, "Review: proof of reviewer answers and verdicts") |
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
 | `premortem` | Direct call with a key; a fresh-context subagent without one | cheap | A provider, or the harness | At most 3 spec ambiguities or failure causes, by signal |
@@ -11130,6 +11202,18 @@ read it, because shell files name it for many reasons.
 The gateway base and the judge endpoint must use HTTPS. Only a test build accepts plain HTTP on loopback, for its
 fixtures.
 
+Review and `second-opinion` choose their model route from the run's pinned routes, not from the live environment:
+
+- The gateway route is used only when the pin holds `AI_GATEWAY_API_KEY`. Otherwise review takes the harness route,
+  and a key or gateway base set after start is ignored.
+- With a pinned key, `ADLC_CURL`, `ADLC_AI_GATEWAY_URL` and the presence of `AI_GATEWAY_API_KEY` must match the pin.
+  A gateway base that was unset at start means the default base. Any other value refuses `route-changed` for the
+  owner, also when the value was added after start.
+- A run without pinned routes refuses `route-unpinned` for the owner. The refusal says that the run was started before
+  routes were pinned. Its next action asks the person to stop the run and start a new one. An eval run takes its route from the process, which `eval.json` pins (§7.4). A test build does
+  so too when it pins no routes.
+- The review statement names the endpoint ("Review endpoint evidence" in §9.2).
+
 #### Claude Code's config files
 
 With or without an open run, the guard denies a tool call that names a write to a file that sets Claude Code's hooks,
@@ -13060,7 +13144,8 @@ The shape follows the in-toto statement format, so standard tools can read it:
 - The review statement lists one entry for every reviewer that ran in any round, sorted by id. When all six reviewers
   ran, it has six entries. This includes reviewers that did not run again after a fix.
 - Each reviewer entry holds the counts of that reviewer's findings: `confirmed` and `dismissed` by the verifier,
-  `needsPerson` for a dismissed high or critical finding, and `followUps` for low findings (§6, "Review: rounds").
+  `needsPerson` for a dismissed high or critical finding and for a dismissal that no provider checked, and `followUps`
+  for low findings (§6, "Review: rounds").
 - `followUps` follows `needsPerson`. It is present only when it is more than zero, so a statement written before the
   field existed keeps its bytes. A stored `followUps` of 0 is not canonical.
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit.
@@ -13075,6 +13160,12 @@ The shape follows the in-toto statement format, so standard tools can read it:
 
 A `-family-proof` value means that the independence is assumed from the owner's settings. The core cannot see the model
 behind a virtual alias.
+
+A `review` statement can also hold `reviewer-model-proof`, after the family value:
+
+| Value | When |
+|---|---|
+| `reviewer-model-proof` | A reviewer answer came through the harness route. The core cannot prove which model wrote it (§6, "Review: proof of reviewer answers and verdicts") |
 
 #### Stored bytes and the chain
 
@@ -13223,6 +13314,17 @@ record-only:
 A schema-valid edit to a record-only field after certification does not fail `verify` on its own. Plan approval still
 covers the spec's human sections and decision `id` and `answer`. Signals and steps still add required checks. The
 core's planning and freeze checks are separate.
+
+#### Review endpoint evidence
+
+A `review` or `second-opinion` statement has one evidence entry that names the model endpoint that judged it.
+
+- On the gateway route, its name is `review-endpoint:` and the host of the gateway base, such as
+  `review-endpoint:gateway.example.test`. The host is in lower case, without the scheme, user information, port, path
+  or query. On the harness route, the name is `review-endpoint:harness`.
+- Its digest pins scrubbed JSON with `schema` (`adlc.review-endpoint/1`), `route` (`gateway` or `harness`) and `host`
+  (the host, or `null`).
+- The core takes the route from the run's pinned routes (§8, "Route variables"). It never records a path or a key.
 
 #### Test scope evidence
 
@@ -15081,9 +15183,8 @@ A frozen test file needs result lines when all of these hold:
 
 - The file is `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`, and `<crate>/Cargo.toml` names a package. A
   deleted frozen test needs none.
-- At the run base, that `Cargo.toml` has no `[[test]]` table and no `autotests` key, so Cargo finds the file by its
-  name. A manifest that the run base does not hold counts as such. In another crate, the core cannot tell under which
-  name a test runs.
+- That `Cargo.toml` has no `[[test]]` table and no `autotests` key, so Cargo finds the file by its name. In another
+  crate, the core cannot tell under which name a test runs.
 - A selected command covers the file. `test.command` covers every file. A scope command covers the files that its
   `paths` match.
 - That command is `cargo test` with only package, feature, profile, job and network options. It has no target, test name
@@ -15092,8 +15193,15 @@ A frozen test file needs result lines when all of these hold:
 - The crate is the root package, or a sure member of the root workspace. A member has no `[workspace]` table of its own.
   The root `Cargo.toml` names its folder in `workspace.members` and not in `workspace.exclude`.
 - `ADLC_NEXT_CARGO_TEST_WRAPPER` is not set. The output of a wrapper can have any form.
-- The log of that command holds at least one result line. Quiet output from the Cargo config or the environment holds
-  none.
+
+The core reads these manifests at the run base, not in the working tree. So the change cannot turn the check off:
+
+- The crate's `Cargo.toml` at the run base gives the package name, the test target keys and the crate's own
+  `[workspace]` table. The root `Cargo.toml` at the run base gives `workspace.members` and `workspace.exclude`.
+- A change that takes the crate out of the workspace, gives it a workspace of its own, removes its package name or sets
+  its test targets does not change which files need lines. When the frozen tests then print no line, `build` refuses.
+- A crate whose `Cargo.toml` the run base does not hold is new in this run. The core then reads that manifest and the
+  root manifest in the working tree, because nothing else exists.
 
 The core names the tests of the file with the pack's own grammar:
 
@@ -15107,9 +15215,32 @@ The core names the tests of the file with the pack's own grammar:
 
 `build` refuses `not-ready`, and the refusal counts as a try, in two cases:
 
-- A named test has no line that starts with `test <name> ... `, and each log of the covering commands is whole. A log at
-  its 1 MiB limit is cut, so a missing line then does not refuse.
+- A named test has no line that starts with `test <name> ... ` in the logs of the covering commands.
 - The line of a named test says `ignored`.
+
+**Output with no result line.** The logs of the covering commands can hold no result line at all. Cargo prints none with
+quiet output (`term.quiet`), and a target runner (`target.<triple>.runner` or `target.<cfg>.runner`) can pass without
+running the test program. `build` refuses then too, because each named test has no line. One case keeps the exit code:
+quiet output or a target runner is set where the change cannot set it. These places count:
+
+- A Cargo config file of the run base: `.cargo/config.toml` or `.cargo/config`, in each folder from the crate folder up
+  to the repository top. The core reads them from the base tree. Cargo itself reads the files of its working folder and
+  of each parent folder.
+- A Cargo config file in a parent folder of the repository, and in the Cargo home: `CARGO_HOME`, or `.cargo` in the home
+  folder. The run does not own these files, so the core reads them from disk.
+- The environment of the core: `CARGO_TERM_QUIET` with a value other than `false`, or a variable
+  `CARGO_TARGET_<TRIPLE>_RUNNER`.
+- The config reader is not a TOML parser. When it cannot tell, it counts the setting as set. A top-level `include` key
+  counts as set, and so does a file that exists and cannot be read.
+
+A config file that only the working tree holds never counts. When the command prints result lines, each named test needs
+its line, whatever a config sets.
+
+**A cut log.** The log of a command keeps the first 1 MiB of its output. When a named test has no line in a cut log,
+`build` refuses. The refusal names the test and says that the output passed the 1 MiB limit. The next action is to make
+the command print less: remove output that tests or build scripts print, or split the suite with `test.scopes` before a
+new run. A repository with a larger suite names a result format. A cut log that holds the line of each named test
+passes.
 
 More rules:
 
@@ -15117,12 +15248,19 @@ More rules:
   because other output can follow it on the same line.
 - A line in one log of a covering command is enough. After a flaky pass of a command that stops at its first failed
   target (§6, "`build`: a failed test command"), the log of the whole command's run, `<id>-full.log`, counts too.
+- The log and the output tail of a command get the standard output and the standard error in whole lines. So the text of
+  one stream does not stand inside a line of the other, such as Cargo's `Running` inside a result line. A part of more
+  than 64 KiB without a line end does not wait for its end.
+- A result counts only at the start of a line. Text after other text on a line can come from any program, such as a
+  warning of a build script. So `warning: test missing ... ok` is no result line, and the frozen test `missing` still
+  needs its own line.
+- A log that the core cannot read holds no line.
 - The refusal names the file, the command and the test. The next action names the settings to look at: the test target
-  settings in `Cargo.toml` (`[[test]]`, `autotests`, `test`, `harness`, `required-features`), the Cargo config and the
-  features.
+  settings in `Cargo.toml` (`[[test]]`, `autotests`, `test`, `harness`, `required-features`), the workspace members, the
+  Cargo config (`term.quiet`, a target `runner`) and the features.
 
-So `build` refuses a change that turns a frozen integration test target off, that takes it out of the build, or that
-makes libtest ignore its tests.
+So `build` refuses a change that turns a frozen integration test target off, that takes it out of the build or out of
+the workspace, that makes libtest ignore its tests, or that hides the result lines.
 
 **What the core cannot prove.** These checks do not prove that every frozen test ran. Without a results file, the core
 cannot prove these:
@@ -15132,12 +15270,20 @@ cannot prove these:
 - **The manifest.** Only Rust integration test files need result lines. A unit test file, an inline test module and a
   module file under `tests/<name>/` need none. So the core does not see a removed `mod` line that names such a frozen
   file, a `cfg` attribute on that line or a `[lib]` table with `test = false`.
+- **A new crate.** For a crate that is new in the run, the working tree decides whether its files need lines. The run
+  wrote all of it.
 - **The runner config.** The core does not read a runner config, such as a vitest or jest config file or the `jest` and
   `vitest` keys of `package.json`. An `exclude` there can leave a frozen test out.
 - **The output.** The result lines come from the command's own output, and a program that the command runs can print
   them. A test with the same libtest name in another target counts as the frozen test.
+- **Settings outside the run.** When the run base, the environment or a config file outside the repository sets quiet
+  output or a target runner, output with no result line keeps the exit code only. The core does not read a file that a
+  config `include` names.
 - **Other commands.** A command that is not a plain `cargo test`, such as `cargo nextest run`, keeps the exit code only.
-  So does a command with quiet output, a cut log or a wrapper.
+  So does a command with `-q`, a wrapper, or a crate that sets its test targets at the run base.
+
+One limit refuses an honest run. A test command that prints more than 1 MiB before the line of a frozen test is refused,
+as "A cut log" says.
 
 Review sees the script, the manifest and the runner config in the run's diff. A repository that needs proof names a
 result format ([per-test results at `build`](#per-test-results-at-build)).
@@ -15147,13 +15293,20 @@ The pinning tests are `build_refuses_a_changed_script_behind_the_test_command`,
 `build_refuses_a_new_script_that_replaces_the_program_of_the_test_command`,
 `build_refuses_a_frozen_cargo_test_without_a_result_line`,
 `build_refuses_a_frozen_cargo_test_that_the_output_reports_as_ignored`,
-`build_refuses_when_the_change_turns_the_frozen_test_target_off`,
+`build_refuses_when_the_change_turns_the_frozen_test_target_off`, `build_refuses_quiet_output_that_the_change_sets`,
+`build_refuses_a_target_runner_that_the_change_sets`,
+`build_refuses_when_the_change_leaves_the_crate_without_a_test_that_prints`,
+`build_reads_the_workspace_and_the_package_at_the_run_base`, `build_refuses_a_frozen_test_without_a_line_in_a_cut_log`,
+`build_keeps_the_exit_code_when_the_run_base_sets_quiet_output_or_a_runner`,
+`build_reads_a_crate_that_is_new_in_the_run_from_the_working_tree`,
 `build_needs_no_result_line_for_a_test_that_the_frozen_file_ignores_or_gates`,
 `build_needs_no_result_line_when_the_base_manifest_sets_its_test_targets`,
-`build_keeps_the_exit_code_when_it_cannot_read_result_lines` and
+`build_keeps_the_exit_code_when_it_cannot_read_result_lines`,
+`build_refuses_a_result_that_follows_other_text_on_a_line` and
 `a_flaky_pass_reads_the_result_lines_of_the_whole_command_run` in
 [`test_proof_step.rs`](../crates/adlc-packs/tests/support/test_proof_step.rs). The unit tests are in
-[`test_proof.rs`](../crates/adlc-packs/src/test_proof.rs).
+[`test_proof.rs`](../crates/adlc-packs/src/test_proof.rs). `each_stream_reaches_the_log_and_the_tail_in_whole_lines` in
+[`command.rs`](../crates/adlc-packs/tests/command.rs) pins the whole lines.
 
 #### Inline test modules
 

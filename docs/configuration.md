@@ -277,6 +277,9 @@ Most of these variables are [route variables](contract.md#route-variables). Set 
 keep them for the whole run. A run refuses `next`, `done`, `answer` and `approve` when one of them changed after
 `start`. Under Claude Code, the core also refuses a value that Claude Code did not start with.
 
+Review and second-opinion take their model route from the values that the run started with. Their statements name the
+gateway host, or the harness. A run from an older core holds no such values, so its review asks you to start a new run.
+
 The judge decides signals that rules cannot decide. When the judge endpoint fails, the core tries a cheap model through
 the AI Gateway. When no judge can answer, the core adds the unclear signals. Then more runs ask questions and need plan
 approval.

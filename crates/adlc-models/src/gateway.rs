@@ -71,6 +71,28 @@ impl GatewayProvider {
         })
     }
 
+    /// The host of this gateway's base URL, without the scheme, user information, port or
+    /// path, in lower case. `None` when the base has no host.
+    pub fn host(&self) -> Option<String> {
+        Self::url_host(&self.base)
+    }
+
+    /// The host of `url`, without the scheme, user information, port or path, in lower case.
+    /// `None` when `url` has no scheme or no host.
+    pub fn url_host(url: &str) -> Option<String> {
+        let (_, rest) = url.split_once("://")?;
+        let authority = rest.split(['/', '?', '#']).next()?;
+        let authority = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, host)| host);
+        let host = if authority.starts_with('[') {
+            &authority[..=authority.find(']')?]
+        } else {
+            authority.split(':').next()?
+        };
+        (!host.is_empty()).then(|| host.to_ascii_lowercase())
+    }
+
     /// Whether a reported base identifies this gateway, without making a request.
     pub fn serves(&self, url: &str) -> bool {
         fn normalized(base: &str) -> Option<(String, String, Option<u16>, &str)> {

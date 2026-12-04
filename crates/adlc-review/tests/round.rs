@@ -674,8 +674,8 @@ fn confirmed_finding_dispatches_fixer_and_rereview_holds_only_fix_diff() {
     let requests = provider.requests.lock().unwrap();
     assert_eq!(
         requests.len(),
-        3,
-        "only the reviewer with confirmed findings reruns"
+        4,
+        "the reviewers that the fix's own diff chooses rerun: correctness and tests"
     );
     let json = requests.last().unwrap().packet.split_once('\n').unwrap().1;
     let packet: serde_json::Value = serde_json::from_str(json).unwrap();
@@ -832,9 +832,10 @@ fn configured_two_rounds_fix_the_second_findings_then_wait_for_owner() {
     assert_eq!(advance(&repo, &provider), Action::Continue);
     repo.write("src/a.rs", "second fix\n");
     assert!(matches!(advance(&repo, &provider), Action::Owner(_)));
-    assert_eq!(provider.requests.lock().unwrap().len(), 3);
+    // Round 2 runs both reviewers that the fix's diff chooses.
+    assert_eq!(provider.requests.lock().unwrap().len(), 4);
     assert!(matches!(advance(&repo, &provider), Action::Owner(_)));
-    assert_eq!(provider.requests.lock().unwrap().len(), 3, "no third round");
+    assert_eq!(provider.requests.lock().unwrap().len(), 4, "no third round");
     assert!(
         adlc_evidence::read_chain(&repo.top, RUN)
             .unwrap()
@@ -901,10 +902,15 @@ fn owner_grant_rereviews_the_last_fix_and_a_clean_round_passes() {
     let requests = clean.requests.lock().unwrap();
     assert_eq!(
         requests.len(),
-        1,
-        "only the reviewer with confirmed findings"
+        2,
+        "the reviewers that the fix's own diff chooses: correctness and tests"
     );
-    assert!(requests[0].system.contains("reviewer.correctness"));
+    // The reviewers run in parallel, so the request order is not fixed.
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.system.contains("reviewer.correctness"))
+    );
     let packet: serde_json::Value =
         serde_json::from_str(requests[0].packet.split_once('\n').unwrap().1).unwrap();
     assert_eq!(packet["round"], 3);
@@ -994,7 +1000,8 @@ fn clean_fix_review_passes_and_evidence_never_contains_diff_copies() {
     repo.write("src/a.rs", "fixed\n");
     let clean = StandIn::default();
     assert_eq!(advance(&repo, &clean), Action::Pass);
-    assert_eq!(clean.requests.lock().unwrap().len(), 1);
+    // The fix's own diff chooses correctness and tests.
+    assert_eq!(clean.requests.lock().unwrap().len(), 2);
     assert_eq!(clean.requests.lock().unwrap()[0].model.family(), "openai");
     let reference = format!("refs/adlc/evidence/{}/{RUN}", adlc_evidence::shard(RUN));
     let reachable = support::git(

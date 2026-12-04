@@ -115,6 +115,7 @@ pub struct Stub {
     addr: SocketAddr,
     requests: Arc<Mutex<Vec<Request>>>,
     catalogue_requests: Arc<Mutex<Vec<Request>>>,
+    replies: Arc<Mutex<VecDeque<Response>>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -137,8 +138,9 @@ impl Stub {
         let saved = requests.clone();
         let catalogues = catalogue_requests.clone();
         let stopped = stop.clone();
+        let replies: Arc<Mutex<VecDeque<Response>>> = Arc::new(Mutex::new(replies.into()));
+        let scripted = replies.clone();
         let thread = std::thread::spawn(move || {
-            let mut replies: VecDeque<_> = replies.into();
             for stream in listener.incoming() {
                 if stopped.load(Ordering::Relaxed) {
                     break;
@@ -157,9 +159,13 @@ impl Stub {
                         catalogue.clone()
                     } else {
                         saved.lock().expect("fixture request lock").push(request);
-                        replies.pop_front().unwrap_or_else(|| {
-                            Response::text(500, "Add a scripted HTTP reply.".into())
-                        })
+                        scripted
+                            .lock()
+                            .expect("fixture reply lock")
+                            .pop_front()
+                            .unwrap_or_else(|| {
+                                Response::text(500, "Add a scripted HTTP reply.".into())
+                            })
                     };
                     if let Some(duration) = response.stall {
                         // Stall in short slices, so dropping the stub ends a long stall at once.
@@ -186,9 +192,19 @@ impl Stub {
             addr,
             requests,
             catalogue_requests,
+            replies,
             stop,
             thread: Some(thread),
         }
+    }
+
+    /// Add a scripted reply after the ones that wait. Use it for a reply that depends on
+    /// an earlier answer.
+    pub fn push(&self, reply: Response) {
+        self.replies
+            .lock()
+            .expect("fixture reply lock")
+            .push_back(reply);
     }
 
     pub fn url(&self) -> String {

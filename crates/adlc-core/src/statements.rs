@@ -1160,6 +1160,22 @@ pub(crate) fn record(
             )
         },
     );
+    // A review-like statement names the endpoint that judged it, from the run's pinned
+    // routes: the gateway host, or the harness (contract §9.2, "Review endpoint evidence").
+    if crate::second_opinion_step::review_like(step) {
+        let route = crate::routes::review_route(&st.run, st.routes.as_ref(), st.eval)?;
+        let record = serde_json::json!({
+            "schema": crate::routes::ENDPOINT_SCHEMA,
+            "route": if route.host.is_some() { "gateway" } else { "harness" },
+            "host": route.host,
+        });
+        evidence.push(structured_evidence(
+            &repo.top,
+            &st.run,
+            &route.evidence_name(),
+            record.to_string().as_bytes(),
+        )?);
+    }
     if step == "static-checks" {
         record_replaced_checks(repo, st, &mut evidence, &mut notices)?;
         record_reused_static(repo, st, &digest.git_tree, &mut evidence, &mut notices)?;

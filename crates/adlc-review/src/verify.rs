@@ -41,6 +41,30 @@ pub struct Decision {
         skip_serializing_if = "Option::is_none"
     )]
     pub merged_into: Option<String>,
+    /// The provider's check of a dismissal. Absent on a confirmation, and on a dismissal
+    /// that no provider checked.
+    #[serde(
+        default,
+        rename = "providerCheck",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub provider_check: Option<ProviderCheck>,
+}
+/// What the provider answered about one dismissal (see [`crate::dismissal`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderCheck {
+    pub model: String,
+    /// False when the provider did not uphold the dismissal. The finding then counts as
+    /// confirmed: the decision's `verdict` becomes `confirmed`.
+    pub upheld: bool,
+    pub reason: String,
+}
+impl Decision {
+    /// A dismissal that still stands and that no provider upheld.
+    pub fn unchecked_dismissal(&self) -> bool {
+        self.verdict == Verdict::Dismissed && self.provider_check.is_none()
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -115,6 +139,7 @@ pub fn parse_verdicts(value: &Value, findings: &[Finding]) -> Result<Vec<Decisio
             reason: v.reason,
             checked: v.checked,
             merged_into: None,
+            provider_check: None,
         })
         .collect())
 }

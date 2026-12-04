@@ -15,6 +15,18 @@ struct TwoReviewers {
 }
 impl Provider for TwoReviewers {
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
+        if let Some(answer) = support::dismissal_checks(request, true) {
+            return Ok(ModelReply {
+                answer,
+                usage: Usage {
+                    tokens_in: 1,
+                    tokens_out: 1,
+                    cost_usd: Some(0.0),
+                },
+                model: request.model.as_str().into(),
+                id: None,
+            });
+        }
         self.systems.lock().unwrap().push(request.system.clone());
         let round_one = self.systems.lock().unwrap().len() <= 2;
         let answer = if !round_one {

@@ -1469,10 +1469,7 @@ fn write_probe_cache(path: &Path, key: &str, result: &PublicationProbe) {
     if std::fs::create_dir_all(dir).is_err() {
         return;
     }
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    if std::fs::write(&temp, value.to_string()).is_ok() && std::fs::rename(&temp, path).is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
+    let _ = crate::write_atomic(path, value.to_string().as_bytes());
 }
 
 /// A parentless commit with the empty tree. It writes no ref.

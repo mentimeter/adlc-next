@@ -419,9 +419,7 @@ fn claim(admin: &Path, base: &str, now: u64, carried: Option<Carried>) -> Result
     };
     let text = serde_json::to_string(&marker).expect("serializable marker");
     let path = admin.join(MARKER);
-    let temp = admin.join(format!("{MARKER}.tmp"));
-    std::fs::write(&temp, text)
-        .and_then(|()| std::fs::rename(&temp, &path))
+    adlc_evidence::write_atomic(&path, text.as_bytes())
         .map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 

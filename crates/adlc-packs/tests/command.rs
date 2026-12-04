@@ -601,3 +601,35 @@ fn repeated_check_words_use_the_shared_splitter() {
     );
     assert!(words("check | other").is_empty());
 }
+
+#[test]
+fn each_stream_reaches_the_log_and_the_tail_in_whole_lines() {
+    // Cargo prints `Running` and the rest of its line in two writes on the standard error,
+    // and a test program prints its result line on the standard output in between.
+    let top = support::scratch("whole-lines");
+    evidence_repo::write_executable(
+        &top.join("mixed"),
+        "#!/bin/sh\nprintf '     Running' >&2\nsleep 0.2\nprintf 'test one ... ok\\n'\nsleep 0.2\nprintf ' tests/one.rs\\n' >&2\nprintf 'no line end'\n",
+        0o755,
+    );
+    let log = top.join("output/run.log");
+    let limits = Limits {
+        tail_bytes: 1024,
+        log: Some(log.clone()),
+        ..Limits::default()
+    };
+    let ran = run(&top, "./mixed", &limits).unwrap();
+    assert!(ran.passed());
+    let text = std::fs::read_to_string(log).unwrap();
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            "     Running tests/one.rs",
+            "no line end",
+            "test one ... ok"
+        ]
+    );
+    assert_eq!(ran.tail, text);
+}
