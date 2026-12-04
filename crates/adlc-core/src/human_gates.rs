@@ -889,6 +889,13 @@ impl Settler for PolicySettler<'_> {
         AnswerBy::Policy
     }
 
+    /// The flags describe one decision. A turn whose recording fails before `answered`
+    /// must not read the flags of the decision before it.
+    fn turn(&mut self) {
+        self.intent = false;
+        self.signed = false;
+    }
+
     fn choose(&mut self, repo: &Repo, st: &RunState, q: &Question) -> Choice {
         if q.id.starts_with("approval-") {
             return match crate::approve::policy_approvable(
@@ -1613,6 +1620,186 @@ mod tests {
         assert_eq!(decided.len(), 1, "{decided:?}");
         assert_eq!(decided[0]["approver"], "rules", "{decided:?}");
         assert!(decided[0].get("grant").is_none(), "{decided:?}");
+    }
+
+    /// Settles the first open question as a successful policy decision that leaves
+    /// `intent` and `signed` as the real decision would, then gives the policy answer
+    /// `text` to each later question through the shared loop and `PolicySettler`.
+    struct AfterDecision<'a> {
+        inner: PolicySettler<'a>,
+        first: String,
+        signed: bool,
+    }
+
+    impl Settler for AfterDecision<'_> {
+        fn by(&self) -> AnswerBy {
+            self.inner.by()
+        }
+        fn turn(&mut self) {
+            self.inner.turn();
+        }
+        fn choose(&mut self, _repo: &Repo, _st: &RunState, q: &Question) -> Choice {
+            if q.id == self.first {
+                Choice::Approve
+            } else {
+                Choice::Answer {
+                    policy: "rules",
+                    text: "Use the synthetic default.".into(),
+                    cause: None,
+                }
+            }
+        }
+        fn approve(
+            &mut self,
+            _repo: &Repo,
+            st: &mut RunState,
+            q: &Question,
+        ) -> Result<(), Refusal> {
+            st.questions.retain(|open| open.id != q.id);
+            self.inner.intent = true;
+            self.inner.signed = self.signed;
+            Ok(())
+        }
+        fn answered(
+            &mut self,
+            repo: &Repo,
+            st: &mut RunState,
+            q: &Question,
+            policy: &str,
+            text: &str,
+            cause: Option<&'static str>,
+        ) -> Result<(), Refusal> {
+            self.inner.answered(repo, st, q, policy, text, cause)
+        }
+        fn stop(
+            &mut self,
+            repo: &Repo,
+            st: &mut RunState,
+            q: &Question,
+            policy: &str,
+            reason: &str,
+        ) {
+            self.inner.stop(repo, st, q, policy, reason);
+        }
+        fn fail(
+            &mut self,
+            repo: &Repo,
+            st: &mut RunState,
+            q: &Question,
+            before: RunState,
+            refusal: Refusal,
+        ) -> Failure {
+            self.inner.fail(repo, st, q, before, refusal)
+        }
+        fn limit(&mut self, repo: &Repo, st: &mut RunState, q: &Question) {
+            self.inner.limit(repo, st, q);
+        }
+    }
+
+    /// Runs a settlement of a decided question, then of a planner question whose
+    /// answer cannot be recorded. Returns the run, its state and its log after it.
+    fn decision_then_failed_answer(
+        label: &str,
+        signed: bool,
+        log: &[Value],
+    ) -> (crate::testutil::Scratch, Repo, RunState, String) {
+        let (top, repo, mut st) = run(
+            label,
+            json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"standard"}}),
+        );
+        let engine = Engine::new(top.to_path_buf(), crate::steps::stubs());
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        for event in log {
+            state::append_log(&dir, event).unwrap();
+        }
+        let question = |id: &str| Question {
+            id: id.into(),
+            text: "A synthetic question.".into(),
+            options: vec![],
+            recommended: None,
+            reason: None,
+        };
+        st.questions = vec![question("decided"), question("D1")];
+        st.waiting_for = state::WaitingFor::Owner;
+        // The answer to D1 writes the decisions file. A folder in its place fails that
+        // write after the question left the open list.
+        st.existing_work = Some(json!({"intent":{"source":"none"}}));
+        std::fs::create_dir(dir.join("decisions.json")).unwrap();
+        let policy = Policy::of_run(&repo, &st).unwrap();
+        let mut settler = AfterDecision {
+            inner: PolicySettler {
+                engine: &engine,
+                policy: &policy,
+                deadline: None,
+                provider: None,
+                approver: adlc_evidence::Approver::Rules,
+                pending: Vec::new(),
+                unrecorded: None,
+                floor: None,
+                intent: false,
+                signed: false,
+            },
+            first: "decided".into(),
+            signed,
+        };
+        engine.settle(&repo, &mut st, &mut settler);
+        assert!(
+            settler.inner.unrecorded.is_none(),
+            "{:?}",
+            settler.inner.unrecorded
+        );
+        let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+        drop(settler);
+        drop(engine);
+        (top, repo, st, log)
+    }
+
+    fn skipped(log: &str, question: &str) -> Vec<Value> {
+        log.lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|event| event["event"] == "policy-skipped" && event["question"] == question)
+            .collect()
+    }
+
+    #[test]
+    fn a_failed_answer_after_a_signed_decision_restores_its_question() {
+        let (_top, _repo, st, log) = decision_then_failed_answer("failed-after-signed", true, &[]);
+        assert_eq!(
+            st.questions
+                .iter()
+                .map(|q| q.id.as_str())
+                .collect::<Vec<_>>(),
+            ["D1"]
+        );
+        assert!(
+            st.answers.iter().all(|a| a.question != "D1"),
+            "{:?}",
+            st.answers
+        );
+        assert!(!log.contains("\"event\":\"policy-incomplete\""), "{log}");
+        let skipped = skipped(&log, "D1");
+        assert_eq!(skipped.len(), 1, "{log}");
+        assert!(skipped[0].get("void").is_none(), "{log}");
+    }
+
+    #[test]
+    fn a_failed_answer_after_a_logged_decision_keeps_an_earlier_line() {
+        let earlier = json!({"ts":10,"event":"policy-decision","gate":QUESTIONS,"question":"D1","answer":"Use the synthetic default.","by":"policy","approver":"rules"});
+        let (_top, repo, mut st, log) =
+            decision_then_failed_answer("failed-after-logged", false, &[earlier]);
+        let skipped = skipped(&log, "D1");
+        assert_eq!(skipped.len(), 1, "{log}");
+        assert!(skipped[0].get("void").is_none(), "{log}");
+        // The earlier policy answer to D1 still finds its decision line and its gate.
+        st.answers.push(answer(
+            "D1",
+            "Use the synthetic default.",
+            AnswerBy::Policy,
+            10,
+        ));
+        let decided = decisions(&repo, &st);
+        assert_eq!(decided.len(), 1, "{decided:?}");
+        assert_eq!(decided[0]["gate"], QUESTIONS, "{decided:?}");
     }
 
     /// A started run whose base commit holds `config` as `.adlc/config.json`.
