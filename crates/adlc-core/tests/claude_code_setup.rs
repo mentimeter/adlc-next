@@ -256,3 +256,178 @@ fn start_explains_why_the_harness_is_unknown_under_claude_code() {
     let plain = start(&other, &[]);
     assert!(plain.get("harnessUnknown").is_none(), "{plain}");
 }
+
+/// What the session-start hook leaves for the shell of a Claude Code session in `project`.
+fn claude_env(project: &Path) -> Vec<(&'static str, String)> {
+    vec![
+        ("CLAUDECODE", "1".to_string()),
+        ("ADLC_NEXT_HARNESS", "claude-code".to_string()),
+        ("ADLC_NEXT_SESSION", "s-project".to_string()),
+        (
+            "ADLC_NEXT_PROJECT",
+            project.canonicalize().unwrap().display().to_string(),
+        ),
+    ]
+}
+
+impl Bed {
+    /// Runs the binary in `dir` with `env`, as [`Bed::run`] does in the repository.
+    fn run_in(&self, dir: &Path, args: &[&str], env: &[(&str, String)]) -> Output {
+        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            std::iter::once(Path::new(support::BIN).parent().unwrap().to_path_buf())
+                .chain(std::env::split_paths(&inherited)),
+        )
+        .unwrap();
+        Command::new(support::BIN)
+            .args(args)
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("XDG_CONFIG_HOME", self.home.join(".config"))
+            .env("TMPDIR", self.repo.join("tmp"))
+            .env("PATH", path)
+            .envs(env.iter().map(|(name, value)| (*name, value.as_str())))
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+}
+
+fn reply(output: &Output) -> Value {
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("the reply is not JSON ({e}): {output:?}"))
+}
+
+/// Asserts the `project-repository` refusal, which names both repositories.
+fn assert_project_refusal(output: &Output, names: &[&Path]) {
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let reply = reply(output);
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "project-repository", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("runs only in the Git repository that the session was started for"),
+        "{reply}"
+    );
+    for name in names {
+        let name = name.canonicalize().unwrap().display().to_string();
+        assert!(message.contains(&name), "{name} is not in {reply}");
+    }
+}
+
+#[test]
+fn under_claude_code_a_project_verb_runs_only_in_the_project_repository() {
+    let bed = Bed::new("setup-project-repository");
+    let env = claude_env(&bed.repo);
+    // The verb passes in a subfolder of the project repository, and at its root.
+    let sub = bed.repo.join("tmp");
+    let output = bed.run_in(&sub, &["start", "Export rows"], &env);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(reply(&output)["ok"], true, "{output:?}");
+    let output = bed.run_in(&bed.repo, &["next"], &env);
+    assert_ne!(
+        reply(&output)["refusal"]["code"],
+        "project-repository",
+        "{output:?}"
+    );
+    // A nested repository inside the project folder is another repository.
+    let nested = bed.repo.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    support::init_repo(&nested);
+    for verb in [
+        &["start", "Export rows"][..],
+        &["next"],
+        &["done"],
+        &["answer"],
+        &["rebase"],
+    ] {
+        let output = bed.run_in(&nested, verb, &env);
+        assert_project_refusal(&output, &[&nested, &bed.repo]);
+    }
+    // A sibling repository: the session's project is one repository, the shell is in another.
+    let sibling = support::scratch_repo("setup-project-repository-sibling");
+    let output = bed.run_in(&sibling.path, &["start", "Export rows"], &env);
+    assert_project_refusal(&output, &[&sibling.path, &bed.repo]);
+    // A plain folder outside the project repository.
+    let plain = adlc_conformance::target_scratch!("setup-project-repository-plain");
+    let output = bed.run_in(&plain.path, &["start", "Export rows"], &env);
+    assert_project_refusal(&output, &[&bed.repo]);
+    // A read-only verb stays allowed in the nested repository.
+    for verb in ["status", "why"] {
+        let output = bed.run_in(&nested, &[verb], &env);
+        assert_ne!(
+            reply(&output)["refusal"]["code"],
+            "project-repository",
+            "{verb}: {output:?}"
+        );
+    }
+}
+
+#[test]
+fn under_claude_code_a_project_verb_without_a_known_project_fails_closed() {
+    let bed = Bed::new("setup-project-unknown");
+    let base: Vec<_> = claude_env(&bed.repo)
+        .into_iter()
+        .filter(|(name, _)| *name != "ADLC_NEXT_PROJECT")
+        .collect();
+    let missing = bed.run_in(&bed.repo, &["start", "Export rows"], &base);
+    assert_project_refusal(&missing, &[]);
+    let message = reply(&missing)["refusal"]["message"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(message.contains("ADLC_NEXT_PROJECT"), "{message}");
+    for value in ["", "relative/folder"] {
+        let mut env = base.clone();
+        env.push(("ADLC_NEXT_PROJECT", value.to_string()));
+        let output = bed.run_in(&bed.repo, &["start", "Export rows"], &env);
+        assert_project_refusal(&output, &[]);
+    }
+    // A project folder that does not exist.
+    let mut env = base.clone();
+    let gone = bed.repo.join("no-such-folder");
+    env.push(("ADLC_NEXT_PROJECT", gone.display().to_string()));
+    let output = bed.run_in(&bed.repo, &["start", "Export rows"], &env);
+    assert_project_refusal(&output, &[]);
+    let message = reply(&output)["refusal"]["message"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(message.contains("no-such-folder"), "{message}");
+}
+
+#[test]
+fn outside_claude_code_a_verb_in_another_repository_is_unchanged() {
+    // A person at a terminal, and an OpenCode shell, which names no Claude Code harness. A
+    // stray project variable without the harness changes nothing either.
+    let other = support::scratch_repo("setup-project-outside-claude-other");
+    let stray = other.path.display().to_string();
+    for (label, env) in [
+        ("setup-project-terminal", vec![]),
+        (
+            "setup-project-opencode",
+            vec![("OPENCODE", "1".to_string())],
+        ),
+        ("setup-project-stray", vec![("ADLC_NEXT_PROJECT", stray)]),
+    ] {
+        let bed = Bed::new(label);
+        let nested = bed.repo.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        support::init_repo(&nested);
+        let output = bed.run_in(
+            &nested,
+            &["--session", "s-plain", "start", "Export rows"],
+            &env,
+        );
+        assert!(output.status.success(), "{env:?}: {output:?}");
+        let started = reply(&output);
+        assert_eq!(started["ok"], true, "{env:?}: {started}");
+        let output = bed.run_in(&nested, &["--session", "s-plain", "next"], &env);
+        assert_ne!(
+            reply(&output)["refusal"]["code"],
+            "project-repository",
+            "{env:?}: {output:?}"
+        );
+    }
+}

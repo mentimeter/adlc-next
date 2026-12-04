@@ -3810,6 +3810,7 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
                     req("cli", Ty::StrList),
                     req("session", Ty::NonEmptyStr),
                     opt("claude", Ty::Bool),
+                    opt("cwd", Ty::NonEmptyStr),
                     opt("env", Ty::Obj),
                     req("expect", Ty::Obj),
                 ],

@@ -28,6 +28,12 @@ pub const HARNESS_ENV: &str = "ADLC_NEXT_HARNESS";
 pub const SESSION_ENV: &str = "ADLC_NEXT_SESSION";
 /// The model of the Claude Code session, when Claude Code reports it.
 pub const MODEL_ENV: &str = "ADLC_NEXT_HARNESS_MODEL";
+/// The real top-level folder of the Git repository that the Claude Code session was started
+/// for. The `session-start` hook writes it.
+pub const PROJECT_ENV: &str = "ADLC_NEXT_PROJECT";
+/// The agent verbs that change run state or drive the gate. Under Claude Code, the command
+/// line runs them only in the repository that the session was started for.
+pub const PROJECT_VERBS: &[&str] = &["start", "next", "done", "answer", "rebase"];
 /// The built-in Claude Code subagent type.
 pub const DEFAULT_AGENT: &str = "general-purpose";
 
@@ -71,6 +77,8 @@ pub fn harness_report(model: Option<&str>) -> Value {
 pub struct CliHarness {
     pub session: Option<String>,
     pub model: Option<String>,
+    /// The project folder that the `session-start` hook named.
+    pub project: Option<String>,
 }
 
 /// Reads the environment of a command line call. `Ok(None)` means no harness is named.
@@ -82,6 +90,7 @@ pub fn cli_harness(get: impl Fn(&str) -> Option<String>) -> Result<Option<CliHar
             Ok(Some(CliHarness {
                 session: text(SESSION_ENV),
                 model: text(MODEL_ENV),
+                project: text(PROJECT_ENV),
             }))
         }
         Some(other) => Err(format!(
@@ -114,6 +123,81 @@ pub fn unknown_harness(get: &dyn Fn(&str) -> Option<String>) -> Option<Value> {
         "reason": format!("Claude Code runs this shell, but {HARNESS_ENV} is not set: the adlc-next session-start hook did not run in this session. So the core does not know the harness, its agents or the session."),
         "next": "Act as each role yourself, or start a subagent with the brief. Ask the person to run adlc-next doctor: its claude-code-session line says how to load the hooks.",
     }))
+}
+
+/// The refusal of a project verb that the command line would run under Claude Code outside
+/// the repository that the session was started for (contract 8, "The Claude Code adapter").
+/// The guard looks for runs only in that repository, so a run elsewhere is not guarded. The
+/// check reads where the verb really runs, so it holds however the shell line was written.
+/// `cwd` is the folder of the verb; `project` is the value of [`PROJECT_ENV`]. A project that
+/// is unset or that the core cannot read refuses too. Other verbs return `None`.
+pub fn project_repo_refusal(
+    verb: &str,
+    cwd: &Path,
+    project: Option<&str>,
+) -> Option<crate::refusal::Refusal> {
+    if !PROJECT_VERBS.contains(&verb) {
+        return None;
+    }
+    let refuse = |why: String, next: String| {
+        crate::refusal::Refusal::new(
+            "project-repository",
+            format!(
+                "Under Claude Code, `{verb}` runs only in the Git repository that the session was started for, because the guard looks for runs only there. {why}"
+            ),
+            next,
+        )
+    };
+    let restart = || {
+        format!(
+            "Ask the person to start a new Claude Code session in the project folder, so that the adlc-next session-start hook names the project in {PROJECT_ENV}. If it still fails: {SESSION_START_FIX}."
+        )
+    };
+    let Some(project) = project.filter(|project| Path::new(project).is_absolute()) else {
+        return Some(refuse(
+            format!(
+                "This shell has no {PROJECT_ENV} with an absolute folder, so the core cannot tell which repository that is."
+            ),
+            restart(),
+        ));
+    };
+    let project_repo = match crate::git::discover(Path::new(project)) {
+        Ok(repo) => repo,
+        Err(_) => {
+            return Some(refuse(
+                format!(
+                    "{PROJECT_ENV} names {project}, but the core cannot read a Git repository there."
+                ),
+                restart(),
+            ));
+        }
+    };
+    let project_top = project_repo.top.display().to_string();
+    let here = match crate::git::discover(cwd) {
+        Ok(here) => here,
+        Err(_) => {
+            return Some(refuse(
+                format!(
+                    "It runs in {}, which is in no Git repository that the core can read. The session was started for the repository at {project_top}.",
+                    cwd.display()
+                ),
+                format!("Run the verb from a folder of {project_top}."),
+            ));
+        }
+    };
+    let real = |dir: &Path| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    if real(&here.common_dir) == real(&project_repo.common_dir) {
+        return None;
+    }
+    let here_top = here.top.display().to_string();
+    Some(refuse(
+        format!(
+            "It runs in the repository at {here_top}, but the session was started for the repository at {project_top}."
+        ),
+        format!(
+            "Run the verb from a folder of {project_top}. To work in {here_top}, start Claude Code in that repository."
+        ),
+    ))
 }
 
 /// Doctor's `claude-code-session` line: whether the session-start hook recorded the Claude
@@ -738,12 +822,15 @@ pub fn hook_with_learnings(
         env_file,
         learnings,
         &mut || McpAtStart::Loaded,
+        None,
     )
 }
 
 /// Handles one hook as [`hook_with_learnings`] does. A valid `session-start` also calls
 /// `mcp` once. The context names the `adlc_next` tool only when `mcp` says that Claude Code
 /// loaded its server. Otherwise it says why the tool is missing and gives the shell verbs.
+/// `project` is the real top-level folder of the project's repository, when the hook found it.
+#[allow(clippy::too_many_arguments)]
 pub fn hook_at_start(
     event: &str,
     stdin: &str,
@@ -752,6 +839,7 @@ pub fn hook_at_start(
     env_file: Option<&mut dyn EnvFile>,
     learnings: &mut dyn FnMut() -> Option<String>,
     mcp: &mut dyn FnMut() -> McpAtStart,
+    project: Option<&Path>,
 ) -> HookOutput {
     let Some(&(_, claude_event)) = EVENTS.iter().find(|(name, _)| *name == event) else {
         let names: Vec<_> = EVENTS.iter().map(|(name, _)| *name).collect();
@@ -812,7 +900,7 @@ pub fn hook_at_start(
         "pre-tool-use" => pre_tool_use(&input, session, parent, handle, prompt_answers),
         "stop" => stop(&input, session, handle),
         "post-tool-use" => post_tool_use(&input, &session, prompt_answers),
-        _ => session_start(&input, &session, env_file, learnings(), &mcp()),
+        _ => session_start(&input, &session, env_file, learnings(), &mcp(), project),
     }
 }
 
@@ -1079,6 +1167,7 @@ fn session_start(
     env_file: Option<&mut dyn EnvFile>,
     learnings: Option<String>,
     mcp: &McpAtStart,
+    project: Option<&Path>,
 ) -> HookOutput {
     let model = input["model"]
         .as_str()
@@ -1090,6 +1179,10 @@ fn session_start(
     match model {
         Some(model) => lines.push_str(&format!("export {MODEL_ENV}={}\n", shell_quote(model))),
         None => lines.push_str(&format!("unset {MODEL_ENV}\n")),
+    }
+    // Without a project, the variable stays unset and the project verbs refuse (fail closed).
+    if let Some(project) = project.and_then(Path::to_str) {
+        lines.push_str(&format!("export {PROJECT_ENV}={}\n", shell_quote(project)));
     }
     let saved = env_file.is_some_and(|file| file.append(&lines).is_ok());
     let verbs = if saved {
@@ -2154,7 +2247,8 @@ mod tests {
             ])),
             Ok(Some(CliHarness {
                 session: Some("s-1".into()),
-                model: None
+                model: None,
+                project: None,
             }))
         );
         assert!(cli_harness(env(&[(HARNESS_ENV, "other")])).is_err());
@@ -2923,6 +3017,50 @@ mod tests {
     }
 
     #[test]
+    fn session_start_names_the_project_for_the_project_verbs() {
+        let start = |project: Option<&Path>| {
+            let mut file = Saved(String::new());
+            hook_at_start(
+                "session-start",
+                &json!({"session_id":"s-9","hook_event_name":"SessionStart","source":"startup"})
+                    .to_string(),
+                &mut |_| panic!("session-start sends no request"),
+                &mut |_, _| None,
+                Some(&mut file as &mut dyn EnvFile),
+                &mut || None,
+                &mut || McpAtStart::Loaded,
+                project,
+            );
+            file.0
+        };
+        let lines = start(Some(Path::new("/work/it's")));
+        assert!(
+            lines.contains("export ADLC_NEXT_PROJECT='/work/it'\\''s'\n"),
+            "{lines}"
+        );
+        // Without a project the variable is not written, so the project verbs refuse.
+        assert!(!start(None).contains(PROJECT_ENV));
+    }
+
+    #[test]
+    fn only_the_verbs_that_change_state_need_the_project_repository() {
+        assert_eq!(PROJECT_VERBS, ["start", "next", "done", "answer", "rebase"]);
+        for verb in PROJECT_VERBS {
+            assert!(AGENT_VERBS.contains(verb), "{verb}");
+        }
+        // Read-only and other verbs are not checked, even with no project at all.
+        for verb in ["status", "why", "doctor", "dashboard", "report"] {
+            assert!(
+                project_repo_refusal(verb, Path::new("/no/such/folder"), None).is_none(),
+                "{verb}"
+            );
+        }
+        let refusal = project_repo_refusal("done", Path::new("/no/such/folder"), None).unwrap();
+        assert_eq!(refusal.code, "project-repository");
+        assert!(refusal.message.contains(PROJECT_ENV), "{}", refusal.message);
+    }
+
+    #[test]
     fn session_start_names_the_session_for_the_mcp_tool() {
         let output = hook(
             "session-start",
@@ -2953,6 +3091,7 @@ mod tests {
             saved.then_some(&mut file as &mut dyn EnvFile),
             &mut || None,
             &mut || mcp.clone(),
+            None,
         );
         stdout(&output)["hookSpecificOutput"]["additionalContext"]
             .as_str()
