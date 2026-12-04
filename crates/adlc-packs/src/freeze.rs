@@ -1030,10 +1030,7 @@ mod tests {
     /// Exit 1 of the ancestor check is changed state; another exit is a git error to retry.
     #[test]
     fn the_ancestor_check_tells_exit_one_from_other_exits() {
-        let top = adlc_conformance::fixture::Scratch::under(
-            &std::env::temp_dir(),
-            "pack-freeze-ancestor",
-        );
+        let top = adlc_conformance::fixture::Scratch::temp("pack-freeze-ancestor");
         git(&top, &["init", "--quiet", "--initial-branch=master"]);
         let first = commit(&top, "first");
         let second = commit(&top, "second");
