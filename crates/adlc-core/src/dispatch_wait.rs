@@ -120,17 +120,26 @@ pub(crate) fn clear_for_open(dir: &Path, open: usize) -> io::Result<()> {
 }
 
 /// The holder's allowed subagent call issues the offered dispatch. Only the
-/// first call starts the wait window.
-pub(crate) fn record_issue(dir: &Path, session: &str, now: u64) -> io::Result<()> {
+/// first call starts the wait window. Returns the step and the role of the holder's offer,
+/// for each such call.
+pub(crate) fn record_issue(
+    dir: &Path,
+    session: &str,
+    now: u64,
+) -> io::Result<Option<(String, String)>> {
     let _guard = guard(dir)?;
     let Some(mut wait) = read(dir) else {
-        return Ok(());
+        return Ok(None);
     };
-    if wait.holder != session || wait.issued_at.is_some() {
-        return Ok(());
+    if wait.holder != session {
+        return Ok(None);
     }
-    wait.issued_at = Some(now);
-    write(dir, &wait)
+    let offer = (wait.step.clone(), wait.role.clone());
+    if wait.issued_at.is_none() {
+        wait.issued_at = Some(now);
+        write(dir, &wait)?;
+    }
+    Ok(Some(offer))
 }
 
 /// A turn end of a session that the holder started is the subagent's return. The

@@ -3023,12 +3023,15 @@ These tests pin the limits:
 
 #### Review: rounds
 
-Review runs one full round. Then it re-reviews each fix's diff with the reviewer that fits. Then the fixer fixes what
-that re-review finds. The number of rounds is a repository setting, `review.rounds`. The limit is the smaller of the
-values in the run base and in the working tree, so a change cannot raise its own limit.
+Review runs one full round. Then it re-reviews each fix's diff with the reviewers that fit (see "Review: choosing
+reviewers"). Then the fixer fixes what that re-review finds. The number of rounds is a repository setting,
+`review.rounds`. The limit is the smaller of the values in the run base and in the working tree, so a change cannot
+raise its own limit.
 
 - Low findings become follow-ups. The verifier does not check them and the fixer does not fix them.
 - A high or critical finding that the verifier dismisses needs a person.
+- A medium finding that the verifier dismisses needs a person, unless a provider upheld the dismissal (see "Review:
+  proof of reviewer answers and verdicts").
 
 The core shows the follow-ups of `review` and `second-opinion` to the owner. Each entry has `step`, `reviewer`, `path`,
 `line` and `text`, `review` first.
@@ -3096,6 +3099,9 @@ The verifier writes one verdict for each finding in `review-verdicts.json` (`sec
 | `checked.paths` | Each repository path the verifier read. It includes the finding's path, exactly as the finding gives it. |
 | `checked.commands` | Each command the verifier ran, as `{"command": ..., "exit": <exit code>}`. Empty when it ran none. |
 
+The core adds `providerCheck` to the recorded verdict of each dismissal that a provider checked. It holds `model`,
+`upheld` and `reason`. The verifier does not write this field.
+
 The core refuses a reply with a missing, repeated or unknown verdict, a verdict without `checked`, or an empty path or
 command. It also refuses a verdict whose `checked.paths` does not cite the finding's path. The refusal names each bad
 verdict or finding by its id, or by its place in the list when it has no id, with the reason for each. The pinning test is
@@ -3116,8 +3122,22 @@ The choice and the `why` preview name `approved-test` as a reason.
 The core also includes the `tests` reviewer when the last passing `mutation` statement records an explained survivor
 (§6, "Mutation: explained survivors"). The choice and the `why` preview name `mutation-explanation` as a reason.
 
-Later rounds run the reviewers that raised confirmed findings, on the fix's diff. When a fix changes a listed test or a
-possible moved destination, the `tests` reviewer also runs on that fix. It runs even if it raised no confirmed findings.
+A later round reviews the diff of the fix. The core chooses its reviewers again, from that diff:
+
+- each reviewer that raised a confirmed finding;
+- each reviewer of a signal that the diff rules (§5) raise on the diff of the fix, or cannot decide without a
+  judgment;
+- each reviewer that a path or size rule chooses for the diff of the fix.
+
+So a fix that changes files outside the confirmed finding's area gets the reviewers of those files. The signal rules
+and the base reviewer rules come from the run's base, so a fix cannot turn them off. A fix that changes only run data
+adds no reviewer.
+
+When a fix changes a listed test or a possible moved destination, the `tests` reviewer also runs on that fix. It runs
+even if it raised no confirmed findings.
+
+The pinning test is `a_fix_round_adds_the_reviewers_that_the_diff_of_the_fix_chooses` in
+[`provenance.rs`](../crates/adlc-review/tests/provenance.rs).
 
 #### Review: the later-round packet
 
@@ -3315,7 +3335,52 @@ such path. Its next action names the one restore line that the path guard then a
 refusal asks for"). When a path is frozen or cannot be named safely, the next action asks the owner to restore the files.
 
 The statement records the mapped gateway model from the reviewer dispatch. When no model was mapped, it records
-`unknown`, with `reviewer-other-family` missing. The core cannot prove which model the harness used.
+`unknown`, with `reviewer-other-family` missing. The core cannot prove which model the harness used. So every statement
+with a harness-route answer also has `reviewer-model-proof` missing.
+
+#### Review: proof of reviewer answers and verdicts
+
+A harness-route reviewer answer and every verifier verdict file are files in the branch. The main agent can write
+them. The core cannot see who wrote a file. It applies these rules:
+
+| Rule | Applies | Effect |
+| --- | --- | --- |
+| Statement mark | Every statement with a harness-route reviewer answer | `missingCapabilities` holds `reviewer-model-proof` (§9.2). The gate and the owner see it. |
+| Subagent call | The harness reports `toolHook` and `subagents` (§7.4) | `done` takes a reviewer answer or a verdict file only after the holder's allowed `task` or `subagent` call for that role. |
+| Provider check | A provider key exists | The provider checks each dismissal. A dismissal stands only when the provider upholds it. |
+| Owner | A dismissal that no provider checked, or a dismissed high or critical finding | The step hands over to the owner. |
+
+**Subagent call.** The core keeps the call for the round, apart from the wait record
+(§7.2, "Rules for `done`: a dispatched subagent of any role"):
+
+- The call counts for the role that the step waits for when the holder makes it: `reviewer.<id>` for the reviewer
+  whose answer is due, or `verifier`.
+- Only the core writes the record, from the tool hook. It is in the run's state folder, which the path guard denies
+  to every agent write (§8).
+- `done` refuses a changed answer or verdict file without that call. The next action is to dispatch the role as given.
+  A record that is missing, unreadable or changed never counts as present.
+- On a harness that does not report both capabilities, `done` does not refuse.
+
+**Provider check.** The check is a packet-only call as `reviewer.dismissal`. `models.roles` can set that role.
+
+- Its packet holds each dismissed finding, the verifier's reason and the diff of each cited file.
+- The answer has one `{"id", "upheld", "reason"}` check for each dismissed finding.
+- A dismissal that the provider does not uphold counts as confirmed. Its recorded verdict becomes `confirmed`, and
+  the finding goes to the fixer.
+- A failed or invalid check refuses `done`. The next action is to call `done` again.
+- The verifier itself stays a harness subagent, because it reads the repository and runs code.
+
+**Limits.** These rules do not prove who wrote a file:
+
+- The subagent call shows that the holder dispatched a subagent while the step waited for the role. It does not show
+  that the subagent wrote the file, that it read its packet, or which model ran.
+- The provider check reads the diff and the verifier's reason. It does not read the repository or run code.
+- The verifier does not check low findings. They are follow-ups for the owner.
+- A `confirmed` verdict has no check. A wrong confirmation costs a fix and hides nothing.
+
+The pinning tests are in [`provenance.rs`](../crates/adlc-review/tests/provenance.rs). They include
+`keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it` in
+[`review.rs`](../crates/adlc-core/tests/review.rs).
 
 #### Review: fixes
 
@@ -8827,6 +8892,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `builder` | Subagent | mid | The harness | `test-first` and `build`, for every change; one session from `test-first` through `mutation` when `behavior-change` is the only signal |
 | `reviewer.<id>` | Direct calls in parallel with a key; fresh-context subagents one at a time without one | mid, from a model family other than the builder's, unless its model is pinned | A provider, or the harness | One review angle on a packet |
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
+| `reviewer.dismissal` | Direct call, only with a key | mid, from a model family other than the builder's, unless its model is pinned | A provider | Upholding or rejecting each dismissal of the verifier (§6, "Review: proof of reviewer answers and verdicts") |
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
 | `premortem` | Direct call with a key; a fresh-context subagent without one | cheap | A provider, or the harness | At most 3 spec ambiguities or failure causes, by signal |
@@ -12994,7 +13060,8 @@ The shape follows the in-toto statement format, so standard tools can read it:
 - The review statement lists one entry for every reviewer that ran in any round, sorted by id. When all six reviewers
   ran, it has six entries. This includes reviewers that did not run again after a fix.
 - Each reviewer entry holds the counts of that reviewer's findings: `confirmed` and `dismissed` by the verifier,
-  `needsPerson` for a dismissed high or critical finding, and `followUps` for low findings (§6, "Review: rounds").
+  `needsPerson` for a dismissed high or critical finding and for a dismissal that no provider checked, and `followUps`
+  for low findings (§6, "Review: rounds").
 - `followUps` follows `needsPerson`. It is present only when it is more than zero, so a statement written before the
   field existed keeps its bytes. A stored `followUps` of 0 is not canonical.
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit.
@@ -13009,6 +13076,12 @@ The shape follows the in-toto statement format, so standard tools can read it:
 
 A `-family-proof` value means that the independence is assumed from the owner's settings. The core cannot see the model
 behind a virtual alias.
+
+A `review` statement can also hold `reviewer-model-proof`, after the family value:
+
+| Value | When |
+|---|---|
+| `reviewer-model-proof` | A reviewer answer came through the harness route. The core cannot prove which model wrote it (§6, "Review: proof of reviewer answers and verdicts") |
 
 #### Stored bytes and the chain
 
