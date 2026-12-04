@@ -1,7 +1,7 @@
 //! The advisory check against a local stand-in for the database. No test reaches
 //! the real network.
 use super::*;
-use crate::testutil::temp_repo;
+use crate::testutil::{git, temp_repo};
 use std::io::{BufRead, BufReader, Read, Write as _};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
@@ -105,23 +105,13 @@ pub(crate) fn advisory(id: &str, severity: &str) -> Value {
     json!({"id": id, "aliases": [format!("CVE-0000-{}", id.len())], "summary": "Synthetic advisory", "database_specific": {"severity": severity}})
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = adlc_conformance::test_env::git()
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{args:?}");
-    String::from_utf8(output.stdout).unwrap().trim().into()
-}
-
 fn commit(dir: &Path, path: &str, text: &str) -> String {
     let file = dir.join(path);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(file, text).unwrap();
-    git(dir, &["add", "--", path]);
-    git(dir, &["commit", "--quiet", "-m", "Synthetic commit"]);
-    git(dir, &["rev-parse", "HEAD"])
+    git(dir, &["add", "--", path]).unwrap();
+    git(dir, &["commit", "--quiet", "-m", "Synthetic commit"]).unwrap();
+    git(dir, &["rev-parse", "HEAD"]).unwrap().trim().to_string()
 }
 
 fn cargo_lock(pins: &[(&str, &str)]) -> String {

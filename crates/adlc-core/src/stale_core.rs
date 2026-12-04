@@ -393,17 +393,9 @@ mod tests {
     }
 
     fn commit(dir: &Path, message: &str) -> String {
-        let run = |args: &[&str]| {
-            let out = adlc_conformance::test_env::git()
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{args:?}: {out:?}");
-            String::from_utf8(out.stdout).unwrap().trim().to_owned()
-        };
-        run(&["commit", "--allow-empty", "-q", "-m", message]);
-        run(&["rev-parse", "HEAD"])
+        let git = |args: &[&str]| crate::testutil::git(dir, args).unwrap();
+        git(&["commit", "--allow-empty", "-q", "-m", message]);
+        git(&["rev-parse", "HEAD"]).trim().to_owned()
     }
 
     #[test]
