@@ -31,6 +31,12 @@ fn builder(_: &CheckCtx) -> Option<Dispatch> {
 fn check(ctx: &CheckCtx) -> Outcome {
     if ctx.top.join("ready").exists() {
         Outcome::Pass
+    } else if ctx.top.join("config").exists() {
+        Outcome::Refused(adlc_core::refusal::Refusal::new(
+            "config",
+            "Synthetic config problem.",
+            "Fix the synthetic config.",
+        ))
     } else if ctx.top.join("refuse").exists() {
         Outcome::NotReady {
             message: "No work yet.".into(),
@@ -491,6 +497,29 @@ fn early_done_past_the_wait_limit_counts_tries() {
     assert_eq!(f.flail(), 0);
     let reply = f.ask("holder", "done", json!({}));
     assert_eq!(reply["refusal"]["next"], "Do the work.", "{reply}");
+    assert_eq!(f.flail(), 1);
+}
+
+#[test]
+fn a_config_refused_done_keeps_the_wait_count() {
+    let (f, _) = Fixture::new("planner");
+    f.tool("holder", None, "subagent");
+    f.tool("child", Some("holder"), "read");
+    fs::write(f.path.join("config"), "synthetic").unwrap();
+    // The refusal rolls the request back, but the wait stays counted.
+    for _ in 0..10 {
+        let reply = f.ask("holder", "done", json!({}));
+        assert_eq!(reply["refusal"]["code"], "config", "{reply}");
+        let next = reply["refusal"]["next"].as_str().unwrap();
+        assert!(next.starts_with(&f.running_next("planner")), "{reply}");
+        assert_eq!(f.flail(), 0);
+    }
+    let reply = f.ask("holder", "done", json!({}));
+    assert_eq!(reply["refusal"]["code"], "config", "{reply}");
+    assert_eq!(
+        reply["refusal"]["next"], "Fix the synthetic config.",
+        "{reply}"
+    );
     assert_eq!(f.flail(), 1);
 }
 
