@@ -373,6 +373,32 @@ fn a_quiet_learning_gets_one_retire_pull_request() {
     .unwrap();
     assert_eq!(again["learnings"], json!([]), "{again}");
     assert_eq!(again["skipped"][0]["reason"], "retired", "{again}");
+
+    // A person adds the learning line back by hand, after its `retired` line. The learning is
+    // active again, so the learn job counts it as learned and does not propose it.
+    let path = repo.dir.join(propose::LEDGER_PATH);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let first = text.lines().next().unwrap().to_string();
+    std::fs::write(&path, format!("{text}{first}\n")).unwrap();
+    repo.commit("Add a retired learning back by hand");
+    assert_eq!(repo.ledger().len(), 1);
+    let report = learn::report(&repo.dir, window).unwrap();
+    assert_ne!(report["clusters"][0]["learning"], Value::Null, "{report}");
+    let relearned = propose::propose(
+        &repo.dir,
+        Options {
+            window,
+            open_pr: false,
+            statement: None,
+        },
+        &repo.host,
+    )
+    .unwrap();
+    assert_eq!(relearned["learnings"], json!([]), "{relearned}");
+    assert_eq!(
+        relearned["skipped"][0]["reason"], "already-learned",
+        "{relearned}"
+    );
 }
 
 #[test]

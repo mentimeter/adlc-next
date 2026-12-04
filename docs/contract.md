@@ -4091,6 +4091,11 @@ The host finds a run's pull request from the commit that its certificate certifi
 fingerprint or a survived mutation fingerprint asks the host. Such a run without 2 approvers counts in
 `runs.notApproved`.
 
+A squash or rebase merge keeps no merged pull request for the certified commit. Then the core finds the newest commit
+on the first-parent line of the default branch that added `.adlc/changes/<ticket id>/ticket.json`. The host counts
+the merged pull request that brought that commit, into this repository, only when its head commit is the certified
+commit.
+
 ##### The forms
 
 | Form | Target | What it adds |
@@ -4160,8 +4165,8 @@ A skill is an agent skill that both Claude Code and OpenCode load from the repos
 - A line has no other field. Each field must match the others: the id, the fingerprint with its check, the target and
   the probes. A line without a check has no `check` key. The fingerprint of a skill has the kind `mutation-survivor`;
   every other form has the kind `review`.
-- A fingerprint already in the ledger, or an id already in the target file, is never proposed again. A retired
-  fingerprint is skipped with `retired`, and any other one with `already-learned`.
+- A fingerprint already in the ledger, or an id already in the target file, is never proposed again. A fingerprint
+  that is retired now is skipped with `retired`, and any other one with `already-learned`.
 - The ledger also holds `retired` lines (see "Retire learnings" below). A retired learning is not active: `learn
   report`, the gate, the notice and `stats` read only active learnings.
 - A ledger line that breaks the schema refuses `learn-ledger` and exits 1.
@@ -4182,13 +4187,19 @@ Each finished text must then pass every check of its profile, or the learning is
 | Check | Prose | Probe diff | Lint block |
 |---|---|---|---|
 | `length`: a rule at most 12 lines and 1200 bytes, a note 300 bytes, a skill 20 lines and 1500 bytes, a diff 2 KB, a lint block 8 KB | Yes | Yes | Yes |
-| `control`: no control character other than a line break | Yes | Yes | Yes |
+| `control`: no control character other than a line break, no zero-width character and no bidirectional control | Yes | Yes | Yes |
 | `url`: no URL scheme or web address | Yes | Yes | Yes |
+| `url` in prose: no `//` link, and no domain name outside a code span | Yes | No | No |
 | `agent-instruction`: no text that steers an agent, such as "ignore previous" or a system prompt | Yes | Yes | Yes |
 | `secret`: the evidence scrubber does not change the text | Yes | Yes | Yes |
 | `markup`: no `<` or `>`, other than the section markers | Yes | No | No |
-| `command`: no command word or operator, no code fence, and code spans hold only an id or a path | Yes | No | No |
+| `command`: no command word outside a code span or a path, no operator, no code fence, and code spans hold only an id or a path | Yes | No | No |
 
+- A domain name is two or more labels joined by `.`, before any `/`, whose last label is 2 or more letters and is not
+  a file extension of `FILE_EXTENSIONS` in [`sanitize.rs`](../crates/adlc-core/src/learn/sanitize.rs). So
+  `example.com` and `example.org/x` are domain names, and `REVIEW.md` and `src/main.rs` are not.
+- A path is names joined by `/`, such as `src/test/`. A command word that is a name of a path or a code span, such as
+  a folder named `sh`, is not a command.
 - The sanitizer never repairs a text. It rejects the learning.
 - Each touched file keeps every line of the base, in order. A proposal that would change or remove a line refuses
   `learn-not-additive`. Retiring a learning is a separate pull request (see "Retire learnings" below).
@@ -4202,6 +4213,11 @@ Each finished text must then pass every check of its profile, or the learning is
 - Label: `adlc-learn`.
 - Body: a table of the learnings, the evidence references of each, the window, the base and the input digest, and a
   review checklist. The body passes the prose checks, or the proposal refuses `learn-sanitize`.
+- Stale branches: with `--open-pr`, and when no learn pull request is open, the job first deletes the head branch of
+  each closed, unmerged pull request whose branch is in this repository and starts with `adlc-learn/`. It reads the
+  100 most recently updated closed pull requests. It deletes a branch only when the branch still names the head
+  commit of that pull request. A failed delete leaves the branch and does not stop the job. `learn propose --retire
+  --open-pr` does the same.
 - The token comes from `GH_TOKEN`, `GITHUB_TOKEN` or `gh auth token`. A dry run needs read access to pull requests.
   `--open-pr` also needs write access to contents, pull requests and issues (for the label).
 
@@ -4383,10 +4399,12 @@ The pull request appends one line to `.adlc/learnings/ledger.jsonl` for each ret
 | `window` | `days`, `runs` and `base` of the proposal |
 | `inputDigest` | The input digest of the proposal |
 
-- A line has no other field. It must name an earlier learning line with the same id and fingerprint, and a learning
-  is retired once. Otherwise the ledger refuses `learn-ledger`.
-- The ledger only grows. A retired learning is not proposed again by `learn propose`. To bring it back, a person adds
-  it by hand.
+- A line has no other field. It must name an earlier learning line with the same id and fingerprint, and that
+  learning must be active at that line. Otherwise the ledger refuses `learn-ledger`.
+- Activity follows ledger order. A `retired` line retires the learning lines before it. A learning line after it makes
+  the learning active again.
+- The ledger only grows. A learning that is retired now is not proposed again by `learn propose`. To bring it back, a
+  person adds its learning line again by hand. Then it is active, and `learn propose` skips it with `already-learned`.
 
 ##### Safety
 
@@ -4448,7 +4466,7 @@ The reply is `{ok, export}`. `export` has the schema `adlc.learn-export/1`:
 | `tool` | `{version}` of adlc-next |
 | `learnings` | One object for each exported learning, by id |
 | `counts` | `byForm`, `byCategory` and `byPack`: the exported learnings counted by form, by category, and by the pack of their check. A learning without a check counts in no pack |
-| `retired` | The learnings of the ledger that a `retired` line retires |
+| `retired` | The learnings of the ledger that are retired now: their last line is a `retired` line |
 | `notHeld` | The active learnings that their target does not hold |
 
 Each learning has exactly these fields:
@@ -10025,8 +10043,9 @@ pin these rules.
 
 #### Merged learnings at session start
 
-The `session-start` context ends with a short summary of the repository's **merged learnings**: the ledger lines of
-"Propose learnings: `adlc-next learn propose`" (§7.1) whose target file still holds them. The summary delivers only.
+The `session-start` context ends with a short summary of the repository's **merged learnings**: the active ledger
+learnings of "Propose learnings: `adlc-next learn propose`" (§7.1) whose target file still holds them. A retired
+learning neither shows nor counts. The summary delivers only.
 It is never a gate, and it never changes the hook's exit code or the rest of its output.
 
 The core reads the summary from the committed tree of the default branch commit (§9.3), never from the working tree
@@ -10040,13 +10059,14 @@ or the current branch. So a learning shows from the first session start after it
 | A skill holds | Its `SKILL.md` has the line `` # Learned skill `<id>` `` |
 | Order | Ledger order. A repeated id shows once |
 | Cap | At most 10 learnings and 1200 bytes. One last line counts the learnings that do not fit |
+| Large ledger | Over 256 KiB, the core checks learnings in ledger order only until the list is full or it has read 32 target files. The last line also counts the active learnings after that, unchecked |
 | Freshness | The first line names the first 12 hex digits of the default branch commit |
 
 - Each line comes from a fixed template and the checked ledger fields `id`, `form`, `category`, `scope` and `target`.
   It never holds finding text, evidence references or text copied from a target file.
 - The finished summary must pass the prose checks of "The sanitizer" (§7.1).
-- No summary shows when any of these is true: no learning holds; there is no default branch or no ledger; a ledger
-  line breaks the schema; the ledger is over 256 KiB; the summary fails a check; or a read fails.
+- No summary shows when any of these is true: no learning holds and none is left unchecked; there is no default
+  branch or no ledger; a ledger line breaks the schema; the summary fails a check; or a read fails.
 - The OpenCode adapter has no session-start hook, so it shows no summary.
 - The [session-learnings vectors](../conformance/vectors/adapter/session-learnings.jsonl) pin which learnings show.
 

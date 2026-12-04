@@ -78,14 +78,15 @@ impl GitHub {
     pub fn repository(&self) -> &str {
         &self.repo
     }
-    /// Shared GitHub transport. Credentials and JSON travel only over stdin.
+    /// Shared GitHub transport. Credentials and JSON travel only over stdin. A `DELETE`
+    /// answers `null`.
     pub fn api_call(
         &self,
         method: &str,
         path: &str,
         body: Option<&serde_json::Value>,
     ) -> Result<serde_json::Value, Error> {
-        if !["GET", "POST", "PATCH"].contains(&method)
+        if !["GET", "POST", "PATCH", "DELETE"].contains(&method)
             || !path.starts_with('/')
             || !path
                 .split('?')
@@ -168,7 +169,12 @@ impl GitHub {
         let (body, status) = text
             .rsplit_once('\n')
             .ok_or_else(|| invalid("GitHub returned no HTTP status."))?;
-        let expected = if method == "POST" { "201" } else { "200" };
+        let expected = match method {
+            "POST" => "201",
+            // A delete answers 204 with no body.
+            "DELETE" => "204",
+            _ => "200",
+        };
         if status != expected {
             // Keep only numeric status, never an untrusted body excerpt.
             let status = status.parse::<u16>().unwrap_or_default();
@@ -181,6 +187,9 @@ impl GitHub {
             return Err(invalid(&format!(
                 "GitHub returned HTTP {status}; check access and retry."
             )));
+        }
+        if method == "DELETE" {
+            return Ok(serde_json::Value::Null);
         }
         if !self.token.0.is_empty() && body.contains(&self.token.0) {
             return Err(invalid(

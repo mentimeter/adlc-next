@@ -150,27 +150,39 @@ impl Retired {
 }
 
 /// The checked ledger: every learning line and every `retired` line, in ledger order.
+///
+/// Activity is positional. A `retired` line retires the learning lines before it. A learning
+/// line after it, which a person adds by hand, makes the learning active again.
 #[derive(Clone, Debug, Default)]
 pub struct Ledger {
     pub learnings: Vec<Learning>,
     pub retired: Vec<Retired>,
+    /// The active learnings, in ledger order.
+    active: Vec<Learning>,
+    /// The fingerprints whose last line is a `retired` line.
+    retired_now: BTreeSet<String>,
 }
 
 impl Ledger {
-    /// The learnings that no `retired` line retires, in ledger order.
+    /// The learnings that no later `retired` line retires, in ledger order.
     pub fn active(&self) -> Vec<Learning> {
-        let gone: BTreeSet<&str> = self.retired.iter().map(|r| r.id.as_str()).collect();
-        self.learnings
-            .iter()
-            .filter(|l| !gone.contains(l.id.as_str()))
-            .cloned()
-            .collect()
+        self.active.clone()
+    }
+
+    /// Whether the last line of a fingerprint is a `retired` line.
+    pub fn is_retired(&self, fingerprint: &str) -> bool {
+        self.retired_now.contains(fingerprint)
+    }
+
+    /// The number of fingerprints whose last line is a `retired` line.
+    pub fn retired_count(&self) -> usize {
+        self.retired_now.len()
     }
 }
 
 /// Reads and checks a ledger text. A learning line has the schema `adlc.learning/1`; a
 /// `retired` line has the schema `adlc.learning-retired/1` and names an earlier learning that
-/// no earlier line retired. Any other line refuses `learn-ledger`.
+/// is still active at that line. Any other line refuses `learn-ledger`.
 pub fn parse_ledger(text: &str) -> Result<Ledger, Refusal> {
     let mut ledger = Ledger::default();
     for (at, line) in text.lines().enumerate() {
@@ -192,9 +204,11 @@ pub fn parse_ledger(text: &str) -> Result<Ledger, Refusal> {
             if !named {
                 return Err(bad("retired names no earlier learning"));
             }
-            if ledger.retired.iter().any(|r| r.id == retired.id) {
+            if ledger.retired_now.contains(&retired.fingerprint) {
                 return Err(bad("retired twice"));
             }
+            ledger.active.retain(|l| l.id != retired.id);
+            ledger.retired_now.insert(retired.fingerprint.clone());
             ledger.retired.push(retired);
         } else {
             let learning: Learning =
@@ -202,6 +216,8 @@ pub fn parse_ledger(text: &str) -> Result<Ledger, Refusal> {
             if let Some(why) = learning.problem() {
                 return Err(bad(why));
             }
+            ledger.retired_now.remove(&learning.fingerprint);
+            ledger.active.push(learning.clone());
             ledger.learnings.push(learning);
         }
     }
@@ -740,7 +756,7 @@ fn folder_fate(top: &Path, from: &str, base: &str, folder: &str) -> Fate {
 
 /// The ids of the active learnings in the ledger of a commit. A ledger that cannot be read
 /// holds none.
-fn held_ids(top: &Path, commit: &str) -> BTreeSet<String> {
+pub(crate) fn held_ids(top: &Path, commit: &str) -> BTreeSet<String> {
     propose::base_ledger_text(top, commit)
         .ok()
         .flatten()
@@ -795,6 +811,7 @@ pub fn retire(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, Re
                 "Merge or close the open learn pull request, then run adlc-next learn propose --retire --open-pr again.",
             ));
         }
+        propose::prune_learn_branches(host);
     }
 
     let mut certificates: Vec<&str> = gathered
@@ -1240,6 +1257,17 @@ mod tests {
         assert_eq!(parse_ledger(&twice).unwrap_err().code, "learn-ledger");
         let early = format!("{}\n{}\n", line(&retired(&rule)), line(&rule));
         assert_eq!(parse_ledger(&early).unwrap_err().code, "learn-ledger");
+        // A learning line after its `retired` line makes it active again, and it can be
+        // retired again after that.
+        let again = format!("{text}{}\n", line(&rule));
+        let ledger = parse_ledger(&again).unwrap();
+        assert_eq!(ledger.active(), std::slice::from_ref(&rule));
+        assert!(!ledger.is_retired(&rule.fingerprint));
+        assert_eq!(ledger.retired_count(), 0);
+        let ledger = parse_ledger(&format!("{again}{}\n", line(&retired(&rule)))).unwrap();
+        assert!(ledger.active().is_empty());
+        assert!(ledger.is_retired(&rule.fingerprint));
+        assert_eq!(ledger.retired_count(), 1);
         // A field outside the schema refuses.
         let mut extra = serde_json::to_value(retired(&rule)).unwrap();
         extra["note"] = json!("Synthetic free text");
@@ -1256,6 +1284,33 @@ mod tests {
             .to_uppercase()
             .replace(char::is_numeric, "A");
         assert_eq!(bad.problem(), Some("window"));
+    }
+
+    #[test]
+    fn a_commit_holds_only_its_active_learnings() {
+        // `stats` and the decay window read this: a retired learning is not held, and a
+        // learning added back after its `retired` line is held again.
+        let dir = crate::testutil::temp_repo("learn-retire-held-ids");
+        let rule = learning(Form::ReviewRule, "correctness", "src");
+        let git = |args: &[&str]| crate::git::git(&dir, args).unwrap().trim().to_string();
+        let commit = |text: &str| {
+            let path = dir.join(LEDGER_PATH);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            git(&["add", "-A"]);
+            git(&["commit", "--quiet", "-m", "Ledger"]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let learned = format!("{}\n", line(&rule));
+        let retired_text = format!("{learned}{}\n", line(&retired(&rule)));
+        let again = format!("{retired_text}{}\n", line(&rule));
+        let at_learned = commit(&learned);
+        let at_retired = commit(&retired_text);
+        let at_again = commit(&again);
+        let one: BTreeSet<String> = [rule.id.clone()].into();
+        assert_eq!(held_ids(&dir, &at_learned), one);
+        assert!(held_ids(&dir, &at_retired).is_empty());
+        assert_eq!(held_ids(&dir, &at_again), one);
     }
 
     #[test]
