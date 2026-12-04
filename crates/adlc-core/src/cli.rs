@@ -380,6 +380,30 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     }
     // Under Claude Code, the session-start hook names the harness and the session.
     let claude = crate::claude_code::cli_harness(|name| std::env::var(name).ok()).map_err(Usage)?;
+    // A call that names a session that the session-start hook recorded comes from Claude Code,
+    // even when its harness marker was removed. It must keep the marker (contract §8).
+    if claude.is_none() {
+        let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        let named = if explicit_session {
+            Some(session.clone())
+        } else {
+            env(crate::claude_code::SESSION_ENV).or_else(|| env("CLAUDE_CODE_SESSION_ID"))
+        };
+        // Reading files only: a plain call keeps its single repository discovery.
+        // The record may be under any `.git` entry above the folder, so each one is read.
+        let common_dirs = match &named {
+            Some(_) => crate::launch_env::common_dirs_by_files(&cwd),
+            None => Ok(Vec::new()),
+        };
+        let common_dirs = match &common_dirs {
+            Ok(dirs) => Ok(dirs.as_slice()),
+            Err(why) => Err(why.as_str()),
+        };
+        if let Some(refusal) = crate::launch_env::unmarked_session(common_dirs, named.as_deref()) {
+            println!("{}", refusal.to_json());
+            return Ok(2);
+        }
+    }
     if let Some(claude) = &claude
         && !explicit_session
         && let Some(id) = &claude.session
@@ -400,12 +424,20 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     // The route variables must match the launch environment too.
     if claude.is_some() {
         let common_dir = crate::git::discover(&cwd).ok().map(|repo| repo.common_dir);
-        if let Err(refusal) = crate::launch_env::check(
+        if let Err(refusal) = crate::launch_env::check_markers(
             common_dir.as_deref(),
             &session,
-            std::env::var_os(crate::grant::VARIABLE).as_deref(),
-            crate::eval::process_env().as_deref(),
+            crate::claude_code::HARNESS,
+            claude.as_ref().and_then(|claude| claude.project.as_deref()),
         )
+        .and_then(|()| {
+            crate::launch_env::check(
+                common_dir.as_deref(),
+                &session,
+                std::env::var_os(crate::grant::VARIABLE).as_deref(),
+                crate::eval::process_env().as_deref(),
+            )
+        })
         .and_then(|()| {
             crate::launch_env::check_routes(
                 common_dir.as_deref(),
@@ -1775,7 +1807,7 @@ fn record_launch(input: &str) {
     let Some(repo) = cwd.and_then(|cwd| crate::git::discover(&cwd).ok()) else {
         return;
     };
-    if let Err(error) = crate::launch_env::record_from_env(&repo.common_dir, &session) {
+    if let Err(error) = crate::launch_env::record_from_env(&repo.common_dir, &session, &repo.top) {
         eprintln!(
             "adlc-next: cannot record the launch environment in {}: {error}. A launch grant or eval mode will not apply in this session. Fix the folder, then restart Claude Code.",
             crate::launch_env::records_dir(&repo.common_dir).display()

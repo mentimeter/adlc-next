@@ -11492,7 +11492,8 @@ session to `<git common dir>/adlc-next/claude-code/`. The record holds:
 - the SHA-256 of the `ADLC_NEXT_GRANT` value, or null when the variable is unset or empty;
 - the SHA-256 of the `ADLC_NEXT_EVAL` value, or null;
 - the path that `CLAUDE_ENV_FILE` names;
-- under `routes`, the route variables that are set, as "Route variables" below holds them.
+- under `routes`, the route variables that are set, as "Route variables" below holds them;
+- under `harness`, `claude-code`, and under `project`, the folder that the hook names in `ADLC_NEXT_PROJECT`.
 
 A later session-start of the same session replaces the record. With `ADLC_NEXT_HARNESS=claude-code`, the command line
 checks the record before it reads a grant or an eval config:
@@ -11504,7 +11505,27 @@ checks the record before it reads a grant or an eval config:
   record, or a record without `routes` from an older core, allows only unset route variables. The home folder is
   always set, so it counts only against a record that holds `routes`. An unreadable or invalid record refuses when
   a route variable is set.
+- `ADLC_NEXT_HARNESS` must be the `harness` that the record holds. `ADLC_NEXT_PROJECT` must be in the same repository
+  as the record's `project`, with the same top-level folder. So another worktree of the project is refused. A missing
+  record, or a record without these fields from an older core, leaves this to the project verb check.
 - A failed check prints a `launch-environment` refusal for the owner and exits 2. No verb runs.
+
+A call without `ADLC_NEXT_HARNESS=claude-code` can still come from a Claude Code session whose marker was removed. So
+the command line also refuses such a call when its session has a session-start record in the repository:
+
+- The session is the `--session` value, else `ADLC_NEXT_SESSION`, else `CLAUDE_CODE_SESSION_ID`.
+- A child session `<session_id>:<agent_id>` counts when `<session_id>` has a record.
+- The command line finds the records by reading files, without a git process. It reads every `.git` entry from the
+  working folder up to the root, so an entry that is not a valid repository cannot hide the repository above it. An
+  entry counts when it exists after links are followed, so a dangling link is skipped.
+- A matched `.git` entry or a record that cannot be read refuses too.
+- The refusal is `launch-environment` for the owner, it says that `ADLC_NEXT_HARNESS` is not `claude-code`, and the
+  command line exits 2.
+- A call that names no session, or a session without a record, is unchanged. So OpenCode and a person at a terminal
+  see no change.
+- The record lives in the repository of the project. In another repository, the project verb check refuses instead.
+
+The `claude-code.launch-markers` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins these rules.
 
 To use a grant, eval mode or a route variable under Claude Code, the person sets the variable before starting Claude
 Code. The MCP server applies the same checks to each call.
