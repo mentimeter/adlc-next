@@ -13516,6 +13516,9 @@ When the team rule text differs between the base and head of the pull request, t
 
 - The evidence must be exactly one `adlc.review-eval/1` report in the evidence ref. Its `head` is the statement's tree,
   and its `outcome` is `pass` or `warn`.
+- The team rule text at the statement's commit must equal the text at the head. An eval of earlier rule text does not
+  count. Rule text that the gate cannot read counts as changed. The conformance check is
+  `a_review_eval_of_earlier_team_rules_does_not_count_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
 - Without one, the gate reports a `review-eval-missing` finding. Under `warn` it is a warning in the comment; under
   `enforce` the check fails.
 - When the chain has no passing `review` or `second-opinion` statement at all, the gate reports that too.
