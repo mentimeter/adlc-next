@@ -1659,7 +1659,12 @@ fn doctor_checks_the_claude_code_hooks_only_when_settings_name_adlc_next() {
             .current_dir(&root.path)
             .env("HOME", &root.path)
             .env("XDG_CONFIG_HOME", root.path.join("config"))
-            .env("PATH", binary_dir())
+            // A folder for a stand-in node, so doctor finds the program the hook command runs.
+            .env(
+                "PATH",
+                std::env::join_paths([binary_dir().to_path_buf(), root.path.join("node-bin")])
+                    .unwrap(),
+            )
             .env_remove("OPENCODE_CONFIG_DIR")
             .env_remove("CLAUDE_CONFIG_DIR")
             .output()
@@ -1704,6 +1709,18 @@ fn doctor_checks_the_claude_code_hooks_only_when_settings_name_adlc_next() {
         include_str!("../../../adapters/claude-code/hook.mjs"),
     )
     .unwrap();
+    // Without node on PATH the hook cannot run, so every call passes.
+    let text = run();
+    assert!(
+        line_with(&text, "claude-code-hooks:").contains("no PATH folder holds node"),
+        "{text}"
+    );
+    let node = root
+        .path
+        .join("node-bin")
+        .join(if cfg!(windows) { "node.exe" } else { "node" });
+    std::fs::create_dir_all(node.parent().unwrap()).unwrap();
+    std::fs::write(&node, "").unwrap();
     let text = run();
     assert!(
         line_with(&text, "claude-code-hooks:").starts_with("claude-code-hooks: ok ("),

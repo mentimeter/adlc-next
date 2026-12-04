@@ -54,12 +54,14 @@ fn the_planner_brief_sends_a_schema_to_build() {
         json!({"model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
     )]);
     let key = ["synthetic", "key"].join("-");
+    let gateway = adlc_conformance::core::loopback_gateway(&repo.0.join(".git"), &stub.url());
     let mut serve = Serve::start_with_env(
         &bin,
         &repo.0,
         &[
             ("ADLC_NEXT_STEP_TABLE", "builtin"),
-            (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
+            (gateway[0].0, &gateway[0].1),
+            (gateway[1].0, &gateway[1].1),
             (adlc_models::ApiKey::ENV, &key),
         ],
     )
@@ -93,12 +95,14 @@ fn the_test_first_packet_lists_test_module_files_apart() {
         Response::json(200, adlc_conformance::core::premortem_completion()),
     ]);
     let key = ["synthetic", "key"].join("-");
+    let gateway = adlc_conformance::core::loopback_gateway(&repo.0.join(".git"), &stub.url());
     let mut serve = Serve::start_with_env(
         &bin,
         &repo.0,
         &[
             ("ADLC_NEXT_STEP_TABLE", "builtin"),
-            (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
+            (gateway[0].0, &gateway[0].1),
+            (gateway[1].0, &gateway[1].1),
             (adlc_models::ApiKey::ENV, &key),
         ],
     )

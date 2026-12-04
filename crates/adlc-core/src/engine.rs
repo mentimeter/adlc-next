@@ -802,7 +802,7 @@ impl Engine {
             return if obj.contains_key("reply") {
                 crate::confirm::relay(&repo, obj, &session, self.serve)
             } else {
-                crate::confirm::request(&repo, obj, &session)
+                crate::confirm::request_with_budget(&repo, obj, &session, announce)
             };
         }
         if !explicit_holder
@@ -952,6 +952,11 @@ impl Engine {
                 "status": "archived",
                 "text": "The owner's signed remote decision archived this run. Start new work only when the owner asks.",
             }));
+        }
+        // These operations may call a model, the advisory database or GitHub, so the route
+        // variables must be those of run start. Status and stop stay open.
+        if matches!(op, "next" | "done" | "answer" | "approve") {
+            crate::routes::check_run(&st.run, st.routes.as_ref(), &crate::routes::for_run())?;
         }
         if op == "approve" {
             let result = (|| {
@@ -2347,6 +2352,7 @@ impl Engine {
                 start_context,
                 start_compaction,
                 started_at,
+                routes: crate::routes::pin_at_start(self.eval.is_some()),
                 root_session: Some(session.to_string()),
                 builder: None,
                 builder_step: None,
@@ -4424,6 +4430,10 @@ impl Engine {
         if !follow_ups.is_empty() {
             reply["followUps"] = json!(follow_ups);
         }
+        let explained = crate::mutation_explanations::list(&dir);
+        if !explained.is_empty() {
+            reply["mutationExplanations"] = json!(explained);
+        }
         let premortem = crate::premortem_step::list(&dir);
         if !premortem.is_empty() {
             reply["premortem"] = json!(premortem);
@@ -4548,6 +4558,14 @@ impl Engine {
             )
         {
             instruction.push_str(&follow_ups);
+        }
+        if finished
+            && let Some(explained) = crate::mutation_explanations::sentence(
+                &state_dir,
+                " Then list these surviving mutants for the owner. The run explained them and did not kill them with a test:",
+            )
+        {
+            instruction.push_str(&explained);
         }
         if finished
             && let Some(premortem) = crate::premortem_step::sentence(
@@ -5194,6 +5212,10 @@ impl Engine {
             let follow_ups = crate::follow_ups::list(&state_dir);
             if !follow_ups.is_empty() {
                 packet["followUps"] = json!(follow_ups);
+            }
+            let explained = crate::mutation_explanations::list(&state_dir);
+            if !explained.is_empty() {
+                packet["mutationExplanations"] = json!(explained);
             }
             let premortem = crate::premortem_step::list(&state_dir);
             if !premortem.is_empty() {
