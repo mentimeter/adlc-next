@@ -3,6 +3,7 @@
 //! "Start-up variables in steps that are not broad").
 
 use adlc_paths::decide::{Decision, Listed, ListedWord, StepContext, decide, decide_with};
+use adlc_paths::shell::start_up_setting;
 use serde_json::json;
 
 const ROOT: &str = "/work/repo";
@@ -125,6 +126,226 @@ fn interpreter_and_runner_option_variables_are_refused() {
         ("CARGO_BUILD_RUSTC_WRAPPER", "src/w"),
         ("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "src/w"),
     ]);
+}
+
+#[test]
+fn pytest_option_and_plugin_variables_are_refused() {
+    refused_in_front_of_runners(&[
+        ("PYTEST_ADDOPTS", "-psrc.x"),
+        ("PYTEST_PLUGINS", "src.x"),
+        ("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1"),
+    ]);
+}
+
+#[test]
+fn rust_compiler_and_cargo_tool_variables_are_refused() {
+    refused_in_front_of_runners(&[
+        ("RUSTC", "src/c"),
+        ("RUSTDOC", "src/d"),
+        ("CARGO_BUILD_RUSTC", "src/c"),
+        ("CARGO_BUILD_RUSTDOC", "src/d"),
+        ("CARGO_HOST_LINKER", "src/l"),
+        ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER", "src/r"),
+        ("CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER", "src/r"),
+        ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", "src/l"),
+        ("cargo_target_x86_64_pc_windows_msvc_linker", "src/l"),
+    ]);
+}
+
+#[test]
+fn rust_flags_with_a_linker_or_tool_option_are_refused() {
+    refused_in_front_of_runners(&[
+        ("RUSTFLAGS", "-Clinker=src/l"),
+        ("RUSTFLAGS", "-Clink-arg=src/l.o"),
+        ("RUSTFLAGS", "@src/flags"),
+        ("RUSTDOCFLAGS", "-Clinker=src/l"),
+        ("RUSTDOCFLAGS", "--runtool=src/r"),
+        ("CARGO_ENCODED_RUSTFLAGS", "-Clinker=src/l"),
+        ("CARGO_ENCODED_RUSTDOCFLAGS", "-Clink-args=src/l.o"),
+        ("CARGO_BUILD_RUSTFLAGS", "-Clinker=src/l"),
+        ("CARGO_BUILD_RUSTDOCFLAGS", "-Clinker=src/l"),
+        ("CARGO_HOST_RUSTFLAGS", "-Clinker=src/l"),
+        (
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+            "-Clinker=src/l",
+        ),
+    ]);
+}
+
+#[test]
+fn go_flags_with_a_tool_exec_option_are_refused() {
+    refused_in_front_of_runners(&[
+        ("GOFLAGS", "-toolexec=src/x"),
+        ("GOFLAGS", "-exec=src/x"),
+        ("GOFLAGS", "-overlay=src/o.json"),
+        ("GOFLAGS", "-ldflags=-extld=src/l"),
+    ]);
+}
+
+/// The reader names the variable for spellings that earlier rules also deny: a name
+/// with `-`, which npm reads as `_`, and a flags variable whose value the line does
+/// not show.
+#[test]
+fn the_reader_names_other_spellings() {
+    for (command, name) in [
+        (
+            "env npm_config_node-options=--require=./src/x.js npm test",
+            "npm_config_node-options",
+        ),
+        (
+            "env 'NPM_CONFIG_NODE-OPTIONS=--require=./src/x.js' npm test",
+            "NPM_CONFIG_NODE-OPTIONS",
+        ),
+        (
+            "x=$(env npm_config_node-options=--require=./src/x.js npm test)",
+            "NPM_CONFIG_NODE-OPTIONS",
+        ),
+        ("RUSTFLAGS=$F cargo test", "RUSTFLAGS"),
+        ("RUSTFLAGS=\"$F\" cargo test", "RUSTFLAGS"),
+        ("export RUSTFLAGS; cargo test", "RUSTFLAGS"),
+        ("read GOFLAGS; go test ./...", "GOFLAGS"),
+        ("x=$(RUSTFLAGS=-Dwarnings cargo test)", "RUSTFLAGS"),
+        ("cargo --config \"$C\" test", "--config $C"),
+        ("x=$(cargo --config net.offline=true test)", "--config"),
+    ] {
+        assert_eq!(
+            start_up_setting(command).map(|(found, _)| found),
+            Some(name.to_string()),
+            "{command}"
+        );
+    }
+    for command in [
+        "env npm_config_loglevel=silent npm test",
+        "RUSTFLAGS=-Dwarnings cargo test",
+        "GOFLAGS=-mod=vendor go test ./...",
+        "cargo --config net.offline=true test",
+    ] {
+        assert_eq!(start_up_setting(command), None, "{command}");
+    }
+}
+
+/// A Cargo `--config` option that can set a wrapper, runner or linker is refused. The
+/// denial names the option and its key.
+#[test]
+fn cargo_config_options_for_a_tool_are_refused() {
+    let steps: Vec<_> = not_broad()
+        .into_iter()
+        .filter(|ctx| run(ctx, "cargo --config net.offline=true test") == Decision::Allow)
+        .collect();
+    assert!(steps.len() >= 4, "too few steps run a `--config` option");
+    for ctx in steps {
+        for (command, name) in [
+            (
+                "cargo --config target.x86_64-unknown-linux-gnu.runner=\"src/r\" test",
+                "--config target.x86_64-unknown-linux-gnu.runner",
+            ),
+            (
+                "cargo test --config 'target.\"cfg(unix)\".runner=[\"src/r\"]'",
+                "--config target.\"cfg(unix)\".runner",
+            ),
+            (
+                "cargo --config=target.x86_64-unknown-linux-gnu.linker=\"src/l\" test",
+                "--config target.x86_64-unknown-linux-gnu.linker",
+            ),
+            (
+                "cargo --config host.linker=\"src/l\" test",
+                "--config host.linker",
+            ),
+            (
+                "cargo --config build.rustc-wrapper=\"src/w\" test",
+                "--config build.rustc-wrapper",
+            ),
+            (
+                "cargo --config build.rustc-workspace-wrapper=\"src/w\" clippy",
+                "--config build.rustc-workspace-wrapper",
+            ),
+            (
+                "cargo --config build.rustc=\"src/c\" test",
+                "--config build.rustc",
+            ),
+            (
+                "cargo --config build.rustdoc=\"src/d\" test",
+                "--config build.rustdoc",
+            ),
+            (
+                "cargo --config 'build.rustflags=[\"-Clink-arg=src/l.o\"]' test",
+                "--config build.rustflags",
+            ),
+            (
+                "cargo --config 'build.rustflags=[\"@src/flags\"]' test",
+                "--config build.rustflags",
+            ),
+            (
+                "cargo --config 'target.x86_64-unknown-linux-gnu={runner=\"src/r\"}' test",
+                "--config target.x86_64-unknown-linux-gnu",
+            ),
+            (
+                "cargo --config env.LD_PRELOAD=\"src/e.so\" test",
+                "--config env.LD_PRELOAD",
+            ),
+            ("cargo --config src/c.toml test", "--config src/c.toml"),
+            (
+                "RUST_BACKTRACE=1 /usr/bin/cargo +stable --config build.rustc-wrapper=\"src/w\" test",
+                "--config build.rustc-wrapper",
+            ),
+        ] {
+            match run(&ctx, command) {
+                Decision::Deny { reason, next } => {
+                    assert!(
+                        reason.contains(&format!("`{name}`"))
+                            && reason.contains("a Cargo configuration option"),
+                        "{}: {command}: {reason}",
+                        ctx.step
+                    );
+                    assert!(next.contains(name), "{command}: {next}");
+                }
+                other => panic!("{} {:?}: {command}: {other:?}", ctx.step, ctx.may_write),
+            }
+        }
+    }
+}
+
+/// Near misses keep their rules: a flags value without a linker or tool option, a
+/// Cargo configuration key that sets no tool, and variables with a similar name.
+#[test]
+fn near_misses_keep_their_rules() {
+    for ctx in not_broad() {
+        for command in [
+            "RUSTFLAGS=-Dwarnings cargo test",
+            "RUSTFLAGS='-D warnings' cargo clippy",
+            "RUSTDOCFLAGS=-Dwarnings cargo test",
+            "CARGO_ENCODED_RUSTFLAGS=-Dwarnings cargo test",
+            "CARGO_TARGET_DIR=target/other cargo test",
+            "CARGO_BUILD_JOBS=2 cargo test",
+            "RUST_TEST_THREADS=1 cargo test",
+            "CARGO_TERM_COLOR=never cargo test",
+            "GOFLAGS=-mod=vendor go test ./...",
+            "PY_COLORS=0 pytest",
+            "npm_config_loglevel=silent npm test",
+        ] {
+            assert_eq!(
+                run(&ctx, command),
+                Decision::Allow,
+                "{} {:?}: {command}",
+                ctx.step,
+                ctx.may_write
+            );
+        }
+        if run(&ctx, "cargo --config net.offline=true test") == Decision::Allow {
+            for command in [
+                "cargo --config profile.dev.debug=0 test",
+                "cargo --config 'build.rustflags=[\"-Dwarnings\"]' test",
+                "cargo test -- --config build.rustc-wrapper=src/w",
+            ] {
+                assert_eq!(
+                    run(&ctx, command),
+                    Decision::Allow,
+                    "{}: {command}",
+                    ctx.step
+                );
+            }
+        }
+    }
 }
 
 /// Other spellings that set the variable for a later command count too.

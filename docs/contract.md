@@ -12777,20 +12777,29 @@ one, also in front of a known runner or a plain call.
 | Dynamic loader | Every name that starts with `LD_` or `DYLD_`, and `GCONV_PATH`. |
 | Program search path | `PATH`. |
 | Shell start-up | `BASH_ENV`, `ENV`, `ZDOTDIR`, `SHELLOPTS`, `BASHOPTS`, `PROMPT_COMMAND`, `PS4`, and every name that starts with `BASH_FUNC_`. |
-| Interpreter and runner options | `NODE_OPTIONS`, `NODE_PATH`, `NPM_CONFIG_NODE_OPTIONS`, `NPM_CONFIG_SCRIPT_SHELL`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `PYTHONUSERBASE`, `PERLLIB`, every name that starts with `PERL5`, `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`. |
+| Interpreter and runner options | `NODE_OPTIONS`, `NODE_PATH`, `NPM_CONFIG_NODE_OPTIONS`, `NPM_CONFIG_SCRIPT_SHELL`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `PYTHONUSERBASE`, `PYTEST_ADDOPTS`, `PYTEST_PLUGINS`, `PYTEST_DISABLE_PLUGIN_AUTOLOAD`, `PERLLIB`, every name that starts with `PERL5`, `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`. |
+| Rust compiler and Cargo tools | `RUSTC`, `RUSTDOC`, `CARGO_BUILD_RUSTC`, `CARGO_BUILD_RUSTDOC`, `CARGO_HOST_LINKER`, and every name that starts with `CARGO_TARGET_` and ends with `_RUNNER` or `_LINKER`. |
+| Rust flags with a linker or tool option | `RUSTFLAGS`, `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `CARGO_BUILD_RUSTDOCFLAGS`, `CARGO_HOST_RUSTFLAGS`, and every name that starts with `CARGO_TARGET_` and ends with `_RUSTFLAGS`. The value counts only when it holds `link`, `codegen-backend`, `plugin`, `runtool`, `test-builder` or `@`. |
+| Go flags with a tool-exec option | `GOFLAGS`. The value counts only when it holds `exec`, `overlay` or `extld`. |
 
-- The names match without regard to letter case.
+- The names match without regard to letter case, and a `-` in a name counts as `_`.
+- A value condition matches without regard to letter case. A value that the shell expands, or one that the line does
+  not show, such as after `export NAME`, always counts.
 - A line sets a variable when a `NAME=value` or `NAME+=value` word sets it: in front of a command, as a command of its
   own, or after `env`. A builtin that sets or exports a variable by its name, such as `export`, `declare`, `read` or
   `printf -v`, counts when it names one.
 - The check reads every command of the line, whatever its program.
+- A Cargo `--config` option after a `cargo` word, before `--`, counts when it can set a wrapper, runner or linker. That
+  is a file (a value without `=`, or one that ends with `.toml`), a value that the shell expands, a `KEY=VALUE` whose
+  text holds `wrapper`, `runner`, `link`, `rustc` or `rustdoc`, a key under `env`, or a flags key whose value holds a
+  word of the Rust flags row.
 - A line that the reader cannot read, or one with a command substitution, is read as text. Any `NAME=` or `NAME+=` of
-  the table counts.
+  the table counts, whatever its value, and so does a `--config` after `cargo`.
 - The check runs after the other rules, so an earlier denial keeps its reason.
 - A command from the repository's test configuration, as "Listed commands in review steps" matches it, skips this
   check.
-- The denial names the variable and its family. The next action asks the agent to run the command without it, or to
-  ask the person to add the command to the repository's test configuration.
+- The denial names the variable, or the `--config` option and its key, and its family. The next action asks the agent
+  to run the command without it, or to ask the person to add the command to the repository's test configuration.
 
 A broad step keeps its rules. The `tool-before.start-up-*` vectors in
 [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
