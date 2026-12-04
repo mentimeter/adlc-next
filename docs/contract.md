@@ -5293,7 +5293,8 @@ When the agent may change a setting:
 More rules:
 
 - A session with a parent cannot change any personal setting. This holds when no run is open too.
-- The guard denies agent writes to the resolved personal settings file, with or without an open run.
+- The guard denies agent writes to the resolved personal settings file, with or without an open run. It reads the
+  home folder in a shell line as for [the adapter files](#the-adapter-files), and it denies an unproven write too.
 - At `questions` and `plan-approval`, a recognized read-only session call (§8) can name a setting in its search data.
   That is not a settings change. The call still passes all other checks.
 - Settings that weaken a check belong to the owner, like `owner.away`. Their denials name the `confirm` action and
@@ -11412,7 +11413,18 @@ the plugin or the core binary that it runs. The guard reads a write as above. Th
 - The denial says "Agents must not write the adlc-next adapter files or the harness config that loads them." Its next
   action asks the person to run `adlc-next enable` or `adlc-next doctor`, or to change the config themselves.
 
-The `claude-code.config-write-adapter-files` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this rule.
+The guard reads the home folder in a shell line as the shell does:
+
+- A leading `~`, a leading `~/` in a word, and `$HOME` or `${HOME}`, bare or in double quotes, name the home folder.
+  The home folder is `HOME`, or `USERPROFILE` when `HOME` is not set.
+- A line that names `HOME` in any other way, such as an assignment, keeps these spellings unresolved.
+- A write target with an unresolved expansion is unproven. Examples are `$DEST`, `${DEST:-x}` and `~user`. The guard
+  denies an unproven write, and the denial says "The guard cannot prove that this command leaves the adlc-next adapter
+  files and the harness config that loads them alone".
+- A read with an expansion, or an expansion outside the write targets, stays allowed.
+
+The `claude-code.config-write-adapter-files` and `claude-code.config-write-adapter-home-spellings`
+[vectors](../conformance/vectors/adapter/claude-code.jsonl) pin this rule.
 
 #### Stopping a run and the dashboard
 
