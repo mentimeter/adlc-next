@@ -60,7 +60,8 @@ pub fn records_dir(common_dir: &Path) -> PathBuf {
 
 /// Records the values of this process's environment for `session`. Only the session-start
 /// hook calls it: Claude Code starts the hook with its own launch environment.
-pub fn record_from_env(common_dir: &Path, session: &str) -> std::io::Result<()> {
+/// `project` is the real top-level folder of the project's repository.
+pub fn record_from_env(common_dir: &Path, session: &str, project: &Path) -> std::io::Result<()> {
     let grant = std::env::var_os(crate::grant::VARIABLE);
     let eval = crate::eval::process_env();
     let env_file = std::env::var_os("CLAUDE_ENV_FILE").map(PathBuf::from);
@@ -72,6 +73,7 @@ pub fn record_from_env(common_dir: &Path, session: &str) -> std::io::Result<()> 
             eval: eval.as_deref(),
             env_file: env_file.as_deref(),
             routes: crate::routes::from_env(),
+            project: Some(project),
         },
     )
 }
@@ -99,6 +101,9 @@ pub struct Launch<'a> {
     pub env_file: Option<&'a Path>,
     /// The route variables, as [`crate::routes::snapshot`] holds them.
     pub routes: crate::routes::Snapshot,
+    /// The real top-level folder of the project's repository, which the hook names in
+    /// [`crate::claude_code::PROJECT_ENV`].
+    pub project: Option<&'a Path>,
 }
 
 /// Records what the session-start hook of `session` saw. A later record replaces an
@@ -112,6 +117,8 @@ pub fn record(common_dir: &Path, session: &str, launch: &Launch<'_>) -> std::io:
         "eval": digest(launch.eval),
         "envFile": launch.env_file.and_then(Path::to_str),
         "routes": launch.routes,
+        "harness": crate::claude_code::HARNESS,
+        "project": launch.project.and_then(Path::to_str),
     });
     let path = record_file(common_dir, session);
     adlc_evidence::write_atomic(&path, body.to_string().as_bytes())
@@ -140,7 +147,15 @@ pub(crate) fn read_record(common_dir: &Path, session: &str) -> Result<Option<Val
     };
     // A record from an older core has no `routes`. It still holds the grant and eval digests.
     let routes_ok = record.get("routes").is_none_or(crate::routes::valid);
-    if record["schema"] != SCHEMA || !field_ok("grant") || !field_ok("eval") || !routes_ok {
+    // A record from an older core has no `harness` and no `project`.
+    let text_ok = |key: &str| record[key].is_null() || record[key].is_string();
+    if record["schema"] != SCHEMA
+        || !field_ok("grant")
+        || !field_ok("eval")
+        || !routes_ok
+        || !text_ok("harness")
+        || !text_ok("project")
+    {
         return Err(format!("{} is not a session-start record", path.display()));
     }
     Ok(Some(record))
@@ -415,6 +430,89 @@ pub fn check(
         }
     }
     Ok(())
+}
+
+/// Checks the harness marker and the project of a call under Claude Code against the
+/// session-start record of `session`. The hook names both, so a record that holds them must
+/// hold the same values. A missing record, or a record from an older core without them,
+/// leaves this check to the project check of the command line.
+pub fn check_markers(
+    common_dir: Option<&Path>,
+    session: &str,
+    harness: &str,
+    project: Option<&str>,
+) -> Result<(), Refusal> {
+    let refuse = |why: String| {
+        Refusal::new(
+            "launch-environment",
+            format!(
+                "Under Claude Code, {} and {} count only as the session-start hook of session `{session}` set them. {why}",
+                crate::claude_code::HARNESS_ENV,
+                crate::claude_code::PROJECT_ENV
+            ),
+            "Run the command with the values that the session-start hook set. If they are lost, the person starts a new Claude Code session in the project folder.",
+        )
+        .for_owner()
+    };
+    let record = match common_dir.map(|dir| read_record(dir, session)) {
+        Some(Ok(Some(record))) => record,
+        None | Some(Ok(None)) => return Ok(()),
+        Some(Err(why)) => {
+            return Err(refuse(format!(
+                "The session-start record is unusable: {why}."
+            )));
+        }
+    };
+    if let Some(recorded) = record["harness"].as_str()
+        && recorded != harness
+    {
+        return Err(refuse(format!(
+            "The hook set {} to `{recorded}`, not `{harness}`.",
+            crate::claude_code::HARNESS_ENV
+        )));
+    }
+    if let Some(recorded) = record["project"].as_str() {
+        let real = |path: &str| {
+            crate::git::discover(Path::new(path))
+                .ok()
+                .map(|repo| repo.top)
+        };
+        let same = project
+            .is_some_and(|project| real(project).is_some_and(|top| Some(top) == real(recorded)));
+        if !same {
+            return Err(refuse(format!(
+                "The hook named the project {recorded}, but {} is {}.",
+                crate::claude_code::PROJECT_ENV,
+                project.map_or("unset".to_string(), |p| format!("`{p}`"))
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The Claude Code session of a call that has no harness marker, when the session-start hook
+/// recorded it in this repository. Such a call comes from a Claude Code session whose marker
+/// was removed, so the command line refuses it. `session` is the call's session: the
+/// `--session` value, else `ADLC_NEXT_SESSION`, else `CLAUDE_CODE_SESSION_ID`. A call with
+/// none of them, or with a session that no record covers, is not a Claude Code call.
+pub fn unmarked_session(common_dir: Option<&Path>, session: Option<&str>) -> Option<Refusal> {
+    let session = session.filter(|session| !session.trim().is_empty())?;
+    let recorded = require_record(common_dir, session).ok()?;
+    Some(
+        Refusal::new(
+            "launch-environment",
+            format!(
+                "This call names session `{session}`, and the session-start hook recorded Claude Code session `{recorded}` in this repository. But {} is not `{}`, so the core cannot apply the Claude Code checks.",
+                crate::claude_code::HARNESS_ENV,
+                crate::claude_code::HARNESS
+            ),
+            format!(
+                "Run the command in the shell of that Claude Code session, with the {} that the session-start hook set. A person at a terminal runs it without that session id.",
+                crate::claude_code::HARNESS_ENV
+            ),
+        )
+        .for_owner(),
+    )
 }
 
 /// Checks the route variables of a call under Claude Code against the session-start record of
@@ -872,7 +970,93 @@ mod tests {
             eval,
             env_file: Some(Path::new("/home/u/.claude/session-env/s/env.sh")),
             routes: Default::default(),
+            project: None,
         }
+    }
+
+    #[test]
+    fn the_record_holds_the_harness_and_the_project() {
+        let project = crate::testutil::temp_repo("launch-markers");
+        let top = crate::git::discover(&project).unwrap().top;
+        let other = crate::testutil::temp_repo("launch-markers-other");
+        let common = crate::git::discover(&project).unwrap().common_dir;
+        record(
+            &common,
+            "s",
+            &Launch {
+                project: Some(&top),
+                ..launch(None, None)
+            },
+        )
+        .unwrap();
+        let saved = read_record(&common, "s").unwrap().unwrap();
+        assert_eq!(saved["harness"], "claude-code");
+        assert_eq!(saved["project"], top.to_str().unwrap());
+        let top_text = top.display().to_string();
+        // The same project passes, also through a subfolder of it.
+        assert!(check_markers(Some(&common), "s", "claude-code", Some(&top_text)).is_ok());
+        let sub = top.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let sub_text = sub.display().to_string();
+        assert!(check_markers(Some(&common), "s", "claude-code", Some(&sub_text)).is_ok());
+        let other_text = other.display().to_string();
+        for project in [Some(other_text.as_str()), None, Some("/no/such/folder")] {
+            let refusal = check_markers(Some(&common), "s", "claude-code", project).unwrap_err();
+            assert_eq!(refusal.code, "launch-environment");
+            assert!(
+                refusal.message.contains("ADLC_NEXT_PROJECT"),
+                "{}",
+                refusal.message
+            );
+        }
+        let refusal = check_markers(Some(&common), "s", "other", Some(&top_text)).unwrap_err();
+        assert!(
+            refusal.message.contains("ADLC_NEXT_HARNESS"),
+            "{}",
+            refusal.message
+        );
+        // No record, or a record from an older core, leaves the check to the project check.
+        assert!(check_markers(Some(&common), "s-2", "claude-code", None).is_ok());
+        assert!(check_markers(None, "s", "claude-code", None).is_ok());
+        record(&common, "s-old", &launch(None, None)).unwrap();
+        let mut old = read_record(&common, "s-old").unwrap().unwrap();
+        old.as_object_mut().unwrap().remove("harness");
+        std::fs::write(record_file(&common, "s-old"), old.to_string()).unwrap();
+        assert!(check_markers(Some(&common), "s-old", "claude-code", None).is_ok());
+        // A record with a project that is not text is not a session-start record.
+        std::fs::write(
+            record_file(&common, "s-bad"),
+            json!({"schema": SCHEMA, "grant": null, "eval": null, "project": 7}).to_string(),
+        )
+        .unwrap();
+        assert!(check_markers(Some(&common), "s-bad", "claude-code", Some(&top_text)).is_err());
+    }
+
+    #[test]
+    fn a_recorded_session_without_the_harness_marker_refuses() {
+        let dir = temp_dir("launch-unmarked");
+        record(&dir, "s-1", &launch(None, None)).unwrap();
+        for named in ["s-1", "s-1:a-1"] {
+            let refusal = unmarked_session(Some(&dir), Some(named)).unwrap();
+            assert_eq!(refusal.code, "launch-environment");
+            assert!(
+                refusal.message.contains("ADLC_NEXT_HARNESS"),
+                "{}",
+                refusal.message
+            );
+        }
+        // A plain terminal or OpenCode names no session, or one that no record covers.
+        for named in [
+            None,
+            Some(""),
+            Some(" "),
+            Some("cli"),
+            Some("ses_other"),
+            Some("s-2:a-1"),
+        ] {
+            assert!(unmarked_session(Some(&dir), named).is_none(), "{named:?}");
+        }
+        assert!(unmarked_session(None, Some("s-1")).is_none());
     }
 
     #[test]

@@ -431,3 +431,116 @@ fn outside_claude_code_a_verb_in_another_repository_is_unchanged() {
         );
     }
 }
+
+/// Runs the session-start hook for `session` in the repository, as Claude Code does, and
+/// returns the lines that it wrote for later shell commands.
+fn session_start(bed: &Bed, session: &str) -> String {
+    // Outside the work tree, so a later start finds a clean tree.
+    let env_file = bed.repo.join(".git/claude-env.sh");
+    let mut hook = Command::new(support::BIN)
+        .args(["hook", "session-start"])
+        .env_clear()
+        .env("HOME", &bed.home)
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("CLAUDE_PROJECT_DIR", &bed.repo)
+        .env("CLAUDE_ENV_FILE", &env_file)
+        .current_dir(&bed.repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    let input = serde_json::json!({"session_id": session, "hook_event_name": "SessionStart", "source": "startup"});
+    hook.stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    assert!(hook.wait_with_output().unwrap().status.success());
+    fs::read_to_string(env_file).unwrap()
+}
+
+#[test]
+fn under_claude_code_the_project_must_be_the_one_the_hook_recorded() {
+    let bed = Bed::new("setup-project-marker");
+    support::git(&bed.repo, &["commit", "--allow-empty", "-q", "-m", "base"]);
+    let lines = session_start(&bed, "s-project");
+    assert!(lines.contains("export ADLC_NEXT_PROJECT="), "{lines}");
+    // Another worktree of the project is the same repository, so the project check passes.
+    // But the hook named the main folder, so naming the worktree as the project is refused.
+    let worktree = adlc_conformance::target_scratch!("setup-project-marker-worktree");
+    let tree = worktree.path.join("tree");
+    support::git(
+        &bed.repo,
+        &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()],
+    );
+    let mut env = claude_env(&bed.repo);
+    env.retain(|(name, _)| *name != "ADLC_NEXT_PROJECT");
+    env.push((
+        "ADLC_NEXT_PROJECT",
+        tree.canonicalize().unwrap().display().to_string(),
+    ));
+    for verb in [&["start", "Export rows"][..], &["status"]] {
+        let output = bed.run_in(&bed.repo, verb, &env);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let refusal = &reply(&output)["refusal"];
+        assert_eq!(refusal["code"], "launch-environment", "{output:?}");
+        assert!(
+            refusal["message"]
+                .as_str()
+                .unwrap()
+                .contains("The hook named the project"),
+            "{output:?}"
+        );
+    }
+    // The project that the hook named passes.
+    let output = bed.run_in(&bed.repo, &["start", "Export rows"], &claude_env(&bed.repo));
+    assert_eq!(reply(&output)["ok"], true, "{output:?}");
+}
+
+#[test]
+fn a_recorded_claude_code_session_without_the_harness_marker_is_refused() {
+    let bed = Bed::new("setup-unmarked-session");
+    session_start(&bed, "s-project");
+    let refused = |output: &Output| {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let refusal = &reply(output)["refusal"];
+        assert_eq!(refusal["code"], "launch-environment", "{output:?}");
+        assert!(
+            refusal["message"]
+                .as_str()
+                .unwrap()
+                .contains("ADLC_NEXT_HARNESS is not `claude-code`"),
+            "{output:?}"
+        );
+    };
+    // The shell still names the session, but the marker is gone or empty.
+    let session = |name: &'static str| vec![(name, "s-project".to_string())];
+    for env in [
+        session("ADLC_NEXT_SESSION"),
+        session("CLAUDE_CODE_SESSION_ID"),
+        vec![
+            ("ADLC_NEXT_SESSION", "s-project".to_string()),
+            ("ADLC_NEXT_HARNESS", String::new()),
+        ],
+    ] {
+        for verb in [&["start", "Export rows"][..], &["status"]] {
+            refused(&bed.run_in(&bed.repo, verb, &env));
+        }
+    }
+    // The session named on the command line, and a subagent's child session.
+    for named in ["s-project", "s-project:a-1"] {
+        refused(&bed.run_in(&bed.repo, &["--session", named, "next"], &[]));
+    }
+    // A plain terminal and OpenCode name no recorded session, so they are unchanged.
+    for env in [vec![], vec![("OPENCODE", "1".to_string())]] {
+        let output = bed.run_in(&bed.repo, &["--session", "ses_other", "status"], &env);
+        assert_ne!(
+            reply(&output)["refusal"]["code"],
+            "launch-environment",
+            "{output:?}"
+        );
+    }
+    let output = bed.run_in(&bed.repo, &["start", "Export rows"], &[]);
+    assert_eq!(reply(&output)["ok"], true, "{output:?}");
+}
