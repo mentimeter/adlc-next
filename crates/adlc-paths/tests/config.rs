@@ -1,7 +1,9 @@
 //! `.adlc/config.json`: the harness-owned patterns.
 
 use adlc_conformance::fixture::Scratch;
-use adlc_paths::config::{HARNESS_OWNED_KEY, harness_owned, load_harness_owned};
+use adlc_paths::config::{
+    HARNESS_OWNED_KEY, harness_owned, harness_owned_folders, load_harness_owned,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -233,4 +235,55 @@ fn feedback_rounds_default_to_five_and_take_one_to_twenty() {
     );
     let unknown = json!({"pullRequest":{"rounds":2}});
     assert!(pull_request_feedback_rounds(&unknown).is_err());
+}
+
+#[test]
+fn a_harness_owned_folder_starts_with_a_plain_folder_name() {
+    for pattern in [
+        "**",
+        "*",
+        "**/*",
+        "**/**",
+        "*/notes/**",
+        "**/notes/**",
+        "?rc/**",
+        "[s]rc/**",
+        "{src,tests}/**",
+        "!x/**",
+        ".git/**",
+        ".git",
+        ".GIT/hooks/**",
+        ".adlc/**",
+        ".Adlc/changes/**",
+    ] {
+        let text = format!(r#"{{"{HARNESS_OWNED_KEY}": [".harness/scratch/**", "{pattern}"]}}"#);
+        let error = harness_owned_folders(Some(&text)).expect_err(pattern);
+        assert!(error.message.contains(FILE), "{pattern}: {error}");
+        assert!(error.message.contains(pattern), "{pattern}: {error}");
+    }
+    assert_eq!(
+        harness_owned_folders(Some(
+            r#"{"harnessOwned": [".harness/scratch/**", "scratch/**", "notes", ".harness/*.md"]}"#
+        ))
+        .unwrap(),
+        [
+            ".harness/scratch/**",
+            "scratch/**",
+            "notes",
+            ".harness/*.md"
+        ]
+    );
+    // The generic glob check that packs and lint rules share keeps its rules.
+    assert_eq!(
+        harness_owned(Some(r#"{"harnessOwned": ["**/*.rs"]}"#)).unwrap(),
+        ["**/*.rs"]
+    );
+}
+
+#[test]
+fn load_refuses_a_pattern_that_matches_everything() {
+    let root = scratch("load-match-all");
+    write_config(&root.path, r#"{"harnessOwned": ["**"]}"#);
+    let error = load_harness_owned(&root.path).unwrap_err();
+    assert!(error.message.contains("wildcard"), "{error}");
 }

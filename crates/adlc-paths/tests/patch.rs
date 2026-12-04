@@ -44,7 +44,7 @@ fn files_come_in_the_order_of_the_patch() {
 
 #[test]
 fn lines_of_content_are_never_headers() {
-    let text = "*** Begin Patch\n*** Add File: src/new.rs\n+// *** Update File: tests/fee_test.rs\n+*** Update File: tests/fee_test.rs\n-*** Delete File: tests/fee_test.rs\n *** Delete File: tests/fee_test.rs\n@@ *** Delete File: tests/fee_test.rs\n*** End Patch\n";
+    let text = "*** Begin Patch\n*** Add File: src/new.rs\n+// *** Update File: tests/fee_test.rs\n+*** Update File: tests/fee_test.rs\n-*** Delete File: tests/fee_test.rs\n *// *** Delete File: tests/fee_test.rs\n *** a note\n ***\n@@ *** Delete File: tests/fee_test.rs\n*** End Patch\n";
     assert_eq!(ok(text), ["src/new.rs"]);
 }
 
@@ -89,5 +89,55 @@ fn a_patch_that_cannot_be_read_is_an_error_with_a_message() {
     for text in bad {
         let error = targets(text).expect_err(text);
         assert!(!error.is_empty(), "{text:?}");
+    }
+}
+
+#[test]
+fn a_line_that_reads_as_a_header_once_trimmed_cannot_be_read() {
+    // Another reader may trim leading blanks or invisible characters, and then
+    // see a header that this reader takes as content.
+    let bom = '\u{FEFF}';
+    let zwsp = '\u{200B}';
+    let lines = [
+        " *** Delete File: tests/fee_test.rs".to_string(),
+        "  *** Update File: tests/fee_test.rs".to_string(),
+        " ***Update File: tests/fee_test.rs".to_string(),
+        " *** move to: tests/fee_test.rs".to_string(),
+        " *** End Patch".to_string(),
+        " *** Begin Patch".to_string(),
+        " *** End of File".to_string(),
+        format!("{bom}*** Update File: tests/fee_test.rs"),
+        format!("{zwsp}*** Delete File: tests/fee_test.rs"),
+        format!(" {bom}*** Add File: tests/fee_test.rs"),
+    ];
+    for line in lines {
+        let text = format!(
+            "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-a\n+b\n{line}\n*** End Patch\n"
+        );
+        let error = targets(&text).expect_err(&line);
+        assert!(error.contains("line 6"), "{error}");
+    }
+}
+
+#[test]
+fn a_path_with_an_invisible_or_control_character_cannot_be_read() {
+    for c in [
+        '\u{FEFF}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{202E}', '\u{00AD}',
+        '\u{0007}', '\u{007F}', '\u{0085}', '\t', '\u{000B}',
+    ] {
+        for path in [
+            format!("{c}tests/fee_test.rs"),
+            format!("tests/{c}fee_test.rs"),
+            format!("tests/fee_test.rs{c}"),
+        ] {
+            for header in ["Add File: ", "Update File: ", "Delete File: "] {
+                let text = format!("*** Begin Patch\n*** {header}{path}\n*** End Patch\n");
+                assert!(targets(&text).is_err(), "{path:?}");
+            }
+            let text = format!(
+                "*** Begin Patch\n*** Update File: src/a.rs\n*** Move to: {path}\n@@\n-a\n+b\n*** End Patch\n"
+            );
+            assert!(targets(&text).is_err(), "{path:?}");
+        }
     }
 }

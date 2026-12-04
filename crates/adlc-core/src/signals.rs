@@ -449,7 +449,7 @@ pub(crate) fn guarded_existing_tests(
         }
         let tests = TestFiles::of_run(&repo.top, &dir)?;
         let approved = approved_changed_tests(&repo.top, st, mode)?;
-        let listing = crate::git::git(
+        let listing = crate::git::git_read(
             &repo.top,
             &[
                 "--no-replace-objects",
@@ -478,7 +478,7 @@ pub(crate) fn guarded_existing_tests(
         // The guard compares each write with the base text, not the worktree, so
         // tests appended earlier in the run stay new tests (contract section 8).
         // Without the base id, the guard keeps the files and denies each write to them.
-        let base = crate::git::git(
+        let base = crate::git::git_read(
             &repo.top,
             &[
                 "--no-replace-objects",

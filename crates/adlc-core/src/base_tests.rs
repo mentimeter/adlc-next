@@ -335,7 +335,7 @@ pub(crate) fn adopt(repo: &Repo, run_dir: &Path) -> Option<String> {
     let _ = std::fs::remove_file(run_dir.join(FILE));
     let run = read(&shared_dir(&repo.common_dir).join(FILE))?;
     let base = adlc_packs::changes::base(run_dir).ok()?;
-    let tree = crate::git::git(
+    let tree = crate::git::git_read(
         &repo.top,
         &["rev-parse", "--verify", &format!("{base}^{{tree}}")],
     )

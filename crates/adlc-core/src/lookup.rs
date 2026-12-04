@@ -214,7 +214,7 @@ impl<'a> StoreLookup<'a> {
 /// The branches checked out in the other worktrees of the clone, or `None` when git
 /// cannot list them.
 fn branches_checked_out_elsewhere(repo: &Repo) -> Option<BTreeSet<String>> {
-    let list = crate::git::git(&repo.top, &["worktree", "list", "--porcelain", "-z"]).ok()?;
+    let list = crate::git::git_read(&repo.top, &["worktree", "list", "--porcelain", "-z"]).ok()?;
     let here = repo.top.canonicalize().ok()?;
     let mut branches = BTreeSet::new();
     let mut other = false;
@@ -465,6 +465,38 @@ fn read_listed_commands(
     )
 }
 
+/// The harness-owned folders of the run's config: the frozen config once the run froze it,
+/// and before that the config at the run base. A later change to the config in the worktree
+/// has no effect. A config that cannot be read, that no longer matches its frozen digest, or
+/// that is invalid, holds no folders.
+fn base_harness_owned(repo: &crate::git::Repo, run: &state::RunState) -> Vec<String> {
+    let dir = state::run_dir(&repo.common_dir, &run.run);
+    let frozen = match adlc_packs::freeze::Frozen::load(&dir) {
+        Ok(frozen) => frozen,
+        Err(_) => return Vec::new(),
+    };
+    let bytes = match frozen {
+        Some(frozen) if frozen.lists(".adlc/config.json") => {
+            frozen.read_matching(&repo.top, ".adlc/config.json")
+        }
+        _ => {
+            let Ok(base) = crate::signals::trusted_run_base(repo, run) else {
+                return Vec::new();
+            };
+            crate::signals::base_config(&repo.top, base.as_deref())
+                .ok()
+                .flatten()
+        }
+    };
+    let Some(bytes) = bytes else {
+        return Vec::new();
+    };
+    std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|text| config::harness_owned_folders(Some(text)).ok())
+        .unwrap_or_default()
+}
+
 fn committed_test_config(top: &Path) -> Option<Vec<u8>> {
     let mut path = top.to_path_buf();
     for component in [".adlc", "config.json"] {
@@ -478,7 +510,8 @@ fn committed_test_config(top: &Path) -> Option<Vec<u8>> {
         }
     }
     let current = std::fs::read(top.join(".adlc/config.json")).ok()?;
-    let committed = crate::git::git(top, &["show", "HEAD:.adlc/config.json"]).ok()?;
+    let committed =
+        crate::git::git_read(top, &["cat-file", "blob", "HEAD:.adlc/config.json"]).ok()?;
     let current_commands =
         adlc_packs::config::test_commands_from(std::str::from_utf8(&current).ok()?).ok()?;
     let committed_commands = adlc_packs::config::test_commands_from(&committed).ok()?;
@@ -567,7 +600,7 @@ impl StoreLookup<'_> {
         let harness_owned = if test_repair {
             Vec::new()
         } else {
-            config::load_harness_owned(&self.repo.top).unwrap_or_default()
+            base_harness_owned(self.repo, run)
         };
         let mut frozen = adlc_packs::freeze::whole_frozen_paths(&state::run_dir(
             &self.repo.common_dir,

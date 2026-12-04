@@ -8420,6 +8420,9 @@ Each request first finds its repository in [`git.rs`](../crates/adlc-core/src/gi
   config does not move it.
 - Git then reads the shared git folder and the current branch.
 - A working folder outside a clone, or inside the git folder, refuses `no-repo`.
+- `tool-before` is the one exception. When no folder from the working folder upward has a `.git` entry of any kind,
+  and neither `GIT_DIR` nor `GIT_COMMON_DIR` is set, it allows the call. No run can exist there, and the adapters let
+  the same calls pass when the core is down ("When the core cannot start"). Eval mode still refuses.
 
 #### Known limits
 
@@ -10237,6 +10240,9 @@ carries the question's arguments and answers. The adapter replaces the tool resu
 - The core checks paths, not content. A content match gives false blocks. The one exception is a write to an existing
   test (see "Existing tests", below).
 - The core parses shell commands and patches.
+- Another reader of a patch can trim more than the core does. So the core denies a patch when a file path in a header
+  holds a control, zero-width or byte-order-mark character. It also denies a patch when a line that is not a header in
+  the first column reads as a header after leading blanks and invisible characters are trimmed.
 - OpenCode's `write`, `edit` and `multiedit` name their file under `filePath` or `path`. The core denies the call
   when a present key is not a string. It also denies the call when the two keys name different text.
 
@@ -10302,6 +10308,14 @@ scratch folder. An agent keeps notes, such as a friction log, in one of these pl
 - its reply in the chat;
 - a path that the open step may write;
 - a folder that the owner lists under `harnessOwned` in `.adlc/config.json`. Every step may write it.
+
+The guard reads this list as the run started:
+
+- It reads the run's frozen config once the run has frozen it. Before that, it reads the config at the run base.
+- A later change to the config in the worktree has no effect. A frozen config that no longer matches its digest holds
+  no folders.
+- Each pattern names a folder. Its first part is a plain name without a wildcard, and it is not `.git` or `.adlc`. The
+  config reader refuses any other pattern, such as `**` or `*/notes/**`.
 
 The owner adds the folder to the committed `.gitignore` too, so notes stay out of the change. A `..` part or a link
 that leads out of the folder gets the normal rules for its real place. The denial of a write outside the repository

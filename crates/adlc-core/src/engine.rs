@@ -649,6 +649,11 @@ impl Engine {
             // pull request feedback of a feedback round, read from GitHub.
             announce(ReplyBudget::Work(Duration::from_secs(120)));
         }
+        if op == "tool-before" && self.eval.is_none() && git::outside_any_checkout(&self.cwd) {
+            // No checkout holds a run, so the guard has nothing to protect. The adapters'
+            // outage rule lets the same calls pass (contract section 8).
+            return Ok(json!({"ok": true, "decision": "allow"}));
+        }
         let repo = git::discover(&self.cwd)?;
         check_start_git_deadline(phased)?;
         // The question of where a request runs comes before any run exists.

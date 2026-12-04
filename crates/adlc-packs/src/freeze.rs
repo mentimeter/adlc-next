@@ -102,6 +102,11 @@ pub(crate) fn boundary(run_dir: &Path) -> &'static str {
     if existing { "base-proof" } else { "test-first" }
 }
 impl Frozen {
+    /// Whether the freeze records `path`.
+    pub fn lists(&self, path: &str) -> bool {
+        self.files.iter().any(|file| file.path == path)
+    }
+
     /// Read a file only if these exact bytes match its frozen digest.
     pub fn read_matching(&self, top: &Path, path: &str) -> Option<Vec<u8>> {
         let file = self.files.iter().find(|file| file.path == path)?;

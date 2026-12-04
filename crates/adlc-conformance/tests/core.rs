@@ -790,3 +790,78 @@ fn adapter_binary_missing_no_repo() {
     let base = fixture::outside_git_scratch("core");
     adlc_conformance::shim::binary_missing(&base, "no-repo");
 }
+
+/// Contract 8: outside every checkout, the running core lets OpenCode tool calls pass, as
+/// the outage table does.
+#[test]
+fn adapter_opencode_outside_every_checkout_passes() {
+    let Some(bin) = core::bin_or_skip("adapter_opencode_outside_every_checkout_passes") else {
+        return;
+    };
+    let scratch = fixture::outside_git_scratch("opencode-no-repo");
+    let cwd = scratch.path.canonicalize().unwrap();
+    let actions = [
+        json!({"id":"read","tool":"read","args":{"filePath":"notes.md"}}),
+        json!({"id":"write","tool":"write","args":{"filePath":"notes.md","content":"x\n"}}),
+        json!({"id":"shell","tool":"bash","args":{"command":"ls"}}),
+    ];
+    let Some(replies) = adlc_conformance::shim::run(
+        "adapter_opencode_outside_every_checkout_passes",
+        &bin,
+        &cwd,
+        &actions,
+    ) else {
+        return;
+    };
+    for (action, reply) in actions.iter().zip(&replies) {
+        assert_eq!(reply["decision"], "allow", "{action}: {reply}");
+    }
+}
+
+/// Contract 8: outside every checkout, the Claude Code hook passes tool calls, reads and
+/// writes alike, instead of denying them for the missing repository.
+#[test]
+fn adapter_claude_code_outside_every_checkout_passes() {
+    let Some(bin) = core::bin_or_skip("adapter_claude_code_outside_every_checkout_passes") else {
+        return;
+    };
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        assert!(std::env::var_os("CI").is_none(), "node is required in CI");
+        core::say("skipped: node not found (adapter_claude_code_outside_every_checkout_passes)");
+        return;
+    }
+    let scratch = fixture::outside_git_scratch("claude-code-no-repo");
+    let cwd = scratch.path.canonicalize().unwrap();
+    let hook = vectors::repo_root().join("adapters/claude-code/hook.mjs");
+    for (tool, input) in [
+        ("Read", json!({"file_path":"notes.md"})),
+        ("Write", json!({"file_path":"notes.md","content":"x\n"})),
+        ("Bash", json!({"command":"ls"})),
+    ] {
+        let mut child = core::isolated_command("node")
+            .arg(&hook)
+            .arg("pre-tool-use")
+            .current_dir(&cwd)
+            .env("ADLC_NEXT_BIN", &bin)
+            .env("CLAUDE_PROJECT_DIR", &cwd)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let event = json!({"session_id":"owner","hook_event_name":"PreToolUse","tool_name":tool,"tool_input":input});
+        std::io::Write::write_all(
+            &mut child.stdin.take().unwrap(),
+            event.to_string().as_bytes(),
+        )
+        .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{tool}: {out:?}");
+        assert!(!stdout.contains("\"deny\""), "{tool}: {stdout}");
+    }
+}
