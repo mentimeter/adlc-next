@@ -3456,6 +3456,8 @@ impl Engine {
                     }
                     // The opt-in learn gate refuses before the certificate; the notice follows it.
                     let unlearned = crate::learn::learned::before_certificate(repo, st)?;
+                    // A replace ref could swap the tree of the certified commit.
+                    crate::decision_record::refuse_replace_refs(&repo.top)?;
                     // The certified commit carries the decision record (contract 7.2).
                     let record_commit = Self::write_decision_record(st, repo, &dir)?;
                     let mut evidence = crate::statements::existing_work_evidence(repo, st)?;

@@ -3589,6 +3589,12 @@ first line of doctor is:
 `git-history: warning: this clone is shallow, so start can fail to find the run base. Fix: git fetch --unshallow origin`.
 A full clone, or a repository where git cannot say, adds no line. The line does not fail doctor.
 
+**Origin without a base ref.** When the clone has a remote named origin but no local ref of origin's default branch,
+doctor prints
+`run-base: warning: this clone has a remote named origin, but no local ref of origin's default branch, so start refuses. Fix: git fetch origin and git remote set-head origin --auto`.
+It gives the same fix as the `start` refusal. A clone without origin, or with the ref, adds no line. The line does not
+fail doctor.
+
 When `commit.gpgsign` is set, doctor prints a `git-signing: note:` line after the prerequisite checks.
 
 **Signing-email warning.** When `.adlc/config.json` has `signing.mode` `git` and a `signing.emailDomain`, doctor
@@ -7006,9 +7012,14 @@ How the core commits the record:
   `chore(adlc): record run decisions`.
 - The core writes the commit with Git plumbing and a scratch index. It runs no hooks and leaves other staged changes as
   they are. Git gets no input, so it cannot prompt.
+- Every read and write for the record turns off replace refs, grafts, fsmonitor and clone filter programs. A finish
+  refuses `replace-ref` while the clone has any ref under `refs/replace/`. The next action deletes that ref.
+- Before the branch moves, the core checks that the new commit has the old tip as its only parent and changes only the
+  record. Otherwise a finish refuses `decision-record-write`.
 - The branch update names the old tip. When another writer moved the branch, the update fails and the core does not
   try again. A finish refuses `decision-record-write`; a stop logs `outcome: failed`.
-- When the clone sets `commit.gpgSign`, the core signs the commit. When signing fails, a finish refuses
+- When the clone sets `commit.gpgSign`, the core signs the commit. Clone or worktree config that names a signing program
+  path or `gpg.ssh.defaultKeyCommand` refuses the signed write, as for evidence. When signing fails, a finish refuses
   `decision-record-write`, and the next action is to make signing work without a prompt. A stop logs
   `outcome: failed`. Otherwise the commit is not signed.
 - When a worktree of the clone has the run branch checked out, the core also writes the file and its index entry
@@ -13505,6 +13516,9 @@ be behind origin when the clone did not fetch. The run base would then count mer
   base").
 - When the probe does not read origin, for example for an SSH push URL, `start` keeps the local base. The reply's
   `notice` says that the base may be stale and names `git fetch origin`.
+- When the probe reads origin, the local ref must be in the history of origin's tip. Otherwise `start` refuses with
+  `stale-base`. A tip that the clone does not hold counts as a mismatch. The next action is `git fetch origin`, then
+  `start` again. The run base supplies grant keys and approval settings, so it must come from origin.
 - When the run base does not come from a ref of origin, `start` does not check it.
 
 #### A shallow clone at `start`
@@ -13517,7 +13531,9 @@ history by itself, so it makes no network read for it.
   shallow. The next action is `git fetch --unshallow origin`, then `start` again.
 - A shallow clone with origin and no local ref of origin's default branch refuses in the same way.
 - A shallow clone that holds the merge base starts as a full clone does.
-- Without origin, or in a full clone, a missing local ref of origin's default branch keeps `HEAD` as the run base.
+- A full clone with origin and no local ref of origin's default branch refuses with `signals-diff`. The next action is
+  `git fetch origin` and `git remote set-head origin --auto`, then `start` again.
+- Without origin, a missing local ref of origin's default branch keeps `HEAD` as the run base.
 
 #### A run base that is the run branch
 
