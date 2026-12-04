@@ -180,6 +180,7 @@ fn a_narrow_step_cannot_force_create_or_orphan_a_branch() {
         may_write: vec!["**".into()],
         frozen: vec!["tests/**".into()],
         harness_owned: vec![],
+        scratchpad: None,
     };
     let broad = decide(
         &ctx,
@@ -187,4 +188,25 @@ fn a_narrow_step_cannot_force_create_or_orphan_a_branch() {
         &json!({"command": "git checkout -B feat && echo x > src/a.rs"}),
     );
     assert_eq!(broad, Decision::Allow);
+}
+
+/// Only the option that names an output file is refused, in each spelling.
+#[test]
+fn git_output_file_option_is_read_by_its_name() {
+    denied(
+        &["plan", "review"],
+        &[
+            "git diff --output=tests/a.rs HEAD",
+            "git diff --output tests/a.rs HEAD",
+            "git diff --out=tests/a.rs HEAD",
+            "git log --outp=tests/a.rs -1",
+        ],
+    );
+    for command in [
+        "git diff --output-indicator-new=x HEAD",
+        "git diff --output-indicator-old=x --output-indicator-context=y HEAD",
+        "git log --oneline -3",
+    ] {
+        assert_eq!(run("review", command), Decision::Allow, "{command}");
+    }
 }

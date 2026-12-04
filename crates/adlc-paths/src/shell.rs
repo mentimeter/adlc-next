@@ -13043,7 +13043,17 @@ fn git(args: &[Word]) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     }
     if GIT_READ_ONLY.contains(&sub) {
-        if rest.iter().any(|a| a.text.starts_with("--output")) {
+        // `--output=<file>` writes a file, and a git that reads short forms reads
+        // `--out` the same way. A longer name, such as `--output-indicator-new`, is
+        // a display option.
+        if rest.iter().any(|a| {
+            a.text.strip_prefix("--").is_some_and(|long| {
+                spells_long_option(
+                    long.split_once('=').map_or(long, |(key, _)| key),
+                    &["output"],
+                )
+            })
+        }) {
             return Err(format!("git {sub} with an output file"));
         }
         // `git grep -O<program>` runs the program. Git reads the long name by any
