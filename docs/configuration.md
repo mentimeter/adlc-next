@@ -152,10 +152,20 @@ the screenshots as PNG files; the core compares the pixels and stores the files 
 - `preview` captures pages of a running preview. `masks` hides animated areas from the comparison.
 - A shot that differs between its own retakes is flaky. It gives a warning, not a failure.
 - When no capture applies, the run records that the check did not run, with the reason. It asks no person.
-- The core runs the command for the run base and for the change. It sets `ADLC_VISUAL_OUT`, the folder for the
-  `<shot>.png` files, and `ADLC_VISUAL_TARGETS`, the file with the stories or pages.
+- The core runs the command for the run base and for the change, once for each retake. It sets the variables in the
+  table below.
 - The pull request description links the images of each changed shot.
 - [Contract §11.2, "Visual-check pack"](contract.md#visual-check-pack) has the exact rules.
+
+The core sets these variables for each capture command. You do not set them.
+
+| Variable | Value | Default |
+|---|---|---|
+| `ADLC_VISUAL_SIDE` | `base` for the run base, `head` for the change. | Always set. |
+| `ADLC_VISUAL_RETAKE` | The retake number, from 1 to `retakes`. | Always set. |
+| `ADLC_VISUAL_URL` | The `preview.url` setting. | Not set for a `stories` capture, or when `preview.url` is not set. |
+| `ADLC_VISUAL_OUT` | An empty folder outside the checkout, for the `<shot>.png` files. | Always set. |
+| `ADLC_VISUAL_TARGETS` | A file with one story file or page on each line. | Always set. |
 
 ### Signals
 
@@ -214,6 +224,7 @@ the alias prefix in `models.virtualFamilies`. Each alias under it is then its ow
 | `publication.pushRunBranch` | When the core pushes the run branch after each `done`, so commits survive a lost container: `"cloud"` (the default) only in a Claude Code cloud session, `true` always, `false` never. The push is fast-forward only and never forced. See [the run branch at done](contract.md#the-run-branch-at-done). |
 | `planReview.team` | `true` opens each plan for team review before approval. |
 | `gate.mode` | `off`, `warn` or `enforce` for the pull request gate. It takes precedence over the `--mode` flag. |
+| `gate.allowExpress` | `true` lets the gate accept a plan that the express lane approved (`approval.express`), as an owner approval. The default is `false`. The gate reads it only from the run base or the organisation policy, so a pull request cannot turn it on. See [express approvals](contract.md#express-approvals). |
 | `gate.botAccounts` | Host logins, such as `dependabot[bot]`. The gate passes their dependency-only pull requests without a run. See [contract §10](contract.md#10-the-pull-request-gate). |
 | `policy` | The path of the organisation policy file, in this repository. |
 | `harnessOwned` | Path patterns that every step may write, such as `[".harness/notes/**"]`. Use it for a harness's own files and for agent notes. Add the folders to `.gitignore` too. See [agent notes](contract.md#agent-notes). |
@@ -239,6 +250,7 @@ each change.
 
 | Key | Values | Default | What it does |
 |---|---|---|---|
+| `worktree.mode` | `reuse`, `new`, `ask`, `off` | `reuse` | Where new work runs. `reuse` takes an idle worktree that `adlc-next` made, or makes one. `new` makes a new worktree for each run. `ask` asks each time. `off` works in the current folder. See [new work in a worktree](contract.md#new-work-in-a-worktree). |
 | `owner.away` | `off`, `5m`, `10m`, `30m`, `1h` | `off` | Takes a planning question's recommended answer after this wait. It never approves a plan. |
 | `pullRequest.hold` | `true`, `false` | `false` | Stops after the certificate, without opening a pull request. |
 | `pullRequest.draft` | `true`, `false` | `false` | Opens the pull request as a draft. |
@@ -247,7 +259,7 @@ each change.
 | `questions.level` | `default`, `close-calls`, `every-choice` | `default` | How many choices the planner asks you about. |
 | `notify.waiting` | `true`, `false` | `false` | Sends a notification when the run waits for you, and when it finishes. |
 | `planReview.team` | `true`, `false` | `false` | Opens the plan for team review before approval. |
-| `approval.express` | `true`, `false` | `false` | Lets the core approve eligible plans without a person. The gate accepts this only if the repository allows it. |
+| `approval.express` | `true`, `false` | `false` | Lets the core approve eligible plans without a person. The gate accepts this only if the repository sets `gate.allowExpress`. |
 | `humanGates.level` | `off`, `strict`, `standard`, `autonomous` | `off` | The level that your standing grant carries (`adlc-next grant --standing`). Without a standing grant, it loosens no gate. See [run grants](contract.md#run-grants). |
 
 Only you can turn on `owner.away`, in a terminal or through an exact confirmation prompt. An agent can only turn it
@@ -273,6 +285,11 @@ This table lists the common variables.
 | `GITHUB_API_URL` | The API URL for GitHub Enterprise. |
 | `GH_CONFIG_DIR` | The folder of your `gh` login, when a custom `XDG_CONFIG_HOME` hides it. |
 | `ADLC_NEXT_SETTINGS` | Another path for the personal settings file. |
+| `ADLC_NEXT_REPOS` | Another path for the repository list of the dashboard. An empty value turns the list off. The default is `$XDG_STATE_HOME/adlc/repos.json`, else `~/.local/state/adlc/repos.json`, and `%LOCALAPPDATA%\adlc\repos.json` on Windows. See [the dashboard repository list](contract.md#dashboard-repository-list). |
+| `ADLC_NEXT_NOTIFIER` | Optional. A program that shows your notifications, such as those of `notify.waiting`. The core runs it with the title and the text as two arguments, without a shell, and gives it five seconds. When the harness shows notifications itself, the core does not run it. The default is `osascript` on macOS, and no notification elsewhere. See [notifications](contract.md#notifications). |
+| `ADLC_NEXT_GRANT` | Optional. The absolute path of a signed [run grant](glossary.md) file, with its signature beside it as `<file>.sig`. `start` binds a valid grant to the new run. The default is no grant. See [run grants](contract.md#run-grants). |
+| `ADLC_NEXT_EVAL` | Optional. The absolute path of an eval config. It turns on eval mode: an unattended test run, in which the config answers the questions, the plan approval and the handovers. Unset or empty means off, the default. Only the process that starts the core can set it. See [eval mode](contract.md#turning-eval-mode-on). |
+| `ADLC_NEXT_HOOK_TIMEOUT_MS` | Optional. A shorter deadline, in milliseconds, for the core to answer a Claude Code hook. The default and the maximum is 45000. A larger value has no effect. See [hook.mjs](../adapters/claude-code/hook.mjs). |
 
 The pull request gate reads only `GITHUB_TOKEN`, not `GH_TOKEN`.
 
