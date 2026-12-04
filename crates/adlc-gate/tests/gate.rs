@@ -5331,7 +5331,24 @@ fn reopen_report(
     remote: impl Fn(u64, &str) -> Option<serde_json::Value>,
     host: &dyn HostVerifier,
 ) -> Report {
-    let gates = json!({"level":"strict","grantKeys":[public]});
+    reopen_report_until(approver, Some(public), rounds, items, remote, host, true)
+}
+
+/// [`reopen_report`], with a base that lists no grant key when `public` is `None`. When
+/// `certified` is false, the last round stops before its certificate.
+fn reopen_report_until(
+    approver: &str,
+    public: Option<&str>,
+    rounds: u64,
+    items: &[&str],
+    remote: impl Fn(u64, &str) -> Option<serde_json::Value>,
+    host: &dyn HostVerifier,
+    certified_last: bool,
+) -> Report {
+    let mut gates = json!({"level":"strict"});
+    if let Some(public) = public {
+        gates["grantKeys"] = json!([public]);
+    }
     let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":gates})
         .to_string();
     let mut f = Fixture::new(&config);
@@ -5365,6 +5382,9 @@ fn reopen_report(
         steps.push(FEEDBACK_ROUND_STEP);
         steps.extend_from_slice(&STEPS[1..]);
     }
+    if !certified_last {
+        assert_eq!(steps.pop(), Some("certificate"));
+    }
     reuse_object_reads(|| {
         f.chain_steps_by(&steps, true, approver, |index, st| {
             if st.predicate.step == "plan-approval" {
@@ -5384,6 +5404,22 @@ fn reopen_report(
         })
     });
     f.run(Mode::Enforce, host, &Secret::new(String::new()))
+}
+
+/// Section 10: an earlier certificate never covers the head of a later round. Until
+/// the round's own certificate exists, the check fails.
+#[test]
+fn a_feedback_round_without_its_own_certificate_fails_contract() {
+    let items = ["review-comment-61"];
+    let closed = reopen_report_until("person", None, 1, &items, |_, _| None, &RepoHost, true);
+    assert_eq!(closed.verdict, Verdict::Pass, "{}", closed.text);
+    let open = reopen_report_until("person", None, 1, &items, |_, _| None, &RepoHost, false);
+    assert_eq!(open.verdict, Verdict::Fail, "{}", open.text);
+    assert!(
+        open.text.contains("feedback round has no certificate"),
+        "{}",
+        open.text
+    );
 }
 
 #[test]
