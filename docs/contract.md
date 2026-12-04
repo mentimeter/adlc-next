@@ -12795,6 +12795,32 @@ one, also in front of a known runner or a plain call.
 A broad step keeps its rules. The `tool-before.start-up-*` vectors in
 [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
 
+#### Forced and orphan branches in narrow steps
+
+A **narrow step** has no `mayWrite` pattern that matches every path. A forced or orphan branch moves a ref or leaves
+the run's branch. So a narrow step denies a shell line with a git command that does one of these:
+
+| Subcommand | Options |
+|---|---|
+| `checkout` | `-B`, alone or in a group of short options such as `-qB`, and `--orphan` |
+| `switch` | `-C`, alone or in a group of short options, `--force-create` and `--orphan` |
+
+- A long option counts by any unique prefix of its name, as git reads it, such as `--orp` or `--force-c`.
+- The subcommand is the first word after git's global options, as the git path rules read them. The value of a global
+  option, such as the folder after `-C`, is never the subcommand. So `git -C switch checkout -B main` is a `checkout`
+  with `-B`.
+- If the global options cannot be read, every `checkout` or `switch` word of the command counts as a possible
+  subcommand.
+- Options after `--` do not count.
+- The check reads every command of the line. A line that the reader cannot split is left to the path rules.
+- The check runs after the other rules, so an earlier denial keeps its reason.
+- The denial names the step. The next action asks the agent to create a new branch with `git checkout -b`, or to
+  stay on the branch of the run.
+
+A step with a `mayWrite` pattern that matches every path keeps its rules, also when it has frozen files. The
+`tool-before.forced-branch-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin
+this rule.
+
 #### Listed commands in review steps
 
 In `review` and `second-opinion`, a shell call may also run a listed command. The list holds:

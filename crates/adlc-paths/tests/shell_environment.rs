@@ -154,40 +154,95 @@ fn a_frozen_write_beside_these_forms_is_still_denied_in_a_broad_step() {
     }
 }
 
-/// A step that cannot write the whole worktree may not move or orphan a branch.
+const FORCED_BRANCH: &str = "may not force-create a branch or make an orphan branch";
+
+/// A step that cannot write the whole worktree may not move or orphan a branch. The
+/// path rules deny `git switch` first, so the denial for `git checkout` is read by its
+/// reason, and the `git switch` forms are read by the rule's own function.
 #[test]
 fn a_narrow_step_cannot_force_create_or_orphan_a_branch() {
-    denied(
-        &["plan", "review", "build"],
-        &[
+    for step in ["plan", "review", "build"] {
+        for command in [
             "git checkout -B main",
             "git checkout -qB main",
             "git checkout --orphan x",
             "git checkout --orp x",
-            "git switch -C main",
-            "git switch --force-create main",
-            "git switch --force-c main",
-            "git switch --orphan x",
             "git -C . checkout -B main",
-        ],
-    );
+            "git -C switch checkout -B main",
+            "git -C switch checkout --orphan x",
+            "git -C checkout -C switch checkout -B main",
+            "git --no-pager -C switch checkout -B main",
+        ] {
+            match run(step, command) {
+                Decision::Deny { reason, .. } => {
+                    assert!(
+                        reason.contains(FORCED_BRANCH),
+                        "{step}: {command}: {reason}"
+                    )
+                }
+                other => panic!("{step}: {command}: {other:?}"),
+            }
+        }
+    }
+    for command in [
+        "git checkout -B main",
+        "git checkout --orphan x",
+        "git switch -C main",
+        "git switch -qC main",
+        "git switch --force-create main",
+        "git switch --force-c main",
+        "git switch --orphan x",
+        "git switch --orp x",
+        "git -C checkout switch -C main",
+        "git -C switch checkout -B main",
+        "git -C . -C switch checkout -B main",
+        "git -P -C checkout switch --orphan x",
+        "echo x && git -C switch checkout -B main",
+        "FOO=1 git -C switch checkout -B main",
+    ] {
+        assert!(
+            adlc_paths::shell::moves_or_orphans_branch(command),
+            "{command} was not read as a forced or orphan branch"
+        );
+    }
+    for command in [
+        "git checkout -b feature",
+        "git switch -c feature",
+        "git switch main",
+        "git -C switch checkout -b feature",
+        "git -C checkout switch main",
+        "git -C switch log -B",
+        "git checkout main -- -B",
+    ] {
+        assert!(
+            !adlc_paths::shell::moves_or_orphans_branch(command),
+            "{command} was read as a forced or orphan branch"
+        );
+    }
     assert_eq!(run("build", "git checkout -b feature"), Decision::Allow);
-    // A step that may write the whole worktree keeps its rules.
-    let ctx = StepContext {
-        harness: "opencode".into(),
-        root: "/work/repo".into(),
-        step: "build".into(),
-        may_write: vec!["**".into()],
-        frozen: vec!["tests/**".into()],
-        harness_owned: vec![],
-        scratchpad: None,
-    };
-    let broad = decide(
-        &ctx,
-        "bash",
-        &json!({"command": "git checkout -B feat && echo x > src/a.rs"}),
+    assert_eq!(
+        run("build", "git -C switch checkout -b feature"),
+        Decision::Allow
     );
-    assert_eq!(broad, Decision::Allow);
+    // A step that may write the whole worktree keeps its rules, in each spelling of a
+    // write list that matches every path.
+    for may_write in ["**", "**/*", "**/**"] {
+        let ctx = StepContext {
+            harness: "opencode".into(),
+            root: "/work/repo".into(),
+            step: "build".into(),
+            may_write: vec![may_write.into()],
+            frozen: vec!["tests/**".into()],
+            harness_owned: vec![],
+            scratchpad: None,
+        };
+        let broad = decide(
+            &ctx,
+            "bash",
+            &json!({"command": "git checkout -B feat && echo x > src/a.rs"}),
+        );
+        assert_eq!(broad, Decision::Allow, "{may_write}");
+    }
 }
 
 /// Only the option that names an output file is refused, in each spelling.

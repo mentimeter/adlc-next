@@ -520,11 +520,12 @@ fn decide_line(
     {
         return denial;
     }
-    // A forced or orphan branch moves a ref or leaves the run's branch. Only a step
-    // that may write the whole worktree may do that. An earlier denial keeps its reason.
+    // A forced or orphan branch moves a ref or leaves the run's branch. Only a broad
+    // step may do that. An earlier denial keeps its reason (contract section 8,
+    // "Forced and orphan branches in narrow steps").
     if decision == Decision::Allow
         && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-        && !ctx.may_write.iter().any(|pattern| pattern == "**")
+        && is_narrow(&ctx.may_write)
         && args
             .get("command")
             .and_then(Value::as_str)

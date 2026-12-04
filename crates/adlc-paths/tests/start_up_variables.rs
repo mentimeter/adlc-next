@@ -127,32 +127,82 @@ fn interpreter_and_runner_option_variables_are_refused() {
     ]);
 }
 
-/// Other spellings that set the variable for a later command count too.
+/// Other spellings that set the variable for a later command count too. Some lines are
+/// also denied by an earlier rule, so the test reads the variable that this rule finds
+/// as well as the decision.
 #[test]
 fn other_spellings_are_refused() {
     let ctx = context("build", &["src/**"], &["tests/**"]);
-    for command in [
-        "LD_PRELOAD=src/e.so node src/run.js",
-        "NODE_OPTIONS=--require=./src/x.js node tests/run.js",
-        "PYTHONPATH=src pytest",
-        "RUST_BACKTRACE=1 LD_PRELOAD=src/e.so cargo test",
-        "LD_PRELOAD='src/e.so' cargo test",
-        "LD_PRELOAD+=:src/e.so cargo test",
-        "ld_preload=src/e.so cargo test",
-        "LD_PRELOAD=src/e.so; cargo test",
-        "cargo build && LD_PRELOAD=src/e.so cargo test",
-        "env LD_PRELOAD=src/e.so cargo test",
-        "env 'LD_PRELOAD=src/e.so' cargo test",
-        "/usr/bin/env NODE_OPTIONS=--require=./src/x.js npm test",
-        "export NODE_OPTIONS=--require=./src/x.js; npm test",
-        "export LD_PRELOAD; cargo test",
-        "x=$(LD_PRELOAD=src/e.so cargo test)",
-        "cd src && LD_PRELOAD=e.so cargo test",
+    for (command, name) in [
+        ("LD_PRELOAD=src/e.so node src/run.js", "LD_PRELOAD"),
+        (
+            "NODE_OPTIONS=--require=./src/x.js node tests/run.js",
+            "NODE_OPTIONS",
+        ),
+        ("PYTHONPATH=src pytest", "PYTHONPATH"),
+        (
+            "RUST_BACKTRACE=1 LD_PRELOAD=src/e.so cargo test",
+            "LD_PRELOAD",
+        ),
+        ("LD_PRELOAD='src/e.so' cargo test", "LD_PRELOAD"),
+        ("LD_PRELOAD+=:src/e.so cargo test", "LD_PRELOAD"),
+        ("ld_preload=src/e.so cargo test", "ld_preload"),
+        ("LD_PRELOAD=src/e.so; cargo test", "LD_PRELOAD"),
+        (
+            "cargo build && LD_PRELOAD=src/e.so cargo test",
+            "LD_PRELOAD",
+        ),
+        ("env LD_PRELOAD=src/e.so cargo test", "LD_PRELOAD"),
+        ("env 'LD_PRELOAD=src/e.so' cargo test", "LD_PRELOAD"),
+        (
+            "/usr/bin/env NODE_OPTIONS=--require=./src/x.js npm test",
+            "NODE_OPTIONS",
+        ),
+        (
+            "export NODE_OPTIONS=--require=./src/x.js; npm test",
+            "NODE_OPTIONS",
+        ),
+        ("export LD_PRELOAD; cargo test", "LD_PRELOAD"),
+        ("x=$(LD_PRELOAD=src/e.so cargo test)", "LD_PRELOAD"),
+        ("cd src && LD_PRELOAD=e.so cargo test", "LD_PRELOAD"),
     ] {
         assert!(
             matches!(run(&ctx, command), Decision::Deny { .. }),
             "{command} was allowed"
         );
+        assert_eq!(
+            adlc_paths::shell::start_up_assignment(command).map(|(found, _)| found),
+            Some(name.to_string()),
+            "{command}"
+        );
+    }
+}
+
+/// A line that only this rule refuses names the variable in its reason.
+#[test]
+fn spellings_that_only_this_rule_refuses_name_the_variable() {
+    let ctx = context("build", &["src/**"], &["tests/**"]);
+    for (command, name) in [
+        (
+            "RUST_BACKTRACE=1 LD_PRELOAD=src/e.so cargo test",
+            "LD_PRELOAD",
+        ),
+        ("LD_PRELOAD+=:src/e.so cargo test", "LD_PRELOAD"),
+        ("ld_preload=src/e.so cargo test", "ld_preload"),
+        (
+            "cargo build && LD_PRELOAD=src/e.so cargo test",
+            "LD_PRELOAD",
+        ),
+        ("cd src && LD_PRELOAD=e.so cargo test", "LD_PRELOAD"),
+        ("PYTHONPATH=src pytest", "PYTHONPATH"),
+    ] {
+        match run(&ctx, command) {
+            Decision::Deny { reason, .. } => assert!(
+                reason.starts_with(&format!("`{name}` is ")) && reason.contains("is not broad"),
+                "{command}: {reason}"
+            ),
+            other => panic!("{command}: {other:?}"),
+        }
     }
 }
 

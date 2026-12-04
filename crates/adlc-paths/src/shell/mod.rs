@@ -3666,46 +3666,55 @@ pub(crate) fn printf_format_stores_a_count(format: &str) -> bool {
 
 /// Whether a command force-creates a branch or makes an orphan branch: `git checkout`
 /// with `-B` or `--orphan`, or `git switch` with `-C`, `--force-create` or `--orphan`.
-/// Git reads a long option by any unique prefix of its name. A command that this
-/// reader cannot split is not judged here; the path rules read it.
+/// Git reads a long option by any unique prefix of its name. The subcommand is the
+/// first word after the global options, as the git path rules read them, so the
+/// value of a global option such as `-C` is never taken for the subcommand. When the
+/// global options cannot be read, every `checkout` or `switch` word counts as a
+/// possible subcommand. A command that this reader cannot split is not judged here;
+/// the path rules read it.
 pub fn moves_or_orphans_branch(command: &str) -> bool {
     let Ok(commands) = tokenise(command).and_then(split_commands) else {
         return false;
     };
     commands.iter().any(|cmd| {
         let words = skip_assignments(&cmd.words);
-        let Some((program, args)) = words.split_first() else {
-            return false;
-        };
-        if program_name(program) != Ok("git") {
+        if words
+            .first()
+            .is_none_or(|program| program_name(program) != Ok("git"))
+        {
             return false;
         }
-        let Some(at) = args
-            .iter()
-            .position(|word| matches!(word.text.as_str(), "checkout" | "switch"))
-        else {
-            return false;
-        };
-        let force = if args[at].text == "checkout" {
-            'B'
-        } else {
-            'C'
-        };
-        args[at + 1..]
-            .iter()
-            .take_while(|word| word.text != "--")
-            .any(|word| {
-                let text = word.text.as_str();
-                match text.strip_prefix("--") {
-                    Some(long) => {
-                        let key = long.split_once('=').map_or(long, |(key, _)| key);
-                        (key.starts_with("or") && "orphan".starts_with(key))
-                            || (key.starts_with("force-") && "force-create".starts_with(key))
-                    }
-                    None => text.starts_with('-') && text.contains(force),
-                }
-            })
+        match git_global_options(words, &vec![None], None, false, false) {
+            Ok((parsed, _, _)) => forces_branch(&parsed[1..]),
+            Err(_) => (1..words.len()).any(|at| forces_branch(&words[at..])),
+        }
     })
+}
+
+/// Whether `words`, from the git subcommand on, force-create a branch or make an
+/// orphan branch.
+fn forces_branch(words: &[Word]) -> bool {
+    let Some((subcommand, args)) = words.split_first() else {
+        return false;
+    };
+    let force = match subcommand.text.as_str() {
+        "checkout" => 'B',
+        "switch" => 'C',
+        _ => return false,
+    };
+    args.iter()
+        .take_while(|word| word.text != "--")
+        .any(|word| {
+            let text = word.text.as_str();
+            match text.strip_prefix("--") {
+                Some(long) => {
+                    let key = long.split_once('=').map_or(long, |(key, _)| key);
+                    (key.starts_with("or") && "orphan".starts_with(key))
+                        || (key.starts_with("force-") && "force-create".starts_with(key))
+                }
+                None => text.starts_with('-') && text.contains(force),
+            }
+        })
 }
 
 /// Whether a redirect target is one of the paths that bash opens as a network
