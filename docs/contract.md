@@ -11279,8 +11279,9 @@ checks the record before it reads a grant or an eval config:
 - Each of `ADLC_NEXT_GRANT` and `ADLC_NEXT_EVAL` that is set must have the digest that the record holds.
 - A missing, unreadable or invalid record holds no grant and no eval mode. No Git repository holds no record.
 - Each route variable must be set as the record holds it, or be unset when the record does not hold it. A missing
-  record, or a record without `routes` from an older core, allows only unset route variables. The home folder is
-  always set, so it counts only against a record that holds `routes`. An unreadable or invalid record refuses when
+  record, or a record without `routes` from an older core, allows only unset route variables. The home folder,
+  `curl-program`, `XDG_CONFIG_HOME` and the proxy and CA variables are often held for other reasons, so they count
+  only against a record that holds `routes`. An unreadable or invalid record refuses when
   a route variable is set.
 - A failed check prints a `launch-environment` refusal for the owner and exits 2. No verb runs.
 
@@ -11332,11 +11333,15 @@ reviewer with "no findings". So the core pins them.
 | Variable | What it selects | Held as |
 |---|---|---|
 | `ADLC_CURL` | The curl program for the gateway, the judge endpoint and the advisory database. | SHA-256 |
+| `curl-program` | Not a variable: the curl program that the core runs. See the list below the table. | SHA-256 of the path and the file |
+| `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, each also in lower case | The proxy that curl sends packets and keys through. | SHA-256 |
+| `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR` | The certificates that curl trusts. | SHA-256 |
 | `ADLC_AI_GATEWAY_URL` | The gateway base URL. | SHA-256 |
 | `AI_GATEWAY_API_KEY` | The gateway key. Without it, review takes the harness route. | Presence |
 | `ADLC_JUDGE_URL`, `ADLC_JUDGE_MODEL` | The judge endpoint and its model. | SHA-256 |
 | `ADLC_JUDGE_API_KEY` | The judge endpoint key. | Presence |
 | `ADLC_NEXT_GH`, `GH_HOST`, `GH_CONFIG_DIR`, `GITHUB_API_URL` | The `gh` program, its host and login, and the GitHub API. | SHA-256 |
+| `XDG_CONFIG_HOME` | The `gh` login when `GH_CONFIG_DIR` is unset: `gh` reads `$XDG_CONFIG_HOME/gh`. | SHA-256 |
 | `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN` | GitHub tokens. | Presence |
 | `ADLC_NEXT_STEP_TABLE`, `ADLC_NEXT_SETTINGS`, `ADLC_NEXT_REPOS` | The step table, the personal settings file and the repository list. | SHA-256 |
 | `HOME`, or `USERPROFILE` on Windows | The home folder, which holds the personal settings file when `ADLC_NEXT_SETTINGS` is unset. | SHA-256 |
@@ -11347,6 +11352,20 @@ The core holds a set variable as the SHA-256 of its value, or as `true` for a se
 An unset or empty variable is left out, so a variable that was unset at start must stay unset. The home folder is
 pinned but is not a launch variable: the startup-file guard of "The launch environment under Claude Code" does not
 read it, because shell files name it for many reasons.
+
+The core never starts curl by a bare name, because the agent's shell can change the program search path. The
+`curl-program` entry pins the program that the core starts:
+
+- The core resolves curl to an absolute path. A set `ADLC_CURL` with a folder part is made absolute. A bare name, or
+  `curl` when `ADLC_CURL` is unset, is the first executable file of that name in an absolute folder of `PATH`. A
+  relative folder of `PATH` is skipped.
+- The entry holds the SHA-256 of the path and of the file's bytes. It also holds them for `curl` on `PATH` when
+  `ADLC_CURL` is set, because GitHub API calls take curl from `PATH`. A program that is not found has a digest of its
+  own.
+- The core starts curl by that path. So a program placed earlier on the search path, a changed file or a new
+  `ADLC_CURL` changes the entry.
+- The entry is always held. A pin or a session-start record without it comes from an older core. For such a pin or
+  record, the core does not check `curl-program`, `XDG_CONFIG_HOME` or the proxy and CA variables.
 
 - Under Claude Code, the session-start record holds the launch environment's route variables ("The launch environment
   under Claude Code").
@@ -11364,9 +11383,12 @@ Review and `second-opinion` choose their model route from the run's pinned route
 
 - The gateway route is used only when the pin holds `AI_GATEWAY_API_KEY`. Otherwise review takes the harness route,
   and a key or gateway base set after start is ignored.
-- With a pinned key, `ADLC_CURL`, `ADLC_AI_GATEWAY_URL` and the presence of `AI_GATEWAY_API_KEY` must match the pin.
-  A gateway base that was unset at start means the default base. Any other value refuses `route-changed` for the
-  owner, also when the value was added after start.
+- With a pinned key, `ADLC_CURL`, `curl-program`, the proxy and CA variables, `ADLC_AI_GATEWAY_URL` and the
+  presence of `AI_GATEWAY_API_KEY` must match the pin. A gateway base that was unset at start means the default base.
+  Any other value refuses `route-changed` for the owner, also when the value was added after start.
+- With a pinned key, a gateway that cannot be built refuses `route-unusable` for the owner. Examples are a base that
+  is not HTTPS and a malformed key. The refusal names the cause. Review never moves to the harness route while the
+  pin holds the key. A run that may take its route from the process refuses the same way when a key is set.
 - A run without pinned routes refuses `route-unpinned` for the owner. The refusal says that the run was started before
   routes were pinned. Its next action asks the person to stop the run and start a new one. An eval run takes its route from the process, which `eval.json` pins (§7.4). A test build does
   so too when it pins no routes.

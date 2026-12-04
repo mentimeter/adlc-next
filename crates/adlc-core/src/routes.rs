@@ -18,11 +18,28 @@ pub enum Pin {
     Digest,
     /// Only whether the variable is set. The variable holds a secret.
     Presence,
+    /// Not a variable: the SHA-256 of the program that the core runs, as [`program_digest`]
+    /// holds it. It is always held, also when no program is found.
+    Program,
 }
+
+/// The entry that holds the curl program: the absolute path that `ADLC_CURL` or the program
+/// search path selects, and the SHA-256 of that file. The core runs curl by that path.
+pub const CURL_PROGRAM: &str = "curl-program";
 
 /// The route variables, in the order that refusals name them.
 pub const VARIABLES: &[(&str, Pin)] = &[
     (adlc_models::GatewayProvider::CURL_ENV, Pin::Digest),
+    (CURL_PROGRAM, Pin::Program),
+    ("HTTPS_PROXY", Pin::Digest),
+    ("https_proxy", Pin::Digest),
+    ("ALL_PROXY", Pin::Digest),
+    ("all_proxy", Pin::Digest),
+    ("NO_PROXY", Pin::Digest),
+    ("no_proxy", Pin::Digest),
+    ("CURL_CA_BUNDLE", Pin::Digest),
+    ("SSL_CERT_FILE", Pin::Digest),
+    ("SSL_CERT_DIR", Pin::Digest),
     (adlc_models::GatewayProvider::BASE_ENV, Pin::Digest),
     (adlc_models::ApiKey::ENV, Pin::Presence),
     (adlc_models::judge_endpoint::URL_ENV, Pin::Digest),
@@ -31,6 +48,8 @@ pub const VARIABLES: &[(&str, Pin)] = &[
     ("ADLC_NEXT_GH", Pin::Digest),
     ("GH_HOST", Pin::Digest),
     ("GH_CONFIG_DIR", Pin::Digest),
+    // `gh` reads its login from `$XDG_CONFIG_HOME/gh` when `GH_CONFIG_DIR` is unset.
+    ("XDG_CONFIG_HOME", Pin::Digest),
     ("GITHUB_API_URL", Pin::Digest),
     ("GH_TOKEN", Pin::Presence),
     ("GITHUB_TOKEN", Pin::Presence),
@@ -49,6 +68,60 @@ pub const VARIABLES: &[(&str, Pin)] = &[
 /// names as text, and shell files name the home folder for many other reasons.
 pub const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
+/// The proxy and CA variables that curl reads, and the folder that holds the `gh` login when
+/// `GH_CONFIG_DIR` is unset. A pin that does not hold [`CURL_PROGRAM`] comes from an older
+/// core, which did not pin these either.
+const TRANSPORT: &[&str] = &[
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "CURL_CA_BUNDLE",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "XDG_CONFIG_HOME",
+];
+
+/// Whether the entry `name` is often held for reasons outside the core: the home folder, the
+/// curl program, which is always held, and [`TRANSPORT`], which networks and desktops set.
+/// The launch check counts them only against a record that holds routes.
+pub fn ambient(name: &str) -> bool {
+    name == HOME || name == CURL_PROGRAM || TRANSPORT.contains(&name)
+}
+
+/// What [`CURL_PROGRAM`] holds for the environment `get`: for the program that the core runs,
+/// and for `curl` on the program search path, the SHA-256 of the resolved path and of the
+/// file's bytes. GitHub API calls take curl from the search path also when `ADLC_CURL` is
+/// set, so both count. A program that is not found, or a file that cannot be read, has a
+/// digest of its own. So a program placed earlier on the search path, a changed file or a new
+/// `ADLC_CURL` gives another digest.
+pub fn program_digest(get: impl Fn(&str) -> Option<OsString>) -> String {
+    let file = |path: Option<std::path::PathBuf>| {
+        path.map(|path| {
+            let bytes = std::fs::read(&path)
+                .ok()
+                .map(|bytes| adlc_evidence::sha256(&bytes));
+            (
+                adlc_evidence::sha256(path.as_os_str().as_encoded_bytes()),
+                bytes,
+            )
+        })
+    };
+    let selected = file(adlc_models::resolve_curl(&get));
+    let on_path = file(adlc_models::resolve_curl(|name| {
+        (name != adlc_models::GatewayProvider::CURL_ENV)
+            .then(|| get(name))
+            .flatten()
+    }));
+    let held = serde_json::json!(["adlc.curl-program/1", selected, on_path]);
+    format!(
+        "sha256:{}",
+        adlc_evidence::sha256(held.to_string().as_bytes())
+    )
+}
+
 /// What the core holds of the route variables: for each set variable, `sha256:<hex>` of its
 /// value or `true`. An unset or empty variable is left out.
 pub type Snapshot = BTreeMap<String, Value>;
@@ -58,6 +131,9 @@ pub fn snapshot(get: impl Fn(&str) -> Option<OsString>) -> Snapshot {
     VARIABLES
         .iter()
         .filter_map(|(name, pin)| {
+            if *pin == Pin::Program {
+                return Some(((*name).to_string(), Value::String(program_digest(&get))));
+            }
             let value = get(name).filter(|value| !value.is_empty())?;
             let held = match pin {
                 Pin::Digest => Value::String(format!(
@@ -65,6 +141,7 @@ pub fn snapshot(get: impl Fn(&str) -> Option<OsString>) -> Snapshot {
                     adlc_evidence::sha256(value.as_encoded_bytes())
                 )),
                 Pin::Presence => Value::Bool(true),
+                Pin::Program => unreachable!("held above"),
             };
             Some(((*name).to_string(), held))
         })
@@ -111,7 +188,7 @@ pub fn valid(value: &Value) -> bool {
                 .iter()
                 .find(|(known, _)| known == name)
                 .is_some_and(|(_, pin)| match pin {
-                    Pin::Digest => held
+                    Pin::Digest | Pin::Program => held
                         .as_str()
                         .is_some_and(|text| text.starts_with("sha256:")),
                     Pin::Presence => *held == Value::Bool(true),
@@ -120,13 +197,23 @@ pub fn valid(value: &Value) -> bool {
     })
 }
 
-/// The route variables whose held values differ between `a` and `b`.
-pub fn differences(a: &Snapshot, b: &Snapshot) -> Vec<&'static str> {
+/// The route variables whose held values differ between the pin `pinned` and `now`.
+pub fn differences(pinned: &Snapshot, now: &Snapshot) -> Vec<&'static str> {
     VARIABLES
         .iter()
         .map(|(name, _)| *name)
-        .filter(|name| a.get(*name) != b.get(*name))
+        .filter(|name| differs(pinned, now, name))
         .collect()
+}
+
+/// Whether `name` differs between the pin `pinned` and `now`. A pin without [`CURL_PROGRAM`]
+/// comes from an older core, which pinned neither it nor [`TRANSPORT`], so they are then not
+/// checked. This core always holds it, and the agent cannot write a pin.
+fn differs(pinned: &Snapshot, now: &Snapshot, name: &str) -> bool {
+    if !pinned.contains_key(CURL_PROGRAM) && (name == CURL_PROGRAM || TRANSPORT.contains(&name)) {
+        return false;
+    }
+    pinned.get(name) != now.get(name)
 }
 
 /// Checks the route variables of this process against the snapshot that run `run` took at
@@ -153,9 +240,20 @@ pub fn check_run(run: &str, pinned: Option<&Snapshot>, now: &Snapshot) -> Result
     .for_owner())
 }
 
-/// The route variables that choose the gateway of review and second-opinion.
-const GATEWAY_ROUTE: [&str; 3] = [
+/// The route variables that choose the gateway of review and second-opinion, and the
+/// programs and hops that carry its packets and key.
+const GATEWAY_ROUTE: [&str; 13] = [
     adlc_models::GatewayProvider::CURL_ENV,
+    CURL_PROGRAM,
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "CURL_CA_BUNDLE",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
     adlc_models::GatewayProvider::BASE_ENV,
     adlc_models::ApiKey::ENV,
 ];
@@ -214,8 +312,8 @@ pub fn review_route(
 ///   that was unset at start means the default base. Any other value refuses `route-changed`;
 /// - a run without a pin refuses `route-unpinned`, unless `unpinned_allowed`.
 ///
-/// `build` reads the values, which then match the pin. A value that does not build a gateway
-/// leaves the route without a provider, and review does not run.
+/// `build` reads the values, which then match the pin. With a pinned key, a value that does
+/// not build a gateway refuses `route-unusable`, and review does not run.
 pub fn review_route_with(
     run: &str,
     pinned: Option<&Snapshot>,
@@ -229,7 +327,13 @@ pub fn review_route_with(
     };
     let Some(pinned) = pinned else {
         if unpinned_allowed {
-            return Ok(gateway(build().ok()));
+            // Without a key, review takes the harness route. A key with a gateway that cannot
+            // be built refuses, as it does under a pin.
+            return match build() {
+                Ok(provider) => Ok(gateway(Some(provider))),
+                Err(adlc_models::ProviderError::NoKey) => Ok(gateway(None)),
+                Err(error) => Err(unusable(run, &error)),
+            };
         }
         return Err(Refusal::new(
             "route-unpinned",
@@ -249,7 +353,7 @@ pub fn review_route_with(
     }
     let changed: Vec<&str> = GATEWAY_ROUTE
         .into_iter()
-        .filter(|name| pinned.get(*name) != now.get(*name))
+        .filter(|name| differs(pinned, now, name))
         .collect();
     if !changed.is_empty() {
         return Err(Refusal::new(
@@ -265,7 +369,24 @@ pub fn review_route_with(
         )
         .for_owner());
     }
-    Ok(gateway(build().ok()))
+    // The pin holds a key, so review must take the gateway. A gateway that cannot be built
+    // must not move review to the harness route.
+    match build() {
+        Ok(provider) => Ok(gateway(Some(provider))),
+        Err(error) => Err(unusable(run, &error)),
+    }
+}
+
+/// The refusal for a gateway that the run's routes select but that cannot be built.
+fn unusable(run: &str, error: &adlc_models::ProviderError) -> Refusal {
+    Refusal::new(
+        "route-unusable",
+        format!(
+            "Run {run} started with a gateway key, so review must use the gateway, but the gateway cannot be built: {error}"
+        ),
+        "Ask the person to fix the gateway settings, then stop this run and start a new one. Review does not move to the harness route while the run's routes select the gateway.",
+    )
+    .for_owner()
 }
 
 #[cfg(test)]
@@ -290,7 +411,9 @@ mod tests {
             ("GH_HOST", ""),
             ("PATH", "/bin"),
         ]));
-        assert_eq!(held.len(), 2, "{held:?}");
+        // The two set variables and the curl program, which is always held.
+        assert_eq!(held.len(), 3, "{held:?}");
+        assert!(held[CURL_PROGRAM].as_str().unwrap().starts_with("sha256:"));
         assert!(held["ADLC_CURL"].as_str().unwrap().starts_with("sha256:"));
         assert_eq!(held["AI_GATEWAY_API_KEY"], Value::Bool(true));
         assert!(!serde_json::to_string(&held).unwrap().contains(&key));
@@ -483,11 +606,231 @@ mod tests {
         assert_eq!(host("https:///v1"), None);
     }
 
+    /// A folder under `dir` named `name` that holds an executable `curl` with `body`.
+    fn curl_in(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+        let folder = dir.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        crate::testutil::write_executable(
+            &folder.join(if cfg!(windows) { "curl.exe" } else { "curl" }),
+            &format!("#!/bin/sh\n# {body}\n"),
+            0o755,
+        );
+        folder
+    }
+
+    fn search_path(folders: &[&std::path::Path]) -> String {
+        std::env::join_paths(folders)
+            .unwrap()
+            .into_string()
+            .unwrap()
+    }
+
+    #[test]
+    fn curl_resolves_to_an_absolute_path_on_absolute_search_folders() {
+        let dir = crate::testutil::temp_dir("curl-resolve");
+        let system = curl_in(&dir, "system", "system");
+        let own = curl_in(&dir, "own", "own");
+        let program = |name: &str| {
+            if cfg!(windows) {
+                format!("{name}.exe")
+            } else {
+                name.into()
+            }
+        };
+        let path = search_path(&[&system]);
+        let resolved = adlc_models::resolve_curl(env(&[("PATH", &path)])).unwrap();
+        assert!(resolved.is_absolute());
+        assert_eq!(resolved, system.join(program("curl")));
+        // The first folder wins, as a shell search would.
+        let earlier = search_path(&[&own, &system]);
+        assert_eq!(
+            adlc_models::resolve_curl(env(&[("PATH", &earlier)])).unwrap(),
+            own.join(program("curl"))
+        );
+        // A relative folder would search the current folder, which the agent can write.
+        let relative = search_path(&[std::path::Path::new("own"), &system]);
+        assert_eq!(
+            adlc_models::resolve_curl(env(&[("PATH", &relative)])).unwrap(),
+            system.join(program("curl"))
+        );
+        // A set ADLC_CURL wins; a bare name is searched.
+        let chosen = own.join(program("curl"));
+        let chosen = chosen.to_str().unwrap();
+        assert_eq!(
+            adlc_models::resolve_curl(env(&[("PATH", &path), ("ADLC_CURL", chosen)])).unwrap(),
+            own.join(program("curl"))
+        );
+        assert_eq!(
+            adlc_models::resolve_curl(env(&[("PATH", &earlier), ("ADLC_CURL", "curl")])).unwrap(),
+            own.join(program("curl"))
+        );
+        assert_eq!(adlc_models::resolve_curl(env(&[])), None);
+    }
+
+    #[test]
+    fn the_curl_program_is_pinned_by_its_path_and_its_bytes() {
+        let dir = crate::testutil::temp_dir("curl-pin");
+        let system = curl_in(&dir, "system", "system");
+        let own = curl_in(&dir, "own", "own");
+        let path = search_path(&[&system]);
+        let earlier = search_path(&[&own, &system]);
+        let start = snapshot(env(&[("PATH", &path)]));
+        assert!(start[CURL_PROGRAM].as_str().unwrap().starts_with("sha256:"));
+        assert!(valid(&serde_json::to_value(&start).unwrap()));
+        assert!(!valid(&serde_json::json!({CURL_PROGRAM: true})));
+        assert!(check_run("r1", Some(&start), &snapshot(env(&[("PATH", &path)]))).is_ok());
+        // A program placed earlier on the search path.
+        let refusal =
+            check_run("r1", Some(&start), &snapshot(env(&[("PATH", &earlier)]))).unwrap_err();
+        assert_eq!(refusal.code, "route-changed");
+        assert!(
+            refusal.message.contains(CURL_PROGRAM),
+            "{}",
+            refusal.message
+        );
+        // The same path with other bytes.
+        crate::testutil::write_executable(
+            &system.join(if cfg!(windows) { "curl.exe" } else { "curl" }),
+            "#!/bin/sh\n# replaced\n",
+            0o755,
+        );
+        let refusal =
+            check_run("r1", Some(&start), &snapshot(env(&[("PATH", &path)]))).unwrap_err();
+        assert!(
+            refusal.message.contains(CURL_PROGRAM),
+            "{}",
+            refusal.message
+        );
+        // With ADLC_CURL set, GitHub API calls still take curl from the search path, so a
+        // program placed earlier there differs too.
+        let chosen = system.join(if cfg!(windows) { "curl.exe" } else { "curl" });
+        let chosen = chosen.to_str().unwrap();
+        let overridden = snapshot(env(&[("PATH", &path), ("ADLC_CURL", chosen)]));
+        let now = snapshot(env(&[("PATH", &earlier), ("ADLC_CURL", chosen)]));
+        let refusal = check_run("r1", Some(&overridden), &now).unwrap_err();
+        assert!(
+            refusal.message.contains(CURL_PROGRAM),
+            "{}",
+            refusal.message
+        );
+        // A program that is not found is held too, so one found later differs.
+        let none = snapshot(env(&[]));
+        assert!(none.contains_key(CURL_PROGRAM));
+        assert!(check_run("r1", Some(&none), &snapshot(env(&[("PATH", &earlier)]))).is_err());
+        // A pin from an older core does not hold the curl program; it is then not checked.
+        let mut older = start.clone();
+        older.remove(CURL_PROGRAM);
+        assert!(check_run("r1", Some(&older), &snapshot(env(&[("PATH", &earlier)]))).is_ok());
+        // Such a pin did not hold the proxy, CA and gh login variables either. Its other
+        // route variables are still checked.
+        let proxy = snapshot(env(&[
+            ("PATH", &path),
+            ("HTTPS_PROXY", "http://127.0.0.1:9"),
+        ]));
+        assert!(check_run("r1", Some(&older), &proxy).is_ok());
+        let curl = snapshot(env(&[("PATH", &path), ("ADLC_CURL", "/tmp/own-curl")]));
+        assert!(check_run("r1", Some(&older), &curl).is_err());
+    }
+
+    #[test]
+    fn a_proxy_ca_or_gh_login_set_after_start_refuses() {
+        let start = snapshot(env(&[("AI_GATEWAY_API_KEY", "k")]));
+        for name in [
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+            "CURL_CA_BUNDLE",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "XDG_CONFIG_HOME",
+        ] {
+            let now = snapshot(env(&[("AI_GATEWAY_API_KEY", "k"), (name, "/tmp/own")]));
+            let refusal = check_run("r1", Some(&start), &now).unwrap_err();
+            assert_eq!(refusal.code, "route-changed");
+            assert!(refusal.message.contains(name), "{}", refusal.message);
+            if name == "XDG_CONFIG_HOME" {
+                continue;
+            }
+            // The gateway route of review refuses it too, before any gateway is built.
+            let refusal = review_route_with("r1", Some(&start), false, &now, || {
+                panic!("a changed route must not build a provider")
+            })
+            .err()
+            .expect("refused");
+            assert_eq!(refusal.code, "route-changed");
+            assert!(refusal.message.contains(name), "{}", refusal.message);
+        }
+    }
+
+    #[test]
+    fn a_pinned_key_without_a_usable_gateway_refuses_and_never_takes_the_harness_route() {
+        let pinned = snapshot(env(&[
+            ("AI_GATEWAY_API_KEY", "k"),
+            ("ADLC_AI_GATEWAY_URL", "http://gateway.example.test/v1"),
+        ]));
+        type Build =
+            Box<dyn FnOnce() -> Result<adlc_models::GatewayProvider, adlc_models::ProviderError>>;
+        let cases: Vec<(Build, &str)> = vec![
+            // A base that is not HTTPS.
+            (
+                Box::new(gateway("http://gateway.example.test/v1")),
+                "Invalid ADLC_AI_GATEWAY_URL",
+            ),
+            // A malformed key.
+            (
+                Box::new(|| {
+                    let key = adlc_models::ApiKey::new(["synthetic", "gateway key"].join("-"))
+                        .expect("key");
+                    adlc_models::GatewayProvider::new(key, BASE)
+                }),
+                "AI_GATEWAY_API_KEY contains",
+            ),
+        ];
+        for (build, cause) in cases {
+            let refusal = review_route_with("r1", Some(&pinned), false, &pinned, build)
+                .err()
+                .expect("refused");
+            assert_eq!(refusal.code, "route-unusable");
+            assert!(refusal.message.contains(cause), "{}", refusal.message);
+            assert!(
+                !refusal.message.contains("synthetic"),
+                "{}",
+                refusal.message
+            );
+        }
+        // A run that may read the process refuses the same way when a key is set.
+        let refusal = review_route_with("r1", None, true, &Snapshot::new(), || {
+            Err(adlc_models::ProviderError::Transport {
+                message: "Invalid ADLC_AI_GATEWAY_URL.".into(),
+                next: "Set ADLC_AI_GATEWAY_URL to an HTTPS base URL.",
+            })
+        })
+        .err()
+        .expect("refused");
+        assert_eq!(refusal.code, "route-unusable");
+        // Without a key, it takes the harness route.
+        let route = review_route_with("r1", None, true, &Snapshot::new(), || {
+            Err(adlc_models::ProviderError::NoKey)
+        })
+        .unwrap();
+        assert!(route.provider.is_none());
+    }
+
     #[test]
     fn every_route_variable_is_a_launch_variable() {
-        for (name, _) in VARIABLES.iter().filter(|(name, _)| *name != HOME) {
+        // The launch scan reads text in upper case, so a lower-case name counts as its upper-case
+        // form. The curl program is not a variable.
+        for (name, _) in VARIABLES
+            .iter()
+            .filter(|(name, _)| *name != HOME && *name != CURL_PROGRAM)
+        {
             assert!(
-                crate::launch_env::VARIABLES.contains(name),
+                crate::launch_env::VARIABLES
+                    .iter()
+                    .any(|known| *known == name.to_ascii_uppercase()),
                 "{name} is missing from launch_env::VARIABLES"
             );
         }

@@ -56,12 +56,11 @@ pub struct Client {
 }
 
 impl Client {
-    /// The client for the public API. `ADLC_CURL` names another curl.
+    /// The client for the public API, with the curl program that the route pin holds.
     pub fn public() -> Self {
         Client {
             api: OSV_API.into(),
-            curl: std::env::var_os(adlc_models::GatewayProvider::CURL_ENV)
-                .unwrap_or_else(|| "curl".into()),
+            curl: adlc_models::curl_program(),
         }
     }
 

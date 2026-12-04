@@ -45,6 +45,7 @@ fn contract_states_that_only_the_claude_code_launch_environment_grants() {
         "under `routes`, the route variables that are set",
         "Each route variable must be set as the record holds it, or be unset when the record does not hold it.",
         "or `ADLC_NEXT_GH`, or a route variable, in its arguments",
+        "The home folder, `curl-program`, `XDG_CONFIG_HOME` and the proxy and CA variables are often held for other reasons, so they count only against a record that holds `routes`.",
     ] {
         assert!(rule.contains(text), "§8 must say {text}");
     }
@@ -61,6 +62,16 @@ fn contract_states_that_only_the_claude_code_launch_environment_grants() {
         "`start` holds the route variables of its process in the run state, under `routes`.",
         "refuse `route-changed` for the owner when a route variable differs from run start.",
         "Only a test build accepts plain HTTP on loopback",
+        "| `curl-program` |",
+        "| `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, each also in lower case |",
+        "| `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR` |",
+        "| `XDG_CONFIG_HOME` |",
+        "The core never starts curl by a bare name",
+        "A relative folder of `PATH` is skipped.",
+        "The entry holds the SHA-256 of the path and of the file's bytes.",
+        "The core starts curl by that path.",
+        "a gateway that cannot be built refuses `route-unusable` for the owner.",
+        "Review never moves to the harness route while the pin holds the key.",
     ] {
         assert!(routes.contains(text), "§8 Route variables must say {text}");
     }

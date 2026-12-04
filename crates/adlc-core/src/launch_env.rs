@@ -25,13 +25,21 @@ const MAX_BYTES: u64 = 8 * 1024;
 
 /// The variables that only the launch environment may set. Persisting any of them in the
 /// shell environment file or a shell startup file changes what a later core process reads.
-/// The route variables of [`crate::routes::VARIABLES`] are here too, except the home folder.
+/// The route variables of [`crate::routes::VARIABLES`] are here too, except the home folder
+/// and the curl program, which is not a variable. Names are upper case: the scan reads text
+/// in upper case, so `https_proxy` counts as `HTTPS_PROXY`.
 pub const VARIABLES: &[&str] = &[
     crate::grant::VARIABLE,
     "ADLC_NEXT_EVAL",
     crate::claude_code::SESSION_ENV,
     crate::claude_code::HARNESS_ENV,
     "ADLC_CURL",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "CURL_CA_BUNDLE",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
     "ADLC_AI_GATEWAY_URL",
     "AI_GATEWAY_API_KEY",
     "ADLC_JUDGE_URL",
@@ -40,6 +48,7 @@ pub const VARIABLES: &[&str] = &[
     "ADLC_NEXT_GH",
     "GH_HOST",
     "GH_CONFIG_DIR",
+    "XDG_CONFIG_HOME",
     "GITHUB_API_URL",
     "GH_TOKEN",
     "GITHUB_TOKEN",
@@ -410,7 +419,7 @@ pub fn check(
 /// Checks the route variables of a call under Claude Code against the session-start record of
 /// `session`. Each variable must be set as the launch environment had it, or be unset as it
 /// was. A missing record, or a record from an older core, allows no route variable except the
-/// home folder. An unusable record refuses when such a route variable is set.
+/// home folder, the curl program, the proxy and CA variables and the gh login folder. An unusable record refuses when such a route variable is set.
 pub fn check_routes(
     common_dir: Option<&Path>,
     session: &str,
@@ -429,11 +438,12 @@ pub fn check_routes(
         )
         .for_owner()
     };
-    // The home folder is always set, so it counts only against a record that holds routes.
+    // The home folder, the curl program, the proxy and CA variables and the gh login folder
+    // are often held for other reasons, so they count only against a record that holds routes.
     let set: Vec<&str> = crate::routes::VARIABLES
         .iter()
         .map(|(name, _)| *name)
-        .filter(|name| *name != crate::routes::HOME && routes.contains_key(*name))
+        .filter(|name| !crate::routes::ambient(name) && routes.contains_key(*name))
         .collect();
     let record = match common_dir.map(|dir| read_record(dir, session)) {
         Some(Ok(Some(record))) => record,
@@ -1016,6 +1026,85 @@ mod tests {
         )
         .unwrap();
         assert!(check_routes(Some(&*dir), "bad", &launched).is_err());
+    }
+
+    #[test]
+    fn a_curl_proxy_ca_or_gh_login_must_match_the_launch_environment() {
+        let dir = temp_dir("launch-transport");
+        let system = dir.join("system");
+        let own = dir.join("own");
+        for folder in [&system, &own] {
+            std::fs::create_dir(folder).unwrap();
+            crate::testutil::write_executable(
+                &folder.join(if cfg!(windows) { "curl.exe" } else { "curl" }),
+                &format!("#!/bin/sh\n# {}\n", folder.display()),
+                0o755,
+            );
+        }
+        let path = system.to_str().unwrap().to_string();
+        let launched = routes(&[("PATH", &path)]);
+        record(
+            &dir,
+            "s",
+            &Launch {
+                routes: launched.clone(),
+                ..launch(None, None)
+            },
+        )
+        .unwrap();
+        assert!(check_routes(Some(&*dir), "s", &launched).is_ok());
+        let earlier = std::env::join_paths([&own, &system])
+            .unwrap()
+            .into_string()
+            .unwrap();
+        for (now, name) in [
+            // A program placed earlier on the search path.
+            (routes(&[("PATH", &earlier)]), crate::routes::CURL_PROGRAM),
+            // A proxy, or a CA bundle, set after launch.
+            (
+                routes(&[("PATH", &path), ("HTTPS_PROXY", "http://127.0.0.1:9")]),
+                "HTTPS_PROXY",
+            ),
+            (
+                routes(&[("PATH", &path), ("CURL_CA_BUNDLE", "/tmp/own-ca.pem")]),
+                "CURL_CA_BUNDLE",
+            ),
+            // Another gh login folder.
+            (
+                routes(&[("PATH", &path), ("XDG_CONFIG_HOME", "/tmp/own-config")]),
+                "XDG_CONFIG_HOME",
+            ),
+        ] {
+            let error = check_routes(Some(&*dir), "s", &now).unwrap_err();
+            assert_eq!(error.code, "launch-environment");
+            assert!(error.message.contains(name), "{}", error.message);
+        }
+        // These alone need no record, as the home folder does not.
+        let elsewhere = routes(&[
+            ("PATH", &earlier),
+            ("HTTPS_PROXY", "http://127.0.0.1:9"),
+            ("SSL_CERT_FILE", "/tmp/own-ca.pem"),
+            ("XDG_CONFIG_HOME", "/tmp/own-config"),
+        ]);
+        assert!(check_routes(Some(&*dir), "other", &elsewhere).is_ok());
+        assert!(check_routes(None, "s", &elsewhere).is_ok());
+        // A record from an older core holds routes without the curl program. That entry, and
+        // the proxy, CA and gh login variables, are then not checked. The other route
+        // variables still are.
+        let mut older = launched.clone();
+        older.remove(crate::routes::CURL_PROGRAM);
+        record(
+            &dir,
+            "older",
+            &Launch {
+                routes: older,
+                ..launch(None, None)
+            },
+        )
+        .unwrap();
+        assert!(check_routes(Some(&*dir), "older", &elsewhere).is_ok());
+        let curl = routes(&[("PATH", &path), ("ADLC_CURL", "/tmp/own-curl")]);
+        assert!(check_routes(Some(&*dir), "older", &curl).is_err());
     }
 
     #[test]
