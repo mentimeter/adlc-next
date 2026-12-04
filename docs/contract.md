@@ -10781,17 +10781,67 @@ shell, and the context says so. The core sends such a `Bash` call to the guard a
 Any other command goes to the guard as `bash`, so "Arguments to `adlc-next`" and the step rules apply.
 
 An agent verb runs in the shell's folder, the hook's `cwd`. The guard looks for runs only in the repository of the
-project folder. So the core denies an agent verb whose `cwd` is in another repository, or in no repository it can read:
+project folder. So the core denies an agent verb whose folder is in another repository, or in no repository it can read:
 
-- The check compares the Git common directories of `cwd` and of the project folder. A subfolder and another worktree of
-  the same repository pass.
-- It covers the plain agent verb command above and the agent verb pipeline of "Agent verbs in a command list".
+- The check compares the Git common directories of the folder and of the project folder. A subfolder and another
+  worktree of the same repository pass.
+- It covers every `Bash` line that names an agent verb, by the subagent check below. This includes the plain agent
+  verb command above, the agent verb pipeline of "Agent verbs in a command list", a verb after other commands, a verb
+  behind `command`, and a verb piped into any program.
+- The **effective folder** of a line is `cwd`, or the project folder without `cwd`, followed by each leading `cd`.
+  Every folder that the line may run in must pass.
 - A nested repository and a submodule are other repositories.
 - The denial says "The guard looks for runs only in the project's repository". Its next action names the project
   folder, and says to start Claude Code in the other repository to work there.
 
-The `claude-code.agent-verb-in-another-repository` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this
-rule.
+A leading `cd` is a `cd` before any other command of the line, joined by `&&`, `;` or a line break:
+
+- It has one literal folder, optionally after `--`. A relative folder starts at the folder before it.
+- The core reads the folder as the shell does by default: `..` removes the folder name before it.
+- When every later separator of the line is `&&` or `|`, a failed `cd` runs nothing more. The folder before the `cd`
+  then drops out. Otherwise both folders count.
+
+After the leading `cd` commands, no command of the line may change the folder. The core denies the line with "cannot
+prove the folder it runs in" when:
+
+- the reader cannot read the line, such as a substitution, a backtick or parentheses;
+- a command runs `cd`, `chdir`, `pushd` or `popd`, also behind a wrapper such as `command`, `builtin`, `exec`, `env`,
+  `nohup`, `time` or `timeout`, or behind a keyword such as `if`, `then`, `do` or `!`;
+- a word is `autocd`, which makes a shell run `cd` for a bare folder name;
+- a word is a folder option: a short option with `C`, such as `env -C`, `git -C` or `npm -C`, a long option `--chdir`,
+  `--cwd`, `--dir`, `--directory`, `--git-dir`, `--prefix`, `--work-tree` or `--workdir`, or the `find` action
+  `-execdir` or `-okdir`. Programs that read `-C` as a count of context lines, such as `grep`, `rg` and `diff`, are
+  exempt;
+- a command sets `CDPATH`, `PWD`, `OLDPWD` or a Git variable that picks the repository, such as `GIT_DIR`, by an
+  assignment or a builtin such as `export`;
+- the program name, or a word of a program that is not exempt, has an expansion, a glob or braces with a `,` or `..`
+  that could form a folder word or option. An expansion such as `$x` can form any word. Literal text around it must
+  fit, so `$HOME/notes.md` cannot form `cd`. `$?`, `$#`, `$$`, `$!` and `$-` expand to digits or option letters, so
+  they form no such word;
+- a command is a **code runner**, and the code it runs names the `adlc-next` program or an agent verb, or could change
+  the folder by the rules above.
+
+A code runner runs an argument as code or as a command line:
+
+- a shell, such as `sh`, `bash` or `zsh`, and `eval`, `source`, `.` and `alias`;
+- an interpreter with a code option, such as `python -c`, `perl -e`, `node -e` or `ruby -e`, and `awk`;
+- a command runner, such as `xargs`, `find`, `parallel`, `watch` or `cmake`;
+- a session or job starter, such as `tmux`, `screen`, `setsid`, `sudo`, `su` or `ssh`;
+- `git` with a word that runs a command: `-c`, `submodule foreach`, `bisect run`, `rebase --exec` or `-x`,
+  `filter-branch`, or an `alias.` setting.
+
+The core splits the code into parts at blanks, shell operators and `=`. It removes quotes, backslashes and line joins (a
+backslash before a line break). The words of any other program are data. So `cd`, `-C` or the program word inside a
+commit message, a pull request title, `echo` text or a search pattern passes in the project's repository. A wrapper
+that keeps the folder, such as `timeout`, `npx`, `nohup`, `time`, `command` or an assignment, passes too.
+
+This hook rule is an early second layer. The barrier is the command line check of a project verb below, which reads
+where the verb runs and not the shell line. Known limit of this layer: it reads only the text of the line, so it cannot
+see a program that changes its folder in a way the line does not show. Two examples are a script file that runs `cd`, and
+text that a program decodes and passes to a shell. This layer gives no guarantee for these forms.
+
+The `claude-code.agent-verb-in-another-repository` and `claude-code.agent-verb-line-in-another-repository`
+[vectors](../conformance/vectors/adapter/claude-code.jsonl) pin this rule.
 
 The command line also checks the folder of a **project verb** itself. The project verbs are `start`, `next`, `done`,
 `answer` and `rebase`: the agent verbs that change run state or drive the gate. The check reads where the verb runs,
@@ -10815,7 +10865,10 @@ A subagent shares the shell environment of its parent, and `ADLC_NEXT_SESSION` n
 
 - an agent verb command without `--session`, or with a `--session` value other than its child session;
 - any other command with a word that names the `adlc-next` program and a word that is an agent verb. Quotes, `+`
-  joins and path folders do not hide a word. The check can refuse a command that only mentions both words.
+  joins, backslashes and path folders do not hide a word. The check can refuse a command that only mentions both words.
+- a command with a word that the shell could expand to the program name or to an agent verb, such as `${x}-next`,
+  `adlc-$y`, `adl?-next`, `{adlc,x}-next` or `st$x`. The literal text of the word must fit the name. A word with no
+  literal text, such as `$x`, counts for the verb but not for the program name. Only a `$` expansion forms a verb.
 
 The check skips a line in one case: each command segment that holds the program word only looks at it by name.
 Searching text for the word counts as looking at it by name.

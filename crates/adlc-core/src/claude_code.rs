@@ -539,26 +539,33 @@ pub fn agent_verb(command: &str, session: &str, subagent: bool) -> Option<&'stat
 /// [`inert_pipeline`]). Pipelines end at `;`, `&&`, `||` and line breaks. A line with a
 /// redirect, a background job, or a `$`, a backtick, a backslash, parentheses, braces or
 /// `#` outside single quotes can hide a command anywhere, so it never has this case.
-fn names_agent_verb(command: &str) -> Option<&'static str> {
+pub(crate) fn names_agent_verb(command: &str) -> Option<&'static str> {
     if let Some(AgentCommand { verb, .. }) = agent_command(command) {
         return Some(verb);
     }
-    let text: String = command
+    // A backslash before a line break joins the lines, also inside quoted code that a
+    // shell runs with `-c`.
+    let joined = command.replace("\\\n", "");
+    let text: String = joined
         .chars()
-        .filter(|c| !matches!(c, '\'' | '"' | '+'))
+        .filter(|c| !matches!(c, '\'' | '"' | '+' | '\\'))
         .collect::<String>()
         .to_ascii_lowercase();
     if !program_words(&text) {
-        return None;
+        return expanded_agent_verb(command);
     }
     if adlc_paths::shell::plain_pipelines(command).is_some_and(|pipelines| {
         pipelines
             .iter()
             .filter(|pipeline| {
-                pipeline
-                    .iter()
-                    .flat_map(|(words, _)| words)
-                    .any(|word| program_words(&word.to_ascii_lowercase()))
+                pipeline.iter().flat_map(|(words, _)| words).any(|word| {
+                    let word: String = word
+                        .replace("\\\n", "")
+                        .chars()
+                        .filter(|c| !matches!(c, '+' | '\\'))
+                        .collect();
+                    program_words(&word.to_ascii_lowercase())
+                })
             })
             .all(|pipeline| inert_pipeline(pipeline))
     }) {
@@ -569,6 +576,78 @@ fn names_agent_verb(command: &str) -> Option<&'static str> {
         .iter()
         .copied()
         .find(|verb| words.contains(verb))
+        .or_else(|| expanded_agent_verb(command))
+}
+
+/// Whether one part of a shell word, as [`adlc_paths::shell::code_parts`] splits it,
+/// names the `adlc-next` program or an agent verb, or could be formed into one by the
+/// rules of [`expanded_agent_verb`].
+pub(crate) fn names_verb_part(part: &str) -> bool {
+    let part = part.to_ascii_lowercase();
+    let name = part.rsplit(['/', '\\']).next().unwrap_or(&part);
+    let expanded = name.contains(['$', '*', '?', '[', '{']);
+    program_word(name)
+        || AGENT_VERBS.contains(&part.as_str())
+        || (expanded
+            && !adlc_paths::shell::could_form(name, "")
+            && PROGRAM_NAMES
+                .iter()
+                .any(|program| adlc_paths::shell::could_form(name, program)))
+        || (part.contains('$')
+            && AGENT_VERBS
+                .iter()
+                .any(|verb| adlc_paths::shell::could_form(&part, verb)))
+}
+
+/// The program names of [`program_word`], for [`expanded_agent_verb`].
+const PROGRAM_NAMES: &[&str] = &[
+    "adlc-next",
+    "adlc-next.exe",
+    "adlc-next.cmd",
+    "adlc-next.bat",
+    "adlc-next.com",
+    "adlc-next.ps1",
+];
+
+/// An agent verb of a line whose program name or verb the shell could form from an
+/// expansion, a glob or braces, such as `${x}-next start`, `adlc-$y done`, `adl?-next
+/// next` or `adlc-next st$x`. A word counts when its literal text fits the name
+/// ([`adlc_paths::shell::could_form`]). A word with no literal text, such as `$x`, counts
+/// only for the verb, and only a `$` expansion forms a verb. The line must have a program word, literal or formed, and a
+/// verb word, literal or formed. Words split at blanks and shell operators, with quotes
+/// and backslashes removed.
+fn expanded_agent_verb(command: &str) -> Option<&'static str> {
+    let parts: Vec<String> = adlc_paths::shell::code_parts(command)
+        .into_iter()
+        .map(|part| part.to_ascii_lowercase())
+        .collect();
+    let expanded = |part: &str| part.contains(['$', '*', '?', '[', '{']);
+    // Only the last path part names a program.
+    let name = |part: &str| part.rsplit('/').next().unwrap_or(part).to_string();
+    let formed_program = parts.iter().any(|part| {
+        let name = name(part);
+        expanded(&name)
+            && !adlc_paths::shell::could_form(&name, "")
+            && PROGRAM_NAMES
+                .iter()
+                .any(|program| adlc_paths::shell::could_form(&name, program))
+    });
+    let literal_program = parts.iter().any(|part| program_word(&name(part)));
+    let literal_verb = AGENT_VERBS
+        .iter()
+        .copied()
+        .find(|verb| parts.iter().any(|part| part == verb));
+    // A glob forms a verb only from a file name, so only a `$` expansion counts here.
+    let formed_verb = AGENT_VERBS.iter().copied().find(|verb| {
+        parts
+            .iter()
+            .any(|part| part.contains('$') && adlc_paths::shell::could_form(part, verb))
+    });
+    match (literal_program, formed_program, literal_verb, formed_verb) {
+        (_, true, Some(verb), _) | (_, true, None, Some(verb)) => Some(verb),
+        (true, false, None, Some(verb)) => Some(verb),
+        _ => None,
+    }
 }
 
 /// The words of lower-case `text` for [`names_agent_verb`], split at every character
@@ -583,7 +662,7 @@ fn program_words(text: &str) -> bool {
     text_words(text).iter().any(|word| program_word(word))
 }
 
-fn program_word(word: &str) -> bool {
+pub(crate) fn program_word(word: &str) -> bool {
     matches!(
         word.trim_end_matches('.'),
         "adlc-next"
@@ -2763,6 +2842,41 @@ mod tests {
             ("cat <<'E' | grep x\nadlc-next done\nE", "done"),
         ] {
             assert_eq!(names_agent_verb(command), Some(verb), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_program_name_or_verb_that_the_shell_forms_names_a_verb() {
+        for (command, verb) in [
+            ("adlc\\-next start x", "start"),
+            ("adlc-next st\\art x", "start"),
+            ("a\\dlc-ne\\xt done", "done"),
+            ("${x}-next start x", "start"),
+            ("$x-next done", "done"),
+            ("adlc-$y next", "next"),
+            ("/usr/local/bin/adlc-$y status", "status"),
+            ("adl?-next start x", "start"),
+            ("adlc-nex[t] done", "done"),
+            ("{adlc,x}-next next", "next"),
+            ("adlc-next st$x", "start"),
+            ("adlc-next $verb", "start"),
+            ("${x}-next $verb", "start"),
+            ("adlc-ne\\\nxt start x", "start"),
+            ("sh -c 'adlc-ne\\\nxt st\\\nart x'", "start"),
+        ] {
+            assert_eq!(names_agent_verb(command), Some(verb), "{command}");
+        }
+        for command in [
+            "echo $HOME && npm start",
+            "ls docs/*.md && git status",
+            "cat $f | head",
+            "$EDITOR notes.md",
+            "cp ${src}-old.txt start.txt",
+            "echo '{}' > .mcp.json",
+            "ls * && adlc-next mcp",
+            "echo $? && npm start",
+        ] {
+            assert_eq!(names_agent_verb(command), None, "{command}");
         }
     }
 
