@@ -364,7 +364,11 @@ fn reads_refuse_outside_a_clone() {
     let outside = Repo(repo.0.with_extension("outside"));
     std::fs::create_dir(&outside.0).unwrap();
     if inside_clone(&outside.0) {
-        eprintln!("skipped: reads_refuse_outside_a_clone: scratch directory has a clone ancestor");
+        adlc_conformance::test_env::skip(
+            name,
+            "a temporary folder outside any git checkout",
+            "Set TMPDIR to a folder outside any git checkout.",
+        );
         return;
     }
     let path = std::env::var_os("PATH").unwrap();

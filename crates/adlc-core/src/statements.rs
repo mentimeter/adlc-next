@@ -1841,7 +1841,7 @@ mod tests {
         }
     }
 
-    fn config_hooks_supported(top: &std::path::Path) -> bool {
+    fn config_hooks_supported(test: &str, top: &std::path::Path) -> bool {
         let output = adlc_conformance::test_env::git()
             .current_dir(top)
             .args([
@@ -1858,7 +1858,10 @@ mod tests {
         let supported =
             output.status.success() && String::from_utf8_lossy(&output.stdout).contains("probe");
         if !supported {
-            eprintln!("Skipping config hook test: git does not support config-defined hooks.");
+            adlc_conformance::test_env::skip_for_missing_git_feature(
+                test,
+                "run `hook.<name>.command` hooks",
+            );
         }
         supported
     }
@@ -1866,7 +1869,7 @@ mod tests {
     #[test]
     fn require_clean_does_not_run_config_hooks() {
         let repo = flagged_repo("clean-config-hooks");
-        if !config_hooks_supported(&repo.top) {
+        if !config_hooks_supported("require_clean_does_not_run_config_hooks", &repo.top) {
             return;
         }
         let marker = repo.top.join(".git/planted-hook-ran");

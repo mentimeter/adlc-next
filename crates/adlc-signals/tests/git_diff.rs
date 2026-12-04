@@ -2,7 +2,7 @@ use adlc_conformance::fixture::Scratch;
 use adlc_signals::*;
 use std::{path::Path, process::Command};
 
-fn config_hooks_supported(top: &Path) -> bool {
+fn config_hooks_supported(test: &str, top: &Path) -> bool {
     let output = git_command(top)
         .args([
             "-c",
@@ -18,7 +18,10 @@ fn config_hooks_supported(top: &Path) -> bool {
     let supported =
         output.status.success() && String::from_utf8_lossy(&output.stdout).contains("probe");
     if !supported {
-        eprintln!("Skipping config hook test: git does not support config-defined hooks.");
+        adlc_conformance::test_env::skip_for_missing_git_feature(
+            test,
+            "run `hook.<name>.command` hooks",
+        );
     }
     supported
 }
@@ -26,7 +29,7 @@ fn config_hooks_supported(top: &Path) -> bool {
 #[test]
 fn working_tree_diff_does_not_run_config_hooks() {
     let top = repo("diff-config-hooks");
-    if !config_hooks_supported(&top) {
+    if !config_hooks_supported("working_tree_diff_does_not_run_config_hooks", &top) {
         return;
     }
     std::fs::write(top.join("a.rs"), "base\n").unwrap();
