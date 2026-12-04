@@ -4019,7 +4019,7 @@ The [reopen vectors](../conformance/vectors/feedback/reopen.jsonl) pin the item 
 
 #### Set up a repository: `adlc-next init`
 
-`adlc-next init [--learn-ci [--unsigned]]` adds the missing repository test, signing and model settings (§12). It
+`adlc-next init [--learn-ci [--unsigned]] [--verify-ci]` adds the missing repository test, signing and model settings (§12). It
 reads them from the root manifests and the git identity.
 
 - It reports the packs it detects. No configuration key selects packs.
@@ -4027,6 +4027,12 @@ reads them from the root manifests and the git identity.
 - Any other argument is a usage error.
 - With `--learn-ci`, it also adds the learn job workflow. With `--unsigned` as well, the workflow has no signing job.
   See "The learn job in CI" below.
+- With `--verify-ci`, it also adds the pull request verify workflow `.github/workflows/adlc-verify.yml`. A present
+  file is never changed: `init` prints `verify-ci: kept`. The workflow runs on `pull_request_target`, has empty default
+  permissions and pins its actions to full commit SHAs. It installs the release of this binary's version after it
+  checks the archive against the release's `SHA256SUMS`. It checks out only the base commit, fetches the head commit
+  and runs `adlc-next verify --mode warn` (§10). The conformance check is
+  `the_verify_workflow_is_pinned_and_trusts_only_the_base` in [`init.rs`](../crates/adlc-core/tests/init.rs).
 
 When git ignores files under `.adlc/changes/`, `init` repairs the root `.gitignore`:
 
@@ -17572,6 +17578,7 @@ warning (§7.1), not a refusal. Runs of the current repository still appear.
 - With `--learn-ci`, it creates `.github/workflows/adlc-learn.yml` when the file is missing (§7.1). With `--unsigned`
   as well, the file has no signing job and holds the unsigned mark. It never changes a present file, and it refuses
   a `.github` or `workflows` folder that is a symlink.
+- With `--verify-ci`, it creates `.github/workflows/adlc-verify.yml` the same way (§7.1).
 - It appends missing sections as text. It preserves the bytes, order, indentation and line endings of existing
   members.
 - A second run with nothing to add performs no write.

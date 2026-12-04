@@ -1274,20 +1274,42 @@ impl Engine {
         Refusal::new("setup", message, next)
     }
 
-    /// A rollback of a refused request keeps the tries that the request
-    /// counted, and the handover that the last try opened. Otherwise a refusal
-    /// such as `config` or `judge-timeout` in the same request would undo them.
-    pub(crate) fn keep_counted_tries(st: &mut RunState, counted: RunState) {
-        if counted.flail == st.flail {
+    /// A rollback of a refused request keeps the tries and waits that the
+    /// request counted at `step`, and the handover that the last try opened.
+    /// Otherwise a refusal such as `config` or `judge-timeout` in the same
+    /// request would undo them. `step` is the step that was open before the
+    /// request. A count only rises: a pass of the step or a try at a later step
+    /// in the same request rolls back with the rest of the request.
+    pub(crate) fn keep_counted_tries(st: &mut RunState, counted: RunState, step: Option<&str>) {
+        let Some(step) = step else {
             return;
+        };
+        let raised = |before: &BTreeMap<String, u32>, after: &BTreeMap<String, u32>| {
+            after
+                .get(step)
+                .copied()
+                .filter(|count| *count > before.get(step).copied().unwrap_or(0))
+        };
+        if let Some(waits) = raised(&st.waits, &counted.waits) {
+            st.waits.insert(step.to_string(), waits);
         }
-        st.flail = counted.flail;
-        st.nudges = counted.nudges;
-        st.counted_refusal = counted.counted_refusal;
+        let Some(tries) = raised(&st.flail, &counted.flail) else {
+            return;
+        };
+        st.flail.insert(step.to_string(), tries);
+        match counted.nudges.get(step) {
+            Some(nudges) => st.nudges.insert(step.to_string(), *nudges),
+            None => st.nudges.remove(step),
+        };
+        if let Some(refusal) = counted
+            .counted_refusal
+            .filter(|refusal| refusal.step == step)
+        {
+            st.counted_refusal = Some(refusal);
+        }
+        let handover = format!("{HANDOVER_PREFIX}{step}");
         for question in counted.questions {
-            if question.id.starts_with(HANDOVER_PREFIX)
-                && !st.questions.iter().any(|open| open.id == question.id)
-            {
+            if question.id == handover && !st.questions.iter().any(|open| open.id == question.id) {
                 st.questions.push(question);
                 st.waiting_for = WaitingFor::Owner;
             }
@@ -2617,6 +2639,61 @@ mod tests {
                 .any(|q| q.id == format!("{HANDOVER_PREFIX}custom")),
             "{:?}",
             st.questions
+        );
+    }
+
+    #[test]
+    fn a_rollback_after_a_pass_keeps_only_the_open_steps_raised_counts() {
+        let top = temp_repo("rollback-after-pass");
+        let engine = custom(&top, refuses_config);
+        let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+        let run = started["run"].as_str().unwrap().to_string();
+        let repo = git::discover(&top).unwrap();
+        let mut original = state::load(&repo.common_dir, &run).unwrap();
+        original.flail = BTreeMap::from([("custom".to_string(), 3)]);
+        original.waits = BTreeMap::from([("custom".to_string(), 2)]);
+        original.nudges = BTreeMap::from([("custom".to_string(), 1)]);
+        let later = state::CountedRefusal {
+            step: "later".into(),
+            message: "Synthetic later refusal.".into(),
+            next: "Fix the later step.".into(),
+            fingerprint: None,
+        };
+        // The request passed `custom`, which cleared its counts, then counted a
+        // try at a later step and opened its handover before the refusal.
+        let mut passed = original.clone();
+        passed.flail = BTreeMap::from([("later".to_string(), FLAIL_LIMIT)]);
+        passed.waits.clear();
+        passed.nudges.clear();
+        passed.counted_refusal = Some(later.clone());
+        Engine::open_handover(&mut passed, "later", "Synthetic handover.".into());
+        let mut st = original.clone();
+        Engine::keep_counted_tries(&mut st, passed, Some("custom"));
+        assert_eq!(st.flail, original.flail);
+        assert_eq!(st.waits, original.waits);
+        assert_eq!(st.nudges, original.nudges);
+        assert_eq!(st.counted_refusal, original.counted_refusal);
+        assert_eq!(st.questions, original.questions);
+        assert_eq!(st.waiting_for, original.waiting_for);
+
+        // A try and a wait that the request counted at the open step are kept,
+        // and a later step's try is not.
+        let mut counted = original.clone();
+        counted.flail = BTreeMap::from([("custom".to_string(), 4), ("later".to_string(), 1)]);
+        counted.waits = BTreeMap::from([("custom".to_string(), 5)]);
+        counted.nudges.clear();
+        counted.counted_refusal = Some(state::CountedRefusal {
+            step: "custom".into(),
+            ..later
+        });
+        let mut st = original.clone();
+        Engine::keep_counted_tries(&mut st, counted, Some("custom"));
+        assert_eq!(st.flail, BTreeMap::from([("custom".to_string(), 4)]));
+        assert_eq!(st.waits, BTreeMap::from([("custom".to_string(), 5)]));
+        assert!(st.nudges.is_empty());
+        assert_eq!(
+            st.counted_refusal.map(|refusal| refusal.step),
+            Some("custom".to_string())
         );
     }
 

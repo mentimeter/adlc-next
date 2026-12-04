@@ -705,7 +705,8 @@ impl Engine {
             if op == "done" {
                 st.counted_refusal = None;
             }
-            Self::keep_counted_tries(&mut st, counted);
+            let step = self.open_step(&st, &repo).map(|step| step.id);
+            Self::keep_counted_tries(&mut st, counted, step);
             // signals::after may already have committed a digest transition.
             // Roll back workflow progress, not that write-ahead recovery record.
             let saved = state::load(&repo.common_dir, &st.run)?;
