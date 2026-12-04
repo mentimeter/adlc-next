@@ -5033,6 +5033,7 @@ object on stdin: `{"session": S, "input": <question arguments>, "answers": [[lab
 
 - The adapter keeps the last 64 nonces in memory.
 - It removes `forward` before the agent sees the reply.
+- It keeps the nonce of a reply that arrives after its limit too, such as a late `start` reply.
 - It forwards the nonces only on stdin.
 
 **When it signs.** `approve --chat` signs only when all of these are true:
@@ -8676,8 +8677,9 @@ The adapter starts a new timer for each valid limit. Only the oldest pending req
 
 When the oldest request misses its limit, the adapter keeps the core. What it does next depends on the request:
 
-- **`tool-before`**: the adapter rejects it and applies the outage rule of §8. The rejection says that the core is
-  still running. It names the operation, a retry, `adlc-next doctor` and an OpenCode restart.
+- **`tool-before`**: the adapter denies the call, with or without a run entry. A late core is still running, so the
+  outage rule of §8 does not apply. The denial says that the core is still running. It names the operation, a retry,
+  `adlc-next doctor` and an OpenCode restart.
 - **`done` or `turn-ended`**: the adapter waits for the actual reply or for the core to stop. So a late wake or nudge
   is not lost, and a successful `done` does not invite a retry. If the core stops, the error says to call `next`
   before retrying `done`.
@@ -9631,6 +9633,11 @@ The `claude-code.other-session-write-denied` and `claude-code.detached-head-fail
 When the core cannot start or fails, known reads (`read`, `glob`, `grep`, `list`) still pass. Other tools pass or block
 by the check below. The adapter holds this logic because the core is down.
 
+When `ADLC_NEXT_EVAL` is set in the adapter's environment, the adapter denies every guarded call during an outage,
+reads included, with or without a run entry. Without the core it cannot apply the rules of eval mode (§7.5).
+The `claude-code.binary-missing.eval-denies-reads` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this
+rule.
+
 The adapter cannot validate saved run state without the core. So it fails closed: it blocks other tools whenever a run
 entry exists, whatever that run's status or branch. It reads only these facts:
 
@@ -9642,7 +9649,9 @@ The adapter does not read `GIT_CEILING_DIRECTORIES`. It blocks other tools when:
 
 - a run entry exists, as a folder or as any other kind of entry;
 - `GIT_DIR` or `GIT_COMMON_DIR` is set, because the adapter does not guess which Git directory the core would use;
-- the project path or the `.git` entry does not resolve, or the runs folder is unreadable.
+- the project path or the `.git` entry does not resolve, or the runs folder is unreadable;
+- the first `.git` entry above the project path does not lead to a Git folder with a `HEAD` file, such as an empty
+  `.git` folder or a `.git` file that names another kind of folder.
 
 Otherwise other tools pass. This trades availability for safety:
 
@@ -9653,6 +9662,7 @@ Otherwise other tools pass. This trades availability for safety:
 | Only finished or stopped runs | Blocked |
 | A run that belongs to another worktree of the same repository | Blocked |
 | A run entry or state that is unreadable or invalid | Blocked |
+| A `.git` entry that does not lead to a Git folder with a `HEAD` file | Blocked |
 
 The owner restores the core, for example with `adlc-next doctor`, to use other tools again. The adapter shows one repair
 notice per session per outage when it lets other tools pass.
@@ -10339,6 +10349,7 @@ the working folder first, and the agent can write there:
 3. `adlc-next` in the first absolute `PATH` folder that holds it, as `adlc-next.exe` on Windows. Relative and empty
    `PATH` entries are skipped. When no folder holds it, the core cannot start.
 
+When the core fails for a reason other than the deadline, `hook.mjs` runs it once more within the same deadline.
 When `hook.mjs` cannot run the core, it applies the rule of "When the core cannot start":
 
 - It starts at the real path of `CLAUDE_PROJECT_DIR`, or of the current folder when that is unset.
@@ -10348,6 +10359,8 @@ When `hook.mjs` cannot run the core, it applies the rule of "When the core canno
   through when it cancels a hook, so this deadline is shorter than the hook timeout of 60 seconds in
   [settings.json](../adapters/claude-code/settings.json). `ADLC_NEXT_HOOK_TIMEOUT_MS` can only shorten the deadline. The
   reason says that the core did not answer in time.
+- An error inside `hook.mjs` itself also counts as a core that cannot start, so it never lets a call through
+  unchecked.
 - For other events, the file prints the install message and exits 1.
 - It shows no repair notice when other tools pass. A one-shot hook cannot count notices per session.
 
@@ -10368,6 +10381,8 @@ Doctor always prints one `claude-code-hooks:` line, and the line does not fail d
 - Its command is exactly `adlc-next hook <event>` or `node <path>/hook.mjs <event>`. Plain words, quotes, `~`,
   `$NAME` and `${NAME}` are allowed. Any other shell form, such as a list, a pipe, a comment or a substitution, is not.
 - The `hook.mjs` path is absolute and the file exists. A binary path with a folder also exists.
+- `node` starts: a `node` path with a folder exists, and a bare `node` is in an absolute folder of doctor's `PATH`.
+  Without node, the hook cannot run and Claude Code passes every call.
 
 The line is one of:
 
