@@ -290,6 +290,47 @@ fn sync_copy(top: &Path, copy: &Path, skip: &BTreeSet<&str>) -> Result<(), Strin
         .map_err(|e| e.to_string())
 }
 
+/// Makes `copy` a Git repository of its own, so the tests run inside a clone, as on the
+/// builder's tree. Git starts as the core's isolated reader of `top`: without the person's
+/// config, hooks, filters or remote protocols. The repository has no template, so no hook
+/// file, no remote and no commit. Its `.git` folder is new, so it never names the
+/// repository of the checkout.
+fn init_repository(top: &Path, copy: &Path) -> Result<(), String> {
+    let git = copy.join(".git");
+    // Only the repository that this function made may stay. Anything else is removed.
+    if fs::symlink_metadata(&git).is_ok_and(|meta| !meta.is_dir()) {
+        fs::remove_file(&git).map_err(|e| format!("cannot remove `.git`: {e}"))?;
+    }
+    let mut command = adlc_evidence::git_read_command(top)
+        .map_err(|e| format!("cannot locate trusted git: {}", e.message))?;
+    command
+        .current_dir(copy)
+        .stdin(std::process::Stdio::null())
+        .args([
+            "-c",
+            "init.defaultBranch=main",
+            "init",
+            "--quiet",
+            "--template=",
+        ])
+        .arg(copy);
+    let out = adlc_evidence::git_output(&mut command, &[])
+        .map_err(|e| format!("cannot run git init: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git init {}", changes::git_stopped(&out)));
+    }
+    // The new repository holds its own objects, with no link to another one.
+    let own = fs::symlink_metadata(&git).is_ok_and(|meta| meta.is_dir())
+        && git.join("HEAD").is_file()
+        && git.join("objects").is_dir()
+        && !git.join("commondir").exists()
+        && !git.join("objects/info/alternates").exists();
+    if !own {
+        return Err("git init did not make a repository of its own".into());
+    }
+    Ok(())
+}
+
 fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let same = fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
         && fs::read(path).is_ok_and(|old| old == bytes);
@@ -307,6 +348,11 @@ fn remove_others(copy: &Path, dir: &Path, wanted: &BTreeSet<String>) -> std::io:
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
+        // The copy's own repository is no file that Git lists.
+        if dir == copy && entry.file_name() == ".git" {
+            empty = false;
+            continue;
+        }
         if entry.file_type()?.is_dir() {
             if remove_others(copy, &path, wanted)? {
                 fs::remove_dir(&path)?;
@@ -566,7 +612,8 @@ fn stages(
         let made = fs::create_dir_all(layout.switch.join("reach"))
             .map_err(|e| e.to_string())
             .and_then(|()| sync_copy(ctx.top, &layout.copy, &files))
-            .and_then(|()| write_rendered(&layout.copy, &texts));
+            .and_then(|()| write_rendered(&layout.copy, &texts))
+            .and_then(|()| init_repository(ctx.top, &layout.copy));
         if let Err(note) = made {
             unavailable(
                 record,
@@ -795,6 +842,11 @@ fn stages(
                 .cloned()
                 .unwrap_or_default();
             for (index, select) in listed.iter().enumerate() {
+                // A unit that failed alone makes the record of every mutant incomplete, so the
+                // other units cannot change a verdict. The whole command runs next.
+                if saved.iter().any(|unit| unit["passed"] != true) {
+                    break;
+                }
                 if saved.iter().any(|unit| unit["select"] == json!(select)) {
                     continue;
                 }
@@ -840,8 +892,16 @@ fn stages(
                 save_record(ctx.state, record)?;
                 advanced = true;
             }
+            let failed = saved
+                .iter()
+                .find(|unit| unit["passed"] != true)
+                .map(|unit| unit["select"].clone());
+            if let Some(failed) = &failed {
+                // The map stops here. The other units and the `rest` run do not run.
+                record["commands"][command]["reach"]["stoppedAt"] = failed.clone();
+            }
             // The tests that are no unit run once, with the record of the whole command.
-            let rest_command = (!form.rest.is_empty())
+            let rest_command = (!form.rest.is_empty() && failed.is_none())
                 .then(|| coverage::with_words(command, keep, &form.rest))
                 .flatten();
             if let Some(rest) = &rest_command

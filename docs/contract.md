@@ -3054,6 +3054,11 @@ state is in the Git folder (§13), so the copy is no part of the checkout.
   `code` query names it. A switch that makes the file fail to parse is left out. A mutant without a switch runs the
   classic path.
 - Each mutant has a number in the build. Nested nodes give nested switches, so only one mutant is ever active.
+- The copy is a Git repository of its own, so its tests run inside a clone, as on the builder's tree. After the files
+  are written, the core runs `git init` in the copy with the isolated Git of the core: without the person's config,
+  hooks or filters. The repository has no template, no hook file, no remote and no commit. Every file of the copy is
+  untracked, so a switched file shows no change that an unswitched file does not show. A `.git` that is not a folder
+  is removed first, so the copy never names the repository of the checkout.
 - A file that already holds the same bytes is not written again. So a later build does not start over.
 - When the copy cannot be made, the switched build is not used. This holds also when Git does not list a mutated
   file, or when the path of the state folder holds a quote, a backslash, a brace, `$` or a control character. Such a
@@ -3085,7 +3090,7 @@ before the stages. So a `done` call that the step budget cuts in a stage does no
 |---|---|---|
 | Copy | Nothing | `name`, `numbers` and `copied` |
 | Build | The full command with the form's `list` words | `units`, for each full command |
-| Reach map | Each test unit alone, with the switch off and its own record. Then the full command with the form's `rest` words, with the record `0` | `reach`, one unit at a time |
+| Reach map | Each test unit alone, with the switch off and its own record, up to the first unit that fails. Then, when every unit passed, the full command with the form's `rest` words, with the record `0` | `reach`, one unit at a time |
 | Baseline | The full command with the record `0`, only when a part of the reach map did not pass | `baseline`, with `passedTests` and `reached` |
 
 - Every command on the copy runs with the form's `env`. The Rust `env` builds into `switched/build`, so the switched
@@ -3114,6 +3119,9 @@ it.
   runs the documentation tests.
 - When every unit passed alone and the `rest` run passed, these runs are the baseline. Together they ran every test of
   the full command.
+- The reach map stops at the first unit that fails alone. Then no record is complete, so the other units cannot change
+  a verdict. `reach` holds that unit's words in `stoppedAt`, the other units and the `rest` run do not run, and the
+  whole full command runs next.
 - Otherwise the whole full command must pass on the copy with the switch off. This holds when a unit failed alone, when
   the `rest` run failed, such as for a package without documentation tests to build, and when the form has no `rest`
   words.
@@ -3186,14 +3194,14 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way`, `rust_mutant_outside_code_has_no_switch`,
   `rust_mutant_that_a_documentation_test_reaches_is_not_decided_by_the_units`,
   `rust_test_that_fails_alone_without_the_mutant_cannot_kill_on_the_switched_build`,
-  `rust_child_with_a_cleared_environment_reads_the_switch_and_the_whole_command_decides` and
-  `rust_switched_path_never_writes_the_source` in
+  `rust_child_with_a_cleared_environment_reads_the_switch_and_the_whole_command_decides`,
+  `rust_tests_that_need_a_git_clone_pass_on_the_copy` and `rust_switched_path_never_writes_the_source` in
   [`mutation_switched.rs`](../crates/adlc-packs/tests/mutation_switched.rs). They use the real toolchain.
 - `the_stages_copy_build_measure_and_save_each_part`, `a_call_cut_in_the_build_goes_on_from_the_saved_stage`,
   `a_build_that_is_cut_too_often_runs_the_classic_way`, `mutants_on_the_lines_of_a_build_error_lose_their_switch`,
   `a_copy_that_still_does_not_build_runs_the_classic_way`, `a_baseline_that_fails_on_the_copy_runs_the_classic_way`,
-  `a_unit_that_fails_alone_makes_the_whole_command_decide`,
-  `a_report_without_a_test_unit_makes_the_whole_command_decide`, `a_reach_file_with_a_broken_line_is_not_complete`,
+  `a_unit_that_fails_alone_makes_the_whole_command_decide`, `the_reach_map_stops_at_the_first_unit_that_fails_alone`,
+  `the_copy_is_a_repository_of_its_own`, `a_report_without_a_test_unit_makes_the_whole_command_decide`, `a_reach_file_with_a_broken_line_is_not_complete`,
   `only_a_baseline_test_that_fails_alone_with_the_switch_on_and_passes_alone_with_it_off_is_a_kill`,
   `a_mutant_that_no_unit_reaches_survives_without_a_run`, `a_run_that_proves_nothing_goes_the_classic_way`,
   `the_switch_name_is_new_for_each_build_and_absent_from_mutant_runs` and
