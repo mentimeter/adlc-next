@@ -1289,6 +1289,8 @@ enum Answer<'a> {
         kind: &'a str,
         run: Option<&'a str>,
         words: &'a str,
+        /// The words came through `adlc-next serve`.
+        serve: bool,
     },
     /// The owner's answer to a re-freeze from the harness's native question prompt. The
     /// prompt module checked the prompt's binding; this names the exact pending request.
@@ -1297,6 +1299,18 @@ enum Answer<'a> {
         generation: u64,
         accept: bool,
     },
+}
+
+/// The run that the pending confirmation of `requester` names. `Ok(None)` when it has no
+/// pending confirmation, or one without a run. An error when the pending file cannot be read.
+pub(crate) fn pending_run_of(repo: &Repo, requester: &str) -> Result<Option<String>, Refusal> {
+    let dir = folder(repo)?;
+    let path = dir.join(name(requester));
+    if !path.exists() {
+        return Ok(None);
+    }
+    let (pending, _) = read_pending(&path)?;
+    Ok(pending_run(&pending)?.map(str::to_owned))
 }
 
 /// The pending `refreeze-tests` request of `requester`, when it has one.
@@ -1332,6 +1346,7 @@ pub(crate) fn relay(
     repo: &Repo,
     obj: &serde_json::Map<String, Value>,
     session: &str,
+    serve: bool,
 ) -> Result<Value, Refusal> {
     let kind = obj.get("kind").and_then(Value::as_str).ok_or_else(|| {
         refused(
@@ -1375,6 +1390,7 @@ pub(crate) fn relay(
             kind,
             run,
             words: &words,
+            serve,
         },
     )
 }
@@ -1587,6 +1603,15 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
     let pending_run_id = pending_run(&pending)?;
     if pending_fields(&pending).is_none() {
         return Err(damaged_refusal());
+    }
+    // A run whose adapter asks through the harness prompt has no plugin on serve, so relayed
+    // words that reach serve for it came from somewhere else (contract §8, "The serve verb").
+    // A run state that cannot be read counts as such a run.
+    if let (Answer::Relay { serve: true, .. }, Some(run)) = (&answer, pending_run_id)
+        && !state::load(&repo.common_dir, run)
+            .is_ok_and(|st| !crate::engine::no_approve_action(&st))
+    {
+        return Err(crate::engine::serve_native_refusal("confirm"));
     }
     let mut archive_eval = false;
     let allowed = if pending["kind"] == "archive" {

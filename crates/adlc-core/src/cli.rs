@@ -1814,7 +1814,7 @@ fn serve_stdio(
     grant: Option<crate::grant::LaunchGrant>,
 ) -> i32 {
     let engine = match engine() {
-        Ok(engine) => engine.with_eval(eval).with_grant(grant),
+        Ok(engine) => engine.with_eval(eval).with_grant(grant).with_serve(),
         Err(Usage(message)) => {
             eprintln!("adlc-next: {message}");
             return 2;

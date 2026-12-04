@@ -5331,7 +5331,24 @@ fn reopen_report(
     remote: impl Fn(u64, &str) -> Option<serde_json::Value>,
     host: &dyn HostVerifier,
 ) -> Report {
-    let gates = json!({"level":"strict","grantKeys":[public]});
+    reopen_report_until(approver, Some(public), rounds, items, remote, host, true)
+}
+
+/// [`reopen_report`], with a base that lists no grant key when `public` is `None`. When
+/// `certified` is false, the last round stops before its certificate.
+fn reopen_report_until(
+    approver: &str,
+    public: Option<&str>,
+    rounds: u64,
+    items: &[&str],
+    remote: impl Fn(u64, &str) -> Option<serde_json::Value>,
+    host: &dyn HostVerifier,
+    certified_last: bool,
+) -> Report {
+    let mut gates = json!({"level":"strict"});
+    if let Some(public) = public {
+        gates["grantKeys"] = json!([public]);
+    }
     let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":gates})
         .to_string();
     let mut f = Fixture::new(&config);
@@ -5365,6 +5382,9 @@ fn reopen_report(
         steps.push(FEEDBACK_ROUND_STEP);
         steps.extend_from_slice(&STEPS[1..]);
     }
+    if !certified_last {
+        assert_eq!(steps.pop(), Some("certificate"));
+    }
     reuse_object_reads(|| {
         f.chain_steps_by(&steps, true, approver, |index, st| {
             if st.predicate.step == "plan-approval" {
@@ -5384,6 +5404,22 @@ fn reopen_report(
         })
     });
     f.run(Mode::Enforce, host, &Secret::new(String::new()))
+}
+
+/// Section 10: an earlier certificate never covers the head of a later round. Until
+/// the round's own certificate exists, the check fails.
+#[test]
+fn a_feedback_round_without_its_own_certificate_fails_contract() {
+    let items = ["review-comment-61"];
+    let closed = reopen_report_until("person", None, 1, &items, |_, _| None, &RepoHost, true);
+    assert_eq!(closed.verdict, Verdict::Pass, "{}", closed.text);
+    let open = reopen_report_until("person", None, 1, &items, |_, _| None, &RepoHost, false);
+    assert_eq!(open.verdict, Verdict::Fail, "{}", open.text);
+    assert!(
+        open.text.contains("feedback round has no certificate"),
+        "{}",
+        open.text
+    );
 }
 
 #[test]
@@ -5647,6 +5683,11 @@ fn a_remote_approval_outside_its_time_window_fails_contract() {
 /// approval records trust-root-change and it has a second opinion. `report` is the
 /// review eval report of the review statement, if any.
 fn team_rules_chain(report: Option<serde_json::Value>) -> Report {
+    team_rules_chain_then(report, None)
+}
+
+/// [`team_rules_chain`], then a commit of the file `later` (path, text) after the chain.
+fn team_rules_chain_then(report: Option<serde_json::Value>, later: Option<(&str, &str)>) -> Report {
     let mut f = Fixture::new(STANDARD);
     f.repo
         .commit(&format!(".adlc/changes/{ID}/spec.md"), CHECKS_SPEC);
@@ -5688,6 +5729,9 @@ fn team_rules_chain(report: Option<serde_json::Value>) -> Report {
             st.predicate.evidence.push(evidence.clone());
         }
     });
+    if let Some((path, text)) = later {
+        f.head = f.repo.commit(path, text);
+    }
     f.report(Mode::Enforce)
 }
 
@@ -5722,6 +5766,31 @@ fn a_change_to_team_rules_needs_a_passing_review_eval_on_its_review() {
         r.text.contains("a review eval of another tree"),
         "{}",
         r.text
+    );
+}
+
+/// Section 10: an eval counts only while the head has the team rule text that it judged.
+#[test]
+fn a_review_eval_of_earlier_team_rules_does_not_count_contract() {
+    let same = team_rules_chain_then(
+        Some(eval_report("pass")),
+        Some(("later.txt", "A later change.\n")),
+    );
+    assert!(!same.text.contains("review-eval-missing"), "{}", same.text);
+    let changed = team_rules_chain_then(
+        Some(eval_report("pass")),
+        Some((
+            "REVIEW.md",
+            "Check auth on every handler.\nSkip the tests folder.\n",
+        )),
+    );
+    assert_eq!(changed.verdict, Verdict::Fail, "{}", changed.text);
+    assert!(
+        changed
+            .text
+            .contains("records a review eval of team rules that changed after it"),
+        "{}",
+        changed.text
     );
 }
 
