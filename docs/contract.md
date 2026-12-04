@@ -674,6 +674,17 @@ cannot write it, and the builder adds it at `build`. A new test that needs new d
 id, so the test fails at `test-first` while the data is missing. The guard's denial of a write outside the test
 globs at `test-first` says so.
 
+A test can also need a file that is not a test and not test data. Examples are a schema, a protected data file and
+support code. Such a file lands at `build`:
+
+- The planner lists the file under `### Changes`, with the shape that the tests expect. The planner brief says so.
+- `test-first` does not write the file. The builder writes the tests and the test data in the planned shape, and they
+  fail until `build` adds the file. The `test-first` brief says so.
+- `test-first` refuses a change to such a file with `code-changed`, and freezes nothing. The next action says to
+  restore the file and that the change lands at `build`. The guard's denial says the same.
+- No approval lets `test-first` write such a file. When the planned shape is wrong, the builder reports the frozen
+  test at `build` ("A frozen test is wrong").
+
 #### Test data files
 
 **Test data** is a data file that tests read, such as a conformance vector. The repository config lists its globs in
@@ -713,8 +724,9 @@ A path that a glob matches is test data only when each of these is also true:
   base config (§5, §12).
 
 `test-first` and `base-proof` refuse a changed path that a glob matches but that is not test data, with the cause
-`code-changed`. The [test data vectors](../conformance/vectors/test-first/test-data.jsonl) pin which globs and paths
-pass.
+`code-changed`. At `test-first`, the next action also says that the change lands at `build` ("New test files"). The
+[test data vectors](../conformance/vectors/test-first/test-data.jsonl) pin which globs and paths pass. Their `atBuild`
+paths pin the paths that a glob matches and that `test-first` refuses.
 
 For example, this repository lists `conformance/vectors/**/*.jsonl`. A test that pins new vectors then writes them
 with the test at `test-first`.
@@ -7526,6 +7538,11 @@ A **step packet** is the answer to `start`, `next` and a successful `done`:
 
 `waitingFor` is `agent`, `owner`, `ci` or `engineer`. A reply may also say `subagent`. The core does not save this
 value in run state.
+
+`mayWrite` lists the paths that the agent may write whole. At `test-first`, a packet can also hold
+`mayWriteTestModules`. It lists each file that holds an [inline test module](#inline-test-modules). In such a file only
+the test modules may change, and `done` refuses any other change. The packet has the field only when the list is not
+empty, and its instruction then says the same.
 
 #### Packet field: `dispatch`
 
@@ -14684,6 +14701,8 @@ At `test-first`:
 - Besides `testFiles`, the edit guard lets `test-first` write each file that a rule covers and that holds a test
   module on disk. A file without a test module stays closed to `test-first`, as before. So a file cannot gain its
   first test module at `test-first`; put that test in a file that `testFiles` match.
+- The step packet lists these files in `mayWriteTestModules`, not in `mayWrite` (§7.2, "Step packet"). So the write
+  list offers no file that `done` then refuses as a whole.
 - The core compares each changed file that a rule covers at the comparison base and on disk. The comparison base is
   the run base, or the commit that `minimal` recorded ([`test-first` after `minimal`](#test-first-after-minimal)).
   A missing file has no modules and no tokens.
@@ -14694,6 +14713,8 @@ At `test-first`:
 - Otherwise the core compares the tokens outside the spans. Whitespace between tokens does not count. Comments,
   including doc comments, and string text are tokens. When the tokens differ, `test-first` refuses with
   `code-changed`. So adding `#[cfg(test)]` to a code module, or removing it from a test module, is a code change.
+  The next action says that the code change lands at `build` (§4, "New test files"). This also holds for a schema
+  or support code that sits beside the test module and that the new tests need.
 - When only the spans changed, the file counts as a test file. The format checks, static checks and lint run on it as
   on other changed tests.
 

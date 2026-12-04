@@ -796,6 +796,68 @@ fn dispatch_briefs_name_the_ticket_tests_and_config_frozen_at_test_first() {
 }
 
 #[test]
+fn the_write_list_and_done_agree_on_a_source_file_with_a_test_module() {
+    // A test-support crate keeps a schema and its inline tests in one source file.
+    const SCHEMA: &str = "crates/vector-support/src/schema.rs";
+    const TEXT: &str = "pub const ROWS: usize = 1;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn rows() {\n        assert_eq!(super::ROWS, 1);\n    }\n}\n";
+    let mut s = Scenario::with_files("write-list-and-done-agree", true, "", &[(SCHEMA, TEXT)]);
+    let packet = s.ask("next", json!({}));
+    assert_eq!(packet["step"], "test-first", "{packet}");
+
+    // The write list holds whole test files only. The schema file is in its own list.
+    assert_eq!(
+        packet["mayWrite"],
+        json!(["**/tests.rs", "**/tests/**/*.rs", "tests/**/*.rs"]),
+        "{packet}"
+    );
+    assert_eq!(packet["mayWriteTestModules"], json!([SCHEMA]), "{packet}");
+    assert!(
+        packet["instruction"].as_str().unwrap().contains(
+            "In a `mayWriteTestModules` file, change only its test modules; done refuses any other change there."
+        ),
+        "{packet}"
+    );
+    // The guard still lets the builder reach the test module.
+    let guard = s.ask(
+        "tool-before",
+        json!({"tool":"write","args":{"filePath":SCHEMA,"content":"x"}}),
+    );
+    assert_eq!(guard["decision"], "allow", "{guard}");
+
+    // A schema row outside the test module: done refuses it and names build.
+    std::fs::write(s.top.join(SCHEMA), TEXT.replace("usize = 1;", "usize = 2;")).unwrap();
+    let refused = s.done();
+    assert_refusal(&refused, "not-ready");
+    let message = refused["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!(
+            "test-first changed code outside the #[cfg(test)] modules of `{SCHEMA}`."
+        )),
+        "{refused}"
+    );
+    assert!(
+        refused["refusal"]["next"].as_str().unwrap().contains(
+            "A schema, a protected file or other code that a test needs changes at build."
+        ),
+        "{refused}"
+    );
+    assert!(!s.state().join("frozen.json").exists());
+
+    // A change inside the test module is a test change. done accepts the file and goes on
+    // to the test command, which must fail first.
+    std::fs::write(
+        s.top.join(SCHEMA),
+        TEXT.replace("fn rows()", "fn two_rows()"),
+    )
+    .unwrap();
+    let inside = s.done();
+    assert_refusal(&inside, "not-ready");
+    let message = inside["refusal"]["message"].as_str().unwrap();
+    assert!(!message.contains("changed code outside"), "{inside}");
+    assert!(message.contains("passed; it must fail first"), "{inside}");
+}
+
+#[test]
 fn test_first_refuses_green_accepts_red_persists_hashes_and_build_refuses_frozen_edits() {
     let mut s = Scenario::new("build-red-green", true, "");
     std::fs::copy(s.top.join("tests/passing.rs"), s.top.join("tests/free.rs")).unwrap();
