@@ -196,9 +196,10 @@ impl Run {
         assert_eq!(statement.predicate.result, result);
         assert_eq!(statement.predicate.reviewers.len(), 3);
         assert!(!statement.predicate.evidence.is_empty());
+        // The harness route also lacks proof of the model.
         assert_eq!(
             statement.predicate.missing_capabilities,
-            ["reviewer-other-family"]
+            ["reviewer-other-family", "reviewer-model-proof"]
         );
         assert_eq!(
             statement.subject[0].digest,
@@ -1122,7 +1123,8 @@ fn owner_handoff_publication_failure_retries_atomically_without_duplicate_statem
             .unwrap()
             .run
             .calls,
-        3
+        // Three reviewers, and one provider check of the verifier's dismissal.
+        4
     );
 }
 
