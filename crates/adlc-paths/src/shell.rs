@@ -6542,12 +6542,30 @@ pub(crate) fn printf_format_stores_a_count(format: &str) -> bool {
             chars.next();
             continue;
         }
-        while chars
-            .peek()
-            .is_some_and(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | ' ' | '#' | '.' | '*'))
-        {
+        // Flags, width and precision, then a length modifier. Bash reads all of them
+        // before the letter.
+        while chars.peek().is_some_and(|c| {
+            c.is_ascii_digit()
+                || matches!(
+                    c,
+                    '-' | '+'
+                        | ' '
+                        | '#'
+                        | '.'
+                        | '*'
+                        | '\''
+                        | 'l'
+                        | 'h'
+                        | 'j'
+                        | 'z'
+                        | 't'
+                        | 'L'
+                        | 'q'
+                )
+        }) {
             chars.next();
         }
+
         if chars.peek() == Some(&'n') {
             return true;
         }
@@ -6593,7 +6611,8 @@ fn environment_refusal(cmd: &Command) -> Option<&'static str> {
             .split_once('=')
             .is_some_and(|(name, _)| chooses_the_program(name.trim_end_matches('+')))
     };
-    // The runner rules already read a runner's variables, and they refuse more.
+    // A runner runs code of the repository in any case, so such a variable adds
+    // nothing there. The runner rules read a runner's variables.
     let runs_a_runner = skip_assignments(&cmd.words)
         .first()
         .is_some_and(|program| program_name(program).is_ok_and(is_runner));
