@@ -5293,7 +5293,8 @@ When the agent may change a setting:
 More rules:
 
 - A session with a parent cannot change any personal setting. This holds when no run is open too.
-- The guard denies agent writes to the resolved personal settings file, with or without an open run.
+- The guard denies agent writes to the resolved personal settings file, with or without an open run. It reads the
+  home folder in a shell line as for [the adapter files](#the-adapter-files), and it denies an unproven write too.
 - At `questions` and `plan-approval`, a recognized read-only session call (§8) can name a setting in its search data.
   That is not a settings change. The call still passes all other checks.
 - Settings that weaken a check belong to the owner, like `owner.away`. Their denials name the `confirm` action and
@@ -11412,7 +11413,18 @@ the plugin or the core binary that it runs. The guard reads a write as above. Th
 - The denial says "Agents must not write the adlc-next adapter files or the harness config that loads them." Its next
   action asks the person to run `adlc-next enable` or `adlc-next doctor`, or to change the config themselves.
 
-The `claude-code.config-write-adapter-files` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this rule.
+The guard reads the home folder in a shell line as the shell does:
+
+- A leading `~`, a leading `~/` in a word, and `$HOME` or `${HOME}`, bare or in double quotes, name the home folder.
+  The home folder is `HOME`, or `USERPROFILE` when `HOME` is not set.
+- A line that names `HOME` in any other way, such as an assignment, keeps these spellings unresolved.
+- A write target with an unresolved expansion is unproven. Examples are `$DEST`, `${DEST:-x}` and `~user`. The guard
+  denies an unproven write, and the denial says "The guard cannot prove that this command leaves the adlc-next adapter
+  files and the harness config that loads them alone".
+- A read with an expansion, or an expansion outside the write targets, stays allowed.
+
+The `claude-code.config-write-adapter-files` and `claude-code.config-write-adapter-home-spellings`
+[vectors](../conformance/vectors/adapter/claude-code.jsonl) pin this rule.
 
 #### Stopping a run and the dashboard
 
@@ -15490,13 +15502,16 @@ cover the file and that it asked. `build` refuses `not-ready`, and the refusal c
 - The runner reports the file as failed, or one of its tests did not pass.
 - One of its tests was skipped. A test name filter gives such a status, and so does a skip that a setup file adds.
   One case passes: the frozen file itself holds a skip marker, as the next rule says.
+- The frozen file holds a skip marker, and none of its tests passed. One case passes: the frozen file skips each of its
+  tests, as the next rule says.
 
 A results file can hold many test files that are not frozen. They change nothing, whatever their status.
 
 The refusal names the command, the file and the test. The next action names what to look at: the runner config (the
 patterns that include or exclude test files, a test name filter, the projects), the setup files and the files that load
 the tests. It also names the arguments that the core adds. It says that only a skip or focus marker in the frozen test
-file itself allows a test that is skipped, pending or todo.
+file itself allows a test that is skipped, pending or todo. It says that such a file still needs a test that passed,
+unless the frozen file skips each of its tests.
 
 **A frozen file that leaves its own tests out.** A frozen test file can skip a test itself, such as with `it.skip` or
 `it.todo`. The builder cannot change a frozen file, so such a marker is part of the tests that were frozen. So a test
@@ -15511,8 +15526,33 @@ with the status `skipped`, `pending` or `todo` does not refuse when the frozen f
 - The core reads the file only when its bytes have the frozen digest. A file with other bytes holds no marker. The
   frozen check refuses such a file before the core reads the results, so the change of a run cannot add a marker.
 - The rule is for the whole file. It does not name the tests that a marker covers.
+- A file with a marker still needs a test that passed. A filter from outside the file can leave out every test of the
+  file, and the core cannot tell such a test from a test that the marker leaves out.
+- One case passes with no test that passed: each test of the file in the results is `skipped`, `pending` or `todo`,
+  and the frozen text of the file skips each of its tests. The refusal names the file and the reason why the core does
+  not read the text so.
 - Each other rule stays. The file needs its entry, and the entry needs a test. A failed test refuses. Another status,
   such as `disabled`, refuses. In a frozen file without a marker, each test that did not run refuses.
+
+**A frozen file that skips each of its tests.** The core reads the frozen text of the file, the same bytes as for the
+marker ([`whole_skip.rs`](../crates/adlc-packs/src/whole_skip.rs)). The text skips each of its tests when each call of `describe`, `it`, `test`, `suite`, `xdescribe`, `xit`,
+`xtest`, `fdescribe` or `fit` skips, or sits inside the brackets of a call that skips.
+
+- A call skips when its name is `xdescribe`, `xit` or `xtest`. A call also skips when one of its member names before
+  the first bracket is `skip` or `todo`, such as `describe.skip(...)`, `it.todo(...)` or `describe.skip.each(...)(...)`.
+- A call that skips holds the brackets after its names, up to the first token that does not go on with the call. So a
+  top-level `describe.skip` holds each test inside it, and a call after it is not inside.
+- `.only`, `.skipIf`, `.runIf`, `.each` and a bracket member such as `describe['skip']` do not skip.
+- Strings, comments, member names after a `.` and the names in an `import` declaration are no calls. Any other use of
+  such a name counts as a call, also an alias or a key.
+- The text needs at least one call.
+
+The reading is lexical, and it errs toward a refusal. It does not read the text when the code is not clear:
+
+- a `/` outside a comment, because the core cannot tell a regular expression from a division;
+- a template literal with `${`;
+- a string or a comment that does not end;
+- brackets that do not match.
 
 **Why the results are from this run.** These facts bind a results file to one run of one command:
 
@@ -15550,8 +15590,11 @@ So a results file of an earlier run or of another repository is refused.
   Windows are not checked.
 - **A frozen file with a marker.** In a frozen test file that holds a skip or focus marker, the core cannot tell which
   of its tests the marker covers. So a filter or a skip from outside the file can leave other tests of that file out,
-  and their status passes. Such a file passes also when none of its tests ran. A marker in a comment or in a string
-  counts as a marker. Review sees the marker in the frozen test file.
+  and their status passes. One test that passed is enough. A marker in a comment or in a string counts as a marker.
+  Review sees the marker in the frozen test file.
+- **A frozen file that skips each of its tests.** The reading of the text is lexical. Code in the arguments of a call
+  that skips still runs when the runner loads the file, and the core does not read what it does. Review sees that code
+  in the frozen test file.
 - **A test file of another runner.** `build` refuses a frozen `.test.` or `.spec.` file that the runner of a covering
   command never runs, such as a test of another test runner. A scope in `test.scopes` gives such files their own
   command. `test.command` still covers every file when it runs.
@@ -15569,6 +15612,8 @@ pinning tests are `build_proves_a_frozen_test_from_the_results_of_vitest_and_jes
 `build_refuses_a_frozen_test_that_the_runner_reports_as_skipped`,
 `build_allows_a_not_run_test_in_a_frozen_file_that_holds_a_skip_marker`,
 `build_refuses_what_a_skip_marker_in_the_frozen_file_does_not_allow`,
+`build_allows_a_frozen_file_that_skips_each_of_its_tests`,
+`build_refuses_a_marked_frozen_file_in_which_no_test_passed`,
 `a_skip_marker_that_the_change_adds_to_a_frozen_file_allows_nothing`,
 `build_keeps_its_reporter_arguments_when_the_runner_config_sets_a_reporter`,
 `build_refuses_a_missing_results_file_of_the_runner`, `build_refuses_a_results_file_older_than_the_command`,
@@ -15576,8 +15621,9 @@ pinning tests are `build_proves_a_frozen_test_from_the_results_of_vitest_and_jes
 `build_refuses_runner_results_that_the_core_cannot_read`, `a_failed_runner_command_fails_as_before` and
 `only_the_scope_command_that_covers_the_frozen_test_is_asked` in
 [`runner_proof_step.rs`](../crates/adlc-packs/tests/support/runner_proof_step.rs). The unit tests are in
-[`test_runner_unit.rs`](../crates/adlc-packs/tests/support/test_runner_unit.rs) and
-[`test_results.rs`](../crates/adlc-packs/src/test_results.rs).
+[`test_runner_unit.rs`](../crates/adlc-packs/tests/support/test_runner_unit.rs),
+[`test_results.rs`](../crates/adlc-packs/src/test_results.rs) and
+[`whole_skip.rs`](../crates/adlc-packs/src/whole_skip.rs).
 
 #### Frozen tests without a results file
 

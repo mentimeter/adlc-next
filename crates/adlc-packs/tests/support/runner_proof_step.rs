@@ -419,6 +419,117 @@ fn build_refuses_what_a_skip_marker_in_the_frozen_file_does_not_allow() {
     );
 }
 
+/// An entry for the frozen test file in which no test passed: one test of each `status`.
+fn entry_none_passed(file_status: &str, statuses: &[&str]) -> String {
+    let tests: Vec<String> = statuses
+        .iter()
+        .enumerate()
+        .map(|(at, status)| {
+            format!(r#"{{"title":"t{at}","fullName":"sum t{at}","status":"{status}"}}"#)
+        })
+        .collect();
+    format!(
+        r#"{{"name":"$PWD/src/new.test.js","status":"{file_status}","assertionResults":[{}]}}"#,
+        tests.join(",")
+    )
+}
+
+/// A frozen test file whose tests all sit inside a top-level `describe.skip`.
+const WHOLE_SKIP_TEXT: &str = "import { describe, it } from 'vitest';\n\ndescribe.skip('sum', () => {\n  it('adds', () => {});\n  it('keeps', () => {});\n});\n";
+
+#[test]
+fn build_allows_a_frozen_file_that_skips_each_of_its_tests() {
+    // The frozen file skips each of its tests itself, so no test of it can pass. vitest
+    // reports each as `skipped`, jest as `pending`.
+    for (label, command, program, test, entry) in [
+        (
+            "whole-skip-vitest",
+            "./vitest run",
+            "vitest",
+            WHOLE_SKIP_TEXT,
+            entry_none_passed("skipped", &["skipped", "skipped"]),
+        ),
+        (
+            "whole-skip-jest",
+            "./jest",
+            "jest",
+            "it.skip('adds', () => {});\nxit('keeps', () => {});\ntest.todo('plans');\n",
+            entry_none_passed("pending", &["pending", "pending", "todo"]),
+        ),
+    ] {
+        let s = scenario_with_test(label, command, program, None, &runner(&entry, ""), test);
+        assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{label}");
+    }
+}
+
+#[test]
+fn build_refuses_a_marked_frozen_file_in_which_no_test_passed() {
+    // The frozen file skips `later` but not `adds`. A filter from outside the file, such as
+    // a test name filter in the runner config, leaves `adds` out too. So no test passed, and
+    // the marker allows that only when the frozen file skips each of its tests.
+    let marked = "test('adds', () => {});\ntest.skip('later', () => {});\n";
+    for (label, entry) in [
+        (
+            "none-passed-vitest",
+            entry_none_passed("skipped", &["skipped", "skipped"]),
+        ),
+        (
+            "none-passed-jest",
+            entry_none_passed("pending", &["pending", "todo"]),
+        ),
+    ] {
+        let s = scenario_with_test(
+            label,
+            "./vitest run",
+            "vitest",
+            None,
+            &runner(&entry, ""),
+            marked,
+        );
+        let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+            panic!("{label}: a marked file with no test that passed must refuse");
+        };
+        assert!(
+            message.contains(
+                "`src/new.test.js`: no test of this file passed, and the frozen file does not skip each of its tests: line 1 uses `test`"
+            ),
+            "{label}: {message}"
+        );
+        assert!(
+            next.contains("Such a file still needs a test that passed, unless the frozen file skips each of its tests."),
+            "{label}: {next}"
+        );
+    }
+    // The reading names why it cannot tell, and refuses.
+    let unclear =
+        "describe.skip('sum', () => {\n  it('adds', () => { expect(4 / 2).toBe(2); });\n});\n";
+    let s = scenario_with_test(
+        "none-passed-unclear",
+        "./vitest run",
+        "vitest",
+        None,
+        &runner(&entry_none_passed("skipped", &["skipped"]), ""),
+        unclear,
+    );
+    refusal(
+        steps::build(&s.ctx()),
+        "`src/new.test.js`: no test of this file passed, and the frozen file does not skip each of its tests: line 2 holds a `/` outside a comment",
+    );
+    // A file that skips each of its tests still refuses a test that failed.
+    let s = scenario_with_test(
+        "whole-skip-failed",
+        "./vitest run",
+        "vitest",
+        None,
+        &runner(&entry_none_passed("failed", &["skipped", "failed"]), ""),
+        WHOLE_SKIP_TEXT,
+    );
+    refusal(
+        steps::build(&s.ctx()),
+        "`src/new.test.js`: test `sum t1` did not pass.",
+    );
+}
+
 #[test]
 fn a_skip_marker_that_the_change_adds_to_a_frozen_file_allows_nothing() {
     // The change cannot add a marker: the frozen check refuses the edited file before the
@@ -439,6 +550,29 @@ fn a_skip_marker_that_the_change_adds_to_a_frozen_file_allows_nothing() {
     refusal(
         steps::build(&s.ctx()),
         "`src/new.test.js`: test `sum t0` was skipped or filtered out.",
+    );
+    // A change that makes the frozen file skip each of its tests allows nothing either.
+    let s = vitest(
+        "whole-skip-added",
+        &entry_none_passed("skipped", &["skipped"]),
+        "",
+    );
+    std::fs::write(s.top.join(FROZEN), WHOLE_SKIP_TEXT).unwrap();
+    let verdict = steps::build(&s.ctx());
+    assert_ne!(verdict, Verdict::Pass);
+    assert!(
+        format!("{verdict:?}").contains("src/new.test.js"),
+        "{verdict:?}"
+    );
+    assert!(!s.state.join("built.json").exists());
+    std::fs::write(s.top.join(FROZEN), FROZEN_TEXT).unwrap();
+    let message = refusal(
+        steps::build(&s.ctx()),
+        "`src/new.test.js`: test `sum t0` was skipped or filtered out.",
+    );
+    assert!(
+        !message.contains("no test of this file passed"),
+        "{message}"
     );
 }
 
