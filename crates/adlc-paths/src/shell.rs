@@ -5244,7 +5244,10 @@ fn tokenise(command: &str) -> Result<Vec<Token>, String> {
 
     while let Some(c) = chars.next() {
         match c {
-            ' ' | '\t' | '\r' => flush(&mut word, &mut tokens),
+            ' ' | '\t' => flush(&mut word, &mut tokens),
+            // Bash keeps a carriage return inside a word. Only the one that ends a
+            // line is dropped here, so a line from a CRLF file still reads.
+            '\r' if chars.peek() == Some(&'\n') => flush(&mut word, &mut tokens),
             '\n' => {
                 flush(&mut word, &mut tokens);
                 tokens.push(Token::Sep(Sep::Newline));
@@ -7392,6 +7395,8 @@ fn arithmetic_name_argument(cmd: &Command, names: &Names) -> Option<&'static str
     const TEST: &str = "a `test -v` operand that is not a plain name";
     const TEST_VARIABLE: &str =
         "a `test` argument with a variable that the line sets, which can expand to `-v`";
+    const TEST_EXPANSION: &str =
+        "a `test` argument that the shell expands beside one with `[`, which can read as `-v`";
     let plain_name =
         |word: Option<&Word>| word.is_some_and(|w| w.literal().is_ok_and(assignment_name));
     let mut words = skip_assignments(&cmd.words);
@@ -7440,7 +7445,11 @@ fn arithmetic_name_argument(cmd: &Command, names: &Names) -> Option<&'static str
                     return Some(TEST_VARIABLE);
                 }
             }
-            None
+            // An expanded word can become `-v`, and a brace can supply its operand.
+            // Without a `[` in any argument, no operand holds a subscript to evaluate.
+            (args.iter().any(|word| word.literal().is_err())
+                && args.iter().any(|word| word.text.contains('[')))
+            .then_some(TEST_EXPANSION)
         }
         _ => None,
     }

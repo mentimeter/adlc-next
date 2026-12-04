@@ -743,6 +743,10 @@ fn test_reads_a_name(program: &Word, args: &[Word], assigned: bool) -> bool {
     if program.dollar || !matches!(program.text.as_str(), "test" | "[") {
         return false;
     }
+    // An expanded word can become `-v`; a `[` in any argument can then hold a subscript.
+    if args.iter().any(|word| !word.literal()) && args.iter().any(|word| word.text.contains('[')) {
+        return true;
+    }
     args.iter().enumerate().any(|(at, word)| {
         (word.literal()
             && word.text == "-v"
