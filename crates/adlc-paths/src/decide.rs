@@ -691,16 +691,15 @@ fn decide_line(
     );
     // A literal read-only session call or catalog lookup is proven to run nothing else
     // ("Session discovery in planning steps"). Its code keeps the path reading only.
-    if matches!(access, Access::Unknown { .. })
-        && ctx.harness == "opencode"
+    let proven_session_call = ctx.harness == "opencode"
         && matches!(
             crate::session_tools::session_call(tool, args),
             Some(
                 crate::session_tools::SessionCall::ReadOnly
                     | crate::session_tools::SessionCall::Discovery
             )
-        )
-    {
+        );
+    if matches!(access, Access::Unknown { .. }) && proven_session_call {
         let targets = crate::tools::guessed_targets(args, Some(std::path::Path::new(&ctx.root)));
         access = if targets.is_empty() {
             Access::Read
@@ -735,6 +734,34 @@ fn decide_line(
         return deny(
             "This command has an unquoted `\\`, which bash reads as an escape and cmd reads as a folder separator.".into(),
             "Quote the word that holds `\\`, such as `';'`, or write paths with `/`.".into(),
+        );
+    }
+    // A narrow step, or one with frozen files, allows only tools that the guard knows. An
+    // unlisted tool can write or run under argument names that the guard does not read
+    // (contract section 8, "Unlisted tools in narrow steps").
+    if matches!(access, Access::Read)
+        && !proven_session_call
+        && (is_narrow(&ctx.may_write) || !ctx.frozen.is_empty())
+        && crate::tools::unlisted_tool(&ctx.harness, tool, args)
+    {
+        return deny(
+            format!(
+                "`{tool}` is not on the guard's tool lists, and step `{}` {}, so it allows only tools the guard knows. An unlisted tool can write or run under argument names that the guard does not read.",
+                ctx.step,
+                if is_narrow(&ctx.may_write) {
+                    "writes only some paths"
+                } else {
+                    "has frozen files"
+                }
+            ),
+            format!(
+                "Use {} for this step's work, or call done. If the owner needs this tool in such a step, ask them to add it to the guard's tool lists.",
+                if ctx.harness == "claude-code" {
+                    "Read, Grep, Glob, WebSearch, WebFetch or the file tools"
+                } else {
+                    "read, grep, glob, webfetch or the file tools"
+                }
+            ),
         );
     }
     match access {

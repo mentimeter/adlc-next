@@ -10298,7 +10298,8 @@ guard reads its path-like values as write targets and judges them by the normal 
   "Broad steps: tools the guard cannot read").
 - An OpenCode read-only session call or catalog lookup ("Session discovery in planning steps") is the one exception.
   The guard proves that its `code` runs nothing else, in every step.
-- An unmapped tool writes nothing only when its arguments hold no path-like value and no command.
+- An unmapped tool writes nothing only when its arguments hold no path-like value and no command. A narrow step still
+  denies it when it is on none of the guard's lists (see "Unlisted tools in narrow steps").
 - Arguments nested more than 8 levels deep, or with more than 1,024 strings, deny the call.
 - Tools on the read list of the map stay reads. The eval-folder check applies to every tool.
 - A tool name must match a mapped name exactly, without regard to letter case. A tool that only starts or ends like
@@ -11374,7 +11375,38 @@ and its queue of notifications. The guard knows these tools from an exact list f
   "Planning steps".
 - The signing scan of command-like arguments still applies.
 - Other harness tools are not on the list. Examples are Claude Code's `ListAgents`, `TaskList` and `CronCreate`.
+  Some of them are harness-state tools (see "Unlisted tools in narrow steps").
 - The `tool-before.*-harness-read-*` vectors pin these rules.
+
+#### Unlisted tools in narrow steps
+
+An unlisted tool is on none of the guard's lists: it is not mapped, not a message tool, not a harness read tool, not
+a harness-state tool and not an opaque tool. The guard cannot know every argument name such a tool reads. So a step
+with a narrow `mayWrite`, or with frozen files, denies an unlisted tool even when its arguments name no path and no
+command. Planning and review steps are narrow.
+
+- The reason names the tool and says that it is not on the guard's tool lists. The next action names the mapped read
+  tools and says to call done, or to ask the owner to add the tool to the lists.
+- A broad step without frozen files keeps the rule of "How `tool-before` reads a call": a call with no path and no
+  command is allowed.
+- An OpenCode read-only session call or catalog lookup ("Session discovery in planning steps") is not unlisted.
+
+A harness-state tool keeps only the harness's own state, such as its task list or plan mode, and writes no file. The
+guard knows these tools from an exact list for each harness, `HARNESS_STATE_TOOLS` in
+[tools.rs](../crates/adlc-paths/src/tools.rs).
+
+| Harness | Harness-state tools |
+|---|---|
+| `claude-code` | `TaskCreate`, `TaskGet`, `TaskList`, `TaskUpdate`, `TaskOutput`, `TaskStop`, `EnterPlanMode`, `ExitPlanMode`, `ToolSearch`, `ListAgents`, `ReadNotifications`, `PushNotification`, `ListMcpResourcesTool`, `ReadMcpResourceTool` |
+| `opencode` | None. Its built-in tools are mapped. |
+
+- A name matches only under its own harness, exactly, in the same letter case.
+- The list only lifts the denial above. The guard still reads the arguments as those of an unmapped tool, so their
+  paths and commands pass the normal rules.
+- Claude Code's `AskUserQuestion`, `TodoWrite`, `Skill`, `WebSearch` and `WebFetch` are mapped. Its message tools are
+  in "Message tools".
+- The `tool-before.unlisted-*` and `tool-before.harness-state-*` vectors in
+  [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
 
 #### Tools that run what the guard cannot read
 
