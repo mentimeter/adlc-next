@@ -91,6 +91,14 @@
     "packageFile": "package.json",
     "dependencies": "node_modules"
   },
+  "versionChecks": [
+    {
+      "program": "node",
+      "missing": "Node 24 or newer",
+      "fix": "Install Node 24 or newer and put it first on PATH.",
+      "minimumMajor": 24
+    }
+  ],
   "grammars": [
     { "files": ["**/*.tsx"], "wasm": "tsx.wasm" },
     { "files": ["**/*.ts"], "wasm": "typescript.wasm" }
