@@ -720,6 +720,77 @@ fn unexplained(ctx: &Ctx, result: &Value) -> Result<Vec<Value>, PackError> {
         .cloned()
         .collect())
 }
+/// The most surviving mutants that a run can pass with an explanation instead of a test.
+pub const MAX_EXPLAINED: usize = 10;
+
+/// Each surviving mutant that passes on an explanation, in result order, as
+/// `{mutant, path, line, original, replacement, reason}`. The first valid reason for a
+/// mutant counts.
+fn explained(notes: &[(String, String)], result: &Value) -> Vec<Value> {
+    result["mutants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["outcome"] == "survived")
+        .filter_map(|m| {
+            let (_, reason) = notes
+                .iter()
+                .find(|(id, reason)| m["id"] == *id && valid_reason(reason))?;
+            Some(json!({
+                "mutant": m["id"],
+                "path": m["file"],
+                "line": m["line"],
+                "original": m["original"],
+                "replacement": m["replacement"],
+                "reason": reason.trim(),
+            }))
+        })
+        .collect()
+}
+
+/// Refuse more explained survivors than [`MAX_EXPLAINED`].
+fn explained_within_cap(explained: &[Value]) -> Result<(), PackError> {
+    if explained.len() <= MAX_EXPLAINED {
+        return Ok(());
+    }
+    Err(PackError::new(
+        format!(
+            "mutation.json explains {} surviving mutants. A run can explain at most {MAX_EXPLAINED}.",
+            explained.len()
+        ),
+        format!(
+            "Dispatch the builder to add tests that kill survivors until at most {MAX_EXPLAINED} need a reason. Then call done again."
+        ),
+    )
+    .with_cause("mutants-survived"))
+}
+
+/// The explained survivors of the last passing mutation check of this run folder.
+pub fn explained_survivors(run_dir: &Path) -> Vec<Value> {
+    fs::read(run_dir.join("mutation/explained.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_explained(state: &Path, explained: &[Value]) -> Result<(), PackError> {
+    let file = state.join("explained.json");
+    if explained.is_empty() {
+        return match fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(error(format!(
+                "Cannot remove the saved mutation explanations: {e}."
+            ))),
+            _ => Ok(()),
+        };
+    }
+    fs::create_dir_all(state).map_err(|e| error(e.to_string()))?;
+    fs::write(
+        state.join("explained.json.tmp"),
+        json!(explained).to_string(),
+    )
+    .and_then(|()| fs::rename(state.join("explained.json.tmp"), &file))
+    .map_err(|e| error(format!("Cannot save mutation explanations: {e}.")))
+}
 pub fn survivors(top: &Path, run: &str, state: &Path) -> Option<(String, PathBuf)> {
     let file = state.join("mutation/result.json");
     let result = serde_json::from_slice::<Value>(&fs::read(&file).ok()?).ok()?;
@@ -1537,6 +1608,8 @@ fn mutation_check(
             "Cannot clear previous mutation totals: {e}."
         )));
     }
+    // The same holds for the explained survivors that status shows.
+    save_explained(&state, &[])?;
     let mut frozen = Record::load(ctx.run_dir)?;
     // Test data of the base config may change here as tests may (contract §6).
     let data = crate::steps::test_data_at_run_base(ctx)?;
@@ -2001,6 +2074,8 @@ fn mutation_check(
             ),
         ).with_cause("mutants-survived"));
     }
+    let explained = explained(&explanations(ctx)?, &result);
+    explained_within_cap(&explained)?;
     let mut paths = freeze::frozen_paths(ctx.run_dir)?;
     paths.extend(
         changes::changed_files(ctx.top, &changes::base(ctx.run_dir)?)?
@@ -2056,9 +2131,13 @@ fn mutation_check(
     )?;
     freeze::freeze(ctx.top, &paths)?.save(ctx.top, ctx.run_dir)?;
     changes::save_built(ctx.run_dir, &before)?;
+    save_explained(&state, &explained)?;
     let mut totals = checked_totals(totals, ctx);
     if let Some(reason) = not_run {
         totals["notRun"] = json!(reason);
+    }
+    if !explained.is_empty() {
+        totals["explained"] = json!(explained);
     }
     Ok(totals)
 }
@@ -2105,3 +2184,6 @@ mod recheck_tests;
 
 #[cfg(test)]
 mod name_tests;
+
+#[cfg(test)]
+mod explained_tests;

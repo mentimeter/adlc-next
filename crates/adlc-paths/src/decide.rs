@@ -1101,7 +1101,7 @@ fn check_line_writes(
                                 "A checkout or restore of {} can write paths outside step `{}`, which may write only {}.",
                                 place(path),
                                 ctx.step,
-                                list_or_none(&ctx.may_write)
+                                allowed_near(&ctx.may_write, path)
                             ),
                             SubtreeAction::Restore {
                                 whole_worktree: false,
@@ -1956,7 +1956,7 @@ fn check_commit_paths(
                     format!(
                         "Step `{}` may commit only {}; {} is outside it.",
                         ctx.step,
-                        list_or_none(&ctx.may_write),
+                        allowed_near(&ctx.may_write, path),
                         place(path)
                     ),
                     next.into(),
@@ -2370,9 +2370,55 @@ fn written_words(command: &str) -> Vec<String> {
 fn list_or_none(patterns: &[String]) -> String {
     if patterns.is_empty() {
         "nothing".to_string()
+    } else if patterns.len() > LISTED_WRITES {
+        "the paths in the step packet's write lists".to_string()
     } else {
         patterns.join(", ")
     }
+}
+
+/// The most `mayWrite` entries that a refusal lists in full. A longer list, such as the
+/// `test-first` list of files with inline test modules, would bury the reason, so a refusal
+/// names the closest entry and points to the step packet instead.
+pub const LISTED_WRITES: usize = 8;
+
+/// What `mayWrite` allows, as a refusal of `path` says it: the whole list when it is short,
+/// or else the closest entry and a pointer to the step packet.
+fn allowed_near(patterns: &[String], path: &str) -> String {
+    if patterns.len() <= LISTED_WRITES {
+        return list_or_none(patterns);
+    }
+    match closest_entry(patterns, path) {
+        Some(near) => format!("the paths in the step packet's write lists, such as {near}"),
+        None => list_or_none(patterns),
+    }
+}
+
+/// The `mayWrite` entry that shares the most leading folders with `path`, as a glob or,
+/// for a plain path, as its folder. Globs win a tie, then shorter entries.
+fn closest_entry(patterns: &[String], path: &str) -> Option<String> {
+    let shared = |pattern: &str| {
+        pattern
+            .split('/')
+            .zip(path.split('/'))
+            .take_while(|(a, b)| a == b && !a.contains('*'))
+            .count()
+    };
+    let best = patterns.iter().max_by(|a, b| {
+        shared(a)
+            .cmp(&shared(b))
+            .then_with(|| a.contains('*').cmp(&b.contains('*')))
+            .then_with(|| b.len().cmp(&a.len()))
+            .then_with(|| b.cmp(a))
+    })?;
+    Some(if best.contains('*') {
+        format!("`{best}`")
+    } else {
+        match best.rsplit_once('/') {
+            Some((folder, _)) => format!("files in `{folder}/`"),
+            None => format!("`{best}`"),
+        }
+    })
 }
 
 /// The denial for one written path, or `None` when the path may be written.
@@ -2468,7 +2514,7 @@ fn frozen_denial(ctx: &StepContext, path: &str, reason: String) -> Decision {
         format!(
             "Leave {} unchanged and change files inside {}, then call done.",
             place(path),
-            ctx.may_write.join(", ")
+            allowed_near(&ctx.may_write, path)
         )
     };
     deny(reason, next)
@@ -2801,7 +2847,7 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
                         "A recursive removal of {} can remove paths outside step `{}`, which may write only {}.",
                         place(path),
                         ctx.step,
-                        list_or_none(&ctx.may_write)
+                        allowed_near(&ctx.may_write, path)
                     ),
                     action.next().into(),
                 ));
@@ -2844,7 +2890,7 @@ fn outside_step(ctx: &StepContext, path: &str) -> Decision {
             "This step writes no files; do its work without writing, then call done; call next to reread the step.".to_string(),
         )
     } else {
-        let allowed = ctx.may_write.join(", ");
+        let allowed = allowed_near(&ctx.may_write, path);
         (
             format!(
                 "Step `{}` may write only {allowed}; {} is outside it.",

@@ -1853,6 +1853,90 @@ fn tests_reviewer_packet_names_a_flaky_pass_at_build() {
 }
 
 #[test]
+fn tests_reviewer_runs_on_explained_survivors_and_gets_each_reason() {
+    use adlc_evidence::*;
+    let mut repo = Repo::default();
+    commit(&repo, "src/base.rs", "base\n");
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    commit(&repo, "src/a.rs", "one\ntwo\nthree\n");
+    pass_statement(&repo, "static-checks");
+    let entry = |mutant: &str, path: &str, line: u32| {
+        json!({
+            "mutant": mutant, "path": path, "line": line,
+            "original": "<", "replacement": "<=",
+            "reason": "The bound is never equal.",
+        })
+    };
+    // An entry whose line is not in the diff cannot be cited, so the packet leaves it out.
+    let record = json!({
+        "selected": 2, "run": 2, "carriedOver": 0, "ms": 1, "skipped": {},
+        "explained": [entry("m1", "src/a.rs", 2), entry("m2", "src/base.rs", 1)],
+    });
+    let mut evidence = put_evidence(
+        &repo.top,
+        RUN,
+        EvidenceKind::TestOutput,
+        record.to_string().as_bytes(),
+    )
+    .unwrap();
+    evidence.name = "mutation".into();
+    pass_statement_with(&repo, "mutation", vec![evidence]);
+    let config = ModelsConfig::builtin();
+    let mut ctx = context(&repo, &config);
+    // No signal and no list chose the tests reviewer.
+    ctx.reviewers = vec!["correctness".into()];
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    let choice = state
+        .chosen
+        .iter()
+        .find(|choice| choice.reviewer == "tests")
+        .expect("the tests reviewer judges the explanations");
+    assert_eq!(
+        serde_json::to_value(&choice.reasons).unwrap(),
+        json!([{"by":"mutation-explanation"}])
+    );
+    let rule = "Each entry in `mutationExplanations` is a mutant that the tests do not kill";
+    for id in ["correctness", "tests"] {
+        let packet =
+            std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
+        let (instructions, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+        let data: serde_json::Value = serde_json::from_str(data).unwrap();
+        if id == "tests" {
+            assert_eq!(
+                data["mutationExplanations"],
+                json!([entry("m1", "src/a.rs", 2)])
+            );
+            assert!(instructions.contains(rule), "{instructions}");
+        } else {
+            assert!(data.get("mutationExplanations").is_none(), "{data}");
+            assert!(
+                !instructions.contains("mutationExplanations"),
+                "{instructions}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_mutation_pass_without_explanations_adds_no_reviewer_and_no_field() {
+    let mut repo = Repo::default();
+    commit(&repo, "src/base.rs", "base\n");
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    commit(&repo, "src/a.rs", "built\n");
+    pass_statement(&repo, "static-checks");
+    pass_statement(&repo, "mutation");
+    let config = ModelsConfig::builtin();
+    let mut ctx = context(&repo, &config);
+    ctx.reviewers = vec!["correctness".into()];
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert!(!state.reviewers.contains(&"tests".to_string()));
+    let packet = std::fs::read_to_string(repo.dir.join("review-packet-correctness.txt")).unwrap();
+    assert!(!packet.contains("mutationExplanations"), "{packet}");
+}
+
+#[test]
 fn the_review_packet_names_the_visual_changes_with_links_and_no_image_bytes() {
     use adlc_evidence::visual::*;
     let mut repo = Repo::default();
