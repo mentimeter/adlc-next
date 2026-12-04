@@ -21,7 +21,7 @@ pub(crate) use standard_questions;
 
 macro_rules! predict_test_edits {
     () => {
-        " Read tests beside changed files. Under ## Changed tests above ---, list each expected existing test edit (including behavior-preserving renames): - `<test file>`: <reason>. New tests only in {testFiles}."
+        " Read tests beside changed files. Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames): - `<test file>`: <reason>. New tests only in {testFiles}."
     };
 }
 pub(crate) use predict_test_edits;
@@ -65,7 +65,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
         .replacen(
             request_check_plan!(),
             // Not format!: the test edit text holds the `{testFiles}` placeholder.
-            &concat!("Check requirements vs code/tests/docs: conflicts, relied-on behavior, safety, hidden scope. {threshold} Name file/behavior; offer 2–3 choices; recommend one verbatim (existing behavior unless explicitly changed, never unsafe) with one-line reason; options:[]: suggest free text.", predict_test_edits!()).replacen("{threshold}", threshold, 1),
+            &concat!("Check requirements vs code/tests/docs: conflicts, relied-on behavior, safety, hidden scope. {threshold} Name file/behavior; 2–3 choices; recommend one verbatim (existing behavior unless explicitly changed, never unsafe); one-line reason; options:[]: suggest free text.", predict_test_edits!()).replacen("{threshold}", threshold, 1),
             1,
         )
         .replacen(
@@ -80,7 +80,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
 
 const BRIEF: &str = concat!(
     r#"Read the full request verbatim in `{requestFile}` before planning; this brief does not copy it.
-Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options,recommended,reason}] (D1/D2/…). Preserve answers exactly. Decisions: sections above --- or noChange:true, specSection:null.
+Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options,recommended,reason}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null.
 Return without committing or calling done.
 Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
 {ticketShape}
@@ -244,7 +244,7 @@ pub(crate) fn brief_with_issue_context(
     // Last, shorten the test edit text. It keeps the test-file globs.
     render(&template.replacen(
         predict_test_edits!(),
-        " Read nearby tests; list expected existing test edits under ## Changed tests above ---: - `<test file>`: <reason>. New tests only in {testFiles}.",
+        " List expected edits to nearby tests under ## Changed tests after Out of scope: - `<test file>`: <reason>. New tests only in {testFiles}.",
         1,
     ))
 }
@@ -1140,7 +1140,7 @@ pub(crate) mod tests {
 
     #[test]
     fn planner_variants_list_behavior_preserving_test_edits() {
-        let expected = "Under ## Changed tests above ---, list each expected existing test edit (including behavior-preserving renames): - `<test file>`: <reason>.";
+        let expected = "Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames): - `<test file>`: <reason>.";
         for brief in [BRIEF, CHANGE_BRIEF, EXISTING_CHANGE_BRIEF] {
             assert!(brief.contains(expected), "{brief}");
             for level in [
@@ -1196,7 +1196,7 @@ pub(crate) mod tests {
         );
         assert!(brief.contains("Don't test docs."), "{brief}");
         assert!(
-            brief.contains("Read tests beside changed files. Under ## Changed tests above ---, list each expected existing test edit (including behavior-preserving renames)"),
+            brief.contains("Read tests beside changed files. Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames)"),
             "{brief}"
         );
     }
@@ -1619,7 +1619,7 @@ pub(crate) mod tests {
             "omit empty optional sections",
             "(D1/D2/…)",
             "Write .adlc/changes/{run}/ticket.json and spec.md.",
-            "Decisions: sections above --- or noChange:true, specSection:null.",
+            "Decisions: sections changed above ---, else noChange:true, specSection:null.",
             "no pipes/redirects/`;`/`&&`/`$`; use scripts",
             "<visible-to-users/APIs/teams/CI>",
             "Read the full request verbatim in `{requestFile}` before planning; this brief does not copy it.",
@@ -1663,7 +1663,7 @@ pub(crate) mod tests {
             "Recommend existing behavior",
             "unless explicitly changed",
             "## Changed tests",
-            "Under ## Changed tests above ---, list each expected existing test edit (including behavior-preserving renames)",
+            "Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames)",
             "- `<test file>`: <reason>",
             "CI-installed tools",
             "filters reject `--`",
@@ -1698,7 +1698,7 @@ pub(crate) mod tests {
                 input: None,
             }
             .brief_for(RUN, &"Change the outcome. ".repeat(200), file);
-            assert!(brief.contains("Under ## Changed tests above ---, list each expected existing test edit (including behavior-preserving renames)"), "{brief}");
+            assert!(brief.contains("Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames)"), "{brief}");
             assert!(brief.contains(required), "{brief}");
             assert!(brief.contains("installs each outside tool"), "{brief}");
             assert!(brief.contains("bare `--`"), "{brief}");
