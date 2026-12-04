@@ -57,7 +57,8 @@ Commit the file before you start a run.
 - `test.dataFiles` is optional. It lists globs of data files that tests read, such as
   `"dataFiles": ["conformance/vectors/**/*.jsonl"]`. `test-first` may write them, and they freeze with the tests.
   A glob starts with a named folder and ends with a data file extension. It cannot cover code, scripts, build config
-  or trust roots. The run reads the list from the base branch only.
+  or trust roots. A schema or a protected file that a test needs is not test data: the builder adds it at `build`.
+  The run reads the list from the base branch only.
   [The contract](contract.md#test-data-files) has the exact rule.
 
 If a run needs tests and no command is set, it asks you for one before you approve the plan.
@@ -260,7 +261,8 @@ This table lists the common variables.
 | `ADLC_JUDGE_URL` | Optional. The HTTPS base URL of a System One judge endpoint, for example `https://judge.example.com`. The core posts to `<base>/v1/systemone`. |
 | `ADLC_JUDGE_API_KEY` | The key for that judge endpoint. Set it together with `ADLC_JUDGE_URL`. |
 | `ADLC_JUDGE_MODEL` | The model of that judge endpoint. The default is `jev-latest`. |
-| `ADLC_CURL` | The absolute path of curl, when the one on `PATH` is too old. |
+| `ADLC_AI_GATEWAY_URL` | Optional. The HTTPS base URL of the AI Gateway. The default is `https://ai-gateway.vercel.sh/v1`. |
+| `ADLC_CURL` | The absolute path of curl, when the one on `PATH` is too old. The core sends the gateway key, the judge key and each model packet to this program. |
 | `ADLC_NEXT_BIN` | The absolute path of the binary, when OpenCode cannot find it on `PATH`. |
 | `ADLC_NEXT_CARGO_TEST_WRAPPER` | Optional absolute path of an executable that runs configured Cargo test commands. The core passes the resolved Cargo path and its arguments to the wrapper without a shell. Set it before OpenCode starts. `adlc-next doctor` checks the value. |
 | `ADLC_NEXT_GH` | The absolute path of `gh`, when OpenCode cannot find it on `PATH` or the core does not trust its folder. The core uses it to read named issues and your `gh` login. |
@@ -270,6 +272,10 @@ This table lists the common variables.
 | `ADLC_NEXT_SETTINGS` | Another path for the personal settings file. |
 
 The pull request gate reads only `GITHUB_TOKEN`, not `GH_TOKEN`.
+
+Most of these variables are [route variables](contract.md#route-variables). Set them before you start the harness and
+keep them for the whole run. A run refuses `next`, `done`, `answer` and `approve` when one of them changed after
+`start`. Under Claude Code, the core also refuses a value that Claude Code did not start with.
 
 The judge decides signals that rules cannot decide. When the judge endpoint fails, the core tries a cheap model through
 the AI Gateway. When no judge can answer, the core adds the unclear signals. Then more runs ask questions and need plan

@@ -59,7 +59,8 @@ Run `adlc-next doctor` if the problem continues.
 
 1. `ADLC_NEXT_BIN`, if set.
 2. The absolute path that doctor saved in `binary.json`.
-3. `adlc-next` on the `PATH` of the OpenCode server.
+3. `adlc-next` in the first absolute folder of the `PATH` of the OpenCode server. The plugin skips relative `PATH`
+   entries and never runs a bare program name.
 
 Run doctor again after you move the binary.
 

@@ -133,17 +133,37 @@ pub(crate) fn record_issue(dir: &Path, session: &str, now: u64) -> io::Result<()
     write(dir, &wait)
 }
 
-/// A turn end of another session in the run may be the subagent's return.
-/// The holder's next turn end reads it.
-pub(crate) fn record_turn_end(dir: &Path, session: &str) -> io::Result<()> {
+/// A turn end of a session that the holder started is the subagent's return. The
+/// session's recorded parent chain, or the chain of the parent that the turn end names,
+/// must reach the holder. A session with no known link to the holder is not the return,
+/// so the wait goes on until its limit. The holder's next turn end reads it.
+pub(crate) fn record_turn_end(
+    dir: &Path,
+    common_dir: &Path,
+    session: &str,
+    parent: Option<&str>,
+) -> io::Result<()> {
     let _guard = guard(dir)?;
     match read(dir) {
-        Some(mut wait) if wait.issued_at.is_some() && wait.holder != session && !wait.returned => {
+        Some(mut wait)
+            if wait.issued_at.is_some()
+                && wait.holder != session
+                && !wait.returned
+                && started_by(common_dir, session, parent, &wait.holder) =>
+        {
             wait.returned = true;
             write(dir, &wait)
         }
         _ => Ok(()),
     }
+}
+
+/// Whether `holder` started `session`, directly or through its recorded ancestors.
+fn started_by(common_dir: &Path, session: &str, parent: Option<&str>, holder: &str) -> bool {
+    crate::state::is_self_or_ancestor(common_dir, session, holder)
+        || parent.is_some_and(|parent| {
+            parent != session && crate::state::is_self_or_ancestor(common_dir, parent, holder)
+        })
 }
 
 /// Classifies the record for a turn end of `session` at the open step.
@@ -266,13 +286,52 @@ mod tests {
         fs::write(&output, "{}").unwrap();
         assert_eq!(state(&dir, &top, "h", 1, "premortem", 200), State::Returned);
         fs::remove_file(&output).unwrap();
-        record_turn_end(&dir, "h").unwrap();
+        record_turn_end(&dir, &top, "h", None).unwrap();
         assert!(matches!(
             state(&dir, &top, "h", 1, "premortem", 200),
             State::Outstanding { .. }
         ));
-        record_turn_end(&dir, "child").unwrap();
+        crate::state::record_parent(&top, "child", "h").unwrap();
+        record_turn_end(&dir, &top, "child", None).unwrap();
         assert_eq!(state(&dir, &top, "h", 1, "premortem", 200), State::Returned);
+    }
+
+    #[test]
+    fn only_a_session_that_the_holder_started_returns() {
+        let (top, dir) = setup("wait-unrelated");
+        record_offer(&dir, "T-1", "review", 1, "reviewer", "h").unwrap();
+        record_issue(&dir, "h", 100).unwrap();
+        let outstanding = |dir: &Path| {
+            matches!(
+                state(dir, &top, "h", 1, "review", 200),
+                State::Outstanding { .. }
+            )
+        };
+        // Another session in the repository, with no parent or another root.
+        record_turn_end(&dir, &top, "unrelated", None).unwrap();
+        assert!(outstanding(&dir));
+        crate::state::record_parent(&top, "other-child", "other-root").unwrap();
+        record_turn_end(&dir, &top, "other-child", None).unwrap();
+        assert!(outstanding(&dir));
+        record_turn_end(&dir, &top, "other-child", Some("other-root")).unwrap();
+        assert!(outstanding(&dir));
+        // A turn end that names itself as its parent proves nothing.
+        record_turn_end(&dir, &top, "self", Some("self")).unwrap();
+        assert!(outstanding(&dir));
+        // A grandchild of the holder, through its recorded chain.
+        crate::state::record_parent(&top, "child", "h").unwrap();
+        crate::state::record_parent(&top, "grandchild", "child").unwrap();
+        record_turn_end(&dir, &top, "grandchild", None).unwrap();
+        assert_eq!(state(&dir, &top, "h", 1, "review", 200), State::Returned);
+    }
+
+    #[test]
+    fn a_named_parent_that_reaches_the_holder_returns() {
+        let (top, dir) = setup("wait-named-parent");
+        record_offer(&dir, "T-1", "review", 1, "reviewer", "h").unwrap();
+        record_issue(&dir, "h", 100).unwrap();
+        record_turn_end(&dir, &top, "child", Some("h")).unwrap();
+        assert_eq!(state(&dir, &top, "h", 1, "review", 200), State::Returned);
     }
 
     #[test]
@@ -290,6 +349,7 @@ mod tests {
     #[test]
     fn concurrent_changes_keep_both_flags() {
         let (top, dir) = setup("wait-race");
+        crate::state::record_parent(&top, "child", "h").unwrap();
         for round in 0..50 {
             clear(&dir).unwrap();
             record_offer(&dir, "T-1", "review", round, "reviewer", "h").unwrap();
@@ -302,7 +362,7 @@ mod tests {
                 });
                 scope.spawn(|| {
                     barrier.wait();
-                    record_turn_end(&dir, "child").unwrap();
+                    record_turn_end(&dir, &top, "child", None).unwrap();
                 });
             });
             let wait = read(&dir).unwrap();

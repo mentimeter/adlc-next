@@ -131,7 +131,7 @@ impl Repo {
 
     fn run(&self, program: &str, args: &[&str]) -> Output {
         let mut c = if program == "git" {
-            let mut c = Command::new("git");
+            let mut c = adlc_conformance::test_env::git();
             c.current_dir(&self.0)
                 .env("GIT_CONFIG_GLOBAL", self.0.join("absent-global"))
                 .env("GIT_CONFIG_NOSYSTEM", "1");

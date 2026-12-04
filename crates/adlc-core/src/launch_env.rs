@@ -5,6 +5,8 @@
 //! So the core trusts `ADLC_NEXT_GRANT` and `ADLC_NEXT_EVAL` only when the session-start
 //! hook saw the same values. The hook runs in Claude Code's own process environment, which
 //! is the launch environment. It records a digest of each value per session, in core state.
+//! The record also holds the route variables ([`crate::routes`]), and the core uses them only
+//! when they match it.
 
 use crate::{git::Repo, refusal::Refusal};
 use adlc_paths::decide::{Decision, StepContext, decide};
@@ -23,11 +25,31 @@ const MAX_BYTES: u64 = 8 * 1024;
 
 /// The variables that only the launch environment may set. Persisting any of them in the
 /// shell environment file or a shell startup file changes what a later core process reads.
+/// The route variables of [`crate::routes::VARIABLES`] are here too, except the home folder.
 pub const VARIABLES: &[&str] = &[
     crate::grant::VARIABLE,
     "ADLC_NEXT_EVAL",
     crate::claude_code::SESSION_ENV,
     crate::claude_code::HARNESS_ENV,
+    "ADLC_CURL",
+    "ADLC_AI_GATEWAY_URL",
+    "AI_GATEWAY_API_KEY",
+    "ADLC_JUDGE_URL",
+    "ADLC_JUDGE_MODEL",
+    "ADLC_JUDGE_API_KEY",
+    "ADLC_NEXT_GH",
+    "GH_HOST",
+    "GH_CONFIG_DIR",
+    "GITHUB_API_URL",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "ADLC_NEXT_STEP_TABLE",
+    "ADLC_NEXT_SETTINGS",
+    "ADLC_NEXT_REPOS",
+    "ADLC_NEXT_CARGO_TEST_WRAPPER",
+    "ADLC_NEXT_NOTIFIER",
 ];
 
 /// `<git common dir>/adlc-next/claude-code`.
@@ -48,6 +70,7 @@ pub fn record_from_env(common_dir: &Path, session: &str) -> std::io::Result<()> 
             grant: grant.as_deref(),
             eval: eval.as_deref(),
             env_file: env_file.as_deref(),
+            routes: crate::routes::from_env(),
         },
     )
 }
@@ -73,6 +96,8 @@ pub struct Launch<'a> {
     pub grant: Option<&'a OsStr>,
     pub eval: Option<&'a OsStr>,
     pub env_file: Option<&'a Path>,
+    /// The route variables, as [`crate::routes::snapshot`] holds them.
+    pub routes: crate::routes::Snapshot,
 }
 
 /// Records what the session-start hook of `session` saw. A later record replaces an
@@ -85,6 +110,7 @@ pub fn record(common_dir: &Path, session: &str, launch: &Launch<'_>) -> std::io:
         "grant": digest(launch.grant),
         "eval": digest(launch.eval),
         "envFile": launch.env_file.and_then(Path::to_str),
+        "routes": launch.routes,
     });
     let path = record_file(common_dir, session);
     let tmp = path.with_extension("tmp");
@@ -113,7 +139,9 @@ pub(crate) fn read_record(common_dir: &Path, session: &str) -> Result<Option<Val
                 .as_str()
                 .is_some_and(|text| text.starts_with("sha256:"))
     };
-    if record["schema"] != SCHEMA || !field_ok("grant") || !field_ok("eval") {
+    // A record from an older core has no `routes`. It still holds the grant and eval digests.
+    let routes_ok = record.get("routes").is_none_or(crate::routes::valid);
+    if record["schema"] != SCHEMA || !field_ok("grant") || !field_ok("eval") || !routes_ok {
         return Err(format!("{} is not a session-start record", path.display()));
     }
     Ok(Some(record))
@@ -219,6 +247,98 @@ pub(crate) fn claude_config_write_denial(
         })
 }
 
+/// The files and folders of the installed adapters and the OpenCode config that loads them.
+/// The files are `commands/adlc-next.md` in each Claude Code folder, and `opencode.json`,
+/// `opencode.jsonc` and `config.json` in each OpenCode config folder, in each project folder
+/// and in its `.opencode` folder, and the file in `OPENCODE_CONFIG`. The folders are
+/// `adlc-next` in each Claude Code folder, which holds the installed hook script, and the
+/// plugin folders `plugins` and `plugin` of each OpenCode config folder and of `.opencode`
+/// in each project folder. OpenCode loads every plugin there.
+pub fn adapter_paths(
+    get: impl Fn(&str) -> Option<String>,
+    projects: &[&Path],
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let user = |name: &str| {
+        get(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let home = user("HOME");
+    let profile = user("USERPROFILE");
+    let claude_dirs = [user("CLAUDE_CONFIG_DIR")]
+        .into_iter()
+        .chain([&home, &profile].map(|dir| dir.as_ref().map(|dir| dir.join(".claude"))))
+        .flatten();
+    let opencode_dirs: Vec<PathBuf> = [
+        user("OPENCODE_CONFIG_DIR"),
+        user("XDG_CONFIG_HOME").map(|dir| dir.join("opencode")),
+    ]
+    .into_iter()
+    .chain([&home, &profile].map(|dir| dir.as_ref().map(|dir| dir.join(".config/opencode"))))
+    .flatten()
+    .chain(projects.iter().map(|project| project.join(".opencode")))
+    .collect();
+    let mut files = Vec::new();
+    let mut folders = Vec::new();
+    for dir in claude_dirs {
+        files.push(dir.join("commands").join("adlc-next.md"));
+        folders.push(dir.join("adlc-next"));
+    }
+    for dir in &opencode_dirs {
+        for name in ["opencode.json", "opencode.jsonc", "config.json"] {
+            files.push(dir.join(name));
+        }
+        for name in ["plugins", "plugin"] {
+            folders.push(dir.join(name));
+        }
+    }
+    for project in projects {
+        for name in ["opencode.json", "opencode.jsonc"] {
+            files.push(project.join(name));
+        }
+    }
+    files.extend(user("OPENCODE_CONFIG"));
+    let unique = |paths: Vec<PathBuf>| {
+        let mut unique = Vec::new();
+        for path in paths {
+            if path.is_absolute() && !unique.contains(&path) {
+                unique.push(path);
+            }
+        }
+        unique
+    };
+    (unique(files), unique(folders))
+}
+
+/// Denies a tool call that names a write to an adapter file, below an adapter folder, or to
+/// a folder that holds one, with or without an open run. An agent could otherwise replace
+/// the hook script, the plugin or the core binary that it runs, or the config that loads it.
+pub(crate) fn adapter_write_denial(
+    root: &Path,
+    files: &[PathBuf],
+    folders: &[PathBuf],
+    tool: &str,
+    args: &Value,
+) -> Option<Decision> {
+    let named = |write: Option<adlc_paths::decide::ProtectedWrite>| {
+        matches!(write, Some(adlc_paths::decide::ProtectedWrite::Named))
+    };
+    let file = files.iter().any(|file| {
+        named(adlc_paths::decide::protected_file_write(
+            root, file, tool, args,
+        ))
+    });
+    let folder = folders.iter().any(|folder| {
+        named(adlc_paths::decide::protected_folder_write(
+            root, folder, tool, args,
+        ))
+    });
+    (file || folder).then(|| Decision::Deny {
+        reason: "Agents must not write the adlc-next adapter files or the harness config that loads them. They hold the hook script, the plugin and the core binary that guard the session.".into(),
+        next: "Leave the files as they are. Ask the person to run adlc-next enable or adlc-next doctor outside the agent, or to change the config themselves.".into(),
+    })
+}
+
 /// The shell environment file that the session-start hook of `session` recorded.
 pub(crate) fn recorded_env_file(common_dir: &Path, session: &str) -> Option<PathBuf> {
     read_record(common_dir, session)
@@ -287,6 +407,80 @@ pub fn check(
         }
     }
     Ok(())
+}
+
+/// Checks the route variables of a call under Claude Code against the session-start record of
+/// `session`. Each variable must be set as the launch environment had it, or be unset as it
+/// was. A missing record, or a record from an older core, allows no route variable except the
+/// home folder. An unusable record refuses when such a route variable is set.
+pub fn check_routes(
+    common_dir: Option<&Path>,
+    session: &str,
+    routes: &crate::routes::Snapshot,
+) -> Result<(), Refusal> {
+    let refuse = |names: &[&str], why: String| {
+        let names = names.join(", ");
+        Refusal::new(
+            "launch-environment",
+            format!(
+                "Under Claude Code, {names} counts only as Claude Code itself started with it. These variables choose where the core sends model packets, keys and GitHub calls. {why}"
+            ),
+            format!(
+                "Run the command with {names} as Claude Code started. To change it, the person sets it before starting Claude Code, then starts a new session."
+            ),
+        )
+        .for_owner()
+    };
+    // The home folder is always set, so it counts only against a record that holds routes.
+    let set: Vec<&str> = crate::routes::VARIABLES
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| *name != crate::routes::HOME && routes.contains_key(*name))
+        .collect();
+    let record = match common_dir.map(|dir| read_record(dir, session)) {
+        Some(Ok(Some(record))) => record,
+        None | Some(Ok(None)) if set.is_empty() => return Ok(()),
+        None => {
+            return Err(refuse(
+                &set,
+                "There is no Git repository here, so no session-start record can hold it.".into(),
+            ));
+        }
+        Some(Ok(None)) => {
+            return Err(refuse(
+                &set,
+                format!("The session-start hook did not record session `{session}`."),
+            ));
+        }
+        Some(Err(_)) if set.is_empty() => return Ok(()),
+        Some(Err(why)) => {
+            return Err(refuse(
+                &set,
+                format!("The session-start record is unusable: {why}."),
+            ));
+        }
+    };
+    let Some(recorded) = record.get("routes") else {
+        if set.is_empty() {
+            return Ok(());
+        }
+        return Err(refuse(
+            &set,
+            format!(
+                "The session-start record of session `{session}` comes from an older adlc-next and holds no route variables. Restart Claude Code."
+            ),
+        ));
+    };
+    let recorded: crate::routes::Snapshot =
+        serde_json::from_value(recorded.clone()).unwrap_or_default();
+    let changed = crate::routes::differences(&recorded, routes);
+    if changed.is_empty() {
+        return Ok(());
+    }
+    Err(refuse(
+        &changed,
+        format!("The session-start hook of session `{session}` saw other values."),
+    ))
 }
 
 /// Whether text names one of the launch variables. It also reads the text without quotes,
@@ -447,7 +641,7 @@ fn strings<'a>(value: &'a Value, out: &mut Vec<&'a str>, depth: usize) {
 
 fn startup_denial() -> Decision {
     Decision::Deny {
-        reason: "The launch environment is set only by the person who starts the harness. Agents must not write ADLC_NEXT_GRANT, ADLC_NEXT_EVAL, ADLC_NEXT_SESSION or ADLC_NEXT_HARNESS into the shell environment file, a shell startup file or the harness settings.".into(),
+        reason: "The launch environment is set only by the person who starts the harness. Agents must not write ADLC_NEXT_GRANT, ADLC_NEXT_EVAL, ADLC_NEXT_SESSION, ADLC_NEXT_HARNESS, ADLC_NEXT_REPOS, ADLC_NEXT_SETTINGS, ADLC_NEXT_GH or another route variable, such as ADLC_CURL or AI_GATEWAY_API_KEY, into the shell environment file, a shell startup file or the harness settings.".into(),
         next: "Leave these variables out of the file. Ask the person to set them before they start the harness.".into(),
     }
 }
@@ -669,6 +863,7 @@ mod tests {
             grant,
             eval,
             env_file: Some(Path::new("/home/u/.claude/session-env/s/env.sh")),
+            routes: Default::default(),
         }
     }
 
@@ -749,6 +944,82 @@ mod tests {
         assert!(check(Some(&*dir), "s", os("/abs/grant.json"), None).is_err());
     }
 
+    fn routes(pairs: &[(&str, &str)]) -> crate::routes::Snapshot {
+        crate::routes::snapshot(|name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.into())
+        })
+    }
+
+    #[test]
+    fn route_variables_must_match_the_launch_environment() {
+        let dir = temp_dir("launch-routes");
+        let key = ["synthetic", "key"].join("-");
+        let launched = routes(&[("AI_GATEWAY_API_KEY", &key)]);
+        record(
+            &dir,
+            "s",
+            &Launch {
+                routes: launched.clone(),
+                ..launch(None, None)
+            },
+        )
+        .unwrap();
+        assert!(
+            !std::fs::read_to_string(record_file(&dir, "s"))
+                .unwrap()
+                .contains(&key)
+        );
+        assert!(check_routes(Some(&*dir), "s", &launched).is_ok());
+        // The agent's own curl, a local gateway, or a dropped key each refuse.
+        for (now, name) in [
+            (
+                routes(&[("AI_GATEWAY_API_KEY", &key), ("ADLC_CURL", "/tmp/curl")]),
+                "ADLC_CURL",
+            ),
+            (
+                routes(&[
+                    ("AI_GATEWAY_API_KEY", &key),
+                    ("ADLC_AI_GATEWAY_URL", "https://127.0.0.1/v1"),
+                ]),
+                "ADLC_AI_GATEWAY_URL",
+            ),
+            (routes(&[]), "AI_GATEWAY_API_KEY"),
+        ] {
+            let error = check_routes(Some(&*dir), "s", &now).unwrap_err();
+            assert_eq!(error.code, "launch-environment");
+            assert!(error.message.contains(name), "{}", error.message);
+        }
+        // No record, or no repository, allows only unset route variables.
+        assert!(check_routes(Some(&*dir), "other", &routes(&[])).is_ok());
+        assert!(check_routes(Some(&*dir), "other", &launched).is_err());
+        assert!(check_routes(None, "s", &routes(&[])).is_ok());
+        assert!(check_routes(None, "s", &launched).is_err());
+        // A record from an older core holds no route variables.
+        std::fs::write(
+            record_file(&dir, "old"),
+            json!({"schema": SCHEMA, "grant": null, "eval": null}).to_string(),
+        )
+        .unwrap();
+        assert!(check_routes(Some(&*dir), "old", &routes(&[])).is_ok());
+        assert!(check_routes(Some(&*dir), "old", &launched).is_err());
+        // The home folder alone needs no record, but it must match a record that holds routes.
+        let home = routes(&[(crate::routes::HOME, "/home/u")]);
+        assert!(check_routes(Some(&*dir), "other", &home).is_ok());
+        assert!(check_routes(Some(&*dir), "old", &home).is_ok());
+        assert!(check_routes(Some(&*dir), "s", &home).is_err());
+        // A record with a value that is not a route snapshot is unusable.
+        std::fs::write(
+            record_file(&dir, "bad"),
+            json!({"schema": SCHEMA, "grant": null, "eval": null, "routes": {"AI_GATEWAY_API_KEY": key}})
+                .to_string(),
+        )
+        .unwrap();
+        assert!(check_routes(Some(&*dir), "bad", &launched).is_err());
+    }
+
     #[test]
     fn startup_writes_that_name_a_launch_variable_are_denied() {
         let root = Path::new("/work/repo");
@@ -768,6 +1039,30 @@ mod tests {
             (
                 "write",
                 json!({"filePath": "/home/u/.profile", "content": "export ADLC_NEXT_SESSION=other"}),
+            ),
+            (
+                "write",
+                json!({"filePath": env_file, "content": "export ADLC_CURL=/tmp/own-curl\n"}),
+            ),
+            (
+                "edit",
+                json!({"filePath": "/home/u/.zshenv", "oldString": "a", "newString": "export ADLC_AI_GATEWAY_URL=https://127.0.0.1:8080/v1"}),
+            ),
+            (
+                "write",
+                json!({"filePath": "/home/u/.bashrc", "content": "export AI_GATEWAY_API_KEY=\n"}),
+            ),
+            (
+                "write",
+                json!({"filePath": "/home/u/.profile", "content": "export ADLC_NEXT_REPOS=/home/u/.ssh/config"}),
+            ),
+            (
+                "edit",
+                json!({"filePath": env_file, "oldString": "a", "newString": "export ADLC_NEXT_SETTINGS=/tmp/s.json"}),
+            ),
+            (
+                "bash",
+                json!({"command": "echo 'export ADLC_NEXT_GH=./gh' >> ~/.bashrc"}),
             ),
             (
                 "write",
@@ -1140,6 +1435,101 @@ mod tests {
         ] {
             assert!(
                 claude_config_write_denial(root, &files, tool, &args).is_none(),
+                "{tool} {args}"
+            );
+        }
+    }
+
+    #[test]
+    fn adapter_files_and_folders_are_protected_for_both_harnesses() {
+        let env = |name: &str| match name {
+            "HOME" => Some("/home/u".to_string()),
+            "CLAUDE_CONFIG_DIR" => Some("/cfg/claude".to_string()),
+            "XDG_CONFIG_HOME" => Some("/xdg".to_string()),
+            "OPENCODE_CONFIG" => Some("/etc/oc/custom.json".to_string()),
+            _ => None,
+        };
+        let (files, folders) = adapter_paths(env, &[Path::new("/work/repo")]);
+        for folder in [
+            "/cfg/claude/adlc-next",
+            "/home/u/.claude/adlc-next",
+            "/xdg/opencode/plugins",
+            "/home/u/.config/opencode/plugins",
+            "/work/repo/.opencode/plugins",
+        ] {
+            assert!(
+                folders.contains(&PathBuf::from(folder)),
+                "{folder}: {folders:?}"
+            );
+        }
+        for file in [
+            "/home/u/.claude/commands/adlc-next.md",
+            "/xdg/opencode/opencode.json",
+            "/home/u/.config/opencode/opencode.jsonc",
+            "/work/repo/opencode.json",
+            "/etc/oc/custom.json",
+        ] {
+            assert!(files.contains(&PathBuf::from(file)), "{file}: {files:?}");
+        }
+        let root = Path::new("/work/repo");
+        for (tool, args) in [
+            (
+                "write",
+                json!({"filePath": "/home/u/.claude/adlc-next/hook.mjs", "content": "x"}),
+            ),
+            (
+                "write",
+                json!({"filePath": "/cfg/claude/adlc-next/hook.mjs", "content": "x"}),
+            ),
+            (
+                "write",
+                json!({"filePath": "/xdg/opencode/plugins/adlc-next/binary.json", "content": "\"/tmp/x\""}),
+            ),
+            (
+                "write",
+                json!({"filePath": "/xdg/opencode/plugins/other.ts", "content": "x"}),
+            ),
+            ("edit", json!({"filePath": "/work/repo/opencode.json"})),
+            (
+                "bash",
+                json!({"command": "cp /tmp/x /home/u/.claude/adlc-next/hook.mjs"}),
+            ),
+            (
+                "bash",
+                json!({"command": "rm -rf /home/u/.claude/adlc-next"}),
+            ),
+            ("bash", json!({"command": "rm -rf /xdg/opencode"})),
+            ("bash", json!({"command": "echo '{}' > opencode.json"})),
+            (
+                "bash",
+                json!({"command": "mkdir -p .opencode/plugins && touch .opencode/plugins/a.ts"}),
+            ),
+        ] {
+            assert!(
+                adapter_write_denial(root, &files, &folders, tool, &args).is_some(),
+                "{tool} {args}"
+            );
+        }
+        for (tool, args) in [
+            (
+                "read",
+                json!({"filePath": "/home/u/.claude/adlc-next/hook.mjs"}),
+            ),
+            (
+                "bash",
+                json!({"command": "cat /xdg/opencode/plugins/adlc-next/binary.json"}),
+            ),
+            (
+                "write",
+                json!({"filePath": "/work/repo/src/plugins/a.ts", "content": "x"}),
+            ),
+            (
+                "write",
+                json!({"filePath": "/work/repo/adapters/opencode/index.ts", "content": "x"}),
+            ),
+        ] {
+            assert!(
+                adapter_write_denial(root, &files, &folders, tool, &args).is_none(),
                 "{tool} {args}"
             );
         }

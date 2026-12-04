@@ -92,6 +92,7 @@ fn flagged_crlf_checkout_matches_person_autocrlf() {
                     (setting == "true" && !edited).to_string(),
                 )
                 .env("GIT_CONFIG_GLOBAL", &config)
+                .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")
                 .env(
                     "GIT_CONFIG_SYSTEM",
                     if cfg!(windows) { "NUL" } else { "/dev/null" },
@@ -219,7 +220,7 @@ fn git(top: &Path, args: &[&str]) {
     );
 }
 fn git_command(top: &Path) -> Command {
-    let mut command = Command::new("git");
+    let mut command = adlc_conformance::test_env::git();
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
             command.env_remove(key);
@@ -584,6 +585,43 @@ fn deletion_and_untracked_binary_are_changes() {
         diff_rules(&diff, &RepoRules::default()).raised[0].id,
         SignalId::BehaviorChange
     );
+}
+/// A NUL byte or a byte that is not UTF-8 makes a file binary. A code file still gives its
+/// text to the rules that read text, so such a byte hides no added ignore marker.
+#[test]
+fn binary_bytes_do_not_hide_the_text_of_a_code_file() {
+    for extra in [&b"// \0\n"[..], &b"// caf\xe9\n"[..]] {
+        let top = repo("signals-binary-code");
+        std::fs::write(top.join("x.rs"), "fn x() {}\nfn legacy_export() {}\n").unwrap();
+        commit(&top);
+        let mut new = b"// eslint-disable-next-line no-console\nfn x() {}\n".to_vec();
+        new.extend_from_slice(extra);
+        std::fs::write(top.join("x.rs"), &new).unwrap();
+        std::fs::write(top.join("shot.png"), [0x89, 0x50, 0x00, 0xff]).unwrap();
+        let diff = read_diff(&top, Some("HEAD")).unwrap();
+        let code = diff.files.iter().find(|f| f.path == "x.rs").unwrap();
+        assert!(code.binary, "{diff:?}");
+        assert!(
+            code.new
+                .as_deref()
+                .is_some_and(|text| text.contains("fn x() {}")),
+            "{diff:?}"
+        );
+        let image = diff.files.iter().find(|f| f.path == "shot.png").unwrap();
+        assert!(image.binary && image.new.is_none(), "{diff:?}");
+        let raised: Vec<_> = diff_rules(&diff, &RepoRules::default())
+            .raised
+            .into_iter()
+            .map(|signal| signal.id)
+            .collect();
+        for id in [
+            SignalId::BehaviorChange,
+            SignalId::LintIgnore,
+            SignalId::Removal,
+        ] {
+            assert!(raised.contains(&id), "{id:?}: {raised:?}");
+        }
+    }
 }
 #[cfg(unix)]
 #[test]

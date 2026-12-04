@@ -171,6 +171,9 @@ pub struct SignatureEntry {
     pub sha: String,
     #[serde(flatten)]
     pub outcome: Outcome,
+    /// The id of the remote decision whose delegated run signer certified this statement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delegation: Option<String>,
 }
 #[derive(Debug, Serialize)]
 pub struct SignatureReport {

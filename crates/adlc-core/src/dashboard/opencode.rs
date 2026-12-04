@@ -188,6 +188,50 @@ fn read_registration(path: &Path) -> Option<String> {
         .then(|| std::fs::read_to_string(path).ok())?
 }
 
+/// Whether process `pid` holds a listening TCP socket on `port`. `None` where the system
+/// cannot tell. On Linux it matches the socket inodes in `/proc/<pid>/fd` against the
+/// listening sockets in `/proc/<pid>/net/tcp` and `tcp6`. A process that this user cannot
+/// read counts as not listening.
+pub fn owns_listener(pid: u64, port: u16) -> Option<bool> {
+    if !cfg!(target_os = "linux") || !Path::new("/proc/self/net/tcp").exists() {
+        return None;
+    }
+    let proc = Path::new("/proc").join(pid.to_string());
+    let Ok(entries) = std::fs::read_dir(proc.join("fd")) else {
+        return Some(false);
+    };
+    let sockets: std::collections::BTreeSet<String> = entries
+        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+        .filter_map(|target| {
+            let target = target.to_str()?;
+            Some(
+                target
+                    .strip_prefix("socket:[")?
+                    .strip_suffix(']')?
+                    .to_owned(),
+            )
+        })
+        .collect();
+    let listening = |table: &str| {
+        std::fs::read_to_string(proc.join("net").join(table))
+            .unwrap_or_default()
+            .lines()
+            .skip(1)
+            .any(|line| {
+                let fields: Vec<&str> = line.split_whitespace().collect();
+                let local_port = fields
+                    .get(1)
+                    .and_then(|local| local.rsplit_once(':'))
+                    .and_then(|(_, hex)| u16::from_str_radix(hex, 16).ok());
+                // State 0A is LISTEN; field 9 is the socket inode.
+                local_port == Some(port)
+                    && fields.get(3) == Some(&"0A")
+                    && fields.get(9).is_some_and(|inode| sockets.contains(*inode))
+            })
+    };
+    Some(listening("tcp") || listening("tcp6"))
+}
+
 pub struct Server {
     registration: Registration,
     deadline: Instant,
@@ -202,11 +246,28 @@ impl Server {
         if proc.join("self").exists() && !proc.join(registration.pid.to_string()).exists() {
             return None;
         }
-        let server = Self {
+        let mut server = Self {
             registration,
             deadline: Instant::now() + TOTAL_BUDGET,
         };
-        let info = server.get_ok("/api/info")?;
+        // The first probe carries no password: the port may now belong to another program.
+        let password = server.registration.password.take();
+        let (status, mut info) = server.get("/api/info")?;
+        if status == 401 && password.is_some() {
+            // The server wants the password. Send it only to the registered process, where
+            // the system can tell which process listens on the port.
+            if owns_listener(server.registration.pid, server.registration.addr.port())
+                == Some(false)
+            {
+                return None;
+            }
+            server.registration.password = password;
+            info = server.get_ok("/api/info")?;
+        } else if status == 200 {
+            server.registration.password = password;
+        } else {
+            return None;
+        }
         (info["version"].is_string() && info["pid"].as_u64() == Some(server.registration.pid))
             .then_some(server)
     }

@@ -37,8 +37,14 @@ for (const [name, pinFile, override, retry] of [
     await copyFile(new URL("../index.ts", import.meta.url), entry);
     await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
     if (pinFile) await writeFile(config, pinFile === '"relative/adlc-next"' ? pinFile : JSON.stringify(pin));
+    // The PATH fallback takes adlc-next from an absolute PATH folder, never a relative one.
+    const onPath = join(dir, "bin", process.platform === "win32" ? "adlc-next.exe" : "adlc-next");
+    await mkdir(join(dir, "bin"));
+    await writeFile(onPath, "");
+    await writeFile(join(project, process.platform === "win32" ? "adlc-next.exe" : "adlc-next"), "");
 
-    const before = process.env.ADLC_NEXT_BIN;
+    const before = process.env.ADLC_NEXT_BIN, path = process.env.PATH;
+    process.env.PATH = [".", "", join(dir, "bin")].join(process.platform === "win32" ? ";" : ":");
     if (override) process.env.ADLC_NEXT_BIN = override;
     else delete process.env.ADLC_NEXT_BIN;
     const calls = [], closed = [];
@@ -70,7 +76,7 @@ for (const [name, pinFile, override, retry] of [
       });
       assert.equal(result.decision, "allow");
       assert.equal(result.result.content[0].text, 'chat s-1 [["Approve"]]');
-      const expected = override ?? (retry ? replacement : pinFile === true ? pin : "adlc-next");
+      const expected = override ?? (retry ? replacement : pinFile === true ? pin : onPath);
       assert.deepEqual(calls, [...(retry ? [[pin, "serve"]] : []), [expected, "serve"], [expected, "approve", "--chat"]]);
     } finally {
       fake.stop();
@@ -80,6 +86,44 @@ for (const [name, pinFile, override, retry] of [
       syncBuiltinESMExports();
       if (before === undefined) delete process.env.ADLC_NEXT_BIN;
       else process.env.ADLC_NEXT_BIN = before;
+      process.env.PATH = path;
     }
   });
 }
+
+test("never runs a bare program name when no absolute PATH folder holds adlc-next", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "adlc-plugin-binary-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const project = join(dir, "project");
+  await mkdir(project);
+  // A file in the working folder is what a bare name would run on Windows.
+  await writeFile(join(project, process.platform === "win32" ? "adlc-next.exe" : "adlc-next"), "");
+  const entry = join(dir, "index.mjs");
+  await copyFile(new URL("../index.ts", import.meta.url), entry);
+  await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
+  const before = process.env.ADLC_NEXT_BIN, path = process.env.PATH;
+  delete process.env.ADLC_NEXT_BIN;
+  process.env.PATH = [".", ""].join(process.platform === "win32" ? ";" : ":");
+  const calls = [];
+  const mock = t.mock.method(childProcess, "spawn", (bin, args) => {
+    calls.push([bin, ...args]);
+    throw new Error("no core may start");
+  });
+  syncBuiltinESMExports();
+  const fake = fakeContext(project);
+  let cleanup;
+  try {
+    const { default: plugin } = await import(pathToFileURL(entry).href);
+    cleanup = await plugin.setup(fake.ctx);
+    await assert.rejects(fake.drive({ kind: "command" }), /adlc-next is unavailable/);
+    assert.deepEqual(calls, []);
+  } finally {
+    fake.stop();
+    await cleanup?.();
+    mock.mock.restore();
+    syncBuiltinESMExports();
+    if (before === undefined) delete process.env.ADLC_NEXT_BIN;
+    else process.env.ADLC_NEXT_BIN = before;
+    process.env.PATH = path;
+  }
+});

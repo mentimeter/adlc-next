@@ -72,9 +72,7 @@ fn counted(file: &FileChange, generated_exempt: bool, is_test: &dyn Fn(&str) -> 
 }
 
 fn changed_lines(file: &FileChange) -> u64 {
-    if file.binary {
-        return 0;
-    }
+    // A side without text counts no line. A binary file has text when it is UTF-8 or a code file.
     let count = |text: &Option<String>| text.as_deref().map_or(0, |t| t.lines().count());
     match (&file.status, &file.old, &file.new) {
         (Status::Added, _, new) => count(new) as u64,

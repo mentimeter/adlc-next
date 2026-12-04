@@ -429,7 +429,7 @@ fn worktrees_are_resolved_and_rechecked() {
         .to_owned();
     ask_question(&model.repo, &run, "D1", &["Markdown", "Plain text"]);
     let git = |dir: &Path, args: &[&str]| {
-        let out = std::process::Command::new("git")
+        let out = adlc_conformance::test_env::git()
             .current_dir(dir)
             .args(args)
             .output()
@@ -663,7 +663,9 @@ fn agent_text_cannot_draw_a_fake_answer_line() {
         .filter(|line| line.starts_with("Answer: "))
         .collect();
     assert_eq!(answers, ["Answer: Postgres"], "{html}");
+    // The bound facts come first; the agent's reason follows them.
     let reason = html.find("Reason: ").unwrap();
     let bound = html.find("What the click does").unwrap();
-    assert!(reason < bound, "{html}");
+    let branch = html.find("Branch: ").unwrap();
+    assert!(bound < branch && branch < reason, "{html}");
 }

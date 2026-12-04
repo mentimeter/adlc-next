@@ -738,6 +738,7 @@ fn publish_allows_global_program_keys() {
         .args(["--exact", name, "--nocapture"])
         .env("ADLC_PUBLICATION_GLOBAL", &repo.0)
         .env("GIT_CONFIG_GLOBAL", &config)
+        .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")
         .output()
         .unwrap();
     assert!(
@@ -747,4 +748,54 @@ fn publish_allows_global_program_keys() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(!marker.exists());
+}
+
+/// The checkout command writes files, so a clone filter driver must not run, and a replace ref
+/// must not change the commit it reads.
+#[cfg(unix)]
+#[test]
+fn checkout_command_runs_no_clone_filter_and_reads_no_replace_ref() {
+    let repo = Repo::new();
+    let marker = repo.0.join("planted-filter-ran");
+    let script = repo.0.with_extension("filter.sh");
+    write_executable(
+        &script,
+        &format!("#!/bin/sh\n: > '{}'\ncat\n", marker.display()),
+        0o755,
+    );
+    std::fs::write(repo.0.join(".gitattributes"), "*.txt filter=planted\n").unwrap();
+    let good = repo.commit("file.txt", "checked\n");
+    let other = repo.commit("file.txt", "unchecked\n");
+    git(&repo.0, &["reset", "-q", "--hard", &good]);
+    git(
+        &repo.0,
+        &["config", "filter.planted.smudge", &script.to_string_lossy()],
+    );
+    git(&repo.0, &["config", "filter.planted.required", "true"]);
+    git(&repo.0, &["replace", &good, &other]);
+    let reset = |target: &str| {
+        let moved = git_checkout_command(&repo.0)
+            .unwrap()
+            .args(["reset", "--quiet", "--hard", target])
+            .output()
+            .unwrap();
+        assert!(
+            moved.status.success(),
+            "{}",
+            String::from_utf8_lossy(&moved.stderr)
+        );
+        std::fs::read_to_string(repo.0.join("file.txt")).unwrap()
+    };
+    // The file changes, so a live smudge filter would run.
+    assert_eq!(reset(&other), "unchecked\n");
+    assert!(!marker.exists(), "the clone filter ran");
+    // The replace ref names the other commit, but the checkout reads the real one.
+    assert_eq!(reset(&good), "checked\n");
+    assert!(!marker.exists(), "the clone filter ran");
+    let fsmonitor = git_checkout_command(&repo.0)
+        .unwrap()
+        .args(["config", "--bool", "core.fsmonitor"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&fsmonitor.stdout).trim(), "false");
 }

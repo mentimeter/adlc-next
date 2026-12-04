@@ -76,6 +76,9 @@ jobs:
           git -c "http.extraheader=$auth" remote set-head origin --auto
 
       - name: adlc-next learn report
+        env:
+          # Checks the signers of each run when the default branch signs with git.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           adlc-next learn report > "$RUNNER_TEMP/learn-report.json"
