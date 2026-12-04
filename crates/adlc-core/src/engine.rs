@@ -4510,9 +4510,10 @@ impl Engine {
         }
         if step == "test-first" {
             // List only the test globs of the packs this repository uses, and its test data.
+            // Files with inline test modules show as folder globs where possible.
             may_write = adlc_packs::steps::may_write_test_first_in_use(&repo.top);
             may_write.extend(adlc_packs::steps::test_data_globs(&repo.top, &state_dir));
-            may_write.extend(adlc_packs::steps::test_module_files(&repo.top));
+            may_write.extend(adlc_packs::steps::test_module_globs(&repo.top));
         }
         if step == "plan-approval"
             && let Some(paths) = crate::planning::frozen_approval_writes(&ctx)

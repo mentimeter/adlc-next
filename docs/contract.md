@@ -10274,6 +10274,19 @@ guard reads its path-like values as write targets and judges them by the normal 
 - Arguments nested more than 8 levels deep, or with more than 1,024 strings, deny the call.
 - Tools on the read list of the map stay reads. The eval-folder check applies to every tool.
 
+#### Long write lists
+
+A denial names the step's write limit. When `mayWrite` has more than 8 entries (`LISTED_WRITES` in
+[decide.rs](../crates/adlc-paths/src/decide.rs)), the denial does not repeat the list:
+
+- It names the refused path and the closest entry. That is the entry that shares the most leading folders with the
+  path. A glob wins a tie, then a shorter entry.
+- A glob shows as itself. A plain path shows as its folder, such as "files in `src/`".
+- It points to the step packet's `mayWrite` for the full list. A denial that names no path only points to the packet.
+
+The `tool-before.test-first-long-write-list-*` vectors and
+[long_write_list.rs](../crates/adlc-paths/tests/long_write_list.rs) pin this rule.
+
 #### Arithmetic in expansions
 
 Bash reads the value of a variable as arithmetic in some expansions. A value such as `a[$(cmd)]` then runs `cmd`. So
@@ -14300,6 +14313,10 @@ At `test-first`:
 - Besides `testFiles`, the edit guard lets `test-first` write each file that a rule covers and that holds a test
   module on disk. A file without a test module stays closed to `test-first`, as before. So a file cannot gain its
   first test module at `test-first`; put that test in a file that `testFiles` match.
+- The packet's `mayWrite` shows these files as folder globs where it can. A folder becomes one glob, such as
+  `src/**/*.rs`, when every file below it that the rule covers holds a test module now. Each other file stays a path.
+  The guard still allows only the files themselves, so a new file in such a folder stays closed.
+  `test_module_globs` in [steps.rs](../crates/adlc-packs/src/steps.rs) builds the list.
 - The core compares each changed file that a rule covers at the comparison base and on disk. The comparison base is
   the run base, or the commit that `minimal` recorded ([`test-first` after `minimal`](#test-first-after-minimal)).
   A missing file has no modules and no tokens.

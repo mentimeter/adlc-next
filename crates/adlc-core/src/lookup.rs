@@ -870,6 +870,32 @@ mod tests {
     }
 
     #[test]
+    fn the_packet_shows_a_module_folder_as_a_glob_and_the_guard_stays_exact() {
+        let top = temp_repo("test-first-module-glob");
+        std::fs::create_dir_all(top.join("src")).unwrap();
+        for name in ["a", "b", "c"] {
+            std::fs::write(
+                top.join(format!("src/{name}.rs")),
+                "pub fn one() {}\n#[cfg(test)]\nmod tests {}\n",
+            )
+            .unwrap();
+        }
+        std::fs::write(top.join("plain.rs"), "pub fn one() {}\n").unwrap();
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
+        let started =
+            engine.handle(&json!({"session":"root", "op":"start", "request":"Add a check"}));
+        assert_eq!(started["ok"], true, "{started}");
+        assert_eq!(started["step"], "test-first", "{started}");
+        let may_write = started["mayWrite"].as_array().unwrap();
+        assert!(may_write.contains(&json!("src/**/*.rs")), "{started}");
+        assert!(!may_write.contains(&json!("src/a.rs")), "{started}");
+        for (path, decision) in [("src/a.rs", "allow"), ("src/new.rs", "deny")] {
+            let reply = engine.handle(&json!({"session":"root", "op":"tool-before", "tool":"write", "args":{"filePath":path, "content":"x"}}));
+            assert_eq!(reply["decision"], decision, "{path}: {reply}");
+        }
+    }
+
+    #[test]
     fn binding_and_decision_share_one_run_and_parent_snapshot() {
         let top = temp_repo("guard-one-snapshot");
         let engine = Engine::new(top.to_path_buf(), steps::build_steps());

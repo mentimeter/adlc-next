@@ -87,3 +87,42 @@ fn test_first_may_write_only_rust_files_that_hold_a_test_module() {
             .all(|glob| glob != "**/*.rs")
     );
 }
+
+#[test]
+fn the_packet_shows_test_module_files_as_folder_globs_where_possible() {
+    let scratch = support::scratch("test-first-module-globs");
+    support::fixture(&scratch.path);
+    let module = "pub fn one() {}\n#[cfg(test)]\nmod tests {}\n";
+    // Every Rust file below `crates/one` holds a test module, as does `crates/two/src/a.rs`.
+    // `crates/two/src/b.rs` has none, so `crates/two` stays file by file.
+    for file in 0..40 {
+        let path = scratch.path.join(format!("crates/one/src/m{file:02}.rs"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, module).unwrap();
+    }
+    std::fs::write(
+        scratch.path.join("crates/one/src/tests.rs"),
+        "#[test]\nfn t() {}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(scratch.path.join("crates/two/src")).unwrap();
+    std::fs::write(scratch.path.join("crates/two/src/a.rs"), module).unwrap();
+    std::fs::write(
+        scratch.path.join("crates/two/src/b.rs"),
+        "pub fn two() {}\n",
+    )
+    .unwrap();
+    support::commit(&scratch.path);
+    assert_eq!(steps::test_module_files(&scratch.path).len(), 41);
+    assert_eq!(
+        steps::test_module_globs(&scratch.path),
+        ["crates/one/**/*.rs", "crates/two/src/a.rs"]
+    );
+}
+
+#[test]
+fn the_packet_shows_no_test_module_globs_without_test_modules() {
+    let scratch = support::scratch("test-first-no-module-globs");
+    support::fixture(&scratch.path);
+    assert!(steps::test_module_globs(&scratch.path).is_empty());
+}

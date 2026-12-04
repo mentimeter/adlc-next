@@ -2269,6 +2269,67 @@ pub fn test_module_files(top: &Path) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
+/// [`test_module_files`] as the `test-first` packet shows them. A folder becomes one glob,
+/// such as `src/**/*.rs`, when every file below it that a `testModules` rule covers holds a
+/// test module now. Each other file stays a path. The guard still allows only
+/// [`test_module_files`], so a new file in such a folder stays closed.
+pub fn test_module_globs(top: &Path) -> Vec<String> {
+    let files = test_module_files(top);
+    if files.is_empty() {
+        return files;
+    }
+    let Ok(listed) = changes::visible_paths(top) else {
+        return files;
+    };
+    let allowed: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+    // Each folder, per rule glob, that holds a covered file without a test module.
+    let mut closed: BTreeSet<(String, &str)> = BTreeSet::new();
+    for path in listed.split(|byte| *byte == 0) {
+        let Ok(path) = std::str::from_utf8(path) else {
+            continue;
+        };
+        if path.is_empty() || allowed.contains(path) {
+            continue;
+        }
+        let Some(tail) = covered_tail(path) else {
+            continue;
+        };
+        closed.insert((String::new(), tail));
+        for (at, _) in path.match_indices('/') {
+            closed.insert((path[..at].to_string(), tail));
+        }
+    }
+    let mut shown = BTreeSet::new();
+    for path in &files {
+        let Some(tail) = covered_tail(path) else {
+            shown.insert(path.clone());
+            continue;
+        };
+        let mut folders =
+            std::iter::once("").chain(path.match_indices('/').map(|(at, _)| &path[..at]));
+        let glob = folders
+            .find(|folder| !closed.contains(&(folder.to_string(), tail)))
+            .map(|folder| {
+                if folder.is_empty() {
+                    format!("**/{tail}")
+                } else {
+                    format!("{folder}/**/{tail}")
+                }
+            });
+        shown.insert(glob.unwrap_or_else(|| path.clone()));
+    }
+    shown.into_iter().collect()
+}
+/// The last part of the `testModules` glob that covers `path`, such as `*.rs` for
+/// `**/*.rs`. `None` when no rule covers the path, or when the rule's glob is not
+/// `**/` and one name.
+fn covered_tail(path: &str) -> Option<&'static str> {
+    let (_, rule) = crate::test_modules::rule_for(path)?;
+    rule.files.iter().find_map(|glob| {
+        let tail = glob.strip_prefix("**/")?;
+        (!tail.contains('/') && adlc_paths::glob::matches(glob, path)).then_some(tail)
+    })
+}
 /// Whether a pack in [`packs_in_use`] has a format check.
 pub fn formatter_in_use(top: &Path) -> bool {
     packs_in_use(top)
