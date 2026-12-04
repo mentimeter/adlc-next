@@ -7,6 +7,10 @@ use std::collections::BTreeSet;
 
 /// The fewest pending mutants of one related command that make a measurement worth its time.
 pub(crate) const MIN_MUTANTS: usize = 4;
+/// The least time that the full runs of the pending mutants must be expected to take. A
+/// measurement builds everything once more and runs every unit once, so less work than
+/// this does not repay it.
+pub(crate) const MIN_ESTIMATE: Duration = Duration::from_secs(600);
 /// A measurement may use at most this share of the time left when it starts.
 const SHARE: u32 = 2;
 /// Output above this size may be cut, so it cannot be read as a whole list or report.
@@ -191,6 +195,10 @@ pub(crate) struct Measure<'a> {
     pub deadline: Instant,
     /// The selected test command.
     pub selected: &'a str,
+    /// The baseline time of each full command, in milliseconds.
+    pub baselines: BTreeMap<String, u64>,
+    /// The least expected time of the pending full runs that makes a measurement.
+    pub min_estimate: Duration,
 }
 
 /// The full command of a file's mutants, its kept options and the file's coverage form.
@@ -264,13 +272,20 @@ pub(crate) fn measure(
             continue;
         }
         let waiting = pending.get(command).copied().unwrap_or(0);
-        if waiting < MIN_MUTANTS {
-            // A measurement builds everything once more and runs every unit once. With so
-            // few mutants, that costs more than the full runs it could save.
+        // The pending mutants would each run the full command about once.
+        let estimate = ctx
+            .baselines
+            .get(command)
+            .copied()
+            .unwrap_or(0)
+            .saturating_mul(waiting as u64);
+        let minimum = u64::try_from(ctx.min_estimate.as_millis()).unwrap_or(u64::MAX);
+        if waiting < MIN_MUTANTS || estimate < minimum {
             if !records.get(command).is_some_and(|r| measured(r, ctx.key)) {
                 records.insert(
                     command.to_owned(),
-                    json!({"key":ctx.key,"status":"skipped","pending":waiting,"minimum":MIN_MUTANTS}),
+                    json!({"key":ctx.key,"status":"skipped","pending":waiting,
+                        "minimumPending":MIN_MUTANTS,"estimateMs":estimate,"minimumMs":minimum}),
                 );
             }
             continue;
@@ -541,7 +556,11 @@ pub(crate) fn verified(result: &Value, mutant: &Value) -> bool {
 /// The part of the step summary about covering tests. Empty when no related command has a
 /// coverage record.
 pub(crate) fn summary(result: &Value) -> String {
-    let Some(records) = result["coverage"].as_object().filter(|r| !r.is_empty()) else {
+    // A record that only says why nothing was measured adds nothing to the summary.
+    let Some(records) = result["coverage"]
+        .as_object()
+        .filter(|records| records.values().any(|r| r["status"] != "skipped"))
+    else {
         return String::new();
     };
     let mutants = result["mutants"].as_array().map(Vec::as_slice);

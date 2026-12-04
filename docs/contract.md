@@ -2962,8 +2962,9 @@ command, they go before its kept options. For the selected command, they go at i
   too.
 - It leaves out tests that are no unit, such as documentation tests. Only the full command runs them.
 
-**The measurement.** Before mutants run, the core measures each full command that has a coverage form and at least 4
-pending mutants. With fewer mutants, the measurement costs more than it saves. All of it runs on the unmutated
+**The measurement.** Before mutants run, the core measures each full command that has a coverage form, at least 4
+pending mutants, and an estimate of at least 600 s. The estimate is the pending mutants times the baseline time of
+the full command. Below that, the measurement costs more than it saves. All of it runs on the unmutated
 tree, with the pack's `env` set:
 
 | Step | Rust command | Result |
@@ -2987,7 +2988,8 @@ tree, with the pack's `env` set:
   never replaces the build that the mutants use. The core removes that folder when no mutant is pending.
 - The measurement may use at most half of the time left when it starts. A later call with the same key measures the
   units that are left. Until every unit is measured, the record chooses no tests and each mutant runs its full command.
-- With fewer than 4 pending mutants, the record has the status `skipped`, with `pending` and `minimum`.
+- Below either limit, the record has the status `skipped`, with `pending`, `minimumPending`, `estimateMs` and
+  `minimumMs`. The mutants run as without coverage.
 - After the measurement, the core checks that no file changed, as for a related baseline.
 
 **When coverage cannot be measured.** The mutants of that full command run as without coverage, and the record says
@@ -3040,7 +3042,7 @@ The checks are:
   `measurement_keeps_the_units_that_pass_and_the_mutated_lines_they_run`,
   `measurement_is_cut_at_its_share_of_the_time_and_a_later_call_measures_the_rest`,
   `mutants_that_run_the_selected_command_measure_it_and_add_the_words_at_its_end`,
-  `few_pending_mutants_measure_nothing`, `missing_programs_and_failed_lists_give_a_note_and_no_covering_tests` and
+  `few_pending_mutants_measure_nothing`, `pending_full_runs_that_would_take_little_time_measure_nothing`, `missing_programs_and_failed_lists_give_a_note_and_no_covering_tests` and
   `a_saved_kill_by_covering_tests_needs_its_measurement_and_related_baseline` in
   [`coverage_tests.rs`](../crates/adlc-packs/src/mutation/coverage_tests.rs),
 - `rust_mutant_runs_only_the_test_targets_that_cover_its_line`,

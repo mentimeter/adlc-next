@@ -123,6 +123,8 @@ fn measure_with(
             key: "this-key",
             deadline: Instant::now() + budget,
             selected: SELECTED,
+            baselines: [(RELATED.to_owned(), 1000), (SELECTED.to_owned(), 1000)].into(),
+            min_estimate: Duration::from_secs(4),
         },
         &prepared,
         mutants,
@@ -282,6 +284,8 @@ fn mutants_that_run_the_selected_command_measure_it_and_add_the_words_at_its_end
             key: "this-key",
             deadline: Instant::now() + Duration::from_secs(60),
             selected: SELECTED,
+            baselines: [(RELATED.to_owned(), 1000), (SELECTED.to_owned(), 1000)].into(),
+            min_estimate: Duration::from_secs(4),
         },
         &prepared,
         &mutants,
@@ -324,7 +328,8 @@ fn few_pending_mutants_measure_nothing() {
     // The record says why nothing was measured.
     assert_eq!(
         records[RELATED],
-        json!({"key":"this-key","status":"skipped","pending":MIN_MUTANTS - 1,"minimum":MIN_MUTANTS})
+        json!({"key":"this-key","status":"skipped","pending":MIN_MUTANTS - 1,
+            "minimumPending":MIN_MUTANTS,"estimateMs":3000,"minimumMs":4000})
     );
     assert!(!top.join("calls").exists());
     assert!(subsets(&prepared, SELECTED, &mutants, "this-key", &records).is_empty());
@@ -384,6 +389,37 @@ fn missing_programs_and_failed_lists_give_a_note_and_no_covering_tests() {
         );
         assert_eq!(records, before);
     }
+}
+
+#[test]
+fn pending_full_runs_that_would_take_little_time_measure_nothing() {
+    let scratch = scratch("coverage-measure-cheap");
+    let top = &scratch.path;
+    scripts(top);
+    let mutants = mutants(top);
+    let prepared = prepared(form());
+    let mut records = serde_json::Map::new();
+    measure(
+        &Measure {
+            top,
+            dir: &top.join("state/coverage"),
+            key: "this-key",
+            deadline: Instant::now() + Duration::from_secs(60),
+            selected: SELECTED,
+            baselines: [(RELATED.to_owned(), 10)].into(),
+            min_estimate: MIN_ESTIMATE,
+        },
+        &prepared,
+        &mutants,
+        &mut records,
+        || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(records[RELATED]["status"], "skipped");
+    assert_eq!(records[RELATED]["estimateMs"], 10 * mutants.len() as u64);
+    assert_eq!(records[RELATED]["minimumMs"], 600_000);
+    assert!(!top.join("calls").exists());
+    assert!(subsets(&prepared, SELECTED, &mutants, "this-key", &records).is_empty());
 }
 
 #[test]

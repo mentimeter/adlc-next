@@ -891,6 +891,9 @@ pub fn mutate_reply(input: &Value) -> Value {
                     key: "",
                     deadline,
                     selected: command,
+                    // The caller asked for it, whatever the estimate.
+                    baselines: BTreeMap::new(),
+                    min_estimate: Duration::ZERO,
                 },
                 &prepared,
                 &generated.mutants,
@@ -2325,6 +2328,15 @@ fn mutation_check(
                 key: &key,
                 deadline: ctx.deadline,
                 selected: &command,
+                baselines: std::iter::once((
+                    command.clone(),
+                    u64::try_from(baseline.as_millis()).unwrap_or(u64::MAX),
+                ))
+                .chain(related_baselines.iter().filter_map(|(command, record)| {
+                    Some((command.clone(), record["baselineMs"].as_u64()?))
+                }))
+                .collect(),
+                min_estimate: coverage::MIN_ESTIMATE,
             },
             &prepared,
             &generated.mutants,
