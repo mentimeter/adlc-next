@@ -11,6 +11,32 @@ pub struct Decision {
     pub by: String,
     pub spec_section: Option<String>,
     pub no_change: bool,
+    /// The named section already stated the answer before it was given.
+    pub confirms: bool,
+}
+
+/// How an answer was acted on. `stats` counts these apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The answer changed the named spec section.
+    Changed,
+    /// The named spec section already stated the answer.
+    Confirmed,
+    /// The answer changed nothing.
+    NoChange,
+    /// The planner has not linked the answer yet.
+    Unlinked,
+}
+
+impl Decision {
+    pub fn outcome(&self) -> Outcome {
+        match (&self.spec_section, self.confirms, self.no_change) {
+            (Some(_), true, false) => Outcome::Confirmed,
+            (Some(_), false, false) => Outcome::Changed,
+            (None, false, true) => Outcome::NoChange,
+            _ => Outcome::Unlinked,
+        }
+    }
 }
 
 /// Digests captured by the writer, not reconstructed from a later disk read.
@@ -116,6 +142,7 @@ pub fn decisions(ticket: &Value) -> Vec<Decision> {
             by: v["by"].as_str().unwrap_or_default().into(),
             spec_section: v["specSection"].as_str().map(String::from),
             no_change: v["noChange"] == true,
+            confirms: v["confirms"] == true,
         })
         .collect()
 }

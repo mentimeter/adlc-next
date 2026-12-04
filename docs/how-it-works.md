@@ -114,7 +114,7 @@ The core still checks the diff, and new signals can add steps.
 | Step | What the agent does | What the core checks |
 |---|---|---|
 | `plan` | Writes the ticket and the spec. | Required fields exist. Each "Done when" line has a check. |
-| `questions` | Relays the core's questions to the owner. | Each question has one recommended answer. Each answer changes the spec or is marked as no change. |
+| `questions` | Relays the core's questions to the owner. | Each question has one recommended answer. Each answer changes the spec, confirms a section that already states it, or is marked as no change. |
 | `plan-approval` | Shows the plan to the owner. | The owner's signature covers the exact plan text. |
 | `test-first` | Writes tests that fail. | The test command fails and the new tests pass lint. Then the core freezes them. |
 | `base-proof` | Calls the check and repairs tests if needed. | The base passes and the changed tests fail on it. For supported config-only work, the owner may approve a reason for no new test. |

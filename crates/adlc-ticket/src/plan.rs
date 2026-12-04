@@ -48,7 +48,7 @@ fn decision_problem(id: &str, message: &str) -> Problem {
         "ticket.json",
         format!("Decision {id}: {message}"),
         format!(
-            "Restore the owner's exact answer for {id}, then link it to a changed specSection or set specSection to null and noChange to true. Call done again."
+            "Restore the owner's exact answer for {id}, then link it to a changed specSection, to a specSection that already states it with confirms: true, or set specSection to null and noChange to true. Call done again."
         ),
     )
 }
@@ -181,12 +181,26 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
         Ok(v) => v,
         Err(p) => return p,
     };
+    // A confirmation must not match another option. Without readable questions, only the answer counts.
+    let options: Vec<(String, Vec<String>)> = questions(plan)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|q| (q.id, q.options))
+        .collect();
     let mut problems = Vec::new();
     let mut seen = BTreeSet::new();
     for decision in ticket::decisions(&plan.ticket) {
         let id = &decision.id;
         if !seen.insert(id.clone()) {
             problems.push(decision_problem(id, "id is repeated."));
+            continue;
+        }
+        if decision.confirms && (decision.spec_section.is_none() || decision.no_change) {
+            problems.push(problem(
+                "ticket.json",
+                format!("Decision {id}: confirms: true needs a specSection and no noChange."),
+                format!("For {id}, name the section that already states the answer in specSection and remove noChange, or remove confirms. Call done again."),
+            ));
             continue;
         }
         if decision.spec_section.is_some() && decision.no_change {
@@ -212,12 +226,30 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
         if let Some(name) = decision.spec_section {
             if let Some(section) = Section::named(&name).filter(|s| s.is_human()) {
                 let baseline = saved[id][&name].as_str();
-                if baseline.is_none()
-                    || baseline == Some(section_hash(&plan.spec, section).as_str())
-                {
+                let unchanged = baseline == Some(section_hash(&plan.spec, section).as_str());
+                if decision.confirms {
+                    let text = plan.spec.section(section).unwrap_or_default();
+                    let others = options
+                        .iter()
+                        .find(|(question, _)| question == id)
+                        .map_or(&[][..], |(_, options)| options.as_slice());
+                    if baseline.is_none() || !unchanged {
+                        problems.push(problem(
+                            "ticket.json",
+                            format!("Decision {id}: confirms: true needs the spec section `{name}` unchanged since the answer, and it changed."),
+                            format!("For {id}, remove confirms to record the change to `{name}`. Call done again."),
+                        ));
+                    } else if !reflects(text, &decision.answer, others) {
+                        problems.push(problem(
+                            "ticket.json",
+                            format!("Decision {id}: the spec section `{name}` does not reflect the answer. It must contain the answer's words and no other option of the question."),
+                            format!("For {id}, write the answer into `{name}` and remove confirms, or name the section that already states it. Call done again."),
+                        ));
+                    }
+                } else if baseline.is_none() || unchanged {
                     problems.push(decision_problem(
                         id,
-                        "the named spec section has not changed since the answer.",
+                        "the named spec section has not changed since the answer. If it already stated the answer, add confirms: true.",
                     ));
                 }
             } else {
@@ -230,7 +262,7 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
         } else if !decision.no_change {
             problems.push(decision_problem(
                 id,
-                "needs a changed specSection or noChange: true.",
+                "needs a changed specSection, a specSection with confirms: true, or noChange: true.",
             ));
         }
     }
@@ -246,6 +278,44 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
         }
     }
     problems
+}
+
+/// The text that "reflects" compares: lowercase, without `` ` `` and `*`, with each run of
+/// whitespace as one space, trimmed.
+fn reflect_form(text: &str) -> String {
+    text.to_lowercase()
+        .replace(['`', '*'], "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether `needle` occurs in `hay` between word boundaries.
+fn contains_words(hay: &str, needle: &str) -> bool {
+    let alnum = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    hay.match_indices(needle).any(|(at, _)| {
+        !alnum(hay[..at].chars().next_back()) && !alnum(hay[at + needle.len()..].chars().next())
+    })
+}
+
+/// A spec section reflects an answer when, in [`reflect_form`], the section contains the answer
+/// (without one final period) as whole words, and contains no other option of the question as
+/// whole words. An option that the answer itself contains does not count as another option.
+/// An answer without a letter or digit reflects nothing.
+pub fn reflects(section: &str, answer: &str, options: &[String]) -> bool {
+    let hay = reflect_form(section);
+    let form = reflect_form(answer);
+    let wanted = form.strip_suffix('.').unwrap_or(&form).trim_end();
+    if !wanted.chars().any(char::is_alphanumeric) || !contains_words(&hay, wanted) {
+        return false;
+    }
+    !options.iter().any(|option| {
+        let other = reflect_form(option);
+        let other = other.strip_suffix('.').unwrap_or(&other).trim_end();
+        other.chars().any(char::is_alphanumeric)
+            && !contains_words(wanted, other)
+            && contains_words(&hay, other)
+    })
 }
 
 pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
