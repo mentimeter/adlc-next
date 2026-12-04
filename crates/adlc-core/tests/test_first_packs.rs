@@ -2,13 +2,13 @@
 mod support;
 use adlc_core::{engine::Engine, steps};
 use serde_json::{Value, json};
-use std::{path::Path, process::Command};
+use std::path::Path;
 
 const SESSION: &str = "packs-in-use";
 const FORMAT: &str = "Format the test files with the pack's formatter";
 
 fn git(top: &Path, args: &[&str]) {
-    let out = Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .args(args)
         .current_dir(top)
         .output()

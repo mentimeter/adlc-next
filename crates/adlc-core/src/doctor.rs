@@ -766,7 +766,7 @@ fn install_plugin_with_temp_names(
     install_plugin_files(config_dir, &encode_pin(&running_binary()?)?, temp_name)
 }
 
-fn running_binary() -> io::Result<PathBuf> {
+pub(crate) fn running_binary() -> io::Result<PathBuf> {
     std::env::current_exe()
         .and_then(|path| path.canonicalize())
         .map_err(|e| {
@@ -776,7 +776,7 @@ fn running_binary() -> io::Result<PathBuf> {
         })
 }
 
-fn encode_pin(pin: &Path) -> io::Result<String> {
+pub(crate) fn encode_pin(pin: &Path) -> io::Result<String> {
     serde_json::to_string(pin).map_err(|e| {
         io::Error::other(format!(
             "Cannot encode the binary pin: {e}. Use a UTF-8 path for adlc-next"
@@ -1464,7 +1464,8 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         writeln!(out, "{line}")?;
     }
     if let Some(repo) = &repo {
-        let config = std::fs::read_to_string(repo.top.join(".adlc/config.json")).ok();
+        let config =
+            adlc_paths::config::read_regular_to_string(&repo.top.join(".adlc/config.json")).ok();
         let email = prerequisite_command("git", &["config", "--get", "user.email"]);
         if let Some(line) = signing_email_line(
             config.as_deref(),
@@ -1949,7 +1950,7 @@ mod tests {
         let scratch = crate::testutil::temp_dir("doctor-shallow");
         let top: &Path = &scratch;
         let git = |args: &[&str]| {
-            let status = std::process::Command::new("git")
+            let status = adlc_conformance::test_env::git()
                 .arg("-C")
                 .arg(top)
                 .args(args)

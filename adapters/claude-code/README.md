@@ -16,6 +16,7 @@ install its own guard: Claude Code can deny the write to `.claude/settings.json`
 | What `enable` installs | Where |
 |---|---|
 | [`hook.mjs`](hook.mjs) | `~/.claude/adlc-next/hook.mjs` |
+| `binary.json`, the absolute path of the core that runs `enable` | `~/.claude/adlc-next/binary.json` |
 | [`commands/adlc-next.md`](commands/adlc-next.md) | `~/.claude/commands/adlc-next.md` |
 | The `hooks` of [`settings.json`](settings.json) | Merged into `~/.claude/settings.json` |
 | The MCP server of [`mcp.json`](mcp.json) | Merged into `~/.claude.json` |
@@ -343,5 +344,8 @@ See [the `adlc_next` MCP tool](../../docs/contract.md#the-adlc_next-mcp-tool) fo
 ## When the core is not available
 
 If `hook.mjs` cannot run the core, reads (`Read`, `Glob`, `Grep`, `LS`) still pass. Other tools are denied while a
-run entry exists in the repository, with a message that says how to install the binary. Restore the core with
-`adlc-next doctor`.
+run entry exists in the repository, with a message that says how to install the binary. A core that does not answer
+within 45 seconds counts as not available. Restore the core with `adlc-next doctor`.
+
+`hook.mjs` runs `ADLC_NEXT_BIN`, else the path in `binary.json`, else `adlc-next` from an absolute `PATH` folder. It
+never runs a bare program name. Run `adlc-next enable` again after you move the binary.

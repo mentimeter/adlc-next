@@ -702,7 +702,7 @@ mod tests {
     fn git_reads_both_sides_of_a_rename_without_model_access() {
         let top = crate::testutil::temp_repo("relation-paths");
         let git = |args: &[&str]| {
-            let output = std::process::Command::new("git")
+            let output = adlc_conformance::test_env::git()
                 .args(args)
                 .current_dir(&top)
                 .output()

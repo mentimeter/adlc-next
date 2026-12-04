@@ -1408,7 +1408,8 @@ fn review_eval(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let base_config = crate::rules::base_text(ctx.top, ctx.base, ".adlc/config.json")?;
     let config = crate::eval::cheap_config(base_config.as_deref())?;
     // The cap only limits spend, so the working tree may raise it.
-    let working = std::fs::read_to_string(ctx.top.join(".adlc/config.json")).ok();
+    let working =
+        adlc_paths::config::read_regular_to_string(&ctx.top.join(".adlc/config.json")).ok();
     let max_cost_usd = crate::eval::max_cost(&[base_config.as_deref(), working.as_deref()]);
     let report = crate::eval::run(&crate::eval::Eval {
         top: ctx.top,

@@ -22,6 +22,7 @@ fn scenario(name: &str, global: bool, info: bool, edit: &str, lines_only: bool) 
             .args(["--exact", name, "--nocapture"])
             .env("ADLC_FILTER_SCENARIO", name)
             .env("GIT_CONFIG_GLOBAL", file)
+            .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")
             .output()
             .unwrap();
         assert!(

@@ -6,7 +6,7 @@ use std::path::Path;
 
 pub(crate) fn load(top: &Path) -> Result<ModelsConfig, Refusal> {
     let next = "Fix .adlc/config.json so models uses valid roles, strengths and family/name model ids, then retry.";
-    let text = match std::fs::read_to_string(top.join(".adlc/config.json")) {
+    let text = match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => {

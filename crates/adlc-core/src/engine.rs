@@ -1506,6 +1506,20 @@ impl Engine {
                 ));
             }
         };
+        if let Some(denial) = other_repo_verb_denial(repo, tool, args, harness) {
+            return Ok(denial);
+        }
+        // The folder of an agent verb is checked. The rest of the guard judges the verb alone.
+        let verb_args;
+        let args = match args.as_object() {
+            Some(object) if tool == "adlc_next" && object.contains_key("workdir") => {
+                let mut object = object.clone();
+                object.remove("workdir");
+                verb_args = Value::Object(object);
+                &verb_args
+            }
+            _ => args,
+        };
         // The harness's per-session notes folder, from its own hook input.
         let scratchpad = match obj.get("scratchpad") {
             None | Some(Value::Null) => None,
@@ -1613,6 +1627,19 @@ impl Engine {
         if let Some(denial) =
             crate::launch_env::claude_config_write_denial(&repo.top, &claude_files, tool, args)
         {
+            let mut reply = denial.to_json();
+            reply["ok"] = json!(true);
+            return Ok(reply);
+        }
+        let (adapter_files, adapter_folders) =
+            crate::launch_env::adapter_paths(|name| std::env::var(name).ok(), &projects);
+        if let Some(denial) = crate::launch_env::adapter_write_denial(
+            &repo.top,
+            &adapter_files,
+            &adapter_folders,
+            tool,
+            args,
+        ) {
             let mut reply = denial.to_json();
             reply["ok"] = json!(true);
             return Ok(reply);
@@ -1970,6 +1997,19 @@ impl Engine {
                 "Check out a branch, then call start again.",
             ));
         };
+        // Evidence can publish to the branch mirror refs/heads/adlc/*. A run branch there would
+        // be pushed into that namespace.
+        if adlc_evidence::in_branch_mirror(branch) {
+            return Err(Refusal::new(
+                "publication-refused",
+                format!(
+                    "The run branch `{}` is inside the branch mirror refs/heads/adlc/*, which holds run evidence.",
+                    crate::remote_run::one_line(branch)
+                ),
+                "Rename the branch outside adlc/, for example with `git branch -m <new name>`, then call start again.",
+            )
+            .for_owner());
+        }
         // A run that does not load may be the open run of this branch. Do not
         // open a second run beside it.
         if state::find_run(&repo.common_dir, branch).is_none_or(|run| run.status != RunStatus::Open)
@@ -5895,6 +5935,44 @@ pub(crate) fn persist(
     write().map_err(|e| state_io(dir, &e))
 }
 
+/// The denial of an agent verb that the shell runs in another repository (contract 8,
+/// "The Claude Code adapter"). The guard looks for runs only in the repository of the
+/// project folder. A run that the verb starts or drives elsewhere is not guarded, so the
+/// verb must run in a folder of the same repository. A folder that is in no repository
+/// is refused too, because the guard cannot prove where the verb runs.
+fn other_repo_verb_denial(repo: &Repo, tool: &str, args: &Value, harness: &str) -> Option<Value> {
+    let verb_call = match tool {
+        "adlc_next" => true,
+        "bash" => {
+            harness == "claude-code"
+                && args["command"]
+                    .as_str()
+                    .and_then(adlc_paths::shell::agent_verb_pipeline)
+                    .is_some()
+        }
+        _ => false,
+    };
+    let workdir = args["workdir"].as_str().filter(|_| verb_call)?;
+    let other = match git::discover(Path::new(workdir)) {
+        Ok(other) if other.common_dir == repo.common_dir => return None,
+        Ok(other) => format!("the repository at {}", other.top.display()),
+        Err(_) => "no repository the guard can read".to_string(),
+    };
+    Some(json!({
+        "ok": true,
+        "decision": "deny",
+        "reason": format!(
+            "This adlc-next verb runs in {workdir}, which is in {other}. The guard looks for runs only in the project's repository at {}, so it would not guard a run there.",
+            repo.top.display()
+        ),
+        "next": format!(
+            "Run the verb from a folder of {}, for example after `cd {}`. To work in the other repository, start Claude Code in that repository.",
+            repo.top.display(),
+            repo.top.display()
+        ),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -6036,6 +6114,34 @@ mod tests {
             record_eval_question_denial(&repo, run).unwrap();
             let saved = state::load(&repo.common_dir, run).unwrap();
             assert_eq!(saved.interventions, st.interventions);
+        }
+    }
+
+    #[test]
+    fn start_refuses_a_branch_inside_the_branch_mirror() {
+        let top = temp_repo("mirror-branch-start");
+        git::git(&top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
+        let home = git::git(&top, &["symbolic-ref", "--short", "HEAD"]).unwrap();
+        for branch in ["adlc/feature", "adlc"] {
+            git::git(&top, &["checkout", "-q", "-b", branch]).unwrap();
+            let refused = ask(
+                &engine(&top),
+                "start",
+                json!({"request":"Synthetic request"}),
+            );
+            assert_eq!(
+                refused["refusal"]["code"], "publication-refused",
+                "{refused}"
+            );
+            assert!(
+                refused["refusal"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("refs/heads/adlc/*"),
+                "{refused}"
+            );
+            git::git(&top, &["checkout", "-q", home.trim()]).unwrap();
+            git::git(&top, &["branch", "-q", "-D", branch]).unwrap();
         }
     }
 
@@ -6427,7 +6533,7 @@ mod tests {
             Outcome::Continue
         }
         let repo = temp_repo("check-reader-boundary");
-        git::git(
+        crate::testutil::git(
             &repo,
             &[
                 "commit",

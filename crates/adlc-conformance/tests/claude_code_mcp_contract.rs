@@ -188,3 +188,52 @@ fn contract_states_the_reply_window_the_reply_field_and_the_relay() {
         assert!(ids.iter().any(|known| known == id), "missing vector {id}");
     }
 }
+
+#[test]
+fn contract_states_the_hardened_adapter_rules() {
+    let contract = fs::read_to_string(vectors::repo_root().join("docs/contract.md")).unwrap();
+    let adapter = section(
+        &contract,
+        "#### The Claude Code adapter",
+        "#### Owner questions under Claude Code",
+    );
+    for text in [
+        "So the core denies an agent verb whose `cwd` is in another repository, or in no repository it can read:",
+        "The denial says \"The guard looks for runs only in the project's repository\".",
+    ] {
+        assert!(adapter.contains(text), "§8 must say {text}");
+    }
+    let files = section(
+        &contract,
+        "#### The adapter files",
+        "#### Stopping a run and the dashboard",
+    );
+    for text in [
+        "With or without an open run, and under both harnesses, the guard also denies a tool call that names a write to the installed adapter files or to the OpenCode config that loads them.",
+        "The denial says \"Agents must not write the adlc-next adapter files or the harness config that loads them.\"",
+    ] {
+        assert!(files.contains(text), "§8 must say {text}");
+    }
+    let outage = section(
+        &contract,
+        "`hook.mjs` selects the core in this order.",
+        "`adlc-next doctor` reads the Claude Code settings files at every level:",
+    );
+    for text in [
+        "It never runs a bare program name, because Windows looks for a bare name in the working folder first, and the agent can write there:",
+        "The core also cannot start when it does not answer within 45 seconds.",
+    ] {
+        assert!(outage.contains(text), "§8 must say {text}");
+    }
+    let ids: Vec<String> = vectors::load("adapter/claude-code.jsonl")
+        .unwrap()
+        .iter()
+        .filter_map(|case| case.value["id"].as_str().map(str::to_string))
+        .collect();
+    for id in [
+        "claude-code.agent-verb-in-another-repository",
+        "claude-code.config-write-adapter-files",
+    ] {
+        assert!(ids.iter().any(|known| known == id), "missing vector {id}");
+    }
+}

@@ -217,6 +217,27 @@ pub fn protected_file_write(
     tool: &str,
     args: &Value,
 ) -> Option<ProtectedWrite> {
+    protected_write(root, protected, false, tool, args)
+}
+
+/// The same scan as [`protected_file_write`] for a protected folder: a write to the folder,
+/// to any path below it, or to a folder that holds it is named.
+pub fn protected_folder_write(
+    root: &std::path::Path,
+    protected: &std::path::Path,
+    tool: &str,
+    args: &Value,
+) -> Option<ProtectedWrite> {
+    protected_write(root, protected, true, tool, args)
+}
+
+fn protected_write(
+    root: &std::path::Path,
+    protected: &std::path::Path,
+    folder: bool,
+    tool: &str,
+    args: &Value,
+) -> Option<ProtectedWrite> {
     let (Some(volume), Some(file)) = (
         protected
             .ancestors()
@@ -240,6 +261,7 @@ pub fn protected_file_write(
                     file.text.iter().chain(&file.written).any(|file| {
                         written.eq_ignore_ascii_case(file)
                             || (subtree && at_or_below(file, written))
+                            || (folder && at_or_below(written, file))
                     })
                 })
             })

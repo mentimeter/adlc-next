@@ -9,7 +9,7 @@ const SPEC: &str = include_str!("../../adlc-ticket/tests/fixtures/specs/listed.m
 const TICKET: &str = include_str!("../../adlc-ticket/tests/fixtures/tickets/good/basic.json");
 
 fn git(repo: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
+    let output = adlc_conformance::test_env::git()
         .current_dir(repo)
         .args(args)
         .output()
