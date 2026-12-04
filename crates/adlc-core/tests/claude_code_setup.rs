@@ -532,17 +532,34 @@ fn a_recorded_claude_code_session_without_the_harness_marker_is_refused() {
     for named in ["s-project", "s-project:a-1"] {
         refused(&bed.run_in(&bed.repo, &["--session", named, "next"], &[]));
     }
-    // A dangling `.git` link in a subfolder does not hide the repository: the check climbs
-    // past it to the record, as the verb's own discovery does.
+    // A `.git` entry in a subfolder that is not a valid repository does not hide the
+    // repository with the record: an empty `.git` folder, a `.git` folder with only an empty
+    // HEAD, and, on Unix, a `.git` link to an empty folder or a dangling `.git` link.
+    let planted = |name: &str| {
+        let dir = bed.repo.join("tmp").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    };
+    let empty = planted("empty");
+    fs::create_dir(empty.join(".git")).unwrap();
+    let head = planted("head");
+    fs::create_dir(head.join(".git")).unwrap();
+    fs::write(head.join(".git/HEAD"), "").unwrap();
+    let mut forms = vec![empty, head];
     #[cfg(unix)]
     {
-        let planted = bed.repo.join("tmp/planted");
-        fs::create_dir_all(&planted).unwrap();
-        std::os::unix::fs::symlink(bed.repo.join("tmp/no-such-target"), planted.join(".git"))
+        let linked = planted("linked");
+        std::os::unix::fs::symlink(planted("empty-target"), linked.join(".git")).unwrap();
+        let dangling = planted("dangling");
+        std::os::unix::fs::symlink(bed.repo.join("tmp/no-such-target"), dangling.join(".git"))
             .unwrap();
-        refused(&bed.run_in(&planted, &["--session", "s-project", "next"], &[]));
+        forms.push(linked);
+        forms.push(dangling);
+    }
+    for dir in &forms {
+        refused(&bed.run_in(dir, &["--session", "s-project", "next"], &[]));
         refused(&bed.run_in(
-            &planted,
+            dir,
             &["status"],
             &[("ADLC_NEXT_SESSION", "s-project".to_string())],
         ));

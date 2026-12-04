@@ -390,15 +390,16 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             env(crate::claude_code::SESSION_ENV).or_else(|| env("CLAUDE_CODE_SESSION_ID"))
         };
         // Reading files only: a plain call keeps its single repository discovery.
-        let common_dir = match &named {
-            Some(_) => crate::launch_env::common_dir_by_files(&cwd),
-            None => Ok(None),
+        // The record may be under any `.git` entry above the folder, so each one is read.
+        let common_dirs = match &named {
+            Some(_) => crate::launch_env::common_dirs_by_files(&cwd),
+            None => Ok(Vec::new()),
         };
-        let common_dir = match &common_dir {
-            Ok(dir) => Ok(dir.as_deref()),
+        let common_dirs = match &common_dirs {
+            Ok(dirs) => Ok(dirs.as_slice()),
             Err(why) => Err(why.as_str()),
         };
-        if let Some(refusal) = crate::launch_env::unmarked_session(common_dir, named.as_deref()) {
+        if let Some(refusal) = crate::launch_env::unmarked_session(common_dirs, named.as_deref()) {
             println!("{}", refusal.to_json());
             return Ok(2);
         }
