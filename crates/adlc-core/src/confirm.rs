@@ -1,4 +1,5 @@
 //! Owner confirmations. A pending prompt does not perform its action.
+use crate::remote_run::one_line;
 use crate::{
     git::Repo,
     refusal::Refusal,
@@ -713,6 +714,8 @@ pub(crate) fn request_with_budget(
                 "Pass a short reason.",
             )
         })?;
+    // The pages show the agent's reason on one line, so it cannot draw a fake field.
+    let shown_reason = one_line(reason);
     let mut params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
     if !params.is_object() {
         return Err(refused(
@@ -746,12 +749,11 @@ pub(crate) fn request_with_budget(
             }
             let step = state::step_id(&dir, st.open).unwrap_or_else(|| "unknown".into());
             let detail = format!(
-                "Run: {}\nBranch: {}\nStep: {}\nRequest: {}\nReason: {}\nResuming makes this session follow the existing run and its rules.",
+                "Run: {}\nStep: {}\nResuming makes this session follow the existing run and its rules.\nBranch: {}\nRequest: {}\nReason: {shown_reason}",
                 st.run,
-                st.branch.as_deref().unwrap_or("detached"),
                 step,
-                st.request,
-                reason
+                one_line(st.branch.as_deref().unwrap_or("detached")),
+                one_line(&st.request),
             );
             run = Some(st.run.clone());
             snapshot = Some(policy.snapshot(&repo.common_dir, &st, session)?);
@@ -842,10 +844,10 @@ pub(crate) fn request_with_budget(
                 }
             };
             let detail = format!(
-                "Run: {}\nBranch: {}\nStep: {step}\nWaiting because: {}\n{meaning}\nReason: {reason}",
+                "Run: {}\nStep: {step}\nWaiting because: {}\n{meaning}\nBranch: {}\nReason: {shown_reason}",
                 st.run,
-                st.branch.as_deref().unwrap_or("detached"),
                 waiting.notice().unwrap_or_default(),
+                one_line(st.branch.as_deref().unwrap_or("detached")),
             );
             review_digest = Some(review_state_digest(repo, &st.run, &step)?);
             run = Some(st.run.clone());
@@ -888,12 +890,11 @@ pub(crate) fn request_with_budget(
             let dir = state::run_dir(&repo.common_dir, &st.run);
             let step = state::step_id(&dir, st.open).unwrap_or_else(|| "unknown".into());
             let detail = format!(
-                "Run: {}\nBranch: {}\nStep: {}\nRequest: {}\nReason: {}\nStopping clears pending questions. It keeps commits and the run folder, and certifies nothing.",
+                "Run: {}\nStep: {}\nStopping clears pending questions. It keeps commits and the run folder, and certifies nothing.\nBranch: {}\nRequest: {}\nReason: {shown_reason}",
                 st.run,
-                st.branch.as_deref().unwrap_or("detached"),
                 step,
-                st.request,
-                reason
+                one_line(st.branch.as_deref().unwrap_or("detached")),
+                one_line(&st.request),
             );
             run = Some(st.run.clone());
             snapshot = Some(state_digest(&st));
@@ -936,7 +937,7 @@ pub(crate) fn request_with_budget(
                 .and_then(|option| option["description"].as_str())
                 .unwrap_or("");
             let detail = format!(
-                "Setting: {key}\nCurrent: {}\nNew: {resolved}\nMeaning: {}\nEffect: {effect}\nReason: {reason}",
+                "Setting: {key}\nCurrent: {}\nNew: {resolved}\nMeaning: {}\nEffect: {effect}\nReason: {shown_reason}",
                 setting["current"],
                 setting["meaning"].as_str().unwrap_or("")
             );
@@ -984,7 +985,7 @@ pub(crate) fn request_with_budget(
                     )
                 })?;
             let detail = format!(
-                "Run: {}\nCovered plan: {}\n\n{}\n\nTeam review: {}\nReason: {reason}\nThe normal plan approval still follows.",
+                "Run: {}\nCovered plan: {}\n\n{}\n\nTeam review: {}\nThe normal plan approval still follows.\nReason: {shown_reason}",
                 st.run,
                 covered.hash(),
                 crate::approve::prompt_body(&covered),
@@ -1043,7 +1044,7 @@ pub(crate) fn request_with_budget(
             run = Some(id.to_string());
             (
                 format!(
-                    "Run: {id}\nRun folder: {}\nArchive folder: {}\nReason: {reason}\nThis moves the state folder only. It does not delete files or change the branch.",
+                    "Run: {id}\nRun folder: {}\nArchive folder: {}\nThis moves the state folder only. It does not delete files or change the branch.\nReason: {shown_reason}",
                     dir.display(),
                     target.join("state").display()
                 ),

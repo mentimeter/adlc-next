@@ -151,7 +151,7 @@ fn lists_every_open_run_that_the_dashboard_hides() {
 fn shows_the_issue_and_the_worktree_folder_and_marks_a_missing_folder() {
     let (path, common) = repo("runs-worktree");
     let git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
+        let out = adlc_conformance::test_env::git()
             .current_dir(&path)
             .args(args)
             .output()

@@ -1140,7 +1140,7 @@ mod tests {
 
     fn git(top: &std::path::Path, args: &[&str]) {
         assert!(
-            Command::new("git")
+            adlc_conformance::test_env::git()
                 .args(args)
                 .current_dir(top)
                 .status()
@@ -1235,7 +1235,7 @@ mod tests {
             vec!["commit", "-q", "-m", "Base"],
         ] {
             assert!(
-                std::process::Command::new("git")
+                adlc_conformance::test_env::git()
                     .args(args)
                     .current_dir(&top)
                     .status()

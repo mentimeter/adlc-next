@@ -9,7 +9,7 @@ use std::{path::Path, time::Duration};
 
 fn serve(repo: &Path, stub: &Stub, key: &str) -> Serve {
     support::signing::signal_repo(repo);
-    let commit = std::process::Command::new("git")
+    let commit = adlc_conformance::test_env::git()
         .args([
             "-c",
             "commit.gpgsign=false",

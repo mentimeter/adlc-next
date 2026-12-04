@@ -23,6 +23,11 @@ pub(crate) struct Clock<'a> {
 }
 
 impl<'a> Clock<'a> {
+    /// The gate's time, `YYYY-MM-DDTHH:MM:SSZ`.
+    pub(crate) fn now(&self) -> &str {
+        &self.now
+    }
+
     /// A clock that reads `now` as the gate's time, `YYYY-MM-DDTHH:MM:SSZ`.
     pub(crate) fn at(now: String, comments: &'a dyn Comments, pr: u64) -> Self {
         Self {

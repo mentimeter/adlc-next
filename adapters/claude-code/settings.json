@@ -2,24 +2,24 @@
   "hooks": {
     "SessionStart": [
       {
-        "hooks": [{ "type": "command", "command": "node \"$HOME/.claude/adlc-next/hook.mjs\" session-start" }]
+        "hooks": [{ "type": "command", "timeout": 60, "command": "node \"$HOME/.claude/adlc-next/hook.mjs\" session-start" }]
       }
     ],
     "PreToolUse": [
       {
         "matcher": "*",
-        "hooks": [{ "type": "command", "command": "node \"$HOME/.claude/adlc-next/hook.mjs\" pre-tool-use" }]
+        "hooks": [{ "type": "command", "timeout": 60, "command": "node \"$HOME/.claude/adlc-next/hook.mjs\" pre-tool-use" }]
       }
     ],
     "PostToolUse": [
       {
         "matcher": "AskUserQuestion",
-        "hooks": [{ "type": "command", "command": "node \"$HOME/.claude/adlc-next/hook.mjs\" post-tool-use" }]
+        "hooks": [{ "type": "command", "timeout": 60, "command": "node \"$HOME/.claude/adlc-next/hook.mjs\" post-tool-use" }]
       }
     ],
     "Stop": [
       {
-        "hooks": [{ "type": "command", "command": "node \"$HOME/.claude/adlc-next/hook.mjs\" stop" }]
+        "hooks": [{ "type": "command", "timeout": 60, "command": "node \"$HOME/.claude/adlc-next/hook.mjs\" stop" }]
       }
     ]
   }

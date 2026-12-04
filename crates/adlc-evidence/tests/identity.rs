@@ -105,3 +105,47 @@ fn signing_vectors_match_identity_judgments() {
         );
     }
 }
+
+#[test]
+fn delegated_signer_vectors_match_the_judgment() {
+    use adlc_evidence::{ApprovalSource, Delegation, delegated_outcome};
+    let text = include_str!("../../../conformance/vectors/signing/delegated-signer.jsonl");
+    for line in text.lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        let domain = Domain::parse(v["domain"].as_str().unwrap()).unwrap();
+        let verification: HostVerification =
+            serde_json::from_value(v["verification"].clone()).unwrap();
+        let step = v["step"].as_str().unwrap();
+        let actor = v["actor"].as_str().unwrap();
+        let outcome = judge_allowed(
+            &verification,
+            &domain,
+            step,
+            actor,
+            Allowed {
+                express: v["allowExpress"].as_bool().unwrap_or(false),
+                policy: v["allowPolicy"].as_bool().unwrap_or(false),
+                policy_waiver: v["allowPolicyWaiver"].as_bool().unwrap_or(false),
+            },
+        );
+        let delegation = v["delegation"].as_object().map(|d| Delegation {
+            id: "remote-000000000000".into(),
+            key: d["key"].as_str().unwrap().into(),
+            expires: d["expires"].as_str().unwrap().into(),
+        });
+        let (outcome, by) = delegated_outcome(
+            outcome,
+            delegation.as_ref(),
+            step,
+            actor,
+            v["source"].as_str().and_then(ApprovalSource::parse),
+            v["time"].as_str().unwrap(),
+            v["now"].as_str().unwrap(),
+        );
+        let reply = serde_json::to_value(&outcome).unwrap();
+        assert_eq!(reply["outcome"], v["expect"], "{}", v["id"]);
+        assert_eq!(reply.get("reason"), v.get("reason"), "{}", v["id"]);
+        // Only a certified statement names the delegation that certified it.
+        assert!(by.is_none() || outcome == Outcome::Certified, "{}", v["id"]);
+    }
+}

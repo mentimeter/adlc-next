@@ -1722,7 +1722,7 @@ fn working_tree_settings_policy_never_blocks_or_changes_a_run() {
         &["commit", "-qm", "Synthetic settings"],
     ] {
         assert!(
-            std::process::Command::new("git")
+            adlc_conformance::test_env::git()
                 .current_dir(&repo)
                 .args(args)
                 .status()
@@ -2917,7 +2917,7 @@ fn turn_after_progress(commit: bool) {
     support::model::assert_refusal(&refused, "unknown-step");
     let progress = |draft: &str| {
         if commit {
-            let output = std::process::Command::new("git")
+            let output = adlc_conformance::test_env::git()
                 .current_dir(&top)
                 .args([
                     "commit",

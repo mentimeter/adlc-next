@@ -382,7 +382,7 @@ pub(crate) fn adopt(repo: &Repo, run_dir: &Path) -> Option<String> {
     let _ = std::fs::remove_file(run_dir.join(FILE));
     let run = read(&shared_dir(&repo.common_dir).join(FILE))?;
     let base = adlc_packs::changes::base(run_dir).ok()?;
-    let tree = crate::git::git(
+    let tree = crate::git::git_read(
         &repo.top,
         &["rev-parse", "--verify", &format!("{base}^{{tree}}")],
     )
@@ -784,6 +784,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn doctor_records_nothing_when_head_moves_while_the_tests_run() {
+        // The test command commits through the git of this process, which reads its environment.
+        if adlc_conformance::test_env::in_git_isolated_child() {
+            return;
+        }
         let (_top, repo) = repo_with(
             "base-tests-moved",
             "./cargo test",

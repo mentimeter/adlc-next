@@ -102,7 +102,7 @@ pub fn parse(value: &Value) -> Result<Settings> {
     Ok(settings)
 }
 pub fn rounds(top: &Path) -> Result<u8> {
-    let text = match std::fs::read_to_string(top.join(".adlc/config.json")) {
+    let text = match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(2),
         Err(_) => return Err(invalid("review settings", "Make the config readable")),

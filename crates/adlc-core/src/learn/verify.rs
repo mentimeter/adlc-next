@@ -36,7 +36,8 @@ fn hex(text: &str, len: usize) -> bool {
     text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn digest_ok(text: &str) -> bool {
+/// Whether `text` is `sha256:` and 64 lowercase hexadecimal characters.
+pub(super) fn digest_ok(text: &str) -> bool {
     text.strip_prefix("sha256:")
         .is_some_and(|rest| hex(rest, 64))
 }
@@ -138,7 +139,7 @@ fn bound(value: &Value) -> Result<Bound<'_>, Refusal> {
 
 /// Runs git and returns its raw output, or why it failed.
 fn raw_git(top: &Path, args: &[&str]) -> Result<Vec<u8>, &'static str> {
-    let out = crate::git::git_input(top, args, &[]).map_err(|_| "git-unavailable")?;
+    let out = crate::git::git_read_raw(top, args).map_err(|_| "git-unavailable")?;
     if !out.status.success() {
         return Err("git-failed");
     }
@@ -195,7 +196,7 @@ pub fn verify(cwd: &Path, statement: &Path, head: &str) -> Result<Value, Refusal
     if head.is_empty() || head.starts_with('-') {
         return Err(input_refusal("--head needs a commit."));
     }
-    let resolved = crate::git::git(
+    let resolved = crate::git::git_read(
         top,
         &[
             "rev-parse",
@@ -211,7 +212,7 @@ pub fn verify(cwd: &Path, statement: &Path, head: &str) -> Result<Value, Refusal
         ))
     })?;
     let head = resolved.trim().to_string();
-    let parents = crate::git::git(top, &["rev-list", "--parents", "-n", "1", &head, "--"])
+    let parents = crate::git::git_read(top, &["rev-list", "--parents", "-n", "1", &head, "--"])
         .map_err(|_| input_refusal(format!("Cannot read the parents of {head}.")))?;
     let parents: Vec<&str> = parents.split_whitespace().skip(1).collect();
     if parents != [bound.base] {

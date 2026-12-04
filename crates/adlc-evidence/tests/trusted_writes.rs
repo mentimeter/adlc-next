@@ -25,6 +25,7 @@ fn reexec(name: &str, repo: &Path, env: &[(&str, &OsStr)]) {
         .env("ADLC_TRUSTED_WRITE_TEST", name)
         .env("ADLC_TRUSTED_WRITE_REPO", repo)
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")
         .env_remove("SSH_AUTH_SOCK");
     for (key, value) in env {
         command.env(key, value);

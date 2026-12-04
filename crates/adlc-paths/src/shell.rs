@@ -184,7 +184,7 @@ pub const AGENT_VERBS: &[&str] = &["start", "next", "done", "answer", "status", 
 /// into `head` or `tail` with only line or byte counts: `adlc-next [--run <id>] <verb>
 /// <word>… [| head -n 20]`. It has no `--session`, no redirect, no expansion and no other
 /// separator (contract 8, "Agent verbs in a command list").
-pub(crate) fn agent_verb_pipeline(command: &str) -> Option<&'static str> {
+pub fn agent_verb_pipeline(command: &str) -> Option<&'static str> {
     if command.contains(['`', '\\', '\0', '\r']) {
         return None;
     }
@@ -726,6 +726,7 @@ pub fn mentions_setting(command: &str, key: &str) -> bool {
 pub(crate) enum SigningDenial {
     Eval,
     Grant,
+    LaunchPath,
     GrantVerb,
     ArchiveVerb,
     ReopenVerb,
@@ -2569,6 +2570,9 @@ fn signing_denial_as(command: &str, shell: bool) -> Option<SigningDenial> {
     if names_grant_variable(command) {
         return Some(SigningDenial::Grant);
     }
+    if names_launch_path_variable(command) {
+        return Some(SigningDenial::LaunchPath);
+    }
     let (reserved, state) = signing_read(command, shell);
     reserved.then(|| {
         if state.too_deep {
@@ -3610,6 +3614,19 @@ pub(crate) fn names_eval_variable(command: &str) -> bool {
 /// a launch grant (contract §12, "Run grants").
 pub(crate) fn names_grant_variable(command: &str) -> bool {
     names_variable(command, "ADLC_NEXT_GRANT")
+}
+
+/// Variables that name a file or a program that the core reads, runs or replaces: the
+/// list of repositories, the personal settings and the `gh` executable. Only the process
+/// that starts the core sets them (contract §8, "Launch paths").
+pub(crate) const LAUNCH_PATH_VARIABLES: [&str; 3] =
+    ["ADLC_NEXT_REPOS", "ADLC_NEXT_SETTINGS", "ADLC_NEXT_GH"];
+
+/// Whether a command names one of [`LAUNCH_PATH_VARIABLES`].
+pub(crate) fn names_launch_path_variable(command: &str) -> bool {
+    LAUNCH_PATH_VARIABLES
+        .iter()
+        .any(|variable| names_variable(command, variable))
 }
 
 /// The quote-removed words of each simple command in `command`, with the files
@@ -6620,6 +6637,50 @@ pub(crate) fn printf_format_stores_a_count(format: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether a command force-creates a branch or makes an orphan branch: `git checkout`
+/// with `-B` or `--orphan`, or `git switch` with `-C`, `--force-create` or `--orphan`.
+/// Git reads a long option by any unique prefix of its name. A command that this
+/// reader cannot split is not judged here; the path rules read it.
+pub fn moves_or_orphans_branch(command: &str) -> bool {
+    let Ok(commands) = tokenise(command).and_then(split_commands) else {
+        return false;
+    };
+    commands.iter().any(|cmd| {
+        let words = skip_assignments(&cmd.words);
+        let Some((program, args)) = words.split_first() else {
+            return false;
+        };
+        if program_name(program) != Ok("git") {
+            return false;
+        }
+        let Some(at) = args
+            .iter()
+            .position(|word| matches!(word.text.as_str(), "checkout" | "switch"))
+        else {
+            return false;
+        };
+        let force = if args[at].text == "checkout" {
+            'B'
+        } else {
+            'C'
+        };
+        args[at + 1..]
+            .iter()
+            .take_while(|word| word.text != "--")
+            .any(|word| {
+                let text = word.text.as_str();
+                match text.strip_prefix("--") {
+                    Some(long) => {
+                        let key = long.split_once('=').map_or(long, |(key, _)| key);
+                        (key.starts_with("or") && "orphan".starts_with(key))
+                            || (key.starts_with("force-") && "force-create".starts_with(key))
+                    }
+                    None => text.starts_with('-') && text.contains(force),
+                }
+            })
+    })
 }
 
 /// Whether a redirect target is one of the paths that bash opens as a network
@@ -12999,7 +13060,17 @@ fn git(args: &[Word]) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     }
     if GIT_READ_ONLY.contains(&sub) {
-        if rest.iter().any(|a| a.text.starts_with("--output")) {
+        // `--output=<file>` writes a file, and a git that reads short forms reads
+        // `--out` the same way. A longer name, such as `--output-indicator-new`, is
+        // a display option.
+        if rest.iter().any(|a| {
+            a.text.strip_prefix("--").is_some_and(|long| {
+                spells_long_option(
+                    long.split_once('=').map_or(long, |(key, _)| key),
+                    &["output"],
+                )
+            })
+        }) {
             return Err(format!("git {sub} with an output file"));
         }
         // `git grep -O<program>` runs the program. Git reads the long name by any

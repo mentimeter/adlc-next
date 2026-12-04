@@ -116,6 +116,8 @@ mod named_issue {
             repo.git(&["commit", "-m", "Allow plan documents"]);
             if let Some(origin) = origin {
                 repo.git(&["remote", "add", "origin", origin]);
+                // A clone with origin takes its run base from a local ref of origin's branch.
+                repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
             }
             // If any other part of start tries to publish, it cannot reach the network.
             repo.git(&["config", "protocol.allow", "never"]);
@@ -4072,7 +4074,7 @@ fn prompt_approval_model(label: &str, gates: Value) -> (Model, String, Value) {
         vec!["add", "--", ".adlc/config.json"],
         vec!["commit", "-q", "--no-gpg-sign", "-m", "Policy"],
     ] {
-        let output = std::process::Command::new("git")
+        let output = adlc_conformance::test_env::git()
             .current_dir(&model.repo)
             .env("HOME", &model.repo)
             .env("GIT_CONFIG_GLOBAL", model.repo.join("no-global"))
@@ -4592,7 +4594,7 @@ fn the_owner_stops_the_run_from_the_prompt_only_for_the_recorded_prompt() {
 fn mirror_origin(model: &Model, run: &str, refused: &[&str]) -> std::path::PathBuf {
     let remote = model.repo.join(".git/mirror-remote.git");
     let git = |dir: &std::path::Path, args: &[&str]| {
-        let output = std::process::Command::new("git")
+        let output = adlc_conformance::test_env::git()
             .current_dir(dir)
             .env("GIT_CONFIG_GLOBAL", model.repo.join("no-global"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -4623,7 +4625,7 @@ fn mirror_origin(model: &Model, run: &str, refused: &[&str]) -> std::path::PathB
 }
 
 fn remote_ref(remote: &std::path::Path, name: &str) -> String {
-    let output = std::process::Command::new("git")
+    let output = adlc_conformance::test_env::git()
         .current_dir(remote)
         .args(["for-each-ref", "--format=%(objectname)", name])
         .output()

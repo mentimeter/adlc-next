@@ -1745,7 +1745,7 @@ fn doctor_names_a_plain_signing_key_and_recommends_a_touch_key() {
         ("user.signingkey", public.to_str().unwrap()),
         ("gpg.format", "ssh"),
     ] {
-        let status = std::process::Command::new("git")
+        let status = adlc_conformance::test_env::git()
             .args(["config", "--local", name, value])
             .current_dir(&root)
             .status()
@@ -1928,7 +1928,7 @@ fn commit_config(repo: &Path, config: &str) {
         // Doctor reads origin's default branch, as a clone has it.
         &["update-ref", "refs/remotes/origin/master", "HEAD"][..],
     ] {
-        let status = std::process::Command::new("git")
+        let status = adlc_conformance::test_env::git()
             .args(args)
             .current_dir(repo)
             .status()
@@ -2036,7 +2036,7 @@ fn doctor_remote_key_reads_the_git_signing_key_under_home() {
     let home = root.join("owner-home");
     std::fs::create_dir_all(home.join("keys")).unwrap();
     for (key, value) in [("gpg.format", "ssh"), ("user.signingkey", "~/keys/owner")] {
-        let status = std::process::Command::new("git")
+        let status = adlc_conformance::test_env::git()
             .args(["config", "--local", key, value])
             .current_dir(&root)
             .status()
