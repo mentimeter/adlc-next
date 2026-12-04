@@ -866,7 +866,10 @@ fn the_copy_holds_the_tracked_settings_and_no_run_data() {
     // Git tracks. The run's own files are not tracked, so they stay out.
     fs::write(world.top.join(".adlc/config.json"), "{}\n").unwrap();
     adlc_conformance::test_env::git_in(&world.top, &["add", ".adlc/config.json"]).unwrap();
+    // An untracked file in `.adlc/`, as run data is, beside the tracked settings.
+    fs::write(world.top.join(".adlc/local.json"), "{}\n").unwrap();
     world.ready();
+    assert!(!world.state.join("switched/src/.adlc/local.json").exists());
     let copy = world.state.join("switched/src");
     assert_eq!(
         fs::read_to_string(copy.join(".adlc/config.json")).unwrap(),
