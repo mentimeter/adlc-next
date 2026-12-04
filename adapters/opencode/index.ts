@@ -92,8 +92,8 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   finishStart(startedRun)}}}));await ctx.command.transform(e=>e.add({name:"adlc-next",description:"Start or resume a change.",execute:async ({sessionID,prompt,
   delivery}) => { const r=await ask(sessionID,"command",{arguments:prompt.text});if(r.request != null) requests.set(sessionID,{id:Symbol(),text:r.request});
   else requests.delete(sessionID);if(!r.ok) throw new Error(`${r.refusal.message} ${r.refusal.next}`);await ctx.session.prompt({...prompt,sessionID,
-  text:r.text,delivery}); } }));const parentOf=async id=>{if(!parents.has(id)){try{parents.set(id,(await look(id))?.parentID??null)}catch{return undefined}}return parents.get(id)};const wake=async(id,s=false,turnId,g)=>{try{const clear=()=>{clearTimeout(
-  wakes.get(id));wakes.delete(id)};clear();const parentSession=await parentOf(id),r=await ask(id,"turn-ended",{wake:s,turnId,wakeGeneration:g,parentSession}),ms=r.wakeAfterMs;clear();if(Number.isFinite(ms)&&
+  text:r.text,delivery}); } }));const wake=async(id,s=false,turnId,g)=>{try{const clear=()=>{clearTimeout(
+  wakes.get(id));wakes.delete(id)};clear();const r=await ask(id,"turn-ended",{wake:s,turnId,wakeGeneration:g}),ms=r.wakeAfterMs;clear();if(Number.isFinite(ms)&&
 ms>=0)wakes.set(id,setTimeout(()=>void wake(id,true,r.wakeId,r.wakeGeneration),ms));if(r.duplicate)return;applyTitle(id,r.sessionTitle,r.run||undo.current(id));
   if(r.nudge){try{await ctx.session.synthetic({sessionID:id,text:r.nudge,resume:true})}catch{await ctx.session.prompt({sessionID:id,text:r.nudge,delivery:
   "queue"})}}}catch{/* The next write reports recovery. */}};observe(ctx,abort.signal,wake,reportTurn,undo,chat,nonces);return()=>{abort.abort();core.stop()}}};

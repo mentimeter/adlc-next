@@ -9377,9 +9377,9 @@ lists an idle event but never emits it.
   again. Otherwise the core logs and drops the stale nudge. An incomplete or invalid log refuses recovery and asks the
   owner to restore the log.
 - An older adapter may omit `turnId`. Each such report is a distinct turn.
-- A `turn-ended` may carry `parentSession`: the session that started this one, as for `tool-before`. OpenCode sends
-  the parent that it reads for the session, or `null` for a root session. The core reads it only to find whether the
-  holder of a dispatch started the session (§7.2, "Rules for `done`: a dispatched subagent of any role").
+- A `turn-ended` may carry `parentSession`: the session that started this one, as for `tool-before`. The core reads
+  it only to find whether the holder of a dispatch started the session (§7.2, "Rules for `done`: a dispatched subagent
+  of any role"). OpenCode does not send it: its `tool-before` calls and its dispatch `usage` report record the parent.
 - When an identified child completion clears a dispatch, or arrives before its child is bound, the core keeps the
   identity in the dispatch history across later offers. A repeat does not clear a later dispatch or block its child binding.
 - A reply with `wakeAfterMs` for an identified turn also carries `wakeId` and `wakeGeneration`. Each plugin may set
