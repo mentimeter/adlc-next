@@ -296,7 +296,7 @@ mod tests {
             let brief = for_work(&ctx, &work, &"Request details. ".repeat(200))
                 .unwrap()
                 .brief_for(ctx.run, "", &top.join("request.txt"));
-            assert!(brief.contains("Under ## Changed tests above ---, list each expected existing test edit (including behavior-preserving renames)"), "{brief}");
+            assert!(brief.contains("Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames)"), "{brief}");
             for text in required {
                 assert!(brief.contains(text), "Missing {text}: {brief}");
             }
