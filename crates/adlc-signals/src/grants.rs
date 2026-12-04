@@ -377,6 +377,7 @@ mod tests {
                 repository: None,
                 request: "x",
                 at: "2026-12-01T00:00:00Z",
+                terminal: false,
             })
             .unwrap_err();
         assert_eq!(code, Unbound::UnknownRepository);
