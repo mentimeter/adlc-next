@@ -304,3 +304,7 @@ The [common rules](rules/common.json) read text. They do not parse workflows or 
 The `run-data-reference` rule checks changed lines outside `.adlc/`, and test files too. Text that only names the
 folder can use a reasoned ignore. Its exclusions and limits are in
 [The run-data-reference rule](../../docs/contract.md#the-run-data-reference-rule).
+
+The `test-reads-source-file` rule checks changed lines of test files. It reports a test that reads a source file,
+because such a test checks the text of the code and not what the code does. Its forms and limits are in
+[The test-reads-source-file rule](../../docs/contract.md#the-test-reads-source-file-rule).

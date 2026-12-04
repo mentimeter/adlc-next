@@ -560,8 +560,37 @@ fn packages<'a>(args: &[&'a str]) -> Option<Selection<'a>> {
     })
 }
 
+/// Whether `command` is a plain `cargo test` that prints a libtest result line for each test
+/// of the package `package` in the crate folder `dir`. It has only package, feature, profile,
+/// job and network options, it does not ask for quiet output, and it selects that package.
+pub(crate) fn cargo_prints_tests_of(command: &str, dir: &str, package: &str) -> bool {
+    let words = crate::command::words(command);
+    let Some((program, args)) = words.split_first() else {
+        return false;
+    };
+    let cargo = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| matches!(name, "cargo" | "cargo.exe"));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let args = match args.as_slice() {
+        [toolchain, "test", rest @ ..] if toolchain.starts_with('+') => rest,
+        ["test", rest @ ..] => rest,
+        _ => return false,
+    };
+    if !cargo || args.iter().any(|arg| matches!(*arg, "-q" | "--quiet")) {
+        return false;
+    }
+    match packages(args) {
+        Some(Selection::Packages(names)) => names.contains(&package),
+        Some(Selection::Workspace) => true,
+        Some(Selection::Current) => dir.is_empty(),
+        None => false,
+    }
+}
+
 /// The crate folder and test target of an integration test file.
-fn target_of(file: &str) -> Option<(&str, String)> {
+pub(crate) fn target_of(file: &str) -> Option<(&str, String)> {
     let (dir, rest) = match file.split_once("/tests/") {
         Some((dir, rest)) if !dir.contains("/tests/") => (dir, rest),
         _ => ("", file.strip_prefix("tests/")?),
@@ -581,25 +610,38 @@ fn target_of(file: &str) -> Option<(&str, String)> {
 /// The `[package]` name of a manifest whose test targets Cargo finds by file name.
 fn package_name(manifest: &Path) -> Option<String> {
     let text = std::fs::read_to_string(manifest).ok()?;
+    if names_test_targets(&text) {
+        return None;
+    }
+    manifest_package(&text)
+}
+
+/// Whether the text of a manifest sets its test targets itself, with a `[[test]]` table or
+/// an `autotests` key. Cargo then does not find them by file name alone.
+pub(crate) fn names_test_targets(text: &str) -> bool {
+    text.lines().map(str::trim).any(|line| {
+        line.starts_with("[[test]]")
+            || (!line.starts_with('[')
+                && line
+                    .split_once('=')
+                    .is_some_and(|(key, _)| key.trim() == "autotests"))
+    })
+}
+
+/// The `[package]` name in the text of a manifest.
+pub(crate) fn manifest_package(text: &str) -> Option<String> {
     let mut section = "";
     let mut name = None;
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') {
-            if line.starts_with("[[test]]") {
-                return None;
-            }
             section = line;
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        let key = key.trim();
-        if key == "autotests" {
-            return None;
-        }
-        if section == "[package]" && key == "name" {
+        if section == "[package]" && key.trim() == "name" {
             name = Some(value.trim().trim_matches('"').to_string());
         }
     }

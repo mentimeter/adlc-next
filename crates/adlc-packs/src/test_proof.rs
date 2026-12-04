@@ -1,0 +1,801 @@
+//! Proof at `build` that the frozen tests still run (contract §11.1, "Frozen tests without a
+//! results file").
+//!
+//! A pack without a results file proves the frozen tests from the exit code of the test
+//! command. So the core also checks two things that it can read:
+//!
+//! - the package script behind the test command is the script of the run base;
+//! - a plain `cargo test` prints a result line for each test of a frozen integration test
+//!   file.
+//!
+//! Each check only refuses. Where the core cannot read the fact, it keeps the exit code.
+use crate::{
+    PackError,
+    freeze::FrozenFile,
+    manifest::{self, Pack},
+    static_commands,
+};
+use adlc_mutator::grammar::Sandboxed;
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tree_sitter::Node;
+
+/// The package script that a test command runs.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Script {
+    /// The `package.json` that holds the script, from the repository top.
+    pub file: String,
+    pub name: String,
+    /// Whether the command names the script without `run`, such as `pnpm lint`. The manager
+    /// then runs a program of that name when the package has no such script.
+    pub bare: bool,
+}
+
+/// Words after `pnpm` or `yarn` that are commands of the manager, not package scripts.
+const MANAGER_COMMANDS: &[&str] = &[
+    "add",
+    "audit",
+    "bin",
+    "cache",
+    "config",
+    "create",
+    "dedupe",
+    "deploy",
+    "dlx",
+    "env",
+    "exec",
+    "fetch",
+    "import",
+    "info",
+    "init",
+    "install",
+    "link",
+    "list",
+    "node",
+    "npm",
+    "outdated",
+    "pack",
+    "patch",
+    "prune",
+    "publish",
+    "rebuild",
+    "remove",
+    "root",
+    "set",
+    "setup",
+    "store",
+    "unlink",
+    "up",
+    "update",
+    "upgrade",
+    "why",
+    "workspace",
+    "workspaces",
+];
+
+/// The package script that `command` runs, or `None` when the core cannot name one script
+/// in one `package.json`.
+///
+/// The forms are `<manager> test`, `<manager> run <name>` and, for pnpm and yarn,
+/// `<manager> <name>`. The folder options `--dir`, `-C`, `--prefix` and `--cwd` name the
+/// package folder. Any other option before the script name gives `None`, and so does an
+/// option that selects other packages.
+pub(crate) fn script_of(command: &str) -> Option<Script> {
+    let words = crate::command::words(command);
+    let (program, args) = words.split_first()?;
+    let program = Path::new(program).file_name()?.to_str()?;
+    let manager = program
+        .strip_suffix(".cmd")
+        .or_else(|| program.strip_suffix(".exe"))
+        .unwrap_or(program);
+    if !matches!(manager, "npm" | "pnpm" | "yarn" | "bun") {
+        return None;
+    }
+    let mut dir = String::new();
+    let mut args = args.iter().map(String::as_str);
+    let mut run = false;
+    let name = loop {
+        let arg = args.next()?;
+        if let Some(value) = ["--dir=", "--prefix=", "--cwd="]
+            .iter()
+            .find_map(|option| arg.strip_prefix(option))
+        {
+            dir = value.to_string();
+        } else if matches!(arg, "--dir" | "-C" | "--prefix" | "--cwd") {
+            dir = args.next()?.to_string();
+        } else if matches!(arg, "--silent" | "-s" | "--if-present") {
+        } else if arg.starts_with('-') {
+            return None;
+        } else if !run && matches!(arg, "run" | "run-script") {
+            run = true;
+        } else {
+            break arg;
+        }
+    };
+    // npm reads its own options after the script name too, up to `--`.
+    if manager == "npm"
+        && args
+            .clone()
+            .take_while(|arg| *arg != "--")
+            .any(|arg| arg.starts_with('-') && !matches!(arg, "--silent" | "-s" | "--if-present"))
+    {
+        return None;
+    }
+    let (name, bare) = match (run, manager, name) {
+        (true, _, name) => (name, false),
+        (false, "npm" | "pnpm", "test" | "t" | "tst") | (false, "yarn", "test") => ("test", false),
+        (false, "pnpm" | "yarn", name) if !MANAGER_COMMANDS.contains(&name) => (name, true),
+        _ => return None,
+    };
+    let mut parts = Vec::new();
+    for part in dir.replace('\\', "/").split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return None,
+            part => parts.push(part.to_string()),
+        }
+    }
+    if Path::new(&dir).is_absolute() {
+        return None;
+    }
+    parts.push("package.json".into());
+    Some(Script {
+        file: parts.join("/"),
+        name: name.to_string(),
+        bare,
+    })
+}
+
+/// Refuse when the change edits the package script behind one of the test `commands`
+/// (contract §11.1, "Frozen tests without a results file").
+///
+/// The rule is the one of a static check's script: the text is identical at the run base and
+/// in the working tree. It applies when the `package.json` is a file at the run base and
+/// the script is there. A script that the command names without `run` must also not appear.
+pub(crate) fn scripts_unchanged(
+    top: &Path,
+    base: &str,
+    commands: &[&str],
+) -> Result<(), PackError> {
+    for command in commands {
+        let Some(script) = script_of(command) else {
+            continue;
+        };
+        let Some(texts) = static_commands::script_texts(top, base, &script.file, &script.name)
+        else {
+            continue;
+        };
+        let changed =
+            texts.in_base && texts.base != texts.working && (texts.base.is_some() || script.bare);
+        if changed {
+            let Script { file, name, .. } = &script;
+            return Err(PackError::new(
+                format!(
+                    "The test command `{command}` runs the script `{name}` of `{file}`, and the change edits that script. The script must stay as it is at the run base, so that the test command still runs the frozen tests."
+                ),
+                format!(
+                    "Restore the script `{name}` in `{file}` to its text at the run base, then call done. When the script must change, the owner changes it on the base branch in a separate pull request and starts a new run."
+                ),
+            )
+            .with_cause("code-changed"));
+        }
+    }
+    Ok(())
+}
+
+/// One test command of a `build` check, with the logs of its runs.
+pub(crate) struct Run {
+    pub command: String,
+    /// The paths of the selected scopes that name the command. `None` for `test.command`.
+    pub scope: Option<Vec<String>>,
+    /// The full logs of the command's runs in this check.
+    pub logs: Vec<PathBuf>,
+}
+
+/// Refuse when a plain `cargo test` printed no passing result line for a test of a frozen
+/// integration test file (contract §11.1, "Frozen tests without a results file").
+///
+/// A frozen file needs lines when all of these hold:
+/// - it is `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`, and `<crate>` holds a
+///   `Cargo.toml` with a package name;
+/// - at the run base, that manifest does not set its test targets itself, so Cargo finds the
+///   file by its name. A manifest that the run base does not hold counts as such;
+/// - the crate is the root package or a sure member of the root workspace;
+/// - a run covers the file, and its command is a plain `cargo test` that selects that
+///   package and does not ask for quiet output;
+/// - the logs of that run hold at least one libtest result line, so the command prints them.
+///
+/// A missing line refuses only when every log of the covering runs is whole. A test that
+/// the output reports as ignored always refuses.
+pub(crate) fn cargo_lines(
+    top: &Path,
+    base: &str,
+    frozen: &[FrozenFile],
+    runs: &[Run],
+) -> Result<(), PackError> {
+    // The wrapper is the owner's own program. Its output can have any form.
+    if !matches!(crate::command::cargo_test_wrapper(), Ok(None)) {
+        return Ok(());
+    }
+    let candidates: Vec<(&str, &str)> = frozen
+        .iter()
+        .filter(|file| file.sha256 != "deleted" && file.path.ends_with(".rs"))
+        .filter_map(|file| {
+            let (dir, _) = crate::test_targets::target_of(&file.path)?;
+            Some((file.path.as_str(), dir))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let manifest = |dir: &str| {
+        if dir.is_empty() {
+            "Cargo.toml".to_string()
+        } else {
+            format!("{dir}/Cargo.toml")
+        }
+    };
+    let manifests: Vec<String> = candidates.iter().map(|(_, dir)| manifest(dir)).collect();
+    let manifests: Vec<&str> = manifests.iter().map(String::as_str).collect();
+    // Without the base tree, the core cannot tell how Cargo found the targets.
+    let Ok(base_files) = crate::changes::BaseFiles::read(top, base, &manifests) else {
+        return Ok(());
+    };
+    let logs: BTreeMap<&Path, Option<Log>> = runs
+        .iter()
+        .flat_map(|run| &run.logs)
+        .map(|log| (log.as_path(), Log::read(log)))
+        .collect();
+    let mut problems = Vec::new();
+    for (path, dir) in candidates {
+        let found_by_name = match base_files.bytes(&manifest(dir)) {
+            Ok(Some(bytes)) => {
+                !crate::test_targets::names_test_targets(&String::from_utf8_lossy(&bytes))
+            }
+            Ok(None) => true,
+            Err(_) => false,
+        };
+        if !found_by_name {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(top.join(dir).join("Cargo.toml")) else {
+            continue;
+        };
+        let Some(package) = crate::test_targets::manifest_package(&text) else {
+            continue;
+        };
+        if !workspace_member(top, dir, &text) {
+            continue;
+        }
+        let mut read: Vec<&Log> = Vec::new();
+        let mut command = None;
+        for run in runs {
+            let covered = run
+                .scope
+                .as_ref()
+                .is_none_or(|scope| adlc_paths::glob::any_match(scope, path));
+            if !covered || !crate::test_targets::cargo_prints_tests_of(&run.command, dir, &package)
+            {
+                continue;
+            }
+            let run_logs: Vec<&Log> = run
+                .logs
+                .iter()
+                .filter_map(|log| logs.get(log.as_path())?.as_ref())
+                .collect();
+            // Quiet output from the Cargo config or the environment prints no result lines.
+            if run_logs.len() == run.logs.len() && run_logs.iter().any(|log| log.prints_tests) {
+                read.extend(run_logs);
+                command.get_or_insert(run.command.as_str());
+            }
+        }
+        let Some(command) = command else {
+            continue;
+        };
+        let Ok(bytes) = std::fs::read(top.join(path)) else {
+            continue;
+        };
+        let whole = read.iter().all(|log| log.whole);
+        for name in test_names(&bytes) {
+            let status = read
+                .iter()
+                .filter_map(|log| log.tests.get(&name))
+                .max()
+                .copied();
+            match status {
+                Some(Status::Ran) => {}
+                Some(Status::Ignored) => problems.push(format!(
+                    "`{path}`: `{command}` reports the test `{name}` as ignored."
+                )),
+                None if whole => problems.push(format!(
+                    "`{path}`: `{command}` printed no result line for the test `{name}`."
+                )),
+                None => {}
+            }
+        }
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(PackError::new(
+        format!(
+            "The test output does not show that every frozen test ran:\n- {}",
+            problems.join("\n- ")
+        ),
+        "Make the test command run each named test again, then call done. Look at what the change does to the test target settings in Cargo.toml (`[[test]]`, `autotests`, `test`, `harness`, `required-features`), to the Cargo config and to the features that select the test. Do not change or skip a frozen test.",
+    )
+    .with_cause("test-failed"))
+}
+
+/// Whether the crate in the folder `dir`, with the manifest text `manifest`, is surely a
+/// package of the workspace at the repository top. The root package is. Another crate is
+/// when it has no `[workspace]` table of its own and the root manifest names its folder
+/// in `workspace.members` and not in `workspace.exclude`.
+fn workspace_member(top: &Path, dir: &str, manifest: &str) -> bool {
+    if dir.is_empty() {
+        return true;
+    }
+    if manifest
+        .lines()
+        .any(|line| line.trim_start().starts_with("[workspace"))
+    {
+        return false;
+    }
+    let Ok(root) = std::fs::read_to_string(top.join("Cargo.toml")) else {
+        return false;
+    };
+    let members = workspace_list(&root, "members");
+    let excluded = workspace_list(&root, "exclude");
+    adlc_paths::glob::any_match(&members, dir) && !adlc_paths::glob::any_match(&excluded, dir)
+}
+
+/// The quoted entries of the list `key` in the `[workspace]` table of a root manifest.
+fn workspace_list(root: &str, key: &str) -> Vec<String> {
+    let mut in_workspace = false;
+    let mut list: Option<String> = None;
+    for line in root.lines() {
+        let line = line.trim();
+        if let Some(text) = list.as_mut() {
+            text.push_str(line);
+            if line.contains(']') {
+                break;
+            }
+            continue;
+        }
+        if line.starts_with('[') {
+            in_workspace = line == "[workspace]";
+            continue;
+        }
+        if in_workspace
+            && let Some((name, value)) = line.split_once('=')
+            && name.trim() == key
+        {
+            list = Some(value.to_string());
+            if value.contains(']') {
+                break;
+            }
+        }
+    }
+    let text = list.unwrap_or_default();
+    let text = text.split(']').next().unwrap_or_default();
+    text.split('"')
+        .skip(1)
+        .step_by(2)
+        .map(|entry| {
+            entry
+                .trim_start_matches("./")
+                .trim_end_matches('/')
+                .to_string()
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Status {
+    Ignored,
+    Ran,
+}
+
+/// The libtest result lines of one log.
+struct Log {
+    /// Whether the log holds the whole output. A log at its size limit is cut.
+    whole: bool,
+    /// Whether the log holds a libtest result line at all.
+    prints_tests: bool,
+    tests: BTreeMap<String, Status>,
+}
+
+impl Log {
+    fn read(path: &Path) -> Option<Self> {
+        let bytes = std::fs::read(path).ok()?;
+        let mut log = Self::parse(&String::from_utf8_lossy(&bytes));
+        log.whole = bytes.len() < crate::command::LOG_BYTES;
+        Some(log)
+    }
+
+    /// Read each `test <name> ... <result>` line. The command passed, so a test with a line
+    /// ran and did not fail, unless the line says `ignored`. Other output can follow the
+    /// ` ... ` on the same line when one test runs at a time, so only `ignored` is read.
+    fn parse(text: &str) -> Self {
+        let mut tests = BTreeMap::new();
+        let mut prints_tests = false;
+        for line in text.lines() {
+            let line = crate::mutation::test_report::strip_csi(line);
+            let Some((name, result)) = line
+                .strip_prefix("test ")
+                .and_then(|rest| rest.split_once(" ... "))
+            else {
+                continue;
+            };
+            prints_tests = true;
+            let name = name.strip_suffix(" - should panic").unwrap_or(name);
+            if !crate::test_targets::test_name(name) {
+                continue;
+            }
+            let status = if result.trim_start().starts_with("ignored") {
+                Status::Ignored
+            } else if result.trim_start().starts_with("FAILED") {
+                continue;
+            } else {
+                Status::Ran
+            };
+            let known = tests.entry(name.to_string()).or_insert(status);
+            *known = (*known).max(status);
+        }
+        Self {
+            whole: true,
+            prints_tests,
+            tests,
+        }
+    }
+}
+
+/// The parse budget for one file. A slower parse gives no test names.
+const BUDGET: Duration = Duration::from_secs(5);
+
+/// The libtest names of the tests that the Rust integration test file `bytes` defines, such as
+/// `api::returns_the_item` for a test in `mod api`.
+///
+/// The core names a test only when it is sure that libtest runs it under that name:
+/// - the function has a `#[test]` attribute, or one whose path ends in `::test`;
+/// - its other attributes are lints, docs or `#[should_panic]`. So a test with `#[ignore]`,
+///   `#[cfg(…)]`, `#[cfg_attr(…)]` or another macro attribute has no name here;
+/// - it is at the top of the file or inside inline modules, and no enclosing module, and not
+///   the file itself, has a `cfg` attribute other than `#[cfg(test)]`.
+///
+/// A file that does not parse gives no names.
+pub(crate) fn test_names(bytes: &[u8]) -> Vec<String> {
+    let Some((pack, wasm)) = rust_grammar() else {
+        return Vec::new();
+    };
+    thread_local! {
+        static LOADED: RefCell<Option<Option<Sandboxed>>> = const { RefCell::new(None) };
+    }
+    LOADED.with(|loaded| {
+        let mut loaded = loaded.borrow_mut();
+        let parser = loaded.get_or_insert_with(|| {
+            manifest::builtin_file(&pack.id, wasm)
+                .and_then(|bytes| Sandboxed::load(wasm, bytes).ok())
+        });
+        let Some(tree) = parser
+            .as_mut()
+            .and_then(|parser| parser.parse(bytes, BUDGET))
+        else {
+            return Vec::new();
+        };
+        let root = tree.root_node();
+        if root.has_error() {
+            return Vec::new();
+        }
+        let mut names = Vec::new();
+        collect(root, bytes, &mut Vec::new(), &mut names);
+        names.sort();
+        names.dedup();
+        names
+    })
+}
+
+/// The built-in pack and grammar file for a Rust integration test file.
+fn rust_grammar() -> Option<(&'static Pack, &'static str)> {
+    let path = "tests/a.rs";
+    manifest::builtin().ok()?.iter().find_map(|pack| {
+        let grammar = pack
+            .grammars
+            .iter()
+            .find(|grammar| adlc_paths::glob::any_match(&grammar.files, path))?;
+        pack.is_test(path).then_some((pack, grammar.wasm.as_str()))
+    })
+}
+
+/// The text of an attribute node without its whitespace.
+fn compact(node: Node<'_>, bytes: &[u8]) -> String {
+    String::from_utf8_lossy(&bytes[node.byte_range()])
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
+/// Whether an attribute makes the item depend on the build settings.
+fn gates(attribute: &str) -> bool {
+    let inner = attribute
+        .strip_prefix("#![")
+        .or_else(|| attribute.strip_prefix("#["))
+        .unwrap_or(attribute);
+    (inner.starts_with("cfg(") && inner != "cfg(test)]") || inner.starts_with("cfg_attr(")
+}
+
+/// The path of an outer attribute, such as `tokio::test` for `#[tokio::test(flavor = "x")]`.
+fn attribute_path(attribute: &str) -> &str {
+    let inner = attribute.strip_prefix("#[").unwrap_or(attribute);
+    let end = inner.find(['(', ']', '=']).unwrap_or(inner.len());
+    &inner[..end]
+}
+
+fn collect(node: Node<'_>, bytes: &[u8], modules: &mut Vec<String>, names: &mut Vec<String>) {
+    let mut cursor = node.walk();
+    let children: Vec<_> = node.children(&mut cursor).collect();
+    // An inner `cfg` attribute gates the whole file or module.
+    if children
+        .iter()
+        .any(|child| child.kind() == "inner_attribute_item" && gates(&compact(*child, bytes)))
+    {
+        return;
+    }
+    for (index, child) in children.iter().enumerate() {
+        let kind = child.kind();
+        if kind != "function_item" && kind != "mod_item" {
+            continue;
+        }
+        let attributes: Vec<String> = children[..index]
+            .iter()
+            .rev()
+            .filter(|before| !before.is_extra())
+            .take_while(|before| before.kind() == "attribute_item")
+            .map(|before| compact(*before, bytes))
+            .collect();
+        if attributes.iter().any(|attribute| gates(attribute)) {
+            continue;
+        }
+        let Some(name) = child
+            .child_by_field_name("name")
+            .and_then(|name| std::str::from_utf8(&bytes[name.byte_range()]).ok())
+        else {
+            continue;
+        };
+        if kind == "mod_item" {
+            if let Some(body) = child.child_by_field_name("body") {
+                modules.push(name.to_string());
+                collect(body, bytes, modules, names);
+                modules.pop();
+            }
+            continue;
+        }
+        let paths: Vec<&str> = attributes.iter().map(|a| attribute_path(a)).collect();
+        let test = paths
+            .iter()
+            .any(|path| *path == "test" || path.ends_with("::test"));
+        let plain = paths.iter().all(|path| {
+            *path == "test"
+                || path.ends_with("::test")
+                || matches!(
+                    *path,
+                    "should_panic" | "allow" | "expect" | "warn" | "deny" | "doc" | "must_use"
+                )
+        });
+        if test && plain {
+            let mut full = modules.clone();
+            full.push(name.to_string());
+            names.push(full.join("::"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn script(command: &str) -> Option<(String, String, bool)> {
+        script_of(command).map(|script| (script.file, script.name, script.bare))
+    }
+
+    #[test]
+    fn script_of_names_the_script_and_its_package_file() {
+        let root = |name: &str, bare| Some(("package.json".to_string(), name.to_string(), bare));
+        assert_eq!(script("npm test"), root("test", false));
+        assert_eq!(script("npm t"), root("test", false));
+        assert_eq!(script("CI=1 pnpm test -- --run"), root("test", false));
+        assert_eq!(script("yarn test"), root("test", false));
+        assert_eq!(script("npm run test:ci"), root("test:ci", false));
+        assert_eq!(script("npm run --silent unit"), root("unit", false));
+        assert_eq!(script("bun run test"), root("test", false));
+        assert_eq!(script("pnpm vitest run"), root("vitest", true));
+        assert_eq!(script("yarn jest"), root("jest", true));
+        assert_eq!(script("pnpm run run"), root("run", false));
+        for (command, file) in [
+            ("pnpm --dir apps/web test", "apps/web/package.json"),
+            ("pnpm -C ./apps/web/ run test", "apps/web/package.json"),
+            ("npm --prefix=apps/web test", "apps/web/package.json"),
+            ("yarn --cwd apps/web test", "apps/web/package.json"),
+        ] {
+            assert_eq!(
+                script(command),
+                Some((file.to_string(), "test".to_string(), false)),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn script_of_names_no_script_when_it_cannot_tell() {
+        for command in [
+            "cargo test",
+            "node --test",
+            "npx vitest run",
+            "bun test",
+            "npm exec vitest",
+            "pnpm exec vitest run",
+            "pnpm dlx vitest",
+            "yarn workspace web test",
+            "pnpm --filter web test",
+            "pnpm -r test",
+            "npm test --workspaces",
+            "npm --workspace web test",
+            "pnpm --dir ../other test",
+            "pnpm --dir /abs test",
+            "npm",
+            "npm run",
+            "npm install",
+        ] {
+            assert_eq!(script(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn workspace_member_needs_a_named_folder_and_no_own_workspace() {
+        let top = adlc_conformance::fixture::Scratch::temp("test-proof-members");
+        std::fs::write(
+            top.join("Cargo.toml"),
+            "[workspace]\nresolver = \"3\"\nmembers = [\n    \"crates/*\", # every crate\n    \"./tools/gen/\",\n]\nexclude = [\"crates/old\"]\n\n[workspace.package]\nmembers = [\"other\"]\n",
+        )
+        .unwrap();
+        let package = "[package]\nname = \"demo\"\n";
+        assert!(workspace_member(&top, "", package));
+        assert!(workspace_member(&top, "crates/core", package));
+        assert!(workspace_member(&top, "tools/gen", package));
+        // An excluded folder, a folder that no entry names and a nested crate are not members.
+        assert!(!workspace_member(&top, "crates/old", package));
+        assert!(!workspace_member(&top, "other", package));
+        assert!(!workspace_member(&top, "crates/core/nested", package));
+        // A crate with its own workspace table is a workspace of its own.
+        assert!(!workspace_member(
+            &top,
+            "crates/core",
+            "[package]\nname = \"demo\"\n\n[workspace]\n"
+        ));
+        std::fs::write(top.join("Cargo.toml"), "[package]\nname = \"root\"\n").unwrap();
+        assert!(!workspace_member(&top, "crates/core", package));
+    }
+
+    #[test]
+    fn log_reads_each_result_line() {
+        let log = Log::parse(
+            "running 4 tests\ntest api::get ... ok\ntest slow ... ignored, needs a network\n\u{1b}[32mtest colour ... ok\u{1b}[0m\ntest fails - should panic ... ok\ntest busy ... child output\nok\ntest broken ... FAILED\ntest src/lib.rs - add (line 3) ... ok\n",
+        );
+        assert!(log.prints_tests);
+        assert_eq!(log.tests.get("api::get"), Some(&Status::Ran));
+        assert_eq!(log.tests.get("slow"), Some(&Status::Ignored));
+        assert_eq!(log.tests.get("colour"), Some(&Status::Ran));
+        assert_eq!(log.tests.get("fails"), Some(&Status::Ran));
+        assert_eq!(log.tests.get("busy"), Some(&Status::Ran));
+        assert_eq!(log.tests.get("broken"), None);
+        assert_eq!(log.tests.len(), 5);
+        let quiet = Log::parse("running 2 tests\n..\ntest result: ok. 2 passed\n");
+        assert!(!quiet.prints_tests);
+        // A pass in one target wins over an ignored test of the same name in another.
+        let both = Log::parse("test same ... ignored\ntest same ... ok\ntest same ... ignored\n");
+        assert_eq!(both.tests.get("same"), Some(&Status::Ran));
+    }
+
+    #[test]
+    fn test_names_are_the_tests_that_libtest_runs_under_a_known_name() {
+        let source = br##"
+use std::fs;
+
+#[test]
+fn top() {}
+
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::unwrap_used)]
+async fn asynchronous() {}
+
+#[test]
+#[should_panic(expected = "boom")]
+fn panics() {}
+
+fn helper() {}
+
+mod api {
+    // A comment between the attribute and the item.
+    #[test]
+    /// Docs.
+    fn nested() {}
+
+    mod deep {
+        #[test]
+        fn deeper() {}
+    }
+}
+
+#[test]
+#[ignore = "slow"]
+fn ignored() {}
+
+#[test]
+#[cfg(unix)]
+fn gated() {}
+
+#[cfg_attr(windows, ignore)]
+#[test]
+fn maybe_ignored() {}
+
+#[cfg(feature = "extra")]
+mod extra {
+    #[test]
+    fn in_gated_module() {}
+}
+
+#[cfg(test)]
+mod always {
+    #[test]
+    fn in_test_module() {}
+}
+
+#[rstest]
+#[case(1)]
+fn cases(#[case] n: u32) {}
+
+#[test_case(1; "one")]
+#[test]
+fn with_cases(n: u32) {}
+
+const TEXT: &str = r#"
+#[test]
+fn in_a_string() {}
+"#;
+
+macro_rules! make {
+    ($name:ident) => {
+        #[test]
+        fn $name() {}
+    };
+}
+make!(generated);
+"##;
+        assert_eq!(
+            test_names(source),
+            [
+                "always::in_test_module",
+                "api::deep::deeper",
+                "api::nested",
+                "asynchronous",
+                "panics",
+                "top"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_gated_or_broken_file_has_no_test_names() {
+        assert!(test_names(b"#![cfg(unix)]\n#[test]\nfn a() {}\n").is_empty());
+        assert!(test_names(b"#![cfg_attr(windows, ignore)]\n#[test]\nfn a() {}\n").is_empty());
+        assert!(test_names(b"#[test]\nfn a( {}\n").is_empty());
+        assert_eq!(
+            test_names(b"#![allow(dead_code)]\n#[test]\nfn a() {}\n"),
+            ["a"]
+        );
+    }
+}

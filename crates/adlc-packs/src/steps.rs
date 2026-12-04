@@ -1812,6 +1812,12 @@ fn build_checked<'a>(
     verify_config_freeze(ctx.top, ctx.run_dir)?;
     let changed = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
     let selected = selected_test(ctx.top, if full { &[] } else { &changed.paths })?;
+    // The script behind a test command must be the script that ran when the tests froze.
+    crate::test_proof::scripts_unchanged(
+        ctx.top,
+        &changes::base(ctx.run_dir)?,
+        &selected.commands(),
+    )?;
     crate::review_rerun::clear_reused(ctx.run_dir)?;
     crate::static_overlap::clear(ctx.run_dir);
     // Frozen tests whose pack names a result format need per-test proof.
@@ -1932,6 +1938,9 @@ fn build_checked<'a>(
         };
         if result.is_ok() {
             crate::test_results::prove(ctx.top, &needed, &results)?;
+            let runs = test_runs(ctx, &selected, reused.as_ref(), &reruns.flaky);
+            let base = changes::base(ctx.run_dir)?;
+            crate::test_proof::cargo_lines(ctx.top, &base, frozen.files(), &runs)?;
         }
         let mut after = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
         let moved = changes::differ(&before, &after.snapshot()?);
@@ -1964,6 +1973,48 @@ fn build_checked<'a>(
         Err(error)
     }
 }
+/// The test commands that the build check ran, each with the full logs of its runs, for
+/// the result-line proof. A reused review rerun has the one log of that rerun.
+fn test_runs(
+    ctx: &Ctx,
+    selected: &config::SelectedTest,
+    reused: Option<&serde_json::Value>,
+    flaky: &[adlc_evidence::FlakyRerun],
+) -> Vec<crate::test_proof::Run> {
+    if let Some(reused) = reused {
+        let step = reused["reusedRerun"]["step"].as_str().unwrap_or("review");
+        return vec![crate::test_proof::Run {
+            command: selected.command.clone(),
+            scope: None,
+            logs: vec![log_path(ctx, step, "test-1")],
+        }];
+    }
+    selected
+        .runs()
+        .into_iter()
+        .enumerate()
+        .map(|(index, (command, paths))| {
+            let id = command_id("test", index);
+            let first = log_path(ctx, "build", &id);
+            let whole = log_path(ctx, "build", &format!("{id}-full"));
+            let written = |path: &Path| path.metadata().and_then(|meta| meta.modified()).ok();
+            // A flaky pass of a command that stops at its first failed target ran the whole
+            // command once more. An older log of such a run is from an earlier check.
+            let again = flaky.iter().any(|rerun| rerun.command == command)
+                && written(&whole).is_some_and(|whole| Some(whole) >= written(&first));
+            let mut logs = vec![first];
+            if again {
+                logs.push(whole);
+            }
+            crate::test_proof::Run {
+                command: command.to_string(),
+                scope: paths.map(|paths| paths.into_iter().map(str::to_string).collect()),
+                logs,
+            }
+        })
+        .collect()
+}
+
 /// The shipped static commands for `paths` that their pack marks `besideTests`, with their
 /// check keys. Build runs them beside its tests (contract §11.1, "Static checks beside
 /// build's tests"). Such a command runs no project code and writes nothing. Any other

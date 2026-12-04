@@ -205,6 +205,20 @@
       ],
       "value": {"capture": "value", "notMatch": "(?s)^#!?\\s*\\[\\s*(?:allow|expect)\\s*\\([^)]*\\breason\\s*=|^#!?\\s*\\[\\s*cfg_attr\\s*\\(.*\\b(?:allow|expect)\\s*\\([^)]*\\breason\\s*=|^#!\\s*\\[\\s*allow\\s*\\(\\s*(?:[A-Za-z0-9_]+(?:\\s*::\\s*[A-Za-z0-9_]+)*\\s*,\\s*)*(?:warnings|clippy\\s*::\\s*all)\\s*(?:,|\\))|^biome-ignore(?:-all|-start)?[ \\t]+lint[ \\t]*(?::|\\*/|$)"},
       "exclude": ["**/*.md", "**/*.mdx", "**/*.lock", "**/package-lock.json", "**/npm-shrinkwrap.json", "**/pnpm-lock.yaml", "**/bun.lockb", "**/*.min.js", "**/*.min.css", "**/*.map", "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.gif", "**/*.webp", "**/*.ico", "**/*.wasm", "**/*.pdf", "**/*.woff", "**/*.woff2", "**/*.zip", "**/*.gz"]
+    },
+    {
+      "id": "test-reads-source-file",
+      "severity": "error",
+      "message": "This test reads a source file. A test that checks the text of the code does not check what the code does.",
+      "fix": "Call the code and check its result. Keep test data in a fixture folder. When the test must read this file, add an `adlc-lint-ignore test-reads-source-file` comment with a reason. Never build the path in parts to avoid this check.",
+      "tests": "only",
+      "pattern": [
+        "\\binclude(?:_str|_bytes)?!\\s*\\([^\\r\\n]*?[\"'`](?P<value>[^\"'`\\r\\n]*\\.(?:rs|tsx?|[mc]ts|jsx?|[mc]js))[\"'`]",
+        "\\b(?:read_to_string|fs::read|File::open|readFileSync|readFile|createReadStream|readTextFile(?:Sync)?|Bun\\.file)\\s*\\(\\s*[\"'`](?P<value>[^\"'`\\r\\n]*\\.(?:rs|tsx?|[mc]ts|jsx?|[mc]js))[\"'`]",
+        "\\b(?:read_to_string|fs::read|File::open|readFileSync|readFile|createReadStream|readTextFile(?:Sync)?|Bun\\.file)\\s*\\([^\\r\\n]*?(?:CARGO_MANIFEST_DIR|__dirname|__filename|import\\.meta|process\\.cwd\\(\\))[^\\r\\n]*?[\"'`](?P<value>[^\"'`\\r\\n]*\\.(?:rs|tsx?|[mc]ts|jsx?|[mc]js))[\"'`]",
+        "\\b(?:read_to_string|fs::read|File::open|readFileSync|readFile|createReadStream|readTextFile(?:Sync)?|Bun\\.file)\\s*\\(\\s*new\\s+URL\\(\\s*[\"'`](?P<value>[^\"'`\\r\\n]*\\.(?:rs|tsx?|[mc]ts|jsx?|[mc]js))[\"'`]"
+      ],
+      "value": {"capture": "value", "notMatch": "(?i)(?:^|/)(?:fixtures?|__fixtures__|testdata|test[-_]data|snapshots?|__snapshots__|golden)/"}
     }
   ]
 }

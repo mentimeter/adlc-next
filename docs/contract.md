@@ -2356,6 +2356,8 @@ replaced lint check uses only the common rules, in process.
 - An error finding refuses the step. The freeze does not change.
 - A reasoned ignore is accepted and listed for review.
 - A deadline cut freezes nothing.
+- The common rule `test-reads-source-file` (§11.3) is part of this lint. So a new test cannot kill mutants by a check of
+  the source text, unless a reasoned ignore says why it reads the file.
 
 A deadline cut returns one of two results:
 
@@ -2801,6 +2803,39 @@ The manifest loader refuses unknown or malformed keys. The mutation code holds n
   [test module](#inline-test-modules). The rest of the file is mutated as usual.
 - **Generated files.** The core does not mutate a changed file that counts as generated under §5. `result.json` lists
   it under `skipped` with reason `generated`.
+- **Test files that code uses.** A path that `testFiles` match can hold code that other code imports. The core does not
+  mutate that file either, so no mutant checks its code. `result.json` lists it under `skipped` with reason `test file
+  that code uses` and with `usedBy`, the first code file that uses it, in path order.
+
+Mutation does not pass when code uses a changed test file. It finishes its other work and reports `not-run`, as in
+[changed code without mutants](#mutation-changed-code-without-mutants). This holds also when other files have mutants.
+
+- The reason names each such file with the code file that uses it, at most 20, then the count of the rest. It tells the
+  builder to move the code to a file outside the test paths, or to remove the import.
+- The summary starts with `Mutation not run: code uses a changed test file.`
+- The statement and the `not-run-mutation` question are those of "Mutation: changed code without mutants".
+
+The core finds a use with text rules, not with a compiler. A **code file** is a file that a pack's `files` match and
+that is no test file. The core searches the tracked and the untracked files of the checkout. A code file uses a changed
+test file when one of these holds:
+
+- A line of the code file holds `import`, `require`, `from`, `include` or `#[path`, and a quoted text on that line names
+  the test file. The text is a path from the folder of the code file or from the repository top. It names the file with
+  its extension, without it or with another one. A folder names its `index` or `mod` file.
+- On such a line, a quoted path that is not relative, such as a path alias, ends with the last folder and the name of
+  the test file.
+- For Rust, the code file declares the module of the test file with `mod <name>;`. The test file is in the folder where
+  that code file declares its modules.
+
+A line that is for tests only does not count. That is a line inside an [inline test module](#inline-test-modules), or a
+line with `#[cfg(test)]` among the attribute lines right before it. So `#[cfg(test)] mod tests;` is no use.
+
+When a rule cannot tell, it names the file. The owner then decides at the question.
+
+The pinning tests are `mutation_reports_not_run_when_code_uses_a_changed_test_file` and
+`mutation_passes_when_only_tests_use_a_changed_test_file` in
+[`mutation_used_tests.rs`](../crates/adlc-packs/tests/support/mutation_used_tests.rs). The unit tests of the rules are
+in [`test_imports.rs`](../crates/adlc-packs/src/test_imports.rs).
 
 #### Mutation: changed code without mutants
 
@@ -2818,8 +2853,8 @@ reports `not-run`:
   asks the owner `not-run-mutation`, with options `continue` and `stop`.
 - `continue` ends the step without a second statement. The gate reports mutation as not run until the owner waives it
   with `adlc-next approve --waive mutation`, or until the eval `notRun` policy writes its waiver (§7.5).
-- Test files, generated files and files that no grammar matches give no reason (see
-  [files that are not mutated](#mutation-files-that-are-not-mutated)).
+- Test files, generated files and files that no grammar matches give no reason (see [files that are not
+  mutated](#mutation-files-that-are-not-mutated)). A test file that code uses gives its own reason there.
 
 The pinning tests are:
 
@@ -2882,6 +2917,11 @@ progress.
   that a test assertion caught it.
 - **Slow classification.** When tests fail and classification uses up the shared limit, the full-limit `timeout` counts
   as caught. It gets no viability decision and never counts as a compile failure.
+- **Test files that code uses.** The rules read text. They do not see a use that a tool makes without a path to the
+  file, such as a glob import or a path alias under another name. They do not see a use through a second file.
+- **Tests that read source text.** A test that reads a source file and checks its text kills every mutant of that file.
+  The `test-reads-source-file` lint rule (§11.3) refuses the read that it can see on one line. It does not see a path
+  that the test builds on another line.
 
 These tests pin the limits:
 
@@ -14252,9 +14292,10 @@ The shipped Rust and TypeScript packs name no format, so they set `test.results`
 - A TypeScript test command can write JUnit XML, but each repository chooses its runner and reporter. A shipped format
   would refuse every repository whose command does not write that file.
 
-With no format, `build` proves the frozen tests only from the test command's exit code. A filter or a skip in the
-command can then leave a frozen test out without a refusal. The `test-first` focus and skip markers still catch
-markers that a change adds to an existing test file.
+With no format, `build` proves the frozen tests from the test command's exit code and from the checks of [frozen tests
+without a results file](#frozen-tests-without-a-results-file). Beyond those checks, a filter or a skip in the command
+can leave a frozen test out without a refusal. The `test-first` focus and skip markers still catch markers that a change
+adds to an existing test file.
 
 A repository opts in, per pack, with `test.results` in `.adlc/config.json`:
 
@@ -14270,7 +14311,7 @@ A repository opts in, per pack, with `test.results` in `.adlc/config.json`:
   another value, or a value that is not an object, and names the key.
 - The test command writes results in that format to the file that `ADLC_NEXT_TEST_RESULTS` names. Build fails closed. When the
   file is missing or empty, no case names a frozen test, so `build` refuses.
-- Without the setting, the default stays exit codes only.
+- Without the setting, the default stays the exit code and the checks of "Frozen tests without a results file".
 
 The core reads TAP (version 13 or 14) like this:
 
@@ -14310,6 +14351,115 @@ Libtest JSON applies only when the repository can run it:
 A TypeScript command can use the vitest or jest JUnit reporter with that file as its output. A Rust command can run
 `cargo nextest run` and copy its JUnit output to that file. Nextest names the test binary, not the file. So the command
 adds a `file` attribute to each `testsuite`, with the path of the test file from the repository top.
+
+#### Frozen tests without a results file
+
+A pack without a result format proves the frozen tests from the exit code of the test command. The code change of
+`build` can then stop a frozen test from running, and the command still passes. So `build` also checks two facts that it
+can read. Each check only refuses. It never makes a step pass.
+
+**The script behind the test command.** A test command can run a package script, such as `npm test`. That script must
+stay as it is at the run base. The rule is the rule of a static check's script ([package scripts](#package-scripts)):
+the text is identical at the run's base and in the working tree. The same code reads the script.
+
+- The core names the script of these forms: `<manager> test`, `<manager> run <name>` and, for pnpm and yarn, `<manager>
+  <name>`. The manager is npm, pnpm, yarn or bun. `bun test` is Bun's own test runner, so it names no script.
+- The script is in the root `package.json`. The options `--dir`, `-C`, `--prefix` and `--cwd` name another package
+  folder inside the repository.
+- `build` refuses before it runs a command when that `package.json` is a file at the run base and the text of the script
+  differs in the working tree. A removed script differs too.
+- A script that the run base does not hold has no earlier text, so the change can add it. One case still refuses. The
+  form `<manager> <name>` runs a program when no script has that name, so a new script of that name refuses.
+- The refusal names the command, the script and the file. The next action is to restore the script. When the script must
+  change, the owner changes it on the base branch and starts a new run.
+- The core checks each selected command: `test.command` and the commands of `test.scopes`.
+- The core names no script when another option stands before the script name, when an option selects other packages,
+  such as `--filter` or `--workspaces`, or when the command runs a program directly. Such a command keeps the exit code
+  only.
+
+**Result lines of `cargo test`.** libtest prints one line for each test, such as `test api::get ... ok`. After the test
+commands pass, the core reads these lines from the full log of each command.
+
+A frozen test file needs result lines when all of these hold:
+
+- The file is `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`, and `<crate>/Cargo.toml` names a package. A
+  deleted frozen test needs none.
+- At the run base, that `Cargo.toml` has no `[[test]]` table and no `autotests` key, so Cargo finds the file by its
+  name. A manifest that the run base does not hold counts as such. In another crate, the core cannot tell under which
+  name a test runs.
+- A selected command covers the file. `test.command` covers every file. A scope command covers the files that its
+  `paths` match.
+- That command is `cargo test` with only package, feature, profile, job and network options. It has no target, test name
+  filter or `--` argument, and no `-q` or `--quiet`.
+- The command selects the package: with `-p` or `--package`, with `--workspace` or `--all`, or as the root package.
+- The crate is the root package, or a sure member of the root workspace. A member has no `[workspace]` table of its own.
+  The root `Cargo.toml` names its folder in `workspace.members` and not in `workspace.exclude`.
+- `ADLC_NEXT_CARGO_TEST_WRAPPER` is not set. The output of a wrapper can have any form.
+- The log of that command holds at least one result line. Quiet output from the Cargo config or the environment holds
+  none.
+
+The core names the tests of the file with the pack's own grammar:
+
+- A test is a function with `#[test]`, or with an attribute whose path ends in `::test`, such as `#[tokio::test]`.
+- Its name is the libtest name: the names of its inline modules and its own name, joined with `::`.
+- A function with `#[ignore]`, `#[cfg(…)]`, `#[cfg_attr(…)]` or another macro attribute has no name. The frozen file
+  itself lets the test be left out, or the core cannot know the libtest name. Lint attributes, doc comments and
+  `#[should_panic]` keep the name.
+- A test in a module with a `cfg` attribute other than `#[cfg(test)]` has no name. Neither has a test in a file with an
+  inner `cfg` attribute, or in a file that does not parse.
+
+`build` refuses `not-ready`, and the refusal counts as a try, in two cases:
+
+- A named test has no line that starts with `test <name> ... `, and each log of the covering commands is whole. A log at
+  its 1 MiB limit is cut, so a missing line then does not refuse.
+- The line of a named test says `ignored`.
+
+More rules:
+
+- The command passed, so a test with a line ran and did not fail. The core reads only `ignored` after the ` ... `,
+  because other output can follow it on the same line.
+- A line in one log of a covering command is enough. After a flaky pass of a command that stops at its first failed
+  target (§6, "`build`: a failed test command"), the log of the whole command's run, `<id>-full.log`, counts too.
+- When `build` reuses the quick test rerun ("Build reuse of the quick test rerun"), the core reads the log of that
+  rerun, `output/<step>/test-1.log` in the run folder.
+- The refusal names the file, the command and the test. The next action names the settings to look at: the test target
+  settings in `Cargo.toml` (`[[test]]`, `autotests`, `test`, `harness`, `required-features`), the Cargo config and the
+  features.
+
+So `build` refuses a change that turns a frozen integration test target off, that takes it out of the build, or that
+makes libtest ignore its tests.
+
+**What the core cannot prove.** These checks do not prove that every frozen test ran. Without a results file, the core
+cannot prove these:
+
+- **The script.** The core compares the text of one script. It does not read the scripts, programs and files that the
+  script runs, or the package manager settings. A script that the run base does not hold can be any script.
+- **The manifest.** Only Rust integration test files need result lines. A unit test file, an inline test module and a
+  module file under `tests/<name>/` need none. So the core does not see a removed `mod` line that names such a frozen
+  file, a `cfg` attribute on that line or a `[lib]` table with `test = false`.
+- **The runner config.** The core does not read a runner config, such as a vitest or jest config file or the `jest` and
+  `vitest` keys of `package.json`. An `exclude` there can leave a frozen test out.
+- **The output.** The result lines come from the command's own output, and a program that the command runs can print
+  them. A test with the same libtest name in another target counts as the frozen test.
+- **Other commands.** A command that is not a plain `cargo test`, such as `cargo nextest run`, keeps the exit code only.
+  So does a command with quiet output, a cut log or a wrapper.
+
+Review sees the script, the manifest and the runner config in the run's diff. A repository that needs proof names a
+result format ([per-test results at `build`](#per-test-results-at-build)).
+
+The pinning tests are `build_refuses_a_changed_script_behind_the_test_command`,
+`build_allows_a_test_script_that_the_run_base_does_not_hold`,
+`build_refuses_a_new_script_that_replaces_the_program_of_the_test_command`,
+`build_refuses_a_frozen_cargo_test_without_a_result_line`,
+`build_refuses_a_frozen_cargo_test_that_the_output_reports_as_ignored`,
+`build_refuses_when_the_change_turns_the_frozen_test_target_off`,
+`build_needs_no_result_line_for_a_test_that_the_frozen_file_ignores_or_gates`,
+`build_needs_no_result_line_when_the_base_manifest_sets_its_test_targets`,
+`build_keeps_the_exit_code_when_it_cannot_read_result_lines`,
+`a_flaky_pass_reads_the_result_lines_of_the_whole_command_run` and
+`a_reused_review_rerun_proves_the_frozen_tests_from_its_own_log` in
+[`test_proof_step.rs`](../crates/adlc-packs/tests/support/test_proof_step.rs). The unit tests are in
+[`test_proof.rs`](../crates/adlc-packs/src/test_proof.rs).
 
 #### Inline test modules
 
@@ -14507,7 +14657,8 @@ Build after review reuses the last quick test rerun only when all of these are t
 - No frozen test needs per-test results. See "Per-test results at `build`".
 
 Otherwise build runs `test.command` as usual. Each new quick rerun replaces the last one, so a later scoped or failed
-rerun leaves nothing to reuse. Build still runs every done-when check.
+rerun leaves nothing to reuse. Build still runs every done-when check. The result-line check of "Frozen tests without
+a results file" then reads the log of the reused rerun.
 
 The `build` statement then records the same evidence as a fresh build after review. It adds one `reused-review-rerun`
 evidence entry with these fields:
@@ -15367,6 +15518,30 @@ The always-on common rule `run-data-reference` refuses changed text lines outsid
 - It excludes the lockfile, binary and generated types of the secret rules. It also excludes `.json`.
 - It allows the usual reasoned ignore.
 - It has the limits in §9.2.
+
+#### The `test-reads-source-file` rule
+
+A test that reads a source file and checks its text does not check what the code does. It also fails for every mutant of
+that file, because each mutant changes the text. The always-on common rule `test-reads-source-file` refuses a changed
+line of a test file that reads a source file.
+
+- A source file name ends in `.rs`, `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` or `.cjs`.
+- The rule reports `include!`, `include_str!` and `include_bytes!` with a quoted source file name.
+- It reports a file read call whose first argument is a quoted source file name. The calls are `read_to_string`,
+  `fs::read`, `File::open`, `readFileSync`, `readFile`, `createReadStream`, `readTextFile`, `readTextFileSync` and
+  `Bun.file`.
+- It reports such a call when its line starts the path at the package. That is `CARGO_MANIFEST_DIR`, `__dirname`,
+  `__filename`, `import.meta` or `process.cwd()` before the quoted name, or `new URL(` as the first argument.
+- A path with a folder named `fixture`, `fixtures`, `__fixtures__`, `testdata`, `test-data`, `test_data`, `snapshot`,
+  `snapshots`, `__snapshots__` or `golden` is test data. The rule does not report it.
+- The rule does not report a read below a folder that a variable names, such as a scratch folder that the test made:
+  `read_to_string(dir.join("src/lib.rs"))`.
+- It checks test files only, and it allows the usual reasoned ignore. Reviewers see the reason in the packet.
+- Its fix text says to call the code and to check its result. It also says never to build the path in parts to avoid the
+  check.
+- The rule reads one line. It does not see a path that the test builds on another line.
+
+The [common vectors](../conformance/vectors/lint/common.jsonl) pin the rule.
 
 #### Secret file names
 
