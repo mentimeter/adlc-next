@@ -122,11 +122,13 @@ pub fn diff_between_matching(
             Status::Deleted => before == "100755" || before == "120000",
             _ => before != after,
         };
+        let old = old.and_then(|b| side_text(&path, b, before == "120000"));
+        let new = new.and_then(|b| side_text(&path, b, after == "120000"));
         files.push(FileChange {
             path,
             status,
-            old: old.and_then(|b| String::from_utf8(b).ok()),
-            new: new.and_then(|b| String::from_utf8(b).ok()),
+            old,
+            new,
             binary,
             mode_changed,
             symlink_changed: symlink_changed(before, after),
@@ -534,6 +536,19 @@ fn beyond_symlink(top: &Path, path: &[u8]) -> io::Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// The text of one side of a file. A side that is not UTF-8 has text only when the path has a
+/// code file type. Then each invalid byte becomes the replacement character, so no byte hides
+/// code from the rules that read text. A link's side is its target, which stays exact bytes.
+pub(crate) fn side_text(path: &str, bytes: Vec<u8>, link: bool) -> Option<String> {
+    match String::from_utf8(bytes) {
+        Ok(text) => Some(text),
+        Err(error) if !link && crate::code_file(path) => {
+            Some(String::from_utf8_lossy(error.as_bytes()).into_owned())
+        }
+        Err(_) => None,
+    }
 }
 
 /// A disposable index and ignore worktree, with no clone-local attributes,
@@ -1063,11 +1078,15 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             || (new_bytes.is_some()
                 && !sparse_absent.contains(path.as_bytes())
                 && is_symlink(&checked_join(top, path.as_bytes())?)?);
+        // A rename keeps the text of a code file that moves to another file type.
+        let old_path = status.renamed_from().unwrap_or(&path);
+        let old = old_bytes.and_then(|b| side_text(old_path, b, old_mode == "120000"));
+        let new = new_bytes.and_then(|b| side_text(&path, b, new_link));
         files.push(FileChange {
             path,
             status,
-            old: old_bytes.and_then(|b| String::from_utf8(b).ok()),
-            new: new_bytes.and_then(|b| String::from_utf8(b).ok()),
+            old,
+            new,
             binary,
             mode_changed,
             symlink_changed: symlink_changed(old_mode, new_mode),
@@ -1130,11 +1149,12 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
         let mode_changed = executable(&checked_join(top, path.as_bytes())?)?;
         let new_link = is_symlink(&checked_join(top, path.as_bytes())?)?;
         let binary = data.contains(&0) || std::str::from_utf8(&data).is_err();
+        let new = side_text(&path, data, new_link);
         files.push(FileChange {
             path,
             status: Status::Added,
             old: None,
-            new: String::from_utf8(data).ok(),
+            new,
             binary,
             mode_changed,
             symlink_changed: false,
@@ -1682,7 +1702,7 @@ mod tests {
     fn stat_cache_skips_settled_files_and_never_hides_a_rewrite() {
         let top = adlc_conformance::fixture::Scratch::temp("stat-cache");
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
+            let out = adlc_conformance::test_env::git()
                 .args(["-c", "user.name=Fixture", "-c", "user.email=f@example.test"])
                 .args(["-c", "commit.gpgsign=false"])
                 .args(args)

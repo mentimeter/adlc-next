@@ -178,17 +178,21 @@ fn plain_snapshot(reader: &Git, base: &str) -> io::Result<Option<DiffSnapshot>> 
             .into_iter()
             .chain([&new])
             .any(|b| b.contains(&0) || std::str::from_utf8(b).is_err());
+        let link = modes.get(path).is_some_and(|mode| mode == b"120000");
+        let old_text = old.and_then(|b| super::side_text(&path_text, b.clone(), link));
+        let status = if old.is_none() {
+            Status::Added
+        } else if old == Some(&new) {
+            Status::ModeOnly
+        } else {
+            Status::Modified
+        };
+        let new_text = super::side_text(&path_text, new, link);
         files.push(FileChange {
             path: path_text,
-            status: if old.is_none() {
-                Status::Added
-            } else if old == Some(&new) {
-                Status::ModeOnly
-            } else {
-                Status::Modified
-            },
-            old: old.and_then(|b| String::from_utf8(b.clone()).ok()),
-            new: String::from_utf8(new).ok(),
+            status,
+            old: old_text,
+            new: new_text,
             binary,
             mode_changed,
             symlink_changed: modes.get(path).is_some_and(|mode| mode == b"120000"),

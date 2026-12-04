@@ -378,7 +378,49 @@ mod unix {
                 .map(|_| receiver)
         };
         let mut loading = start_loading(&view.dashboard.runs);
+        // Runs are collected on a worker too, so a slow or stuck file read cannot stop the
+        // quit key. One collection runs at a time; it remembers the `all` it was asked for.
+        let start_collecting = |all: bool| {
+            let cwd = cwd.to_path_buf();
+            let list = list.map(Path::to_path_buf);
+            let (sender, receiver) = mpsc::channel();
+            thread::Builder::new()
+                .name("dashboard-collect".into())
+                .spawn(move || {
+                    let _ = sender.send(super::super::collect(&cwd, list.as_deref(), all, now()));
+                })
+                .ok()
+                .map(|_| (receiver, all))
+        };
+        type Collected = Result<super::super::Dashboard, crate::refusal::Refusal>;
+        let mut collecting: Option<(mpsc::Receiver<Collected>, bool)> = None;
         'main: loop {
+            if let Some((receiver, all)) = &collecting {
+                match receiver.try_recv() {
+                    Ok(result) => {
+                        if *all == view.all {
+                            match result {
+                                Ok(mut snapshot) => {
+                                    opencode::apply(&mut snapshot.runs, &known);
+                                    view.refresh(snapshot);
+                                    loading =
+                                        loading.or_else(|| start_loading(&view.dashboard.runs));
+                                }
+                                Err(error) => {
+                                    view.message = format!("{} {}", error.message, error.next);
+                                }
+                            }
+                            redraw = true;
+                        } else {
+                            // The view changed while this ran: collect again now.
+                            last_refresh = Instant::now() - Duration::from_secs(2);
+                        }
+                        collecting = None;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => collecting = None,
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
             if let Some(receiver) = &loading {
                 match receiver.try_recv() {
                     Ok(result) => {
@@ -430,17 +472,12 @@ mod unix {
                     }
                 }
             }
-            if old_all != view.all || last_refresh.elapsed() >= Duration::from_secs(2) {
-                match super::super::collect(cwd, list, view.all, now()) {
-                    Ok(mut snapshot) => {
-                        opencode::apply(&mut snapshot.runs, &known);
-                        view.refresh(snapshot);
-                        loading = loading.or_else(|| start_loading(&view.dashboard.runs));
-                    }
-                    Err(error) => view.message = format!("{} {}", error.message, error.next),
-                }
+            if old_all != view.all {
+                last_refresh = Instant::now() - Duration::from_secs(2);
+            }
+            if collecting.is_none() && last_refresh.elapsed() >= Duration::from_secs(2) {
+                collecting = start_collecting(view.all);
                 last_refresh = Instant::now();
-                redraw = true;
             }
         }
         terminal.leave()

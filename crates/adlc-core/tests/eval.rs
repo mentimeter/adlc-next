@@ -447,7 +447,7 @@ fn other_session_turn_ended_stays_silent_on_an_eval_run() {
     assert_eq!(reply, json!({"ok":true,"nudge":null}));
 }
 fn git_text(repo: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .current_dir(repo)
         .args(args)
         .output()

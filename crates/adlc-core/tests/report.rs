@@ -49,7 +49,7 @@ fn setup(label: &str, request: &str) -> (adlc_conformance::fixture::Scratch, Pat
 }
 
 fn git_output(root: &Path, args: &[&str]) -> Vec<u8> {
-    let output = Command::new("git")
+    let output = adlc_conformance::test_env::git()
         .args(args)
         .current_dir(root)
         .output()
