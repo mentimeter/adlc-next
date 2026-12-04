@@ -4515,8 +4515,8 @@ blocks. When the core cannot make the count, it shows no notice. Eval runs show 
 - To finish a run without a learning, the owner turns `learn.gate` off on the default branch and starts a new run.
 - Before the gate lets `done` pass, the core lists origin's `HEAD`, `refs/adlc/cert/*` and `refs/adlc/evidence/*`,
   and their branch mirrors (§9.1). It refuses `learn-gate` when origin does not answer, when a listed ref other than
-  the run's own is missing here or names another object, or when the local default branch commit is neither origin's
-  `HEAD` nor an ancestor of it. It also refuses when the default branch commit holds a commit of the run.
+  the run's own is missing here or names another object, or when the local default branch commit is not origin's
+  `HEAD` commit. It also refuses when the default branch commit holds a commit of the run.
 - The [learned vectors](../conformance/vectors/learn/learned.jsonl) pin which clusters have a learning, which the gate
   holds, and the values of `learn.gate`.
 
