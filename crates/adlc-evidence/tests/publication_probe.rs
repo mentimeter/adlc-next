@@ -483,6 +483,11 @@ fn mirror_probe_pushes_an_empty_tree_and_keeps_the_mirror_when_origin_keeps_it()
             );
             assert!(text.contains("No action is needed."), "{text}");
             assert!(!text.contains("git push origin :"), "{text}");
+            assert_eq!(
+                adlc_evidence::kept_probe_ref(&text),
+                Some(remote_mirror_refs(&remote).trim()),
+                "{text}"
+            );
         }
         other => panic!("expected the branch mirror with a kept probe ref: {other:?}"),
     }
