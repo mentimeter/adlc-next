@@ -701,15 +701,7 @@ mod tests {
     #[test]
     fn git_reads_both_sides_of_a_rename_without_model_access() {
         let top = crate::testutil::temp_repo("relation-paths");
-        let git = |args: &[&str]| {
-            let output = adlc_conformance::test_env::git()
-                .args(args)
-                .current_dir(&top)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "git failed");
-            String::from_utf8(output.stdout).unwrap().trim().to_owned()
-        };
+        let git = |args: &[&str]| crate::testutil::git(&top, args).unwrap().trim().to_owned();
         std::fs::write(top.join("old.txt"), "before").unwrap();
         git(&["add", "--", "old.txt"]);
         git(&["commit", "-qm", "first"]);
