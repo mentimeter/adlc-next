@@ -532,6 +532,32 @@ fn a_recorded_claude_code_session_without_the_harness_marker_is_refused() {
     for named in ["s-project", "s-project:a-1"] {
         refused(&bed.run_in(&bed.repo, &["--session", named, "next"], &[]));
     }
+    // A dangling `.git` link in a subfolder does not hide the repository: the check climbs
+    // past it to the record, as the verb's own discovery does.
+    #[cfg(unix)]
+    {
+        let planted = bed.repo.join("tmp/planted");
+        fs::create_dir_all(&planted).unwrap();
+        std::os::unix::fs::symlink(bed.repo.join("tmp/no-such-target"), planted.join(".git"))
+            .unwrap();
+        refused(&bed.run_in(&planted, &["--session", "s-project", "next"], &[]));
+        refused(&bed.run_in(
+            &planted,
+            &["status"],
+            &[("ADLC_NEXT_SESSION", "s-project".to_string())],
+        ));
+    }
+    // A `.git` entry that cannot be read fails closed for a named session.
+    let broken = bed.repo.join("tmp/broken");
+    fs::create_dir_all(&broken).unwrap();
+    fs::write(broken.join(".git"), "not a gitdir line\n").unwrap();
+    let output = bed.run_in(&broken, &["--session", "s-other", "status"], &[]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(
+        reply(&output)["refusal"]["code"],
+        "launch-environment",
+        "{output:?}"
+    );
     // A plain terminal and OpenCode name no recorded session, so they are unchanged.
     for env in [vec![], vec![("OPENCODE", "1".to_string())]] {
         let output = bed.run_in(&bed.repo, &["--session", "ses_other", "status"], &env);

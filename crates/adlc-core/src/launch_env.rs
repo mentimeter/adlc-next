@@ -490,43 +490,63 @@ pub fn check_markers(
     Ok(())
 }
 
-/// The Claude Code session of a call that has no harness marker, when the session-start hook
-/// recorded it in this repository. Such a call comes from a Claude Code session whose marker
-/// was removed, so the command line refuses it. `session` is the call's session: the
-/// `--session` value, else `ADLC_NEXT_SESSION`, else `CLAUDE_CODE_SESSION_ID`. A call with
-/// none of them, or with a session that no record covers, is not a Claude Code call.
 /// The shared git folder of the repository that holds `cwd`, found by reading files only.
 /// It starts no git process, so a call outside Claude Code pays no extra repository
-/// discovery. It follows a `.git` file of a worktree or a submodule, and its `commondir`.
-/// `None` when no folder above `cwd` holds a `.git` entry that it can read.
-pub fn common_dir_by_files(cwd: &Path) -> Option<PathBuf> {
-    let here = cwd.canonicalize().ok()?;
-    let dot_git = here
-        .ancestors()
-        .map(|dir| dir.join(".git"))
-        .find(|entry| entry.symlink_metadata().is_ok())?;
+/// discovery. It picks the `.git` entry as [`crate::git::discover`] does: the nearest one
+/// that exists after links are followed, so a dangling link is skipped. It follows a `.git`
+/// file of a worktree or a submodule, and its `commondir`.
+///
+/// `Ok(None)` means no folder above `cwd` holds a `.git` entry. A matched entry that it
+/// cannot read is an error, so the caller fails closed.
+pub fn common_dir_by_files(cwd: &Path) -> Result<Option<PathBuf>, String> {
+    let here = cwd
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve {}: {e}", cwd.display()))?;
+    let Some(top) = here.ancestors().find(|dir| dir.join(".git").exists()) else {
+        return Ok(None);
+    };
+    let dot_git = top.join(".git");
+    let unreadable = |why: String| format!("cannot read {}: {why}", dot_git.display());
     let git_dir = if dot_git.is_dir() {
-        dot_git
+        dot_git.clone()
     } else {
-        let text = std::fs::read_to_string(&dot_git).ok()?;
-        let target = text.lines().next()?.strip_prefix("gitdir:")?.trim();
-        dot_git.parent()?.join(target)
+        let text = std::fs::read_to_string(&dot_git).map_err(|e| unreadable(e.to_string()))?;
+        let target = text
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("gitdir:"))
+            .map(str::trim)
+            .filter(|target| !target.is_empty())
+            .ok_or_else(|| unreadable("it has no `gitdir:` line".into()))?;
+        top.join(target)
     };
     let common = match std::fs::read_to_string(git_dir.join("commondir")) {
         Ok(text) => git_dir.join(text.trim()),
-        Err(_) => git_dir,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir,
+        Err(e) => return Err(unreadable(format!("its `commondir`: {e}"))),
     };
-    common.canonicalize().ok()
+    common
+        .canonicalize()
+        .map(Some)
+        .map_err(|e| unreadable(format!("its git folder {}: {e}", common.display())))
 }
 
-pub fn unmarked_session(common_dir: Option<&Path>, session: Option<&str>) -> Option<Refusal> {
+/// The refusal of a call that has no harness marker but names a Claude Code session that the
+/// session-start hook recorded in this repository. Such a call comes from a Claude Code
+/// session whose marker was removed. `session` is the call's session: the `--session` value,
+/// else `ADLC_NEXT_SESSION`, else `CLAUDE_CODE_SESSION_ID`. `common_dir` is what
+/// [`common_dir_by_files`] found. A call with no session, or with a session that no record
+/// covers, is not a Claude Code call. A `.git` entry or a record that cannot be read refuses.
+pub fn unmarked_session(
+    common_dir: Result<Option<&Path>, &str>,
+    session: Option<&str>,
+) -> Option<Refusal> {
     let session = session.filter(|session| !session.trim().is_empty())?;
-    let recorded = require_record(common_dir, session).ok()?;
-    Some(
+    let refuse = |why: String| {
         Refusal::new(
             "launch-environment",
             format!(
-                "This call names session `{session}`, and the session-start hook recorded Claude Code session `{recorded}` in this repository. But {} is not `{}`, so the core cannot apply the Claude Code checks.",
+                "This call names session `{session}`, but {} is not `{}`. {why}",
                 crate::claude_code::HARNESS_ENV,
                 crate::claude_code::HARNESS
             ),
@@ -535,8 +555,37 @@ pub fn unmarked_session(common_dir: Option<&Path>, session: Option<&str>) -> Opt
                 crate::claude_code::HARNESS_ENV
             ),
         )
-        .for_owner(),
-    )
+        .for_owner()
+    };
+    let common_dir = match common_dir {
+        Ok(Some(dir)) => dir,
+        Ok(None) => return None,
+        Err(why) => {
+            return Some(refuse(format!(
+                "The core cannot tell whether the session-start hook recorded it, because it {why}."
+            )));
+        }
+    };
+    let parent = session
+        .rsplit_once(':')
+        .map(|(parent, _)| parent)
+        .filter(|parent| !parent.is_empty());
+    for candidate in std::iter::once(session).chain(parent) {
+        match read_record(common_dir, candidate) {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                return Some(refuse(format!(
+                    "The session-start hook recorded Claude Code session `{candidate}` in this repository, so the core must apply the Claude Code checks."
+                )));
+            }
+            Err(why) => {
+                return Some(refuse(format!(
+                    "The session-start record of session `{candidate}` is unusable: {why}."
+                )));
+            }
+        }
+    }
+    None
 }
 
 /// Checks the route variables of a call under Claude Code against the session-start record of
@@ -1062,8 +1111,9 @@ mod tests {
         let found = crate::git::discover(&repo).unwrap().common_dir;
         let sub = repo.join("a/b");
         std::fs::create_dir_all(&sub).unwrap();
-        assert_eq!(common_dir_by_files(&repo).as_deref(), Some(&*found));
-        assert_eq!(common_dir_by_files(&sub).as_deref(), Some(&*found));
+        let by_files = |dir: &Path| common_dir_by_files(dir).unwrap();
+        assert_eq!(by_files(&repo).as_deref(), Some(&*found));
+        assert_eq!(by_files(&sub).as_deref(), Some(&*found));
         // A worktree's `.git` file leads to the same shared folder.
         crate::testutil::git(&repo, &["commit", "--allow-empty", "-q", "-m", "base"]).unwrap();
         let outside = temp_dir("launch-common-files-tree");
@@ -1073,24 +1123,47 @@ mod tests {
             &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()],
         )
         .unwrap();
-        assert_eq!(common_dir_by_files(&tree).as_deref(), Some(&*found));
+        assert_eq!(by_files(&tree).as_deref(), Some(&*found));
         assert_eq!(
-            common_dir_by_files(&tree).unwrap(),
+            by_files(&tree).unwrap(),
             crate::git::discover(&tree).unwrap().common_dir
         );
         // A nested repository has its own.
         let nested = repo.join("nested");
         std::fs::create_dir_all(&nested).unwrap();
         crate::testutil::init_repo(&nested);
-        assert_ne!(common_dir_by_files(&nested).as_deref(), Some(&*found));
+        assert_ne!(by_files(&nested).as_deref(), Some(&*found));
+        // A dangling `.git` link is skipped, as the verb's own discovery skips it, so the
+        // lookup climbs to the real repository.
+        #[cfg(unix)]
+        {
+            let planted = repo.join("planted");
+            std::fs::create_dir_all(&planted).unwrap();
+            std::os::unix::fs::symlink(repo.join("no-such-target"), planted.join(".git")).unwrap();
+            assert!(crate::git::discover(&planted).is_ok_and(|r| r.common_dir == found));
+            assert_eq!(by_files(&planted).as_deref(), Some(&*found));
+        }
+        // A `.git` entry that exists but cannot be read fails closed.
+        let broken = repo.join("broken");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join(".git"), "not a gitdir line\n").unwrap();
+        assert!(common_dir_by_files(&broken).is_err());
+        std::fs::write(broken.join(".git"), "gitdir: no-such-folder\n").unwrap();
+        assert!(common_dir_by_files(&broken).is_err());
+        // No `.git` anywhere above.
+        let plain = temp_dir("launch-common-files-plain");
+        if !plain.ancestors().any(|dir| dir.join(".git").exists()) {
+            assert_eq!(by_files(&plain), None);
+        }
     }
 
     #[test]
     fn a_recorded_session_without_the_harness_marker_refuses() {
         let dir = temp_dir("launch-unmarked");
         record(&dir, "s-1", &launch(None, None)).unwrap();
+        let found = Ok(Some(&*dir.path));
         for named in ["s-1", "s-1:a-1"] {
-            let refusal = unmarked_session(Some(&dir), Some(named)).unwrap();
+            let refusal = unmarked_session(found, Some(named)).unwrap();
             assert_eq!(refusal.code, "launch-environment");
             assert!(
                 refusal.message.contains("ADLC_NEXT_HARNESS"),
@@ -1107,9 +1180,20 @@ mod tests {
             Some("ses_other"),
             Some("s-2:a-1"),
         ] {
-            assert!(unmarked_session(Some(&dir), named).is_none(), "{named:?}");
+            assert!(unmarked_session(found, named).is_none(), "{named:?}");
         }
-        assert!(unmarked_session(None, Some("s-1")).is_none());
+        assert!(unmarked_session(Ok(None), Some("s-1")).is_none());
+        // An unreadable `.git` entry, or an unusable record, fails closed for a named session.
+        let refusal = unmarked_session(Err("cannot read x"), Some("s-9")).unwrap();
+        assert!(
+            refusal.message.contains("cannot read x"),
+            "{}",
+            refusal.message
+        );
+        assert!(unmarked_session(Err("cannot read x"), None).is_none());
+        std::fs::write(record_file(&dir, "s-bad"), "not json").unwrap();
+        let refusal = unmarked_session(found, Some("s-bad")).unwrap();
+        assert!(refusal.message.contains("unusable"), "{}", refusal.message);
     }
 
     #[test]

@@ -390,12 +390,15 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             env(crate::claude_code::SESSION_ENV).or_else(|| env("CLAUDE_CODE_SESSION_ID"))
         };
         // Reading files only: a plain call keeps its single repository discovery.
-        let common_dir = named
-            .as_ref()
-            .and_then(|_| crate::launch_env::common_dir_by_files(&cwd));
-        if let Some(refusal) =
-            crate::launch_env::unmarked_session(common_dir.as_deref(), named.as_deref())
-        {
+        let common_dir = match &named {
+            Some(_) => crate::launch_env::common_dir_by_files(&cwd),
+            None => Ok(None),
+        };
+        let common_dir = match &common_dir {
+            Ok(dir) => Ok(dir.as_deref()),
+            Err(why) => Err(why.as_str()),
+        };
+        if let Some(refusal) = crate::launch_env::unmarked_session(common_dir, named.as_deref()) {
             println!("{}", refusal.to_json());
             return Ok(2);
         }

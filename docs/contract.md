@@ -11482,6 +11482,9 @@ the command line also refuses such a call when its session has a session-start r
 
 - The session is the `--session` value, else `ADLC_NEXT_SESSION`, else `CLAUDE_CODE_SESSION_ID`.
 - A child session `<session_id>:<agent_id>` counts when `<session_id>` has a record.
+- The command line finds the repository's records by reading files, without a git process. It picks the `.git` entry
+  as repository discovery does: the nearest one that exists after links are followed, so a dangling link is skipped.
+- A matched `.git` entry or a record that cannot be read refuses too.
 - The refusal is `launch-environment` for the owner, it says that `ADLC_NEXT_HARNESS` is not `claude-code`, and the
   command line exits 2.
 - A call that names no session, or a session without a record, is unchanged. So OpenCode and a person at a terminal

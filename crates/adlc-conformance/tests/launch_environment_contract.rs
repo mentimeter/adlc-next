@@ -50,6 +50,8 @@ fn contract_states_that_only_the_claude_code_launch_environment_grants() {
         "So another worktree of the project is refused.",
         "the command line also refuses such a call when its session has a session-start record in the repository:",
         "The session is the `--session` value, else `ADLC_NEXT_SESSION`, else `CLAUDE_CODE_SESSION_ID`.",
+        "the nearest one that exists after links are followed, so a dangling link is skipped.",
+        "A matched `.git` entry or a record that cannot be read refuses too.",
         "A call that names no session, or a session without a record, is unchanged. So OpenCode and a person at a terminal see no change.",
     ] {
         assert!(rule.contains(text), "§8 must say {text}");
