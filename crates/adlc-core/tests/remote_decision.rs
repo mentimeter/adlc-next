@@ -6,6 +6,7 @@
 //! synthetic `ssh` program serves it from a local bare repository. The owner's command
 //! runs in a pseudo-terminal from `script`. Keys are made at run time; none is committed.
 mod support;
+use adlc_paths::quote::shell_quote;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use support::model::{Call, Model};
@@ -395,10 +396,6 @@ fn fresh_answer(run: &str, generation: &str, answers: u64, answer: &str, nonce: 
     object.insert("issued".into(), issued);
     object.insert("expires".into(), expires);
     decision
-}
-
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 fn outcomes(reply: &Value) -> Vec<String> {

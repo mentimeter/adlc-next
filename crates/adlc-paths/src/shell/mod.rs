@@ -25,6 +25,7 @@ mod reads;
 mod signing;
 mod transfer;
 
+use crate::quote::shell_quote;
 use crate::tools::Target;
 use git::*;
 pub(crate) use home::{UNRESOLVED, expand_home, mark_expansions};
@@ -2817,10 +2818,6 @@ pub(crate) fn simple_command_after(command: &str, prefix_words: usize) -> Option
     Some(words.join(" "))
 }
 
-fn shell_quote(word: &str) -> String {
-    format!("'{}'", word.replace('\'', "'\\''"))
-}
-
 /// True when a shell line invokes Cargo directly or through a command wrapper.
 pub(crate) fn has_cargo_command(command: &str) -> bool {
     if command.contains(['\0', '\r']) {
@@ -4296,7 +4293,7 @@ fn visible_git_c_writer(command: &str) -> bool {
                     .get(options.used..)
                     .unwrap_or_default()
                     .iter()
-                    .map(|word| format!("'{}'", word.text.replace('\'', "'\\''")))
+                    .map(|word| shell_quote(&word.text))
                     .collect::<Vec<_>>()
                     .join(" ");
                 if options.code.iter().any(|word| {
