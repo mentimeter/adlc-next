@@ -56,6 +56,26 @@ fn tests_prompt_flags_missing_ci_tools_and_filter_edges() {
 }
 
 #[test]
+fn tests_prompt_flags_a_test_setup_change_that_stops_a_test() {
+    let prompt = include_str!("../reviewers/tests.md");
+    for required in [
+        "Flag a change that stops a test from running, or lets it pass without a check of the behavior.",
+        "test target settings and workspace member lists in `Cargo.toml`",
+        "Cargo config files",
+        "test runner config files",
+        "the `scripts`, `jest` and `vitest` keys of `package.json`",
+        "a `mod` line that pulls in a test file",
+    ] {
+        assert!(prompt.contains(required), "missing {required}: {prompt}");
+    }
+    let tests = adlc_signals::reviewers::all()
+        .iter()
+        .find(|spec| spec.id == "tests")
+        .unwrap();
+    assert!(tests.signals.iter().any(|id| id == "test-setup-change"));
+}
+
+#[test]
 fn tests_prompt_flags_tests_of_docs_wording() {
     let prompt = include_str!("../reviewers/tests.md");
     assert!(prompt.contains("Flag a new test that only checks the wording of docs or copy"));
@@ -1513,6 +1533,11 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
     ("steps.removal-check-not-built", &[]),
     ("steps.ownership-only", &[]),
     ("steps.ownership-mixed-trust-root", &[]),
+    ("steps.test-setup-change-adds-review", &["tests"]),
+    (
+        "steps.test-setup-change-keeps-every-step",
+        &["correctness", "tests"],
+    ),
 ];
 
 #[test]

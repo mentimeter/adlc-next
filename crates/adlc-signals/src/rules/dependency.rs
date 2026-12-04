@@ -123,7 +123,7 @@ fn cargo_toml(old: &str, new: &str) -> bool {
     }
     changed
 }
-fn header(line: &str) -> Option<String> {
+pub(super) fn header(line: &str) -> Option<String> {
     let line = line.trim();
     let inner = line.strip_prefix('[')?;
     let inner = inner.strip_prefix('[').unwrap_or(inner);

@@ -965,6 +965,38 @@ fn docs_change_that_only_adds_an_ignore_gets_a_review() {
     }
 }
 
+#[test]
+fn a_test_runner_config_change_gets_the_tests_reviewer() {
+    if signing_fixture::isolated("a_test_runner_config_change_gets_the_tests_reviewer") {
+        return;
+    }
+    let mut r = Run::new("signals-test-setup");
+    r.table = "builtin";
+    let p = r.call(&["start", "Edit README.md"]);
+    assert_eq!(p["step"], "minimal", "{p}");
+    let id = p["run"].as_str().unwrap();
+    // The name starts with `vitest.config.`, so the file counts. Docs add no other signal.
+    std::fs::write(r.repo.join("vitest.config.md"), "New notes\n").unwrap();
+    r.commit_all();
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(done["step"], "plan", "{done}");
+    let saved = r.saved(id);
+    let signals = saved["signals"].as_array().unwrap();
+    let ids: Vec<_> = signals.iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["test-setup-change"], "{saved}");
+    assert_eq!(signals[0]["from"], "diff", "{saved}");
+    let reason = signals[0]["reason"].as_str().unwrap();
+    assert!(reason.contains("vitest.config.md"), "{saved}");
+    let steps = saved["steps"].as_array().unwrap();
+    assert!(steps.contains(&json!("review")), "{saved}");
+    for step in ["test-first", "mutation", "plan-approval"] {
+        assert!(!steps.contains(&json!(step)), "{saved}");
+    }
+    let why = r.call(&["why", "test-setup-change"]);
+    assert_eq!(why["reviewers"], json!(["tests"]), "{why}");
+}
+
 #[cfg(unix)]
 #[test]
 fn done_publishes_new_not_run_steps_in_one_push() {

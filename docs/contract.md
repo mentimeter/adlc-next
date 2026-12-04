@@ -805,6 +805,7 @@ The starting list of signals:
 | `outside-dependency` | Reviewer `tests` when review runs. No steps |
 | `lint-ignore` | `review` with reviewers `correctness` and `security` |
 | `gate-policy-change` | `plan-approval`. Only with a `humanGates` section (§12) |
+| `test-setup-change` | `review` with reviewer `tests` |
 
 A step that a signal switches on but this version lacks gets a `not-run` statement with its reason. The run then asks
 the owner. `premortem` is the exception: it only advises, so its `not-run` statement asks no one.
@@ -1242,6 +1243,65 @@ The core counts this way:
 
 `signals.wide-change` in the repository config can lower each limit, never raise it (§12). With `wide-change`, `size`
 is `deep`.
+
+#### `test-setup-change`
+
+A diff raises `test-setup-change` when it changes what decides whether and how the tests run. The signal adds `review`
+with the `tests` reviewer. It refuses nothing and drops no step.
+
+The core and the gate compute the signal from the diff alone. So the gate needs no run state.
+
+Cargo settings:
+
+- A `Cargo.toml` raises the signal when a test target setting or a workspace member list changes.
+- A test target setting is a `[[test]]` table, the `autotests` key of `[package]`, or the `test` or `harness` key of a
+  `[lib]`, `[[bin]]`, `[[example]]` or `[[bench]]` table.
+- Each key of a `[[test]]` table counts, such as `harness` and `required-features`.
+- A setting that moves from one target table to another table of the same kind counts.
+- A workspace member list is `members`, `exclude` or `default-members` of `[workspace]`.
+- A table on one line counts whole, such as `lib = { test = false }`. A dotted key counts too, such as `lib.test`.
+- Other lines do not count. A changed dependency version raises only `dependency-change`.
+- A Cargo config file raises the signal on every change. It is `.cargo/config.toml` or `.cargo/config` at any level.
+
+Test runner settings:
+
+- A test runner config file raises the signal on every change. Its name starts with `vitest.config.`,
+  `vitest.workspace.` or `jest.config.`.
+- A `package.json` raises the signal when the value of `scripts`, `jest` or `vitest` changes. The rule compares
+  values, not text.
+
+Rules for `Cargo.toml` and `package.json`:
+
+- A deleted or renamed file counts. A new file counts only when it holds one of the settings.
+- A file that the rule cannot read counts: a binary file, a symbolic link, a `package.json` that is not JSON, or a
+  `Cargo.toml` with a multi-line string.
+
+Module lines of a Rust file:
+
+- A module line is a `mod <name>;` line with the attributes above it. Visibility, order and whitespace do not count.
+- A module line counts when the change removes it or changes its attributes, such as a new `#[cfg(...)]` or `#[path]`.
+- The module's file is `<name>.rs` or `<name>/mod.rs`, beside the Rust file or in the folder of the Rust file's name.
+  The `#[path]` target of the old line or of the new line is the module's file too. So is each file below the
+  module's folder.
+- The line raises the signal when the same diff adds or modifies the module's file. Each frozen test file of a run is
+  such a file, because the run wrote it. So the rule needs no list of frozen files.
+- The line also raises the signal when the module's file is a test file by its name: a path with a `tests` folder, or
+  a name that `test_like` in [removal.rs](../crates/adlc-signals/src/rules/removal.rs) accepts.
+- A module's file that the diff deletes does not count.
+
+General rules:
+
+- File names match without regard to ASCII case. A renamed file counts by its old path and its new path.
+- Run data is exempt. A mode change alone does not count. A generated path follows the same rules as another path.
+- The rule does not read Cargo features, Cargo profiles, other test runners or the imports of a TypeScript test.
+
+The `signals.tsc.*` vectors in `conformance/vectors/signals/rules.jsonl` pin these rules.
+[test_setup.rs](../crates/adlc-signals/src/rules/test_setup.rs) holds the rule and its unit tests. The other pinning
+tests are these:
+
+- the tests in [`test_setup_contract.rs`](../crates/adlc-signals/tests/test_setup_contract.rs);
+- `a_test_runner_config_change_gets_the_tests_reviewer` in [`signals.rs`](../crates/adlc-core/tests/signals.rs);
+- `test_setup_change_comes_from_the_commits_alone` in [`checks.rs`](../crates/adlc-gate/src/checks.rs).
 
 #### Generated files
 
@@ -3296,6 +3356,12 @@ The `tests` reviewer reads `## Outside states` against the diff. It flags:
 
 - each state with no test and no reason,
 - a missing section, when the diff touches an outside dependency.
+
+#### `tests` reviewer: test setup
+
+The `tests` reviewer flags a change that stops a test from running, or that lets it pass without a check of the
+behavior. Its instructions name the settings of `test-setup-change` (§5). The pinning test is
+`tests_prompt_flags_a_test_setup_change_that_stops_a_test` in [`round.rs`](../crates/adlc-review/tests/round.rs).
 
 #### Review: visual changes
 
@@ -15241,6 +15307,9 @@ as "A cut log" says.
 
 Review sees the script, the manifest and the runner config in the run's diff. A repository that needs proof names a
 result format ([per-test results at `build`](#per-test-results-at-build)).
+
+A change to a script, a manifest, a runner config or such a `mod` line raises `test-setup-change` (§5), which adds the
+`tests` reviewer.
 
 The pinning tests are `build_refuses_a_changed_script_behind_the_test_command`,
 `build_allows_a_test_script_that_the_run_base_does_not_hold`,

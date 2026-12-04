@@ -188,6 +188,8 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::GatePolicyChange => &["plan-approval"],
         // A new test must not keep removed behavior alive.
         SignalId::Removal => &["removal-check"],
+        // Adds the `tests` reviewer, who checks that the tests still run as before.
+        SignalId::TestSetupChange => &["review"],
     }
 }
 #[derive(Serialize)]
