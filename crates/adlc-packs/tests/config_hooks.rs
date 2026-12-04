@@ -30,7 +30,7 @@ fn plant(top: &Path, file: Option<&Path>, name: &str, marker: &Path) {
 /// when git ran none of them: that git has no config-defined hooks.
 fn hooks_run(top: &Path, base: &str, markers: &[&PathBuf]) -> bool {
     let index = top.join(".git/probe-index");
-    let out = Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .current_dir(top)
         .env("GIT_INDEX_FILE", &index)
         .args(["read-tree", base])
@@ -70,6 +70,7 @@ fn base_attribute_reads_do_not_run_config_defined_hooks() {
             .args(["--exact", NAME, "--nocapture"])
             .env("ADLC_CONFIG_HOOK_GLOBAL", &global)
             .env("GIT_CONFIG_GLOBAL", &global)
+            .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")
             .output()
             .unwrap();
         adlc_conformance::test_env::relay_skips(&output.stderr);

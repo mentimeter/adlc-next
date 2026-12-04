@@ -86,6 +86,13 @@ The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `sig
   own `return`. The skip fails when `CI` or `ADLC_TEST_REQUIRE_ALL=1` is set.
 - A wall-clock assertion checks that an event happened, such as a kill or a cut-off stall. Make the bound
   generous, well above the expected time, and well below the time of the failure it catches.
+- A test starts git through `test_env::git()` in [test_env.rs](crates/adlc-conformance/src/test_env.rs). It keeps the
+  global and system git config and inherited `GIT_*` variables out of the test. The `scripts` job runs
+  [test-git-starts.ts](.github/scripts/test-git-starts.ts), which rejects `Command::new("git")` in test code.
+- A test whose code under test runs git in the test process starts with `test_env::in_git_isolated_child()`.
+- The test shards run with the global git config of
+  [hostile-git-config.sh](scripts/hostile-git-config.sh): a failing hooks path, signing on and an identity only from
+  config. A test that reads the global git config fails there.
 
 ## A red main
 

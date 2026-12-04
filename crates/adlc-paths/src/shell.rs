@@ -726,6 +726,7 @@ pub fn mentions_setting(command: &str, key: &str) -> bool {
 pub(crate) enum SigningDenial {
     Eval,
     Grant,
+    LaunchPath,
     GrantVerb,
     ArchiveVerb,
     ReopenVerb,
@@ -2569,6 +2570,9 @@ fn signing_denial_as(command: &str, shell: bool) -> Option<SigningDenial> {
     if names_grant_variable(command) {
         return Some(SigningDenial::Grant);
     }
+    if names_launch_path_variable(command) {
+        return Some(SigningDenial::LaunchPath);
+    }
     let (reserved, state) = signing_read(command, shell);
     reserved.then(|| {
         if state.too_deep {
@@ -3610,6 +3614,19 @@ pub(crate) fn names_eval_variable(command: &str) -> bool {
 /// a launch grant (contract §12, "Run grants").
 pub(crate) fn names_grant_variable(command: &str) -> bool {
     names_variable(command, "ADLC_NEXT_GRANT")
+}
+
+/// Variables that name a file or a program that the core reads, runs or replaces: the
+/// list of repositories, the personal settings and the `gh` executable. Only the process
+/// that starts the core sets them (contract §8, "Launch paths").
+pub(crate) const LAUNCH_PATH_VARIABLES: [&str; 3] =
+    ["ADLC_NEXT_REPOS", "ADLC_NEXT_SETTINGS", "ADLC_NEXT_GH"];
+
+/// Whether a command names one of [`LAUNCH_PATH_VARIABLES`].
+pub(crate) fn names_launch_path_variable(command: &str) -> bool {
+    LAUNCH_PATH_VARIABLES
+        .iter()
+        .any(|variable| names_variable(command, variable))
 }
 
 /// The quote-removed words of each simple command in `command`, with the files

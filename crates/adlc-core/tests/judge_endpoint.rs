@@ -31,13 +31,13 @@ fn repo(label: &str) -> adlc_conformance::fixture::Scratch {
         r#"{"models":{"strengths":{"cheap":"acme/small"}}}"#,
     )
     .unwrap();
-    let out = Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .args(["add", "."])
         .current_dir(&root)
         .output()
         .unwrap();
     assert!(out.status.success());
-    let out = Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .args([
             "-c",
             "user.name=Fixture",
@@ -288,7 +288,7 @@ fn pinned_judge_ignores_the_endpoint() {
     )
     .unwrap();
     assert!(
-        Command::new("git")
+        adlc_conformance::test_env::git()
             .args(["add", ".adlc/config.json"])
             .current_dir(&root)
             .status()
@@ -296,7 +296,7 @@ fn pinned_judge_ignores_the_endpoint() {
             .success()
     );
     assert!(
-        Command::new("git")
+        adlc_conformance::test_env::git()
             .args([
                 "-c",
                 "user.name=Fixture",

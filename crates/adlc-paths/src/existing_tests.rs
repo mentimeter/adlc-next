@@ -627,11 +627,14 @@ mod tests {
 
     #[test]
     fn a_restore_is_plain_only_without_replace_refs_attributes_or_hooks() {
+        if adlc_conformance::test_env::in_git_isolated_child() {
+            return;
+        }
         let scratch = adlc_conformance::fixture::Scratch::temp("plain-restore");
         let root = scratch.path.clone();
         std::fs::create_dir_all(root.join("tests")).unwrap();
         let git = |args: &[&str]| {
-            let status = std::process::Command::new("git")
+            let status = adlc_conformance::test_env::git()
                 .arg("-C")
                 .arg(&root)
                 .args([

@@ -4,7 +4,7 @@ use serde_json::json;
 use std::path::Path;
 
 fn git(root: &Path, args: &[&str]) {
-    let output = std::process::Command::new("git")
+    let output = adlc_conformance::test_env::git()
         .arg("-C")
         .arg(root)
         .args(args)
@@ -51,6 +51,9 @@ fn check(ctx: &StepContext, command: &str) -> Decision {
 
 #[test]
 fn minimal_accepts_plain_and_scoped_commits_of_unfrozen_files() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let (_scratch, ctx) = repo("minimal-plain");
     std::fs::write(Path::new(&ctx.root).join("a.md"), "changed\n").unwrap();
     for command in [
@@ -126,6 +129,9 @@ fn minimal_refuses_frozen_paths_and_unreadable_commit_forms() {
 
 #[test]
 fn minimal_checks_the_index_and_all_tracked_changes() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let (_scratch, ctx) = repo("minimal-index");
     let root = Path::new(&ctx.root);
     std::fs::write(root.join("tests/old.rs"), "changed\n").unwrap();
@@ -175,6 +181,9 @@ fn minimal_unscoped_commits_fail_closed_when_git_cannot_read_the_index() {
 #[cfg(target_os = "linux")]
 #[test]
 fn minimal_unscoped_commits_refuse_non_utf8_index_paths() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     use std::os::unix::ffi::OsStringExt;
     let (_scratch, ctx) = repo("minimal-non-utf8");
     let path = std::ffi::OsString::from_vec(vec![b'a', 0xff]);
@@ -246,6 +255,9 @@ fn minimal_accepts_hooks_off_commits() {
 
 #[test]
 fn minimal_ignores_sample_hooks() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let (_scratch, ctx) = repo("minimal-sample-hooks");
     let folder = Path::new(&ctx.root).join(".git/hooks");
     std::fs::create_dir_all(&folder).unwrap();
@@ -367,6 +379,9 @@ fn minimal_refuses_config_hooks_even_with_the_prefix() {
 
 #[test]
 fn config_hook_check_ignores_other_config() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let (_scratch, ctx) = repo("minimal-other-config");
     let root = Path::new(&ctx.root);
     git(root, &["config", "fixture.command", "echo fixture"]);

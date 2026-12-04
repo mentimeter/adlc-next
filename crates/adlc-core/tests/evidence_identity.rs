@@ -1,12 +1,11 @@
 mod support;
 
 use serde_json::Value;
-use std::process::Command;
 
 #[test]
 fn missing_statement_identity_names_git_configuration_not_signal_state() {
     let repo = support::scratch_repo("signals-no-identity");
-    let commit = Command::new("git")
+    let commit = adlc_conformance::test_env::git()
         .args([
             "-c",
             "user.name=Fixture",
@@ -24,7 +23,7 @@ fn missing_statement_identity_names_git_configuration_not_signal_state() {
         .unwrap();
     assert!(commit.status.success());
     assert!(
-        Command::new("git")
+        adlc_conformance::test_env::git()
             .args(["config", "user.useConfigOnly", "true"])
             .current_dir(&repo)
             .status()
@@ -32,7 +31,7 @@ fn missing_statement_identity_names_git_configuration_not_signal_state() {
             .success()
     );
     for key in ["user.name", "user.email"] {
-        let _ = Command::new("git")
+        let _ = adlc_conformance::test_env::git()
             .args(["config", "--local", "--unset-all", key])
             .current_dir(&repo)
             .output()
@@ -56,7 +55,7 @@ fn missing_statement_identity_names_git_configuration_not_signal_state() {
             "Synthetic home fixture",
         ],
     ] {
-        let output = Command::new("git")
+        let output = adlc_conformance::test_env::git()
             .args(args)
             .current_dir(&repo)
             .output()

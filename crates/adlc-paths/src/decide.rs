@@ -1407,6 +1407,7 @@ fn signing_denial(denial: shell::SigningDenial, harness: &str) -> Decision {
     match denial {
         shell::SigningDenial::Eval => eval_denial(EVAL_VARIABLE_NEXT),
         shell::SigningDenial::Grant => grant_denial(),
+        shell::SigningDenial::LaunchPath => launch_path_denial(),
         shell::SigningDenial::GrantVerb => deny("Granting a run is reserved for the person.".into(), "Ask the owner to run adlc-next grant in their terminal.".into()),
         shell::SigningDenial::ReopenVerb => deny("Reopening a run for a feedback round is reserved for the person.".into(), "Show the person the items from adlc-next feedback, and ask them to run adlc-next reopen with the ids to address in their terminal.".into()),
         shell::SigningDenial::RemoteAnswerVerb => deny("Answering an owner question from another machine is reserved for the person.".into(), "Show the owner the open question and the commands in answerElsewhere, and ask them to run one in their own terminal. Then call next.".into()),
@@ -2811,8 +2812,9 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
     None
 }
 
-/// The note on new data files in a `test-first` denial for a write outside the test globs.
-pub const TEST_FIRST_DATA_NEXT: &str = "A data file outside the test globs, such as a vector file, waits for build. A test that names its new data fails at test-first while the data is missing, so write the test now and the data at build.";
+/// The note in a `test-first` denial for a write outside the test globs: a file that a test
+/// needs, such as new data or a schema, lands at `build`.
+pub const TEST_FIRST_DATA_NEXT: &str = "A data file outside the test globs, such as a vector file, waits for build. So does a schema, a protected file or other code that a test needs. A test that names the missing piece fails at test-first, so write the test now and that file at build.";
 
 /// The denial for a write into git's own folder that no frozen path covers. Such a path is
 /// outside every step's write list, even when a write-list pattern would match it.
@@ -3085,6 +3087,13 @@ fn grant_denial() -> Decision {
     )
 }
 
+fn launch_path_denial() -> Decision {
+    deny(
+        "ADLC_NEXT_REPOS, ADLC_NEXT_SETTINGS and ADLC_NEXT_GH are set only by the process that starts the core.".into(),
+        "Run the command without these variables; ask the person who starts the harness to set them.".into(),
+    )
+}
+
 fn eval_denial(next: &str) -> Decision {
     deny(
         "Eval mode is set only by the process that starts the core.".into(),
@@ -3169,6 +3178,12 @@ pub fn eval_boundary_at(
     }
     if commands.iter().any(|s| shell::names_grant_variable(s)) {
         return Some(grant_denial());
+    }
+    if commands
+        .iter()
+        .any(|s| shell::names_launch_path_variable(s))
+    {
+        return Some(launch_path_denial());
     }
     if folders.is_empty() {
         return None;
