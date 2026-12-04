@@ -420,7 +420,7 @@ fn run_inner(
 
 /// The longest time of a finished mutant that ran `command` in this result. Carried mutants
 /// ran under another result, so they do not count. `None` without such a mutant.
-fn expected(mutants: &[Mutant], command: Option<&str>) -> Option<Duration> {
+pub fn expected(mutants: &[Mutant], command: Option<&str>) -> Option<Duration> {
     let command = command?;
     mutants
         .iter()

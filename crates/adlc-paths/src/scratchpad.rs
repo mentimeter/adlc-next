@@ -27,7 +27,7 @@ pub fn folder(root: &str, raw: &str) -> Option<PathBuf> {
         return None;
     }
     let real = real_place(path)?;
-    if real.parent().is_none() || has_git_part(&real) {
+    if real.parent().is_none() || has_git_part(&real) || has_mutant_workers_part(&real) {
         return None;
     }
     for root in [Some(PathBuf::from(root)), std::fs::canonicalize(root).ok()]
@@ -73,7 +73,7 @@ pub fn allows(
         return false;
     };
     let inside = real.starts_with(&folder) && (real != folder || directory);
-    inside && !has_git_part(&real) && !hard_linked(&real)
+    inside && !has_git_part(&real) && !has_mutant_workers_part(&real) && !hard_linked(&real)
 }
 
 /// The place on disk that `path` names: the real place of its longest existing
@@ -105,6 +105,20 @@ fn real_place(path: &Path) -> Option<PathBuf> {
 }
 
 /// Whether a part of `path` names a git folder, such as `.git` or `repo.git`.
+/// The start of the name of the folder that holds a run's mutant worker copies (contract,
+/// "Mutation: parallel workers"). An agent never writes there, so the scratchpad rule never
+/// allows a path with such a part.
+pub const MUTANT_WORKERS_PREFIX: &str = "adlc-next-mutants-";
+
+fn has_mutant_workers_part(path: &Path) -> bool {
+    path.components().any(|component| {
+        component
+            .as_os_str()
+            .to_str()
+            .is_none_or(|part| part.to_ascii_lowercase().starts_with(MUTANT_WORKERS_PREFIX))
+    })
+}
+
 fn has_git_part(path: &Path) -> bool {
     path.components().any(|component| {
         component.as_os_str().to_str().is_none_or(|part| {

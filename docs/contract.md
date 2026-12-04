@@ -3283,9 +3283,97 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
   folder.
 - `mutation.stopAt`, with `prefix`, `suffix`, `passed` and `alone`. `alone` contains `{test}` once, as its own word.
 - `mutation.addedTestNames`,
-- `mutation.addedTestForbiddenDirs`.
+- `mutation.addedTestForbiddenDirs`,
+- `mutation.parallel`, an object that allows workers. Its optional `shared` holds `dir`, `nextTo` and `ownDirs`, each
+  a plain name or a list of plain names. See "Mutation: parallel workers".
 
 The manifest loader refuses unknown or malformed keys. The mutation code holds no language-specific form.
+
+#### Mutation: parallel workers
+
+A worker is a copy of the tree in which the core runs mutants, so that several mutants run at the same time. Workers
+change only the speed of the step. A worker decides an outcome only when the sequential loop would decide the same.
+
+Workers run only when all of these hold:
+
+- The repository setting `mutation.workers` in `.adlc/config.json` at the run base is an integer from 2 to 8. Absent
+  means 1, and 1 turns workers off. Any other value refuses the step, and the next action names the allowed values. A
+  change to the file during the run does not change the setting.
+- The pack that owns the mutant's file has `mutation.parallel`. The TypeScript pack has it; the Rust pack does not.
+- The mutant is `pending` and has no recheck plan and no covering tests.
+- At least two such mutants are pending, the machine has at least two cores, and it supports symbolic links.
+
+The core uses the smallest of the setting, the number of such mutants and the number of cores.
+
+Each worker gets its own copy:
+
+- The copies are in the system temporary folder, because the run's state is in the Git folder and some test runners
+  ignore every file under a `.git` folder.
+- The run's parent folder there is `adlc-next-mutants-` and 16 hexadecimal characters from the run's mutation state
+  folder. Only the owner can enter it. The core refuses, and never reuses, a parent that is a link, that another user
+  owns or that others can enter. Then no worker runs.
+- Each call makes a new folder with a random name in that parent, as `mkdtemp` does. Before it makes the folder, the
+  core records its path in the run's `workers.json` in the mutation state folder.
+- The guard denies agent writes there. The folder is outside the repository, and the scratchpad rule never allows a
+  path with a part that starts with `adlc-next-mutants-` (see "Agent notes").
+- A copy holds the tracked and untracked files that Git lists, not the ignored ones. A tracked link is copied as a
+  link only when its target stays inside the tree. When a listed link has an absolute target or one that climbs above
+  the tree, no worker runs, so a copy never holds a link into the builder's tree.
+- Each installed folder that `mutation.parallel.shared` names becomes a folder of symbolic links to the shared entries.
+  The core looks for `dir` at the top of the tree and next to each listed `nextTo` file. Each entry in `ownDirs` is an
+  empty folder of the worker's own, because test runners write caches there. The TypeScript pack names `node_modules`
+  next to `package.json`, with the cache folders `.cache`, `.vite` and `.vitest`.
+- Each worker writes its mutants in its copy, with its own restore journal (see "Mutation: restoring the source"). The
+  core never writes a mutant into the builder's tree on this path.
+
+Before its first mutant with a test command, a worker runs that command once on its unmutated copy. When the command
+does not exit 0, the worker runs it again while no other worker runs a test. When it fails again, the worker stops and
+decides nothing. Its mutant stays `pending`.
+
+After that run and after each mutant, the core compares the copy with the copy as it was made: each file's bytes and
+mode, each link's target and each folder. The contents of the worker's own cache folders do not count. Any difference
+means that a command changed the copy. Then the worker keeps no outcome for that mutant and runs no more mutants.
+
+A worker runs each mutant as the sequential loop does: the same command, the same per-mutant limit, the same stop at the
+first failed test and the same `syntaxCheck`. It keeps only a `killed`, `survived` or `unviable` outcome. Anything else
+stays `pending`: a `timeout`, which the load of the other workers can cause, a cut, an error and a crash.
+
+The load of the other workers can make a test fail, but it cannot make a failing test pass. So a worker keeps a
+`survived` outcome as it is. A `killed` or `unviable` outcome counts only when the worker runs the mutant again while no
+other worker runs a test, and that run gives the same outcome. The mutant then records that second run. Otherwise the
+mutant stays `pending`. After the
+workers, the sequential loop runs every mutant that is still `pending`, as usual.
+
+The time rules of "Mutation: deadline" hold for each start. No mutant starts when no time is left. After a mutant
+finished in the call, none starts when the time left is shorter than the longest finished time of a mutant with its test
+command. Up to one mutant per worker can start before any mutant finished. The sequential loop after the workers keeps
+this rule too.
+
+The core compares the names and modified times of the shared folders' entries before and after the workers. A
+change means that a test could have written into the shared folder and changed the verdict of another worker. Then the
+core keeps none of the workers' outcomes, and the sequential loop runs those mutants again.
+
+This check sees only the entries of each shared folder and of its scope folders. It does not see a write deeper inside
+an installed package. Such a write cannot add a kill, because each kill counts only after a run with no other worker
+running a test. The sequential path has the same exposure to a test that writes into its installed packages.
+
+The core removes the copies after the workers stop, and at the start of each mutation call. It removes the folder
+that `workers.json` records and each folder in the run's parent folder, and never follows a link. So a cut or killed
+call leaves a mutant in no file after the next call starts. A copy is never in the builder's tree.
+
+The tests in [`parallel_tests.rs`](../crates/adlc-packs/src/mutation/parallel_tests.rs) pin these rules:
+`workers_decide_the_same_verdicts_as_the_sequential_loop_and_never_write_the_builders_tree`,
+`a_cut_batch_leaves_no_mutated_file_and_the_next_call_finishes_with_the_same_verdicts`,
+`a_crashed_worker_leaves_its_mutant_to_the_others_and_the_sequential_loop`,
+`a_copy_that_does_not_pass_unmutated_decides_nothing`,
+`a_test_that_changes_its_worker_copy_voids_that_verdict`,
+`a_parent_folder_that_others_can_enter_is_refused_not_reused` and
+`a_write_into_the_shared_modules_folder_discards_the_workers_verdicts`,
+`a_kill_under_load_counts_only_when_it_fails_again_alone` and
+`a_tracked_link_that_leaves_the_tree_keeps_every_mutant_on_the_sequential_path`.
+`mutation_workers_come_from_the_config_at_the_run_base` in [`config.rs`](../crates/adlc-packs/tests/config.rs) and the
+`tool-before.mutant-worker-copy-*` vectors in
+[`tool-before.jsonl`](../conformance/vectors/path-rules/tool-before.jsonl) pin the setting and the guard.
 
 #### Mutation: files that are not mutated
 
@@ -11458,6 +11546,7 @@ real place on disk must also be inside the folder. These writes keep the denial 
   repository's rules;
 - a broken link, or an existing file with more than one hard link;
 - a part named `.git` or ending in `.git`;
+- a part that starts with `adlc-next-mutants-`, the name of the mutant worker copies (see "Mutation: parallel workers");
 - a link or hard link made in the folder, and a removal or move of a path in it;
 - any write during the test config repair, as for `harnessOwned`.
 

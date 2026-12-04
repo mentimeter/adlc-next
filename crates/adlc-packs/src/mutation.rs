@@ -114,6 +114,12 @@ pub(crate) mod carry;
 pub(crate) mod coverage;
 pub(crate) mod incremental;
 pub mod lint_worker;
+pub(crate) mod parallel;
+
+/// The `mutation.workers` setting of the repository config at the run base `base`.
+pub fn workers_at_base(top: &Path, base: &str) -> Result<usize, PackError> {
+    parallel::workers_at_base(top, base)
+}
 pub(crate) mod related;
 pub(crate) mod test_report;
 
@@ -2006,6 +2012,10 @@ fn mutation_check(
     }
     // Recover before comparing snapshots: an interrupted mutant is not an agent edit.
     adlc_mutator::recover(ctx.top, &state).map_err(engine_error)?;
+    // Worker copies are outside the builder's tree. An interrupted call can leave one, with
+    // a mutant in it, and no later call reads it.
+    parallel::clean(&state)
+        .map_err(|e| error(format!("Cannot remove the mutant worker copies: {e}.")))?;
     let built = changes::load_built(ctx.run_dir)?;
     let before = changes::snapshot(ctx.top, ctx.run_dir)?;
     let notes = format!(".adlc/changes/{}/mutation.json", ctx.run);
@@ -2412,6 +2422,36 @@ fn mutation_check(
             .iter()
             .filter(|m| m.command.is_some())
             .count();
+        let workers = parallel::workers_at_base(ctx.top, &base)?;
+        let sequential = rechecks
+            .keys()
+            .chain(subsets.keys())
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        let decided = if workers > 1 {
+            let paths = parallel::source_paths(ctx.top).unwrap_or_default();
+            parallel::run(
+                &parallel::Batch {
+                    top: ctx.top,
+                    state: &state,
+                    logs: &ctx.run_dir.join("output/mutation"),
+                    command: &command,
+                    related: &prepared.related,
+                    passed_tests: &passed_tests,
+                    packs,
+                    deadline: ctx.deadline,
+                    timeout: timeout(baseline),
+                    workers,
+                    paths: &paths,
+                    sequential: &sequential,
+                    #[cfg(test)]
+                    crash: None,
+                },
+                &mut generated.mutants,
+            )?
+        } else {
+            0
+        };
         let mut runner = CommandRunner {
             top: ctx.top,
             command: &command,
@@ -2432,15 +2472,22 @@ fn mutation_check(
             decided_by: None,
             stopped_at: None,
         };
-        let ran = adlc_mutator::run(
-            ctx.top,
-            &state,
-            &mut generated.mutants,
-            ctx.deadline,
-            timeout(baseline),
-            &mut runner,
-        )
-        .map_err(|error| runner.into_pack_error(error));
+        // After the workers decided mutants, the sequential loop starts only a mutant that
+        // the time left can finish, as within one loop.
+        let ran =
+            if decided == 0 || parallel::time_for_next(&generated.mutants, &runner, ctx.deadline) {
+                adlc_mutator::run(
+                    ctx.top,
+                    &state,
+                    &mut generated.mutants,
+                    ctx.deadline,
+                    timeout(baseline),
+                    &mut runner,
+                )
+                .map_err(|error| runner.into_pack_error(error))
+            } else {
+                Ok(())
+            };
         attempted = generated
             .mutants
             .iter()
@@ -2631,3 +2678,6 @@ mod explained_tests;
 
 #[cfg(all(test, unix))]
 mod coverage_tests;
+
+#[cfg(all(test, unix))]
+mod parallel_tests;
