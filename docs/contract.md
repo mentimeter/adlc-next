@@ -2683,18 +2683,58 @@ A reported test failure proves that the mutant compiled. The core accepts:
 
 - libtest's failed-test count above zero,
 - Node's TAP or spec assertion diagnostic within a failing test record,
-- a complete vitest summary.
+- a complete vitest report,
+- a complete Jest report.
 
 A complete vitest report meets all of these:
 
-- Exactly one `RUN  v` banner is its first non-empty captured line.
+- It has exactly one `RUN  v` banner.
+- Each non-empty line before the banner is a harmless preamble line (see below).
 - Its `Tests` failed count is above zero.
 - That count matches the `Failed Tests` count and the number of `FAIL` test headers.
-- Each failed test shows an `AssertionError`. Grouped headers may share that diagnostic.
+- Each failed test shows an accepted diagnostic. Grouped headers may share one diagnostic.
 - It has no `Failed Suites`, no `Errors`, no failed `Type Errors` and no load, syntax or transform diagnostics.
 
+A complete Jest report meets all of these:
+
+- Its summary has exactly one line each of `Test Suites:`, `Tests:`, `Snapshots:`, `Time:` and `Ran all test suites`,
+  in that order.
+- The `Test Suites:` and `Tests:` lines each start with a failed count above zero.
+- The `Tests:` failed count matches the number of `  ● ` test headers under `FAIL` file lines before the summary.
+- Each failed test shows an accepted diagnostic as its first non-empty line.
+- It has no `Test suite failed to run`, no load, syntax, transform or TypeScript compile diagnostics, no rejected
+  `.resolves` and no `.not.toThrow()`.
+
+An accepted diagnostic is one of these:
+
+- An assertion: vitest's `AssertionError:`, or Jest's `expect(` matcher message or `AssertionError`. A vitest
+  `.resolves` that saw a rejected promise and a `.not.toThrow()` that saw an error do not count.
+- A thrown `TypeError:`, `ReferenceError:`, `RangeError:` or `TestingLibraryElementError:`, with a stack frame in the
+  failed test's own file. That frame shows that the error came from code that ran from the test body.
+
+A load failure is not a failed test. A file that does not parse fails its suite to load, and vitest reports it under
+`Failed Suites`, Jest under `Test suite failed to run`. An import inside a test body that fails shows a load or syntax
+diagnostic, or in Jest with ts-jest, no diagnostic at all. So a mutant that breaks syntax never gives a complete report.
+A test can still catch a load failure and then fail. That test proves no more with a thrown error than with an
+assertion, so the core treats both the same.
+
+A harmless preamble line is one of these, and holds none of `RUN`, `FAIL`, `PASS`, `Test`, `Failed`, `Error`, `✓`,
+`×`, `❯`, `●` and `⎯`:
+
+- an npm or pnpm script line, which starts with `> `,
+- a yarn 1 line, which is `yarn run v` and a version or starts with `$ `,
+- a Node warning, `(node:<pid>) ` and text with `Warning: `, and the hint after it, which starts with
+  ``(Use `node --trace-``.
+
+So a test command that is a package script, or that prints a Node deprecation warning, gives a complete report.
+
 The core ignores colour codes. A failed-test count alone does not prove that the file loaded. A vitest import or
-transform failure falls back to `syntaxCheck`. This includes a dynamic import reported as a failed test.
+transform failure falls back to `syntaxCheck`. This includes a dynamic import reported as a failed test. Jest prints a
+second copy of each failed test under `Summary of all failing tests` when many files ran. That doubles the headers, so
+such a report falls back to `syntaxCheck`.
+
+The [`kill-evidence` vectors](../conformance/vectors/mutator/kill-evidence.jsonl) pin these rules with real vitest
+3.2.4 and Jest 29.7 output and with forged variants.
 
 A TAP `not ok` alone is not enough, because it can be a build or import failure. Mutation test runs keep the last 64 KiB
 of output for this. The core reads only the current command's captured output. Unknown or truncated reports fall back to
@@ -3129,7 +3169,7 @@ the time left when they start. A plan without a passing recheck baseline runs in
 A mutant with a plan runs in two phases:
 
 1. The recheck command runs with `min(per-mutant limit, max(60000, 5 * recheck baselineMs))` milliseconds. Only a
-   complete vitest assertion report whose `FAIL` headers all name the killing file is a kill. The mutant records
+   complete vitest report whose `FAIL` headers all name the killing file is a kill. The mutant records
    `tests: recheck`, the recheck command and the killing file. Its `syntaxCheck` is `not-run`.
 2. Anything else runs the full command, as without a plan, with `min(per-mutant limit, time left)`. This covers a pass,
    a timeout, a load or build error and a failure in another file.
