@@ -1971,7 +1971,7 @@ impl Engine {
             return Err(Refusal::new(
                 "publication-refused",
                 format!(
-                    "The branch `{}` is inside the branch mirror refs/heads/adlc/*, which holds run evidence.",
+                    "The run branch `{}` is inside the branch mirror refs/heads/adlc/*, which holds run evidence.",
                     crate::remote_run::one_line(branch)
                 ),
                 "Rename the branch outside adlc/, for example with `git branch -m <new name>`, then call start again.",
