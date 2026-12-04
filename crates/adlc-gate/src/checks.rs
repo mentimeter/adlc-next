@@ -668,6 +668,12 @@ pub(crate) fn check(
                     "Fix spec.md on the pull request branch, commit it, then retry verify.",
                 )
             })?;
+            // The approved text must show the same in every place (contract §4).
+            findings.extend(
+                adlc_ticket::spec::check_hidden_characters(text)
+                    .into_iter()
+                    .map(|problem| format!("spec.md: {}", problem.message)),
+            );
             // Old existing-work chains did not require this section. Request
             // intent was introduced with it, so those chains must include it.
             if !signals.contains(SignalId::ExistingWork)
