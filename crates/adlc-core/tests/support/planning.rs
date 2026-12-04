@@ -48,22 +48,29 @@ pub fn commit_after_refusal(repo: &Path, reply: &Value) -> bool {
         return false;
     }
     let next = reply["refusal"]["next"].as_str().unwrap();
-    let folder = next
+    // The refusal names the paths once in `git add -- <paths> && git commit … -- <paths>`.
+    let added = next
         .split("git add -- ")
         .nth(1)
         .unwrap()
         .split('`')
         .next()
         .unwrap();
-    commit(repo, folder);
+    let paths: Vec<&str> = added.split(" && ").next().unwrap().split(' ').collect();
+    commit_paths(repo, &paths);
     true
 }
 
 pub fn commit(repo: &Path, folder: &str) {
-    for args in [
-        vec!["add", "--", folder],
-        vec!["commit", "-m", "Plan files", "--", folder],
-    ] {
+    commit_paths(repo, &[folder]);
+}
+
+fn commit_paths(repo: &Path, paths: &[&str]) {
+    let mut add = vec!["add", "--"];
+    add.extend(paths);
+    let mut commit = vec!["commit", "-m", "Plan files", "--"];
+    commit.extend(paths);
+    for args in [add, commit] {
         let output = adlc_conformance::test_env::git()
             .current_dir(repo)
             .args(&args)
