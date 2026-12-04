@@ -130,6 +130,8 @@ struct Word {
     plain: bool,
     /// The word holds an expansion or substitution.
     dollar: bool,
+    /// An expansion or substitution outside quotes, which can become several words.
+    unquoted_dollar: bool,
     /// An unquoted wildcard or brace.
     glob: bool,
     /// The word starts with an unquoted `~`.
@@ -497,6 +499,7 @@ impl Parser {
         Ok(Token::Word(Word {
             text: "<(…)".into(),
             dollar: true,
+            unquoted_dollar: true,
             ..Word::default()
         }))
     }
@@ -575,6 +578,7 @@ impl Parser {
                 }
                 '$' => {
                     self.at += 1;
+                    word.unquoted_dollar = true;
                     self.dollar(&mut word)?;
                 }
                 '*' | '?' | '[' | '{' | '}' => {
@@ -743,6 +747,18 @@ fn test_reads_a_name(program: &Word, args: &[Word], assigned: bool) -> bool {
     if program.dollar || !matches!(program.text.as_str(), "test" | "[") {
         return false;
     }
+    // An expanded word can become `-v` or its operand.
+    let words: Vec<crate::shell::TestWord> = args
+        .iter()
+        .map(|word| crate::shell::TestWord {
+            text: &word.text,
+            literal: word.literal(),
+            splits: word.unquoted_dollar || word.glob || word.tilde,
+        })
+        .collect();
+    if crate::shell::test_expansion_may_read_a_name(&program.text, &words) {
+        return true;
+    }
     args.iter().enumerate().any(|(at, word)| {
         (word.literal()
             && word.text == "-v"
@@ -845,7 +861,7 @@ mod tests {
             "cat \"${f}\" < input.txt",
             "for x in $(ls); do for y in $(ls $x); do wc -l $y; done; done",
             "a=1 b=$(echo x)",
-            "test -f $(pwd)/a && echo yes || echo no",
+            "test -f \"$(pwd)/a\" && echo yes || echo no",
             "printf '%s\\n' $(ls)",
             "[ -n \"$(ls)\" ] && echo some",
             "diff <(ls src) <(ls tests)",
