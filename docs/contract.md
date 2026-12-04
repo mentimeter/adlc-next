@@ -2126,8 +2126,9 @@ does. This section's question `handover-build`:
 - names the untouched targets and tests, says that the run did not freeze or change them and that they are outside the
   change and not frozen, and shows the report;
 - says whether the base test run of the run base failed in the same targets ("The base test run"), or that no base
-  test run is recorded. For failed unit tests only, it says that a passed base test run did not fail in them, and that
-  a failed one cannot tell;
+  test run is recorded;
+- for failed unit tests only, says that a passed base test run did not fail in them, and that a failed one cannot
+  tell, because its record names only integration test targets;
 - recommends `retry`, with the reason that load or setup on this machine can cause such a failure and that a retry
   skips no check. The core asks only after such tests failed again on their rerun alone, when the pack could name
   them ("`build`: a failed test command");
