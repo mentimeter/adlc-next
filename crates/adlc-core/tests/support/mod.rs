@@ -146,27 +146,7 @@ pub fn scratch_repo(label: &str) -> adlc_conformance::fixture::Scratch {
     dir
 }
 
-pub fn init_repo(dir: &std::path::Path) {
-    let status = adlc_conformance::test_env::git()
-        .args(["init", "--quiet", "--initial-branch=master"])
-        .current_dir(dir)
-        .status()
-        .expect("git is needed for these tests");
-    assert!(status.success(), "git init failed in {}", dir.display());
-    for (key, value) in [
-        ("user.name", "Fixture"),
-        ("user.email", "fixture@example.test"),
-        ("commit.gpgsign", "false"),
-        ("core.autocrlf", "false"),
-    ] {
-        let status = adlc_conformance::test_env::git()
-            .args(["config", "--local", key, value])
-            .current_dir(dir)
-            .status()
-            .unwrap();
-        assert!(status.success(), "cannot set {key} in {}", dir.display());
-    }
-}
+pub use adlc_conformance::test_env::init_repo;
 
 /// The same file-existence check without requiring POSIX tools on Windows.
 pub fn file_check(path: &str) -> String {
