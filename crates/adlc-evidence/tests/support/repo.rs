@@ -172,6 +172,14 @@ impl Repo {
             &self.0,
             &["remote", "add", "origin", remote.to_str().unwrap()],
         );
+        // A clone of origin has a local ref of origin's default branch; `start` takes the run
+        // base from it. Here origin is new, so the ref names HEAD, which keeps HEAD as the base.
+        if output(&self.0, &["rev-parse", "--verify", "-q", "HEAD"], b"")
+            .status
+            .success()
+        {
+            git(&self.0, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        }
         remote
     }
 }
@@ -205,7 +213,7 @@ pub fn output(repo: &Path, args: &[&str], input: &[u8]) -> std::process::Output 
     } else {
         repo.join("isolated-keyring")
     };
-    let mut command = Command::new("git");
+    let mut command = adlc_conformance::test_env::git();
     command
         .current_dir(repo)
         .env("HOME", repo)
@@ -251,6 +259,7 @@ pub fn isolated(name: &str) -> bool {
         .env("GIT_CONFIG_GLOBAL", home.0.join("no-global"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env_remove("SSH_AUTH_SOCK")
+        .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")
         .env_remove("GPG_AGENT_INFO");
     let result = run_command(&mut child, &[], command::ISOLATED_TIMEOUT);
     let cleanup = run_command(

@@ -93,6 +93,7 @@ fn draft(top: &Path, run: &str, lookup: &program::Lookup) -> Result<Plan, Box<Re
     let spec = match std::fs::read_to_string(change_dir.join("spec.md")) {
         Ok(text) => {
             let (spec, errors) = spec::parse_partial(&text);
+            problems.extend(spec::check_hidden_characters(&text));
             // Other spec checks on a broken structure only repeat its problems.
             if errors.is_empty() {
                 problems.extend(spec.check(lookup));

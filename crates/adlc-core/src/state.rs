@@ -910,6 +910,52 @@ pub(crate) fn sync_dir(dir: &Path) {
 }
 
 /// Appends one line to `log.jsonl` and syncs it.
+/// The most that a reader of `log.jsonl` loads: the last 16 MiB.
+pub const LOG_READ_LIMIT: u64 = 16 * 1024 * 1024;
+
+/// The end of a run's `log.jsonl`, at most [`LOG_READ_LIMIT`] bytes, from its first whole
+/// line. It opens the file without blocking and reads only a regular file, so a FIFO or a
+/// device cannot hang the reader. A missing file reads as empty.
+pub fn read_log_tail(dir: &Path) -> io::Result<String> {
+    read_tail(&dir.join("log.jsonl"), LOG_READ_LIMIT)
+}
+
+pub(crate) fn read_tail(path: &Path, limit: u64) -> io::Result<String> {
+    use std::io::{Seek, SeekFrom};
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let mut file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(error) => return Err(error),
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file.", path.display()),
+        ));
+    }
+    let start = meta.len().saturating_sub(limit);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(limit).read_to_end(&mut bytes)?;
+    if start > 0 {
+        // The cut may fall inside a line: drop that partial line.
+        let first = bytes
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(bytes.len(), |i| i + 1);
+        bytes.drain(..first);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 pub fn append_log(dir: &Path, entry: &Value) -> io::Result<()> {
     let mut file = OpenOptions::new()
         .create(true)
@@ -1646,5 +1692,40 @@ mod tests {
             serde_json::from_str::<Value>(lines[1]).unwrap()["text"],
             "a\nb"
         );
+    }
+
+    #[test]
+    fn log_tail_reads_whole_lines_from_the_end() {
+        let dir = temp_dir("state-log-tail");
+        let path = dir.join("log.jsonl");
+        std::fs::write(&path, "first line\nsecond line\nthird\n").unwrap();
+        // The cut falls inside `second line`, so that partial line is dropped.
+        assert_eq!(read_tail(&path, 12).unwrap(), "third\n");
+        assert_eq!(
+            read_tail(&path, 1000).unwrap(),
+            "first line\nsecond line\nthird\n"
+        );
+        assert_eq!(read_tail(&dir.join("missing"), 10).unwrap(), "");
+        assert!(read_tail(&dir, 10).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn log_tail_refuses_a_fifo_without_blocking() {
+        let dir = temp_dir("state-log-fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(dir.join("log.jsonl"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let path = dir.to_path_buf();
+        std::thread::spawn(move || {
+            let _ = sender.send(read_log_tail(&path).is_err());
+        });
+        let refused = receiver
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("reading a FIFO log must not block");
+        assert!(refused);
     }
 }

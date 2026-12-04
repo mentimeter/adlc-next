@@ -363,7 +363,7 @@ fn token_lookup_uses_origin_and_api_hosts() {
         ),
     ] {
         if repo.0.join(".git/config").exists() {
-            let _ = std::process::Command::new("git")
+            let _ = adlc_conformance::test_env::git()
                 .current_dir(&repo.0)
                 .args(["remote", "remove", "origin"])
                 .output();
@@ -617,6 +617,7 @@ fn origin_binding_accounts_for_rewrites_push_urls_local_paths_and_git_failures()
             ])
             .env(CHILD, &repo.0)
             .env("GIT_CONFIG_GLOBAL", &config)
+            .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")

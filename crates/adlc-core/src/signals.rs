@@ -871,7 +871,7 @@ pub fn step_at<'a>(dir: &Path, table: &'a StepTable, index: usize) -> Option<&'a
         .and_then(|i| table.steps().get(i))
 }
 pub(crate) fn config(top: &Path) -> Result<Option<String>, io::Error> {
-    match std::fs::read_to_string(top.join(".adlc/config.json")) {
+    match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
         Ok(t) => Ok(Some(t)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
@@ -974,6 +974,15 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
                 "signals-diff",
                 "Cannot choose the run base: this clone is shallow, and it has no local ref of origin's default branch (refs/remotes/origin/HEAD, refs/remotes/origin/main or refs/remotes/origin/master).",
                 UNSHALLOW,
+            ));
+        }
+        adlc_evidence::DefaultBase::Missing if origin_configured(top)? => {
+            // The run base supplies grant keys and approval settings, so HEAD itself must not
+            // stand in for a base that origin holds.
+            return Err(Refusal::new(
+                "signals-diff",
+                "Cannot choose the run base: this clone has a remote named origin, but no local ref of origin's default branch (refs/remotes/origin/HEAD, refs/remotes/origin/main or refs/remotes/origin/master).",
+                "Run `git fetch origin` and `git remote set-head origin --auto`, then call start again. If origin has no branch yet, push a first branch to origin before that.",
             ));
         }
         adlc_evidence::DefaultBase::Missing => return Ok((head.into(), "HEAD".into())),
@@ -2332,6 +2341,36 @@ pub(crate) fn default_branch(
         .map(|branch| (tracking.clone(), format!("refs/heads/{branch}"))))
 }
 
+/// Whether `candidate` is in the history of a tip that origin reported for its branch. A tip
+/// that the clone does not hold cannot show this, so it does not count. When origin reported no
+/// tip, there is nothing to check against.
+pub(crate) fn base_on_origin(
+    top: &Path,
+    candidate: &str,
+    tips: &[String],
+) -> Result<bool, Refusal> {
+    if tips.is_empty() {
+        return Ok(true);
+    }
+    if candidate.is_empty() {
+        return Ok(false);
+    }
+    for tip in tips {
+        if tip == candidate
+            || adlc_evidence::git_output(
+                reader(top)?.args(["merge-base", "--is-ancestor", candidate, tip]),
+                &[],
+            )
+            .map_err(start_read_failure)?
+            .status
+            .success()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Refuses `start` when origin's default branch has a commit that `HEAD`
 /// holds but the local tracking ref does not. The run base would then count
 /// merged commits as part of this change. When the probe did not read origin,
@@ -2369,6 +2408,18 @@ fn fresh_base(
         .status
         .success())
     };
+    if !base_on_origin(top, local, &tips)? {
+        return Err(Refusal::new(
+            "stale-base",
+            format!(
+                "The local ref {tracking} is at {}, and that commit is not in the history of {remote} that origin reported. The run base would then not come from origin.",
+                local.chars().take(12).collect::<String>(),
+            ),
+            format!(
+                "Run `git fetch origin` to reset {tracking} to origin's branch, then call start again."
+            ),
+        ));
+    }
     for tip in &tips {
         if tip == local || local.is_empty() || !ancestor(tip, head)? || ancestor(tip, local)? {
             continue;
@@ -3498,8 +3549,22 @@ mod planted_tests {
         assert!(notice.contains(tracking) && notice.contains("`git fetch origin`"));
         // Origin matches the local ref, or has a commit that HEAD lacks.
         assert_eq!(fresh(Some(vec![old.clone()])).unwrap(), None);
-        assert_eq!(fresh(Some(vec!["1".repeat(40)])).unwrap(), None);
         assert_eq!(fresh(Some(Vec::new())).unwrap(), None);
+        // Origin reports a tip that the clone does not hold: the local ref cannot be shown to
+        // come from origin.
+        assert_eq!(
+            fresh(Some(vec!["1".repeat(40)])).unwrap_err().code,
+            "stale-base"
+        );
+        // The local ref is not in the history of origin's tip.
+        fixture::git(&repo.0, &["update-ref", tracking, &head]);
+        let refusal = fresh(Some(vec![old.clone()])).unwrap_err();
+        assert_eq!(refusal.code, "stale-base");
+        assert!(
+            refusal.message.contains("not in the history"),
+            "{refusal:?}"
+        );
+        fixture::git(&repo.0, &["update-ref", tracking, &old]);
         // Origin has a commit that HEAD holds but the local ref lacks.
         let refusal = fresh(Some(vec![head.clone()])).unwrap_err();
         assert_eq!(refusal.code, "stale-base");
@@ -3663,11 +3728,11 @@ mod planted_tests {
             &repo.0,
             &["remote", "add", "origin", "https://example.invalid/r.git"],
         );
-        // A full clone without the ref keeps HEAD as the base.
-        assert_eq!(
-            run_base(&repo.0, &head).unwrap(),
-            (head.clone(), "HEAD".into())
-        );
+        // A full clone without the ref refuses too: HEAD must not stand in for origin's base.
+        let error = run_base(&repo.0, &head).unwrap_err();
+        assert_eq!(error.code, "signals-diff");
+        assert!(error.message.contains("no local ref"), "{error:?}");
+        assert!(error.next.contains("`git fetch origin`"), "{error:?}");
         std::fs::write(repo.0.join(".git/shallow"), format!("{head}\n")).unwrap();
         let error = run_base(&repo.0, &head).unwrap_err();
         assert!(error.message.contains("this clone is shallow"), "{error:?}");
@@ -3837,6 +3902,30 @@ mod planted_tests {
             run_base(&repo.0, &head).unwrap(),
             (base, "origin/main".into())
         );
+    }
+
+    #[test]
+    fn run_base_accepts_a_shallow_clone_with_origin_and_a_tracking_ref() {
+        let repo = fixture::Repo::new();
+        fixture::git(
+            &repo.0,
+            &["remote", "add", "origin", "https://example.invalid/r.git"],
+        );
+        let base = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
+        fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
+        let head = repo.commit("branch.md", "Branch change\n");
+        std::fs::write(repo.0.join(".git/shallow"), format!("{base}\n")).unwrap();
+        assert_eq!(
+            run_base(&repo.0, &head).unwrap(),
+            (base, "origin/main".into())
+        );
+    }
+
+    #[test]
+    fn run_base_keeps_head_in_a_full_repository_without_origin() {
+        let repo = fixture::Repo::new();
+        let head = repo.commit("branch.md", "Branch change\n");
+        assert_eq!(run_base(&repo.0, &head).unwrap(), (head, "HEAD".into()));
     }
 
     #[test]
@@ -4529,10 +4618,9 @@ mod planted_tests {
 #[cfg(test)]
 mod stack_parent_tests {
     use super::stack_parent;
-    use std::process::Command;
 
     fn git(dir: &std::path::Path, args: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = adlc_conformance::test_env::git()
             .args(args)
             .current_dir(dir)
             .output()

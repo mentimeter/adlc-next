@@ -726,7 +726,7 @@ fn ask(serve: &mut Serve, op: &str, mut fields: Value) -> Value {
 }
 
 fn git(repo: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .current_dir(repo)
         .args(args)
         .output()

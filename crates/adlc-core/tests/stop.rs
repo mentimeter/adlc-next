@@ -48,7 +48,7 @@ fn guarded(engine: &Engine, session: &str, parent: Option<&str>) -> bool {
 }
 
 fn git(path: &Path, args: &[&str]) {
-    let out = std::process::Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .args(args)
         .current_dir(path)
         .output()
@@ -253,7 +253,7 @@ fn certify(path: &Path, run: &str) -> String {
 
 fn git_input(dir: &Path, args: &[&str], input: &str) -> String {
     use std::io::Write;
-    let mut child = std::process::Command::new("git")
+    let mut child = adlc_conformance::test_env::git()
         .args(args)
         .current_dir(dir)
         .stdin(std::process::Stdio::piped())
@@ -475,7 +475,7 @@ fn a_stop_after_certification_keeps_the_branch_at_the_certified_commit() {
 }
 
 fn git_out(dir: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
+    let output = adlc_conformance::test_env::git()
         .args(args)
         .current_dir(dir)
         .output()
@@ -757,7 +757,7 @@ fn stopped_run_cannot_finish_or_answer_and_start_begins_again() {
     );
     // The run-stopped refusal from done above is the proof: these stub steps
     // never issue a certificate, so an empty ref list alone cannot prove it.
-    let refs = std::process::Command::new("git")
+    let refs = adlc_conformance::test_env::git()
         .args(["for-each-ref", "refs/adlc/cert/"])
         .current_dir(&path)
         .output()

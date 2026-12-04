@@ -272,19 +272,18 @@ pub(crate) fn check_unwritten(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(unreadable(&path, error)),
     }
-    let born = crate::git::git_input(top, &["rev-parse", "--verify", "-q", "HEAD^{tree}"], &[])?;
+    let born = read(top, &["rev-parse", "--verify", "-q", "HEAD^{tree}"])?;
     if !born.status.success() {
         return Ok(());
     }
-    let listed = git(top, &["ls-tree", "-z", "HEAD", "--", &path])?;
+    let listed = read_text(top, &["ls-tree", "-z", "HEAD", "--", &path])?;
     if listed.is_empty() {
         return Ok(());
     }
     if written.is_none() || !listed.starts_with("100644 blob ") {
         return Err(forged(run, written));
     }
-    let committed =
-        crate::git::git_input(top, &["cat-file", "blob", &format!("HEAD:{path}")], &[])?;
+    let committed = read(top, &["cat-file", "blob", &format!("HEAD:{path}")])?;
     if !committed.status.success() || !matches(&committed.stdout) {
         return Err(forged(run, written));
     }
@@ -299,14 +298,63 @@ fn write_failed(message: impl Into<String>) -> Refusal {
     )
 }
 
-/// Runs trusted git for a write at `dir`, with `input` on stdin.
+/// Reads with the hardened reader: replace refs, grafts, fsmonitor and clone programs are off,
+/// so a read sees the objects that the certificate covers.
+fn read(top: &Path, args: &[&str]) -> Result<std::process::Output, Refusal> {
+    let mut command = adlc_evidence::git_read_command(top)
+        .map_err(|e| Refusal::new("decision-record-write", e.message, e.next))?;
+    command.args(args);
+    let verb = if args[0] == "-C" { args[2] } else { args[0] };
+    adlc_evidence::git_output(&mut command, &[])
+        .map_err(|e| write_failed(format!("Cannot run git {verb}: {e}.")))
+}
+
+/// Like [`read`], but refuses a failed read and returns the output as text.
+fn read_text(top: &Path, args: &[&str]) -> Result<String, Refusal> {
+    let output = read(top, args)?;
+    if !output.status.success() {
+        return Err(write_failed(format!(
+            "git {} failed: {}",
+            args[0],
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Refuses while the clone holds a replace ref. Git can read a replaced commit's tree in place
+/// of the real one, so the certified commit could carry a tree that no step checked.
+pub(crate) fn refuse_replace_refs(top: &Path) -> Result<(), Refusal> {
+    let listed = read_text(
+        top,
+        &[
+            "for-each-ref",
+            "--count=1",
+            "--format=%(refname)",
+            "refs/replace/",
+        ],
+    )?;
+    let Some(name) = listed.lines().next().filter(|name| !name.is_empty()) else {
+        return Ok(());
+    };
+    Err(Refusal::new(
+        "replace-ref",
+        format!(
+            "The clone holds the replace ref {name}. A replace ref makes git show one commit in place of another, so the core does not certify while one exists."
+        ),
+        format!("Delete it with `git update-ref -d {name}`, then call done again."),
+    ))
+}
+
+/// Runs trusted git for a write at `dir`, with `input` on stdin. Replace refs, grafts,
+/// fsmonitor and clone programs are off.
 fn run_git(
     dir: &Path,
     args: &[&str],
     input: &[u8],
     index: Option<&Path>,
 ) -> Result<Vec<u8>, Refusal> {
-    let mut command = adlc_evidence::git_publish_command(dir)
+    let mut command = adlc_evidence::git_write_command(dir)
         .map_err(|e| Refusal::new("decision-record-write", e.message, e.next))?;
     command.env_remove("GIT_INDEX_FILE");
     if let Some(index) = index {
@@ -417,8 +465,7 @@ fn default_branch(top: &Path) -> Option<String> {
         adlc_evidence::DefaultBase::Found(reference) => reference,
         _ => return None,
     };
-    let output =
-        crate::git::git_input(top, &["rev-parse", "--symbolic-full-name", reference], &[]).ok()?;
+    let output = read(top, &["rev-parse", "--symbolic-full-name", reference]).ok()?;
     let full = line(output.stdout);
     full.strip_prefix("refs/remotes/origin/")
         .map(str::to_string)
@@ -450,10 +497,9 @@ fn check_checkout_copy(
         Err(error) => return Err(unreadable(&record, error)),
     }
     let checkout = checkout.to_string_lossy();
-    let staged = crate::git::git_input(
+    let staged = read(
         top,
         &["-C", &checkout, "cat-file", "blob", &format!(":{record}")],
-        &[],
     )?;
     if staged.status.success() && dirty(&staged.stdout) {
         return Err(forged(run, written));
@@ -517,7 +563,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
     let bytes = bytes(st);
     let sha256 = adlc_evidence::sha256(&bytes);
     let reference = format!("refs/heads/{branch}");
-    let tip = crate::git::git_input(
+    let tip = read(
         top,
         &[
             "rev-parse",
@@ -525,7 +571,6 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
             "-q",
             &format!("{reference}^{{commit}}"),
         ],
-        &[],
     )?;
     if !tip.status.success() {
         return Err(write_failed(format!(
@@ -542,7 +587,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
             "Run the work on its own branch to keep the decision record in a commit.",
         ));
     }
-    let held = crate::git::git_input(top, &["cat-file", "blob", &format!("{tip}:{record}")], &[])?;
+    let held = read(top, &["cat-file", "blob", &format!("{tip}:{record}")])?;
     if held.status.success() && held.stdout == bytes {
         st.decision_record = Some(Written {
             commit: tip,
@@ -551,7 +596,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
         return Ok(None);
     }
     let before = if held.status.success() {
-        let blob = crate::git::git_input(top, &["rev-parse", &format!("{tip}:{record}")], &[])?;
+        let blob = read(top, &["rev-parse", &format!("{tip}:{record}")])?;
         Some((line(blob.stdout), held.stdout.clone()))
     } else {
         None
@@ -569,6 +614,11 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
     }
     let sign = crate::git::git_input(top, &["config", "--bool", "commit.gpgSign"], &[])
         .is_ok_and(|output| line(output.stdout) == "true");
+    if sign {
+        // A signed write runs the signing program, so refuse one named by clone config.
+        adlc_evidence::signing_programs(top)
+            .map_err(|e| Refusal::new("decision-record-write", e.message, e.next))?;
+    }
     let blob = line(run_git(
         top,
         &["hash-object", "-w", "--no-filters", "--stdin"],
@@ -622,6 +672,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
             refusal
         }
     })?);
+    verify_record_commit(top, &tip, &commit, &record)?;
     if let Some(checkout) = &checkout {
         place(checkout, &st.run, &bytes)?;
     }
@@ -653,6 +704,31 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
         before,
         previous,
     }))
+}
+
+/// Refuses a record commit that is not the tip plus the record. The hardened reader checks the
+/// parent and the changed paths before the branch moves.
+fn verify_record_commit(top: &Path, tip: &str, commit: &str, record: &str) -> Result<(), Refusal> {
+    let parents = read_text(top, &["rev-parse", &format!("{commit}^@")])?;
+    let changed = read_text(
+        top,
+        &[
+            "diff-tree",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            "-r",
+            tip,
+            commit,
+        ],
+    )?;
+    let changed: Vec<&str> = changed.split('\0').filter(|p| !p.is_empty()).collect();
+    if parents.trim() != tip || changed != [record] {
+        return Err(write_failed(format!(
+            "The record commit {commit} does not hold exactly the tip {tip} plus {record}."
+        )));
+    }
+    Ok(())
 }
 
 /// Takes back a record commit that nothing else has used yet: the branch returns to the old
@@ -709,7 +785,7 @@ fn folder_on_branch(top: &Path, st: &RunState) -> bool {
         return true;
     };
     let folder = format!(".adlc/changes/{}/", st.run);
-    match crate::git::git_input(
+    match read(
         top,
         &[
             "ls-tree",
@@ -718,7 +794,6 @@ fn folder_on_branch(top: &Path, st: &RunState) -> bool {
             "--",
             &folder,
         ],
-        &[],
     ) {
         Ok(output) if output.status.success() => !output.stdout.is_empty(),
         _ => true,
@@ -754,7 +829,7 @@ fn certified_commits(top: &Path, run: &str) -> Result<Vec<String>, String> {
 /// statements, it cannot tell, so the stop makes no commit either.
 pub fn certified_reason(top: &Path, st: &RunState) -> Option<String> {
     let branch = st.branch.as_deref()?;
-    let tip = crate::git::git_input(
+    let tip = read(
         top,
         &[
             "rev-parse",
@@ -762,7 +837,6 @@ pub fn certified_reason(top: &Path, st: &RunState) -> Option<String> {
             "-q",
             &format!("refs/heads/{branch}^{{commit}}"),
         ],
-        &[],
     )
     .ok()
     .filter(|output| output.status.success())
@@ -846,6 +920,7 @@ pub(crate) fn after_stop(repo: &crate::git::Repo, st: &mut RunState) {
 mod tests {
     use super::*;
     use crate::state::{Answer, Question};
+    use crate::testutil::git;
 
     fn state() -> RunState {
         let mut st: RunState = serde_json::from_value(json!({
@@ -1239,6 +1314,67 @@ mod tests {
 
         // The written copy passes the agent-write check.
         check_unwritten(top, "T-1", Some(&written)).unwrap();
+    }
+
+    #[test]
+    fn a_replace_ref_does_not_change_the_tree_of_the_record_commit() {
+        let repo = crate::testutil::temp_repo("decision-record-replace");
+        let top: &Path = &repo;
+        std::fs::write(top.join("checked.txt"), "checked\n").unwrap();
+        git_in(top, &["add", "checked.txt"]);
+        git_in(top, &["commit", "-q", "-m", "Checked"]);
+        let good = head(top);
+        // Another commit with a tree that no step checked.
+        std::fs::write(top.join("checked.txt"), "unchecked\n").unwrap();
+        git_in(top, &["commit", "-q", "-am", "Unchecked"]);
+        let other = head(top);
+        git_in(top, &["reset", "-q", "--hard", &good]);
+        git_in(top, &["replace", &good, &other]);
+
+        let refusal = refuse_replace_refs(top).unwrap_err();
+        assert_eq!(refusal.code, "replace-ref");
+        assert!(refusal.message.contains("refs/replace/"), "{refusal:?}");
+
+        let mut st = written_state();
+        let commit = write(top, &mut st).unwrap().expect("a new commit").commit;
+        let changed = git(
+            top,
+            &[
+                "--no-replace-objects",
+                "diff",
+                "--name-only",
+                &good,
+                &commit,
+            ],
+        )
+        .unwrap();
+        assert_eq!(changed.trim(), path("T-1"));
+        let parent = git(
+            top,
+            &["--no-replace-objects", "rev-parse", &format!("{commit}^")],
+        )
+        .unwrap();
+        assert_eq!(parent.trim(), good);
+
+        git_in(top, &["replace", "-d", &good]);
+        refuse_replace_refs(top).unwrap();
+    }
+
+    #[test]
+    fn a_signed_record_commit_refuses_a_clone_signing_program() {
+        let repo = crate::testutil::temp_repo("decision-record-signing-program");
+        let top: &Path = &repo;
+        git_in(top, &["commit", "-q", "--allow-empty", "-m", "Base"]);
+        let base = head(top);
+        let planted = top.join("planted-signer");
+        git_in(top, &["config", "commit.gpgSign", "true"]);
+        git_in(top, &["config", "gpg.program", &planted.to_string_lossy()]);
+        let mut st = written_state();
+        let refusal = write(top, &mut st).unwrap_err();
+        assert_eq!(refusal.code, "decision-record-write");
+        assert!(refusal.message.contains("gpg.program"), "{refusal:?}");
+        assert_eq!(head(top), base);
+        assert!(st.decision_record.is_none());
     }
 
     #[test]

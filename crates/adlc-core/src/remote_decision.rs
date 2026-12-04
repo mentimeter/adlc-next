@@ -620,8 +620,25 @@ fn apply(
     if let Err((why, reason)) = checked {
         return refused(why, reason);
     }
+    // The owner read the plan on the run base of that time. A rebase moves the base, so an
+    // approval signed before the last move does not cover the plan on the newer base.
+    if decision.action == Action::Approve && signed_before_rebase(&st, &decision.issued) {
+        return refused(
+            Refused::Plan,
+            "The owner signed this approval before the run moved onto a newer base. Sign a new approval for the plan on that base.".into(),
+        );
+    }
     match decision.action {
         Action::Approve => {
+            // A delegation is for the key that signs this run's statements, or for none.
+            if let Some(key) = &decision.signer
+                && crate::run_signer::public_key(repo, run).as_ref() != Some(key)
+            {
+                return refused(
+                    Refused::Signer,
+                    "The decision delegates a signer key that is not this run's signer key, so nothing was signed. Ask the owner to sign a new approval with adlc-next approve --remote after the agent calls next.".into(),
+                );
+            }
             let record = record(id, bytes, signature)?;
             let record = serde_json::to_vec(&record).expect("remote record");
             struct Accept;
@@ -780,14 +797,36 @@ fn apply(
     }
 }
 
+/// Whether a decision `issued` at that time was signed before the run's last rebase. An
+/// unreadable time counts as before.
+fn signed_before_rebase(st: &RunState, issued: &str) -> bool {
+    let Some(rebase) = st.rebases.last() else {
+        return false;
+    };
+    remote::seconds(issued).is_none_or(|seconds| seconds.saturating_mul(1000) < rebase.at)
+}
+
+/// Whether a branch name holds only letters, digits, `.`, `_`, `-` and `/`, and does not start
+/// with `-`. Such a name means the same in every shell, without quotes.
+fn plain_branch(branch: &str) -> bool {
+    !branch.is_empty()
+        && !branch.starts_with('-')
+        && branch
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
+}
+
 /// The `approveElsewhere` field of a CLI plan-approval packet: the exact commands that
 /// the owner runs on their own machine. The core first pushes the run branch to the plan
-/// commit, fast-forward only, so the owner can read the plan. `None` without origin.
+/// commit, fast-forward only, so the owner can read the plan. `None` without origin, and for
+/// a branch name outside the plain set of [`plain_branch`].
 pub(crate) fn approve_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
     if !crate::publication::has_origin(repo).unwrap_or(false) {
         return None;
     }
-    let branch = st.branch.as_deref()?;
+    // The owner pastes the command into a shell, so the branch name must not hold any
+    // character that a shell reads as syntax.
+    let branch = st.branch.as_deref().filter(|branch| plain_branch(branch))?;
     let run = &st.run;
     let pushed = crate::statements::head(repo)
         .and_then(|head| crate::publication::publish_plan(repo, st, &head));
@@ -802,7 +841,22 @@ pub(crate) fn approve_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
             error.message
         ));
     }
-    Some(json!({"approve": approve, "stop": stop, "branchPushed": pushed.is_ok(), "text": text}))
+    let mut elsewhere =
+        json!({"approve": approve, "stop": stop, "branchPushed": pushed.is_ok(), "text": text});
+    // A run with a run key publishes its public half, so the owner's approval can
+    // delegate the run's signer (contract §9.3, "Delegated run signers").
+    match crate::run_signer::offer(repo, st) {
+        Some(Ok(key)) => {
+            text.push_str(" The owner's approval also names this run's signer key, so that the gate can certify the run's statements.");
+            elsewhere["signer"] = json!(key);
+        }
+        Some(Err(reason)) => text.push_str(&format!(
+            " The core could not publish the run's signer key, so the owner's approval cannot delegate the run's signer: {reason}"
+        )),
+        None => {}
+    }
+    elsewhere["text"] = json!(text);
+    Some(elsewhere)
 }
 
 /// How the agent passes an owner question to another session. The message tools refuse a
@@ -905,8 +959,8 @@ fn usage(message: impl Into<String>, next: impl Into<String>) -> Refusal {
 }
 
 /// Shows agent-written text safely: control, zero-width and bidirectional characters
-/// become escapes. Line breaks stay.
-fn escaped(text: &str) -> String {
+/// become escapes. Line breaks stay. Every terminal approval and waiver prompt uses it.
+pub(crate) fn escaped(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -1204,6 +1258,8 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         plan: None,
         checks: None,
         signals: None,
+        signer: None,
+        signer_expires: None,
         commit: None,
         round: None,
         items: None,
@@ -1307,6 +1363,19 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
             decision.plan = Some(plan);
             decision.checks = Some(checks);
             decision.signals = Some(signals);
+            // The run's signer key, when origin's default branch allows delegated signers
+            // and the run published one. The expiry is set when the owner signs.
+            let delegates = adlc_gate::policy::BasePolicy::read(top, default_tip, None)
+                .is_ok_and(|policy| policy.delegated_signers);
+            let mut shown = shown;
+            if delegates
+                && let Some(key) = adlc_evidence::fetch_origin_signer(top, run).map_err(evidence)?
+            {
+                shown.push_str(&format!(
+                    "\n\nRun signer key: {key}\nThis approval also delegates the run's signer. The gate lets this key certify statements of this run for seven days. The key is on the agent's machine: it proves no person, and whoever holds it can sign statements of this run. A person's decision under this key counts only with your signed remote decision."
+                ));
+                decision.signer = Some(key);
+            }
             escaped(&shown)
         }
         Action::Stop => format!(
@@ -1458,6 +1527,11 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         LIFETIME_SECONDS
     };
     decision.expires = adlc_evidence::timestamp_at(now + lifetime);
+    if decision.signer.is_some() {
+        decision.signer_expires = Some(adlc_evidence::timestamp_at(
+            now + remote::MAX_LIFETIME_SECONDS,
+        ));
+    }
     let random = crate::forward::random().map_err(|_| {
         usage(
             "Cannot read random bytes for the decision's nonce.",
@@ -1546,7 +1620,54 @@ pub(crate) fn doctor_line(top: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Generations, current_generation, escaped, generations, only_remote, prune};
+    use super::{
+        Generations, current_generation, escaped, generations, only_remote, plain_branch, prune,
+        signed_before_rebase,
+    };
+
+    #[test]
+    fn an_approval_signed_before_the_last_rebase_is_void() {
+        let mut st: crate::state::RunState = serde_json::from_value(serde_json::json!({
+            "run": "T-1", "request": "Synthetic request", "session": "s", "open": 0,
+            "status": "open", "waiting_for": "owner", "questions": [], "answers": [], "flail": {},
+        }))
+        .unwrap();
+        let issued = "2026-01-01T00:00:10Z";
+        let at = adlc_signals::remote::seconds(issued).unwrap() * 1000;
+        assert!(!signed_before_rebase(&st, issued));
+        st.rebases.push(crate::state::Rebase {
+            from: "a".repeat(40),
+            to: "b".repeat(40),
+            step: "plan-approval".into(),
+            at: at + 1,
+        });
+        assert!(signed_before_rebase(&st, issued));
+        assert!(signed_before_rebase(&st, "not a time"));
+        st.rebases.last_mut().unwrap().at = at;
+        assert!(!signed_before_rebase(&st, issued));
+    }
+
+    #[test]
+    fn only_a_plain_branch_name_goes_into_a_command_to_paste() {
+        for branch in ["feature/add-note", "fix_1.2", "a-b"] {
+            assert!(plain_branch(branch), "{branch}");
+        }
+        for branch in [
+            "",
+            "-x",
+            "a;touch x",
+            "$(touch x)",
+            "a`b`",
+            "a'b",
+            "a\"b",
+            "a&b",
+            "a|b",
+            "a>b",
+            "caf\u{e9}",
+        ] {
+            assert!(!plain_branch(branch), "{branch}");
+        }
+    }
 
     #[test]
     fn only_the_remote_route_is_left_when_the_base_requires_it_or_a_cloud_session_has_no_chat_approval()

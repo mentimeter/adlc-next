@@ -11,7 +11,7 @@ fn github_live_is_opt_in() {
         return;
     };
     let sha = std::env::var("ADLC_NEXT_LIVE_SHA").unwrap_or_else(|_| {
-        let output = std::process::Command::new("git")
+        let output = adlc_conformance::test_env::git()
             .args(["rev-parse", "HEAD"])
             .output()
             .expect("Install git before running the live check.");

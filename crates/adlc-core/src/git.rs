@@ -342,7 +342,7 @@ mod tests {
     #[test]
     fn discover_outside_a_repository_is_refused_no_repo() {
         let dir = temp_dir("git-no-repo");
-        let outside = std::process::Command::new("git")
+        let outside = adlc_conformance::test_env::git()
             .args(["rev-parse", "--git-dir"])
             .current_dir(&dir)
             .output()
@@ -393,7 +393,7 @@ mod tests {
             ("core.worktree", decoy.to_str().unwrap()),
             ("core.fsmonitor", repo.join("fsmonitor").to_str().unwrap()),
         ] {
-            let status = std::process::Command::new("git")
+            let status = adlc_conformance::test_env::git()
                 .args(["config", "--local", key, value])
                 .current_dir(&repo)
                 .status()
@@ -432,7 +432,7 @@ mod tests {
                 .to_string_lossy()
                 .starts_with(r"\\?\")
         );
-        let out = std::process::Command::new("git")
+        let out = adlc_conformance::test_env::git()
             .arg("--git-dir")
             .arg(repo.common_dir)
             .args(["worktree", "list", "--porcelain"])

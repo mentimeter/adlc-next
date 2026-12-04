@@ -237,6 +237,36 @@ fn feedback_rounds_default_to_five_and_take_one_to_twenty() {
     assert!(pull_request_feedback_rounds(&unknown).is_err());
 }
 
+/// A named pipe at the config path is refused at once; a read would wait for a writer.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_config_is_refused_without_waiting() {
+    let root = scratch("named-pipe");
+    fs::create_dir_all(root.path.join(".adlc")).unwrap();
+    let pipe = root.path.join(FILE);
+    let made = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .expect("mkfifo is needed for this check");
+    assert!(made.success());
+    let started = std::time::Instant::now();
+    let error = load_harness_owned(&root.path).unwrap_err();
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(error.message.contains("not a regular file"), "{error:?}");
+    let read = adlc_paths::config::read_regular(&pipe).unwrap_err();
+    assert_eq!(read.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+/// A folder at the config path is refused, and a missing file stays `NotFound`.
+#[test]
+fn only_a_regular_config_file_is_read() {
+    let root = scratch("regular-only");
+    fs::create_dir_all(root.path.join(FILE)).unwrap();
+    assert!(load_harness_owned(&root.path).is_err());
+    let missing = adlc_paths::config::read_regular(&root.path.join("none.json")).unwrap_err();
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+}
+
 #[test]
 fn a_harness_owned_folder_starts_with_a_plain_folder_name() {
     for pattern in [
