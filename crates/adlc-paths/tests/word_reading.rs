@@ -20,6 +20,7 @@ fn context(step: &str) -> StepContext {
             vec!["tests/**".into()]
         },
         harness_owned: vec![],
+        scratchpad: None,
     }
 }
 
