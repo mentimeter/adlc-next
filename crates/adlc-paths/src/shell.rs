@@ -6622,6 +6622,50 @@ pub(crate) fn printf_format_stores_a_count(format: &str) -> bool {
     false
 }
 
+/// Whether a command force-creates a branch or makes an orphan branch: `git checkout`
+/// with `-B` or `--orphan`, or `git switch` with `-C`, `--force-create` or `--orphan`.
+/// Git reads a long option by any unique prefix of its name. A command that this
+/// reader cannot split is not judged here; the path rules read it.
+pub fn moves_or_orphans_branch(command: &str) -> bool {
+    let Ok(commands) = tokenise(command).and_then(split_commands) else {
+        return false;
+    };
+    commands.iter().any(|cmd| {
+        let words = skip_assignments(&cmd.words);
+        let Some((program, args)) = words.split_first() else {
+            return false;
+        };
+        if program_name(program) != Ok("git") {
+            return false;
+        }
+        let Some(at) = args
+            .iter()
+            .position(|word| matches!(word.text.as_str(), "checkout" | "switch"))
+        else {
+            return false;
+        };
+        let force = if args[at].text == "checkout" {
+            'B'
+        } else {
+            'C'
+        };
+        args[at + 1..]
+            .iter()
+            .take_while(|word| word.text != "--")
+            .any(|word| {
+                let text = word.text.as_str();
+                match text.strip_prefix("--") {
+                    Some(long) => {
+                        let key = long.split_once('=').map_or(long, |(key, _)| key);
+                        (key.starts_with("or") && "orphan".starts_with(key))
+                            || (key.starts_with("force-") && "force-create".starts_with(key))
+                    }
+                    None => text.starts_with('-') && text.contains(force),
+                }
+            })
+    })
+}
+
 /// Whether a redirect target is one of the paths that bash opens as a network
 /// connection.
 pub(crate) fn network_device(target: &str) -> bool {
