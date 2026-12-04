@@ -12015,7 +12015,15 @@ fn in_place_editor(args: &[Word], editor: Editor) -> Result<Vec<String>, String>
                 key
             };
             match key {
-                "in-place" => in_place = true,
+                "in-place" => {
+                    if long
+                        .split_once('=')
+                        .is_some_and(|(_, suffix)| suffix.contains(['/', '*']))
+                    {
+                        return Err("an in-place edit with a backup in another place".into());
+                    }
+                    in_place = true;
+                }
                 "expression" | "file" => {
                     script_given = true;
                     if key == "file" {
@@ -12041,7 +12049,11 @@ fn in_place_editor(args: &[Word], editor: Editor) -> Result<Vec<String>, String>
                 let rest_is_empty = cluster[at + c.len_utf8()..].is_empty();
                 match c {
                     'i' => {
-                        // The rest of the word is the backup suffix.
+                        // The rest of the word is the backup suffix. With `/` it names
+                        // another folder, and `*` stands for the file name.
+                        if cluster[at + c.len_utf8()..].contains(['/', '*']) {
+                            return Err("an in-place edit with a backup in another place".into());
+                        }
                         in_place = true;
                         break;
                     }
@@ -12371,18 +12383,30 @@ fn perl_script_is_plain(script: &str) -> bool {
         return false;
     };
     // Perl puts a variable into both parts, and a subscript of one can call code. A
-    // `$` passes only as a group such as `$1` or `$&`, or as the end of the pattern.
+    // `$` passes only as a group such as `$1` or `$&` with no subscript after it, or
+    // as the end of the pattern. A `$` after a backslash is judged the same way: an
+    // even run of backslashes does not escape it.
     let runs_code = |part: &str| {
         let chars: Vec<char> = part.chars().collect();
         part.contains(['@', '`'])
             || part.contains("(?{")
             || part.contains("(??{")
             || chars.iter().enumerate().any(|(at, c)| {
-                *c == '$'
-                    && (at == 0 || chars[at - 1] != '\\')
-                    && chars.get(at + 1).is_some_and(|next| {
-                        !next.is_ascii_digit() && !matches!(next, '&' | ')' | '|')
-                    })
+                if *c != '$' {
+                    return false;
+                }
+                let mut next = at + 1;
+                match chars.get(next) {
+                    None | Some(')' | '|') => return false,
+                    Some('&') => next += 1,
+                    Some(digit) if digit.is_ascii_digit() => {
+                        while chars.get(next).is_some_and(char::is_ascii_digit) {
+                            next += 1;
+                        }
+                    }
+                    Some(_) => return true,
+                }
+                matches!(chars.get(next), Some('[' | '{' | '-'))
             })
     };
     !runs_code(pattern)
@@ -12730,7 +12754,8 @@ fn git(args: &[Word]) -> Result<Vec<String>, String> {
         // unique prefix.
         if sub == "grep"
             && rest.iter().take_while(|a| a.text != "--").any(|a| {
-                a.text.starts_with("-O")
+                // The option may sit in a cluster of short options, such as `-nO`.
+                (a.text.starts_with('-') && !a.text.starts_with("--") && a.text.contains('O'))
                     || a.text.strip_prefix("--").is_some_and(|long| {
                         spells_long_option(
                             long.split_once('=').map_or(long, |(key, _)| key),
@@ -13098,7 +13123,7 @@ fn sort(args: &[Word]) -> Result<Vec<String>, String> {
                     "random-source",
                 ],
             )
-        }) || (text.starts_with('-') && !text.starts_with("--") && text.contains('o'))
+        }) || (text.starts_with('-') && !text.starts_with("--") && text.contains(['o', 'T']))
     });
     if writes {
         Err("sort with an output file".into())

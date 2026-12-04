@@ -105,6 +105,16 @@ fn perl_in_place_passes_only_with_a_plain_substitution() {
         "perl -pi -e 's/(?{system(q(touch x))})a/b/' src/main.rs",
         "perl -Mlib=. -pi -e 's/a/b/' src/main.rs",
         "perl -pi -e 's/a/b/; system(q(touch x))' src/main.rs",
+        // A subscript after a group runs code, and an even run of backslashes does not escape.
+        "perl -pi -e 's/(a)/$1[system(q(touch x))]/' src/main.rs",
+        "perl -pi -e 's/(a)/$&[system(q(touch x))]/' src/main.rs",
+        "perl -pi -e 's/(a)/$1{system(q(touch x))}/' src/main.rs",
+        "perl -pi -e 's/(a)/$1->[system(q(touch x))]/' src/main.rs",
+        "perl -pi -e 's/a/\\\\$x{system(q(touch x))}/' src/main.rs",
+        // A backup suffix with a folder or a `*` names another place.
+        "perl -i'../tests/*' -pe 's/a/b/' src/main.rs",
+        "sed -i'../tests/*' 's/a/b/' src/main.rs",
+        "sed --in-place='../tests/*' 's/a/b/' src/main.rs",
     ]);
     for command in [
         "perl -pi -e 's/a/b/' src/a.rs",
@@ -132,6 +142,8 @@ fn git_grep_cannot_open_files_in_a_program() {
         "git grep --open-files-in-pager='touch tests/a.rs' main",
         "git grep --open-files-in-pager main",
         "git grep --open-f=less main",
+        "git grep -nO'touch tests/a.rs' main",
+        "git grep -lOsh main",
     ]);
     assert_eq!(run("plan", "git grep -n main"), Decision::Allow);
 }
@@ -143,6 +155,7 @@ fn sort_options_are_read_by_their_unique_prefix() {
         "sort --out=tests/a.rs Cargo.toml",
         "sort --co=prog Cargo.toml",
         "sort --compress-prog=prog Cargo.toml",
+        "sort -T tests Cargo.toml",
     ]);
     assert_eq!(run("plan", "sort -u --reverse Cargo.toml"), Decision::Allow);
 }
