@@ -1980,7 +1980,7 @@ fn build_statement_records_frozen_tests_that_the_core_did_not_prove() {
     let notice = built["notice"].as_str().unwrap_or_default();
     assert!(
         notice.contains(
-            "Step `build` passed on the exit code of the test command. The core did not prove that the frozen tests of `tests/expected.test.js` ran: it cannot ask `test -f src/ready.txt` for per-file results."
+            "Step `build` passed on the exit code of the test command. The core did not prove that the frozen tests of `tests/expected.test.js` ran: it has no per-file results from `test -f src/ready.txt` for them."
         ) && notice.contains("the `tests` reviewer and the gate comment name it"),
         "{built}"
     );
