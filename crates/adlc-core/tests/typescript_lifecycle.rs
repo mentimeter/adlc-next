@@ -27,12 +27,10 @@ fn at_test_first_with_models(
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/packs/typescript/test-repo");
     if !fixture.join("node_modules/typescript/bin/tsc").is_file() {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "install TypeScript fixture dependencies"
-        );
-        eprintln!(
-            "skipped: run npm ci in conformance/packs/typescript/test-repo (typescript lifecycle)"
+        adlc_conformance::test_env::skip(
+            "typescript lifecycle",
+            "the TypeScript fixture dependencies",
+            "Run npm ci in conformance/packs/typescript/test-repo.",
         );
         return None;
     }

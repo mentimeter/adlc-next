@@ -211,11 +211,11 @@ impl Daemon {
             }
         }
         let Some(daemon) = daemon else {
-            assert!(
-                std::env::var_os("CI").is_none(),
-                "git daemon did not start in five attempts"
+            adlc_conformance::test_env::skip(
+                name,
+                "a git daemon that starts; it did not start in five attempts",
+                "Install git-daemon, or free local ports for it.",
             );
-            eprintln!("skipped: git daemon did not start ({name})");
             return None;
         };
         git(&repo.0, &["remote", "set-url", "origin", &daemon.url]);

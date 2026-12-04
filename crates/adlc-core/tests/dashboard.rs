@@ -1422,11 +1422,13 @@ mod opencode_data {
             (path == "/api/info").then(|| reply("200 OK", &json!({"version":"2.0.0","pid":pid()})))
         });
         let file = register(&dir, port, pid(), None);
-        let ids: Vec<String> = (0..6).map(|i| format!("s{i}")).collect();
+        // Without the total budget, 40 silent sessions take 20 s at 500 ms each. The event is that
+        // the budget ends the load well before that; the bound leaves room for a loaded host.
+        let ids: Vec<String> = (0..40).map(|i| format!("s{i}")).collect();
         let started = Instant::now();
         assert_eq!(opencode::load_at(&file, &ids), Some(Default::default()));
         assert!(
-            started.elapsed() < Duration::from_millis(2500),
+            started.elapsed() < Duration::from_secs(10),
             "{:?}",
             started.elapsed()
         );

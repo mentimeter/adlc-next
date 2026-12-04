@@ -44,10 +44,12 @@ fn opencode_plugin_undo_reports() {
         .output()
     {
         Ok(output) => output,
-        Err(err)
-            if err.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() =>
-        {
-            eprintln!("skipped: node not found (opencode_plugin_undo_reports)");
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            adlc_conformance::test_env::skip(
+                "opencode_plugin_undo_reports",
+                "the program `node`",
+                "Install Node 24.",
+            );
             return;
         }
         Err(err) => panic!("could not run the OpenCode plugin test: {err}"),
@@ -72,10 +74,12 @@ fn opencode_plugin_undo_integration() {
         .output()
     {
         Ok(output) => output,
-        Err(err)
-            if err.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() =>
-        {
-            eprintln!("skipped: node not found (opencode_plugin_undo_integration)");
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            adlc_conformance::test_env::skip(
+                "opencode_plugin_undo_integration",
+                "the program `node`",
+                "Install Node 24.",
+            );
             return;
         }
         Err(err) => panic!("could not run the OpenCode plugin test: {err}"),
@@ -98,10 +102,12 @@ fn opencode_plugin_binary_selection() {
         .output()
     {
         Ok(output) => output,
-        Err(err)
-            if err.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() =>
-        {
-            eprintln!("skipped: node not found (opencode_plugin_binary_selection)");
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            adlc_conformance::test_env::skip(
+                "opencode_plugin_binary_selection",
+                "the program `node`",
+                "Install Node 24.",
+            );
             return;
         }
         Err(err) => panic!("could not run the OpenCode plugin test: {err}"),
@@ -126,10 +132,12 @@ fn opencode_plugin_shared_turn_identity() {
         .output()
     {
         Ok(output) => output,
-        Err(err)
-            if err.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() =>
-        {
-            eprintln!("skipped: node not found (opencode_plugin_shared_turn_identity)");
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            adlc_conformance::test_env::skip(
+                "opencode_plugin_shared_turn_identity",
+                "the program `node`",
+                "Install Node 24.",
+            );
             return;
         }
         Err(err) => panic!("could not run the OpenCode plugin test: {err}"),
@@ -152,10 +160,12 @@ fn opencode_plugin_phased_budgets() {
         .output()
     {
         Ok(output) => output,
-        Err(err)
-            if err.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() =>
-        {
-            eprintln!("skipped: node not found (opencode_plugin_phased_budgets)");
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            adlc_conformance::test_env::skip(
+                "opencode_plugin_phased_budgets",
+                "the program `node`",
+                "Install Node 24.",
+            );
             return;
         }
         Err(err) => panic!("could not run the OpenCode plugin test: {err}"),
@@ -178,10 +188,12 @@ fn opencode_plugin_usage_reporting() {
         .output()
     {
         Ok(output) => output,
-        Err(err)
-            if err.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() =>
-        {
-            eprintln!("skipped: node not found (opencode_plugin_usage_reporting)");
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            adlc_conformance::test_env::skip(
+                "opencode_plugin_usage_reporting",
+                "the program `node`",
+                "Install Node 24.",
+            );
             return;
         }
         Err(err) => panic!("could not run the OpenCode plugin test: {err}"),
