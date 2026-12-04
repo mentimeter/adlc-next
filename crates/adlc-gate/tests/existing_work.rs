@@ -315,6 +315,30 @@ fn existing_work_approval_digest_covers_known_gaps() {
 }
 
 #[test]
+fn approved_spec_with_hidden_characters_fails() {
+    let mut f = Fixture::new();
+    // A bidirectional override, built at run time, in the covered intent.
+    let spec = SPEC.replace(
+        "Make the answer available.",
+        &format!(
+            "Make the {}answer available.",
+            char::from_u32(0x202E).unwrap()
+        ),
+    );
+    f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), &spec);
+    f.proof = f.head.clone();
+    let digest =
+        adlc_ticket::approval::covered_ticket(&adlc_ticket::spec::parse(&spec).unwrap(), &f.ticket)
+            .hash();
+    f.chain(STEPS, |st| {
+        if st.predicate.step == "plan-approval" {
+            st.predicate.evidence[0].digest = digest.clone();
+        }
+    });
+    f.fails("spec.md: Line 4 above the --- line holds U+202E");
+}
+
+#[test]
 fn status_comment_says_intent_from_the_request() {
     let mut f = Fixture::new();
     f.ticket["existingWork"]["intent"]["source"] = json!("request");
