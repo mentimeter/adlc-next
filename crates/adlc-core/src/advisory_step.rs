@@ -55,20 +55,12 @@ pub(crate) fn run(ctx: &CheckCtx, client: &Client) -> Result<Outcome, Refusal> {
     let st = crate::state::load_from_dir(ctx.state_dir, ctx.run)?;
     let base = crate::signals::recorded_run_base(ctx.top, ctx.state_dir, st.signal_base.as_ref())?;
     let base_config = crate::signals::base_config(ctx.top, base.as_deref())?;
-    let working_config = match std::fs::read(ctx.top.join(".adlc/config.json")) {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => {
-            return Err(Refusal::new(
-                "config",
-                format!("Cannot read .adlc/config.json: {error}."),
-                "Make .adlc/config.json readable, then call done.",
-            ));
-        }
-    };
+    // The accept list comes from HEAD, as the lockfile diff does, so an
+    // uncommitted edit cannot accept an advisory.
+    let head_config = crate::signals::commit_config(ctx.top, "HEAD", "HEAD commit")?;
     let config = advisories::effective(
         &advisories::parse_config(base_config.as_deref())?,
-        &advisories::parse_config(working_config.as_deref())?,
+        &advisories::parse_config(head_config.as_deref())?,
     );
     let verdict = if config.enabled == Some(false) {
         advisories::evaluate(vec![], &config, client)
@@ -316,6 +308,41 @@ mod tests {
             record["accepted"][0]["reason"],
             "Synthetic: the affected function is never called."
         );
+    }
+
+    #[test]
+    fn the_accept_list_comes_from_head_not_the_working_tree() {
+        let (repo, run, dir) = started("advisory-step-head-accept");
+        let stub = crate::advisories::tests::Stub::start(vec![(
+            "a@1.0.1",
+            crate::advisories::tests::advisory("SYNTH-CRIT", "CRITICAL"),
+        )]);
+        let check = || {
+            let ctx = CheckCtx {
+                eval: None,
+                top: &repo,
+                run: &run,
+                state_dir: &dir,
+                answers: &[],
+                on_done: true,
+            };
+            super::run(&ctx, &stub.client()).unwrap()
+        };
+        let accepting = r#"{"signing":{"mode":"unsigned"},"advisories":{"accept":[{"id":"SYNTH-CRIT","reason":"Synthetic: the affected function is never called."}]}}"#;
+        // An uncommitted accept entry does not count.
+        std::fs::write(repo.join(".adlc/config.json"), accepting).unwrap();
+        assert!(
+            matches!(check(), Outcome::Ask { .. }),
+            "an uncommitted accept entry must not accept the advisory"
+        );
+        // The same entry committed at HEAD accepts it.
+        git(&repo, &["add", "--", ".adlc/config.json"]);
+        git(&repo, &["commit", "--quiet", "-m", "Synthetic accept"]);
+        assert_eq!(check(), Outcome::Pass);
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join(RECORD_FILE)).unwrap()).unwrap();
+        assert_eq!(record["accepted"][0]["id"], "SYNTH-CRIT");
+        assert_eq!(record["accepted"][0]["by"], "config");
     }
 
     #[test]

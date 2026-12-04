@@ -46,6 +46,7 @@ fn signals_contract_states_the_advisory_check() {
         "A `not-run` statement with the reason. The step passes and the run goes on",
         "A network problem never stops a run, and the step asks nobody.",
         "A pass writes no statement. The gate does not repeat the check, because the check needs the network.",
+        "`done` requires a clean tree before the check, as for a checked step (§9.2).",
     ] {
         assert!(text.contains(line), "§5 `advisory-check` must say {line}");
     }
@@ -86,7 +87,29 @@ fn settings_contract_states_the_advisories_config() {
         "Each entry holds exactly `id` and `reason`.",
         "An accepted id matches the advisory id or one of its aliases",
         "Unknown keys and invalid entries refuse `config` with the key and its fix.",
+        "The core takes the accepted entries of the run base and of the `HEAD` commit.",
+        "An uncommitted edit to `.adlc/config.json` does not count.",
     ] {
         assert!(text.contains(line), "§12 `advisories` must say {line}");
     }
+    assert!(
+        !text.contains("accepted entries of the run base and of the working tree"),
+        "§12 `advisories` must not take accepted entries from the working tree"
+    );
+}
+
+#[test]
+fn clean_tree_contract_covers_the_advisory_check() {
+    let contract = contract();
+    let text = section(
+        &contract,
+        "#### A clean tree for statements",
+        "#### Submodules in the clean check",
+    );
+    assert!(
+        text.contains(
+            "Before a checked-step, minimal or `advisory-check` check, the core requires a clean tree and records HEAD."
+        ),
+        "§9.2 must require a clean tree before advisory-check"
+    );
 }

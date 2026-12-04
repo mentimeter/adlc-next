@@ -840,6 +840,14 @@ pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
     if let Some(harness) = value.get_mut("harness").and_then(Value::as_object_mut) {
         harness.remove("modelBaseURL");
     }
+    // The previous signals digest only covers the window before signals.json is
+    // renamed into place. Once the file holds the current digest, drop it.
+    if state.previous_signals_sha256.is_some()
+        && signals_match(dir, state.signals_sha256.as_deref())
+        && let Some(object) = value.as_object_mut()
+    {
+        object.insert("previous_signals_sha256".into(), Value::Null);
+    }
     if let Some(object) = value.as_object_mut() {
         // A save that changes nothing but the writer, such as the rollback of
         // a refused request by another build, leaves the file as it is.
@@ -860,6 +868,16 @@ pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
     // gets a new one (contract §7.2, "Remote decisions").
     crate::remote_decision::prune(dir, state);
     Ok(())
+}
+
+/// Whether `signals.json` in `dir` holds the bytes of `digest`.
+fn signals_match(dir: &Path, digest: Option<&str>) -> bool {
+    use sha2::{Digest, Sha256};
+    let Some(digest) = digest else {
+        return false;
+    };
+    std::fs::read(dir.join("signals.json"))
+        .is_ok_and(|bytes| adlc_evidence::lower_hex(&Sha256::digest(bytes)) == digest)
 }
 
 pub(crate) fn save_json_atomic(dir: &Path, name: &str, value: &impl Serialize) -> io::Result<()> {
@@ -1396,6 +1414,30 @@ mod tests {
         let meta = std::fs::symlink_metadata(dir.join("value.json")).unwrap();
         assert!(meta.file_type().is_file());
         assert!(!dir.join("value.json.tmp").exists());
+    }
+
+    #[test]
+    fn the_previous_signals_digest_ends_once_the_file_matches() {
+        use sha2::{Digest, Sha256};
+        let hex = |bytes: &[u8]| adlc_evidence::lower_hex(&Sha256::digest(bytes));
+        let common = temp_dir("state-previous-signals");
+        let mut state = sample();
+        let dir = run_dir(&common, &state.run);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (old, new) = (b"{\"old\":true}".as_slice(), b"{\"new\":true}".as_slice());
+        state.previous_signals_sha256 = Some(hex(old));
+        state.signals_sha256 = Some(hex(new));
+        // Before the rename the file still holds the old bytes: keep both digests.
+        std::fs::write(dir.join("signals.json"), old).unwrap();
+        save_atomic(&dir, &state).unwrap();
+        let loaded = load(&common, &state.run).unwrap();
+        assert_eq!(loaded.previous_signals_sha256, Some(hex(old)));
+        // The first save after the rename drops the previous digest.
+        std::fs::write(dir.join("signals.json"), new).unwrap();
+        save_atomic(&dir, &state).unwrap();
+        let loaded = load(&common, &state.run).unwrap();
+        assert_eq!(loaded.previous_signals_sha256, None);
+        assert_eq!(loaded.signals_sha256, Some(hex(new)));
     }
 
     #[test]

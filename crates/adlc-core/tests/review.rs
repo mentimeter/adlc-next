@@ -1117,6 +1117,39 @@ fn waits_past_the_limit_count_as_tries() {
 }
 
 #[test]
+fn an_early_refused_done_keeps_the_wait_count() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let _run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    for _ in 0..9 {
+        let reply = ask(&engine, "done");
+        assert_eq!(reply["dispatch"]["role"], "verifier", "{reply}");
+        assert_eq!(ask(&engine, "status")["flail"]["count"], 0);
+    }
+    // A dirty tree refuses before the check runs. It must not reset the count.
+    repo.write("src/a.rs", "dirty\n");
+    let reply = ask(&engine, "done");
+    assert!(reply["refusal"]["code"].is_string(), "{reply}");
+    repo.write("src/a.rs", "changed\n");
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["dispatch"]["role"], "verifier", "{reply}");
+    assert_eq!(ask(&engine, "status")["flail"]["count"], 0);
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("after many checks"),
+        "{reply}"
+    );
+    assert_eq!(ask(&engine, "status")["flail"]["count"], 1);
+}
+
+#[test]
 fn dismissed_high_finding_waits_for_owner() {
     let repo = Repo::default();
     let engine = engine(&repo);
