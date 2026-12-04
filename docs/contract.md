@@ -5365,14 +5365,16 @@ Paths follow these rules:
   `person-grant-required`, and nothing is written. The guard also refuses an agent command that runs it (§8).
 - `--scope` takes human gate names separated by commas, or `all` for every human gate except `policyChange`.
 - `--expires` takes hours or days, such as `8h` or `7d`. It is at most `30d`.
+- The grant file gets `issued`, the time of the command, and `expires`, that time plus the duration.
 - origin must name one GitHub repository. The grant is for that repository.
 - The person's git signer signs the grant, as for a plan approval (§9.3), unless `signing.mode` is `unsigned`.
 - The reply is JSON: the grant's id, commit, repository, scope and expiry, and the next step.
 - A grant without `--standing` is for one run at a time: `adlc-next start --grant <id> <request>` (§7.2).
 - A grant with `--standing` is a **standing grant**. It carries the personal `humanGates.level` (§12) as
   `personalLevel`. Each later `start` in this clone uses it, until it expires. A newer standing grant replaces it.
-- `doctor` prints `standing-grant: ok (<id> for <repository>, scope <gates>, <personal level>, until <time>)`. For an
-  expired or invalid standing grant, it prints a warning that says that runs ignore it, and how to make a new one.
+- `doctor` prints `standing-grant: ok (<id> for <repository>, scope <gates>, <personal level>, until <time>)`. For a
+  standing grant that is expired, not yet issued, longer than 30 days or invalid, it prints a warning. The warning
+  says that runs ignore the grant, and how to make a new one.
 
 #### Stop a run: `adlc-next stop`
 
@@ -11585,6 +11587,12 @@ The signing check accepts these limits. The limit vectors live in
   - The gate recomputes every policy decision against the trusted base (§10). That recomputation is the real
     boundary, not the signature. It allows no decision that the base's `humanGates` section and a valid grant do not
     allow.
+  - A grant or a remote decision holds for a limited time, and the gate checks that time against a statement time
+    that the run writes. The gate bounds that time (§10, "Statement times"), but it cannot prove it. A process that
+    can sign a whole chain can back-date it by up to 30 days before the pull request's creation time. On a pull
+    request that stays open, it can keep that back-dated time. So an expired grant or decision can count again
+    within those bounds. A person who withdraws a grant early must remove its key or its signer from the trusted
+    base, not wait for the expiry.
   - A launch grant needs a grant key (§12, "Run grants"). A grant key that the agent's user cannot read, or a key
     that needs a touch for each signature, closes most of the gap for `grant` gates. A grant key on the same account
     as the agent does not.
@@ -13792,6 +13800,31 @@ the grant: ``Decided by the human gate policy (`model`, grant `<id>`): …``. A 
 `trust-root-change`, the comment adds: "This change touches a trust root. The base's `trustRoot` human gate and the
 run's grant let the policy decide after the plan."
 
+#### Statement times
+
+The run writes the `time` of each statement (§9.2). The gate relies on such a time in three checks: a run grant, a
+remote approval and a remote reopen. Each of them holds a signed time window against a statement's time. So the gate
+first bounds that time with facts that the run does not write. The gate relies on the time of a statement only when
+all of these hold:
+
+- Each statement of the chain has a `time` that is a real UTC time `YYYY-MM-DDTHH:MM:SSZ`.
+- The times do not go backwards along the chain. No statement is more than 5 minutes before the latest statement
+  before it.
+- No statement is more than 5 minutes after the gate's own clock.
+- The host reports the creation time of the pull request, and the statement is at most 30 days before it.
+
+Otherwise the check that relies on the time does not hold. Its finding names the reason. A chain with no run grant,
+no remote approval and no remote reopen relies on no statement time, so these bounds do not apply to it.
+
+- The 5 minutes allow for clocks that differ between machines.
+- The 30 days allow for a run that waits for a person before its pull request exists.
+- These bounds do not prove the time. The limit that remains is in §8, L12.
+- The [gate tests](../crates/adlc-gate/tests/gate.rs)
+  `a_back_dated_closing_statement_does_not_revive_an_expired_grant_contract`,
+  `a_grant_holds_only_with_statement_times_that_the_gate_can_place_contract`,
+  `a_remote_approval_holds_only_with_statement_times_that_the_gate_can_place_contract` and
+  `a_remote_reopen_holds_only_with_statement_times_that_the_gate_can_place_contract` cover these rules.
+
 #### Run grants at the gate
 
 The gate checks the `run-grant` of the closing statement (§9.2) against the trusted base. The grant holds only when
@@ -13805,7 +13838,11 @@ all of these hold:
   for a person's approval (§9.3). In unsigned mode, the gate checks no signature.
 - Its `repository` is the pull request's repository (`--repo` or `GITHUB_REPOSITORY`).
 - Its `request`, when present, is the digest of the ticket's request text.
+- The gate can rely on the time of the closing statement ("Statement times" above).
+- Its `issued`, when present, is not after the time of the closing statement.
 - It expires after the time of the closing statement.
+- A terminal grant lasts at most 30 days (§12, "Run grants"). The gate measures a terminal grant without `issued` from
+  the time of the closing statement.
 
 A `run-grant` that does not hold is a violation. It fails the check in `warn` and in `enforce`. The finding names the
 grant and the reason, and ends with "A person must decide in a new run." A decision that names a grant that does
@@ -13814,6 +13851,8 @@ the `paths` caps apply before the grant, so a grant never opens a gate that the 
 grant's `personalLevel` raises a gate to `grant` at most, within the same caps.
 
 The [gate tests](../crates/adlc-gate/tests/gate.rs) cover these rules.
+`a_terminal_grant_holds_only_within_30_days_and_from_its_issue_time_contract` covers the issue time and the length of a
+terminal grant.
 
 #### Remote approvals
 
@@ -13832,6 +13871,7 @@ against the trusted base. The gate checks each such approval:
 - Each gated signal (§7.1, "Act on a run from another machine") that the statement records is in the decision's
   `signals`. A decision without `signals` covers no gated signal, so an approval that records one with such a
   decision does not hold.
+- The gate can rely on the statement's `time` ("Statement times" above).
 - The statement's `time` is from `issued` until before `expires`.
 - No earlier plan approval of the chain used the same decision id.
 
@@ -13886,6 +13926,7 @@ against the trusted base. The gate checks each such round:
   that commit.
 - Its `round` is the round's number in the chain, and the round record's `round` is the same number.
 - Its `items` are exactly the ids of the round record's items.
+- The gate can rely on the statement's `time` ("Statement times" above).
 - The statement's `time` is from `issued` until before `expires`.
 - No earlier round of the chain used the same decision id.
 
@@ -16000,7 +16041,7 @@ The grant file is strict JSON:
 
 ```json
 {"schema":"adlc.grant/1","repository":"acme/app","scope":["planApproval.sensitive-code"],
-  "expires":"2026-12-02T18:00:00Z","request":"sha256:…"}
+  "issued":"2026-12-02T10:00:00Z","expires":"2026-12-02T18:00:00Z","request":"sha256:…"}
 ```
 
 | Key | Value |
@@ -16008,10 +16049,13 @@ The grant file is strict JSON:
 | `schema` | `adlc.grant/1` |
 | `repository` | The `<owner>/<repo>` that the grant is for. It is compared without case. |
 | `scope` | A nonempty list of distinct human gate names. `policyChange` is not allowed. |
-| `expires` | A UTC time `YYYY-MM-DDTHH:MM:SSZ`. The grant holds before it. |
+| `issued` | Optional. A UTC time `YYYY-MM-DDTHH:MM:SSZ`: when the person signed the grant. The grant holds from it. |
+| `expires` | A UTC time `YYYY-MM-DDTHH:MM:SSZ`. The grant holds before it. It is after `issued`. |
 | `request` | Optional. `sha256:` and the SHA-256 of the request text. Without it, the grant covers every run until it expires. |
 
 - Unknown keys and invalid values make the grant file unusable. The file and its signature are each at most 16 KiB.
+- A time must be a real calendar time. Month 13, day 30 of February or hour 24 make the grant file unusable.
+- A grant file without `issued` stays valid. `adlc-next grant` always writes `issued`.
 - The signature is `<grant file>.sig`, made with `ssh-keygen -Y sign -n adlc-next-grant -f <grant key> <grant file>`.
 - The grant's id is `grant-` and the first 12 hex digits of the SHA-256 of the grant file.
 
@@ -16022,7 +16066,7 @@ A **launch grant** is a grant that the process that starts the core names:
 - An unusable grant file or a missing signature exits 2 before the core accepts a request.
 - `start` of a real run checks the grant against the run's base. The check fails when any of these fail:
   - the request digest, when the grant has one;
-  - the expiry, at the current time;
+  - the issue time, when the grant has one, and the expiry, at the current time;
   - the signature, by a key in the base's `humanGates.grantKeys` (the lists of both files);
   - the repository: origin must name one GitHub repository, and it must be the grant's.
 - A failed check refuses `start` with `grant`. The refusal names the reason. An eval run ignores the grant.
@@ -16040,9 +16084,12 @@ A **terminal grant** is a grant that a person signs with `adlc-next grant` in a 
   `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. `refs/adlc/grants/<id>` names it. The core pushes that
   ref to origin, so the host can verify the signature.
 - `start --grant <id>` binds it to the new run. The core checks that the commit holds the grant file, is a person's
-  and carries a signature header, unless the repository is unsigned. It checks the request, the expiry and the
-  repository as for a launch grant. A failed check refuses `start` with `grant`.
-- A terminal grant lasts at most 30 days.
+  and carries a signature header, unless the repository is unsigned. It checks the request, the issue time, the
+  expiry and the repository as for a launch grant. A failed check refuses `start` with `grant`.
+- A terminal grant lasts at most 30 days from `issued` to `expires`. `adlc-next grant` refuses a longer duration.
+  `start`, each later check of the run and the gate (§10) refuse a longer terminal grant too.
+- A terminal grant without `issued` is measured from the time of the check instead. So it holds only while it ends at
+  most 30 days later. A grant that `adlc-next grant` made within its 30 days limit always passes this check.
 - `--grant` together with `ADLC_NEXT_GRANT` refuses `start`.
 
 A **standing grant** is a terminal grant made with `--standing`. `refs/adlc/grants/standing` names the latest one in
@@ -16068,7 +16115,8 @@ run base's `.adlc/config.json` and its policy file can open it. The plan approva
 keys or to a CODEOWNERS file keeps every decision after the plan with a person (§7.2, "Decisions after the plan").
 
 The `grants.*` [vectors](../conformance/vectors/signals/grants.jsonl) pin which gate a grant opens, and when a grant
-binds: the expiry, the repository, the request, the listed keys and the personal level.
+binds: the issue time, the expiry, the length of a terminal grant, the repository, the request, the listed keys and
+the personal level.
 
 #### When a person is needed
 

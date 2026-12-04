@@ -1503,6 +1503,15 @@ mod tests {
         assert_eq!(policy.settles("planApproval.sensitive-code"), None);
     }
 
+    /// A terminal grant file as `adlc-next grant` writes it: issued a minute ago, for
+    /// eight hours.
+    fn terminal_body(scope: &[&str]) -> Value {
+        let now = adlc_signals::remote::seconds(&adlc_evidence::timestamp()).unwrap();
+        json!({"schema":"adlc.grant/1","repository":"acme/app","scope":scope,
+            "issued":adlc_evidence::timestamp_at(now - 60),
+            "expires":adlc_evidence::timestamp_at(now + 8 * 3600)})
+    }
+
     /// Writes a terminal grant in the unsigned repository of `top` before origin exists,
     /// so nothing is pushed. Returns its id.
     fn terminal_grant(top: &std::path::Path, body: &Value, standing: bool) -> String {
@@ -1519,7 +1528,11 @@ mod tests {
             "grant-terminal",
             json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"autonomous"}}),
         );
-        let id = terminal_grant(&top, &grant_body(&["planApproval.sensitive-code"]), false);
+        let id = terminal_grant(
+            &top,
+            &terminal_body(&["planApproval.sensitive-code"]),
+            false,
+        );
         git(
             &top,
             &["remote", "add", "origin", "https://github.com/acme/app.git"],
@@ -1578,8 +1591,8 @@ mod tests {
         );
         let scope = ["questions", "planApproval.sensitive-code"];
         // A one-off grant without a personal level opens nothing at level strict.
-        let plain = terminal_grant(&top, &grant_body(&scope), false);
-        let mut standing = grant_body(&scope);
+        let plain = terminal_grant(&top, &terminal_body(&scope), false);
+        let mut standing = terminal_body(&scope);
         standing["personalLevel"] = json!("standard");
         terminal_grant(&top, &standing, true);
         git(
@@ -1603,6 +1616,107 @@ mod tests {
         assert_eq!(status["personalLevel"], "standard");
         let line = crate::grant::standing_line(&top).unwrap();
         assert!(line.starts_with("standing-grant: ok ("), "{line}");
+    }
+
+    /// A terminal grant lasts at most 30 days from its signed issue time, and holds only
+    /// from that time. A grant from before grants carried an issue time is measured from
+    /// the time of the check.
+    #[test]
+    fn a_terminal_grant_binds_only_within_30_days_and_from_its_issue_time() {
+        let (top, repo, st) = run(
+            "grant-terminal-length",
+            json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"autonomous"}}),
+        );
+        let scope = ["planApproval.sensitive-code"];
+        let now = adlc_signals::remote::seconds(&adlc_evidence::timestamp()).unwrap();
+        let day = 86_400;
+        let body = |issued: Option<u64>, expires: u64| {
+            let mut body = grant_body(&scope);
+            body["expires"] = json!(adlc_evidence::timestamp_at(expires));
+            if let Some(issued) = issued {
+                body["issued"] = json!(adlc_evidence::timestamp_at(issued));
+            }
+            body
+        };
+        let cases = [
+            (body(Some(now - day), now + 29 * day), None),
+            (
+                body(Some(now - day), now + 29 * day + 1),
+                Some("more than 30 days"),
+            ),
+            (body(None, now + 29 * day), None),
+            (body(None, now + 31 * day), Some("more than 30 days")),
+            (grant_body(&scope), Some("more than 30 days")),
+            (body(Some(now + 3600), now + 7200), Some("holds from")),
+        ];
+        let ids: Vec<String> = cases
+            .iter()
+            .map(|(body, _)| terminal_grant(&top, body, false))
+            .collect();
+        git(
+            &top,
+            &["remote", "add", "origin", "https://github.com/acme/app.git"],
+        );
+        for ((body, needle), id) in cases.iter().zip(&ids) {
+            let reference = adlc_evidence::grant_ref(id).unwrap();
+            let bound = crate::grant::bind_terminal(&repo, &st, &reference, "terminal");
+            match needle {
+                None => assert_eq!(bound.as_ref().ok(), Some(id), "{body}"),
+                Some(needle) => {
+                    let refusal = bound.unwrap_err();
+                    assert_eq!(refusal.code, "grant", "{body}");
+                    assert!(
+                        refusal.message.contains(needle),
+                        "{body}: {}",
+                        refusal.message
+                    );
+                }
+            }
+        }
+        // A grant that a run already holds is held to the same limit at each later check.
+        let mut record = crate::grant::record(&repo, &st).unwrap();
+        assert!(crate::grant::held(&repo, &st).is_some());
+        let far = adlc_evidence::read_grant(&top, &adlc_evidence::grant_ref(&ids[4]).unwrap())
+            .unwrap()
+            .unwrap();
+        record.id = ids[4].clone();
+        record.grant = String::from_utf8(far.grant).unwrap();
+        record.commit = Some(String::from_utf8(far.raw).unwrap());
+        std::fs::write(
+            state::run_dir(&repo.common_dir, &st.run).join("grant.json"),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        assert!(crate::grant::held(&repo, &st).is_none());
+    }
+
+    #[test]
+    fn a_standing_grant_that_lasts_too_long_is_ignored_and_doctor_says_so() {
+        let (top, repo, st) = run(
+            "grant-standing-long",
+            json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"autonomous"}}),
+        );
+        let id = terminal_grant(&top, &grant_body(&["planApproval.sensitive-code"]), true);
+        git(
+            &top,
+            &["remote", "add", "origin", "https://github.com/acme/app.git"],
+        );
+        let refusal =
+            crate::grant::bind_terminal(&repo, &st, adlc_evidence::STANDING_GRANT_REF, "standing")
+                .unwrap_err();
+        assert!(
+            refusal.message.contains("more than 30 days"),
+            "{}",
+            refusal.message
+        );
+        assert!(crate::grant::record(&repo, &st).is_none());
+        let line = crate::grant::standing_line(&top).unwrap();
+        assert!(
+            line.starts_with(&format!(
+                "standing-grant: warning: {id} lasts more than 30 days; runs ignore it."
+            )),
+            "{line}"
+        );
     }
 
     #[test]
