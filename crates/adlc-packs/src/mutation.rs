@@ -111,6 +111,7 @@ struct CommandRunner<'a> {
     passed_tests: BTreeMap<String, std::sync::Arc<std::collections::BTreeSet<String>>>,
 }
 pub(crate) mod carry;
+pub mod coverage;
 pub(crate) mod incremental;
 pub mod lint_worker;
 pub(crate) mod related;
@@ -222,13 +223,14 @@ impl CommandRunner<'_> {
     }
 
     /// Runs a mutant's tests, and stops at the first failed test that the owning pack's
-    /// `stopAt` line reports.
+    /// `stopAt` line reports. `may_stop` names the command whose baseline gives the tests
+    /// that may stop the run. Without it, the run never stops early.
     fn run_mutant_tests(
         &mut self,
         file: &str,
         command: &str,
         timeout: Duration,
-        may_stop: bool,
+        may_stop: Option<&str>,
     ) -> Result<(command::Ran, Option<String>), MutatorError> {
         // Only a failed-test line that names a test that passed in this command's baseline
         // stops the run. A test that prints such a line itself, or a command whose baseline
@@ -238,8 +240,7 @@ impl CommandRunner<'_> {
             .iter()
             .find(|pack| pack.owns(file))
             .and_then(|pack| stop_at(std::slice::from_ref(pack), command))
-            .zip(self.passed_tests.get(command))
-            .filter(|_| may_stop)
+            .zip(may_stop.and_then(|baseline| self.passed_tests.get(baseline)))
             .map(|(stop, passed)| command::Watch::Stop(stop.clone(), passed.clone()));
         let limits = Limits {
             kind: Kind::Mutant,
@@ -301,6 +302,10 @@ impl Runner for CommandRunner<'_> {
         self.stopped_at.take()
     }
 
+    fn take_subset(&mut self) -> Option<adlc_mutator::Subset> {
+        self.rechecks.subset.take()
+    }
+
     fn test_command(&self, file: &str) -> Option<(&str, TestSelection)> {
         Some(
             self.related
@@ -317,7 +322,31 @@ impl Runner for CommandRunner<'_> {
         timeout: Duration,
     ) -> Result<RunResult, MutatorError> {
         self.decided_by = None;
+        self.rechecks.subset = None;
         let command = mutant.command.as_deref().unwrap_or(self.command);
+        if let Some((units, subset)) = self.rechecks.subsets.get(&mutant.id).cloned() {
+            let started = Instant::now();
+            let killed = match &subset {
+                Some(subset) => self.covering(&mutant.file, command, subset, timeout)?,
+                None => false,
+            };
+            self.rechecks.subset = Some(adlc_mutator::Subset {
+                units,
+                command: subset.clone(),
+                ms: subset.as_ref().map_or(0, |_| started.elapsed().as_millis()),
+                killed,
+            });
+            if let Some(subset) = subset {
+                if killed {
+                    self.decided_by = Some((subset, TestSelection::Covering));
+                    return Ok(RunResult::Failed);
+                }
+                // The covering tests proved no kill. Only the full command, with its full
+                // limit, decides the outcome.
+                return self.full(&mutant.file, command);
+            }
+            return self.classify(&mutant.file, command, timeout);
+        }
         let Some(recheck) = self.rechecks.by_id.get(&mutant.id).cloned() else {
             return self.classify(&mutant.file, command, timeout);
         };
@@ -325,18 +354,61 @@ impl Runner for CommandRunner<'_> {
             return Ok(killed);
         }
         // Anything but a proven kill by the killing file runs the full command with its full limit.
+        self.full(&mutant.file, command)
+    }
+}
+impl CommandRunner<'_> {
+    /// Runs the full command after a first phase, with `min(per-mutant limit, time left)`.
+    /// A run that gets less than the limit and times out, or gets no time, is cut.
+    fn full(&mut self, file: &str, command: &str) -> Result<RunResult, MutatorError> {
         let deadline = self.rechecks.deadline.unwrap_or_else(Instant::now);
         let full = self.rechecks.limit.min(time_left(deadline));
         if full.is_zero() {
             return Ok(RunResult::Cut);
         }
-        Ok(match self.classify(&mutant.file, command, full)? {
+        Ok(match self.classify(file, command, full)? {
             RunResult::TimedOut if full < self.rechecks.limit => RunResult::Cut,
             ran => ran,
         })
     }
-}
-impl CommandRunner<'_> {
+
+    /// Runs only the units that cover the mutant's line. True only for a proven kill: the
+    /// run stopped at a failed test that also fails alone, or it ended with a failure and
+    /// a reported failed test. A pass, a timeout and a failure without a reported failed
+    /// test, such as a build error, prove nothing.
+    fn covering(
+        &mut self,
+        file: &str,
+        command: &str,
+        subset: &str,
+        timeout: Duration,
+    ) -> Result<bool, MutatorError> {
+        let start = Instant::now();
+        self.killing_file = None;
+        self.syntax_check = None;
+        self.stopped_at = None;
+        // The units are part of the full command, so its baseline names their tests.
+        let (ran, stopped) = self.run_mutant_tests(file, subset, timeout, Some(command))?;
+        let killed = match stopped {
+            Some(line) => {
+                let left = timeout.saturating_sub(start.elapsed());
+                let alone = self.failed_alone(file, subset, &line, left)?;
+                if alone {
+                    self.stopped_at = Some(line);
+                }
+                alone
+            }
+            None => {
+                matches!(ran.exit, Exit::Code(code) if code != 0)
+                    && test_report::reports_failed_test(&ran.tail)
+            }
+        };
+        if killed {
+            self.syntax_check = Some(adlc_mutator::SyntaxCheck::not_run());
+        }
+        Ok(killed)
+    }
+
     /// Runs the killing file alone against the mutant. Only a verified assertion report that names
     /// that file in every failure header is a kill; anything else gives `None`.
     /// Runs the test that `line` names alone against the mutant. True only when the run
@@ -409,7 +481,7 @@ impl CommandRunner<'_> {
         self.killing_file = None;
         self.syntax_check = None;
         self.stopped_at = None;
-        let (mut ran, stopped) = self.run_mutant_tests(file, command, timeout, true)?;
+        let (mut ran, stopped) = self.run_mutant_tests(file, command, timeout, Some(command))?;
         if let Some(line) = stopped {
             // A test could print the line itself. The kill holds only when that test, run
             // alone, fails as the runner reports it.
@@ -427,7 +499,7 @@ impl CommandRunner<'_> {
             if left.is_zero() {
                 return Ok(RunResult::TimedOut);
             }
-            ran = self.run_mutant_tests(file, command, left, false)?.0;
+            ran = self.run_mutant_tests(file, command, left, None)?.0;
         }
         match ran.exit {
             Exit::Code(0) => return Ok(RunResult::Passed),
@@ -797,7 +869,7 @@ pub fn mutate_reply(input: &Value) -> Value {
             stop_at(packs, command),
         )?;
         let mut related_baselines = serde_json::Map::new();
-        let related = related::prepare(
+        let prepared = related::prepare_plans(
             top,
             packs,
             command,
@@ -810,17 +882,38 @@ pub fn mutate_reply(input: &Value) -> Value {
             },
             || Ok(()),
         )?;
+        let mut coverage = serde_json::Map::new();
+        coverage::measure(
+            &coverage::Measure {
+                top,
+                dir: &state.join("coverage"),
+                key: "",
+                deadline,
+                selected: command,
+            },
+            &prepared,
+            &generated.mutants,
+            &mut coverage,
+            || Ok(()),
+        )?;
+        let _ = fs::remove_dir_all(state.join("coverage"));
+        let subsets = coverage::subsets(&prepared, command, &generated.mutants, "", &coverage);
         let mut runner = CommandRunner {
             top,
             command,
             passed_tests: passed_tests(command, passed.as_deref(), "", &related_baselines),
-            related,
+            related: prepared.related,
             packs,
             log: None,
             setup_error: None,
             killing_file: None,
             syntax_check: None,
-            rechecks: incremental::Rechecks::default(),
+            rechecks: incremental::Rechecks {
+                limit: timeout(baseline),
+                deadline: Some(deadline),
+                subsets,
+                ..Default::default()
+            },
             decided_by: None,
             stopped_at: None,
         };
@@ -834,7 +927,7 @@ pub fn mutate_reply(input: &Value) -> Value {
         )
         .map_err(|error| runner.into_pack_error(error))?;
         Ok(
-            json!({"mutants":generated.mutants,"skipped":generated.skipped,"unmatched":generated.unmatched,"relatedBaselines":related_baselines}),
+            json!({"mutants":generated.mutants,"skipped":generated.skipped,"unmatched":generated.unmatched,"relatedBaselines":related_baselines,"coverage":coverage}),
         )
     })
 }
@@ -2217,13 +2310,41 @@ fn mutation_check(
                 Ok(())
             },
         )?;
+        let mut coverage = cached
+            .as_ref()
+            .filter(|_| reuse)
+            .and_then(|v| v["coverage"].as_object())
+            .cloned()
+            .unwrap_or_default();
+        coverage::measure(
+            &coverage::Measure {
+                top: ctx.top,
+                dir: &state.join("coverage"),
+                key: &key,
+                deadline: ctx.deadline,
+                selected: &command,
+            },
+            &prepared,
+            &generated.mutants,
+            &mut coverage,
+            || {
+                frozen.verify(ctx.top, ctx.run_dir)?;
+                if changes::snapshot(ctx.top, ctx.run_dir)? != before {
+                    return Err(error(
+                        "The coverage test commands changed files. Restore them and stop the commands from editing files. A test that starts a program without its environment can leave a raw profile file in the checkout: remove that file and let the program keep the environment.",
+                    ).with_cause("code-changed"));
+                }
+                Ok(())
+            },
+        )?;
+        let subsets = coverage::subsets(&prepared, &command, &generated.mutants, &key, &coverage);
         if !reuse {
             keep_previous(&state, cached.as_ref())?;
         }
         let value = json!({
             "schema":"adlc.mutation-result/1","key":key,"base":base,"binaryVersion":crate::binary_version(),
             "baselineMs":baseline.as_millis(),"passedTests":passed,"testCommand":command,"relatedBaselines":related_baselines,
-            "recheckBaselines":recheck_baselines,
+            "recheckBaselines":recheck_baselines,"coverage":coverage,
             "packAssets":assets,"carry":carry,"ms":previous_ms,"mutants":generated.mutants,
             "skipped":generated.skipped,"unmatched":generated.unmatched,"noMutants":no_mutants
         });
@@ -2247,6 +2368,8 @@ fn mutation_check(
                 by_id: rechecks,
                 limit: timeout(baseline),
                 deadline: Some(ctx.deadline),
+                subsets,
+                subset: None,
             },
             decided_by: None,
             stopped_at: None,
@@ -2291,6 +2414,8 @@ fn mutation_check(
     let totals = report(&result, attempted);
     save_totals(&state, &totals)?;
     pending_result(&result, reuse, completed_before)?;
+    // No mutant is pending, so nothing needs the measured build again.
+    let _ = fs::remove_dir_all(state.join("coverage"));
     let mutants = result["mutants"].as_array().expect("checked mutants");
     let survivors = unexplained(ctx, &result)?;
     if !survivors.is_empty() {
@@ -2384,7 +2509,7 @@ fn mutation_check(
                 String::new()
             } else {
                 format!(" Ignored explanations: {}.", ignored.join(", "))
-            }
+            } + &coverage::summary(&result)
         ),
     )?;
     freeze::freeze(ctx.top, &paths)?.save(ctx.top, ctx.run_dir)?;
@@ -2445,3 +2570,6 @@ mod name_tests;
 
 #[cfg(test)]
 mod explained_tests;
+
+#[cfg(all(test, unix))]
+mod coverage_tests;

@@ -85,12 +85,18 @@ pub(crate) struct Recheck {
     pub limit: Duration,
 }
 
-/// The rechecks of one call, by mutant id, with the full per-mutant limit and the deadline.
+/// The first phases of one call, with the full per-mutant limit and the deadline: the
+/// rechecks by mutant id, and the covering tests.
 #[derive(Debug, Default)]
 pub(crate) struct Rechecks {
     pub by_id: BTreeMap<String, Recheck>,
     pub limit: Duration,
     pub deadline: Option<Instant>,
+    /// For each mutant with a coverage record: how many units cover its line, and the
+    /// command that runs only those units.
+    pub subsets: BTreeMap<String, (usize, Option<String>)>,
+    /// What the covering tests did for the last mutant.
+    pub subset: Option<adlc_mutator::Subset>,
 }
 
 /// The recheck baselines of one call may use at most this share of the time left.
