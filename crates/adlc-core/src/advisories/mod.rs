@@ -106,9 +106,9 @@ pub fn parse_config(bytes: Option<&[u8]>) -> Result<Config, Refusal> {
 }
 
 /// The settings that apply to a run: only the run base can turn the check off,
-/// and accepted advisories come from the base and the working tree.
-pub fn effective(base: &Config, working: &Config) -> Config {
-    let mut accept: Vec<Accepted> = base.accept.iter().chain(&working.accept).cloned().collect();
+/// and accepted advisories come from the base and the HEAD commit.
+pub fn effective(base: &Config, head: &Config) -> Config {
+    let mut accept: Vec<Accepted> = base.accept.iter().chain(&head.accept).cloned().collect();
     accept.sort();
     accept.dedup();
     Config {

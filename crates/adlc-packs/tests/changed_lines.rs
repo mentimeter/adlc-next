@@ -1,18 +1,6 @@
 mod support;
 use adlc_packs::changes;
-fn git(top: &std::path::Path, args: &[&str]) -> String {
-    let out = adlc_conformance::test_env::git()
-        .args(args)
-        .current_dir(top)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().into()
-}
+use support::git;
 
 fn attributed_fixture(
     label: &str,

@@ -1,6 +1,8 @@
 // Rejects a test that starts git directly, with `Command::new("git")`.
 // A test fixture starts git through `adlc_conformance::test_env::git()`, which keeps the computer's
 // global and system git config and inherited GIT_* variables out of the test.
+// Also rejects test code that names the product git helper `crate::git::git`, which runs git with the
+// person's config. A test builds its fixture repository with `crate::testutil::git` instead.
 // Run it from the repository root: node .github/scripts/test-git-starts.ts
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -10,6 +12,13 @@ import { dirname, join, posix } from "node:path";
 const HELPER = "crates/adlc-conformance/src/test_env.rs";
 
 const GIT_START = /Command::new\(\s*"git"\s*\)/g;
+
+// Test files that may name the product git helper. Add a path only with a reason in a comment.
+export const PRODUCT_GIT_ALLOWED: readonly string[] = [];
+
+// The product git helper in any spelling: `crate::git::git`, `git::git` after `use crate::git`, a
+// closure or a function value that wraps it, and an import such as `use crate::git::{Repo, git}`.
+const PRODUCT_GIT = /\bgit\s*::\s*(?:git\b|\{[^{}]*\bgit\b(?!\s*::))/g;
 
 export type Finding = { path: string; line: number };
 
@@ -122,8 +131,8 @@ function childFolder(path: string): string {
   return path.slice(0, -".rs".length);
 }
 
-// The direct git starts in test code, given every Rust file under crates/ and its source.
-export function findGitStarts(files: Map<string, string>): Finding[] {
+// Whether the index `at` of a file is test code, given every Rust file under crates/ and its source.
+function testCode(files: Map<string, string>): (path: string, at: number) => boolean {
   // Files that are test code as a whole: integration tests, and modules declared under cfg(test).
   const testFiles = new Set<string>();
   const testFolders: string[] = [];
@@ -143,17 +152,70 @@ export function findGitStarts(files: Map<string, string>): Finding[] {
       testFolders.push(`${folder}/${module.name}/`);
     }
   }
+  return (path, at) =>
+    testFiles.has(path) ||
+    testFolders.some((folder) => path.startsWith(folder)) ||
+    (ranges.get(path) ?? []).some(([from, to]) => at >= from && at < to);
+}
+
+// The line of the index `at` in `source`.
+function lineOf(source: string, at: number): number {
+  return source.slice(0, at).split("\n").length;
+}
+
+function sorted(findings: Finding[]): Finding[] {
+  return findings.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
+}
+
+// The direct git starts in test code, given every Rust file under crates/ and its source.
+export function findGitStarts(files: Map<string, string>): Finding[] {
+  const isTest = testCode(files);
   const findings: Finding[] = [];
   for (const [path, source] of files) {
     if (path === HELPER) continue;
-    const whole = testFiles.has(path) || testFolders.some((folder) => path.startsWith(folder));
     for (const match of source.matchAll(GIT_START)) {
-      const at = match.index;
-      if (!whole && !ranges.get(path)!.some(([from, to]) => at >= from && at < to)) continue;
-      findings.push({ path, line: source.slice(0, at).split("\n").length });
+      if (isTest(path, match.index)) findings.push({ path, line: lineOf(source, match.index) });
     }
   }
-  return findings.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
+  return sorted(findings);
+}
+
+// The ranges of the strings and comments in a source file.
+function stringsAndComments(source: string): [number, number][] {
+  const ranges: [number, number][] = [];
+  let i = 0;
+  while (i < source.length) {
+    const end = skipToken(source, i);
+    if (end === -1) {
+      i += 1;
+      continue;
+    }
+    ranges.push([i, end]);
+    i = end;
+  }
+  return ranges;
+}
+
+// The uses of the product git helper in test code, given every Rust file under crates/ and its source.
+// A use in a string or a comment does not count.
+export function findProductGitCalls(
+  files: Map<string, string>,
+  allowed: readonly string[] = PRODUCT_GIT_ALLOWED,
+): Finding[] {
+  const isTest = testCode(files);
+  const findings: Finding[] = [];
+  for (const [path, source] of files) {
+    if (allowed.includes(path)) continue;
+    const matches = [...source.matchAll(PRODUCT_GIT)].filter((match) => isTest(path, match.index));
+    if (matches.length === 0) continue;
+    const skipped = stringsAndComments(source);
+    for (const match of matches) {
+      const at = match.index;
+      if (skipped.some(([from, to]) => at >= from && at < to)) continue;
+      findings.push({ path, line: lineOf(source, at) });
+    }
+  }
+  return sorted(findings);
 }
 
 function main(): void {
@@ -162,17 +224,28 @@ function main(): void {
     .split("\0")
     .filter((path) => path.endsWith(".rs"));
   const files = new Map(paths.map((path) => [path, readFileSync(join(root, path), "utf8")]));
-  const findings = findGitStarts(files);
-  if (findings.length === 0) {
-    console.log(`No direct git starts in test code (${files.size} Rust files read).`);
+  const starts = findGitStarts(files);
+  const productCalls = findProductGitCalls(files);
+  if (starts.length === 0 && productCalls.length === 0) {
+    console.log(`No direct git starts and no product git helper in test code (${files.size} Rust files read).`);
     return;
   }
-  for (const { path, line } of findings) console.error(`${path}:${line}: starts git directly.`);
-  console.error(
-    `${findings.length} test git starts skip the isolating helper. Use adlc_conformance::test_env::git() ` +
-      `(or crate::test_env::git() in ${dirname(dirname(HELPER))}) instead of Command::new("git"), ` +
-      `so the computer's git config and GIT_* variables stay out of the test.`,
-  );
+  for (const { path, line } of starts) console.error(`${path}:${line}: starts git directly.`);
+  if (starts.length > 0) {
+    console.error(
+      `${starts.length} test git starts skip the isolating helper. Use adlc_conformance::test_env::git() ` +
+        `(or crate::test_env::git() in ${dirname(dirname(HELPER))}) instead of Command::new("git"), ` +
+        `so the computer's git config and GIT_* variables stay out of the test.`,
+    );
+  }
+  for (const { path, line } of productCalls) console.error(`${path}:${line}: uses the product git helper.`);
+  if (productCalls.length > 0) {
+    console.error(
+      `${productCalls.length} test uses of crate::git::git run git with the person's config. ` +
+        `Build the fixture with crate::testutil::git (or adlc_conformance::test_env::git()) instead. ` +
+        `If the test checks the product helper itself, add its file to PRODUCT_GIT_ALLOWED with a reason.`,
+    );
+  }
   process.exitCode = 1;
 }
 

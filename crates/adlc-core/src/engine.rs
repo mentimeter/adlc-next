@@ -2729,8 +2729,10 @@ impl Engine {
         announce: &mut dyn FnMut(ReplyBudget),
         may_settle_express: bool,
     ) -> Result<Value, Refusal> {
-        // Only a waiting check carries the previous wait count forward.
-        let waits = std::mem::take(&mut st.waits);
+        // The wait count of a step lasts until the step passes or the owner
+        // answers. A done that returns early keeps it, so early returns cannot
+        // reset the cap.
+        let waits = st.waits.clone();
         match st.status {
             RunStatus::Finished => return self.packet(st, repo),
             RunStatus::Stopped => {
@@ -2838,10 +2840,7 @@ impl Engine {
         if open.id == "premortem" {
             crate::premortem_step::require_committed_answer(repo, &dir, &st.run)?;
         }
-        let checked_head = if (self.table.signal_driven()
-            && (crate::statements::checked(open.id) || open.id == "minimal"))
-            || crate::second_opinion_step::review_like(open.id)
-        {
+        let checked_head = if clean_before_check(&self.table, open.id) {
             let result = timing::phase("clean-before", || {
                 if matches!(open.id, "test-first" | "mutation") {
                     crate::statements::require_clean_in_scope(
@@ -3321,6 +3320,7 @@ impl Engine {
                 };
                 st.setup_refusals.remove(open.id);
                 st.plan_problems.remove(open.id);
+                st.waits.remove(open.id);
                 if crate::second_opinion_step::review_like(open.id) {
                     // The builder returned before review. A step that review
                     // reopens has no builder running until a new one is named.
@@ -4169,6 +4169,8 @@ impl Engine {
         st.questions.remove(index);
         crate::existing_work::planning_read::answer(repo, st, id, text)?;
         st.counted_refusal = None;
+        // An owner answer starts a new wait budget.
+        st.waits.clear();
         if st
             .planning_dirty
             .as_ref()
@@ -4388,7 +4390,7 @@ impl Engine {
                         "unknown-step",
                         format!("`{id}` is not a step."),
                         format!(
-                            "Ask about one of: {}, base-proof, behavior-change, sensitive-code, trust-root-change, unclear-request, existing-work, existing-test-change, outside-dependency, dependency-change, wide-change, lint-ignore.",
+                            "Ask about one of: {}, base-proof, behavior-change, sensitive-code, trust-root-change, unclear-request, existing-work, existing-test-change, outside-dependency, dependency-change, wide-change, lint-ignore, test-setup-change.",
                             self.table.ids().join(", ")
                         ),
                     ));
@@ -6009,6 +6011,15 @@ pub(crate) fn persist(
     write().map_err(|e| state_io(dir, &e))
 }
 
+/// Whether `done` at `step` requires a clean tree and records HEAD before the
+/// step's check (§9.2). `advisory-check` reads its lockfiles and accept list
+/// from HEAD, so the tree must match HEAD.
+fn clean_before_check(table: &StepTable, step: &str) -> bool {
+    (table.signal_driven()
+        && (crate::statements::checked(step) || matches!(step, "minimal" | "advisory-check")))
+        || crate::second_opinion_step::review_like(step)
+}
+
 /// The denial of an agent verb that the shell runs in another repository (contract 8,
 /// "The Claude Code adapter"). The guard looks for runs only in the repository of the
 /// project folder. A run that the verb starts or drives elsewhere is not guarded, so the
@@ -6049,6 +6060,16 @@ fn other_repo_verb_denial(repo: &Repo, tool: &str, args: &Value, harness: &str) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_advisory_check_requires_a_clean_tree() {
+        let builtin = crate::steps::builtin();
+        assert!(builtin.index_of("advisory-check").is_some());
+        assert!(clean_before_check(&builtin, "advisory-check"));
+        assert!(clean_before_check(&builtin, "minimal"));
+        assert!(clean_before_check(&builtin, "build"));
+        assert!(!clean_before_check(&builtin, "plan"));
+    }
+
     #[test]
     fn dispatch_discovery_waits_two_seconds() {
         // dispatch_fallback.rs checks that a stalled catalogue cannot hold a packet past this

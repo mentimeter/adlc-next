@@ -1181,6 +1181,39 @@ fn waits_past_the_limit_count_as_tries() {
 }
 
 #[test]
+fn an_early_refused_done_keeps_the_wait_count() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let _run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    for _ in 0..9 {
+        let reply = ask(&engine, "done");
+        assert_eq!(reply["dispatch"]["role"], "verifier", "{reply}");
+        assert_eq!(ask(&engine, "status")["flail"]["count"], 0);
+    }
+    // A dirty tree refuses before the check runs. It must not reset the count.
+    repo.write("src/a.rs", "dirty\n");
+    let reply = ask(&engine, "done");
+    assert!(reply["refusal"]["code"].is_string(), "{reply}");
+    repo.write("src/a.rs", "changed\n");
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["dispatch"]["role"], "verifier", "{reply}");
+    assert_eq!(ask(&engine, "status")["flail"]["count"], 0);
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("after many checks"),
+        "{reply}"
+    );
+    assert_eq!(ask(&engine, "status")["flail"]["count"], 1);
+}
+
+#[test]
 fn dismissed_high_finding_waits_for_owner() {
     let repo = Repo::default();
     let engine = engine(&repo);
@@ -1277,6 +1310,72 @@ fn review_at_rounds_limit(last_fix: &str) -> (Repo, Engine, String, Value) {
     let reply = ask(&engine, "done");
     (repo, engine, run, reply)
 }
+/// The wait count lasts for the whole step. A long review with honest rounds,
+/// where the agent mostly waits for each subagent, stays under the cap.
+#[test]
+fn a_long_review_with_honest_rounds_passes_without_the_owner() {
+    let repo = Repo::default();
+    repo.write(
+        ".adlc/config.json",
+        r#"{"review":{"rounds":5},"signing":{"mode":"unsigned"}}"#,
+    );
+    // The rounds limit is the smaller of the run base's and the working tree's.
+    commit(&repo);
+    let engine = Engine::new(
+        repo.top.clone(),
+        StepTable::new(vec![Step {
+            check: until_good,
+            ..adlc_core::review_step::step()
+        }])
+        .unwrap(),
+    );
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    for round in 1..=4 {
+        let reply = ask(&engine, "done");
+        assert_eq!(
+            reply["dispatch"]["role"], "verifier",
+            "round {round}: {reply}"
+        );
+        // Two early checks while the verifier still runs: each is a wait.
+        for _ in 0..2 {
+            // The first round answers with the dispatch again; later rounds
+            // refuse `not-ready` for the earlier round's verdicts.
+            let reply = ask(&engine, "done");
+            if reply["refusal"].is_null() {
+                assert_eq!(
+                    reply["dispatch"]["role"], "verifier",
+                    "round {round}: {reply}"
+                );
+            } else {
+                assert_eq!(
+                    reply["refusal"]["code"], "not-ready",
+                    "round {round}: {reply}"
+                );
+            }
+            assert!(reply["questions"].is_null(), "round {round}: {reply}");
+            assert_eq!(ask(&engine, "status")["flail"]["count"], 0);
+        }
+        verdict(&repo, &run, "confirmed");
+        assert_eq!(
+            ask(&engine, "done")["dispatch"]["role"],
+            "fixer",
+            "round {round}"
+        );
+        repo.write("src/a.rs", &format!("still bad {round}\n"));
+        commit(&repo);
+    }
+    repo.write("src/a.rs", "good fix\n");
+    commit(&repo);
+    let reply = ask(&engine, "done");
+    // The step passed: the one-step run finished with no owner question.
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["step"].is_null(), "{reply}");
+    assert!(reply["questions"].is_null(), "{reply}");
+    assert_eq!(ask(&engine, "status")["flail"]["count"], 0);
+}
+
 fn review_handover(reply: &Value) -> &Value {
     assert_eq!(reply["waitingFor"], "owner", "{reply}");
     let question = &reply["questions"][0];

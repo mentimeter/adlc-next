@@ -881,13 +881,16 @@ mod tests {
         );
     }
 
-    /// Output that the test reads while the server still runs.
+    /// Output that the test reads while the server still runs. The server may write one line
+    /// in several pieces, so readers see only the lines that end in a newline.
     #[derive(Clone, Default)]
-    struct SharedOut(Arc<Mutex<Vec<u8>>>);
+    struct SharedOut(Arc<(Mutex<Vec<u8>>, Condvar)>);
 
     impl Write for SharedOut {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
+            let (buffer, changed) = &*self.0;
+            buffer.lock().unwrap().extend_from_slice(bytes);
+            changed.notify_all();
             Ok(bytes.len())
         }
         fn flush(&mut self) -> io::Result<()> {
@@ -895,30 +898,57 @@ mod tests {
         }
     }
 
+    /// The JSON lines in `bytes` that end in a newline. A last line without one is still being
+    /// written, so it is left out.
+    fn whole_lines(bytes: &[u8]) -> Vec<Value> {
+        let end = bytes
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |at| at + 1);
+        std::str::from_utf8(&bytes[..end])
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
     impl SharedOut {
         fn lines(&self) -> Vec<Value> {
-            String::from_utf8(self.0.lock().unwrap().clone())
-                .unwrap()
-                .lines()
-                .map(|line| serde_json::from_str(line).unwrap())
-                .collect()
+            whole_lines(&self.0.0.lock().unwrap())
         }
 
-        /// The reply with `id`, once the server wrote it.
+        /// The reply with `id`, once the server wrote all of its line. Fails after 20 seconds.
         fn reply(&self, id: u64) -> Value {
             let deadline = Instant::now() + Duration::from_secs(20);
+            let (buffer, changed) = &*self.0;
+            let mut bytes = buffer.lock().unwrap();
             loop {
-                if let Some(reply) = self.lines().into_iter().find(|line| line["id"] == id) {
-                    return reply;
+                let lines = whole_lines(&bytes);
+                if let Some(reply) = lines.iter().find(|line| line["id"] == id) {
+                    return reply.clone();
                 }
-                assert!(
-                    Instant::now() < deadline,
-                    "no reply {id}: {:?}",
-                    self.lines()
-                );
-                thread::sleep(Duration::from_millis(5));
+                let left = deadline.saturating_duration_since(Instant::now());
+                assert!(!left.is_zero(), "no reply {id}: {lines:?}");
+                bytes = changed.wait_timeout(bytes, left).unwrap().0;
             }
         }
+    }
+
+    #[test]
+    fn the_shared_output_shows_only_whole_lines() {
+        let mut out = SharedOut::default();
+        out.write_all(b"{\"id\":1}\n{\"id\":").unwrap();
+        assert_eq!(out.lines(), vec![json!({"id": 1})]);
+        let reader = out.clone();
+        let waiting = thread::spawn(move || reader.reply(2));
+        thread::sleep(Duration::from_millis(20));
+        assert!(!waiting.is_finished(), "reply read a half-written line");
+        out.write_all(b"2}").unwrap();
+        thread::sleep(Duration::from_millis(20));
+        assert!(!waiting.is_finished(), "reply read a line with no newline");
+        out.write_all(b"\n").unwrap();
+        assert_eq!(waiting.join().unwrap(), json!({"id": 2}));
+        assert_eq!(out.lines(), vec![json!({"id": 1}), json!({"id": 2})]);
     }
 
     fn tool_line(id: u64, arguments: Value) -> String {

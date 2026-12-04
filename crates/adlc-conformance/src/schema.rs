@@ -3132,6 +3132,7 @@ const SIGNAL_IDS: &[&str] = &[
     "lint-ignore",
     "gate-policy-change",
     "removal",
+    "test-setup-change",
 ];
 
 /// A rule pack choice: either the active packs or a refusal.

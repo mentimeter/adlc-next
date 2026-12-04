@@ -805,6 +805,7 @@ The starting list of signals:
 | `outside-dependency` | Reviewer `tests` when review runs. No steps |
 | `lint-ignore` | `review` with reviewers `correctness` and `security` |
 | `gate-policy-change` | `plan-approval`. Only with a `humanGates` section (§12) |
+| `test-setup-change` | `review` with reviewer `tests` |
 
 A step that a signal switches on but this version lacks gets a `not-run` statement with its reason. The run then asks
 the owner. `premortem` is the exception: it only advises, so its `not-run` statement asks no one.
@@ -1145,6 +1146,7 @@ Other rules:
 
 `advisory-check` looks up known advisories for the dependency versions that a change adds. It runs after
 `static-checks`, and again after each new `build`. The agent does nothing in this step and may write no file.
+`done` requires a clean tree before the check, as for a checked step (§9.2).
 
 What the core reads:
 
@@ -1242,6 +1244,65 @@ The core counts this way:
 
 `signals.wide-change` in the repository config can lower each limit, never raise it (§12). With `wide-change`, `size`
 is `deep`.
+
+#### `test-setup-change`
+
+A diff raises `test-setup-change` when it changes what decides whether and how the tests run. The signal adds `review`
+with the `tests` reviewer. It refuses nothing and drops no step.
+
+The core and the gate compute the signal from the diff alone. So the gate needs no run state.
+
+Cargo settings:
+
+- A `Cargo.toml` raises the signal when a test target setting or a workspace member list changes.
+- A test target setting is a `[[test]]` table, the `autotests` key of `[package]`, or the `test` or `harness` key of a
+  `[lib]`, `[[bin]]`, `[[example]]` or `[[bench]]` table.
+- Each key of a `[[test]]` table counts, such as `harness` and `required-features`.
+- A setting that moves from one target table to another table of the same kind counts.
+- A workspace member list is `members`, `exclude` or `default-members` of `[workspace]`.
+- A table on one line counts whole, such as `lib = { test = false }`. A dotted key counts too, such as `lib.test`.
+- Other lines do not count. A changed dependency version raises only `dependency-change`.
+- A Cargo config file raises the signal on every change. It is `.cargo/config.toml` or `.cargo/config` at any level.
+
+Test runner settings:
+
+- A test runner config file raises the signal on every change. Its name starts with `vitest.config.`,
+  `vitest.workspace.` or `jest.config.`.
+- A `package.json` raises the signal when the value of `scripts`, `jest` or `vitest` changes. The rule compares
+  values, not text.
+
+Rules for `Cargo.toml` and `package.json`:
+
+- A deleted or renamed file counts. A new file counts only when it holds one of the settings.
+- A file that the rule cannot read counts: a binary file, a symbolic link, a `package.json` that is not JSON, or a
+  `Cargo.toml` with a multi-line string.
+
+Module lines of a Rust file:
+
+- A module line is a `mod <name>;` line with the attributes above it. Visibility, order and whitespace do not count.
+- A module line counts when the change removes it or changes its attributes, such as a new `#[cfg(...)]` or `#[path]`.
+- The module's file is `<name>.rs` or `<name>/mod.rs`, beside the Rust file or in the folder of the Rust file's name.
+  The `#[path]` target of the old line or of the new line is the module's file too. So is each file below the
+  module's folder.
+- The line raises the signal when the same diff adds or modifies the module's file. Each frozen test file of a run is
+  such a file, because the run wrote it. So the rule needs no list of frozen files.
+- The line also raises the signal when the module's file is a test file by its name: a path with a `tests` folder, or
+  a name that `test_like` in [removal.rs](../crates/adlc-signals/src/rules/removal.rs) accepts.
+- A module's file that the diff deletes does not count.
+
+General rules:
+
+- File names match without regard to ASCII case. A renamed file counts by its old path and its new path.
+- Run data is exempt. A mode change alone does not count. A generated path follows the same rules as another path.
+- The rule does not read Cargo features, Cargo profiles, other test runners or the imports of a TypeScript test.
+
+The `signals.tsc.*` vectors in `conformance/vectors/signals/rules.jsonl` pin these rules.
+[test_setup.rs](../crates/adlc-signals/src/rules/test_setup.rs) holds the rule and its unit tests. The other pinning
+tests are these:
+
+- the tests in [`test_setup_contract.rs`](../crates/adlc-signals/tests/test_setup_contract.rs);
+- `a_test_runner_config_change_gets_the_tests_reviewer` in [`signals.rs`](../crates/adlc-core/tests/signals.rs);
+- `test_setup_change_comes_from_the_commits_alone` in [`checks.rs`](../crates/adlc-gate/src/checks.rs).
 
 #### Generated files
 
@@ -3315,6 +3376,12 @@ The `tests` reviewer reads `## Outside states` against the diff. It flags:
 
 - each state with no test and no reason,
 - a missing section, when the diff touches an outside dependency.
+
+#### `tests` reviewer: test setup
+
+The `tests` reviewer flags a change that stops a test from running, or that lets it pass without a check of the
+behavior. Its instructions name the settings of `test-setup-change` (§5). The pinning test is
+`tests_prompt_flags_a_test_setup_change_that_stops_a_test` in [`round.rs`](../crates/adlc-review/tests/round.rs).
 
 #### Review: visual changes
 
@@ -8362,8 +8429,8 @@ A scheduled wake after expiry nudges as an unscheduled turn end would. An expire
 stopped, so that nudge, and each unscheduled nudge while the record stays expired, says the child may still be
 running. The core does not dispatch on its own. It never starts a second child from expiry.
 
-For the holder's `done`, a `not-ready` or refused step-check result adds no try for the first 10 in a row. The limit is
-`WAIT_LIMIT`, the same limit as for verifier waits below.
+For the holder's `done`, a `not-ready` or refused step-check result adds no try for the first 10 at a step. The limit is
+`WAIT_LIMIT`, the same limit and the same wait count as for verifier waits below.
 
 - The next action starts with "The <role> for <step> may still be running. If it is, wait for it to return, then call
   done. If it has returned, act on the refusal:". The step's own next action follows. Some harnesses report no child
@@ -8489,16 +8556,18 @@ dispatch again.
 
 The wait is bounded:
 
-- The first 10 consecutive waits (`WAIT_LIMIT`) add no tries. They keep the earlier try and nudge counts.
+- The first 10 waits at a step (`WAIT_LIMIT`) add no tries. They keep the earlier try and nudge counts.
 - Each further wait refuses and spends a normal try.
-- A non-waiting `done`, a step change, or an owner's `retry` resets the wait count.
+- A pass of the step, an owner's answer or a reopen of the step resets the wait count.
+- A `done` that the core refuses before the step check, such as for a dirty tree, keeps the wait count.
 - Calling `next` or dispatching the verifier again does not reset it.
 
 The pinning tests are `a_running_verifier_does_not_spend_tries`, `a_waiting_verifier_keeps_an_earlier_count`,
-`a_stale_verdict_refuses_without_a_try`, `a_builder_done_while_the_verifier_runs_hands_back_without_a_try`, and
-`waits_past_the_limit_count_as_tries` in [`review.rs`](../crates/adlc-core/tests/review.rs). They also include
-`second_opinion_waits_for_a_new_verdict_each_round` and `second_opinion_waits_without_redispatching_a_running_verifier`
-in [`second_opinion.rs`](../crates/adlc-core/tests/second_opinion.rs).
+`a_stale_verdict_refuses_without_a_try`, `a_builder_done_while_the_verifier_runs_hands_back_without_a_try`,
+`waits_past_the_limit_count_as_tries`, and `an_early_refused_done_keeps_the_wait_count` in
+[`review.rs`](../crates/adlc-core/tests/review.rs). They also include `second_opinion_waits_for_a_new_verdict_each_round`
+and `second_opinion_waits_without_redispatching_a_running_verifier` in
+[`second_opinion.rs`](../crates/adlc-core/tests/second_opinion.rs).
 
 #### Rules for `done`: planning steps
 
@@ -13517,7 +13586,7 @@ the same rules as the statement check below.
 The core writes a checked-step or closing statement only from a clean working tree. A clean tree has no tracked changes
 and no untracked files.
 
-- Before a checked-step or minimal check, the core requires a clean tree and records HEAD.
+- Before a checked-step, minimal or `advisory-check` check, the core requires a clean tree and records HEAD.
 - After the check, the core refuses a changed HEAD or a dirty tree before it writes a statement. This holds even when
   the check itself reports failure.
 - Plan-approval statements, not-run statements and non-signal-driven step tables are exempt. Planning checks keep
@@ -15481,6 +15550,9 @@ as "A cut log" says.
 Review sees the script, the manifest and the runner config in the run's diff. A repository that needs proof names a
 result format ([per-test results at `build`](#per-test-results-at-build)).
 
+A change to a script, a manifest, a runner config or such a `mod` line raises `test-setup-change` (§5), which adds the
+`tests` reviewer.
+
 The pinning tests are `build_refuses_a_changed_script_behind_the_test_command`,
 `build_allows_a_test_script_that_the_run_base_does_not_hold`,
 `build_refuses_a_new_script_that_replaces_the_program_of_the_test_command`,
@@ -17172,7 +17244,8 @@ optional.
   at most 300 characters.
 - An accepted id matches the advisory id or one of its aliases, such as a CVE id. An accepted advisory is not asked
   about. `advisories.json` lists it with its reason and `by: config`.
-- The core takes the accepted entries of the run base and of the working tree. A change to `.adlc/config.json` raises
+- The core takes the accepted entries of the run base and of the `HEAD` commit. An uncommitted edit to
+  `.adlc/config.json` does not count. A change to `.adlc/config.json` raises
   `trust-root-change`, or `gate-policy-change` with a `humanGates` section (§5). So a person approves a new entry in
   the plan.
 - Unknown keys and invalid entries refuse `config` with the key and its fix.
@@ -18298,6 +18371,8 @@ the last core-owned `runFields`.
 - Before the core replaces `signals.json`, it saves the new digest and the digest of the previous file. It does not
   save unfinished workflow progress with them.
 - During recovery, the core accepts either digest.
+- The first save of `state.json` after `signals.json` holds the new digest clears `previous_signals_sha256`. From then
+  on, the core refuses the previous file.
 - A refused operation may roll back workflow progress, but not this digest transition. This keeps the run resumable
   across a refusal, or across a crash on either side of the signals-file rename.
 - The unkeyed digest detects edits to `signals.json` alone.
