@@ -1108,6 +1108,7 @@ pub(crate) fn request(
         may_write: vec![],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     let shown = |detail: &str| {
         let text = format!("Confirmation C-{nonce}\n\n{detail}");

@@ -15,6 +15,7 @@ const passed = "PASSED: all required checks on aaaaaaa\n";
 
 function check(t: TestContext, options: {
   issues?: unknown[]; bypass?: string; queryFails?: boolean; checkFails?: boolean;
+  rulesFail?: boolean; noRequiredChecks?: boolean;
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "wait-checks-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -27,7 +28,8 @@ function check(t: TestContext, options: {
     const jq = args.indexOf("--jq");
     if (jq < 0 || !args[jq + 1]) process.exit(91);
     if (args[0] === "api" && args[1] === "repos/example/project/rules/branches/main") {
-      console.log("scripts\\nrust (macos-latest)");
+      ${options.rulesFail ? "process.exit(1);" : ""}
+      ${options.noRequiredChecks ? "" : 'console.log("scripts\\nrust (macos-latest)");'}
     } else if (args[0] === "pr" && args[1] === "view" && args[2] === "7" && args[3] === "-R" && args[4] === "example/project") {
       console.log(${JSON.stringify(sha)});
     } else if (args[0] === "api" && args[1] === ${JSON.stringify(`repos/example/project/commits/${sha}/check-runs?per_page=100`)}) {
@@ -101,4 +103,18 @@ test("only the exact bypass value 1 skips the main check", { skip }, (t) => {
   const result = check(t, { bypass: "true", issues: [{ number: 42, title: "main: scripts failed at aaaaaaa" }] });
   assert.equal(result.status, 3);
   assert.equal(result.stdout, blocked);
+});
+
+test("a failing required-check lookup fails fast with its cause", { skip }, (t) => {
+  const result = check(t, { rulesFail: true });
+  assert.equal(result.status, 4);
+  assert.equal(result.stdout, "BLOCKED: could not read the required checks of main in example/project. Check gh auth and the repository name, then retry.\n");
+  assert.equal(result.requests.length, 1);
+});
+
+test("no required checks fails instead of passing at once", { skip }, (t) => {
+  const result = check(t, { noRequiredChecks: true });
+  assert.equal(result.status, 4);
+  assert.equal(result.stdout, "BLOCKED: main in example/project has no required checks, so there is nothing to wait for. Check the branch rules and the repository name, then retry.\n");
+  assert.equal(result.requests.length, 1);
 });

@@ -40,7 +40,7 @@ fn git(top: &Path, args: &[&str]) -> Result<Vec<u8>> {
 }
 
 fn object(id: &str) -> Result<()> {
-    if ![40, 64].contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !adlc_evidence::object_id(id) {
         return Err("Invalid team rules commit id. Restore the run base and retry.".into());
     }
     Ok(())

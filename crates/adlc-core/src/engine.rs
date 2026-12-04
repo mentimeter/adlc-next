@@ -198,8 +198,8 @@ fn lock_start_once(
 ) -> Result<Option<StartLock>, Refusal> {
     let lock = match open_start_lock(path) {
         Ok(lock) => lock,
-        // Another start removed the file while we opened it.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        // Another start removed or replaced the file while we opened it.
+        Err(error) if start_lock_gone(&error) => return Ok(None),
         Err(error) => return Err(state_io(path, &error)),
     };
     let held = |file| StartLock {
@@ -209,7 +209,7 @@ fn lock_start_once(
     match lock.try_lock() {
         Ok(()) => match verify_start_lock(&lock, path) {
             Ok(()) => Ok(Some(held(lock))),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) if start_lock_gone(&error) => Ok(None),
             Err(error) => Err(state_io(path, &error)),
         },
         Err(std::fs::TryLockError::WouldBlock) => {
@@ -229,7 +229,7 @@ fn lock_start_once(
             lock.lock().map_err(|error| state_io(path, &error))?;
             match verify_start_lock(&lock, path) {
                 Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) if start_lock_gone(&error) => return Ok(None),
                 Err(error) => return Err(state_io(path, &error)),
             }
             Ok(Some(held(lock)))
@@ -278,10 +278,32 @@ fn verify_start_lock(file: &std::fs::File, path: &Path) -> io::Result<()> {
     {
         use std::os::unix::fs::MetadataExt;
         if (opened.dev(), opened.ino()) != (current.dev(), current.ino()) {
-            return Err(io::Error::other("the start lock changed while opening"));
+            return Err(io::Error::other(StartLockReplaced));
         }
     }
     Ok(())
+}
+
+/// Another start removed the lock file and made a new one after this start
+/// opened it. The lock this start holds no longer guards anything.
+#[derive(Debug)]
+struct StartLockReplaced;
+
+impl std::fmt::Display for StartLockReplaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the start lock changed while opening")
+    }
+}
+
+impl std::error::Error for StartLockReplaced {}
+
+/// Whether the start lock file that this start opened is gone or replaced, so
+/// the start opens the lock again instead of refusing.
+fn start_lock_gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+        || error
+            .get_ref()
+            .is_some_and(|inner| inner.is::<StartLockReplaced>())
 }
 
 fn unrelated_existing_work() -> Refusal {
@@ -1231,14 +1253,22 @@ impl Engine {
             && result
                 .as_ref()
                 .is_err_and(|refusal| refusal.code == "waiting-for-owner");
-        let policy_settled = self.eval.is_none()
+        let (policy_settled, unrecorded) = if self.eval.is_none()
             && !(judge_timeout || hygiene_refusal)
             && (result.is_ok() || waiting_done)
-            && self.settle_policy(&repo, &mut st, eval_deadline);
-        let result = if waiting_done && policy_settled {
-            Ok(json!({}))
+        {
+            match self.settle_policy(&repo, &mut st, eval_deadline) {
+                Ok(settled) => (settled, None),
+                // The model approver escalated, but the log cannot make it final.
+                Err(refusal) => (true, Some(refusal)),
+            }
         } else {
-            result
+            (false, None)
+        };
+        let result = match unrecorded {
+            Some(refusal) => Err(refusal),
+            None if waiting_done && policy_settled => Ok(json!({})),
+            None => result,
         };
         // A refusal that stopped the run during settlement is the reply to a
         // packet request, as if the packet itself had refused.
@@ -1452,9 +1482,21 @@ impl Engine {
                 ));
             }
         };
+        // The harness's per-session notes folder, from its own hook input.
+        let scratchpad = match obj.get("scratchpad") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(folder)) => Some(folder.as_str()),
+            Some(_) => {
+                return Err(bad_request(
+                    "`scratchpad` must be a folder path.",
+                    "Pass the folder that the harness names as its scratchpad, or leave `scratchpad` out.",
+                ));
+            }
+        };
         let runs = StoreLookup::new(repo, &self.table, session, parent)
             .with_eval(self.eval.as_ref())
-            .with_harness(harness);
+            .with_harness(harness)
+            .with_scratchpad(scratchpad);
         if let Err(refusal) = runs.check_table_binding() {
             return Ok(
                 json!({"ok": true, "decision": "deny", "reason": refusal.message, "next": refusal.next}),
@@ -2404,7 +2446,7 @@ impl Engine {
                     self.settle_eval(repo, &mut st, mode, None);
                 }
             } else {
-                adlc_evidence::with_git_deadline(None, || self.settle_policy(repo, &mut st, None));
+                adlc_evidence::with_git_deadline(None, || self.settle_policy(repo, &mut st, None))?;
             }
             let mut reply = timing::phase("packet", || self.packet_inner(&st, repo, &settings))?;
             if let Some(notice) = crate::human_gates::notice(repo, &st) {
@@ -5408,6 +5450,7 @@ fn question_page(st: &RunState, repo: &Repo) -> Option<Value> {
         may_write: vec![],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     (adlc_paths::decide::decide(&context, "openchamber_render", &page)
         == adlc_paths::decide::Decision::Allow)
@@ -5814,6 +5857,27 @@ pub(crate) fn persist(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_start_lock_is_opened_again_not_refused() {
+        let dir = crate::testutil::temp_dir("start-lock-replaced");
+        let path = dir.join("start.lock");
+        let first = open_start_lock(&path).unwrap();
+        // Another start finishes and a third start makes a new lock file.
+        std::fs::remove_file(&path).unwrap();
+        let second = open_start_lock(&path).unwrap();
+        let error = verify_start_lock(&first, &path).unwrap_err();
+        assert!(start_lock_gone(&error), "{error}");
+        assert!(verify_start_lock(&second, &path).is_ok());
+        std::fs::remove_file(&path).unwrap();
+        let error = verify_start_lock(&second, &path).unwrap_err();
+        assert!(start_lock_gone(&error), "{error}");
+        // A lock that is not a regular file is still an error.
+        std::fs::create_dir(&path).unwrap();
+        let error = open_start_lock(&path).unwrap_err();
+        assert!(!start_lock_gone(&error), "{error}");
+    }
     use crate::steps::stubs;
     use crate::testutil::temp_repo;
     use serde_json::json;

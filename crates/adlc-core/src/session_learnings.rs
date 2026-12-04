@@ -92,10 +92,6 @@ fn line_of(learning: &Learning) -> String {
     }
 }
 
-fn hex(text: &str) -> bool {
-    [40, 64].contains(&text.len()) && text.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 /// The summary for the default branch commit `base`, its ledger text, and `file`, which reads a
 /// file of `base` and gives `None` when it is absent or cannot be read.
 ///
@@ -106,7 +102,7 @@ pub fn summary(
     ledger: &str,
     file: &mut dyn FnMut(&str) -> Option<String>,
 ) -> Option<String> {
-    if !hex(base) || ledger.len() > MAX_LEDGER_BYTES {
+    if !adlc_evidence::object_id(base) || ledger.len() > MAX_LEDGER_BYTES {
         return None;
     }
     let mut learnings = Vec::new();

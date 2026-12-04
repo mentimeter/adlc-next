@@ -47,10 +47,6 @@ fn read_git(top: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-fn object_id(id: &str) -> bool {
-    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 fn resolve(top: &Path, revision: &str, kind: &str) -> io::Result<String> {
     let bytes = read_git(
         top,
@@ -64,7 +60,7 @@ fn resolve(top: &Path, revision: &str, kind: &str) -> io::Result<String> {
     let id = std::str::from_utf8(&bytes)
         .map_err(io::Error::other)?
         .trim();
-    if !object_id(id) {
+    if !adlc_evidence::object_id(id) {
         return Err(io::Error::other(
             "Invalid committed object id; repair the repository, then retry.",
         ));
@@ -130,7 +126,7 @@ fn entries_match(bytes: &[u8], paths: &HashMap<&str, bool>) -> io::Result<bool> 
         else {
             return Err(io::Error::other("Invalid committed tree entry; retry."));
         };
-        if !object_id(id) {
+        if !adlc_evidence::object_id(id) {
             return Err(io::Error::other("Invalid committed tree object id; retry."));
         }
         if let Some(expected) = paths.get(path) {

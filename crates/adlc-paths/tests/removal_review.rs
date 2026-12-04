@@ -14,6 +14,7 @@ fn context() -> StepContext {
             .map(str::to_string)
             .to_vec(),
         harness_owned: vec![],
+        scratchpad: None,
     }
 }
 

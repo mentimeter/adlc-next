@@ -451,7 +451,27 @@ impl StepTable {
     }
 
     /// Log the move, then bind the run to this table.
+    ///
+    /// Callers may or may not hold the run lock, so the move takes its own
+    /// lock and reads the binding again under it. When another process moved
+    /// the run first, this one checks the new binding instead of logging a
+    /// second move.
     fn rebind(&self, run_dir: &Path, saved: &Value) -> Result<(), Refusal> {
+        let lock = run_dir.join("step-table.lock");
+        let guard = crate::file_lock::exclusive(&lock).map_err(|error| {
+            Refusal::new(
+                "state-io",
+                format!("Cannot lock {}: {error}.", lock.display()),
+                "Make the run folder writable and remove anything at that path that is not a regular file, then repeat the request.",
+            )
+        })?;
+        let current = std::fs::read(run_dir.join("step-table.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        if current.as_ref() != Some(saved) {
+            drop(guard);
+            return self.check_binding(run_dir);
+        }
         let event = json!({
             "ts": crate::engine::now_millis(),
             "event": "step-table-carried",
@@ -816,6 +836,35 @@ mod tests {
             for id in table.ids() {
                 assert!(binding["binds"][id].is_string(), "step {id} binds nothing");
             }
+        }
+    }
+
+    #[test]
+    fn concurrent_checks_carry_the_run_once() {
+        let dir = temp_dir("carry-concurrent");
+        let table = stubs();
+        let binds = table.binding()["binds"].clone();
+        for round in 0..10 {
+            let older = json!({"name": "stubs", "steps": ["stub-one", "stub-two"], "binds": {"stub-one": binds["stub-one"], "stub-two": binds["stub-two"]}});
+            std::fs::write(dir.join("step-table.json"), older.to_string()).unwrap();
+            std::fs::write(dir.join("state.json"), r#"{"open":1}"#).unwrap();
+            std::fs::write(dir.join("log.jsonl"), "").unwrap();
+            let barrier = std::sync::Barrier::new(4);
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        let table = stubs();
+                        barrier.wait();
+                        table.check_binding(&dir).unwrap();
+                    });
+                }
+            });
+            let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+            assert_eq!(
+                log.matches("step-table-carried").count(),
+                1,
+                "round {round}: {log}"
+            );
         }
     }
 

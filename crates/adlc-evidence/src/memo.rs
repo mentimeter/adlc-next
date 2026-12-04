@@ -136,7 +136,7 @@ fn from_batch<T>(
 ) -> Option<Result<T, crate::Error>> {
     // A batch owns a long-lived child with blocking reads; use one-shot reads
     // while a phased start has a deadline instead.
-    if !active() || !full_oid(oid) || crate::git_deadline().is_some() {
+    if !active() || !crate::object_id(oid) || crate::git_deadline().is_some() {
         return None;
     }
     Some(MEMO.with_borrow_mut(|memo| {
@@ -164,7 +164,7 @@ pub(crate) fn key(repo: &Path, args: &[&str], input: &[u8]) -> Option<Key> {
         ["show", path] => path.strip_suffix(":statement.json")?,
         _ => return None,
     };
-    if !full_oid(oid) {
+    if !crate::object_id(oid) {
         return None;
     }
     Some((
@@ -173,17 +173,10 @@ pub(crate) fn key(repo: &Path, args: &[&str], input: &[u8]) -> Option<Key> {
     ))
 }
 
-pub(crate) fn full_oid(oid: &str) -> bool {
-    matches!(oid.len(), 40 | 64)
-        && oid
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 pub(crate) fn subject_key(repo: &Path, head: &str, base: Option<&str>) -> Option<SubjectKey> {
     if !MEMO.with_borrow(|memo| memo.depth > 0)
-        || !full_oid(head)
-        || base.is_some_and(|base| !full_oid(base))
+        || !crate::object_id(head)
+        || base.is_some_and(|base| !crate::object_id(base))
     {
         return None;
     }

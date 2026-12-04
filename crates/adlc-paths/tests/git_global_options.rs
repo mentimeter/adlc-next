@@ -21,6 +21,7 @@ fn context() -> (Scratch, StepContext) {
         may_write: vec!["src/**".into()],
         frozen: vec!["tests/**".into()],
         harness_owned: vec![],
+        scratchpad: None,
     };
     (scratch, ctx)
 }
@@ -589,6 +590,7 @@ fn windows_git_root_relative_folders_are_not_joined_as_relative() {
             may_write: vec!["**".into()],
             frozen: vec![],
             harness_owned: vec![],
+            scratchpad: None,
         };
         for command in [
             r"git -C '\outside' rm file",

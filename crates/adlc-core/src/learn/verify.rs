@@ -106,7 +106,7 @@ fn bound(value: &Value) -> Result<Bound<'_>, Refusal> {
     }
     let base = predicate["base"]
         .as_str()
-        .filter(|base| hex(base, 40) || hex(base, 64))
+        .filter(|base| adlc_evidence::object_id(base))
         .ok_or_else(|| shape("base is not a commit id"))?;
     let ledger = match &predicate["ledger"] {
         Value::Null => None,
