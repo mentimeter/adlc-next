@@ -1,6 +1,6 @@
 use crate::{Result, findings::Finding, run::ReviewResult, verify::Decision};
 use serde::{Deserialize, Serialize};
-use std::{io::Write, path::Path};
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -151,13 +151,7 @@ pub fn write(dir: &Path, name: &str, value: &impl Serialize) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(value).map_err(|_| {
         "Cannot encode review state. Restore the run state and retry done.".to_string()
     })?;
-    let tmp = dir.join(format!("{name}.tmp"));
-    let mut file = std::fs::File::create(&tmp).map_err(io_error)?;
-    file.write_all(&bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(io_error)?;
-    drop(file);
-    std::fs::rename(tmp, dir.join(name)).map_err(io_error)
+    adlc_evidence::write_atomic(&dir.join(name), &bytes).map_err(io_error)
 }
 fn io_error(_: std::io::Error) -> String {
     "Cannot save review state. Make the run folder writable and retry done.".into()
