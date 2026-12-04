@@ -228,14 +228,19 @@ pub(crate) fn test_suggestions(top: &Path) -> Vec<String> {
 
 /// Run from any folder in the working tree. Never stage or commit settings.
 /// With `learn_ci`, also add the learn job workflow when it is missing, signed or unsigned.
-pub fn run(out: &mut impl Write, learn_ci: Option<crate::learn::ci::Signing>) -> i32 {
+/// With `verify_ci`, also add the pull request verify workflow when it is missing.
+pub fn run(
+    out: &mut impl Write,
+    learn_ci: Option<crate::learn::ci::Signing>,
+    verify_ci: bool,
+) -> i32 {
     let result = std::env::current_dir()
         .map_err(|e| {
             refused(format!(
                 "Cannot read the working folder: {e}. Change to the repository."
             ))
         })
-        .and_then(|cwd| initialize(&cwd, learn_ci));
+        .and_then(|cwd| initialize(&cwd, learn_ci, verify_ci));
     match result {
         Ok(lines) => {
             for line in lines {
@@ -358,17 +363,29 @@ pub(crate) fn write_test_command(top: &Path, command: &str) -> Result<(), Refusa
     )
 }
 
-/// Adds the learn job workflow when it is missing. It never changes a present file.
-fn learn_ci_line(
-    top: &Path,
-    signing: crate::learn::ci::Signing,
-) -> Result<(String, bool), Refusal> {
-    let path = crate::learn::ci::WORKFLOW_PATH;
+/// The pull request verify workflow, from the repository root.
+pub const VERIFY_WORKFLOW_PATH: &str = ".github/workflows/adlc-verify.yml";
+
+const VERIFY_TEMPLATE: &str = include_str!("verify-ci-workflow.yml");
+
+/// The verify workflow text that installs `version` of adlc-next.
+pub fn verify_workflow(version: &str) -> String {
+    VERIFY_TEMPLATE.replace("@VERSION@", version)
+}
+
+/// The verify workflow that this binary writes.
+pub fn current_verify_workflow() -> String {
+    verify_workflow(crate::version())
+}
+
+/// Writes a workflow file when it is missing. It never changes a present file.
+/// Returns whether it wrote the file.
+fn add_workflow(top: &Path, path: &str, flag: &str, text: &str) -> Result<bool, Refusal> {
     let error = |message: String| {
         Refusal::new(
             "init-config",
             message,
-            format!("Fix {path} or its folder, then run adlc-next init --learn-ci again."),
+            format!("Fix {path} or its folder, then run adlc-next init {flag} again."),
         )
     };
     let mut folder = top.to_path_buf();
@@ -388,17 +405,28 @@ fn learn_ci_line(
     }
     let file = top.join(path);
     match fs::symlink_metadata(&file) {
-        Ok(_) => return Ok((format!("learn-ci: kept ({path})"), false)),
+        Ok(_) => return Ok(false),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(error(format!("Cannot inspect {path}: {e}."))),
     }
-    write_file(
-        &folder,
-        &file,
+    write_file(&folder, &file, path, None, text)?;
+    Ok(true)
+}
+
+/// Adds the learn job workflow when it is missing. It never changes a present file.
+fn learn_ci_line(
+    top: &Path,
+    signing: crate::learn::ci::Signing,
+) -> Result<(String, bool), Refusal> {
+    let path = crate::learn::ci::WORKFLOW_PATH;
+    if !add_workflow(
+        top,
         path,
-        None,
+        "--learn-ci",
         &crate::learn::ci::current_workflow_for(signing),
-    )?;
+    )? {
+        return Ok((format!("learn-ci: kept ({path})"), false));
+    }
     let unsigned = if signing == crate::learn::ci::Signing::Unsigned {
         ". Its learn statements are not signed, so no learn pull request verifies"
     } else {
@@ -412,9 +440,27 @@ fn learn_ci_line(
     ))
 }
 
+/// Adds the pull request verify workflow when it is missing. It never changes a present file.
+fn verify_ci_line(top: &Path) -> Result<(String, bool), Refusal> {
+    let path = VERIFY_WORKFLOW_PATH;
+    if !add_workflow(top, path, "--verify-ci", &current_verify_workflow())? {
+        return Ok((
+            format!("verify-ci: kept ({path}). Init never overwrites it"),
+            false,
+        ));
+    }
+    Ok((
+        format!(
+            "verify-ci: added ({path}). It checks the certificate of each pull request. Commit it to the default branch, then make it a required status check"
+        ),
+        true,
+    ))
+}
+
 fn initialize(
     cwd: &Path,
     learn_ci: Option<crate::learn::ci::Signing>,
+    verify_ci: bool,
 ) -> Result<Vec<String>, Refusal> {
     let repo = crate::git::discover(cwd)?;
     let folder = repo.top.join(".adlc");
@@ -603,24 +649,28 @@ fn initialize(
             false
         }
     };
-    let workflow_added = if let Some(signing) = learn_ci {
+    let mut changed = vec![".adlc/config.json"];
+    if ignore_changed {
+        changed.push(".gitignore");
+    }
+    if let Some(signing) = learn_ci {
         let (line, added) = learn_ci_line(&repo.top, signing)?;
         lines.push(line);
-        added
-    } else {
-        false
-    };
-    let review = match (ignore_changed, workflow_added) {
-        (false, false) => ".adlc/config.json, commit it".to_string(),
-        (true, false) => ".adlc/config.json and .gitignore, commit them".to_string(),
-        (false, true) => format!(
-            ".adlc/config.json and {}, commit them",
-            crate::learn::ci::WORKFLOW_PATH
-        ),
-        (true, true) => format!(
-            ".adlc/config.json, .gitignore and {}, commit them",
-            crate::learn::ci::WORKFLOW_PATH
-        ),
+        if added {
+            changed.push(crate::learn::ci::WORKFLOW_PATH);
+        }
+    }
+    if verify_ci {
+        let (line, added) = verify_ci_line(&repo.top)?;
+        lines.push(line);
+        if added {
+            changed.push(VERIFY_WORKFLOW_PATH);
+        }
+    }
+    let review = match changed.as_slice() {
+        [one] => format!("{one}, commit it"),
+        [first @ .., last] => format!("{} and {last}, commit them", first.join(", ")),
+        [] => unreachable!("the config is always listed"),
     };
     // Probe like `start`: never run SSH. Only a refusal says anything here.
     let mirror = crate::publication::branch_mirror_allowed(&repo.top).unwrap_or(false);

@@ -812,7 +812,19 @@ impl Effective {
     /// The first changed path whose `paths` entry caps `gate` below its table value, with
     /// that cap. `None` when no entry lowers the gate.
     pub fn path_cap<'a>(&self, gate: &str, changed: &'a [String]) -> Option<(&'a str, GateValue)> {
-        let value = self.value(gate, &[]);
+        self.path_cap_under(gate, changed, None)
+    }
+
+    /// Like [`Self::path_cap`], where the gate's value is first raised by a standing
+    /// grant's personal `level`, as in [`Self::value_under`]. So a cap below the raised
+    /// value counts, even when it is not below the table value.
+    pub fn path_cap_under<'a>(
+        &self,
+        gate: &str,
+        changed: &'a [String],
+        level: Option<Level>,
+    ) -> Option<(&'a str, GateValue)> {
+        let value = self.value_under(gate, &[], level);
         changed.iter().find_map(|path| {
             self.paths
                 .iter()
@@ -1410,6 +1422,37 @@ mod tests {
         );
         assert_eq!(table.path_cap("questions", &changed[..1]), None);
         assert_eq!(table.path_cap("trustRoot", &changed), None);
+    }
+
+    #[test]
+    fn a_paths_entry_caps_a_gate_that_a_personal_level_raised() {
+        let repository = parse(json!({
+            "level": "standard",
+            "max": "autonomous",
+            "paths": [{"paths": ["deploy/**"], "gate": "person"}]
+        }))
+        .unwrap()
+        .unwrap();
+        let table = effective(Some(&repository), None);
+        let changed = ["deploy/app.yml".to_string()];
+        let gate = "planApproval.sensitive-code";
+        // The table value is already person: no entry is below it.
+        assert_eq!(table.path_cap(gate, &changed), None);
+        // A personal level of autonomous raises the gate to grant, and the entry caps it.
+        assert_eq!(
+            table.path_cap_under(gate, &changed, Some(Level::Autonomous)),
+            Some(("deploy/app.yml", GateValue::Person))
+        );
+        assert_eq!(
+            table.path_cap_under(gate, &["src/lib.rs".into()], Some(Level::Autonomous)),
+            None
+        );
+        let raised = grant(&[gate], Some(Level::Autonomous));
+        assert_eq!(
+            table.settles(gate, &[], Some(&raised)),
+            Some(Settles::Grant)
+        );
+        assert_eq!(table.settles(gate, &changed, Some(&raised)), None);
     }
 
     #[test]

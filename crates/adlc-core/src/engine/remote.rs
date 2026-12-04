@@ -63,7 +63,8 @@ impl Engine {
                 // As for the `answer` op: keep the state as it was, but log the refusal.
                 let saved = state::load(&repo.common_dir, run)?;
                 let counted = std::mem::replace(&mut st, original);
-                Self::keep_counted_tries(&mut st, counted);
+                let step = self.open_step(&st, repo).map(|step| step.id);
+                Self::keep_counted_tries(&mut st, counted, step);
                 st.signals_sha256 = saved.signals_sha256;
                 st.previous_signals_sha256 = saved.previous_signals_sha256;
                 st.existing_work = saved.existing_work;

@@ -5637,16 +5637,17 @@ impl HostVerifier for CloudHost {
 
 /// Like [`remote_record`]. With `signer`, the decision also delegates that run signer
 /// key until the given time (contract §10, "Delegated run signers").
+/// The decision is valid from `issued` for two days; `nonce` tells decisions apart.
 fn delegating_record(
     key: &std::path::Path,
     plan: &str,
     checks: &str,
     signer: Option<(&str, &str)>,
+    (issued, expires, nonce): (&str, &str, &str),
 ) -> serde_json::Value {
     let question = adlc_signals::remote::approval_question(plan).unwrap();
     let mut decision = json!({"schema":"adlc.remote/1","repository":"acme/app","run":ID,"action":"approve","question":question,
-        "plan":plan,"checks":checks,"nonce":"0123456789abcdef0123456789abcdef",
-        "issued":"2026-12-09T00:00:00Z","expires":"2026-12-11T00:00:00Z"});
+        "plan":plan,"checks":checks,"nonce":nonce,"issued":issued,"expires":expires});
     if let Some((signer, until)) = signer {
         decision["signer"] = json!(signer);
         decision["signerExpires"] = json!(until);
@@ -5669,6 +5670,27 @@ fn delegating_record(
         "decision":decision,"signature":signature})
 }
 
+/// One remote plan approval of a delegated chain: what the decision delegates, the
+/// decision's issue time, its expiry and nonce, and the time of the approval statement.
+struct Approval<'a> {
+    signer: Option<(&'a str, &'a str)>,
+    decision: (&'a str, &'a str, &'a str),
+    time: &'a str,
+}
+
+/// The approval of [`delegated_report`].
+fn one_approval<'a>(signer: Option<(&'a str, &'a str)>) -> Approval<'a> {
+    Approval {
+        signer,
+        decision: (
+            "2026-12-09T00:00:00Z",
+            "2026-12-11T00:00:00Z",
+            "0123456789abcdef0123456789abcdef",
+        ),
+        time: "2026-12-10T00:00:00Z",
+    }
+}
+
 /// A chain that the run key `run_key` signed, as in a cloud container. Its plan approval
 /// comes from a remote decision that `owner_key` signed. `signing` is added to the base's
 /// signing settings, `signer` is what the decision delegates, `later` is the time of the
@@ -5679,6 +5701,28 @@ fn delegated_report(
     run_key: &std::path::Path,
     signing: serde_json::Value,
     signer: Option<(&str, &str)>,
+    later: &str,
+    now: &str,
+) -> Report {
+    delegated_chain_report(
+        owner_key,
+        owner_public,
+        run_key,
+        signing,
+        &[one_approval(signer)],
+        later,
+        now,
+    )
+}
+
+/// Like [`delegated_report`], with one plan approval statement for each of `approvals`,
+/// in order, before the other steps.
+fn delegated_chain_report(
+    owner_key: &std::path::Path,
+    owner_public: &str,
+    run_key: &std::path::Path,
+    signing: serde_json::Value,
+    approvals: &[Approval<'_>],
     later: &str,
     now: &str,
 ) -> Report {
@@ -5694,31 +5738,43 @@ fn delegated_report(
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
     let plan = head_covered(&f.repo.0, spec).hash();
     let checks = adlc_ticket::approval::checks_hash(&adlc_ticket::spec::parse(spec).unwrap());
-    let mut remote = put_evidence(
-        &f.repo.0,
-        ID,
-        EvidenceKind::TestOutput,
-        delegating_record(owner_key, &plan, &checks, signer)
-            .to_string()
-            .as_bytes(),
-    )
-    .unwrap();
-    remote.name = REMOTE_DECISION_EVIDENCE.into();
-    let mut steps = vec!["plan-approval"];
+    let records: Vec<_> = approvals
+        .iter()
+        .map(|approval| {
+            let mut remote = put_evidence(
+                &f.repo.0,
+                ID,
+                EvidenceKind::TestOutput,
+                delegating_record(
+                    owner_key,
+                    &plan,
+                    &checks,
+                    approval.signer,
+                    approval.decision,
+                )
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+            remote.name = REMOTE_DECISION_EVIDENCE.into();
+            remote
+        })
+        .collect();
+    let mut steps = vec!["plan-approval"; approvals.len()];
     steps.extend_from_slice(STEPS);
     let run_signer = Signer::RunKey {
         key: run_key.to_path_buf(),
     };
     reuse_object_reads(|| {
-        f.chain_steps_with(&steps, false, "remote", &run_signer, |_, st| {
-            if st.predicate.step == "plan-approval" {
+        f.chain_steps_with(&steps, false, "remote", &run_signer, |at, st| {
+            if let Some(approval) = approvals.get(at) {
                 st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
-                st.predicate.time = "2026-12-10T00:00:00Z".into();
+                st.predicate.time = approval.time.into();
                 st.predicate.evidence = plan_and_checks(plan.clone(), checks.clone());
                 st.predicate
                     .evidence
                     .push(entry(APPROVAL_SCHEMA_EVIDENCE, "adlc.approval/3".into()));
-                st.predicate.evidence.push(remote.clone());
+                st.predicate.evidence.push(records[at].clone());
             } else {
                 st.predicate.time = later.into();
             }
@@ -5836,6 +5892,93 @@ fn a_cloud_chain_without_a_holding_delegation_stays_evidence_only_contract() {
             later,
             now,
         );
+        assert_eq!(report.verdict, Verdict::Fail, "{name}: {}", report.text);
+        assert!(
+            report.text.contains("Signatures: evidence-only."),
+            "{name}: {}",
+            report.text
+        );
+        assert!(
+            !report.text.contains("Signed by a delegated run signer"),
+            "{name}: {}",
+            report.text
+        );
+    }
+}
+
+#[test]
+fn a_newer_delegation_of_the_run_signer_holds_after_an_older_one_expires_contract() {
+    let Some((_folder, owner_key, owner_public)) = grant_key() else {
+        return;
+    };
+    let Some((_run_folder, run_key, run_public)) = grant_key() else {
+        return;
+    };
+    let Some((_other_folder, _, other_public)) = grant_key() else {
+        return;
+    };
+    let run_public = run_public.rsplit_once(' ').unwrap().0;
+    let other_public = other_public.rsplit_once(' ').unwrap().0;
+    // The owner approves twice, as after a late signal or a rebase. The older approval
+    // delegates the run key until 2026-12-12; the newer one delegates `newer` until
+    // 2026-12-18. `now` is the gate's clock.
+    let report = |newer: &str, now: &str| {
+        let approvals = [
+            Approval {
+                signer: Some((run_public, "2026-12-12T00:00:00Z")),
+                decision: (
+                    "2026-12-09T00:00:00Z",
+                    "2026-12-11T00:00:00Z",
+                    "0123456789abcdef0123456789abcdef",
+                ),
+                time: "2026-12-10T00:00:00Z",
+            },
+            Approval {
+                signer: Some((newer, "2026-12-18T00:00:00Z")),
+                decision: (
+                    "2026-12-12T00:00:00Z",
+                    "2026-12-14T00:00:00Z",
+                    "fedcba9876543210fedcba9876543210",
+                ),
+                time: "2026-12-12T01:00:00Z",
+            },
+        ];
+        delegated_chain_report(
+            &owner_key,
+            &owner_public,
+            &run_key,
+            json!({"delegatedSigners":"allowed"}),
+            &approvals,
+            "2026-12-12T02:00:00Z",
+            now,
+        )
+    };
+    // The gate's clock is after the older expiry and before the newer one.
+    let pass = report(run_public, "2026-12-13T00:00:00Z");
+    assert_eq!(pass.verdict, Verdict::Pass, "{}", pass.text);
+    assert_eq!(
+        pass.text
+            .matches("Signed by a delegated run signer:")
+            .count(),
+        1,
+        "{}",
+        pass.text
+    );
+    assert!(
+        pass.text
+            .contains("Signed by a delegated run signer: 8 statements under"),
+        "{}",
+        pass.text
+    );
+    // Each case: the key that the newer approval delegates and the gate's clock.
+    let cases = [
+        // Both delegations expired.
+        ("both expired", run_public, "2026-12-18T00:00:00Z"),
+        // The older delegation expired, and the newer one names another key.
+        ("newer key differs", other_public, "2026-12-13T00:00:00Z"),
+    ];
+    for (name, newer, now) in cases {
+        let report = report(newer, now);
         assert_eq!(report.verdict, Verdict::Fail, "{name}: {}", report.text);
         assert!(
             report.text.contains("Signatures: evidence-only."),

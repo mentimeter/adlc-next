@@ -6,7 +6,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// A valid list holds only the `repos` key. A file with other keys is not a list, so a write
+/// never drops them.
 #[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct List {
     repos: Vec<PathBuf>,
 }

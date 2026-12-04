@@ -80,6 +80,18 @@ pub struct Setup {
     /// installed. Base-proof exports get a copy of it from the checkout.
     pub dependencies: Option<String>,
 }
+/// A tool that doctor checks with `<program> --version`, as `versionChecks` declares it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionCheck {
+    /// A plain program name that doctor finds on PATH.
+    pub program: String,
+    /// What the `pack-tools` line names when the check fails.
+    pub missing: String,
+    /// How the reader fixes it.
+    pub fix: String,
+    /// The lowest first number of the version, when the pack needs one.
+    pub minimum_major: Option<u64>,
+}
 #[derive(Debug, Clone)]
 pub(crate) struct RelatedForm {
     pub ends_with: Vec<String>,
@@ -240,6 +252,8 @@ pub struct Pack {
     pub rules: Option<String>,
     /// Exact repository paths that a check may create. The core removes them after the check.
     pub check_outputs: Vec<String>,
+    /// Tools that doctor checks with `--version`.
+    pub version_checks: Vec<VersionCheck>,
 }
 impl Pack {
     pub fn owns(&self, path: &str) -> bool {
@@ -764,6 +778,26 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             "/checkOutputs entry `{bad}` must be an exact relative path with no glob, `.` or `..` part."
         )));
     }
+    let mut version_checks = Vec::new();
+    for entry in value
+        .get("versionChecks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let program = entry["program"].as_str().unwrap_or_default();
+        if program.is_empty() || program.contains(['/', '\\']) || program.starts_with('.') {
+            return Err(error(format!(
+                "/versionChecks program `{program}` must be a plain program name, such as node."
+            )));
+        }
+        version_checks.push(VersionCheck {
+            program: program.into(),
+            missing: entry["missing"].as_str().unwrap_or_default().into(),
+            fix: entry["fix"].as_str().unwrap_or_default().into(),
+            minimum_major: entry["minimumMajor"].as_u64(),
+        });
+    }
     let setup = value.get("setup").map(|setup| Setup {
         tools: strings(&setup["tools"]),
         missing: strings(&setup["missing"]),
@@ -906,6 +940,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         grammars,
         rules: value["rules"].as_str().map(String::from),
         check_outputs,
+        version_checks,
     })
 }
 
