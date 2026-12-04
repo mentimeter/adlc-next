@@ -4,7 +4,7 @@ use adlc_conformance::{schema, vectors};
 use adlc_evidence::*;
 use adlc_gate::stack::{Candidate, select};
 use adlc_gate::*;
-use repo::{Repo, git, git_bytes};
+use repo::{Repo, git};
 use serde_json::json;
 use support::{Host, ID, repo, subject};
 
@@ -155,6 +155,7 @@ fn stack(child_parent: Option<&str>, merged: bool) -> Stack {
 
 /// The child's chain. Its subjects use the fork point, which is the child run's base.
 fn chain(repo: &Repo, fork: &str, first: &str, head: &str) {
+    let mut resigner = support::Resigner::new(&repo.0);
     for step in STEPS {
         let at = if *step == "test-first" { first } else { head };
         let st = Statement {
@@ -183,25 +184,7 @@ fn chain(repo: &Repo, fork: &str, first: &str, head: &str) {
         };
         let commit = append(&repo.0, CHILD, st, &Signer::Unsigned).unwrap();
         // Synthetic signature: the fake host, not a local signing tool, checks it.
-        let raw = git_bytes(&repo.0, &["cat-file", "commit", &commit], &[]);
-        let raw =
-            String::from_utf8(raw)
-                .unwrap()
-                .replacen("\n\n", "\ngpgsig synthetic-signature\n\n", 1);
-        let signed = String::from_utf8(git_bytes(
-            &repo.0,
-            &["hash-object", "-t", "commit", "-w", "--stdin"],
-            raw.as_bytes(),
-        ))
-        .unwrap();
-        git(
-            &repo.0,
-            &[
-                "update-ref",
-                &format!("refs/adlc/cert/{CHILD}"),
-                signed.trim(),
-            ],
-        );
+        resigner.sign(&commit, &format!("refs/adlc/cert/{CHILD}"));
     }
 }
 

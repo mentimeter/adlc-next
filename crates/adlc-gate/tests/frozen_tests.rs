@@ -4,7 +4,7 @@ use adlc_gate::*;
 use serde_json::json;
 use support::{
     Host, ID,
-    repo::{Repo, git, git_bytes},
+    repo::{Repo, git},
     subject,
 };
 
@@ -25,6 +25,7 @@ impl Comments for NoComments {
 }
 
 fn sign_chain(repo: &Repo, steps: &[(&str, &str)], base: &str) {
+    let mut resigner = support::Resigner::new(&repo.0);
     for (step, at) in steps {
         let st = Statement {
             _type: STATEMENT_TYPE.into(),
@@ -51,19 +52,7 @@ fn sign_chain(repo: &Repo, steps: &[(&str, &str)], base: &str) {
             },
         };
         let commit = append(&repo.0, ID, st, &Signer::Unsigned).unwrap();
-        let raw = String::from_utf8(git_bytes(&repo.0, &["cat-file", "commit", &commit], &[]))
-            .unwrap()
-            .replacen("\n\n", "\ngpgsig synthetic-signature\n\n", 1);
-        let signed = String::from_utf8(git_bytes(
-            &repo.0,
-            &["hash-object", "-t", "commit", "-w", "--stdin"],
-            raw.as_bytes(),
-        ))
-        .unwrap();
-        git(
-            &repo.0,
-            &["update-ref", &format!("refs/adlc/cert/{ID}"), signed.trim()],
-        );
+        resigner.sign(&commit, &format!("refs/adlc/cert/{ID}"));
     }
 }
 
