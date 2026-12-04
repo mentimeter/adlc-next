@@ -887,20 +887,34 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         }
         "init" => {
             use crate::learn::ci::Signing;
-            let flags: Vec<&str> = rest.iter().map(String::as_str).collect();
-            let learn_ci = match flags.as_slice() {
-                [] => None,
-                ["--learn-ci"] => Some(Signing::Signed),
-                ["--learn-ci", "--unsigned"] | ["--unsigned", "--learn-ci"] => {
-                    Some(Signing::Unsigned)
-                }
-                _ => {
-                    return Err(usage(
-                        "Use adlc-next init, adlc-next init --learn-ci, or adlc-next init --learn-ci --unsigned.",
-                    ));
-                }
+            let init_usage = || {
+                usage(
+                    "Use adlc-next init, with --learn-ci [--unsigned] to add the learn job and --verify-ci to add the pull request verify job.",
+                )
             };
-            return Ok(crate::init::run(&mut io::stdout().lock(), learn_ci));
+            let (mut learn, mut unsigned, mut verify_ci) = (false, false, false);
+            for flag in &rest {
+                let seen = match flag.as_str() {
+                    "--learn-ci" => &mut learn,
+                    "--unsigned" => &mut unsigned,
+                    "--verify-ci" => &mut verify_ci,
+                    _ => return Err(init_usage()),
+                };
+                if std::mem::replace(seen, true) {
+                    return Err(init_usage());
+                }
+            }
+            let learn_ci = match (learn, unsigned) {
+                (false, false) => None,
+                (true, false) => Some(Signing::Signed),
+                (true, true) => Some(Signing::Unsigned),
+                (false, true) => return Err(init_usage()),
+            };
+            return Ok(crate::init::run(
+                &mut io::stdout().lock(),
+                learn_ci,
+                verify_ci,
+            ));
         }
         other => return Err(usage(&format!("`{other}` is not a verb."))),
     }
