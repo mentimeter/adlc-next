@@ -35,6 +35,22 @@
         "addedTestNames": { "$ref": "#/$defs/globs" },
         "addedTestForbiddenDirs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "relatedPrefixes": { "type": "array", "items": { "$ref": "#/$defs/words" } },
+        "parallel": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "shared": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["dir", "nextTo", "ownDirs"],
+              "properties": {
+                "dir": { "type": "string", "minLength": 1 },
+                "nextTo": { "type": "string", "minLength": 1 },
+                "ownDirs": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+              }
+            }
+          }
+        },
         "stopAt": {
           "type": "object",
           "additionalProperties": false,
