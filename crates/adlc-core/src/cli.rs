@@ -326,19 +326,28 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         return crate::completion::print_script(&rest).map_err(Usage);
     }
     if verb == "doctor" {
-        let run_static_checks = match rest.as_slice() {
-            [] => false,
-            [flag] if flag == "--run-static-checks" => true,
-            _ => {
-                return Err(usage(
-                    "doctor takes no arguments except --run-static-checks.",
-                ));
+        let (mut run_static_checks, mut run_base_tests) = (false, false);
+        for flag in &rest {
+            let seen = match flag.as_str() {
+                "--run-static-checks" => &mut run_static_checks,
+                "--run-base-tests" => &mut run_base_tests,
+                _ => {
+                    return Err(usage(
+                        "doctor takes no arguments except --run-static-checks and --run-base-tests.",
+                    ));
+                }
+            };
+            if std::mem::replace(seen, true) {
+                return Err(usage(&format!("doctor takes {flag} once.")));
             }
-        };
+        }
         // Doctor reports a bad eval config itself, so it runs before eval mode loads.
         return Ok(crate::doctor::run(
             &mut io::stdout().lock(),
-            run_static_checks,
+            crate::doctor::Runs {
+                static_checks: run_static_checks,
+                base_tests: run_base_tests,
+            },
         ));
     }
     if verb == "hook" {

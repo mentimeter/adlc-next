@@ -941,10 +941,20 @@ pub(crate) fn write_plugin_file(target: &Path, content: &str, tmp: &Path) -> io:
     result
 }
 
-/// Run doctor. With `run_static_checks`, it also runs each static check command that the
-/// repository sets, once, and says whether test-first can read its output.
-pub fn run(out: &mut impl Write, run_static_checks: bool) -> i32 {
-    match checks(out, run_static_checks) {
+/// The repository commands that doctor runs only when asked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Runs {
+    /// `--run-static-checks`: run each static check command that the repository sets,
+    /// once, and say whether test-first can read its output.
+    pub static_checks: bool,
+    /// `--run-base-tests`: run the test command once on HEAD and record the tests that
+    /// already fail there (contract §6, "The base test run").
+    pub base_tests: bool,
+}
+
+/// Run doctor, and the repository commands that `runs` asks for.
+pub fn run(out: &mut impl Write, runs: Runs) -> i32 {
+    match checks(out, runs) {
         Ok(()) => 0,
         Err(error) => {
             let _ = writeln!(
@@ -1290,7 +1300,7 @@ fn enable_claude_code_only(project: bool, out: &mut impl Write) -> io::Result<()
     Ok(())
 }
 
-fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
+fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
     // The probe runs first: a remote that cannot hold a run is the first line.
     // A config that cannot be read keeps the run off the branch mirror, as `start` refuses it.
     let probe_repo = std::env::current_dir()
@@ -1517,13 +1527,16 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
         for line in external_pack_lines(&repo.top) {
             writeln!(out, "{line}")?;
         }
-        match static_check_lines(&repo.top, run_static_checks) {
+        match static_check_lines(&repo.top, runs.static_checks) {
             Ok(lines) => {
                 for line in lines {
                     writeln!(out, "{line}")?;
                 }
             }
             Err(error) => writeln!(out, "static-check: warning: {error}")?,
+        }
+        if runs.base_tests {
+            crate::base_tests::doctor(repo, out)?;
         }
         let claude_code =
             harness_in_use(|name| std::env::var(name).ok()) == HarnessInUse::ClaudeCode;
