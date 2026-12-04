@@ -738,6 +738,10 @@ pub(crate) fn approve_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
     Some(json!({"approve": approve, "stop": stop, "branchPushed": pushed.is_ok(), "text": text}))
 }
 
+/// How the agent passes an owner question to another session. The message tools refuse a
+/// message that holds a remote answer command (contract §8, "Signing actions in messages").
+pub(crate) const RELAY_TO_SESSION: &str = "To pass the question to another session, such as an orchestrator, send the question, its answers, the run id and the generation in words, without the commands: a message tool refuses a message that holds them, and the commands stay in this session for the owner.";
+
 /// The `answerElsewhere` field of a packet: for each open handover question that a
 /// remote answer can answer, its generation and the exact commands that the owner runs
 /// on their own machine. `None` for an eval, chat or closed run, without origin, or when
@@ -780,7 +784,7 @@ pub(crate) fn answer_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
         })
         .collect();
     text.pop();
-    text.push_str(". Each needs an SSH key in humanGates.grantKeys (pass --key <path> when it is not the git signing key). A command holds only for this question at this generation. After the owner signs, call next.");
+    text.push_str(&format!(". Each needs an SSH key in humanGates.grantKeys (pass --key <path> when it is not the git signing key). A command holds only for this question at this generation. {RELAY_TO_SESSION} After the owner signs, call next."));
     Some(json!({"questions": questions, "text": text}))
 }
 

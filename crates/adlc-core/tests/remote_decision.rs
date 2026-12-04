@@ -686,6 +686,15 @@ fn the_owner_answers_a_handover_from_another_clone_only_at_its_generation() {
             .is_some_and(|text| text.contains("adlc-next answer --remote")),
         "{packet}"
     );
+    // A relay to another session goes without the commands, which a message tool refuses.
+    let relay = packet["answerElsewhere"]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        relay.contains("To pass the question to another session")
+            && relay.contains("without the commands"),
+        "{packet}"
+    );
     // The generation stays while the same question is open.
     let again = model.one(Call::send("status"));
     assert_eq!(answer_command(&again, "retry").0, first, "{again}");
