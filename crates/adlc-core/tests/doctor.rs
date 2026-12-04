@@ -1659,7 +1659,12 @@ fn doctor_checks_the_claude_code_hooks_only_when_settings_name_adlc_next() {
             .current_dir(&root.path)
             .env("HOME", &root.path)
             .env("XDG_CONFIG_HOME", root.path.join("config"))
-            .env("PATH", binary_dir())
+            // A folder for a stand-in node, so doctor finds the program the hook command runs.
+            .env(
+                "PATH",
+                std::env::join_paths([binary_dir().to_path_buf(), root.path.join("node-bin")])
+                    .unwrap(),
+            )
             .env_remove("OPENCODE_CONFIG_DIR")
             .env_remove("CLAUDE_CONFIG_DIR")
             .output()
@@ -1704,6 +1709,18 @@ fn doctor_checks_the_claude_code_hooks_only_when_settings_name_adlc_next() {
         include_str!("../../../adapters/claude-code/hook.mjs"),
     )
     .unwrap();
+    // Without node on PATH the hook cannot run, so every call passes.
+    let text = run();
+    assert!(
+        line_with(&text, "claude-code-hooks:").contains("no PATH folder holds node"),
+        "{text}"
+    );
+    let node = root
+        .path
+        .join("node-bin")
+        .join(if cfg!(windows) { "node.exe" } else { "node" });
+    std::fs::create_dir_all(node.parent().unwrap()).unwrap();
+    std::fs::write(&node, "").unwrap();
     let text = run();
     assert!(
         line_with(&text, "claude-code-hooks:").starts_with("claude-code-hooks: ok ("),
@@ -1745,7 +1762,7 @@ fn doctor_names_a_plain_signing_key_and_recommends_a_touch_key() {
         ("user.signingkey", public.to_str().unwrap()),
         ("gpg.format", "ssh"),
     ] {
-        let status = std::process::Command::new("git")
+        let status = adlc_conformance::test_env::git()
             .args(["config", "--local", name, value])
             .current_dir(&root)
             .status()
@@ -1928,7 +1945,7 @@ fn commit_config(repo: &Path, config: &str) {
         // Doctor reads origin's default branch, as a clone has it.
         &["update-ref", "refs/remotes/origin/master", "HEAD"][..],
     ] {
-        let status = std::process::Command::new("git")
+        let status = adlc_conformance::test_env::git()
             .args(args)
             .current_dir(repo)
             .status()
@@ -2036,7 +2053,7 @@ fn doctor_remote_key_reads_the_git_signing_key_under_home() {
     let home = root.join("owner-home");
     std::fs::create_dir_all(home.join("keys")).unwrap();
     for (key, value) in [("gpg.format", "ssh"), ("user.signingkey", "~/keys/owner")] {
-        let status = std::process::Command::new("git")
+        let status = adlc_conformance::test_env::git()
             .args(["config", "--local", key, value])
             .current_dir(&root)
             .status()

@@ -6,7 +6,6 @@ use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    process::Command,
     time::Duration,
 };
 
@@ -25,7 +24,7 @@ fn question_id(packet: &Value) -> String {
 }
 
 fn git(repo: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = adlc_conformance::test_env::git()
         .current_dir(repo)
         .args(args)
         .output()

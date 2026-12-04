@@ -1,10 +1,10 @@
 mod support;
 
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path};
 use support::model::{Call, Model};
 
 fn git(repo: &Path, args: &[&str]) {
-    let output = Command::new("git")
+    let output = adlc_conformance::test_env::git()
         .current_dir(repo)
         .args(args)
         .output()

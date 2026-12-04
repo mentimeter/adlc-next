@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const HOOK = join(import.meta.dirname, "..", "hook.mjs");
 const RUN = "T-01J0000000000000000000000A";
@@ -14,17 +15,30 @@ const DENY = {
 };
 
 // Runs hook.mjs for `event` with a stub core that prints `stdout` and exits with `status`.
-function hook({ event = "pre-tool-use", tool = "Bash", status = 0, stdout = "", openRun = true }) {
+function hook({ event = "pre-tool-use", tool = "Bash", status = 0, stdout = "", openRun = true, gitHead = true, script, preload, env: extra = {} }) {
   const dir = mkdtempSync(join(tmpdir(), "adlc-claude-hook-"));
   try {
     if (openRun) mkdirSync(join(dir, ".git", "adlc-next", "runs", RUN), { recursive: true });
     else mkdirSync(join(dir, ".git"));
-    writeFileSync(join(dir, "hook"), `process.stdout.write(${JSON.stringify(stdout)});process.exit(${status});\n`);
+    // A real Git folder has a HEAD file. The outage check fails closed without one.
+    if (gitHead) writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(
+      join(dir, "hook"),
+      script ?? `process.stdout.write(${JSON.stringify(stdout)});process.exit(${status});\n`,
+    );
     const env = { ...process.env, ADLC_NEXT_BIN: process.execPath, CLAUDE_PROJECT_DIR: dir };
     delete env.GIT_DIR;
+    delete env.ADLC_NEXT_EVAL;
     delete env.GIT_COMMON_DIR;
     delete env.NODE_OPTIONS;
-    const out = spawnSync(process.execPath, [HOOK, event], {
+    Object.assign(env, extra);
+    // A preload module runs in the hook process before hook.mjs, for example to make it throw.
+    const flags = [];
+    if (preload) {
+      writeFileSync(join(dir, "preload.mjs"), preload);
+      flags.push("--import", pathToFileURL(join(dir, "preload.mjs")).href);
+    }
+    const out = spawnSync(process.execPath, [...flags, HOOK, event], {
       cwd: dir,
       env,
       input: JSON.stringify({ session_id: "s-1", tool_name: tool, tool_input: {} }),
@@ -107,4 +121,63 @@ test("other hooks still forward a core notice that exits 1", () => {
   const out = hook({ event: "stop", status: 1, stdout: "" });
   assert.equal(out.status, 1);
   assert.equal(out.stdout, "");
+});
+
+test("a core that does not answer before the deadline is an outage", () => {
+  // The stub core never exits, as a core blocked on a read would not.
+  const script = "setInterval(() => {}, 1000);\n";
+  const env = { ADLC_NEXT_HOOK_TIMEOUT_MS: "500" };
+  const started = Date.now();
+  const out = hook({ script, env });
+  assert.ok(Date.now() - started < 30_000);
+  assert.equal(out.status, 0);
+  assert.equal(decision(out.stdout), "deny");
+  assert.match(out.stdout, /did not answer within 1 seconds/);
+  // Without a run entry the outage rule lets the call through.
+  assert.equal(hook({ script, env, openRun: false }).stdout, "");
+  // Other hooks name the slow core and pass over it.
+  const stop = hook({ event: "stop", script, env });
+  assert.equal(stop.status, 1);
+  assert.match(stop.stderr, /did not answer/);
+});
+
+test("an empty .git folder is not a repository, so the outage check fails closed", () => {
+  const out = hook({ status: 1, openRun: false, gitHead: false });
+  assert.equal(out.status, 0);
+  assert.equal(decision(out.stdout), "deny");
+});
+
+test("in eval mode an outage denies reads and calls without a run entry", () => {
+  const env = { ADLC_NEXT_EVAL: "eval.json" };
+  for (const tool of ["Read", "Bash"]) {
+    const out = hook({ status: 1, tool, openRun: false, env });
+    assert.equal(out.status, 0, tool);
+    assert.equal(decision(out.stdout), "deny", tool);
+  }
+});
+
+test("a failed core is tried once more before the outage rule applies", () => {
+  // The stub core fails on its first run and answers on the second.
+  const script = [
+    'const { existsSync, writeFileSync } = await import("node:fs");',
+    'if (!existsSync("tried")) { writeFileSync("tried", ""); process.exit(3); }',
+    "process.exit(0);",
+  ].join("\n");
+  const out = hook({ script });
+  assert.equal(out.status, 0);
+  assert.equal(out.stdout, "");
+});
+
+test("an exception in the hook itself is an outage, not a pass", () => {
+  // The preload makes spawnSync throw, as an unexpected failure inside the hook would.
+  const preload = [
+    'import childProcess from "node:child_process";',
+    'import { syncBuiltinESMExports } from "node:module";',
+    'childProcess.spawnSync = () => { throw new Error("synthetic failure"); };',
+    "syncBuiltinESMExports();",
+  ].join("\n");
+  const out = hook({ preload });
+  assert.equal(out.status, 0);
+  assert.equal(decision(out.stdout), "deny");
+  assert.equal(hook({ preload, openRun: false }).stdout, "");
 });

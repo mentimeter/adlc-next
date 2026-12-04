@@ -138,11 +138,7 @@ impl Retired {
         {
             return Some("window");
         }
-        let digest_ok = self
-            .input_digest
-            .strip_prefix("sha256:")
-            .is_some_and(|digest| hex(digest, &[64]));
-        if !digest_ok {
+        if !super::verify::digest_ok(&self.input_digest) {
             return Some("inputDigest");
         }
         None
@@ -775,7 +771,7 @@ pub fn retire(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, Re
         runs: MAX_WINDOW_RUNS,
         now: options.now,
     };
-    let gathered = gather(top, window)?;
+    let gathered = gather(top, window, &|| super::identity_host(top))?;
     if gathered.base != base {
         return Err(Refusal::new(
             "learn-no-base",
@@ -1256,6 +1252,14 @@ mod tests {
             .to_uppercase()
             .replace(char::is_numeric, "A");
         assert_eq!(bad.problem(), Some("window"));
+        let mut bad = retired(&rule);
+        bad.reason = Reason::TargetGone;
+        bad.input_digest = bad
+            .input_digest
+            .to_uppercase()
+            .replace("SHA256:", "sha256:");
+        assert_ne!(bad.input_digest, retired(&rule).input_digest);
+        assert_eq!(bad.problem(), Some("inputDigest"));
     }
 
     #[test]

@@ -897,6 +897,11 @@ impl Engine {
     }
 }
 
+/// The reply budget of a `refreeze-tests` confirmation that the model approver may
+/// decide: its deadline, plus time to apply the stage.
+pub(crate) const REFREEZE_REPLY_LIMIT: std::time::Duration =
+    crate::eval::OWNER_SETTLE_LIMIT.saturating_add(std::time::Duration::from_secs(10));
+
 /// The human gate policy's answer to a `refreeze-tests` confirmation request, once its
 /// stage passed the core's own checks (the rules). Under a person's grant that opens
 /// `refreeze`, the model approver decides at once, within the owner-call deadline. On
@@ -910,6 +915,7 @@ pub(crate) fn refreeze(
     reason: &str,
     digest: Option<&str>,
     detail: &str,
+    announce: &mut dyn FnMut(crate::engine::ReplyBudget),
 ) -> Result<Option<Value>, Refusal> {
     use adlc_signals::gates::{REFREEZE, REFREEZE_ACCEPT, REFREEZE_UNLOCK};
     let (question, answer) = if params.get("files").is_some() {
@@ -928,6 +934,9 @@ pub(crate) fn refreeze(
         return Ok(None);
     }
     let gates = [REFREEZE.to_string()];
+    // The model approver can take up to its deadline. The harness must wait that long
+    // for the reply, so the op announces a work budget before it asks.
+    announce(crate::engine::ReplyBudget::Work(REFREEZE_REPLY_LIMIT));
     let deadline = std::time::Instant::now() + crate::eval::OWNER_SETTLE_LIMIT;
     let provider = adlc_models::GatewayProvider::from_env()
         .ok()
@@ -1131,7 +1140,7 @@ mod tests {
 
     fn git(top: &std::path::Path, args: &[&str]) {
         assert!(
-            Command::new("git")
+            adlc_conformance::test_env::git()
                 .args(args)
                 .current_dir(top)
                 .status()
@@ -1226,7 +1235,7 @@ mod tests {
             vec!["commit", "-q", "-m", "Base"],
         ] {
             assert!(
-                std::process::Command::new("git")
+                adlc_conformance::test_env::git()
                     .args(args)
                     .current_dir(&top)
                     .status()
@@ -1447,6 +1456,62 @@ mod tests {
         let evidence = crate::grant::evidence(&repo, &st).unwrap();
         assert_eq!(evidence.len(), 1);
         assert_eq!(evidence[0].name, "run-grant");
+    }
+
+    /// The budgets that a policy re-freeze of `.adlc/config.json` announces in `st`.
+    fn refreeze_budgets(repo: &Repo, st: &RunState) -> Vec<std::time::Duration> {
+        let mut budgets = Vec::new();
+        let reply = adlc_models::stub::without_provider_env(|| {
+            refreeze(
+                repo,
+                st,
+                &json!({"files":[".adlc/config.json"]}),
+                "The fixture did not run.",
+                None,
+                "Unlock the synthetic test.",
+                &mut |budget| match budget {
+                    crate::engine::ReplyBudget::Work(limit) => budgets.push(limit),
+                    _ => panic!("unexpected frame"),
+                },
+            )
+        });
+        // Without a provider the model approver does not approve: the owner decides.
+        assert!(reply.unwrap().is_none());
+        budgets
+    }
+
+    #[test]
+    fn a_refreeze_that_the_model_approver_may_decide_announces_its_budget() {
+        let keys = crate::testutil::temp_dir("refreeze-budget-keys");
+        let Some((key, public)) = grant_key(&keys) else {
+            return;
+        };
+        let (_top, repo, st) = run(
+            "refreeze-budget",
+            json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"autonomous","grantKeys":[public],"gates":{"refreeze":"grant"}}}),
+        );
+        git(
+            &repo.top,
+            &["remote", "add", "origin", "https://github.com/acme/app.git"],
+        );
+        // The run's signal file, which the policy reads before a decision after the plan.
+        std::fs::write(
+            state::run_dir(&repo.common_dir, &st.run).join("signals.json"),
+            json!({"base":null,"signals":[],"steps":["build"],"notRun":[],"reviewers":[],"size":"standard"})
+                .to_string(),
+        )
+        .unwrap();
+        // Without a grant that opens `refreeze`, the owner decides: no budget.
+        assert!(refreeze_budgets(&repo, &st).is_empty());
+        let path = signed_grant(&keys, &key, &grant_body(&["refreeze"]));
+        let launch = crate::grant::LaunchGrant::from_value(Some(path.as_os_str()))
+            .unwrap()
+            .unwrap();
+        crate::grant::bind(&repo, &st, &launch).unwrap();
+        // With it, one work frame covers the model approver's deadline.
+        let budgets = refreeze_budgets(&repo, &st);
+        assert_eq!(budgets, [REFREEZE_REPLY_LIMIT], "{budgets:?}");
+        assert!(REFREEZE_REPLY_LIMIT > crate::eval::OWNER_SETTLE_LIMIT);
     }
 
     #[test]

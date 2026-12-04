@@ -870,7 +870,13 @@ pub fn guard_call(input: &Value) -> Result<(String, Value), (String, String)> {
         && let Some(command) = tool_input["command"].as_str()
     {
         if let Some(verb) = agent_verb(command, &session, subagent) {
-            return Ok(("adlc_next".to_string(), json!({"action": verb})));
+            // The verb runs in the shell's folder. The core checks that this folder is in
+            // the project's repository, where the guard looks for runs.
+            let mut args = json!({"action": verb});
+            if let Some(cwd) = cwd {
+                args["workdir"] = json!(cwd);
+            }
+            return Ok(("adlc_next".to_string(), args));
         }
         if subagent && let Some(verb) = names_agent_verb(command) {
             // The guard reads only plain words and single-quoted text. A command it cannot
@@ -1287,10 +1293,37 @@ fn check_command(
                     "the hook file {script} does not exist, so node fails and Claude Code passes every call"
                 ));
             }
-            Ok(())
+            node_problem(program, var, exists).map_or(Ok(()), Err)
         }
         _ => Err(shape()),
     }
+}
+
+/// Why the hook command cannot start node: a node path that does not exist, or a bare name
+/// that no PATH folder holds. Claude Code then passes every call. `None` when node is found, or
+/// when the PATH is unknown.
+fn node_problem(
+    program: &str,
+    var: &dyn Fn(&str) -> Option<String>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Option<String> {
+    if program.contains(['/', '\\']) {
+        return (!exists(Path::new(program))).then(|| {
+            format!("node at {program} does not exist, so the hook cannot run and Claude Code passes every call")
+        });
+    }
+    let path = var("PATH")?;
+    let names: &[&str] = if cfg!(windows) {
+        &["node.exe", "node"]
+    } else {
+        &["node"]
+    };
+    let found = std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .any(|dir| names.iter().any(|name| exists(&dir.join(name))));
+    (!found).then(|| {
+        "no PATH folder holds node, so the hook cannot run and Claude Code passes every call. Install Node and put it on PATH".to_string()
+    })
 }
 
 /// True when a hook group's matcher selects every call that the event needs: no matcher,
@@ -2146,9 +2179,37 @@ mod tests {
 
     fn doctor_for(settings: &str) -> Option<String> {
         let path = std::path::PathBuf::from("/synthetic/.claude/settings.json");
+        // Doctor also checks that a node path in a hook command exists.
         doctor_line(&[(path, Some(settings.into()))], &synthetic_var, &|file| {
+            file == Path::new(HOOK_FILE) || file == Path::new("/usr/bin/node")
+        })
+    }
+
+    #[test]
+    fn doctor_reports_a_hook_whose_node_is_not_on_path() {
+        let settings = include_str!("../../../adapters/claude-code/settings.json");
+        let path = std::path::PathBuf::from("/synthetic/.claude/settings.json");
+        let var = |name: &str| match name {
+            "HOME" => Some("/synthetic/home".to_string()),
+            "PATH" => Some("/synthetic/bin".to_string()),
+            _ => None,
+        };
+        let without = doctor_line(&[(path.clone(), Some(settings.into()))], &var, &|file| {
             file == Path::new(HOOK_FILE)
         })
+        .unwrap();
+        assert!(
+            without.starts_with("claude-code-hooks: not active: ")
+                && without.contains("no PATH folder holds node"),
+            "{without}"
+        );
+        let node =
+            Path::new("/synthetic/bin").join(if cfg!(windows) { "node.exe" } else { "node" });
+        let with = doctor_line(&[(path, Some(settings.into()))], &var, &|file| {
+            file == Path::new(HOOK_FILE) || file == node
+        })
+        .unwrap();
+        assert!(with.starts_with("claude-code-hooks: ok ("), "{with}");
     }
 
     fn with_hook(claude_event: &str, group: Value) -> String {
@@ -2724,6 +2785,16 @@ mod tests {
         );
         assert_eq!(sent[0]["tool"], "adlc_next");
         assert_eq!(sent[0]["args"], json!({"action":"done"}));
+        // The core checks the shell folder of the verb, so the folder goes with it.
+        let (_, sent) = run(
+            "pre-tool-use",
+            json!({"session_id":"s-1","cwd":"/work/other","tool_name":"Bash","tool_input":{"command":"adlc-next done"}}),
+            json!({"ok":true,"decision":"allow"}),
+        );
+        assert_eq!(
+            sent[0]["args"],
+            json!({"action":"done","workdir":"/work/other"})
+        );
         let (_, sent) = run(
             "pre-tool-use",
             json!({"session_id":"s-1","tool_name":"Bash","tool_input":{"command":"adlc-next done > x"}}),

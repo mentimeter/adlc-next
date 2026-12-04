@@ -784,6 +784,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn doctor_records_nothing_when_head_moves_while_the_tests_run() {
+        // The test command commits through the git of this process, which reads its environment.
+        if adlc_conformance::test_env::in_git_isolated_child() {
+            return;
+        }
         let (_top, repo) = repo_with(
             "base-tests-moved",
             "./cargo test",

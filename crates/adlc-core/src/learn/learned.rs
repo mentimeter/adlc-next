@@ -147,9 +147,119 @@ fn no_nested_gate(top: &Path, base: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
+fn origin_refusal(message: String) -> Refusal {
+    Refusal::new(
+        "learn-gate",
+        message,
+        "Fetch the default branch and the run evidence: `git fetch origin` and `git fetch origin '+refs/adlc/*:refs/adlc/*'`, then call done again. If it still refuses, tell the owner.",
+    )
+    .for_owner()
+}
+
+/// Before the gate passes, the local count must read what origin holds:
+///
+/// - Each certificate and evidence ref that origin lists, other than the run's own, is here
+///   with the same object. A missing chain would drop a cluster from the count.
+/// - The local default branch commit is origin's, or an ancestor of it. So the ledger is one
+///   that merged, not a remote-tracking ref moved by hand.
+/// - The default branch holds none of the run's own commits, so the run cannot bring its own
+///   ledger line.
+fn matches_origin(repo: &Repo, st: &RunState, run_base: Option<&str>) -> Result<(), Refusal> {
+    let top = &repo.top;
+    let listed = match adlc_evidence::list_remote_learn_refs(top) {
+        Ok(Some(listed)) => listed,
+        Ok(None) => {
+            return Err(origin_refusal(
+                "The learn gate cannot check origin: origin did not answer in time.".into(),
+            ));
+        }
+        Err(error) => {
+            return Err(origin_refusal(format!(
+                "The learn gate cannot list the refs of origin. {}",
+                error.message
+            )));
+        }
+    };
+    let own = |name: &str| name.rsplit('/').next() == Some(st.run.as_str());
+    let mut missing: Vec<&str> = listed
+        .refs
+        .iter()
+        .filter(|(name, _)| !own(name))
+        .filter(|(name, oid)| {
+            adlc_evidence::resolve_ref(top, name)
+                .ok()
+                .flatten()
+                .as_deref()
+                != Some(oid.as_str())
+        })
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if !missing.is_empty() {
+        let count = missing.len();
+        missing.truncate(3);
+        return Err(origin_refusal(format!(
+            "{count} certificate or evidence ref(s) of origin are missing here or differ, such as {}. The learn gate counts only what origin holds.",
+            missing.join(", ")
+        )));
+    }
+    let local = match adlc_evidence::default_base(top) {
+        Ok(adlc_evidence::DefaultBase::Found(reference)) => {
+            adlc_evidence::resolve_ref(top, reference).ok().flatten()
+        }
+        _ => None,
+    };
+    let (Some(local), Some(head)) = (local, listed.head) else {
+        return Err(origin_refusal(
+            "The learn gate cannot name the default branch commit here and on origin.".into(),
+        ));
+    };
+    let ancestor = |older: &str, newer: &str| {
+        crate::git::git_input(
+            top,
+            &[
+                "merge-base",
+                "--is-ancestor",
+                "--end-of-options",
+                older,
+                newer,
+            ],
+            &[],
+        )
+        .is_ok_and(|out| out.status.success())
+    };
+    if local != head && !ancestor(&local, &head) {
+        return Err(origin_refusal(format!(
+            "The local default branch commit {local} is not origin's {head} or an ancestor of it."
+        )));
+    }
+    if let Some(run_base) = run_base {
+        let count = |extra: &[&str]| {
+            let mut args = vec!["rev-list", "--count", "HEAD", "--not", run_base];
+            args.extend_from_slice(extra);
+            crate::git::git(top, &args).map(|text| text.trim().to_string())
+        };
+        let (all, outside) = (count(&[]), count(&[&local]));
+        match (all, outside) {
+            (Ok(all), Ok(outside)) if all == outside => {}
+            (Ok(_), Ok(_)) => {
+                return Err(origin_refusal(
+                    "The default branch commit holds commits of this run. The learn gate reads the ledger of a default branch without them.".into(),
+                ));
+            }
+            _ => {
+                return Err(origin_refusal(
+                    "The learn gate cannot compare the run's commits with the default branch."
+                        .into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The shown clusters of the default window with the learning that covers each.
 pub(crate) fn report_clusters(top: &Path, window: Window) -> Result<Value, Refusal> {
-    let gathered = super::gather(top, window)?;
+    let gathered = super::gather(top, window, &|| super::identity_host(top))?;
     let runs: Vec<RunInput> = gathered.runs.iter().map(|(run, _)| run.clone()).collect();
     let mut reply = super::clusters(&runs);
     let ledger = super::propose::base_ledger(top, &gathered.base)?;
@@ -231,6 +341,8 @@ pub(crate) fn before_certificate(repo: &Repo, st: &RunState) -> Result<Option<St
                 held.join(", ")
             )));
         }
+        // The gate passes only on what origin holds, not on local refs that can move.
+        matches_origin(repo, st, base.as_deref())?;
     }
     Ok((!unlearned.is_empty()).then(|| notice_text(unlearned.len())))
 }
@@ -334,7 +446,7 @@ fn ledger_ids(top: &Path, commit: &str) -> BTreeSet<String> {
 /// The `stats` counts of recurring findings: the window counts of `learn report`, the
 /// recurrence per 10 runs, and the rate of each ledger learning before and after.
 pub(crate) fn stats_findings(top: &Path) -> Value {
-    let gathered = match super::gather(top, default_window()) {
+    let gathered = match super::gather(top, default_window(), &|| super::identity_host(top)) {
         Ok(gathered) => gathered,
         Err(refusal) => return json!({"unavailable": refusal.code}),
     };

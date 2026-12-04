@@ -102,7 +102,7 @@ pub fn parse(value: &Value) -> Result<Settings> {
     Ok(settings)
 }
 pub fn rounds(top: &Path) -> Result<u8> {
-    let text = match std::fs::read_to_string(top.join(".adlc/config.json")) {
+    let text = match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(2),
         Err(_) => return Err(invalid("review settings", "Make the config readable")),
@@ -112,6 +112,22 @@ pub fn rounds(top: &Path) -> Result<u8> {
     Ok(parse(&value)?.rounds)
 }
 
+/// The text of `.adlc/config.json` in the run base `base`, or `None` when the base has none.
+/// Settings that a change must not loosen for itself, such as model roles, come from here.
+pub fn text_at_base(top: &Path, base: &str) -> Result<Option<String>> {
+    tree_text(top, base).map_err(|error| {
+        let short = base.chars().take(8).collect::<String>();
+        match error {
+            TreeError::Read(detail) => format!("{detail} (base {short}). Fetch the missing objects: run `git fetch --refetch --no-filter origin`, then retry done."),
+            TreeError::Content(detail) => format!("{detail} (base {short}). Read .adlc/config.json at that base, fix it on the base branch and start a new run."),
+        }
+    })
+}
+/// The review rounds limit for a run: the smaller of the limits in the run base and in the
+/// working tree, so a change cannot raise its own limit.
+pub fn rounds_at(top: &Path, base: &str) -> Result<u8> {
+    Ok(at_tree(top, base, "base")?.rounds.min(rounds(top)?))
+}
 /// Read the exact snapshot and name the place where settings must be repaired.
 pub fn at_tree(top: &Path, tree: &str, place: &str) -> Result<Settings> {
     tree_value(top, tree).and_then(|value| parse(&value).map_err(TreeError::Content)).map_err(|error| {
@@ -133,6 +149,14 @@ enum TreeError {
     Content(String),
 }
 fn tree_value(top: &Path, tree: &str) -> std::result::Result<Value, TreeError> {
+    match tree_text(top, tree)? {
+        None => Ok(serde_json::json!({})),
+        Some(text) => serde_json::from_str(&text)
+            .map_err(|_| TreeError::Content("Invalid JSON in .adlc/config.json".into())),
+    }
+}
+/// The text of `.adlc/config.json` in `tree`, or `None` when the tree has no such file.
+fn tree_text(top: &Path, tree: &str) -> std::result::Result<Option<String>, TreeError> {
     crate::snapshot::object(tree)
         .map_err(|error| TreeError::Read(format!("Invalid review tree id: {error}")))?;
     let directory =
@@ -142,7 +166,7 @@ fn tree_value(top: &Path, tree: &str) -> std::result::Result<Value, TreeError> {
             ))
         })?;
     if directory.is_empty() {
-        return Ok(serde_json::json!({}));
+        return Ok(None);
     }
     let parts = directory.split_whitespace().collect::<Vec<_>>();
     if parts.len() != 4 || parts[0] != "040000" || parts[1] != "tree" {
@@ -159,7 +183,7 @@ fn tree_value(top: &Path, tree: &str) -> std::result::Result<Value, TreeError> {
         },
     )?;
     if entry.is_empty() {
-        return Ok(serde_json::json!({}));
+        return Ok(None);
     }
     let parts = entry.split_whitespace().collect::<Vec<_>>();
     if parts.len() != 4 || !["100644", "100755"].contains(&parts[0]) || parts[1] != "blob" {
@@ -167,12 +191,12 @@ fn tree_value(top: &Path, tree: &str) -> std::result::Result<Value, TreeError> {
             "Restore .adlc/config.json as a regular file".into(),
         ));
     }
-    let text = crate::snapshot::text(top, &["cat-file", "blob", parts[2]]).map_err(|error| {
-        TreeError::Read(format!(
-            "Cannot read the config blob with git cat-file blob {}: {error}",
-            parts[2]
-        ))
-    })?;
-    serde_json::from_str(&text)
-        .map_err(|_| TreeError::Content("Invalid JSON in .adlc/config.json".into()))
+    crate::snapshot::text(top, &["cat-file", "blob", parts[2]])
+        .map(Some)
+        .map_err(|error| {
+            TreeError::Read(format!(
+                "Cannot read the config blob with git cat-file blob {}: {error}",
+                parts[2]
+            ))
+        })
 }

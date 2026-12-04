@@ -839,6 +839,52 @@ fn rejected_explanations_name_the_mutant_and_reason_limits() {
 }
 
 #[test]
+fn a_pass_on_explanations_records_each_explained_survivor() {
+    let s = mutation_ready("mutation-explained-record");
+    mutation_refusal(steps::mutation(&s.ctx()));
+    assert!(adlc_packs::mutation::explained_survivors(&s.state).is_empty());
+    let report: Value =
+        serde_json::from_slice(&std::fs::read(s.state.join("mutation/result.json")).unwrap())
+            .unwrap();
+    let survivors: Vec<&Value> = report["mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["outcome"] == "survived")
+        .collect();
+    assert!(!survivors.is_empty() && survivors.len() <= adlc_packs::mutation::MAX_EXPLAINED);
+    let path = s.top.join(format!(".adlc/changes/{RUN}/mutation.json"));
+    let notes: Vec<Value> = survivors
+        .iter()
+        .map(|m| json!({"mutant":m["id"],"reason":" No test can observe this synthetic case. "}))
+        .collect();
+    std::fs::write(
+        &path,
+        json!({"schema":"adlc.mutation-notes/1","explanations":notes}).to_string(),
+    )
+    .unwrap();
+    let expected: Vec<Value> = survivors
+        .iter()
+        .map(|m| {
+            json!({
+                "mutant": m["id"], "path": m["file"], "line": m["line"],
+                "original": m["original"], "replacement": m["replacement"],
+                "reason": "No test can observe this synthetic case.",
+            })
+        })
+        .collect();
+    // The totals of a pass are the statement's `mutation` evidence record.
+    let totals = adlc_packs::mutation::check_with_totals(&s.ctx()).unwrap();
+    assert_eq!(totals["explained"], json!(expected));
+    assert_eq!(
+        adlc_packs::mutation::explained_survivors(&s.state),
+        expected
+    );
+    // Status totals keep their shape.
+    assert!(adlc_packs::mutation::totals(&s.state).is_some());
+}
+
+#[test]
 fn test_first_refuses_a_test_that_rewrites_itself_before_panicking() {
     if !support::isolate_cargo("test_first_refuses_a_test_that_rewrites_itself_before_panicking") {
         return;
@@ -1693,6 +1739,30 @@ fn test_first_refuses_code_changes_outside_inline_test_modules() {
 }
 
 #[test]
+fn a_code_change_beside_an_inline_test_module_is_sent_to_build() {
+    let (s, text) = inline_module_scenario("inline-module-build-route");
+    // A schema row that the new test needs sits outside the module, in the same file.
+    std::fs::write(
+        s.top.join("src/lib.rs"),
+        text.replace("return 9900;", "return 9901;"),
+    )
+    .unwrap();
+    let Verdict::NotReady { message, next } = steps::test_first(&s.ctx()) else {
+        panic!("a code change outside the test module passed test-first");
+    };
+    assert!(
+        message.contains("outside the #[cfg(test)] modules of `src/lib.rs`"),
+        "{message}"
+    );
+    assert!(
+        next.starts_with("Restore the code outside the test modules"),
+        "{next}"
+    );
+    assert!(next.ends_with(steps::WAITS_FOR_BUILD), "{next}");
+    assert!(!s.state.join("frozen.json").exists());
+}
+
+#[test]
 fn test_first_refuses_an_inline_module_file_that_cannot_be_parsed() {
     let (s, text) = inline_module_scenario("inline-module-syntax");
     std::fs::write(s.top.join("src/lib.rs"), format!("{text}fn broken( {{\n")).unwrap();
@@ -2454,6 +2524,46 @@ fn test_first_refuses_a_matched_path_that_cannot_be_test_data() {
     let message = refusal(steps::test_first(&s.ctx()), "cannot be test data");
     assert!(message.contains("testdata/keys.csv"), "{message}");
     assert!(adlc_packs::freeze::frozen_paths(&s.state).is_err_or_empty());
+}
+
+#[test]
+fn a_protected_data_file_that_a_test_needs_is_sent_to_build() {
+    let s = test_data_scenario(
+        "test-data-build-route",
+        &["testdata/**/*.jsonl"],
+        json!({"humanGates":{"floorPaths":["testdata/schema/**"]}}),
+    );
+    std::fs::create_dir_all(s.top.join("testdata/schema")).unwrap();
+    std::fs::write(s.top.join("testdata/schema/rows.jsonl"), "{\"row\":1}\n").unwrap();
+    std::fs::write(s.top.join("testdata/cases.jsonl"), "{\"case\":1}\n").unwrap();
+    std::fs::write(
+        s.top.join("tests/new.rs"),
+        "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n",
+    )
+    .unwrap();
+    let Verdict::NotReady { message, next } = steps::test_first(&s.ctx()) else {
+        panic!("test-first changed a protected data file");
+    };
+    assert!(
+        message.contains("`testdata/schema/rows.jsonl`"),
+        "{message}"
+    );
+    assert!(!message.contains("cases.jsonl"), "{message}");
+    assert!(next.ends_with(steps::WAITS_FOR_BUILD), "{next}");
+    assert!(adlc_packs::freeze::frozen_paths(&s.state).is_err_or_empty());
+
+    // Without the protected file, the test and its plain data freeze.
+    std::fs::remove_file(s.top.join("testdata/schema/rows.jsonl")).unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let frozen = adlc_packs::freeze::frozen_paths(&s.state).unwrap();
+    assert!(
+        frozen.contains(&"testdata/cases.jsonl".to_string()),
+        "{frozen:?}"
+    );
+    assert!(
+        !frozen.iter().any(|path| path.contains("schema")),
+        "{frozen:?}"
+    );
 }
 
 trait ErrOrEmpty {

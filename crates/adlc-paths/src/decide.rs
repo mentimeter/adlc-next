@@ -217,6 +217,27 @@ pub fn protected_file_write(
     tool: &str,
     args: &Value,
 ) -> Option<ProtectedWrite> {
+    protected_write(root, protected, false, tool, args)
+}
+
+/// The same scan as [`protected_file_write`] for a protected folder: a write to the folder,
+/// to any path below it, or to a folder that holds it is named.
+pub fn protected_folder_write(
+    root: &std::path::Path,
+    protected: &std::path::Path,
+    tool: &str,
+    args: &Value,
+) -> Option<ProtectedWrite> {
+    protected_write(root, protected, true, tool, args)
+}
+
+fn protected_write(
+    root: &std::path::Path,
+    protected: &std::path::Path,
+    folder: bool,
+    tool: &str,
+    args: &Value,
+) -> Option<ProtectedWrite> {
     let (Some(volume), Some(file)) = (
         protected
             .ancestors()
@@ -240,6 +261,7 @@ pub fn protected_file_write(
                     file.text.iter().chain(&file.written).any(|file| {
                         written.eq_ignore_ascii_case(file)
                             || (subtree && at_or_below(file, written))
+                            || (folder && at_or_below(written, file))
                     })
                 })
             })
@@ -1079,7 +1101,7 @@ fn check_line_writes(
                                 "A checkout or restore of {} can write paths outside step `{}`, which may write only {}.",
                                 place(path),
                                 ctx.step,
-                                list_or_none(&ctx.may_write)
+                                allowed_near(&ctx.may_write, path)
                             ),
                             SubtreeAction::Restore {
                                 whole_worktree: false,
@@ -1385,6 +1407,7 @@ fn signing_denial(denial: shell::SigningDenial, harness: &str) -> Decision {
     match denial {
         shell::SigningDenial::Eval => eval_denial(EVAL_VARIABLE_NEXT),
         shell::SigningDenial::Grant => grant_denial(),
+        shell::SigningDenial::LaunchPath => launch_path_denial(),
         shell::SigningDenial::GrantVerb => deny("Granting a run is reserved for the person.".into(), "Ask the owner to run adlc-next grant in their terminal.".into()),
         shell::SigningDenial::ReopenVerb => deny("Reopening a run for a feedback round is reserved for the person.".into(), "Show the person the items from adlc-next feedback, and ask them to run adlc-next reopen with the ids to address in their terminal.".into()),
         shell::SigningDenial::RemoteAnswerVerb => deny("Answering an owner question from another machine is reserved for the person.".into(), "Show the owner the open question and the commands in answerElsewhere, and ask them to run one in their own terminal. Then call next.".into()),
@@ -1933,7 +1956,7 @@ fn check_commit_paths(
                     format!(
                         "Step `{}` may commit only {}; {} is outside it.",
                         ctx.step,
-                        list_or_none(&ctx.may_write),
+                        allowed_near(&ctx.may_write, path),
                         place(path)
                     ),
                     next.into(),
@@ -2347,9 +2370,55 @@ fn written_words(command: &str) -> Vec<String> {
 fn list_or_none(patterns: &[String]) -> String {
     if patterns.is_empty() {
         "nothing".to_string()
+    } else if patterns.len() > LISTED_WRITES {
+        "the paths in the step packet's write lists".to_string()
     } else {
         patterns.join(", ")
     }
+}
+
+/// The most `mayWrite` entries that a refusal lists in full. A longer list, such as the
+/// `test-first` list of files with inline test modules, would bury the reason, so a refusal
+/// names the closest entry and points to the step packet instead.
+pub const LISTED_WRITES: usize = 8;
+
+/// What `mayWrite` allows, as a refusal of `path` says it: the whole list when it is short,
+/// or else the closest entry and a pointer to the step packet.
+fn allowed_near(patterns: &[String], path: &str) -> String {
+    if patterns.len() <= LISTED_WRITES {
+        return list_or_none(patterns);
+    }
+    match closest_entry(patterns, path) {
+        Some(near) => format!("the paths in the step packet's write lists, such as {near}"),
+        None => list_or_none(patterns),
+    }
+}
+
+/// The `mayWrite` entry that shares the most leading folders with `path`, as a glob or,
+/// for a plain path, as its folder. Globs win a tie, then shorter entries.
+fn closest_entry(patterns: &[String], path: &str) -> Option<String> {
+    let shared = |pattern: &str| {
+        pattern
+            .split('/')
+            .zip(path.split('/'))
+            .take_while(|(a, b)| a == b && !a.contains('*'))
+            .count()
+    };
+    let best = patterns.iter().max_by(|a, b| {
+        shared(a)
+            .cmp(&shared(b))
+            .then_with(|| a.contains('*').cmp(&b.contains('*')))
+            .then_with(|| b.len().cmp(&a.len()))
+            .then_with(|| b.cmp(a))
+    })?;
+    Some(if best.contains('*') {
+        format!("`{best}`")
+    } else {
+        match best.rsplit_once('/') {
+            Some((folder, _)) => format!("files in `{folder}/`"),
+            None => format!("`{best}`"),
+        }
+    })
 }
 
 /// The denial for one written path, or `None` when the path may be written.
@@ -2445,7 +2514,7 @@ fn frozen_denial(ctx: &StepContext, path: &str, reason: String) -> Decision {
         format!(
             "Leave {} unchanged and change files inside {}, then call done.",
             place(path),
-            ctx.may_write.join(", ")
+            allowed_near(&ctx.may_write, path)
         )
     };
     deny(reason, next)
@@ -2778,7 +2847,7 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
                         "A recursive removal of {} can remove paths outside step `{}`, which may write only {}.",
                         place(path),
                         ctx.step,
-                        list_or_none(&ctx.may_write)
+                        allowed_near(&ctx.may_write, path)
                     ),
                     action.next().into(),
                 ));
@@ -2789,8 +2858,9 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
     None
 }
 
-/// The note on new data files in a `test-first` denial for a write outside the test globs.
-pub const TEST_FIRST_DATA_NEXT: &str = "A data file outside the test globs, such as a vector file, waits for build. A test that names its new data fails at test-first while the data is missing, so write the test now and the data at build.";
+/// The note in a `test-first` denial for a write outside the test globs: a file that a test
+/// needs, such as new data or a schema, lands at `build`.
+pub const TEST_FIRST_DATA_NEXT: &str = "A data file outside the test globs, such as a vector file, waits for build. So does a schema, a protected file or other code that a test needs. A test that names the missing piece fails at test-first, so write the test now and that file at build.";
 
 /// The denial for a write into git's own folder that no frozen path covers. Such a path is
 /// outside every step's write list, even when a write-list pattern would match it.
@@ -2820,7 +2890,7 @@ fn outside_step(ctx: &StepContext, path: &str) -> Decision {
             "This step writes no files; do its work without writing, then call done; call next to reread the step.".to_string(),
         )
     } else {
-        let allowed = ctx.may_write.join(", ");
+        let allowed = allowed_near(&ctx.may_write, path);
         (
             format!(
                 "Step `{}` may write only {allowed}; {} is outside it.",
@@ -3063,6 +3133,13 @@ fn grant_denial() -> Decision {
     )
 }
 
+fn launch_path_denial() -> Decision {
+    deny(
+        "ADLC_NEXT_REPOS, ADLC_NEXT_SETTINGS and ADLC_NEXT_GH are set only by the process that starts the core.".into(),
+        "Run the command without these variables; ask the person who starts the harness to set them.".into(),
+    )
+}
+
 fn eval_denial(next: &str) -> Decision {
     deny(
         "Eval mode is set only by the process that starts the core.".into(),
@@ -3147,6 +3224,12 @@ pub fn eval_boundary_at(
     }
     if commands.iter().any(|s| shell::names_grant_variable(s)) {
         return Some(grant_denial());
+    }
+    if commands
+        .iter()
+        .any(|s| shell::names_launch_path_variable(s))
+    {
+        return Some(launch_path_denial());
     }
     if folders.is_empty() {
         return None;

@@ -59,7 +59,7 @@ impl Run {
         let scratch = support::scratch_repo(label);
         let repo = scratch.path.clone();
         support::signing::signal_repo(&repo);
-        let status = Command::new("git")
+        let status = adlc_conformance::test_env::git()
             .args([
                 "-c",
                 "user.name=Fixture",
@@ -283,6 +283,8 @@ fn publication_failure_archives_paid_start() {
         &r.repo,
         &["remote", "add", "origin", missing_remote.to_str().unwrap()],
     );
+    // A clone with origin takes its run base from a local ref of origin's branch.
+    signing_fixture::git(&r.repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     r.stub = Stub::start(vec![judge_completion(json!([
         {"signal":"behavior-change","verdict":"add","reason":"behavior"},
         {"signal":"unclear-request","verdict":"none","reason":"clear"}
@@ -331,6 +333,8 @@ fn failed_start_refs_with_origin_are_removed_and_named() {
         &r.repo,
         &["remote", "add", "origin", missing_remote.to_str().unwrap()],
     );
+    // A clone with origin takes its run base from a local ref of origin's branch.
+    signing_fixture::git(&r.repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     r.stub = Stub::start(vec![judge_completion(json!([
         {"signal":"behavior-change","verdict":"add","reason":"behavior"},
         {"signal":"unclear-request","verdict":"none","reason":"clear"}
@@ -1587,7 +1591,7 @@ fn commit_workflow(r: &Run) -> String {
         vec!["add", ".github/workflows/ci.yml"],
         vec!["commit", "--quiet", "-m", "Workflow fixture"],
     ] {
-        let out = Command::new("git")
+        let out = adlc_conformance::test_env::git()
             .args(args)
             .current_dir(&r.repo)
             .output()
@@ -1598,7 +1602,7 @@ fn commit_workflow(r: &Run) -> String {
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    let out = Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .args(["rev-parse", "HEAD"])
         .current_dir(&r.repo)
         .output()
@@ -2009,7 +2013,7 @@ fn diff_uses_removed_base_patterns_and_adds_steps() {
         ],
     ] {
         assert!(
-            Command::new("git")
+            adlc_conformance::test_env::git()
                 .args(args)
                 .current_dir(&r.repo)
                 .output()
@@ -2226,7 +2230,7 @@ fn committed_branch_changes_before_start_are_classified_from_merge_base() {
     }
     let r = Run::new("signals-branch-base");
     let git = |args: &[&str]| {
-        let out = Command::new("git")
+        let out = adlc_conformance::test_env::git()
             .args(args)
             .current_dir(&r.repo)
             .output()
@@ -2418,7 +2422,7 @@ fn approval_revision_keeps_new_planner_signals_and_questions() {
 }
 fn branch_before_start(r: &Run, reference: &str) -> (String, String) {
     let git = |args: &[&str]| {
-        let out = Command::new("git")
+        let out = adlc_conformance::test_env::git()
             .args(args)
             .current_dir(&r.repo)
             .output()
@@ -2690,7 +2694,7 @@ fn minimal_rejects_pre_start_commits_without_a_run_change() {
     let r = Run::new("signals-pre-start-only");
     branch_before_start(&r, "refs/remotes/origin/main");
     assert!(
-        Command::new("git")
+        adlc_conformance::test_env::git()
             .args(["branch", "-M", "main"])
             .current_dir(&r.repo)
             .status()
@@ -2698,7 +2702,7 @@ fn minimal_rejects_pre_start_commits_without_a_run_change() {
             .success()
     );
     assert!(
-        Command::new("git")
+        adlc_conformance::test_env::git()
             .args([
                 "symbolic-ref",
                 "refs/remotes/origin/HEAD",
@@ -2761,7 +2765,7 @@ fn local_origin_named_branches_cannot_shadow_remote_base_candidates() {
         let reference = format!("refs/remotes/origin/{name}");
         let (base, _) = branch_before_start(&r, &reference);
         let local = format!("origin/{name}");
-        let output = Command::new("git")
+        let output = adlc_conformance::test_env::git()
             .args(["branch", &local, "HEAD"])
             .current_dir(&r.repo)
             .output()
@@ -3103,7 +3107,7 @@ fn builtin_trust_run_builds_without_requiring_a_test_first_step() {
         vec!["commit", "--quiet", "-m", "Fixture checks"],
     ] {
         assert!(
-            Command::new("git")
+            adlc_conformance::test_env::git()
                 .args(args)
                 .current_dir(&r.repo)
                 .status()
@@ -3215,7 +3219,7 @@ fn failed_not_run_signing_never_falls_back_to_unsigned() {
         return;
     }
     let r = Run::new("signals-no-signing-fallback");
-    let output = Command::new("git")
+    let output = adlc_conformance::test_env::git()
         .args(["config", "user.signingkey"])
         .arg(r.repo.join("missing-signing-key"))
         .current_dir(&r.repo)
@@ -3231,7 +3235,7 @@ fn failed_not_run_signing_never_falls_back_to_unsigned() {
             .contains("user.signingkey"),
         "{reply}"
     );
-    let refs = Command::new("git")
+    let refs = adlc_conformance::test_env::git()
         .args(["for-each-ref", "refs/adlc/cert/"])
         .current_dir(&r.repo)
         .output()
@@ -3531,7 +3535,7 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
         vec!["commit", "--quiet", "-m", "Fixture pack checks"],
     ] {
         assert!(
-            Command::new("git")
+            adlc_conformance::test_env::git()
                 .args(args)
                 .current_dir(&r.repo)
                 .status()
@@ -3772,7 +3776,7 @@ fn late_sensitive_build_fixture() -> (Run, String) {
         vec!["commit", "--quiet", "-m", "Fixture sensitive paths"],
     ] {
         assert!(
-            Command::new("git")
+            adlc_conformance::test_env::git()
                 .args(args)
                 .current_dir(&r.repo)
                 .status()
@@ -3957,7 +3961,7 @@ fn scope_edit_after_approval_is_refused_before_test_first_can_freeze_it() {
         vec!["commit", "--quiet", "-m", "Fixture test command"],
     ] {
         assert!(
-            Command::new("git")
+            adlc_conformance::test_env::git()
                 .args(args)
                 .current_dir(&r.repo)
                 .status()

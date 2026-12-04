@@ -1011,6 +1011,11 @@ impl Engine {
             Ok(repo) => repo,
             Err(_) => return Ok(silent),
         };
+        // The parent that the harness names for this session, as `tool-before` takes it.
+        let parent = obj
+            .get("parentSession")
+            .and_then(Value::as_str)
+            .filter(|parent| !parent.trim().is_empty() && *parent != session);
         let record_dispatch_turn_end = || {
             if obj.get("wake").and_then(Value::as_bool) != Some(true) {
                 // A child can return without adopting the run.
@@ -1026,7 +1031,12 @@ impl Engine {
                             .get("turnId")
                             .and_then(Value::as_str)
                             .filter(|id| !id.trim().is_empty());
-                        let _ = crate::dispatch_wait::record_turn_end(&entry.path(), session);
+                        let _ = crate::dispatch_wait::record_turn_end(
+                            &entry.path(),
+                            &repo.common_dir,
+                            session,
+                            parent,
+                        );
                         let _ = if turn_id.is_some() {
                             crate::dispatch_state::record_turn_end_with_id(
                                 &entry.path(),

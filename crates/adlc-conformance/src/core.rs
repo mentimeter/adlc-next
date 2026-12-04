@@ -19,6 +19,63 @@ use std::time::{Duration, Instant};
 /// The environment variable that names the binary under test.
 pub const BIN_ENV: &str = "ADLC_NEXT_BIN";
 
+/// A curl for a normal binary in a test. A normal binary sends the key only over HTTPS and
+/// passes `--proto =https`. This program rewrites `https://127.0.0.1:` URLs to plain HTTP for
+/// a loopback stub, allows HTTP for that call, and passes everything else to `curl`. It is
+/// compiled with `rustc` into `dir`.
+pub fn loopback_curl(dir: &Path) -> PathBuf {
+    let source = dir.join("loopback_curl.rs");
+    let program = dir.join(format!("loopback_curl{}", std::env::consts::EXE_SUFFIX));
+    if program.is_file() {
+        return program;
+    }
+    std::fs::write(
+        &source,
+        r#"fn main() {
+    let args = std::env::args_os().skip(1).map(|arg| {
+        let text = arg.to_string_lossy();
+        if let Some(rest) = text.strip_prefix("https://127.0.0.1:") {
+            format!("http://127.0.0.1:{rest}").into()
+        } else if text == "=https" {
+            "=http,https".into()
+        } else {
+            arg
+        }
+    });
+    let status = std::process::Command::new("curl").args(args).status().unwrap();
+    std::process::exit(status.code().unwrap_or(1));
+}"#,
+    )
+    .expect("cannot write the loopback curl source");
+    let output = Command::new("rustc")
+        .arg(&source)
+        .arg("-o")
+        .arg(&program)
+        .output()
+        .expect("rustc is needed to build the loopback curl");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    program
+}
+
+/// The gateway variables that send a normal binary to the loopback stub at `http_url`: the
+/// HTTPS spelling of the URL, and [`loopback_curl`] built in `dir`.
+pub fn loopback_gateway(dir: &Path, http_url: &str) -> [(&'static str, String); 2] {
+    [
+        (
+            "ADLC_AI_GATEWAY_URL",
+            http_url.replacen("http://", "https://", 1),
+        ),
+        (
+            "ADLC_CURL",
+            loopback_curl(dir).to_string_lossy().into_owned(),
+        ),
+    ]
+}
+
 /// Starts test children without inherited provider settings, run overrides or
 /// global git config, with personal settings, repository registration and OpenCode discovery
 /// disabled by default.
@@ -42,6 +99,15 @@ pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
         "ADLC_JUDGE_MODEL",
         "ADLC_AI_GATEWAY_URL",
         "ADLC_CURL",
+        // GitHub route variables: a developer's or CI runner's values must not reach a child.
+        "ADLC_NEXT_GH",
+        "GH_HOST",
+        "GH_CONFIG_DIR",
+        "GITHUB_API_URL",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
         "ADLC_NEXT_STEP_TABLE",
         "ADLC_NEXT_EVAL",
         "ADLC_NEXT_GRANT",
@@ -351,7 +417,7 @@ fn run_serve_vectors_matching(bin: &Path, scratch_base: &Path, id: Option<&str>)
                 &scratch.path,
                 &[
                     ("AI_GATEWAY_API_KEY", &["synthetic", "key"].join("-")),
-                    ("ADLC_AI_GATEWAY_URL", "http://127.0.0.1/v1"),
+                    ("ADLC_AI_GATEWAY_URL", "https://127.0.0.1/v1"),
                     ("ADLC_CURL", scratch.path.join("no-curl").to_str().unwrap()),
                 ],
             )

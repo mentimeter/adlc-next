@@ -222,7 +222,13 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         };
         // No eval setup, no engine, no run lock and no model. The report, the export, verify
         // and a dry run of propose write nothing; --open-pr writes only through the host API.
-        let reply = if let Some((statement, head)) = verify {
+        let reply = if (propose || retire)
+            && (open_pr || statement.is_some())
+            && let Some(refusal) =
+                crate::learn::propose::agent_refusal(&cwd, |name| std::env::var(name).ok())
+        {
+            refusal.to_json()
+        } else if let Some((statement, head)) = verify {
             crate::learn::verify::verify(&cwd, &statement, &head)
                 .unwrap_or_else(|refusal| refusal.to_json())
         } else if export {
@@ -382,19 +388,25 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     }
     // Under Claude Code, the agent's shell starts the core. A grant or eval value counts only
     // when the session-start hook saw it in Claude Code's launch environment (contract §8).
-    if claude.is_some()
-        && let Err(refusal) = crate::launch_env::check(
-            crate::git::discover(&cwd)
-                .ok()
-                .map(|repo| repo.common_dir)
-                .as_deref(),
+    // The route variables must match the launch environment too.
+    if claude.is_some() {
+        let common_dir = crate::git::discover(&cwd).ok().map(|repo| repo.common_dir);
+        if let Err(refusal) = crate::launch_env::check(
+            common_dir.as_deref(),
             &session,
             std::env::var_os(crate::grant::VARIABLE).as_deref(),
             crate::eval::process_env().as_deref(),
         )
-    {
-        println!("{}", refusal.to_json());
-        return Ok(2);
+        .and_then(|()| {
+            crate::launch_env::check_routes(
+                common_dir.as_deref(),
+                &session,
+                &crate::routes::from_env(),
+            )
+        }) {
+            println!("{}", refusal.to_json());
+            return Ok(2);
+        }
     }
     let eval = match crate::eval::EvalMode::from_env(&cwd) {
         Ok(eval) => eval,
@@ -1195,7 +1207,8 @@ impl crate::stop::Confirm for TerminalConfirm {
 
 fn confirm_waiver(text: &str) -> bool {
     println!(
-        "{text}\n\nType {} to sign this waiver:",
+        "{}\n\nType {} to sign this waiver:",
+        crate::remote_decision::escaped(text),
         crate::waive::CONFIRM_WORD
     );
     if io::stdout().flush().is_err() {
@@ -1214,6 +1227,7 @@ const APPROVE_KEY_NOTE: &str = concat!(
 
 impl crate::approve::Confirm for TerminalConfirm {
     fn confirm(&mut self, text: &str, digest: &str) -> bool {
+        let text = crate::approve::terminal_text(text);
         println!("{text}\n\nDigest: {digest}\n{APPROVE_KEY_NOTE}\nType approve to sign this plan:");
         if io::stdout().flush().is_err() {
             return false;
@@ -1737,8 +1751,8 @@ fn record_launch(input: &str) {
 
 /// `adlc-next mcp`: the MCP server of the Claude Code adapter (contract §8). Claude Code
 /// starts it with its own environment, but an agent can write the server's `env`. So each
-/// call checks a grant or eval value against the session-start record of its session, as
-/// the command line does under Claude Code, before it reads either one.
+/// call checks a grant or eval value and the route variables against the session-start
+/// record of its session, as the command line does under Claude Code, before it reads them.
 fn mcp_stdio() -> i32 {
     let cwd = std::env::var_os("CLAUDE_PROJECT_DIR")
         .map(std::path::PathBuf::from)
@@ -1768,6 +1782,13 @@ fn mcp_stdio() -> i32 {
                     std::env::var_os(crate::grant::VARIABLE).as_deref(),
                     crate::eval::process_env().as_deref(),
                 )
+                .and_then(|()| {
+                    crate::launch_env::check_routes(
+                        common_dir.as_deref(),
+                        &recorded,
+                        &crate::routes::from_env(),
+                    )
+                })
             },
         );
         let engine = checked

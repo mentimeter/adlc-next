@@ -23,7 +23,7 @@ fn javascript_test_first_build_static_and_mutation_without_typescript_tools() {
         ["add", "."].as_slice(),
         ["commit", "--no-gpg-sign", "-m", "Fixture"].as_slice(),
     ] {
-        let output = std::process::Command::new("git")
+        let output = adlc_conformance::test_env::git()
             .args(args)
             .current_dir(&model.repo)
             .output()

@@ -83,12 +83,14 @@ fn start_with(bin: &Path, extra: &[(String, String)]) -> (fixture::Repo, Serve, 
         json!({"model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
     )]);
     let key = ["synthetic", "key"].join("-");
+    let gateway = adlc_conformance::core::loopback_gateway(&repo.0.join(".git"), &stub.url());
     let mut serve = Serve::start_with_env(
         bin,
         &repo.0,
         &[
             ("ADLC_NEXT_STEP_TABLE", "builtin"),
-            (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
+            (gateway[0].0, &gateway[0].1),
+            (gateway[1].0, &gateway[1].1),
             (adlc_models::ApiKey::ENV, &key),
         ],
     )

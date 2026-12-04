@@ -104,7 +104,14 @@ fn mutation_rebuild_contract(
     if fail_static {
         repo.commit("static-check.sh", "for file in \"$@\"; do if [ \"$file\" = tests/extra.rs ]; then echo synthetic-static-failure; exit 1; fi; done\n");
     }
-    repo.commit(".adlc/config.json", &json!({"signing":{"mode":if not_run_second_opinion {"git"} else {"unsigned"}},"test":{"command":"cargo test --offline"},"staticChecks":{"rust/format":if fail_static {"sh static-check.sh {files}"} else {"git --version"},"rust/clippy":"git --version"}}).to_string());
+    let mut config = json!({"signing":{"mode":if not_run_second_opinion {"git"} else {"unsigned"}},"test":{"command":"cargo test --offline"},"staticChecks":{"rust/format":if fail_static {"sh static-check.sh {files}"} else {"git --version"},"rust/clippy":"git --version"}});
+    if not_run_second_opinion {
+        // Every model is in one family, so second opinion has no other family and does not
+        // run. The run keeps its gateway key: a key change during a run is refused.
+        config["models"] =
+            json!({"strengths":{"cheap":"acme/small","mid":"acme/mid","frontier":"acme/large"}});
+    }
+    repo.commit(".adlc/config.json", &config.to_string());
     let verdict = json!({"verdicts":[
         {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
         {"signal":"unclear-request","verdict":"none","reason":"The request is clear"}
@@ -123,12 +130,14 @@ fn mutation_rebuild_contract(
     }
     let stub = Stub::start(responses);
     let key = ["synthetic", "key"].join("-");
+    let gateway = adlc_conformance::core::loopback_gateway(&repo.0.join(".git"), &stub.url());
     let mut serve = core::Serve::start_with_env(
         &bin,
         &repo.0,
         &[
             ("ADLC_NEXT_STEP_TABLE", "builtin"),
-            (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
+            (gateway[0].0, &gateway[0].1),
+            (gateway[1].0, &gateway[1].1),
             (adlc_models::ApiKey::ENV, &key),
         ],
     )
@@ -260,26 +269,6 @@ fn mutation_rebuild_contract(
             "src/lib.rs",
             "// Changed after checks.\npub fn answer() -> u32 { 42 }\n",
         );
-        drop(serve);
-        let mut without_key = core::Serve::start_with_env(
-            &bin,
-            &repo.0,
-            &[
-                ("ADLC_NEXT_STEP_TABLE", "builtin"),
-                (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
-                (adlc_models::ApiKey::ENV, ""),
-            ],
-        )
-        .unwrap();
-        let mut ask = |op: &str, fields: Value| {
-            let mut request = fields;
-            request["id"] = json!(op);
-            request["session"] = json!("conformance");
-            request["op"] = json!(op);
-            without_key
-                .ask(&request.to_string(), Duration::from_secs(90))
-                .unwrap()
-        };
         let question = ask("done", json!({}));
         assert_eq!(
             question["questions"][0]["id"], "not-run-second-opinion",
@@ -595,6 +584,26 @@ fn signing_identity() {
         &["expect"],
         |case, reply| {
             (reply["outcome"] != case.value["expect"]).then(|| "identity outcome differs".into())
+        },
+    );
+}
+
+#[test]
+fn signing_delegated_signer() {
+    let Some(bin) = core::bin_or_skip("signing_delegated_signer") else {
+        return;
+    };
+    run_area(
+        &bin,
+        "signing",
+        "signing/delegated-signer.jsonl",
+        &["expect", "reason"],
+        |case, reply| {
+            if reply["outcome"] != case.value["expect"] {
+                return Some("delegated outcome differs".into());
+            }
+            (reply.get("reason") != case.value.get("reason"))
+                .then(|| "delegated reason differs".into())
         },
     );
 }

@@ -199,7 +199,11 @@ pub(crate) fn build_request(
         "--connect-timeout",
         "10",
         "--proto",
-        if loopback { "=http,https" } else { "=https" },
+        if LOOPBACK_HTTP && loopback {
+            "=http,https"
+        } else {
+            "=https"
+        },
         "--globoff",
         // Read the status before the body too, so killing an oversized 2xx still
         // leaves enough information to account for the paid call.
@@ -264,13 +268,18 @@ pub(crate) fn validate_key(key: &ApiKey) -> Result<(), ProviderError> {
     Ok(())
 }
 
-/// Only explicit IP literals or localhost can opt out of HTTPS. Reject URL
+/// Plain HTTP reaches only test fixtures: a build with the `stub` feature, which only
+/// tests turn on, allows it on loopback. A normal build sends the key only over HTTPS.
+const LOOPBACK_HTTP: bool = cfg!(feature = "stub");
+
+/// The base must use HTTPS; see [`LOOPBACK_HTTP`] for the test-only exception. Reject URL
 /// credentials, query/fragment and ambiguous authority syntax before invoking curl.
+/// `Ok(true)` means the host is loopback.
 pub(crate) fn validate_base(base: &str) -> Result<bool, ProviderError> {
     let invalid = || {
         transport(
             "Invalid ADLC_AI_GATEWAY_URL.",
-            "Set ADLC_AI_GATEWAY_URL to an HTTPS base URL without credentials, query or fragment; plain HTTP is allowed only on loopback.",
+            "Set ADLC_AI_GATEWAY_URL to an HTTPS base URL without credentials, query or fragment.",
         )
     };
     if base
@@ -314,7 +323,7 @@ pub(crate) fn validate_base(base: &str) -> Result<bool, ProviderError> {
     }
     let loopback = host.eq_ignore_ascii_case("localhost")
         || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
-    if scheme != "https" && !(scheme == "http" && loopback) {
+    if scheme != "https" && !(LOOPBACK_HTTP && scheme == "http" && loopback) {
         return Err(invalid());
     }
     Ok(loopback)

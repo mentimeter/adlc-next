@@ -8,7 +8,7 @@ const RUN: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
 fn scratch(name: &str) -> adlc_conformance::fixture::Scratch {
     let dir = adlc_conformance::target_scratch!(&format!("remote-signature-{name}"));
     // The trusted ssh-keygen lookup starts in a clone.
-    let made = std::process::Command::new("git")
+    let made = adlc_conformance::test_env::git()
         .args(["init", "-q"])
         .current_dir(&dir.path)
         .status()

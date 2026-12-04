@@ -379,6 +379,8 @@ fn pinned_same_family_reviewer_dispatch_shows_advisory_note() {
 fn keyed_pinned_same_family_reviewers_show_one_advisory_note() {
     let repo = Repo::default();
     repo.write(".adlc/config.json", &json!({"signing":{"mode":"unsigned"},"models":{"strengths":{"mid":["acme/mid","other/mid"]},"roles":{"reviewer":{"model":"acme/pinned"}}}}).to_string());
+    // Review reads its model settings from the run base.
+    commit(&repo);
     let engine = Engine::new(
         repo.top.clone(),
         StepTable::new(vec![Step {
@@ -714,7 +716,7 @@ fn scoped_fix(scopes: Value, paths: &[&str]) -> (Repo, Engine, String) {
 }
 
 fn rerun_commands(repo: &Repo) -> Vec<String> {
-    let output = std::process::Command::new("git")
+    let output = adlc_conformance::test_env::git()
         .current_dir(&repo.top)
         .args(["config", "--local", "--get-all", "fixture.review-tests"])
         .output()
@@ -1236,6 +1238,9 @@ fn review_results(repo: &Repo, run: &str) -> Vec<adlc_evidence::StepResult> {
 
 #[test]
 fn rounds_limit_handover_offers_another_round_and_a_clean_round_passes() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let (repo, engine, run, reply) = review_at_rounds_limit("good fix\n");
     let question = review_handover(&reply);
     assert_eq!(question["options"], json!(["another round", "stop"]));
@@ -2174,6 +2179,9 @@ fn owner_decides(repo: &Repo, engine: &Engine, answer: &str, button: &str) -> Va
 
 #[test]
 fn owner_accept_after_a_dismissed_high_passes_review_with_needs_attention() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let (repo, engine, run) = dismissed_high_wait();
     let handover = review_handover(&ask(&engine, "next")).clone();
     assert_eq!(handover["options"], json!(["stop"]));
@@ -2239,7 +2247,7 @@ fn owner_restart_runs_round_one_again_on_the_current_tree() {
     assert!(after.history.is_empty(), "{:?}", after.history);
     assert_eq!(after.phase, adlc_review::state::Phase::Verifying);
     let head = String::from_utf8(
-        std::process::Command::new("git")
+        adlc_conformance::test_env::git()
             .current_dir(&repo.top)
             .args(["rev-parse", "HEAD^{tree}"])
             .output()
@@ -2312,6 +2320,9 @@ fn a_review_decision_needs_a_waiting_review() {
 
 #[test]
 fn owner_accept_at_the_rounds_limit_passes_without_another_round() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let (repo, engine, run, reply) = review_at_rounds_limit("still bad\n");
     assert_eq!(
         review_handover(&reply)["options"],
