@@ -54,6 +54,7 @@ fn step(name: &str, may_write: &[&str], frozen: &[&str]) -> StepContext {
         may_write: list(may_write),
         frozen: list(frozen),
         harness_owned: vec![".harness/scratch/**".into()],
+        scratchpad: None,
     }
 }
 

@@ -499,8 +499,7 @@ pub fn only_run_metadata_between(
         let Some(&first_parent) = parents.first() else {
             return Ok(false);
         };
-        let valid =
-            |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
+        let valid = adlc_evidence::object_id;
         if !valid(commit) || !parents.iter().all(|parent| valid(parent)) {
             return Err(error("Invalid existing-work commit in history."));
         }

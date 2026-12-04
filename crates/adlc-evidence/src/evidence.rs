@@ -1312,7 +1312,7 @@ fn probe_publication_inner(
             Ok(Some(text)) => {
                 let mut here = (None, None);
                 for (oid, name) in text.lines().filter_map(|line| line.split_once('\t')) {
-                    if !crate::memo::full_oid(oid) {
+                    if !crate::object_id(oid) {
                         continue;
                     }
                     if Some(name) == branch {
@@ -1564,8 +1564,18 @@ fn push_probe(
         Err(_) => "origin refused deleting it".to_owned(),
     };
     Ok(PublicationProbe::Left(format!(
-        "Origin kept the probe ref {probe}: {left}. The ref stays and is harmless: it is one commit, the next probe reuses it, and no run reads it. No action is needed."
+        "{KEPT_PROBE_PREFIX}{probe}: {left}. The ref stays and is harmless: it is one commit, the next probe reuses it, and no run reads it. No action is needed."
     )))
+}
+
+/// How a [`PublicationProbe::Left`] text, or a kept mirror probe text, starts.
+const KEPT_PROBE_PREFIX: &str = "Origin kept the probe ref ";
+
+/// The full ref name that a kept-probe text from the probe names, such as
+/// `refs/heads/adlc/probe/<key>`. `None` for any other text.
+pub fn kept_probe_ref(text: &str) -> Option<&str> {
+    let (name, _) = text.strip_prefix(KEPT_PROBE_PREFIX)?.split_once(':')?;
+    name.starts_with("refs/").then_some(name)
 }
 
 fn push_destinations(

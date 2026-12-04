@@ -53,25 +53,33 @@ if (args[0] === 'view') {
   };
 }
 
-for (const version of ['1.2.3', '1.2.3-rc.1']) {
-  test(`publishes ${version} platforms before the launcher with the right dist-tag`, (t) => {
-    const npm = fixture(t);
-    const result = npm.run(version);
-    assert.equal(result.status, 0, result.stderr);
-    const calls = npm.calls();
-    assert.equal(calls.length, 8);
-    for (const [index, name] of packages.entries()) {
-      assert.deepEqual(calls[index * 2], ['view', `${name}@${version}`, 'version']);
-      assert.deepEqual(calls[index * 2 + 1], [
-        'publish', join(npm.folder, `${name.slice(1).replace('/', '-')}-${version}.tgz`),
-        '--provenance', '--access', 'public', ...(version.includes('-') ? ['--tag', 'next'] : []),
-      ]);
-    }
-  });
-}
+test('publishes 1.2.3 platforms before the launcher with the default dist-tag', (t) => {
+  const version = '1.2.3';
+  const npm = fixture(t);
+  const result = npm.run(version);
+  assert.equal(result.status, 0, result.stderr);
+  const calls = npm.calls();
+  assert.equal(calls.length, 8);
+  for (const [index, name] of packages.entries()) {
+    assert.deepEqual(calls[index * 2], ['view', `${name}@${version}`, 'version']);
+    assert.deepEqual(calls[index * 2 + 1], [
+      'publish', join(npm.folder, `${name.slice(1).replace('/', '-')}-${version}.tgz`),
+      '--provenance', '--access', 'public',
+    ]);
+  }
+});
+
+// release.yml skips npm publishing for pre-releases; pack.mjs refuses them as well.
+test('a pre-release is refused before any npm call', (t) => {
+  const npm = fixture(t);
+  const result = npm.run('1.2.3-rc.1');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /1\.2\.3-rc\.1 is a pre-release, and pre-releases are not published to npm\. Publish a stable version\./);
+  assert.deepEqual(npm.calls(), []);
+});
 
 test('a partial publish can be rerun without republishing existing versions', (t) => {
-  const version = '1.2.3-rc.1';
+  const version = '1.2.3';
   const integrity = `sha512-${createHash('sha512').update('synthetic tarball').digest('base64')}`;
   const npm = fixture(t, { [`${packages[0]}@${version}`]: { version, integrity }, [`${packages[1]}@${version}`]: '1.2.2' });
   const first = npm.run(version);

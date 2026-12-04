@@ -69,7 +69,7 @@ fn the_planner_brief_sends_a_schema_to_build() {
     let brief = started["dispatch"]["brief"].as_str().unwrap();
     assert!(
         brief.contains("Schemas/non-test files tests need: ### Changes; build adds them.")
-            || brief.contains("Build adds schemas/code."),
+            || brief.contains("Schemas/code: build."),
         "{brief}"
     );
 }

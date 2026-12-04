@@ -385,6 +385,9 @@ fn start_git_timeout() -> Refusal {
     )
 }
 
+/// How long a packet waits for the gateway catalogue before it keeps the resolved model.
+pub(crate) const DISPATCH_DISCOVERY_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub(crate) fn check_start_git_deadline(phased: bool) -> Result<(), Refusal> {
     if phased && adlc_evidence::git_deadline_expired() {
         Err(start_git_timeout())
@@ -1253,14 +1256,22 @@ impl Engine {
             && result
                 .as_ref()
                 .is_err_and(|refusal| refusal.code == "waiting-for-owner");
-        let policy_settled = self.eval.is_none()
+        let (policy_settled, unrecorded) = if self.eval.is_none()
             && !(judge_timeout || hygiene_refusal)
             && (result.is_ok() || waiting_done)
-            && self.settle_policy(&repo, &mut st, eval_deadline);
-        let result = if waiting_done && policy_settled {
-            Ok(json!({}))
+        {
+            match self.settle_policy(&repo, &mut st, eval_deadline) {
+                Ok(settled) => (settled, None),
+                // The model approver escalated, but the log cannot make it final.
+                Err(refusal) => (true, Some(refusal)),
+            }
         } else {
-            result
+            (false, None)
+        };
+        let result = match unrecorded {
+            Some(refusal) => Err(refusal),
+            None if waiting_done && policy_settled => Ok(json!({})),
+            None => result,
         };
         // A refusal that stopped the run during settlement is the reply to a
         // packet request, as if the packet itself had refused.
@@ -1474,9 +1485,21 @@ impl Engine {
                 ));
             }
         };
+        // The harness's per-session notes folder, from its own hook input.
+        let scratchpad = match obj.get("scratchpad") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(folder)) => Some(folder.as_str()),
+            Some(_) => {
+                return Err(bad_request(
+                    "`scratchpad` must be a folder path.",
+                    "Pass the folder that the harness names as its scratchpad, or leave `scratchpad` out.",
+                ));
+            }
+        };
         let runs = StoreLookup::new(repo, &self.table, session, parent)
             .with_eval(self.eval.as_ref())
-            .with_harness(harness);
+            .with_harness(harness)
+            .with_scratchpad(scratchpad);
         if let Err(refusal) = runs.check_table_binding() {
             return Ok(
                 json!({"ok": true, "decision": "deny", "reason": refusal.message, "next": refusal.next}),
@@ -2426,7 +2449,7 @@ impl Engine {
                     self.settle_eval(repo, &mut st, mode, None);
                 }
             } else {
-                adlc_evidence::with_git_deadline(None, || self.settle_policy(repo, &mut st, None));
+                adlc_evidence::with_git_deadline(None, || self.settle_policy(repo, &mut st, None))?;
             }
             let mut reply = timing::phase("packet", || self.packet_inner(&st, repo, &settings))?;
             if let Some(notice) = crate::human_gates::notice(repo, &st) {
@@ -4439,7 +4462,7 @@ impl Engine {
         repo: &Repo,
         settings: &Settings,
     ) -> Result<Value, Refusal> {
-        let catalogue_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let catalogue_deadline = std::time::Instant::now() + DISPATCH_DISCOVERY_BUDGET;
         let (step, mut instruction, mut may_write) = match self.open_step(st,repo) {
             Some(step) => (
                 json!(step.id),
@@ -5440,6 +5463,7 @@ fn question_page(st: &RunState, repo: &Repo) -> Option<Value> {
         may_write: vec![],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     (adlc_paths::decide::decide(&context, "openchamber_render", &page)
         == adlc_paths::decide::Decision::Allow)
@@ -5845,6 +5869,16 @@ pub(crate) fn persist(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dispatch_discovery_waits_two_seconds() {
+        // dispatch_fallback.rs checks that a stalled catalogue cannot hold a packet past this
+        // budget by a wide margin; this pins the budget itself.
+        assert_eq!(
+            super::DISPATCH_DISCOVERY_BUDGET,
+            std::time::Duration::from_secs(2)
+        );
+    }
+
     use super::*;
 
     #[cfg(unix)]

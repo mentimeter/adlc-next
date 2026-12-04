@@ -1113,12 +1113,14 @@ fn a_step_budget_covers_all_commands_and_names_checks_not_run() {
     }
     let s = Scenario::new("budget", false, "test -f Cargo.toml");
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
-    s.spec("sleep 2", "sleep 2");
+    s.spec("sleep 30", "sleep 30");
     let started = Instant::now();
     let message = refusal(steps::build(&s.budget(Duration::from_secs(1))), "Check 1");
+    // Each command sleeps 30 s. The bound leaves room for a loaded host.
     assert!(
-        started.elapsed() < Duration::from_millis(2500),
-        "the budget must cover the whole step"
+        started.elapsed() < Duration::from_secs(15),
+        "the budget must cover the whole step: {:?}",
+        started.elapsed()
     );
     assert!(
         message.contains("Check 2") && message.contains("budget"),
@@ -1343,11 +1345,10 @@ fn cannot_hash_a_changed_file_names_a_permission_fix_not_state_repair() {
     {
         return;
     }
-    use std::{os::unix::fs::PermissionsExt, process::Command};
-    let uid = Command::new("id").arg("-u").output().unwrap();
-    assert!(uid.status.success());
-    if String::from_utf8_lossy(&uid.stdout).trim() == "0" {
-        eprintln!("skipped: root can read files with mode 000");
+    use std::os::unix::fs::PermissionsExt;
+    if adlc_conformance::test_env::skip_when_permissions_are_ignored(
+        "cannot_hash_a_changed_file_names_a_permission_fix_not_state_repair",
+    ) {
         return;
     }
     let s = Scenario::new("unreadable", false, "cargo test --offline");
@@ -1536,11 +1537,10 @@ fn unreadable_new_tests_ask_for_read_access_not_a_run_restart() {
     if !support::isolate_cargo("unreadable_new_tests_ask_for_read_access_not_a_run_restart") {
         return;
     }
-    use std::{os::unix::fs::PermissionsExt, process::Command};
-    let uid = Command::new("id").arg("-u").output().unwrap();
-    assert!(uid.status.success());
-    if String::from_utf8_lossy(&uid.stdout).trim() == "0" {
-        eprintln!("skipped: root can read files with mode 000");
+    use std::os::unix::fs::PermissionsExt;
+    if adlc_conformance::test_env::skip_when_permissions_are_ignored(
+        "unreadable_new_tests_ask_for_read_access_not_a_run_restart",
+    ) {
         return;
     }
     let s = Scenario::new("unreadable-test", true, "cargo test --offline");

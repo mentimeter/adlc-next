@@ -3338,6 +3338,7 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
             req("mayWrite", Ty::StrList),
             req("frozen", Ty::StrList),
             req("harnessOwned", Ty::StrList),
+            opt("scratchpad", Ty::NonEmptyStr),
         ],
         "context",
     )?;

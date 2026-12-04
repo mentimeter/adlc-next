@@ -16,6 +16,7 @@ fn case_context(root: &str) -> StepContext {
         may_write: vec!["**".into()],
         frozen: vec!["tests/unit/fee_test.rs".into()],
         harness_owned: vec![],
+        scratchpad: None,
     }
 }
 
@@ -214,6 +215,7 @@ fn every_spelling_needs_may_write_and_frozen_patterns_also_fold() {
         may_write: vec!["src/a.".into()],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     for (patterns, path) in [(vec!["src/a."], "src/a."), (vec!["src/a"], "src/a.")] {
         ctx.may_write = patterns.into_iter().map(str::to_string).collect();
