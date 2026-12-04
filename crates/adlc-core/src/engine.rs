@@ -1317,12 +1317,13 @@ impl Engine {
             // A missing dispatch packet must not consume the verb or session adoption.
             // Persist the original state, but still log the request and its refusal.
             let close = st.close.take();
-            st = original;
+            let counted = std::mem::replace(&mut st, original);
             // A refused close must not revive the previous pass on rollback.
             st.close = close;
             if op == "done" {
                 st.counted_refusal = None;
             }
+            Self::keep_counted_tries(&mut st, counted);
             // signals::after may already have committed a digest transition.
             // Roll back workflow progress, not that write-ahead recovery record.
             let saved = state::load(&repo.common_dir, &st.run)?;
@@ -3951,6 +3952,26 @@ impl Engine {
         Refusal::new("setup", message, next)
     }
 
+    /// A rollback of a refused request keeps the tries that the request
+    /// counted, and the handover that the last try opened. Otherwise a refusal
+    /// such as `config` or `judge-timeout` in the same request would undo them.
+    pub(crate) fn keep_counted_tries(st: &mut RunState, counted: RunState) {
+        if counted.flail == st.flail {
+            return;
+        }
+        st.flail = counted.flail;
+        st.nudges = counted.nudges;
+        st.counted_refusal = counted.counted_refusal;
+        for question in counted.questions {
+            if question.id.starts_with(HANDOVER_PREFIX)
+                && !st.questions.iter().any(|open| open.id == question.id)
+            {
+                st.questions.push(question);
+                st.waiting_for = WaitingFor::Owner;
+            }
+        }
+    }
+
     fn open_handover(st: &mut RunState, step: &str, text: String) -> (String, String) {
         let id = format!("{HANDOVER_PREFIX}{step}");
         st.waiting_for = WaitingFor::Owner;
@@ -6231,6 +6252,38 @@ mod tests {
             }])
             .unwrap(),
         )
+    }
+
+    fn refuses_config(_: &CheckCtx) -> Outcome {
+        Outcome::Refused(Refusal::new(
+            "config",
+            "Synthetic config problem.",
+            "Fix the synthetic config, then call done.",
+        ))
+    }
+
+    #[test]
+    fn a_config_refusal_keeps_the_try_that_it_counted() {
+        let top = temp_repo("config-refusal-keeps-try");
+        let engine = custom(&top, refuses_config);
+        let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+        let run = started["run"].as_str().unwrap().to_string();
+        let repo = git::discover(&top).unwrap();
+        for count in 1..=FLAIL_LIMIT {
+            let reply = ask(&engine, "done", json!({}));
+            assert_eq!(reply["refusal"]["code"], "config", "{reply}");
+            let st = state::load(&repo.common_dir, &run).unwrap();
+            assert_eq!(st.flail.get("custom").copied(), Some(count), "{reply}");
+        }
+        let st = state::load(&repo.common_dir, &run).unwrap();
+        assert_eq!(st.waiting_for, WaitingFor::Owner);
+        assert!(
+            st.questions
+                .iter()
+                .any(|q| q.id == format!("{HANDOVER_PREFIX}custom")),
+            "{:?}",
+            st.questions
+        );
     }
 
     fn runs_a_command(ctx: &CheckCtx) -> Outcome {
