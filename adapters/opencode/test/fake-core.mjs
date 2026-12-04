@@ -74,7 +74,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else if (mode !== "late-done") sendBudget(r.id, 600000);
     if (mode === "late-done") await new Promise(resolve => setTimeout(resolve, 250));
   }
-  if ((mode === "late-approve" && r.op === "approve") || (mode === "late-confirm" && r.op === "confirm")) await new Promise(resolve => setTimeout(resolve, 250));
+  if (mode === "late-approve" && r.op === "approve") await new Promise(resolve => setTimeout(resolve, 250));
+  // Longer than the shortened limit of the slow-confirmation test, by a wide margin.
+  if (mode === "late-confirm" && r.op === "confirm") await new Promise(resolve => setTimeout(resolve, 3000));
   if (mode === "budgeted-silent-done" && r.op === "done") continue;
   if (mode.startsWith("slow-done") && r.op === "done") {
     process.send?.("slow-done");

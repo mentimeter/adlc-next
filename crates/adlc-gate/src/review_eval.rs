@@ -21,8 +21,9 @@ pub(crate) fn rules_changed(top: &Path, base: &str, head: &str) -> bool {
     }
 }
 
-/// Add a finding when team rules changed and the latest passing `review`
-/// statement has no review eval of its tree that passed or warned.
+/// Add a finding when team rules changed and no passing `review` or
+/// `second-opinion` statement has a review eval that passed or warned, of its
+/// own tree and of the team rule text of `head`.
 pub(crate) fn check(
     reader: &dyn git::GitRead,
     top: &Path,
@@ -62,6 +63,7 @@ pub(crate) fn check(
                 .iter()
                 .any(|entry| entry.name == EVIDENCE);
             evidence(reader, top, run, statement)
+                .and_then(|()| current_rules(top, head, statement))
                 .err()
                 .map(|why| (carries, why))
         })
@@ -76,6 +78,18 @@ pub(crate) fn check(
                 .map_or("has none", |(_, why)| *why)
         ));
     }
+}
+
+/// An eval judges the team rule text of its statement's commit. It counts only
+/// while `head` still has that text. Rules that cannot be read count as changed.
+fn current_rules(top: &Path, head: &str, statement: &Statement) -> Result<(), &'static str> {
+    let [change] = statement.subject.as_slice() else {
+        return Err("has no single change subject");
+    };
+    if rules_changed(top, &change.digest.git_commit, head) {
+        return Err("records a review eval of team rules that changed after it");
+    }
+    Ok(())
 }
 
 fn evidence(

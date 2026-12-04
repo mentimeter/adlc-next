@@ -710,6 +710,10 @@ impl Spec {
                 }
                 let line = line.strip_prefix("- ").unwrap_or(line);
                 let (number, command) = line.strip_prefix("Check ")?.split_once(':')?;
+                // The number is digits only: `parse` alone also reads `+1`.
+                if !number.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
                 let number = number.parse().ok()?;
                 let command = command.trim().strip_prefix('`')?.strip_suffix('`')?;
                 if command.contains('`') {
@@ -889,6 +893,29 @@ fn absence_script(script: &str) -> bool {
         (tail.clone().eq(["exit", "1"]) || tail.eq(["false"]))
             && program::words(prefix).is_ok_and(|words| search_or_test(&command_words(&words)))
     })
+}
+
+#[cfg(test)]
+mod check_number_tests {
+    use super::*;
+
+    /// The outcome number is digits only (§4). A signed number is prose.
+    #[test]
+    fn a_check_number_with_a_sign_is_not_a_check() {
+        let good = include_str!("../tests/fixtures/specs/good.md");
+        let numbers = |text: &str| -> Vec<usize> {
+            parse(text)
+                .unwrap()
+                .checks()
+                .iter()
+                .map(|check| check.number)
+                .collect()
+        };
+        let plain = numbers(good);
+        assert!(plain.contains(&1), "{plain:?}");
+        let signed = numbers(&good.replacen("Check 1:", "Check +1:", 1));
+        assert!(!signed.contains(&1), "{signed:?}");
+    }
 }
 
 #[cfg(test)]

@@ -882,7 +882,7 @@ pub fn approval_statement(
 }
 
 /// The signals that an approval covers: the run's signals at approval (contract §9.3).
-fn approved_signals(
+pub(crate) fn approved_signals(
     top: &std::path::Path,
     run: &str,
     covered: &adlc_ticket::approval::Covered,
