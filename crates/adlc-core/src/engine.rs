@@ -4500,10 +4500,6 @@ impl Engine {
             // A file with an inline test module is not wholly writable, so it has its own
             // list: done refuses a change outside the module (contract 11.1).
             test_modules = adlc_packs::steps::test_module_files(&repo.top);
-            if !test_modules.is_empty() {
-                instruction.push(' ');
-                instruction.push_str(crate::build_steps::TEST_MODULES_ONLY);
-            }
         }
         if step == "plan-approval"
             && let Some(paths) = crate::planning::frozen_approval_writes(&ctx)
@@ -4554,6 +4550,10 @@ impl Engine {
         let joined = crate::build_steps::joined(&state_dir, &self.table);
         if step == "test-first" && joined {
             instruction = crate::build_steps::JOINED_TEST_INSTRUCTION.into();
+        }
+        if !test_modules.is_empty() {
+            instruction.push(' ');
+            instruction.push_str(crate::build_steps::TEST_MODULES_ONLY);
         }
         let late_test_first = step == "test-first" && st.minimal_head.is_some();
         const PROOF_TREE: &str =

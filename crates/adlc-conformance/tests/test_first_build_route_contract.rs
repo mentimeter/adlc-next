@@ -80,9 +80,54 @@ fn the_test_first_packet_lists_test_module_files_apart() {
         return;
     };
     let repo = repo();
-    let mut serve =
-        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "build-steps")]).unwrap();
-    let packet = ask(&mut serve, "start", json!({"request":"Add a vector row"}));
+    let verdict = json!({"verdicts":[
+        {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
+        {"signal":"unclear-request","verdict":"none","reason":"Synthetic request is clear"}
+    ]});
+    let stub = Stub::start(vec![
+        Response::json(
+            200,
+            json!({"model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
+        ),
+        // The behavior change runs one premortem call after planning.
+        Response::json(200, adlc_conformance::core::premortem_completion()),
+    ]);
+    let key = ["synthetic", "key"].join("-");
+    let mut serve = Serve::start_with_env(
+        &bin,
+        &repo.0,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
+            (adlc_models::ApiKey::ENV, &key),
+        ],
+    )
+    .unwrap();
+    let started = ask(&mut serve, "start", json!({"request":"Add a vector row"}));
+    assert_eq!(started["step"], "plan", "{started}");
+    let run = started["run"].as_str().unwrap();
+    let folder = format!(".adlc/changes/{run}");
+    let change = repo.0.join(&folder);
+    std::fs::create_dir_all(&change).unwrap();
+    let mut ticket: Value = serde_json::from_str(include_str!(
+        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+    ))
+    .unwrap();
+    ticket["id"] = json!(run);
+    ticket["decisions"] = json!([]);
+    std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
+    std::fs::write(
+        change.join("spec.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
+    )
+    .unwrap();
+    let first = ask(&mut serve, "done", json!({}));
+    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    fixture::git(&repo.0, &["add", "--", &folder]);
+    fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+    let planned = ask(&mut serve, "done", json!({}));
+    assert_eq!(planned["step"], "premortem", "{planned}");
+    let packet = ask(&mut serve, "done", json!({}));
     assert_eq!(packet["step"], "test-first", "{packet}");
     // `mayWrite` holds only whole test files.
     assert_eq!(
