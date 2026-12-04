@@ -5451,7 +5451,9 @@ release of the core on the machine that holds the run. The agent's core reads it
 2. It reads `.adlc/changes/<id>/spec.md` and `ticket.json` at the fetched tip. A missing or unreadable file refuses.
    The next action asks the agent to push the run branch.
 3. It shows the covered plan text, the diff of those two files from the merge base, the list of all changed files,
-   the covered digest and the checks digest. Characters that a terminal can hide or that reorder text show as escapes:
+   the covered digest, the checks digest and the **gated signals** that the ticket records. The gated signals are
+   `sensitive-code`, `trust-root-change`, `ownership-change` and `gate-policy-change`: a plan approval covers one only
+   when it records it (§9.3). The decision signs these signals, and the approval covers no other. Characters that a terminal can hide or that reorder text show as escapes:
    controls, format and bidirectional characters, invisible fillers, variation selectors, tag characters and private
    use characters.
 4. It asks the owner to type `approve`.
@@ -6412,6 +6414,7 @@ another machine"). An owner key signs it. The agent's core checks it against the
 | `action` | `approve`, `stop`, `archive`, `reopen`, `answer` or `update-core` |
 | `question` | For `approve`, `approval-` and digits 8 to 19 of `plan`: the approval question of that plan. For `reopen`, `reopen-` and the first 12 hex digits of `commit`: the reopen question of that certificate. For `answer`, the handover question id: `handover-` and 1 to 64 lowercase letters, digits and hyphens. Otherwise the action |
 | `plan`, `checks` | For `approve` only, both required: the covered digest (`Covered::hash`, schema 3) and the checks digest (§9.3) |
+| `signals` | For `approve` only: the gated signals (§7.1) that the approval covers, a list of distinct ids, which may be empty. `approve --remote` always writes it. An approval without it covers no gated signal |
 | `commit` | For `reopen` only, required: the certified commit, 40 or 64 lowercase hex digits |
 | `round` | For `reopen` only, required: the feedback round that the decision opens, a whole number from 1 to 20 |
 | `items` | For `reopen` only, required: 1 to 20 distinct feedback item ids (§6), such as `review-comment-61` |
@@ -6456,7 +6459,9 @@ decision were there, and the next call tries again.
 5. `repository` is origin's GitHub repository, and `run` is this run.
 6. The current time is from `issued` until before `expires`.
 7. For `approve`: `question` is the open plan approval question, and `plan` and `checks` are the digests of the current
-   plan in the working tree.
+   plan in the working tree. Each gated signal that the approval statement would record is in `signals`. Otherwise
+   the decision refuses `remote-signals`, and the agent calls `done` so that the ticket records the run's signals
+   before the owner signs again.
 8. For `reopen`: `commit` is the subject of the certificate at the tip of the run's chain, `round` is the number of
    the chain's `feedback-round` statements plus one, and `question` is the reopen question of that commit. A chain
    that does not end with a certificate binds no reopen.
@@ -6490,8 +6495,8 @@ decision never makes the core read GitHub.
 **The action.** A decision that passes the checks acts once:
 
 - `approve` signs the plan approval as the terminal path does, under the run lock, with the same team review, clean
-  tree and answer checks. Under the lock, the core checks again that the plan it signs has the decision's `plan`
-  digest. Otherwise the decision refuses `remote-plan`. The statement carries `Adlc-Actor: person`, `Adlc-Approval-Source: remote` and the evidence
+  tree and answer checks. Under the lock, the core checks the `plan`, `checks` and `signals` bindings again against
+  the statement that it signs. A changed plan refuses `remote-plan`. The statement carries `Adlc-Actor: person`, `Adlc-Approval-Source: remote` and the evidence
   entry `remote-decision` (§9.3). The run log's `plan-approved` event has `source: remote` and `decision`. The agent
   then calls `done`, as after any approval.
 - `stop` needs an open run. It stops the run as a terminal stop does. The log request has `source: remote-signed`,
@@ -6543,8 +6548,9 @@ call checks the decision again, for example after a clock on the signing machine
 The refusal codes are the codes of the
 [remote decision vectors](../conformance/vectors/signing/remote-decision.jsonl): `remote-invalid`, `remote-key`,
 `remote-repository`, `remote-run`, `remote-action`, `remote-question`, `remote-plan`, `remote-checks`,
-`remote-commit`, `remote-round`, `remote-item`, `remote-generation`, `remote-answer`, `remote-target`,
-`remote-binary`, `remote-expired`, `remote-not-yet` and `remote-used`. `remote-target` means that an update-core is
+`remote-signals`, `remote-commit`, `remote-round`, `remote-item`, `remote-generation`, `remote-answer`, `remote-target`,
+`remote-binary`, `remote-expired`, `remote-not-yet` and `remote-used`. `remote-signals` means that the approval
+would cover a gated signal that the decision does not list. `remote-target` means that an update-core is
 for another kind of machine, or for a machine whose target the check does not know. `remote-binary` means that the
 release's executable on this machine does not have the signed SHA-256. `remote-generation` means that the decision is for another instance of the
 question: another generation or another answer count. `remote-answer` means that the open question does not offer the decision's answer. A failed
@@ -13713,6 +13719,9 @@ against the trusted base. The gate checks each such approval:
 - The decision is an `approve` for the pull request's repository (`--repo` or `GITHUB_REPOSITORY`) and for this run.
 - Its `plan` and `checks` are the statement's `approved-plan` and `approved-checks`, and its `question` is the approval
   question of that plan.
+- Each gated signal (§7.1, "Act on a run from another machine") that the statement records is in the decision's
+  `signals`. A decision without `signals` covers no gated signal, so an approval that records one with such a
+  decision does not hold.
 - The statement's `time` is from `issued` until before `expires`.
 - No earlier plan approval of the chain used the same decision id.
 
@@ -13725,7 +13734,8 @@ statement and the reason, and ends with "A person must approve the plan in a new
 signature is judged as for any statement (§9.3). The
 [gate tests](../crates/adlc-gate/tests/gate.rs) `a_remote_approval_signed_by_a_listed_key_certifies_contract` and
 `a_forged_replayed_or_misbound_remote_approval_fails_contract`,
-`a_remote_approval_outside_its_time_window_fails_contract` and
+`a_remote_approval_outside_its_time_window_fails_contract`,
+`a_remote_approval_covers_only_the_gated_signals_that_it_signs_contract` and
 `a_base_that_requires_remote_approvals_refuses_other_person_approvals_contract` cover these rules.
 
 #### Prompt approvals

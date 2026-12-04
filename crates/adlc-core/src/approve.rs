@@ -44,6 +44,8 @@ pub enum Source<'a> {
         plan: &'a str,
         /// The checks digest that the owner signed.
         checks: &'a str,
+        /// The gated signals that the owner signed. A decision without them covers none.
+        signals: &'a [String],
         /// The `remote-decision` record: the decision file and its signature.
         record: &'a [u8],
     },
@@ -655,7 +657,13 @@ fn approve_person(
     // `build` reads the Appendix checks at this commit (contract §4).
     let plan_commit = crate::statements::head(repo)?;
     let mut statement = planning::approval_statement(&repo.top, run, &covered)?;
-    if let Source::Remote { checks, record, .. } = source {
+    if let Source::Remote {
+        checks,
+        signals,
+        record,
+        ..
+    } = source
+    {
         // The owner signed the checks too: a changed Appendix voids the decision.
         let current = statement
             .predicate
@@ -668,6 +676,23 @@ fn approve_person(
                 "remote-checks",
                 "The Appendix checks changed after the owner signed the remote approval, so nothing was signed.",
                 "Ask the owner to read the current plan and sign a new approval with adlc-next approve --remote.",
+            ));
+        }
+        // The owner signed the gated signals too: the approval covers no other.
+        let missing: Vec<String> = adlc_signals::remote::gated_signals(
+            statement.predicate.signals.iter().map(String::as_str),
+        )
+        .into_iter()
+        .filter(|id| !signals.contains(id))
+        .collect();
+        if !missing.is_empty() {
+            return Err(Refusal::new(
+                "remote-signals",
+                format!(
+                    "The approval would cover the gated signals {}, which the owner's remote approval does not list, so nothing was signed.",
+                    missing.join(", ")
+                ),
+                "Call done so the plan's ticket records the run's signals, push the run branch, then ask the owner to sign a new approval with adlc-next approve --remote.",
             ));
         }
         statement
@@ -1976,6 +2001,7 @@ mod express_tests {
             id: "remote-000000000000",
             plan,
             checks: "",
+            signals: &[],
             record: b"",
         };
         assert!(check_remote_plan(remote(&signed), &covered).is_ok());
