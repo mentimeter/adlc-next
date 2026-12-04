@@ -81,6 +81,7 @@ fn a_fixture_commit_ignores_a_hostile_global_config_and_git_variables() {
     let scratch = target_scratch!("test-env-hostile");
     let config = hostile_config(&scratch.path);
     let bogus = scratch.path.join("not-a-repository");
+    let trace = scratch.path.join("trace.jsonl");
     if in_child(
         "a_fixture_commit_ignores_a_hostile_global_config_and_git_variables",
         &[
@@ -91,6 +92,7 @@ fn a_fixture_commit_ignores_a_hostile_global_config_and_git_variables() {
             ("GIT_CONFIG_COUNT", "1".as_ref()),
             ("GIT_CONFIG_KEY_0", "commit.gpgsign".as_ref()),
             ("GIT_CONFIG_VALUE_0", "true".as_ref()),
+            ("GIT_TRACE2_EVENT", trace.as_os_str()),
         ],
     ) {
         return;
@@ -112,6 +114,13 @@ fn a_fixture_commit_ignores_a_hostile_global_config_and_git_variables() {
         .output()
         .unwrap();
     assert!(!hooks.status.success(), "the hostile hooks path leaked");
+    // A trace variable only records what git does, so a parent can count its child's git commands.
+    let trace = std::env::var_os("GIT_TRACE2_EVENT").expect("the parent sets a trace file");
+    let traced = std::fs::read_to_string(trace).unwrap_or_default();
+    assert!(
+        traced.contains("\"commit\""),
+        "the fixture commit was not traced"
+    );
 }
 
 #[test]

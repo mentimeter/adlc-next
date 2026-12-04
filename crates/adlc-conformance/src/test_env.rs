@@ -75,7 +75,8 @@ fn config_from_parent() -> bool {
 /// signing setup or identity rule cannot change a test.
 ///
 /// - Every inherited `GIT_*` variable is dropped, such as a `GIT_DIR` from a git hook that runs the
-///   tests, or a `GIT_CONFIG_COUNT` that adds config.
+///   tests, or a `GIT_CONFIG_COUNT` that adds config. A `GIT_TRACE*` variable stays: it only records
+///   what git does, and a parent test sets it to count the git commands of its child.
 /// - `GIT_CONFIG_GLOBAL` names a file in a folder that does not exist, and `GIT_CONFIG_NOSYSTEM` is `1`.
 /// - A parent test that sets [`GIT_CONFIG_FROM_PARENT`] keeps its chosen config locations.
 ///
@@ -84,7 +85,9 @@ pub fn isolate_git_config(command: &mut Command) -> &mut Command {
     let from_parent = config_from_parent();
     for (key, _) in std::env::vars_os() {
         let name = key.to_string_lossy();
-        if name.starts_with("GIT_") && !(from_parent && CONFIG_LOCATIONS.contains(&name.as_ref())) {
+        let kept = name.starts_with("GIT_TRACE")
+            || (from_parent && CONFIG_LOCATIONS.contains(&name.as_ref()));
+        if name.starts_with("GIT_") && !kept {
             command.env_remove(&key);
         }
     }
