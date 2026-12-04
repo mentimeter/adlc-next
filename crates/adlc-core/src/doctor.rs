@@ -82,10 +82,187 @@ const GITHUB_READ_LIMIT: Duration = Duration::from_secs(10);
 #[path = "../tests/support/doctor_pack_tools.rs"]
 mod pack_tool_tests;
 
+#[cfg(test)]
 fn pack_tools(
     top: &Path,
     is_file: impl Fn(&Path) -> bool,
     program_exists: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, adlc_packs::PackError> {
+    pack_tools_with(top, is_file, program_exists, |_| Probe::NotRun)
+}
+
+/// How long doctor waits for one `--version` probe. The probes run at the same time.
+const VERSION_LIMIT: Duration = Duration::from_secs(5);
+/// The oldest git that the core supports: `git patch-id --verbatim` needs git 2.39.
+pub const GIT_MINIMUM: (u32, u32) = (2, 39);
+/// The oldest Node major version that the TypeScript pack supports.
+pub const NODE_MINIMUM: u32 = 24;
+
+/// What `<program> --version` gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Probe {
+    /// Doctor did not run the program.
+    NotRun,
+    /// The program is not on PATH, failed, or did not answer within the limit.
+    Failed,
+    /// The first line of its output.
+    Version(String),
+}
+
+/// A tool need of a pack that a PATH lookup cannot see: the program must answer `--version`,
+/// and Node must be new enough.
+struct ToolNeed {
+    pack: &'static str,
+    program: &'static str,
+    check: fn(&Probe) -> Option<(String, String)>,
+}
+
+const TOOL_NEEDS: &[ToolNeed] = &[
+    ToolNeed {
+        pack: "rust",
+        program: "rustfmt",
+        check: |probe| rust_component(probe, "rustfmt"),
+    },
+    ToolNeed {
+        pack: "rust",
+        program: "cargo-clippy",
+        check: |probe| rust_component(probe, "clippy"),
+    },
+    ToolNeed {
+        pack: "typescript",
+        program: "node",
+        check: node_version,
+    },
+];
+
+/// A Rust component is missing when its program does not answer `--version`. Under rustup,
+/// the program is a proxy that fails for a component that is not installed.
+fn rust_component(probe: &Probe, component: &str) -> Option<(String, String)> {
+    matches!(probe, Probe::Failed).then(|| {
+        (
+            format!("the {component} component"),
+            format!("Run rustup component add {component}."),
+        )
+    })
+}
+
+fn node_version(probe: &Probe) -> Option<(String, String)> {
+    let Probe::Version(text) = probe else {
+        return None;
+    };
+    let major = text
+        .trim()
+        .trim_start_matches('v')
+        .split('.')
+        .next()?
+        .parse::<u32>()
+        .ok()?;
+    (major < NODE_MINIMUM).then(|| {
+        (
+            format!(
+                "Node {NODE_MINIMUM} or newer (node on PATH is {})",
+                text.trim()
+            ),
+            format!("Install Node {NODE_MINIMUM} or newer and put it first on PATH."),
+        )
+    })
+}
+
+/// The first line of `command`'s output, or `None` when it cannot start, fails or takes longer than
+/// `limit`. Doctor never waits longer than `limit` for it.
+fn first_line_within(mut command: std::process::Command, limit: Duration) -> Option<String> {
+    use std::io::Read;
+    let mut child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.take(4096).read_to_end(&mut bytes);
+        let _ = send.send(bytes);
+    });
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let bytes = receive
+        .recv_timeout(limit.saturating_sub(start.elapsed()))
+        .ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let line = text.lines().next()?.trim();
+    (status.success() && !line.is_empty()).then(|| line.to_owned())
+}
+
+/// Runs `<program> --version` for a program that doctor found on PATH. Doctor runs only an absolute
+/// path outside the repository, from the program's own folder, so no file of the clone selects what runs.
+fn version_probe(found: Option<PathBuf>, top: &Path) -> Probe {
+    let Some(found) = found else {
+        return Probe::Failed;
+    };
+    let top = top.canonicalize().unwrap_or_else(|_| top.to_path_buf());
+    // A relative PATH entry or a program inside the clone is not run, so doctor cannot tell.
+    let Some(path) = Some(found)
+        .filter(|path| path.is_absolute())
+        .and_then(|path| path.canonicalize().ok().map(|real| (path, real)))
+        .filter(|(_, real)| !real.starts_with(&top))
+        .map(|(path, _)| path)
+    else {
+        return Probe::NotRun;
+    };
+    let mut command = std::process::Command::new(&path);
+    command.arg("--version");
+    if let Some(folder) = path.parent() {
+        command.current_dir(folder);
+    }
+    match first_line_within(command, VERSION_LIMIT) {
+        Some(line) => Probe::Version(line),
+        None => Probe::Failed,
+    }
+}
+
+/// The `git` line from the first line of `git --version`, or `None` when git did not answer.
+pub fn git_line(version: Option<&str>) -> String {
+    const FIX: &str =
+        "Fix: install git 2.39 or later and put it first on PATH, then run adlc-next doctor again";
+    let Some(text) = version.map(str::trim).filter(|text| !text.is_empty()) else {
+        return format!(
+            "git: missing: doctor found no trusted git on PATH, or git --version did not answer within {} seconds. {FIX}",
+            VERSION_LIMIT.as_secs()
+        );
+    };
+    let shown = text.strip_prefix("git version ").unwrap_or(text);
+    let mut parts = shown.split(['.', ' ']).map(str::parse::<u32>);
+    let (major, minor) = (parts.next(), parts.next());
+    match (major, minor) {
+        (Some(Ok(major)), Some(Ok(minor))) if (major, minor) >= GIT_MINIMUM => {
+            format!("git: {shown}")
+        }
+        (Some(Ok(_)), Some(Ok(_))) => format!(
+            "git: missing: git {shown} is older than {}.{}, so start and the build steps fail at git patch-id --verbatim. {FIX}",
+            GIT_MINIMUM.0, GIT_MINIMUM.1
+        ),
+        _ => format!("git: missing: doctor cannot read the git version from `{text}`. {FIX}"),
+    }
+}
+
+/// Like [`pack_tools`], with `probe` giving `<program> --version` for each tool need.
+pub fn pack_tools_with(
+    top: &Path,
+    is_file: impl Fn(&Path) -> bool,
+    program_exists: impl Fn(&str) -> bool,
+    probe: impl Fn(&str) -> Probe,
 ) -> Result<Vec<String>, adlc_packs::PackError> {
     let detected = crate::init::detected_pack_ids(top, &is_file);
     let mut lines = Vec::new();
@@ -150,6 +327,12 @@ fn pack_tools(
             fixes.push(format!(
                 "Install {names} and make sure doctor can find it on PATH."
             ));
+        }
+        for need in TOOL_NEEDS.iter().filter(|need| need.pack == pack.id) {
+            if let Some((what, fix)) = (need.check)(&probe(need.program)) {
+                missing.push(what);
+                fixes.push(fix);
+            }
         }
         let id = &pack.id;
         if missing.is_empty() {
@@ -1452,10 +1635,12 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         .ok()
         .and_then(|cwd| crate::git::discover(&cwd).ok());
     let github = github_access(repo.as_ref().map(|repo| repo.top.as_path()));
+    let (git_version, tool_probes) = version_probes(repo.as_ref().map(|repo| repo.top.as_path()));
     match adlc_models::check_curl(adlc_models::curl_program()) {
         Ok((major, minor, patch)) => writeln!(out, "curl: {major}.{minor}.{patch}")?,
         Err(message) => writeln!(out, "curl: warning: {message}")?,
     }
+    writeln!(out, "{}", git_line(git_version.as_deref()))?;
     for line in prerequisite_checks(
         |name| std::env::var(name).ok(),
         prerequisite_command,
@@ -1507,6 +1692,9 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         }
         if let Some(probe) = &publication {
             writeln!(out, "{}", publication_line(probe))?;
+            if let Some(line) = origin_line(probe) {
+                writeln!(out, "{line}")?;
+            }
             if let Some(line) = run_branch_line(probe, repo.branch.as_deref()) {
                 writeln!(out, "{line}")?;
             }
@@ -1518,9 +1706,17 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             writeln!(out, "{line}")?;
         }
         let lookup = adlc_ticket::program::Lookup::from_env(&repo.top);
-        match pack_tools(&repo.top, Path::is_file, |command| {
-            lookup.find(command).is_ok()
-        }) {
+        match pack_tools_with(
+            &repo.top,
+            Path::is_file,
+            |command| lookup.find(command).is_ok(),
+            |program| {
+                tool_probes
+                    .iter()
+                    .find(|(name, _)| *name == program)
+                    .map_or(Probe::NotRun, |(_, probe)| probe.clone())
+            },
+        ) {
             Ok(lines) => {
                 for line in lines {
                     writeln!(out, "{line}")?;
@@ -1585,6 +1781,8 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             crate::worktree::doctor_line(&repo.common_dir, crate::worktree::now_secs())
         )?;
         writeln!(out, "{}", crate::learn::ci::doctor_line(&repo.top))?;
+    } else {
+        writeln!(out, "{OUTSIDE_REPOSITORY_LINE}")?;
     }
     if let Some(value) = crate::eval::process_env() {
         writeln!(
@@ -1612,6 +1810,56 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         writeln!(out, "OK")?;
     }
     Ok(())
+}
+
+/// Doctor's line when it runs outside a repository.
+pub const OUTSIDE_REPOSITORY_LINE: &str = "repository: skipped: doctor runs outside a git repository, so it skipped the repository checks (run-documents, publication, pack-tools, static-check and the others). Fix: run adlc-next doctor again from inside the repository that runs will change";
+
+/// The first line of `git --version` and the `--version` probes of the detected packs' tools.
+/// The probes run at the same time, so together they take at most [`VERSION_LIMIT`].
+fn version_probes(top: Option<&Path>) -> (Option<String>, Vec<(&'static str, Probe)>) {
+    // In a repository, doctor asks the trusted git that the core runs.
+    let git = match top {
+        Some(top) => adlc_evidence::git_read_command(top).ok(),
+        None => Some(std::process::Command::new("git")),
+    };
+    let needs: Vec<&ToolNeed> = top
+        .map(|top| {
+            let detected = crate::init::detected_pack_ids(top, Path::is_file);
+            TOOL_NEEDS
+                .iter()
+                .filter(|need| detected.iter().any(|id| id == need.pack))
+                .collect()
+        })
+        .unwrap_or_default();
+    std::thread::scope(|scope| {
+        let git = scope.spawn(move || {
+            git.and_then(|mut git| {
+                git.arg("--version");
+                first_line_within(git, VERSION_LIMIT)
+            })
+        });
+        let tools: Vec<_> = needs
+            .iter()
+            .map(|need| {
+                scope.spawn(move || {
+                    let top = top.expect("needs come from a repository");
+                    let lookup = adlc_ticket::program::Lookup::from_env(top);
+                    (
+                        need.program,
+                        version_probe(lookup.find(need.program).ok(), top),
+                    )
+                })
+            })
+            .collect();
+        (
+            git.join().ok().flatten(),
+            tools
+                .into_iter()
+                .filter_map(|tool| tool.join().ok())
+                .collect(),
+        )
+    })
 }
 
 /// Whether `opencode` is an executable file in a PATH folder.
@@ -1694,6 +1942,16 @@ fn run_branch_line(
     Some(format!(
         "run-branch: warning: the current branch `{branch}` is inside the branch mirror refs/heads/adlc/*, where runs on this remote publish their evidence. So adlc-next start refuses on it with publication-refused. Fix: git branch -m <new name>, with a name outside adlc/"
     ))
+}
+
+/// The doctor line for a clone without origin: runs stay local, and the pull request step refuses.
+/// `None` for any other probe result.
+pub fn origin_line(
+    probe: &Result<adlc_evidence::PublicationProbe, adlc_evidence::Error>,
+) -> Option<String> {
+    matches!(probe, Ok(adlc_evidence::PublicationProbe::NoOrigin)).then(|| {
+        "origin: warning: this clone has no remote named origin, so a run cannot publish its evidence and the pull request step refuses. Fix: git remote add origin <url of the GitHub repository>, then git fetch origin and git remote set-head origin --auto".into()
+    })
 }
 
 /// One line that says whether origin accepts pushes to `refs/adlc/*`.

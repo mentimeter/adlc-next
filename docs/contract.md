@@ -3949,6 +3949,31 @@ doctor prints
 It gives the same fix as the `start` refusal. A clone without origin, or with the ref, adds no line. The line does not
 fail doctor.
 
+**No origin.** When the publication probe finds no origin, doctor prints this line right after the `publication` line:
+
+`origin: warning: this clone has no remote named origin, so a run cannot publish its evidence and the pull request step refuses. Fix: git remote add origin <url of the GitHub repository>, then git fetch origin and git remote set-head origin --auto`
+
+- Any other probe result adds no `origin` line.
+- The line does not fail doctor.
+
+**Git version.** Doctor prints one `git` line after the `curl` line. It runs `git --version`, with a limit of 5 seconds.
+In a repository, it runs the trusted git that the core runs (§7.3, trusted programs).
+
+| Line | When |
+|---|---|
+| `git: <version>` | Git is 2.39 or later. |
+| `git: missing: git <version> is older than 2.39, … Fix: install git 2.39 or later …` | Git is older. `git patch-id --verbatim` needs 2.39. |
+| `git: missing: doctor found no trusted git on PATH, or git --version did not answer within 5 seconds. Fix: …` | Git did not answer. |
+| `git: missing: doctor cannot read the git version from …` | The answer has no version. |
+
+The line does not fail doctor.
+
+**Outside a repository.** Outside a git repository, doctor prints this line in place of the repository checks:
+
+`repository: skipped: doctor runs outside a git repository, so it skipped the repository checks (run-documents, publication, pack-tools, static-check and the others). Fix: run adlc-next doctor again from inside the repository that runs will change`
+
+In a repository, doctor prints no `repository` line. The line does not fail doctor.
+
 When `commit.gpgsign` is set, doctor prints a `git-signing: note:` line after the prerequisite checks.
 
 **Signing-email warning.** When `.adlc/config.json` has `signing.mode` `git` and a `signing.emailDomain`, doctor
@@ -4030,6 +4055,13 @@ host, the selected model and the gateway fallback.
 - When a tool is missing and a nested package declares the pack's detection dependency (§11.1, `init`), the fix names
   that folder and says to install there, not at the root.
 - It resolves the programs of `syntaxCheck` and of the shipped command-based static checks.
+- For the `rust` pack, it runs `rustfmt --version` and `cargo-clippy --version`. When one fails, the line names
+  `the rustfmt component` or `the clippy component`, and the fix names `rustup component add <component>`.
+- For the `typescript` pack, it runs `node --version`. When the major version is below 24, the line names
+  `Node 24 or newer (node on PATH is <version>)`.
+- It runs these `--version` probes only for a program at an absolute path outside the repository, from the program's
+  folder, with a limit of 5 seconds. The probes and `git --version` run at the same time. A program that doctor does
+  not run adds nothing to the line.
 - It never runs a pack command.
 - Missing tools do not fail doctor.
 

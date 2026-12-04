@@ -41,6 +41,9 @@ every line.
 | `opencode-path:` | The desktop app's `PATH` would not find the binary, so doctor pinned its path. | Nothing. |
 | `pack-tools …` | The tools for each language pack. | On `missing`, follow the printed fix. |
 | `curl:` | The curl version. | On a warning, install a newer curl. |
+| `git:` | The git version. `missing` means git is older than 2.39 or did not answer. | Install git 2.39 or later. Then run doctor again. |
+| `origin: warning:` | The clone has no remote named `origin`. A run cannot publish its evidence or open its pull request. | Run the commands that the line prints. |
+| `repository: skipped:` | Doctor ran outside a git repository, so it skipped the repository checks. | Run doctor again from inside the repository. |
 | `cargo-test-wrapper:` | The Cargo test wrapper that this shell sets. Doctor prints it only when `ADLC_NEXT_CARGO_TEST_WRAPPER` is set. | On a warning, set an absolute path to an executable file, or unset it. Then restart OpenCode. |
 | `git-signing:` | A git signing key is set. | See [signing](#signing-problems). |
 | `git-signing: warning:` | `git config user.email` is not in `signing.emailDomain`, so the gate refuses your owner approvals. | Run the `git config user.email` command that the line prints. See [signing](#signing-problems). |
