@@ -179,6 +179,11 @@ pub fn generate_run_key(repo: &Path, key: &Path) -> Result<String, Error> {
             "Install ssh-keygen outside the repository and make the run folder writable, then retry.",
         )
     };
+    // The key is an absolute path, so ssh-keygen never reads it as an option. No shell
+    // reads any argument.
+    if !key.is_absolute() {
+        return Err(cannot());
+    }
     let status = std::process::Command::new(&program.executable)
         .args(["-q", "-t", "ed25519", "-N", "", "-C", "", "-f"])
         .arg(key)
