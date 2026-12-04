@@ -56,7 +56,7 @@ fn a_carriage_return_does_not_end_a_word() {
     assert_denied("build", "echo x > src/a\r/../../tests/a.rs");
 }
 
-/// A line that ends with a carriage return and a newline still reads as before.
+/// A carriage return before a newline stays in the word, as in bash. A read stays a read.
 #[test]
 fn a_line_ending_with_a_carriage_return_and_a_newline_still_reads() {
     for step in ["plan", "review"] {
@@ -79,6 +79,15 @@ fn a_test_word_that_can_expand_to_the_name_operator_is_denied() {
             "[ -$u''v 'a[$(touch pwned)]' ]",
             "test {-v,'a[$(touch pwned)]'}",
             "command test -${u}v 'a[$(touch pwned)]'",
+            // A quote form or a file name can supply the `[`.
+            "test -${u}v $'a\\x5b$(touch pwned)]'",
+            "test -${u}v $'a\\133$(touch pwned)]'",
+            "test -${u}v a*",
+            "test -${u}v \"$x\"",
+            "[ -${u}v a* ]",
+            "test $a $b",
+            "test ! -${u}v a*",
+            "test -v $'a\\x5b$(touch pwned)]'",
         ] {
             assert_denied(step, command);
         }
@@ -93,6 +102,10 @@ fn plain_test_forms_still_pass() {
             "test -v x && [ -v y ]",
             "test -f Cargo.toml",
             "[ -d src ] && [ \"$HOME\" != x ]",
+            "test -n \"$HOME\"",
+            "test \"$HOME\"",
+            "[ ! \"$HOME\" ]",
+            "test \"$a\" -eq 3",
         ] {
             assert_eq!(run(step, command), Decision::Allow, "{step}: {command}");
         }

@@ -5244,10 +5244,8 @@ fn tokenise(command: &str) -> Result<Vec<Token>, String> {
 
     while let Some(c) = chars.next() {
         match c {
+            // Bash keeps a carriage return inside a word, so it is a word character here.
             ' ' | '\t' => flush(&mut word, &mut tokens),
-            // Bash keeps a carriage return inside a word. Only the one that ends a
-            // line is dropped here, so a line from a CRLF file still reads.
-            '\r' if chars.peek() == Some(&'\n') => flush(&mut word, &mut tokens),
             '\n' => {
                 flush(&mut word, &mut tokens);
                 tokens.push(Token::Sep(Sep::Newline));
@@ -6697,7 +6695,8 @@ fn visible_git_c_writer(command: &str) -> bool {
             }
             if quote.is_none()
                 && c == '#'
-                && (at == 0 || chars[at - 1].is_whitespace() || ";|&()".contains(chars[at - 1]))
+                // Bash starts a comment after a space, a tab or a newline only.
+                && (at == 0 || " \t\n;|&()".contains(chars[at - 1]))
             {
                 while at < chars.len() && chars[at] != '\n' {
                     at += 1;
@@ -7385,6 +7384,62 @@ fn source_is_folder(
     Ok(folder)
 }
 
+/// One argument of `test` or `[`, as the path rules see it.
+pub(crate) struct TestWord<'a> {
+    pub(crate) text: &'a str,
+    /// The shell does not expand the word.
+    pub(crate) literal: bool,
+    /// The word is expanded outside quotes, so it can become several words.
+    pub(crate) splits: bool,
+}
+
+/// Whether a `test` or `[` call with an expanded word may run `-v NAME`, which
+/// evaluates the subscript in `NAME`. With every word literal, the caller's own `-v`
+/// rule decides. An expanded word can become `-v` or its operand, whatever its text
+/// holds: a quote form or a file name can supply a `[`. So such a call passes only in
+/// the forms where the count and the literal operator leave no place for `-v`:
+///
+/// - one argument that cannot split, which bash tests as a string;
+/// - two arguments, the first a literal `!` or a literal unary operator other than
+///   `-v`, `-R`, `-a` and `-o`;
+/// - three arguments, the second a literal binary operator.
+///
+/// In the last two forms an operand that can split may not hold white space: more
+/// words would change the count.
+pub(crate) fn test_expansion_may_read_a_name(program: &str, words: &[TestWord]) -> bool {
+    const BINARY: &[&str] = &[
+        "=", "==", "!=", "<", ">", "-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-nt", "-ot", "-ef",
+    ];
+    let words = match (program, words.split_last()) {
+        ("[", Some((close, rest))) if close.literal && close.text == "]" => rest,
+        _ => words,
+    };
+    if words.iter().all(|word| word.literal) {
+        return false;
+    }
+    let unary = |word: &TestWord| {
+        word.literal
+            && (word.text == "!"
+                || (word.text.len() == 2
+                    && word.text.starts_with('-')
+                    && word.text.as_bytes()[1].is_ascii_alphabetic()
+                    && !matches!(word.text, "-v" | "-R" | "-a" | "-o")))
+    };
+    let one_word =
+        |word: &TestWord| word.literal || !word.splits || !word.text.contains(char::is_whitespace);
+    match words {
+        [only] => only.splits,
+        [first, operand] => !(unary(first) && one_word(operand)),
+        [left, operator, right] => {
+            !(operator.literal
+                && BINARY.contains(&operator.text)
+                && one_word(left)
+                && one_word(right))
+        }
+        _ => true,
+    }
+}
+
 /// Why a `printf` or `test` call can make bash read a variable's value as arithmetic, or
 /// `None` when it cannot. `printf -v NAME` and `test -v NAME` evaluate the array subscript
 /// in `NAME`, and a subscript such as `$(cmd)` runs `cmd` (contract section 8, "Arithmetic
@@ -7396,7 +7451,7 @@ fn arithmetic_name_argument(cmd: &Command, names: &Names) -> Option<&'static str
     const TEST_VARIABLE: &str =
         "a `test` argument with a variable that the line sets, which can expand to `-v`";
     const TEST_EXPANSION: &str =
-        "a `test` argument that the shell expands beside one with `[`, which can read as `-v`";
+        "a `test` argument that the shell expands, which can read as `-v` or its operand";
     let plain_name =
         |word: Option<&Word>| word.is_some_and(|w| w.literal().is_ok_and(assignment_name));
     let mut words = skip_assignments(&cmd.words);
@@ -7445,11 +7500,21 @@ fn arithmetic_name_argument(cmd: &Command, names: &Names) -> Option<&'static str
                     return Some(TEST_VARIABLE);
                 }
             }
-            // An expanded word can become `-v`, and a brace can supply its operand.
-            // Without a `[` in any argument, no operand holds a subscript to evaluate.
-            (args.iter().any(|word| word.literal().is_err())
-                && args.iter().any(|word| word.text.contains('[')))
-            .then_some(TEST_EXPANSION)
+            // An expanded word can become `-v` or its operand. The text of such a word
+            // says nothing: a quote form or a file name can supply the `[`.
+            let words: Vec<TestWord> = args
+                .iter()
+                .map(|word| {
+                    let literal = word.literal().is_ok() && !word.ansi_escape;
+                    TestWord {
+                        text: &word.text,
+                        literal,
+                        splits: !literal && (word.plain || word.glob || word.tilde),
+                    }
+                })
+                .collect();
+            test_expansion_may_read_a_name(program_name(program).ok()?, &words)
+                .then_some(TEST_EXPANSION)
         }
         _ => None,
     }

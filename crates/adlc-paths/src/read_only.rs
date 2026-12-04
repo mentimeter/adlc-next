@@ -743,8 +743,16 @@ fn test_reads_a_name(program: &Word, args: &[Word], assigned: bool) -> bool {
     if program.dollar || !matches!(program.text.as_str(), "test" | "[") {
         return false;
     }
-    // An expanded word can become `-v`; a `[` in any argument can then hold a subscript.
-    if args.iter().any(|word| !word.literal()) && args.iter().any(|word| word.text.contains('[')) {
+    // An expanded word can become `-v` or its operand.
+    let words: Vec<crate::shell::TestWord> = args
+        .iter()
+        .map(|word| crate::shell::TestWord {
+            text: &word.text,
+            literal: word.literal(),
+            splits: !word.literal() && (word.plain || word.glob || word.tilde),
+        })
+        .collect();
+    if crate::shell::test_expansion_may_read_a_name(&program.text, &words) {
         return true;
     }
     args.iter().enumerate().any(|(at, word)| {
