@@ -93,6 +93,7 @@ fn contract_describes_runner_results_at_build() {
             "**Versions.**",
             "Yarn 2 and later, pnpm before 10, and Windows are not checked.",
             "**A frozen test that skips.**",
+            "**A test file of another runner.** `build` refuses a frozen `.test.` or `.spec.` file that the runner of a covering command never runs",
             "`.adlc/config.json` and the script text are frozen, so the change of a run cannot do either.",
             "../conformance/vectors/packs/runner-results.jsonl",
         ],

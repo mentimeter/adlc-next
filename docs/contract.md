@@ -15387,6 +15387,9 @@ So a results file of an earlier run or of another repository is refused.
   Windows are not checked.
 - **A frozen test that skips.** `build` refuses a frozen test file that skips one of its own tests or holds a `todo`
   test. The builder cannot change a frozen test, so the owner decides ([re-freezing at build](#re-freezing-at-build)).
+- **A test file of another runner.** `build` refuses a frozen `.test.` or `.spec.` file that the runner of a covering
+  command never runs, such as a test of another test runner. A scope in `test.scopes` gives such files their own
+  command. `test.command` still covers every file when it runs.
 
 A repository whose runner cannot take the arguments has two ways out. It sets `test.command` to a form that the core
 does not know, or it names a result format with `test.results`. `.adlc/config.json` and the script text are frozen, so

@@ -341,7 +341,7 @@ pub fn prove_runner(
             problems.join("\n- ")
         ),
         format!(
-            "Make the test command run every frozen test again, then call done. Look at what the change does to the runner config (the patterns that include or exclude test files, a test name filter, the projects), to the setup files and to the files that load the tests. Do not change or skip a frozen test. The core adds `{}` to the test command itself and reads the file that the runner writes there, so the change must not send that output to another file. When a frozen test file itself skips a test, tell the owner: the builder cannot change a frozen test.",
+            "Make the test command run every frozen test again, then call done. Look at what the change does to the runner config (the patterns that include or exclude test files, a test name filter, the projects), to the setup files and to the files that load the tests. Do not change or skip a frozen test. The core adds `{}` to the test command itself and reads the file that the runner writes there, so the change must not send that output to another file. When a frozen test file itself skips a test, or the runner of the test command never runs that file, tell the owner: the builder cannot change a frozen test or the test command.",
             args.join("` or `")
         ),
     )
