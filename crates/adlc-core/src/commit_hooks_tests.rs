@@ -19,7 +19,7 @@ fn engine(top: &Path) -> Engine {
 }
 
 fn git(top: &Path, args: &[&str]) {
-    let status = std::process::Command::new("git")
+    let status = adlc_conformance::test_env::git()
         .args(args)
         .current_dir(top)
         .status()
@@ -94,6 +94,9 @@ impl Fixture {
 
 #[test]
 fn confirmed_commit_with_hooks_is_allowed_once() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let f = fixture("hooks-confirm-once");
     let denied = f.commit(COMMAND);
     assert_eq!(denied["decision"], "deny", "{denied}");
@@ -106,7 +109,8 @@ fn confirmed_commit_with_hooks_is_allowed_once() {
         "{shown}"
     );
     assert!(shown.contains(&format!("Command: {COMMAND}\n")), "{shown}");
-    assert!(shown.contains(&format!("Reason: {REASON}\n")), "{shown}");
+    // The agent's reason comes last, after the checked facts.
+    assert!(shown.ends_with(&format!("\nReason: {REASON}")), "{shown}");
     assert!(
         prompt["instruction"]
             .as_str()
@@ -159,6 +163,9 @@ fn config_hooks_are_named_and_covered() {
 
 #[test]
 fn changed_hooks_make_the_confirmation_stale() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let f = fixture("hooks-confirm-changed");
     let prompt = f.ask();
     write_hook(&f.top, "#!/bin/sh\ntouch other-hook-ran\n");
@@ -205,6 +212,9 @@ fn declined_or_relayed_confirmation_allows_nothing() {
 
 #[test]
 fn request_checks_the_command_and_the_hooks() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let f = fixture("hooks-confirm-request");
     for params in [
         json!({"run":f.run}),
@@ -259,7 +269,7 @@ fn changed_head_or_branch_revokes_the_permission() {
     let prompt = f.ask();
     assert_eq!(f.click(&prompt, YES)["ok"], true);
     let branch = String::from_utf8(
-        std::process::Command::new("git")
+        adlc_conformance::test_env::git()
             .args(["symbolic-ref", "-q", "HEAD"])
             .current_dir(&f.top)
             .output()

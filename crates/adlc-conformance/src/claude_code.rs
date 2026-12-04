@@ -143,7 +143,11 @@ fn hook_step(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot start node: {e}"))?;
-    let input = step["input"].to_string();
+    // `{scratch}` in the input is the scratch folder, as in `env`.
+    let folder = Value::from(cwd.to_string_lossy()).to_string();
+    let input = step["input"]
+        .to_string()
+        .replace("{scratch}", folder.trim_matches('"'));
     let mut stdin = child.stdin.take().unwrap();
     let writer = std::thread::spawn(move || {
         let _ = stdin.write_all(input.as_bytes());

@@ -75,7 +75,7 @@ fn another_run_still_guards_a_session_blocked_from_the_first_run() {
     let mut model = Model::new("adoption-lock-other-guard").with_personal_settings();
     let other = adlc_conformance::target_scratch!("adoption-lock-second");
     let other_dir = other.path.clone();
-    let worktree = std::process::Command::new("git")
+    let worktree = adlc_conformance::test_env::git()
         .current_dir(&model.repo)
         .args(["worktree", "add", "--quiet", "-b", "second"])
         .arg(&other_dir)
@@ -122,7 +122,7 @@ fn unrelated_run_holder_continues_while_blocked_run_is_locked() {
     let mut model = Model::new("adoption-lock-unrelated").with_personal_settings();
     let other = adlc_conformance::target_scratch!("adoption-lock-other");
     let other_dir = other.path.clone();
-    let worktree = std::process::Command::new("git")
+    let worktree = adlc_conformance::test_env::git()
         .current_dir(&model.repo)
         .args(["worktree", "add", "--quiet", "-b", "other"])
         .arg(&other_dir)

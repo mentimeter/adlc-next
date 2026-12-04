@@ -36,7 +36,8 @@ fn hex(text: &str, len: usize) -> bool {
     text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn digest_ok(text: &str) -> bool {
+/// Whether `text` is `sha256:` and 64 lowercase hexadecimal characters.
+pub(super) fn digest_ok(text: &str) -> bool {
     text.strip_prefix("sha256:")
         .is_some_and(|rest| hex(rest, 64))
 }

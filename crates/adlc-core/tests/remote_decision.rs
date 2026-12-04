@@ -25,7 +25,7 @@ fn isolated(command: &mut std::process::Command) -> &mut std::process::Command {
 }
 
 fn run_git(dir: &Path, env: &[(&str, &str)], args: &[&str]) -> String {
-    let output = isolated(&mut std::process::Command::new("git"))
+    let output = isolated(&mut adlc_conformance::test_env::git())
         .current_dir(dir)
         .envs(env.iter().copied())
         .args(args)
@@ -41,7 +41,7 @@ fn run_git(dir: &Path, env: &[(&str, &str)], args: &[&str]) -> String {
 
 fn run_git_input(dir: &Path, args: &[&str], input: &[u8]) -> String {
     use std::io::Write;
-    let mut child = isolated(&mut std::process::Command::new("git"))
+    let mut child = isolated(&mut adlc_conformance::test_env::git())
         .current_dir(dir)
         .args(args)
         .stdin(std::process::Stdio::piped())

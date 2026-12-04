@@ -3432,6 +3432,8 @@ Steps 3 to 5 come after the signature. When one of them fails, the run is still 
 is the new `feedback-round` statement. At the next `next`, `done` or `status` for the run, the core completes the
 round:
 
+- It completes only a statement with the `person` actor. When the repository signs with git, the statement's commit
+  must also carry a signature header, as a signed approval must. Any other tip leaves the run finished.
 - It reads the round record from the statement's `feedback-round` evidence, under the run lock.
 - It keeps the steps that the failed reopen already queued, or queues them, and does steps 3 to 5.
 - The log event also has `recovered: true`, and `decision` when the round record holds `remote`.
@@ -3767,8 +3769,9 @@ The plugin selects the core in this order:
 
 1. `ADLC_NEXT_BIN`.
 2. The pin.
-3. `adlc-next` on the server's PATH. The plugin uses it when the pin is missing, is invalid, or does not point to a
-   regular file.
+3. `adlc-next` in the first absolute folder of the server's PATH, as `adlc-next.exe` on Windows. The plugin uses it
+   when the pin is missing, is invalid, or does not point to a regular file. Relative and empty PATH entries are
+   skipped, and the plugin never runs a bare program name. When no folder holds it, the core cannot start.
 
 Doctor cannot inspect the PATH of the running server. On macOS, the default desktop PATH can miss the running binary.
 Then doctor prints:
@@ -3849,8 +3852,9 @@ terminal it keeps the binary.
 For a package-managed binary, it uses the package manager when safe, or gives removal instructions instead.
 
 These commands also handle the [Claude Code adapter](#the-claude-code-adapter). The Claude Code folder is
-`CLAUDE_CONFIG_DIR`, or `.claude` in the home folder. The adapter files are `adlc-next/hook.mjs` and
-`commands/adlc-next.md` in that folder.
+`CLAUDE_CONFIG_DIR`, or `.claude` in the home folder. The adapter files are `adlc-next/hook.mjs`,
+`adlc-next/binary.json` and `commands/adlc-next.md` in that folder. `binary.json` holds the absolute path of the running
+core, as the OpenCode pin does.
 
 | Command | Claude Code adapter |
 |---|---|
@@ -6158,6 +6162,8 @@ A move never carries a plan approval to a different base:
 - A signed approval refuses the move (`rebase-approved`), as above.
 - The move removes open `approval-*` questions and the team-review skip. The core asks for approval again on the
   new base.
+- A remote `approve` decision signed before the last move does not bind (§7.2, "Remote decisions"). The owner read the
+  plan on the old base, so the core refuses it with `plan`. The owner signs a new approval.
 
 The record of a move:
 
@@ -6179,6 +6185,10 @@ To request confirmation, call `confirm` with `kind`, `params` and `reason`. It a
 setting change, team-review skip, change to frozen tests, run archive, blocked resume, review decision, commit with
 git hooks, core install, remote run action or feedback round. The request
 does not act.
+
+A confirmation page shows the facts that the core checked first. Text that an agent can write comes after them, each on
+one line, as for a remote run action: the branch, the request, the command, the frozen test paths, the note and the
+reason.
 
 For a pending `stop`, `archive` or `skip-team-review`, the agent can relay the owner's go-ahead in a second `confirm`
 call. Pass the same `kind` and the owner's words verbatim in a nonblank `reply`. Optionally pass `params.run` to select
@@ -6416,14 +6426,14 @@ worktree must belong to the same shared git folder and have the same branch.
 - `answer` and `retry` need the worktree. Without one, they refuse `remote-worktree-missing`.
 - `stop` does not need it. A leftover mutant follows "Mutation: restoring the source", as for a terminal stop.
 
-**The page** shows the reason first. Then, under the fixed header "What the click does", it shows the action, the run,
-the saved issue, the shared git folder, the branch, the worktree, the open step, `waitingFor`, the request, the holder
-chat, the question with its options, the answer as it will be recorded and the consequences. A stop says that it does
-not end an agent that is already running.
+**The page** starts under the fixed header "What the click does". It shows the action, the run, the saved issue, the
+shared git folder, the branch, the worktree, the open step, `waitingFor`, the request and the holder chat. The agent's
+reason follows them. Then come the question with its options, the answer as it will be recorded and the consequences.
+A stop says that it does not end an agent that is already running.
 
 - Text that an agent can write stays on one line. These are the reason, the issue, the request, the holder, the
-  question, its options and the answer. Line breaks, tabs, other control characters, zero-width characters and
-  bidirectional controls show as escapes such as `\n` or `\u{202E}`.
+  branch, the worktree, the question, its options and the answer. Line breaks, tabs, other control characters,
+  zero-width characters and bidirectional controls show as escapes such as `\n` or `\u{202E}`.
 - The page escapes HTML.
 
 | Action | Buttons |
@@ -7909,6 +7919,8 @@ origin.
 
 - It holds `approve` and `stop`: the exact commands of §7.1, "Act on a run from another machine", for this run and
   its branch. It also holds `branchPushed` and `text`.
+- The owner pastes the commands into a shell. So the field is absent when the branch name holds a character other than
+  a letter, a digit, `.`, `_`, `-` or `/`, or starts with `-`.
 - Before the packet is built, the core pushes the run branch to the plan commit, fast-forward only, as team review
   does (§9.3, "The run branch"). `branchPushed` says whether the push succeeded.
 - A run that holds a run key adds `signer`, its public key, after the core pushed the run's signer ref (§9.3,
@@ -10094,6 +10106,19 @@ shell, and the context says so. The core sends such a `Bash` call to the guard a
 
 Any other command goes to the guard as `bash`, so "Arguments to `adlc-next`" and the step rules apply.
 
+An agent verb runs in the shell's folder, the hook's `cwd`. The guard looks for runs only in the repository of the
+project folder. So the core denies an agent verb whose `cwd` is in another repository, or in no repository it can read:
+
+- The check compares the Git common directories of `cwd` and of the project folder. A subfolder and another worktree of
+  the same repository pass.
+- It covers the plain agent verb command above and the agent verb pipeline of "Agent verbs in a command list".
+- A nested repository and a submodule are other repositories.
+- The denial says "The guard looks for runs only in the project's repository". Its next action names the project
+  folder, and says to start Claude Code in the other repository to work there.
+
+The `claude-code.agent-verb-in-another-repository` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this
+rule.
+
 A subagent shares the shell environment of its parent, and `ADLC_NEXT_SESSION` names the parent. So a `Bash` call with
 `agent_id` is denied when it may run an agent verb as another session:
 
@@ -10326,11 +10351,23 @@ agent command.
 - The `tool-before.serve-verb*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) and
   [serve_native_question.rs](../crates/adlc-core/tests/serve_native_question.rs) pin these rules.
 
+`hook.mjs` selects the core in this order. It never runs a bare program name, because Windows looks for a bare name in
+the working folder first, and the agent can write there:
+
+1. `ADLC_NEXT_BIN`.
+2. The absolute path in `binary.json` beside `hook.mjs`, when it names a regular file. `enable` writes it.
+3. `adlc-next` in the first absolute `PATH` folder that holds it, as `adlc-next.exe` on Windows. Relative and empty
+   `PATH` entries are skipped. When no folder holds it, the core cannot start.
+
 When `hook.mjs` cannot run the core, it applies the rule of "When the core cannot start":
 
 - It starts at the real path of `CLAUDE_PROJECT_DIR`, or of the current folder when that is unset.
 - `Read`, `Glob`, `Grep` and `LS` pass. Other tools pass or are denied by the run-entry check.
 - The core cannot start when the binary is missing, when it is killed, or when it exits with a code other than 0 or 1.
+- The core also cannot start when it does not answer within 45 seconds. The file then stops it. Claude Code lets a call
+  through when it cancels a hook, so this deadline is shorter than the hook timeout of 60 seconds in
+  [settings.json](../adapters/claude-code/settings.json). `ADLC_NEXT_HOOK_TIMEOUT_MS` can only shorten the deadline. The
+  reason says that the core did not answer in time.
 - For other events, the file prints the install message and exits 1.
 - It shows no repair notice when other tools pass. A one-shot hook cannot count notices per session.
 
@@ -10579,6 +10616,10 @@ real place on disk must also be inside the folder. These writes keep the denial 
 - any write during the test config repair, as for `harnessOwned`.
 
 The `tool-before.notes-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
+
+The core reads `.adlc/config.json` and the frozen files of a run only when each is a regular file. A named pipe, a
+device or a folder at that path is refused before a read can wait on it. Then the guard holds no `harnessOwned`
+folders, and a frozen file does not match.
 
 #### The signing check
 
@@ -10887,6 +10928,26 @@ are:
 - In a step whose write scope also denies the call, the step's reason comes first.
 
 The `claude-code.config-write-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) pin this rule.
+
+#### The adapter files
+
+With or without an open run, and under both harnesses, the guard also denies a tool call that names a write to the
+installed adapter files or to the OpenCode config that loads them. An agent could otherwise replace the hook script,
+the plugin or the core binary that it runs. The guard reads a write as above. The protected paths are:
+
+| Kind | Paths |
+|---|---|
+| Folders, with every path below them | `adlc-next` in `CLAUDE_CONFIG_DIR` and in `.claude` of the home folder; `plugins` and `plugin` in each OpenCode config folder |
+| Files | `commands/adlc-next.md` in each Claude Code folder; `opencode.json`, `opencode.jsonc` and `config.json` in each OpenCode config folder; `opencode.json` and `opencode.jsonc` in the repository root and in `CLAUDE_PROJECT_DIR`; the file that `OPENCODE_CONFIG` names |
+
+- The OpenCode config folders are `OPENCODE_CONFIG_DIR`, `opencode` in `XDG_CONFIG_HOME`, `.config/opencode` in the
+  home folder, and `.opencode` in the repository root and in `CLAUDE_PROJECT_DIR`.
+- A write to a folder that holds a protected path counts, as a removal of the folder does.
+- Reads stay allowed. A `plugins` folder elsewhere in the repository stays writable.
+- The denial says "Agents must not write the adlc-next adapter files or the harness config that loads them." Its next
+  action asks the person to run `adlc-next enable` or `adlc-next doctor`, or to change the config themselves.
+
+The `claude-code.config-write-adapter-files` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this rule.
 
 #### Stopping a run and the dashboard
 
@@ -13606,6 +13667,8 @@ branch is the run's branch.
 - Earlier publications never push the branch. The exceptions are team review (§6) and the `approveElsewhere` packet
   field (§7.2). Each pushes the branch fast-forward only, to the plan commit.
 - Run state's published tips cover only `refs/adlc/…`.
+- `start` refuses with `publication-refused` for the owner on a branch named `adlc` or under `adlc/`, whatever
+  namespace origin accepts. Such a branch would be pushed into the branch mirror.
 - The core never forces the branch.
 - Origin's branch can exist without being contained in the certified commit. Then publication pushes nothing and names
   the conflict.

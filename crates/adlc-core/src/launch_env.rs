@@ -222,6 +222,98 @@ pub(crate) fn claude_config_write_denial(
         })
 }
 
+/// The files and folders of the installed adapters and the OpenCode config that loads them.
+/// The files are `commands/adlc-next.md` in each Claude Code folder, and `opencode.json`,
+/// `opencode.jsonc` and `config.json` in each OpenCode config folder, in each project folder
+/// and in its `.opencode` folder, and the file in `OPENCODE_CONFIG`. The folders are
+/// `adlc-next` in each Claude Code folder, which holds the installed hook script, and the
+/// plugin folders `plugins` and `plugin` of each OpenCode config folder and of `.opencode`
+/// in each project folder. OpenCode loads every plugin there.
+pub fn adapter_paths(
+    get: impl Fn(&str) -> Option<String>,
+    projects: &[&Path],
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let user = |name: &str| {
+        get(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let home = user("HOME");
+    let profile = user("USERPROFILE");
+    let claude_dirs = [user("CLAUDE_CONFIG_DIR")]
+        .into_iter()
+        .chain([&home, &profile].map(|dir| dir.as_ref().map(|dir| dir.join(".claude"))))
+        .flatten();
+    let opencode_dirs: Vec<PathBuf> = [
+        user("OPENCODE_CONFIG_DIR"),
+        user("XDG_CONFIG_HOME").map(|dir| dir.join("opencode")),
+    ]
+    .into_iter()
+    .chain([&home, &profile].map(|dir| dir.as_ref().map(|dir| dir.join(".config/opencode"))))
+    .flatten()
+    .chain(projects.iter().map(|project| project.join(".opencode")))
+    .collect();
+    let mut files = Vec::new();
+    let mut folders = Vec::new();
+    for dir in claude_dirs {
+        files.push(dir.join("commands").join("adlc-next.md"));
+        folders.push(dir.join("adlc-next"));
+    }
+    for dir in &opencode_dirs {
+        for name in ["opencode.json", "opencode.jsonc", "config.json"] {
+            files.push(dir.join(name));
+        }
+        for name in ["plugins", "plugin"] {
+            folders.push(dir.join(name));
+        }
+    }
+    for project in projects {
+        for name in ["opencode.json", "opencode.jsonc"] {
+            files.push(project.join(name));
+        }
+    }
+    files.extend(user("OPENCODE_CONFIG"));
+    let unique = |paths: Vec<PathBuf>| {
+        let mut unique = Vec::new();
+        for path in paths {
+            if path.is_absolute() && !unique.contains(&path) {
+                unique.push(path);
+            }
+        }
+        unique
+    };
+    (unique(files), unique(folders))
+}
+
+/// Denies a tool call that names a write to an adapter file, below an adapter folder, or to
+/// a folder that holds one, with or without an open run. An agent could otherwise replace
+/// the hook script, the plugin or the core binary that it runs, or the config that loads it.
+pub(crate) fn adapter_write_denial(
+    root: &Path,
+    files: &[PathBuf],
+    folders: &[PathBuf],
+    tool: &str,
+    args: &Value,
+) -> Option<Decision> {
+    let named = |write: Option<adlc_paths::decide::ProtectedWrite>| {
+        matches!(write, Some(adlc_paths::decide::ProtectedWrite::Named))
+    };
+    let file = files.iter().any(|file| {
+        named(adlc_paths::decide::protected_file_write(
+            root, file, tool, args,
+        ))
+    });
+    let folder = folders.iter().any(|folder| {
+        named(adlc_paths::decide::protected_folder_write(
+            root, folder, tool, args,
+        ))
+    });
+    (file || folder).then(|| Decision::Deny {
+        reason: "Agents must not write the adlc-next adapter files or the harness config that loads them. They hold the hook script, the plugin and the core binary that guard the session.".into(),
+        next: "Leave the files as they are. Ask the person to run adlc-next enable or adlc-next doctor outside the agent, or to change the config themselves.".into(),
+    })
+}
+
 /// The shell environment file that the session-start hook of `session` recorded.
 pub(crate) fn recorded_env_file(common_dir: &Path, session: &str) -> Option<PathBuf> {
     read_record(common_dir, session)
@@ -1155,6 +1247,101 @@ mod tests {
         ] {
             assert!(
                 claude_config_write_denial(root, &files, tool, &args).is_none(),
+                "{tool} {args}"
+            );
+        }
+    }
+
+    #[test]
+    fn adapter_files_and_folders_are_protected_for_both_harnesses() {
+        let env = |name: &str| match name {
+            "HOME" => Some("/home/u".to_string()),
+            "CLAUDE_CONFIG_DIR" => Some("/cfg/claude".to_string()),
+            "XDG_CONFIG_HOME" => Some("/xdg".to_string()),
+            "OPENCODE_CONFIG" => Some("/etc/oc/custom.json".to_string()),
+            _ => None,
+        };
+        let (files, folders) = adapter_paths(env, &[Path::new("/work/repo")]);
+        for folder in [
+            "/cfg/claude/adlc-next",
+            "/home/u/.claude/adlc-next",
+            "/xdg/opencode/plugins",
+            "/home/u/.config/opencode/plugins",
+            "/work/repo/.opencode/plugins",
+        ] {
+            assert!(
+                folders.contains(&PathBuf::from(folder)),
+                "{folder}: {folders:?}"
+            );
+        }
+        for file in [
+            "/home/u/.claude/commands/adlc-next.md",
+            "/xdg/opencode/opencode.json",
+            "/home/u/.config/opencode/opencode.jsonc",
+            "/work/repo/opencode.json",
+            "/etc/oc/custom.json",
+        ] {
+            assert!(files.contains(&PathBuf::from(file)), "{file}: {files:?}");
+        }
+        let root = Path::new("/work/repo");
+        for (tool, args) in [
+            (
+                "write",
+                json!({"filePath": "/home/u/.claude/adlc-next/hook.mjs", "content": "x"}),
+            ),
+            (
+                "write",
+                json!({"filePath": "/cfg/claude/adlc-next/hook.mjs", "content": "x"}),
+            ),
+            (
+                "write",
+                json!({"filePath": "/xdg/opencode/plugins/adlc-next/binary.json", "content": "\"/tmp/x\""}),
+            ),
+            (
+                "write",
+                json!({"filePath": "/xdg/opencode/plugins/other.ts", "content": "x"}),
+            ),
+            ("edit", json!({"filePath": "/work/repo/opencode.json"})),
+            (
+                "bash",
+                json!({"command": "cp /tmp/x /home/u/.claude/adlc-next/hook.mjs"}),
+            ),
+            (
+                "bash",
+                json!({"command": "rm -rf /home/u/.claude/adlc-next"}),
+            ),
+            ("bash", json!({"command": "rm -rf /xdg/opencode"})),
+            ("bash", json!({"command": "echo '{}' > opencode.json"})),
+            (
+                "bash",
+                json!({"command": "mkdir -p .opencode/plugins && touch .opencode/plugins/a.ts"}),
+            ),
+        ] {
+            assert!(
+                adapter_write_denial(root, &files, &folders, tool, &args).is_some(),
+                "{tool} {args}"
+            );
+        }
+        for (tool, args) in [
+            (
+                "read",
+                json!({"filePath": "/home/u/.claude/adlc-next/hook.mjs"}),
+            ),
+            (
+                "bash",
+                json!({"command": "cat /xdg/opencode/plugins/adlc-next/binary.json"}),
+            ),
+            (
+                "write",
+                json!({"filePath": "/work/repo/src/plugins/a.ts", "content": "x"}),
+            ),
+            (
+                "write",
+                json!({"filePath": "/work/repo/adapters/opencode/index.ts", "content": "x"}),
+            ),
+        ] {
+            assert!(
+                adapter_write_denial(root, &files, &folders, tool, &args).is_none(),
                 "{tool} {args}"
             );
         }

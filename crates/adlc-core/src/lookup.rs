@@ -529,7 +529,7 @@ fn committed_test_config(top: &Path) -> Option<Vec<u8>> {
             return None;
         }
     }
-    let current = std::fs::read(top.join(".adlc/config.json")).ok()?;
+    let current = adlc_paths::config::read_regular(&top.join(".adlc/config.json")).ok()?;
     let committed =
         crate::git::git_read(top, &["cat-file", "blob", "HEAD:.adlc/config.json"]).ok()?;
     let current_commands =
@@ -798,7 +798,7 @@ mod tests {
             ("first", "h1", "tests/first.rs"),
             ("second", "h2", "tests/second.rs"),
         ] {
-            crate::git::git(
+            crate::testutil::git(
                 &top,
                 &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")],
             )
@@ -878,7 +878,7 @@ mod tests {
         let alone = engine.handle(&json!({"session":"parent", "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}}));
         assert_eq!(alone["decision"], "allow", "{alone}");
         crate::state::record_parent(&repo.common_dir, "child", "parent").unwrap();
-        crate::git::git(&top, &["symbolic-ref", "HEAD", "refs/heads/child-run"]).unwrap();
+        crate::testutil::git(&top, &["symbolic-ref", "HEAD", "refs/heads/child-run"]).unwrap();
         let second =
             engine.handle(&json!({"session":"child", "op":"start", "request":"Add a check"}));
         assert_eq!(second["ok"], true, "{second}");
@@ -1202,7 +1202,7 @@ mod tests {
     }
 
     fn commit_all(top: &std::path::Path) {
-        crate::git::git(top, &["commit", "--quiet", "--allow-empty", "-m", "base"]).unwrap();
+        crate::testutil::git(top, &["commit", "--quiet", "--allow-empty", "-m", "base"]).unwrap();
     }
 
     #[test]
@@ -1297,7 +1297,7 @@ mod tests {
             engine.handle(&json!({"session":"holder", "op":"start", "request":"Add a check"}));
         assert_eq!(started["ok"], true, "{started}");
         let linked = top.join("linked");
-        crate::git::git(
+        crate::testutil::git(
             &top,
             &[
                 "worktree",
@@ -1354,7 +1354,7 @@ mod tests {
         let write = json!({"session":"other", "parentSession":null, "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}});
         // A linked worktree on a detached HEAD while the run's branch is checked out here.
         let linked = top.join("linked");
-        crate::git::git(
+        crate::testutil::git(
             &top,
             &[
                 "worktree",
@@ -1369,7 +1369,7 @@ mod tests {
         let reply = other.handle(&write);
         assert_eq!(reply["decision"], "allow", "{reply}");
         // The run's own worktree on a detached HEAD: no worktree names the branch.
-        crate::git::git(&top, &["checkout", "--quiet", "--detach"]).unwrap();
+        crate::testutil::git(&top, &["checkout", "--quiet", "--detach"]).unwrap();
         for engine in [&engine, &other] {
             let reply = engine.handle(&write);
             assert_eq!(reply["decision"], "deny", "{reply}");

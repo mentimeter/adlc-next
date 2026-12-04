@@ -769,7 +769,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git::git;
+    use crate::testutil::git;
 
     #[test]
     fn a_policy_lock_on_hold_leaves_the_step_on_the_personal_value() {
