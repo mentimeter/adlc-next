@@ -1060,8 +1060,9 @@ Request rules match whole words, as the `outside-dependency` rules do:
 - When that judgment is unavailable or unsure, the core adds the signal.
 
 Diff rules read only code files. A code file has one of the file types in
-[removal.rs](../crates/adlc-signals/src/rules/removal.rs). The rules skip test paths by common names, run data, binary
-files, links and exempt generated files. A diff raises `removal` when it does one of these:
+[removal.rs](../crates/adlc-signals/src/rules/removal.rs). The rules skip test paths by common names, run data, links
+and exempt generated files. They read a binary code file as text (see "Binary files"). A diff raises `removal` when it
+does one of these:
 
 - It deletes a code file. A move does not count: the diff adds no file with the same name or the same text.
 - It removes a name that a code file defined at the base, and no changed file defines that name now.
@@ -1083,8 +1084,8 @@ A diff raises `lint-ignore` when it adds a line that turns off a check. The revi
 - Matching ignores ASCII case and whitespace. It finds a marker anywhere in a line, in every file type, docs included.
 - Only new lines count. An unchanged line, a removed line or a deleted file adds nothing. A second copy of an existing
   line counts.
-- The rule skips run data, binary files, symbolic link changes and generated paths that the generated-file rule
-  exempts.
+- The rule skips run data, binary files without text (see "Binary files"), symbolic link changes and generated paths
+  that the generated-file rule exempts.
 
 A change to `.adlc/config.json` also raises `lint-ignore` when its `lint.ignore` list (§11.3) gains an entry.
 
@@ -1209,7 +1210,8 @@ The core and the gate raise `wide-change` from the diff when it has:
 The core counts this way:
 
 - These do not count: tests (by the packs' `testFiles`), docs, lockfiles, generated files and exempt run data.
-- Changed lines are the removed and added lines of each file's changed region. A binary file adds none.
+- Changed lines are the removed and added lines of each file's changed region. A binary file without text adds none
+  (see "Binary files").
 - A module is the nearest folder that holds a `package.json` or `Cargo.toml`, in the run base or the diff. When only
   the root holds one, the module is the root. Otherwise, the module is the path's first folder.
 - A rename counts both sides.
@@ -1231,6 +1233,21 @@ that the branch adds counts only after it merges.
   trust roots, still apply.
 - The core does not mutate a generated path (§6).
 - A review packet shows a stub instead of a diff of at least 16 KiB.
+
+#### Binary files
+
+A file is binary when one side holds a NUL byte or bytes that are not UTF-8. The content decides, not a git attribute.
+
+- A binary file has text when it is UTF-8, or when its path has a code file type of
+  [removal.rs](../crates/adlc-signals/src/rules/removal.rs). In a code file, each byte that is not UTF-8 becomes the
+  Unicode replacement character.
+- These rules read that text: the diff rules of `outside-dependency`, `removal` and `lint-ignore`, the line count of
+  `wide-change`, and the removal check on test files. So a NUL byte hides no line from them.
+- These rules skip a binary file without text, such as an image.
+- The target of a symbolic link is not text. The core compares it as exact bytes.
+
+The pinning test is `binary_bytes_do_not_hide_the_text_of_a_code_file` in
+[`git_diff.rs`](../crates/adlc-signals/tests/git_diff.rs).
 
 #### Run fields during planning
 
@@ -2999,6 +3016,33 @@ exceed the packet's size cap, entries first drop their diff, then are dropped. T
 prompt. The core omits `earlier` when it is empty.
 
 The same packet, family rule, verifier, fixer and stop rule apply to every reviewer.
+
+#### Review: binary files
+
+The packet diff reads every file as text. It ignores git attributes: the `.gitattributes` files of the working tree and
+of the index, and the clone's `info/attributes` file. So an attribute never replaces a diff with
+`Binary files differ`, and a diff driver of the clone never changes a packet.
+
+The core decides from the changed lines whether a reviewer can read a diff. A changed line is unreadable when it holds
+a NUL byte or bytes that are not UTF-8.
+
+| File | Unreadable lines | The packet |
+| --- | --- | --- |
+| A code file | Added lines | Review refuses. The next action is to write the file as UTF-8 text without NUL bytes. |
+| A code file | Removed lines only | The diff. Each byte that is not UTF-8 shows as the Unicode replacement character. |
+| Any other file | Added or removed lines | A stub that names the file and the size of the diff. |
+
+A code file is a path that a built-in pack's `files` globs match, or a path with a code file type of
+[removal.rs](../crates/adlc-signals/src/rules/removal.rs).
+
+A finding cites a changed line of a file in the packet. A file whose diff shows no hunk has line 1 as its anchor. Such
+a file is a binary stub, a generated-file stub, a mode-only change or an empty file.
+[`DELETION_RULE`](../crates/adlc-review/src/findings.rs) tells each reviewer.
+
+The lint of the packet (§11.3, "Lint in the review packet") still reads the changed lines of a file that shows a
+binary stub.
+
+The pinning tests are in [`binary_files.rs`](../crates/adlc-review/tests/binary_files.rs).
 
 #### Review: the `tests` reviewer
 
