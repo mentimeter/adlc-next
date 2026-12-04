@@ -20,6 +20,7 @@ fn repo() -> (Scratch, StepContext) {
         may_write: vec!["src/**".into()],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     (scratch, ctx)
 }

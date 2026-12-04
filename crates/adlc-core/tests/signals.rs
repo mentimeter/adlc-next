@@ -2982,6 +2982,24 @@ fn one_done_after_approval_passes_premortem_without_a_key_or_subagents() {
 }
 
 #[test]
+fn test_first_brief_names_the_core_copy_of_the_premortem_items() {
+    if signing_fixture::isolated("test_first_brief_names_the_core_copy_of_the_premortem_items") {
+        return;
+    }
+    let (r, id, opened) = past_planning("premortem-brief-path", false, false);
+    assert_eq!(opened["step"], "test-first", "{opened}");
+    let brief = opened["dispatch"]["brief"].as_str().unwrap();
+    let repo = adlc_core::git::discover(&r.repo).unwrap();
+    let kept = adlc_core::state::run_dir(&repo.common_dir, &id).join("premortem.json");
+    // The brief names the file that the core keeps, and says that it is the core's copy.
+    assert!(kept.is_file(), "{}", kept.display());
+    assert!(
+        brief.contains(&format!("If the core's copy `{}` exists", kept.display())),
+        "{brief}"
+    );
+}
+
+#[test]
 fn a_keyed_premortem_opening_says_why_done_comes_again() {
     if signing_fixture::isolated("a_keyed_premortem_opening_says_why_done_comes_again") {
         return;
@@ -3687,12 +3705,10 @@ fn typescript_mutation_tools() -> Option<PathBuf> {
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/packs/typescript/test-repo");
     if !fixture.join("node_modules/typescript/bin/tsc").is_file() {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "install TypeScript fixture dependencies"
-        );
-        eprintln!(
-            "skipped: run npm ci in conformance/packs/typescript/test-repo (typescript signal mutation)"
+        adlc_conformance::test_env::skip(
+            "typescript signal mutation",
+            "the TypeScript fixture dependencies",
+            "Run npm ci in conformance/packs/typescript/test-repo.",
         );
         return None;
     }

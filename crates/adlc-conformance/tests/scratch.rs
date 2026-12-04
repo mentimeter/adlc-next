@@ -455,12 +455,21 @@ fn outside_git_scratch_has_no_enclosing_checkout_and_is_removed() {
         adlc_conformance::fixture::enclosing_checkout(&outside),
         None
     );
-    // In a git checkout, Cargo's target folder is inside it, so it is not outside git.
-    if adlc_conformance::fixture::enclosing_checkout(Path::new(env!("CARGO_MANIFEST_DIR")))
-        .is_some()
+    // A scratch folder in Cargo's target folder has the target folder's enclosing checkout: the
+    // checkout by default, or none when CARGO_TARGET_DIR points outside it.
+    let target = adlc_conformance::target_scratch!("inside-target");
+    // scratch: allow: this names Cargo's folder to compare with, and makes no folder.
+    let target_dir = fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let target_checkout = adlc_conformance::fixture::enclosing_checkout(&target);
+    assert_eq!(
+        target_checkout,
+        adlc_conformance::fixture::enclosing_checkout(&target_dir)
+    );
+    if let Some(checkout) =
+        adlc_conformance::fixture::enclosing_checkout(Path::new(env!("CARGO_MANIFEST_DIR")))
+        && target_dir.starts_with(fs::canonicalize(checkout).unwrap())
     {
-        let target = adlc_conformance::target_scratch!("inside-git");
-        assert!(adlc_conformance::fixture::enclosing_checkout(&target).is_some());
+        assert!(target_checkout.is_some(), "{}", target.display());
     }
     #[cfg(unix)]
     {

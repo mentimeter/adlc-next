@@ -32,6 +32,7 @@ fn plan(root: &std::path::Path) -> StepContext {
         may_write: vec![".adlc/changes/T-export/**".into()],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     }
 }
 

@@ -847,7 +847,10 @@ impl Decision {
         let Some(repository) = expected.repository else {
             return Err((
                 Refused::Repository,
-                "The repository of this run is unknown, so no remote decision holds. Set origin to the GitHub repository.".into(),
+                format!(
+                    "The repository of this run is unknown, so no remote decision holds. {}",
+                    crate::grants::NAME_THE_REPOSITORY
+                ),
             ));
         };
         if !self.repository.eq_ignore_ascii_case(repository) {
@@ -1406,6 +1409,19 @@ mod tests {
         stop["action"] = json!("stop");
         stop["question"] = json!("stop");
         assert!(Decision::parse(stop.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn an_unknown_repository_names_where_each_reader_takes_it_from() {
+        let decision = Decision::parse(answer().to_string().as_bytes()).unwrap();
+        let offered = options();
+        let mut expected = expected_answer(Some("0123456789ab"), Some(&offered));
+        expected.repository = None;
+        let (code, reason) = decision.binds(&expected).unwrap_err();
+        assert_eq!(code, Refused::Repository);
+        for needle in ["set origin", "--repo", "GITHUB_REPOSITORY"] {
+            assert!(reason.contains(needle), "{reason}");
+        }
     }
 
     #[test]

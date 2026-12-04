@@ -147,8 +147,7 @@ pub fn needs_node(name: &str) -> bool {
     {
         return true;
     }
-    assert!(std::env::var_os("CI").is_none(), "node not found ({name})");
-    eprintln!("skipped: node not found ({name}); install Node 24");
+    crate::test_env::skip(name, "the program `node`", "Install Node 24.");
     false
 }
 /// The `setup.tools` of a pack manifest that are missing from the fixture repository.

@@ -127,11 +127,7 @@ pub(crate) fn directive(request: &str) -> Option<Relation> {
 
 fn oid(value: &Value) -> Option<&str> {
     let id = value.as_str()?;
-    (matches!(id.len(), 40 | 64)
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-    .then_some(id)
+    adlc_evidence::object_id(id).then_some(id)
 }
 
 fn read_failure() -> Refusal {

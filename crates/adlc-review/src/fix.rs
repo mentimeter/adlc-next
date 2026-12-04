@@ -17,6 +17,7 @@ pub fn check_fix(
         may_write: may_write.to_vec(),
         frozen: frozen.to_vec(),
         harness_owned: vec![],
+        scratchpad: None,
     };
     for path in snapshot::paths(top, before, &after)? {
         if let Decision::Deny { reason, next } = decide(

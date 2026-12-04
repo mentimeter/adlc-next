@@ -2163,6 +2163,9 @@ run starts, so the owner hears it before any build work. It only reports: it ski
 - `adlc-next doctor --run-base-tests` runs the build test command once, on the tree at `HEAD`, in the working
   checkout (§7.1, "Base test run"). The command is `test.command` from `.adlc/config.json`, as `build` runs it when
   no scope applies. The time limit is the 1500 s step budget of `build`.
+- The run takes the machine-wide lock of heavy steps (§13). When another run holds it, doctor prints what it waits
+  for, then waits up to 30 minutes.
+- When `HEAD` moves while the command runs, doctor saves no record and says so.
 - The core saves the result in `<git dir>/adlc-next/base-tests.json`, schema `adlc.base-tests/1`. It holds the
   commit and tree, the command, the outcome (`passed`, `failed` or `stopped`), the exit code, the duration in seconds
   and the failed Cargo test targets. The targets are read as in "A test outside the change fails". `failed` is
@@ -6496,8 +6499,8 @@ decision never makes the core read GitHub.
 **The action.** A decision that passes the checks acts once:
 
 - `approve` signs the plan approval as the terminal path does, under the run lock, with the same team review, clean
-  tree and answer checks. Under the lock, the core checks the `checks` and `signals` bindings again against the
-  statement that it signs. The statement carries `Adlc-Actor: person`, `Adlc-Approval-Source: remote` and the evidence
+  tree and answer checks. Under the lock, the core checks the `plan`, `checks` and `signals` bindings again against
+  the statement that it signs. A changed plan refuses `remote-plan`. The statement carries `Adlc-Actor: person`, `Adlc-Approval-Source: remote` and the evidence
   entry `remote-decision` (§9.3). The run log's `plan-approved` event has `source: remote` and `decision`. The agent
   then calls `done`, as after any approval.
 - `stop` needs an open run. It stops the run as a terminal stop does. The log request has `source: remote-signed`,
@@ -6539,7 +6542,9 @@ decision never makes the core read GitHub.
   failure keeps the outcome `applied`, because the new core is installed.
 
 **Records.** The core records each checked ref in `remote.json`, with its name, its decision id when the file was
-readable, and the outcome: `applied` or the refusal code. The log gets a `remote-decision` event with `name`,
+readable, and the outcome: `applied` or the refusal code. Only a missing `remote.json` is empty. When the file cannot
+be read or is not a valid record, the core checks no decision and does not rewrite the file, and `remoteDecisions`
+has one entry with the outcome `state-io`. The log gets a `remote-decision` event with `name`,
 `decision`, `action`, `outcome` and `reason`. A ref that `remote.json` names is never checked again. A refused decision
 does not count; the owner signs a new one. The exception is `remote-not-yet`: the core does not record it, so a later
 call checks the decision again, for example after a clock on the signing machine ran ahead.
@@ -6717,6 +6722,8 @@ names who approves each human gate: `rules`, `model` or `person`.
   packet over 64 KiB. The question then stays for a person, or the run stops under `onPersonNeeded: stop` (§12).
 - An escalation logs `policy-escalated` with `question`, `gates`, `approver: "model"` and `cause`. The log never copies
   the model's text. An escalation is final: the core does not ask the model approver about that question again.
+- A run log that exists but cannot be read counts as an escalation of every question. When the log cannot record an
+  escalation, the question stays for a person and the request refuses `state-io`.
 - Only `done` asks the model approver, within the 120-second owner-call deadline of eval mode (§7.5). A `done` that
   the run refuses with `waiting-for-owner` still asks it. Other requests leave the question open for the next `done`.
   The one exception is a `refreeze-tests` confirmation request, which asks it at once, within the same deadline.
@@ -9806,6 +9813,8 @@ prints the core's output unchanged. The core holds the mapping:
   `session_id` as its parent. A stop with `agent_id` sends nothing.
 - `tool-before` carries `harness: "claude-code"`. The core accepts `opencode` and `claude-code` there and refuses any
   other value. The field picks the message tools ("Message tools") and the tool names in denials.
+- When the hook input has a non-empty `scratchpad_dir` text, `tool-before` carries it as `scratchpad`. A
+  `scratchpad` that is not a text is a bad request. See "Agent notes".
 - The `post-tool-use` hook reads only `AskUserQuestion` calls. Every other tool passes in silence. See "Owner
   questions under Claude Code" below.
 - `SubagentStop` has no hook. The `stop` hook refuses any input whose `hook_event_name` is not `Stop`. It exits 1 with
@@ -10304,7 +10313,8 @@ guard reads its path-like values as write targets and judges them by the normal 
   "Broad steps: tools the guard cannot read").
 - An OpenCode read-only session call or catalog lookup ("Session discovery in planning steps") is the one exception.
   The guard proves that its `code` runs nothing else, in every step.
-- An unmapped tool writes nothing only when its arguments hold no path-like value and no command.
+- An unmapped tool writes nothing only when its arguments hold no path-like value and no command. A narrow step still
+  denies it when it is on none of the guard's lists (see "Unlisted tools in narrow steps").
 - Arguments nested more than 8 levels deep, or with more than 1,024 strings, deny the call.
 - Tools on the read list of the map stay reads. The eval-folder check applies to every tool.
 - A tool name must match a mapped name exactly, without regard to letter case. A tool that only starts or ends like
@@ -10345,14 +10355,15 @@ this rule.
 
 #### Agent notes
 
-The guard denies every write outside the repository. This includes the system temp folder and a harness's own
-scratch folder. An agent keeps notes, such as a friction log, in one of these places:
+The guard denies every write outside the repository. This includes the system temp folder and every scratch folder
+except the harness's scratchpad (below). An agent keeps notes, such as a friction log, in one of these places:
 
 - its reply in the chat;
 - a path that the open step may write;
+- the harness's scratchpad, when the harness names one. Every step may write it;
 - a folder that the owner lists under `harnessOwned` in `.adlc/config.json`. Every step may write it.
 
-The guard reads this list as the run started:
+The guard reads the `harnessOwned` list as the run started:
 
 - It reads the run's frozen config once the run has frozen it. Before that, it reads the config at the run base.
 - A later change to the config in the worktree has no effect. A frozen config that no longer matches its digest holds
@@ -10360,10 +10371,32 @@ The guard reads this list as the run started:
 - Each pattern names a folder. Its first part is a plain name without a wildcard, and it is not `.git` or `.adlc`. The
   config reader refuses any other pattern, such as `**` or `*/notes/**`.
 
-The owner adds the folder to the committed `.gitignore` too, so notes stay out of the change. A `..` part or a link
-that leads out of the folder gets the normal rules for its real place. The denial of a write outside the repository
-names these places in its next action. The `tool-before.notes-*`
-[vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
+The owner adds a `harnessOwned` folder to the committed `.gitignore` too, so notes stay out of the change. A `..` part
+or a link that leads out of the folder gets the normal rules for its real place. The denial of a write outside the
+repository names these places in its next action.
+
+The scratchpad is a per-session folder outside the repository. Only the harness names it, in the `scratchpad` field
+of `tool-before`. No config file, tool argument or environment variable names it.
+
+The Claude Code adapter fills the field from the `scratchpad_dir` field of its hook input. The guard uses the folder
+only when all of these hold:
+
+- the path is absolute;
+- the folder exists as a real folder, not a link, and other users cannot write it;
+- the folder does not hold the repository, and the repository does not hold it;
+- the guard checks real places on disk. On Windows it does not, so there the guard never uses the folder.
+
+A write passes in the scratchpad only when it is a plain write, such as a file tool write, a redirect or `mkdir`. Its
+real place on disk must also be inside the folder. These writes keep the denial for a path outside the repository:
+
+- a path with a `..` part, or one that a link leads out of the folder. A path that leads into the repository gets the
+  repository's rules;
+- a broken link, or an existing file with more than one hard link;
+- a part named `.git` or ending in `.git`;
+- a link or hard link made in the folder, and a removal or move of a path in it;
+- any write during the test config repair, as for `harnessOwned`.
+
+The `tool-before.notes-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
 
 #### The signing check
 
@@ -11388,7 +11421,38 @@ and its queue of notifications. The guard knows these tools from an exact list f
   "Planning steps".
 - The signing scan of command-like arguments still applies.
 - Other harness tools are not on the list. Examples are Claude Code's `ListAgents`, `TaskList` and `CronCreate`.
+  Some of them are harness-state tools (see "Unlisted tools in narrow steps").
 - The `tool-before.*-harness-read-*` vectors pin these rules.
+
+#### Unlisted tools in narrow steps
+
+An unlisted tool is on none of the guard's lists: it is not mapped, not a message tool, not a harness read tool, not
+a harness-state tool and not an opaque tool. The guard cannot know every argument name such a tool reads. So a step
+with a narrow `mayWrite`, or with frozen files, denies an unlisted tool even when its arguments name no path and no
+command. Planning and review steps are narrow.
+
+- The reason names the tool and says that it is not on the guard's tool lists. The next action names the mapped read
+  tools and says to call done, or to ask the owner to add the tool to the lists.
+- A broad step without frozen files keeps the rule of "How `tool-before` reads a call": a call with no path and no
+  command is allowed.
+- An OpenCode read-only session call or catalog lookup ("Session discovery in planning steps") is not unlisted.
+
+A harness-state tool keeps only the harness's own state, such as its task list or plan mode, and writes no file. The
+guard knows these tools from an exact list for each harness, `HARNESS_STATE_TOOLS` in
+[tools.rs](../crates/adlc-paths/src/tools.rs).
+
+| Harness | Harness-state tools |
+|---|---|
+| `claude-code` | `TaskCreate`, `TaskGet`, `TaskList`, `TaskUpdate`, `TaskOutput`, `TaskStop`, `EnterPlanMode`, `ExitPlanMode`, `ToolSearch`, `ListAgents`, `ReadNotifications`, `PushNotification`, `ListMcpResourcesTool`, `ReadMcpResourceTool` |
+| `opencode` | None. Its built-in tools are mapped. |
+
+- A name matches only under its own harness, exactly, in the same letter case.
+- The list only lifts the denial above. The guard still reads the arguments as those of an unmapped tool, so their
+  paths and commands pass the normal rules.
+- Claude Code's `AskUserQuestion`, `TodoWrite`, `Skill`, `WebSearch` and `WebFetch` are mapped. Its message tools are
+  in "Message tools".
+- The `tool-before.unlisted-*` and `tool-before.harness-state-*` vectors in
+  [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
 
 #### Tools that run what the guard cannot read
 
@@ -13198,6 +13262,11 @@ publication probe finds this before planning starts.
   `publication.branchMirror`.
 - When origin keeps the mirror probe ref, for example because a ruleset blocks its deletion, the run still uses the
   mirror. The notice names the kept ref.
+- The notice is short. It says what origin refused, the route the run uses, and the config key that turns the mirror
+  off. A kept probe branch adds one line: the branch is harmless, and the next probe reuses it. `mirror_notice` and
+  `kept_probe_line` in [publication.rs](../crates/adlc-core/src/publication.rs) hold the text, and
+  `start_names_a_kept_probe_branch_in_one_short_line_and_adds_no_second_one` in
+  [publication.rs](../crates/adlc-core/tests/publication.rs) pins it.
 - When the mirror probe does not finish in time, the run stays on `refs/adlc/*`.
 - A run that already published under `refs/adlc/*` never moves to the mirror. `start` refuses instead.
 - A run branch named `adlc` or under `adlc/` refuses with `publication-refused` when the run would use the mirror. The
@@ -15326,7 +15395,7 @@ pass the examples of the base and of the head.
 The report line reads `security catches a/b → c/d · planted bugs a/b → c/d · false flags a → c · new rule <id> caught
 n/m`. The `review-eval` workflow runs the eval on pull requests that change Markdown files or examples. It builds the
 core from the base, posts the report on the pull request and skips with a notice when the `AI_GATEWAY_API_KEY`
-repository secret is not set.
+secret of the `review-eval` environment is not set.
 
 #### Review eval in a run
 
@@ -15379,7 +15448,9 @@ The always-on common rule `run-data-reference` refuses changed text lines outsid
 `.adlc/changes`. This includes paths split at path separators on one line.
 
 - It excludes the lockfile, binary and generated types of the secret rules. It also excludes `.json`.
-- It allows the usual reasoned ignore.
+- It allows the usual reasoned ignore. Test files get no other exemption.
+- Its fix text names the route for a test fixture that only names the folder: an `adlc-lint-ignore` comment with a
+  reason. Reviewers see that reason in the packet. The fix text also says never to split the path to avoid the check.
 - It has the limits in §9.2.
 
 #### Secret file names
@@ -16442,7 +16513,8 @@ config (§7.5). No repository strength or effort override applies to it.
 - Not built yet: a push copies the run state to `refs/adlc/runs/<ticket id>`.
 - A new session resumes a run with `/adlc-next` and no other text.
 - Heavy steps take a machine-wide lock. Heavy steps are the core checks of `test-first`, `base-proof`, `build` and
-  `mutation`: builds, test suites and mutation. The lock is a file in the system temporary folder.
+  `mutation`: builds, test suites and mutation. The base test run of `doctor --run-base-tests` (§6) takes the lock
+  too. The lock is a file in the system temporary folder.
   - The lock is per user. The file names carry the user id, so users of one host do not share a lock. The core opens
     the lock file and the holder note without following a link, creates them with mode 0600, and refuses a file that
     another user owns.
