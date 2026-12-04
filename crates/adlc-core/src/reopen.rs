@@ -908,8 +908,8 @@ mod tests {
         let repo = crate::testutil::temp_repo("reopen-recover-person");
         let top: &std::path::Path = &repo;
         let commit = |message: &str| {
-            crate::git::git(top, &["commit", "-q", "--allow-empty", "-m", message]).unwrap();
-            crate::git::git(top, &["rev-parse", "HEAD"])
+            crate::testutil::git(top, &["commit", "-q", "--allow-empty", "-m", message]).unwrap();
+            crate::testutil::git(top, &["rev-parse", "HEAD"])
                 .unwrap()
                 .trim()
                 .to_string()
