@@ -3223,6 +3223,15 @@ At either handover, the owner can also end the wait without a stop:
 | `accept` | The step passes on the reviewed tree. Its latest statement stays `needs-attention`, and the run goes on. A later change to the tree reopens review as after a pass. |
 | `restart` | The next `done` starts the step again at round 1 on the current tree. Granted rounds stay counted. |
 
+A handover for a dismissal can leave confirmed findings of the same round unfixed:
+
+- Its reason names each such finding by id, severity, path and line, not by the reviewer's text.
+- `accept` does not pass the step. The fixer gets the confirmed findings, and review goes on as after any fix.
+- If the tree changed after the handover, `done` refuses. The next action is to restore the reviewed tree.
+
+The pinning test is `an_owner_accept_of_a_dismissal_sends_the_confirmed_findings_to_the_fixer` in
+[`provenance.rs`](../crates/adlc-review/tests/provenance.rs).
+
 Only the owner makes these decisions, on the core's confirmation page (`confirm` kind `review-handover`, §7.2). An
 agent's `answer` of `accept` or `restart` refuses `person-answer-required`. Its next action names the page. The
 question options stay `another round` and `stop`, or `stop`, because the agent can relay only those.
