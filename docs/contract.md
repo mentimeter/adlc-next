@@ -15319,7 +15319,7 @@ pass the examples of the base and of the head.
 The report line reads `security catches a/b → c/d · planted bugs a/b → c/d · false flags a → c · new rule <id> caught
 n/m`. The `review-eval` workflow runs the eval on pull requests that change Markdown files or examples. It builds the
 core from the base, posts the report on the pull request and skips with a notice when the `AI_GATEWAY_API_KEY`
-repository secret is not set.
+secret of the `review-eval` environment is not set.
 
 #### Review eval in a run
 
