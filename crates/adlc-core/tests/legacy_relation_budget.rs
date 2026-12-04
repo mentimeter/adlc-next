@@ -17,19 +17,7 @@ const REQUEST: &str = "Document the invoice export format";
 // The default judge has a 145 s window. The reply has a further 10 s margin.
 const TWO_JUDGMENTS_MS: u64 = 2 * 145_000 + 10_000;
 
-fn git(repo: &Path, args: &[&str]) -> String {
-    let output = adlc_conformance::test_env::git()
-        .current_dir(repo)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap().trim().into()
-}
+use support::git;
 
 fn repo(label: &str) -> (adlc_conformance::fixture::Scratch, String, String) {
     let repo = support::scratch_repo(label);
