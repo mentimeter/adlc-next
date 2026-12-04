@@ -3753,6 +3753,9 @@ pub struct StartUpFamily {
     /// Option prefixes, without regard to letter case. A value also counts when one of
     /// its words starts with one of these.
     pub value_options: &'static [&'static str],
+    /// When not empty, a value counts unless every word of it is one of these, without
+    /// regard to letter case.
+    pub safe_values: &'static [&'static str],
 }
 
 /// The words of a Rust flags value that make the compiler or the documentation tool
@@ -3778,11 +3781,58 @@ const RUST_FLAG_OPTIONS: &[&str] = &["-l"];
 /// case. Words are split at white space, at the separator of encoded flags, and at the
 /// quotes, brackets and commas of a TOML list.
 fn value_has_option(value: &str, options: &[&str]) -> bool {
-    let value = value.to_ascii_lowercase();
+    value_words(value).any(|word| options.iter().any(|option| word.starts_with(option)))
+}
+
+/// The words of a value in lower case, split as `value_has_option` splits them.
+fn value_words(value: &str) -> impl Iterator<Item = String> + '_ {
     value
         .split(|c: char| c.is_whitespace() || "\u{1f}\"',[]{}".contains(c))
-        .any(|word| options.iter().any(|option| word.starts_with(option)))
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
 }
+
+/// The pytest options that load no code and name no file: output detail, the first
+/// failure, capture, traceback style, colour and the order of failed tests.
+const PYTEST_SAFE_OPTIONS: &[&str] = &[
+    "-q",
+    "-qq",
+    "--quiet",
+    "-v",
+    "-vv",
+    "-vvv",
+    "--verbose",
+    "-x",
+    "--exitfirst",
+    "-s",
+    "-l",
+    "--showlocals",
+    "--capture=no",
+    "--capture=sys",
+    "--capture=fd",
+    "--capture=tee-sys",
+    "--tb=auto",
+    "--tb=long",
+    "--tb=short",
+    "--tb=line",
+    "--tb=native",
+    "--tb=no",
+    "-ra",
+    "-rf",
+    "-rfe",
+    "-rs",
+    "--no-header",
+    "--no-summary",
+    "--disable-warnings",
+    "--strict-markers",
+    "--color=yes",
+    "--color=no",
+    "--color=auto",
+    "--lf",
+    "--last-failed",
+    "--ff",
+    "--failed-first",
+];
 
 /// Whether a Rust flags value holds a linker or tool option.
 fn rust_flags_count(value: &str) -> bool {
@@ -3792,7 +3842,7 @@ fn rust_flags_count(value: &str) -> bool {
 }
 
 /// The families of start-up variables.
-pub const START_UP_VARIABLES: [StartUpFamily; 8] = [
+pub const START_UP_VARIABLES: [StartUpFamily; 9] = [
     StartUpFamily {
         family: "a dynamic-loader variable",
         names: &["GCONV_PATH"],
@@ -3800,6 +3850,7 @@ pub const START_UP_VARIABLES: [StartUpFamily; 8] = [
         patterns: &[],
         value_words: &[],
         value_options: &[],
+        safe_values: &[],
     },
     StartUpFamily {
         family: "the program search path",
@@ -3808,6 +3859,7 @@ pub const START_UP_VARIABLES: [StartUpFamily; 8] = [
         patterns: &[],
         value_words: &[],
         value_options: &[],
+        safe_values: &[],
     },
     StartUpFamily {
         family: "a shell start-up variable",
@@ -3824,6 +3876,7 @@ pub const START_UP_VARIABLES: [StartUpFamily; 8] = [
         patterns: &[],
         value_words: &[],
         value_options: &[],
+        safe_values: &[],
     },
     StartUpFamily {
         family: "an interpreter or runner option variable",
@@ -3836,7 +3889,6 @@ pub const START_UP_VARIABLES: [StartUpFamily; 8] = [
             "PYTHONSTARTUP",
             "PYTHONHOME",
             "PYTHONUSERBASE",
-            "PYTEST_ADDOPTS",
             "PYTEST_PLUGINS",
             "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
             "PERLLIB",
@@ -3854,6 +3906,7 @@ pub const START_UP_VARIABLES: [StartUpFamily; 8] = [
         patterns: &[],
         value_words: &[],
         value_options: &[],
+        safe_values: &[],
     },
     StartUpFamily {
         family: "a Rust compiler or Cargo tool variable",
@@ -3871,6 +3924,7 @@ pub const START_UP_VARIABLES: [StartUpFamily; 8] = [
         patterns: &[("CARGO_TARGET_", "_RUNNER"), ("CARGO_TARGET_", "_LINKER")],
         value_words: &[],
         value_options: &[],
+        safe_values: &[],
     },
     StartUpFamily {
         family: "a Rust flags variable with a linker or tool option",
@@ -3887,6 +3941,7 @@ pub const START_UP_VARIABLES: [StartUpFamily; 8] = [
         patterns: &[("CARGO_TARGET_", "_RUSTFLAGS")],
         value_words: RUST_FLAG_WORDS,
         value_options: RUST_FLAG_OPTIONS,
+        safe_values: &[],
     },
     StartUpFamily {
         family: "the Go flags variable with a tool-exec option",
@@ -3895,6 +3950,16 @@ pub const START_UP_VARIABLES: [StartUpFamily; 8] = [
         patterns: &[],
         value_words: &["exec", "overlay", "extld"],
         value_options: &[],
+        safe_values: &[],
+    },
+    StartUpFamily {
+        family: "the pytest options variable with an option that is not known to be safe",
+        names: &["PYTEST_ADDOPTS"],
+        prefixes: &[],
+        patterns: &[],
+        value_words: &[],
+        value_options: &[],
+        safe_values: PYTEST_SAFE_OPTIONS,
     },
     StartUpFamily {
         family: "a C or C++ compiler variable",
@@ -3910,6 +3975,7 @@ pub const START_UP_VARIABLES: [StartUpFamily; 8] = [
         patterns: &[],
         value_words: &[],
         value_options: &[],
+        safe_values: &[],
     },
 ];
 
@@ -3940,10 +4006,15 @@ fn start_up_family(name: &str, value: Option<&str>) -> Option<&'static str> {
                         && name.ends_with(suffix)
                 });
             named
-                && ((family.value_words.is_empty() && family.value_options.is_empty())
+                && ((family.value_words.is_empty()
+                    && family.value_options.is_empty()
+                    && family.safe_values.is_empty())
                     || value.as_deref().is_none_or(|value| {
                         family.value_words.iter().any(|word| value.contains(word))
                             || value_has_option(value, family.value_options)
+                            || (!family.safe_values.is_empty()
+                                && !value_words(value)
+                                    .all(|word| family.safe_values.contains(&word.as_str())))
                     }))
         })
         .map(|family| family.family)

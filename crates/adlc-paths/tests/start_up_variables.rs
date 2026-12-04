@@ -132,6 +132,10 @@ fn interpreter_and_runner_option_variables_are_refused() {
 fn pytest_option_and_plugin_variables_are_refused() {
     refused_in_front_of_runners(&[
         ("PYTEST_ADDOPTS", "-psrc.x"),
+        ("PYTEST_ADDOPTS", "-cother.ini"),
+        ("PYTEST_ADDOPTS", "--rootdir=src"),
+        ("PYTEST_ADDOPTS", "--override-ini=addopts=-psrc.x"),
+        ("PYTEST_ADDOPTS", "--junitxml=tests/out.xml"),
         ("PYTEST_PLUGINS", "src.x"),
         ("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1"),
     ]);
@@ -234,6 +238,8 @@ fn the_reader_names_other_spellings() {
             "CC_x86_64-unknown-linux-gnu",
         ),
         ("RUSTFLAGS='-L src' cargo test", "RUSTFLAGS"),
+        ("PYTEST_ADDOPTS=\"$O\" pytest", "PYTEST_ADDOPTS"),
+        ("PYTEST_ADDOPTS='-q -p src.x' pytest", "PYTEST_ADDOPTS"),
         ("x=$(cargo --config net.offline=true test)", "--config"),
     ] {
         assert_eq!(
@@ -362,6 +368,9 @@ fn near_misses_keep_their_rules() {
             "CARGO_TERM_COLOR=never cargo test",
             "GOFLAGS=-mod=vendor go test ./...",
             "PY_COLORS=0 pytest",
+            "PYTEST_ADDOPTS=-q pytest",
+            "PYTEST_ADDOPTS='-q --capture=no' pytest",
+            "PYTEST_ADDOPTS='-x --tb=short -rA' pytest",
             "npm_config_loglevel=silent npm test",
         ] {
             assert_eq!(
