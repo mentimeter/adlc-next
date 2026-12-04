@@ -3082,9 +3082,8 @@ mod unproven_tests {
 
     #[test]
     fn a_removed_or_rewritten_run_file_does_not_hide_the_checked_record() {
-        let dir = std::env::temp_dir().join(format!("adlc-unproven-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let run_dir = dir.as_path();
+        let dir = adlc_conformance::fixture::Scratch::temp("unproven-in-memory");
+        let run_dir: &Path = &dir;
         let tree = "a".repeat(40);
         let bytes = record("build", &tree, "tests/a.test.js");
         // The check of this process kept the record, and a leftover process removed the file.
@@ -3118,6 +3117,5 @@ mod unproven_tests {
             statement_unproven(run_dir, "build", &tree).unwrap(),
             Some(bytes)
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
