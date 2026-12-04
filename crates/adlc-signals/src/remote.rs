@@ -82,6 +82,10 @@ pub struct Decision {
     pub plan: Option<String>,
     /// The approved checks digest, for an approval only.
     pub checks: Option<String>,
+    /// The gated signals that the approval covers, for an approval only: ids of
+    /// [`APPROVAL_RECORDED`](crate::steps::APPROVAL_RECORDED), each once. An approval
+    /// without this key covers no gated signal.
+    pub signals: Option<Vec<String>>,
     /// The certified commit that the round starts from, for a reopen only.
     pub commit: Option<String>,
     /// The number of the feedback round that the reopen opens, for a reopen only.
@@ -146,6 +150,8 @@ pub enum Refused {
     Plan,
     /// The checks changed after the decision was signed.
     Checks,
+    /// The approval covers a gated signal that the decision does not list.
+    Signals,
     /// The run's certified commit is not the commit that the reopen names.
     Commit,
     /// The run is not at the feedback round that the reopen names.
@@ -179,6 +185,7 @@ impl Refused {
             Self::Question => "remote-question",
             Self::Plan => "remote-plan",
             Self::Checks => "remote-checks",
+            Self::Signals => "remote-signals",
             Self::Commit => "remote-commit",
             Self::Round => "remote-round",
             Self::Item => "remote-item",
@@ -387,6 +394,7 @@ impl Decision {
                     | "question"
                     | "plan"
                     | "checks"
+                    | "signals"
                     | "commit"
                     | "round"
                     | "items"
@@ -431,6 +439,28 @@ impl Decision {
         let plan = digest("plan")?;
         let checks = digest("checks")?;
         let binary = digest("binary")?;
+        let signals = match value.get("signals") {
+            None => None,
+            Some(list) => {
+                let list = list
+                    .as_array()
+                    .ok_or_else(|| invalid("signals is not a list of gated signal ids"))?;
+                let mut ids: Vec<String> = Vec::with_capacity(list.len());
+                for item in list {
+                    let id = item.as_str().filter(|id| gated_signal(id)).ok_or_else(|| {
+                        invalid("signals holds a value that is not a gated signal id")
+                    })?;
+                    if ids.iter().any(|seen| seen == id) {
+                        return Err(invalid("signals names a signal twice"));
+                    }
+                    ids.push(id.to_string());
+                }
+                Some(ids)
+            }
+        };
+        if signals.is_some() && action != Action::Approve {
+            return Err(invalid("decision that is not an approval names signals"));
+        }
         let tag = match value.get("tag") {
             None => None,
             Some(tag) => Some(
@@ -640,6 +670,7 @@ impl Decision {
             question: question.into(),
             plan,
             checks,
+            signals,
             commit,
             round,
             items,
@@ -670,6 +701,9 @@ impl Decision {
         if let (Some(plan), Some(checks)) = (&self.plan, &self.checks) {
             fields.push(("plan", quote(plan)));
             fields.push(("checks", quote(checks)));
+            if let Some(signals) = &self.signals {
+                fields.push(("signals", Value::from(signals.clone()).to_string()));
+            }
         }
         if let (Some(commit), Some(round), Some(items)) = (&self.commit, self.round, &self.items) {
             fields.push(("commit", quote(commit)));
@@ -702,6 +736,26 @@ impl Decision {
     }
 }
 
+/// Whether `id` names a gated signal: one that a plan approval covers only when it
+/// records it (contract §5 and §9.3).
+pub fn gated_signal(id: &str) -> bool {
+    crate::steps::APPROVAL_RECORDED
+        .iter()
+        .any(|signal| signal.as_str() == id)
+}
+
+/// The gated signals among `ids`, sorted, each once.
+pub fn gated_signals<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut gated: Vec<String> = ids
+        .into_iter()
+        .filter(|id| gated_signal(id))
+        .map(str::to_string)
+        .collect();
+    gated.sort();
+    gated.dedup();
+    gated
+}
+
 fn repository(text: &str) -> bool {
     let part = |part: &str| {
         !part.is_empty()
@@ -726,6 +780,9 @@ pub struct Expected<'a> {
     /// The current plan and checks digests, for an approval.
     pub plan: Option<&'a str>,
     pub checks: Option<&'a str>,
+    /// The signal ids that the approval records, for an approval. Each gated one must be
+    /// in the decision's `signals`.
+    pub signals: Option<&'a [String]>,
     /// The run's certified commit, for a reopen.
     pub commit: Option<&'a str>,
     /// The feedback round that a reopen would open now, for a reopen.
@@ -790,7 +847,10 @@ impl Decision {
         let Some(repository) = expected.repository else {
             return Err((
                 Refused::Repository,
-                "The repository of this run is unknown, so no remote decision holds. Set origin to the GitHub repository.".into(),
+                format!(
+                    "The repository of this run is unknown, so no remote decision holds. {}",
+                    crate::grants::NAME_THE_REPOSITORY
+                ),
             ));
         };
         if !self.repository.eq_ignore_ascii_case(repository) {
@@ -920,6 +980,26 @@ impl Decision {
                 Refused::Checks,
                 "The Appendix checks changed after the decision was signed. Read the current plan and sign a new approval.".into(),
             ));
+        }
+        // An approval covers a gated signal only when the owner signed it. A decision
+        // without `signals` covers none.
+        if self.action == Action::Approve
+            && let Some(recorded) = expected.signals
+        {
+            let signed = self.signals.as_deref().unwrap_or_default();
+            let missing: Vec<String> = gated_signals(recorded.iter().map(String::as_str))
+                .into_iter()
+                .filter(|id| !signed.contains(id))
+                .collect();
+            if !missing.is_empty() {
+                return Err((
+                    Refused::Signals,
+                    format!(
+                        "The approval would cover the gated signals {}, which the decision does not list. Ask the agent to call done and push the run branch, then read the current plan and sign a new approval.",
+                        missing.join(", ")
+                    ),
+                ));
+            }
         }
         if let Some(listed) = expected.items {
             let picked = self.items.as_deref().unwrap_or_default();
@@ -1060,6 +1140,59 @@ mod tests {
         assert!(Decision::parse(stop.to_string().as_bytes()).is_ok());
     }
 
+    #[test]
+    fn an_approval_signs_its_gated_signals_and_covers_no_other() {
+        let mut value = approval();
+        value["signals"] = json!(["trust-root-change"]);
+        let decision = Decision::parse(value.to_string().as_bytes()).unwrap();
+        let text = String::from_utf8(decision.to_bytes()).unwrap();
+        let at: Vec<_> = [
+            "\"checks\"",
+            "\"signals\":[\"trust-root-change\"]",
+            "\"nonce\"",
+        ]
+        .iter()
+        .map(|key| text.find(key).unwrap())
+        .collect();
+        assert!(at.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
+        assert_eq!(Decision::parse(text.as_bytes()).unwrap(), decision);
+        let checks = format!("sha256:{}", "b".repeat(64));
+        let plan = plan();
+        let bind = |decision: &Decision, recorded: &[&str]| {
+            let recorded: Vec<String> = recorded.iter().map(|id| id.to_string()).collect();
+            decision
+                .binds(&Expected {
+                    repository: Some("acme/app"),
+                    run: RUN,
+                    action: Action::Approve,
+                    question: Some("approval-aaaaaaaaaaaa"),
+                    plan: Some(&plan),
+                    checks: Some(&checks),
+                    signals: Some(&recorded),
+                    commit: None,
+                    round: None,
+                    items: None,
+                    generation: None,
+                    answers: None,
+                    options: None,
+                    at: "2026-12-01T12:00:00Z",
+                })
+                .map_err(|(why, _)| why)
+        };
+        assert_eq!(
+            bind(&decision, &["behavior-change", "trust-root-change"]),
+            Ok(())
+        );
+        assert_eq!(
+            bind(&decision, &["trust-root-change", "gate-policy-change"]),
+            Err(Refused::Signals)
+        );
+        // An approval signed before the key existed covers no gated signal.
+        let old = Decision::parse(approval().to_string().as_bytes()).unwrap();
+        assert_eq!(bind(&old, &["behavior-change"]), Ok(()));
+        assert_eq!(bind(&old, &["sensitive-code"]), Err(Refused::Signals));
+    }
+
     fn reopen() -> Value {
         json!({"schema":DECISION_SCHEMA,"repository":"acme/app","run":RUN,"action":"reopen",
             "question":"reopen-0123456789ab","commit":format!("0123456789ab{}", "c".repeat(28)),
@@ -1098,6 +1231,7 @@ mod tests {
             question: None,
             plan: None,
             checks: None,
+            signals: None,
             commit: None,
             round: None,
             items: None,
@@ -1207,6 +1341,7 @@ mod tests {
             question: Some("handover-plan"),
             plan: None,
             checks: None,
+            signals: None,
             commit: None,
             round: None,
             items: None,
@@ -1274,6 +1409,19 @@ mod tests {
         stop["action"] = json!("stop");
         stop["question"] = json!("stop");
         assert!(Decision::parse(stop.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn an_unknown_repository_names_where_each_reader_takes_it_from() {
+        let decision = Decision::parse(answer().to_string().as_bytes()).unwrap();
+        let offered = options();
+        let mut expected = expected_answer(Some("0123456789ab"), Some(&offered));
+        expected.repository = None;
+        let (code, reason) = decision.binds(&expected).unwrap_err();
+        assert_eq!(code, Refused::Repository);
+        for needle in ["set origin", "--repo", "GITHUB_REPOSITORY"] {
+            assert!(reason.contains(needle), "{reason}");
+        }
     }
 
     #[test]

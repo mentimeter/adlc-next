@@ -40,8 +40,12 @@ pub enum Source<'a> {
     Remote {
         /// The decision's id.
         id: &'a str,
+        /// The plan digest that the owner signed.
+        plan: &'a str,
         /// The checks digest that the owner signed.
         checks: &'a str,
+        /// The gated signals that the owner signed. A decision without them covers none.
+        signals: &'a [String],
         /// The `remote-decision` record: the decision file and its signature.
         record: &'a [u8],
     },
@@ -641,6 +645,7 @@ fn approve_person(
     let _lock = lock_for_approval(&dir)?;
     let mut st = state::load(&repo.common_dir, run)?;
     let current = recheck_open(repo, &st, &id, &digest, source)?;
+    check_remote_plan(source, &current)?;
     crate::test_command::require_clean_for_approval(repo, &st)?;
     if crate::test_command::answered(&st) && prompt_notices(repo, &st)? != notices {
         return Err(prompt_mismatch());
@@ -652,7 +657,13 @@ fn approve_person(
     // `build` reads the Appendix checks at this commit (contract §4).
     let plan_commit = crate::statements::head(repo)?;
     let mut statement = planning::approval_statement(&repo.top, run, &covered)?;
-    if let Source::Remote { checks, record, .. } = source {
+    if let Source::Remote {
+        checks,
+        signals,
+        record,
+        ..
+    } = source
+    {
         // The owner signed the checks too: a changed Appendix voids the decision.
         let current = statement
             .predicate
@@ -665,6 +676,23 @@ fn approve_person(
                 "remote-checks",
                 "The Appendix checks changed after the owner signed the remote approval, so nothing was signed.",
                 "Ask the owner to read the current plan and sign a new approval with adlc-next approve --remote.",
+            ));
+        }
+        // The owner signed the gated signals too: the approval covers no other.
+        let missing: Vec<String> = adlc_signals::remote::gated_signals(
+            statement.predicate.signals.iter().map(String::as_str),
+        )
+        .into_iter()
+        .filter(|id| !signals.contains(id))
+        .collect();
+        if !missing.is_empty() {
+            return Err(Refusal::new(
+                "remote-signals",
+                format!(
+                    "The approval would cover the gated signals {}, which the owner's remote approval does not list, so nothing was signed.",
+                    missing.join(", ")
+                ),
+                "Call done so the plan's ticket records the run's signals, push the run branch, then ask the owner to sign a new approval with adlc-next approve --remote.",
             ));
         }
         statement
@@ -827,6 +855,19 @@ fn check_relay(
         ));
     }
     Ok(())
+}
+
+/// A remote approval signs only the plan that the owner signed. The caller holds the run
+/// lock, so the plan cannot change after this check.
+fn check_remote_plan(source: Source<'_>, current: &Covered) -> Result<(), Refusal> {
+    match source {
+        Source::Remote { plan, .. } if current.hash() != plan => Err(Refusal::new(
+            "remote-plan",
+            "The plan changed after the owner signed the remote approval, so nothing was signed.",
+            "Ask the owner to read the current plan and sign a new approval with adlc-next approve --remote.",
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn recheck_open(
@@ -1948,6 +1989,25 @@ mod express_tests {
             forwarded: &forwarded,
         };
         assert!(confirm.recheck(&st, &current).is_err());
+    }
+
+    #[test]
+    fn a_remote_approval_signs_only_the_plan_that_the_owner_signed() {
+        let (_scratch, repo, st, _) = fixture(|_, _| {});
+        let covered = planning::covered_plan(&repo.top, &st.run).unwrap();
+        let signed = covered.hash();
+        let other = format!("sha256:{}", "0".repeat(64));
+        let remote = |plan| Source::Remote {
+            id: "remote-000000000000",
+            plan,
+            checks: "",
+            signals: &[],
+            record: b"",
+        };
+        assert!(check_remote_plan(remote(&signed), &covered).is_ok());
+        let error = check_remote_plan(remote(&other), &covered).unwrap_err();
+        assert_eq!(error.code, "remote-plan");
+        assert!(check_remote_plan(Source::Terminal, &covered).is_ok());
     }
 
     #[test]

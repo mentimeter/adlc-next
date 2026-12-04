@@ -462,6 +462,19 @@ pub(crate) fn check(
         .iter()
         .map(|statement| (statement.predicate.step.as_str(), statement))
         .collect();
+    // A feedback round reopens the run. An earlier certificate does not cover it:
+    // until the round's own certificate exists, the check fails (§10).
+    if let Some(round) = statements
+        .iter()
+        .rposition(|statement| statement.predicate.step == adlc_evidence::FEEDBACK_ROUND_STEP)
+        && !statements[round + 1..]
+            .iter()
+            .any(|statement| statement.predicate.step == "certificate")
+    {
+        findings.push(
+            "The last feedback round has no certificate; finish the round's steps so the run publishes its certificate.".into(),
+        );
+    }
     let change_context = adlc_evidence::Change { base, run: id };
     // The tree in which the latest passing mutation re-froze the tests it grew.
     let mutation_tree = latest
@@ -1107,6 +1120,9 @@ fn remote_approvals(
             question: Some(question.as_deref().unwrap_or("(invalid plan digest)")),
             plan: Some(evidence.plan),
             checks: Some(checks),
+            // The gated signals that the statement records must be signed in the decision.
+            // A decision without `signals` covers none.
+            signals: Some(&statement.predicate.signals),
             commit: None,
             round: None,
             items: None,
@@ -1244,6 +1260,7 @@ fn remote_reopens(
             question: Some(question.as_deref().unwrap_or("(no certificate)")),
             plan: None,
             checks: None,
+            signals: None,
             commit: Some(&certified),
             round: Some(round),
             items: Some(&items),

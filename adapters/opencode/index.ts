@@ -1,4 +1,4 @@
-import { observe, sessionTitles, undoReports } from "./undo.mjs";
+import { observe, sessionTitles, undoReports } from "./undo.mjs"; const RENDER=/^(?:[a-z0-9_-]+_)?openchamber_render$/i;
 import { spawn } from "node:child_process"; import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs"; import { createHash } from
   "node:crypto"; import {dirname,isAbsolute,join,resolve} from "node:path"; import {createInterface} from "node:readline"; export default { id: "adlc-next",
   async setup(ctx) { const install = "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. It retries on a later call.";
@@ -63,13 +63,12 @@ const chat = input => new Promise(resolve => { let out = "", p; try { p = spawn(
   p.stdin.end(JSON.stringify(input)); p.on("close", () => { clearTimeout(t); try { resolve(JSON.parse(out)); } catch { resolve(null); } }); });
   await ctx.tool.hook("execute.after", async e => { const dispatch=calls.get(callID(e))?.dispatch; finish(e); const {result,sessionID}=e, child=e.tool ===
   "subagent" && (result?.output?.sessionID ?? result?.metadata?.sessionID); if(dispatch && typeof child === "string" && child) void
-  report(child,sessionID,dispatch,[]).catch(()=>{}); if(e.status !== "completed" || !result || (e.tool !== "question" &&
-  !e.tool.toLowerCase().endsWith("openchamber_render"))) return; const r=await chat({...result.output,
-  ...result,session:sessionID,tool:e.tool,input:e.input,nonces:[...nonces]}); if(r?.text) result.content=[...(e.tool==="question" ? [] : result.content ?? []),
-  {type:"text",text:r.text}]; }); const titleWriter=sessionTitles(ctx,abort.signal), applyTitle=titleWriter.apply, undo=undoReports(ctx,ask,titleWriter); const
-  capabilities = { toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true, questions: true, notifications: false, commandExpansion: true,
-  approvalPrompt: true, confirmPrompt: true, approvalPage: false, usage: true, judgeDispatch: ctx.options?.judgeDispatch !== false }; const
-  s=()=>({type:"string"}); await ctx.tool.transform(e=>e.add({name:"adlc_next",
+  report(child,sessionID,dispatch,[]).catch(()=>{}); if(e.status !== "completed" || !result || (e.tool !== "question" && !RENDER.test(e.tool))) return; const
+  r=await chat({...result.output, ...result,session:sessionID,tool:e.tool,input:e.input,nonces:[...nonces]}); if(r?.text)
+  result.content=[...(e.tool==="question" ? [] : result.content ?? []), {type:"text",text:r.text}]; }); const titleWriter=sessionTitles(ctx,abort.signal),
+  applyTitle=titleWriter.apply, undo=undoReports(ctx,ask,titleWriter); const capabilities = { toolHook: true, subagents: true, modelPerDispatch: true,
+  turnEnded: true, questions: true, notifications: false, commandExpansion: true, approvalPrompt: true, confirmPrompt: true, approvalPage: false, usage: true,
+  judgeDispatch: ctx.options?.judgeDispatch !== false }; const s=()=>({type:"string"}); await ctx.tool.transform(e=>e.add({name:"adlc_next",
   options:{codemode:false},description:"Use only for owner /adlc-next requests or runs already open in this session. "+
   "Follow the core's step packet. Relay owner questions/refusals verbatim; fix agent ones privately.",input:{type:"object",properties:{action:{...s(),enum:[
   "start","next","done","answer","approve","status","why","rebase","confirm"]},request:s(),run:s(),step:s(),question:s(),text:s(),reply:s(),
@@ -84,7 +83,7 @@ const chat = input => new Promise(resolve => { let out = "", p; try { p = spawn(
   args.harness={modelProvider:providerID,modelNaming:"provider-prefix",agents:["general"],defaultAgent:"general"};let timer;try{const base=(await Promise.race([
   ctx.provider?.get({providerID}),new Promise(resolve=>{timer=setTimeout(resolve,2000)})]))?.settings?.baseURL;if(typeof base==="string"){const u=new URL(base);
   args.harness.modelBaseURL=u.origin+u.pathname}}catch{}finally{clearTimeout(timer)}}if(action==="start")args.capabilities={...capabilities,approvalPage:(await
-  ctx.tool.list().catch(()=>[])).some(t=>/openchamber_render$/i.test(t.id))};const settle=r=>{if((action==="start"||resume)&&r.ok===true){startedRun=r.run;
+  ctx.tool.list().catch(()=>[])).some(t=>RENDER.test(t.id))};const settle=r=>{if((action==="start"||resume)&&r.ok===true){startedRun=r.run;
   undo.started(sessionID,resume?{startMessage:true}:captured,r.run)}else if(r.refusal?.code==="judge-dispatch")undo.judging(sessionID,captured);
   if(action==="start"&&(r.ok===true||r.refusal?.code==="run-open")&&requests.get(sessionID)?.id===req?.id)requests.delete(sessionID)}; const r=await
   ask(sessionID,action,{...args,...captured},undefined,settle);if(typeof r.forward==="string"){nonces.push(r.forward); if(nonces.length>64)nonces.shift()}delete

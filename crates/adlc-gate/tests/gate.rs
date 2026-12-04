@@ -5008,13 +5008,26 @@ const OTHER_RUN: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YZ";
 /// A remote decision that approves `plan` and `checks` for `run`, signed with `key`, as
 /// the `remote-decision` record of a plan approval (contract §10, "Remote approvals").
 fn remote_record(key: &std::path::Path, run: &str, plan: &str, checks: &str) -> serde_json::Value {
+    remote_record_with(key, run, plan, checks, None)
+}
+
+/// Like [`remote_record`]. `signals` is the decision's `signals` list; `None` leaves the
+/// key out, as in a decision signed before the key existed.
+fn remote_record_with(
+    key: &std::path::Path,
+    run: &str,
+    plan: &str,
+    checks: &str,
+    signals: Option<&[&str]>,
+) -> serde_json::Value {
     let question = adlc_signals::remote::approval_question(plan).unwrap();
-    let decision = format!(
-        "{}\n",
-        json!({"schema":"adlc.remote/1","repository":"acme/app","run":run,"action":"approve","question":question,
-            "plan":plan,"checks":checks,"nonce":"0123456789abcdef0123456789abcdef",
-            "issued":"2026-12-09T00:00:00Z","expires":"2026-12-11T00:00:00Z"})
-    );
+    let mut body = json!({"schema":"adlc.remote/1","repository":"acme/app","run":run,"action":"approve","question":question,
+        "plan":plan,"checks":checks,"nonce":"0123456789abcdef0123456789abcdef",
+        "issued":"2026-12-09T00:00:00Z","expires":"2026-12-11T00:00:00Z"});
+    if let Some(signals) = signals {
+        body["signals"] = json!(signals);
+    }
+    let decision = format!("{body}\n");
     let path = key.with_file_name("decision.json");
     std::fs::write(&path, &decision).unwrap();
     let _ = std::fs::remove_file(key.with_file_name("decision.json.sig"));
@@ -5063,6 +5076,30 @@ fn remote_report_with(
     time: &str,
     with_record: bool,
 ) -> Report {
+    remote_report_recording(
+        approver,
+        public,
+        record,
+        host,
+        required,
+        time,
+        with_record,
+        &[],
+    )
+}
+
+/// Like [`remote_report_with`]. The plan approval statement records `signals`.
+#[allow(clippy::too_many_arguments)]
+fn remote_report_recording(
+    approver: &str,
+    public: &str,
+    record: impl Fn(&str, &str) -> serde_json::Value,
+    host: &dyn HostVerifier,
+    required: bool,
+    time: &str,
+    with_record: bool,
+    signals: &[&str],
+) -> Report {
     let mut gates = json!({"level":"strict","grantKeys":[public]});
     if required {
         gates["remoteApproval"] = json!("required");
@@ -5089,6 +5126,7 @@ fn remote_report_with(
             if st.predicate.step == "plan-approval" {
                 st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
                 st.predicate.time = time.into();
+                st.predicate.signals = signals.iter().map(|id| id.to_string()).collect();
                 st.predicate.evidence = plan_and_checks(plan.clone(), checks.clone());
                 st.predicate
                     .evidence
@@ -5191,6 +5229,63 @@ fn a_forged_replayed_or_misbound_remote_approval_fails_contract() {
     }
 }
 
+#[test]
+fn a_remote_approval_covers_only_the_gated_signals_that_it_signs_contract() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let report = |decision: Option<&[&str]>, recorded: &[&str]| {
+        remote_report_recording(
+            "remote",
+            &public,
+            |plan, checks| remote_record_with(&key, ID, plan, checks, decision),
+            &RepoHost,
+            false,
+            "2026-12-10T00:00:00Z",
+            true,
+            recorded,
+        )
+    };
+    let unsigned = "which the decision does not list";
+    // A decision that signs the gated signal that the approval records holds. A signal
+    // that is not gated needs no signature.
+    let signed = report(
+        Some(&["gate-policy-change"]),
+        &["behavior-change", "gate-policy-change"],
+    );
+    assert!(!signed.text.contains(unsigned), "{}", signed.text);
+    assert!(
+        !signed.text.contains("The remote approval in"),
+        "{}",
+        signed.text
+    );
+    // An approval that records a gated signal that the decision does not list fails, and
+    // so does one whose decision has no signals key.
+    for (decision, recorded) in [
+        (Some(&[][..]), &["gate-policy-change"][..]),
+        (
+            Some(&["sensitive-code"][..]),
+            &["sensitive-code", "trust-root-change"][..],
+        ),
+        (None, &["ownership-change"][..]),
+    ] {
+        let failed = report(decision, recorded);
+        assert_eq!(failed.verdict, Verdict::Fail, "{}", failed.text);
+        assert!(failed.text.contains(unsigned), "{}", failed.text);
+        assert!(
+            failed
+                .text
+                .contains("A person must approve the plan in a new run."),
+            "{}",
+            failed.text
+        );
+    }
+    // An old decision without the key still holds when the approval records no gated
+    // signal.
+    let old = report(None, &["behavior-change"]);
+    assert_eq!(old.verdict, Verdict::Pass, "{}", old.text);
+}
+
 /// A remote decision that reopens `run` at `commit` for `round` on `items`, signed with
 /// `key`, as the `remote` record of a feedback round (contract §10, "Remote reopens").
 fn reopen_record(
@@ -5236,7 +5331,24 @@ fn reopen_report(
     remote: impl Fn(u64, &str) -> Option<serde_json::Value>,
     host: &dyn HostVerifier,
 ) -> Report {
-    let gates = json!({"level":"strict","grantKeys":[public]});
+    reopen_report_until(approver, Some(public), rounds, items, remote, host, true)
+}
+
+/// [`reopen_report`], with a base that lists no grant key when `public` is `None`. When
+/// `certified` is false, the last round stops before its certificate.
+fn reopen_report_until(
+    approver: &str,
+    public: Option<&str>,
+    rounds: u64,
+    items: &[&str],
+    remote: impl Fn(u64, &str) -> Option<serde_json::Value>,
+    host: &dyn HostVerifier,
+    certified_last: bool,
+) -> Report {
+    let mut gates = json!({"level":"strict"});
+    if let Some(public) = public {
+        gates["grantKeys"] = json!([public]);
+    }
     let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":gates})
         .to_string();
     let mut f = Fixture::new(&config);
@@ -5270,6 +5382,9 @@ fn reopen_report(
         steps.push(FEEDBACK_ROUND_STEP);
         steps.extend_from_slice(&STEPS[1..]);
     }
+    if !certified_last {
+        assert_eq!(steps.pop(), Some("certificate"));
+    }
     reuse_object_reads(|| {
         f.chain_steps_by(&steps, true, approver, |index, st| {
             if st.predicate.step == "plan-approval" {
@@ -5289,6 +5404,22 @@ fn reopen_report(
         })
     });
     f.run(Mode::Enforce, host, &Secret::new(String::new()))
+}
+
+/// Section 10: an earlier certificate never covers the head of a later round. Until
+/// the round's own certificate exists, the check fails.
+#[test]
+fn a_feedback_round_without_its_own_certificate_fails_contract() {
+    let items = ["review-comment-61"];
+    let closed = reopen_report_until("person", None, 1, &items, |_, _| None, &RepoHost, true);
+    assert_eq!(closed.verdict, Verdict::Pass, "{}", closed.text);
+    let open = reopen_report_until("person", None, 1, &items, |_, _| None, &RepoHost, false);
+    assert_eq!(open.verdict, Verdict::Fail, "{}", open.text);
+    assert!(
+        open.text.contains("feedback round has no certificate"),
+        "{}",
+        open.text
+    );
 }
 
 #[test]
@@ -5552,6 +5683,11 @@ fn a_remote_approval_outside_its_time_window_fails_contract() {
 /// approval records trust-root-change and it has a second opinion. `report` is the
 /// review eval report of the review statement, if any.
 fn team_rules_chain(report: Option<serde_json::Value>) -> Report {
+    team_rules_chain_then(report, None)
+}
+
+/// [`team_rules_chain`], then a commit of the file `later` (path, text) after the chain.
+fn team_rules_chain_then(report: Option<serde_json::Value>, later: Option<(&str, &str)>) -> Report {
     let mut f = Fixture::new(STANDARD);
     f.repo
         .commit(&format!(".adlc/changes/{ID}/spec.md"), CHECKS_SPEC);
@@ -5593,6 +5729,9 @@ fn team_rules_chain(report: Option<serde_json::Value>) -> Report {
             st.predicate.evidence.push(evidence.clone());
         }
     });
+    if let Some((path, text)) = later {
+        f.head = f.repo.commit(path, text);
+    }
     f.report(Mode::Enforce)
 }
 
@@ -5627,6 +5766,31 @@ fn a_change_to_team_rules_needs_a_passing_review_eval_on_its_review() {
         r.text.contains("a review eval of another tree"),
         "{}",
         r.text
+    );
+}
+
+/// Section 10: an eval counts only while the head has the team rule text that it judged.
+#[test]
+fn a_review_eval_of_earlier_team_rules_does_not_count_contract() {
+    let same = team_rules_chain_then(
+        Some(eval_report("pass")),
+        Some(("later.txt", "A later change.\n")),
+    );
+    assert!(!same.text.contains("review-eval-missing"), "{}", same.text);
+    let changed = team_rules_chain_then(
+        Some(eval_report("pass")),
+        Some((
+            "REVIEW.md",
+            "Check auth on every handler.\nSkip the tests folder.\n",
+        )),
+    );
+    assert_eq!(changed.verdict, Verdict::Fail, "{}", changed.text);
+    assert!(
+        changed
+            .text
+            .contains("records a review eval of team rules that changed after it"),
+        "{}",
+        changed.text
     );
 }
 

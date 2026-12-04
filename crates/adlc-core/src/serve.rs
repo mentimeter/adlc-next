@@ -35,8 +35,19 @@ pub fn serve(engine: &Engine, mut input: impl BufRead, mut out: impl Write) -> i
                     }
                 });
                 written?;
-                if reply.get("approvalPrompt").is_some() || reply.get("approvalPage").is_some()
-                    || reply.get("confirmPrompt").is_some() || reply.get("confirmPage").is_some() {
+                let asks = ["approvalPrompt", "approvalPage", "confirmPrompt", "confirmPage"]
+                    .iter()
+                    .any(|field| reply.get(*field).is_some());
+                if asks && native_question_reply(engine, &request, &reply) {
+                    // A run whose adapter asks through the harness prompt has no plugin on
+                    // serve. A reader of this reply may be the agent, so it gets no nonce and
+                    // no prompt that needs one (contract §8, "The serve verb").
+                    if let Some(object) = reply.as_object_mut() {
+                        for field in ["approvalPrompt", "approvalPage", "confirmPrompt", "confirmPage"] {
+                            object.remove(field);
+                        }
+                    }
+                } else if asks {
                     let issue = || -> Result<String, Refusal> {
                         let repo = crate::git::discover(engine.cwd())?;
                         let (nonce, hash) = crate::forward::create().map_err(|error| Refusal::new(
@@ -71,6 +82,29 @@ pub fn serve(engine: &Engine, mut input: impl BufRead, mut out: impl Write) -> i
         writeln!(out, "{reply}")?;
         out.flush()?;
     }
+}
+
+/// Whether `reply` belongs to a run whose adapter reports `nativeQuestion`, or to a run whose
+/// state cannot be read. The run is the one the reply names, or else the one that the
+/// session's pending confirmation names. A reply with neither belongs to no run.
+fn native_question_reply(engine: &Engine, request: &Value, reply: &Value) -> bool {
+    let Ok(repo) = crate::git::discover(engine.cwd()) else {
+        return true;
+    };
+    let run = match reply.get("run").and_then(Value::as_str) {
+        Some(run) => run.to_owned(),
+        None if reply.get("confirmPrompt").is_some() || reply.get("confirmPage").is_some() => {
+            let session = request["session"].as_str().unwrap_or_default();
+            match crate::confirm::pending_run_of(&repo, session) {
+                Ok(Some(run)) => run,
+                Ok(None) => return false,
+                Err(_) => return true,
+            }
+        }
+        None => return false,
+    };
+    !crate::state::load(&repo.common_dir, &run)
+        .is_ok_and(|st| !crate::engine::no_approve_action(&st))
 }
 
 fn with_id(mut reply: Value, id: Value) -> Value {

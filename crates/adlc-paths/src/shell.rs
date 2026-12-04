@@ -735,6 +735,7 @@ pub(crate) enum SigningDenial {
     Update,
     Completion,
     McpServer,
+    ServeVerb,
     HookCommand,
     HookCopy,
     UnreadProgram,
@@ -865,6 +866,32 @@ fn mcp_markers(text: &str) -> bool {
         mcp |= word == "mcp";
     }
     program && mcp
+}
+
+/// Inline code that names the `adlc-next` program and the word `serve`.
+fn serve_markers(text: &str) -> bool {
+    let joined: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '+'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let mut program = false;
+    let mut serve = false;
+    for word in
+        joined.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/' | '\\'))
+    {
+        program |= matches!(
+            word.trim_end_matches('.'),
+            "adlc-next"
+                | "adlc-next.exe"
+                | "adlc-next.cmd"
+                | "adlc-next.bat"
+                | "adlc-next.com"
+                | "adlc-next.ps1"
+        );
+        serve |= word == "serve";
+    }
+    program && serve
 }
 
 /// Inline code that names the `adlc-next` program and the word `hook`.
@@ -1913,6 +1940,7 @@ fn heredoc_data_commands(command: &str) -> Option<Vec<Command>> {
         || update_markers(&view)
         || hook_markers(&view)
         || mcp_markers(&view)
+        || serve_markers(&view)
         || stop_markers(&view)
         || reply_markers(&view)
         || bodies
@@ -2510,6 +2538,8 @@ struct SigningRead {
     update: bool,
     completion: bool,
     mcp: bool,
+    /// `adlc-next serve`, the request interface of harness plugins.
+    serve: bool,
     hook: bool,
     /// A script or a renamed program is given a Claude Code hook event, as the adapter's hook is.
     hook_copy: bool,
@@ -2565,6 +2595,8 @@ fn signing_denial_as(command: &str, shell: bool) -> Option<SigningDenial> {
             SigningDenial::Completion
         } else if state.mcp {
             SigningDenial::McpServer
+        } else if state.serve {
+            SigningDenial::ServeVerb
         } else if state.hook {
             SigningDenial::HookCommand
         } else if state.parse_error {
@@ -2638,7 +2670,8 @@ fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
             markers: signing_markers(command)
                 || dashboard_markers(command)
                 || update_markers(command)
-                || state.shell && (hook_markers(command) || mcp_markers(command)),
+                || state.shell
+                    && (hook_markers(command) || mcp_markers(command) || serve_markers(command)),
             writes: signing_writes(&commands),
             values: literal_program_values(&commands),
         };
@@ -2721,7 +2754,13 @@ fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
         state.hook_copy |= inner.hook_copy;
         state.hook |= inner.hook;
         state.mcp |= inner.mcp;
-        inner.too_deep || inner.unread_program || inner.hook_copy || inner.hook || inner.mcp
+        state.serve |= inner.serve;
+        inner.too_deep
+            || inner.unread_program
+            || inner.hook_copy
+            || inner.hook
+            || inner.mcp
+            || inner.serve
     }
     fn program(
         mut words: &[Word],
@@ -3028,6 +3067,13 @@ fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
                 // name any session, so the verb is not an agent verb (contract §8).
                 if verb.first().is_some_and(|word| word.text == "mcp") {
                     state.mcp = true;
+                    return true;
+                }
+                // A harness plugin starts the request interface. From a tool call, its
+                // requests could name any session and reach owner ops, and its replies
+                // carry the forward nonce that the agent must never see (contract §8).
+                if verb.first().is_some_and(|word| word.text == "serve") {
+                    state.serve = true;
                     return true;
                 }
                 // Claude Code runs the hooks. The `post-tool-use` hook submits the person's
@@ -3542,9 +3588,11 @@ fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
         state.completion |= completion;
         let mcp = mcp_markers(&code);
         state.mcp |= mcp;
+        let serve = serve_markers(&code);
+        state.serve |= serve;
         let hook = hook_markers(&code);
         state.hook |= hook;
-        stop || update || completion || mcp || hook || signing_markers(&word.text)
+        stop || update || completion || mcp || serve || hook || signing_markers(&word.text)
     }
     let mut state = SigningRead {
         shell,
