@@ -123,6 +123,18 @@
     },
     { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
   ],
+  "versionChecks": [
+    {
+      "program": "rustfmt",
+      "missing": "the rustfmt component",
+      "fix": "Run rustup component add rustfmt."
+    },
+    {
+      "program": "cargo-clippy",
+      "missing": "the clippy component",
+      "fix": "Run rustup component add clippy."
+    }
+  ],
   "checkOutputs": ["Cargo.lock"],
   "syntaxCheck": "cargo check --offline --all-targets --quiet",
   "grammars": [{ "files": ["**/*.rs"], "wasm": "rust.wasm" }],

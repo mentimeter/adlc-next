@@ -36,6 +36,109 @@ fn ready_checks_and_commit_signing_note() {
 }
 
 #[test]
+fn git_line_names_the_version_and_requires_git_2_39() {
+    use adlc_core::doctor::git_line;
+    for (version, expected) in [
+        ("git version 2.39.0", "git: 2.39.0"),
+        ("git version 2.47.1", "git: 2.47.1"),
+        ("git version 3.0.0", "git: 3.0.0"),
+        (
+            "git version 2.45.2 (Apple Git-151)",
+            "git: 2.45.2 (Apple Git-151)",
+        ),
+        ("git version 2.46.0.windows.1", "git: 2.46.0.windows.1"),
+    ] {
+        assert_eq!(git_line(Some(version)), expected);
+    }
+    let fix =
+        "Fix: install git 2.39 or later and put it first on PATH, then run adlc-next doctor again";
+    assert_eq!(
+        git_line(Some("git version 2.38.5")),
+        format!(
+            "git: missing: git 2.38.5 is older than 2.39, so start and the build steps fail at git patch-id --verbatim. {fix}"
+        )
+    );
+    assert_eq!(
+        git_line(None),
+        format!(
+            "git: missing: doctor found no trusted git on PATH, or git --version did not answer within 5 seconds. {fix}"
+        )
+    );
+    assert_eq!(
+        git_line(Some("not a version")),
+        format!("git: missing: doctor cannot read the git version from `not a version`. {fix}")
+    );
+}
+
+#[test]
+fn pack_tools_need_the_rust_components_and_node_24() {
+    use adlc_core::doctor::{Probe, pack_tools_with};
+    use std::path::Path;
+    let lines = |probe: &dyn Fn(&str) -> Probe| {
+        pack_tools_with(Path::new("/fixture"), |_| true, |_| true, probe).unwrap()
+    };
+    let line = |lines: &[String], pack: &str| {
+        lines
+            .iter()
+            .find(|line| line.starts_with(&format!("pack-tools {pack}:")))
+            .cloned()
+            .unwrap()
+    };
+    let version = |text: &str| Probe::Version(text.into());
+    let ready = lines(&|program| match program {
+        "node" => version("v24.1.0"),
+        _ => version("fixture 1.0.0"),
+    });
+    assert_eq!(line(&ready, "rust"), "pack-tools rust: ok");
+    assert_eq!(line(&ready, "typescript"), "pack-tools typescript: ok");
+    // A program that doctor did not run says nothing either way.
+    let not_run = lines(&|_| Probe::NotRun);
+    assert_eq!(line(&not_run, "rust"), "pack-tools rust: ok");
+    assert_eq!(line(&not_run, "typescript"), "pack-tools typescript: ok");
+
+    let missing = lines(&|program| match program {
+        "node" => version("v22.11.0"),
+        _ => Probe::Failed,
+    });
+    assert_eq!(
+        line(&missing, "rust"),
+        "pack-tools rust: missing: the rustfmt component, the clippy component. Fix: Run rustup component add rustfmt. Run rustup component add clippy."
+    );
+    assert_eq!(
+        line(&missing, "typescript"),
+        "pack-tools typescript: missing: Node 24 or newer (node on PATH is v22.11.0). Fix: Install Node 24 or newer and put it first on PATH."
+    );
+    // Only the component that fails is named.
+    let clippy = lines(&|program| match program {
+        "cargo-clippy" => Probe::Failed,
+        _ => version("v24.0.0"),
+    });
+    assert_eq!(
+        line(&clippy, "rust"),
+        "pack-tools rust: missing: the clippy component. Fix: Run rustup component add clippy."
+    );
+}
+
+#[test]
+fn origin_line_warns_only_without_origin() {
+    use adlc_core::doctor::origin_line;
+    use adlc_evidence::PublicationProbe;
+    assert_eq!(
+        origin_line(&Ok(PublicationProbe::NoOrigin)).as_deref(),
+        Some(
+            "origin: warning: this clone has no remote named origin, so a run cannot publish its evidence and the pull request step refuses. Fix: git remote add origin <url of the GitHub repository>, then git fetch origin and git remote set-head origin --auto"
+        )
+    );
+    for probe in [
+        PublicationProbe::Accepted,
+        PublicationProbe::NoCommit,
+        PublicationProbe::SkippedSsh,
+    ] {
+        assert_eq!(origin_line(&Ok(probe)), None);
+    }
+}
+
+#[test]
 fn gh_auth_reports_the_config_folder_and_fix() {
     let cases = [
         (
@@ -318,4 +421,100 @@ fn signing_email_line_in_a_cloud_session_says_prompt_approvals_are_evidence_only
     ] {
         assert_eq!(note(config, Some("dev@other.test")), None, "{config}");
     }
+}
+
+#[test]
+fn gh_auth_warns_when_github_says_the_token_cannot_push() {
+    use adlc_core::doctor::push_denied;
+    let access = GitHubAccess::ReadsWithoutPush("acme/widget".into());
+    let lines = prerequisite_checks(|_| None, |_, _| None, &access);
+    let line = lines
+        .iter()
+        .find(|line| line.starts_with("gh-auth:"))
+        .unwrap();
+    assert_eq!(
+        line,
+        "gh-auth: warning: the token reads acme/widget, but GitHub says it cannot push to it, so a run cannot push its branch or open its pull request. Fix: use a token with write access to acme/widget, in GH_TOKEN or through gh auth login"
+    );
+    let answer = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    assert!(push_denied(&answer(
+        r#"{"permissions":{"pull":true,"push":false}}"#
+    )));
+    // A token that can push, or an answer without the field, keeps the ok line.
+    for text in [
+        r#"{"permissions":{"pull":true,"push":true}}"#,
+        r#"{"permissions":{"pull":true}}"#,
+        r#"{"full_name":"acme/widget"}"#,
+    ] {
+        assert!(!push_denied(&answer(text)), "{text}");
+    }
+}
+
+#[test]
+fn signing_problems_name_a_missing_key_file_and_a_clone_signing_program() {
+    use adlc_core::doctor::{signing_problems, with_signing_problems};
+    use std::path::{Path, PathBuf};
+    let home = PathBuf::from("/home/fixture");
+    let exists = |path: &Path| path == Path::new("/home/fixture/.ssh/present");
+    let problems = |key: &str, format: Option<&str>| {
+        signing_problems(Some(key), format, Some(&home), exists, None)
+    };
+    assert_eq!(
+        problems("~/.ssh/gone", Some("ssh")),
+        [
+            "git-signing: missing: user.signingkey names the file ~/.ssh/gone, which does not exist, so git cannot sign. Fix: git config user.signingkey <path of your SSH key file>, or create the key with ssh-keygen"
+        ]
+    );
+    assert!(problems("/keys/gone", Some("ssh"))[0].contains("/keys/gone"));
+    // An existing file, a literal key or an openpgp key id names no missing file.
+    let literal = format!("key::ssh-ed25519 {}", ["AAAA", "fixture"].join(""));
+    for (key, format) in [
+        ("~/.ssh/present", Some("ssh")),
+        (literal.as_str(), Some("ssh")),
+        ("0FIXTURE", None),
+        ("0FIXTURE", Some("openpgp")),
+    ] {
+        assert!(problems(key, format).is_empty(), "{key}");
+    }
+
+    let refusal = adlc_evidence::Error {
+        message: "Cannot sign the evidence: this clone's git config sets gpg.ssh.program to a program path.".into(),
+        next: "Move gpg.ssh.program to your global git config, then retry.".into(),
+    };
+    let lines = signing_problems(
+        Some("~/.ssh/present"),
+        Some("ssh"),
+        Some(&home),
+        exists,
+        Some(&refusal),
+    );
+    assert_eq!(
+        lines,
+        [
+            "git-signing: missing: Cannot sign the evidence: this clone's git config sets gpg.ssh.program to a program path. Fix: Move gpg.ssh.program to your global git config, then retry."
+        ]
+    );
+
+    // A problem takes the place of the ok line, so doctor never says ok for it.
+    let lines = prerequisite_checks(
+        |_| None,
+        |program, args| match (program, args.last().copied()) {
+            ("git", Some("user.signingkey")) => Some("~/.ssh/gone".into()),
+            ("git", Some("gpg.format")) => Some("ssh".into()),
+            _ => None,
+        },
+        &GitHubAccess::NoGh,
+    );
+    assert_eq!(lines[0], "git-signing: ok");
+    let merged = with_signing_problems(lines.clone(), problems("~/.ssh/gone", Some("ssh")));
+    assert!(merged[0].starts_with("git-signing: missing: user.signingkey names the file"));
+    assert!(!merged.iter().any(|line| line == "git-signing: ok"));
+    assert_eq!(merged.len(), lines.len());
+    // Without a problem, the lines stay as they are.
+    assert_eq!(with_signing_problems(lines.clone(), Vec::new()), lines);
+    // With no key, the missing line stays and the problem follows it.
+    let none = prerequisite_checks(|_| None, |_, _| None, &GitHubAccess::NoGh);
+    let merged = with_signing_problems(none.clone(), vec!["git-signing: missing: extra".into()]);
+    assert_eq!(merged[0], none[0]);
+    assert_eq!(merged[1], "git-signing: missing: extra");
 }

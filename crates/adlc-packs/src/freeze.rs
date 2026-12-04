@@ -994,17 +994,8 @@ pub fn whole_frozen_paths(run_dir: &Path) -> Result<Vec<String>, PackError> {
 
 #[cfg(test)]
 mod tests {
+    use adlc_conformance::test_env::git_in as git;
     use std::path::Path;
-
-    fn git(top: &Path, args: &[&str]) -> String {
-        let out = adlc_conformance::test_env::git()
-            .args(args)
-            .current_dir(top)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{args:?}: {out:?}");
-        String::from_utf8(out.stdout).unwrap().trim().into()
-    }
 
     fn commit(top: &Path, message: &str) -> String {
         let id = [
@@ -1020,15 +1011,16 @@ mod tests {
                 &["commit", "--quiet", "--allow-empty", "-m", message],
             ]
             .concat(),
-        );
-        git(top, &["rev-parse", "HEAD"])
+        )
+        .unwrap();
+        git(top, &["rev-parse", "HEAD"]).unwrap().trim().to_string()
     }
 
     /// Exit 1 of the ancestor check is changed state; another exit is a git error to retry.
     #[test]
     fn the_ancestor_check_tells_exit_one_from_other_exits() {
         let top = adlc_conformance::fixture::Scratch::temp("pack-freeze-ancestor");
-        git(&top, &["init", "--quiet", "--initial-branch=master"]);
+        git(&top, &["init", "--quiet", "--initial-branch=master"]).unwrap();
         let first = commit(&top, "first");
         let second = commit(&top, "second");
         super::ancestor(&top, &first, &second, "test-first").unwrap();

@@ -5,7 +5,8 @@
 
 use adlc_conformance::target_scratch;
 use adlc_conformance::test_env::{
-    FIXTURE_GIT_EMAIL, FIXTURE_GIT_NAME, GIT_CONFIG_FROM_PARENT, git, init_repo,
+    FIXTURE_GIT_EMAIL, FIXTURE_GIT_NAME, GIT_CONFIG_FROM_PARENT, git, git_in, git_in_with_input,
+    init_repo,
 };
 use std::path::Path;
 use std::process::{Command, Output};
@@ -175,6 +176,35 @@ fn init_repo_makes_a_repository_that_commits_with_its_own_settings() {
         text(run(&repo, &["log", "-1", "--format=%an <%ae>"])).trim(),
         "Fixture <fixture@example.test>"
     );
+}
+
+#[test]
+fn git_in_returns_the_output_and_names_a_failed_command_and_its_folder() {
+    let repo = target_scratch!("test-env-git-in");
+    init_repo(&repo);
+    assert_eq!(
+        git_in(&repo, &["symbolic-ref", "--short", "HEAD"]).unwrap(),
+        "master\n"
+    );
+    let error = git_in(&repo, &["rev-parse", "--verify", "no-such-ref"]).unwrap_err();
+    assert!(error.contains("rev-parse"), "{error}");
+    assert!(error.contains(&repo.display().to_string()), "{error}");
+    assert!(error.contains("no-such-ref"), "{error}");
+}
+
+#[test]
+fn git_in_with_input_hands_git_its_standard_input() {
+    let repo = target_scratch!("test-env-git-in-input");
+    init_repo(&repo);
+    let blob = git_in_with_input(&repo, &["hash-object", "-w", "--stdin"], "fixture\n").unwrap();
+    assert_eq!(
+        git_in(&repo, &["cat-file", "blob", blob.trim()]).unwrap(),
+        "fixture\n"
+    );
+    // An input larger than a pipe buffer does not stall git.
+    let large = "x".repeat(1 << 20);
+    let blob = git_in_with_input(&repo, &["hash-object", "--stdin"], &large).unwrap();
+    assert_eq!(blob.trim().len(), 40);
 }
 
 #[test]

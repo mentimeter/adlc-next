@@ -425,7 +425,17 @@ fn a_run_whose_approver_lookup_fails_is_skipped_not_fatal() {
     let reply = repo.propose(false).unwrap();
     assert_eq!(reply["learnings"].as_array().unwrap().len(), 1, "{reply}");
     assert_eq!(reply["learnings"][0]["runs"], 3, "{reply}");
-    assert_eq!(reply["runs"]["notApproved"], 1, "{reply}");
+    // A failed lookup is reported on its own, not as a run that people did not approve.
+    assert_eq!(reply["runs"]["notApproved"], 0, "{reply}");
+    assert_eq!(reply["runs"]["lookupFailed"], 1, "{reply}");
+
+    // With `--open-pr`, any failed lookup refuses, and no pull request opens.
+    let before = repo.state();
+    let refused = repo.propose(true).unwrap_err();
+    assert_eq!(refused.code, "learn-host");
+    assert!(refused.message.contains("1 run"), "{}", refused.message);
+    assert!(repo.host.opened.borrow().is_empty());
+    assert_eq!(repo.state(), before);
 
     // When every lookup fails, the host failed, and the proposal refuses.
     let all: Vec<String> = repo.host.approvals.keys().cloned().collect();

@@ -150,14 +150,11 @@ mod tests {
     #[test]
     fn unknown_rev_parse_failure_fails_closed() {
         let scratch = adlc_conformance::fixture::Scratch::temp("hooks-bad-config");
-        let output = adlc_conformance::test_env::git()
-            .arg("init")
-            .arg("--quiet")
-            .arg("--initial-branch=master")
-            .arg(&scratch.path)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
+        adlc_conformance::test_env::git_in(
+            &scratch.path,
+            &["init", "--quiet", "--initial-branch=master"],
+        )
+        .unwrap();
         std::fs::write(scratch.path.join(".git/config"), "[broken\n").unwrap();
         assert!(hooks_would_run(scratch.path.to_str().unwrap()).is_err());
     }

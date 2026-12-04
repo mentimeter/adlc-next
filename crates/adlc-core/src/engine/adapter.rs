@@ -1070,11 +1070,47 @@ impl Engine {
             return Ok(silent);
         };
         let dir = state::run_dir(&repo.common_dir, &st.run);
-        let _lock = match state::lock(&dir) {
-            Ok(lock) => lock,
-            Err(_) if !dir.exists() => return Ok(silent),
-            Err(error) => return Err(error),
+        // The Claude Code stop hook has a deadline, and `done` holds the run lock while it
+        // runs. A busy lock with a `done` marker is a running done: the turn end waits for it
+        // and spends no reminder (contract §8, "The Claude Code adapter").
+        let claude_code = obj.get("harness").and_then(Value::as_str) == Some("claude-code");
+        let taken = if claude_code {
+            match state::try_lock(&dir) {
+                Ok(lock) => Some(lock),
+                Err(error) if error.code == "run-busy" => None,
+                Err(_) if !dir.exists() => return Ok(silent),
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
         };
+        if claude_code
+            && taken.is_none()
+            && let Some(step) = crate::done_running::running_step(&dir)
+        {
+            record_dispatch_turn_end();
+            // Only the holder hears about it, once per stop. A stop that follows a block of this
+            // hook passes, so the agent can end its turn and wait.
+            if st.session != session
+                || obj.get("stopHookActive").and_then(Value::as_bool) == Some(true)
+            {
+                return Ok(silent);
+            }
+            let mutant = crate::done_running::applied_mutant(&dir);
+            return Ok(
+                json!({"ok":true,"nudge":crate::done_running::nudge(&step, mutant.as_deref())}),
+            );
+        }
+        let _lock = match taken {
+            Some(lock) => lock,
+            None => match state::lock(&dir) {
+                Ok(lock) => lock,
+                Err(_) if !dir.exists() => return Ok(silent),
+                Err(error) => return Err(error),
+            },
+        };
+        // This call holds the run lock, so a `done` marker beside it is stale.
+        crate::done_running::clear_stale(&dir);
         let Ok(mut st) = state::load(&repo.common_dir, &st.run) else {
             record_dispatch_turn_end();
             return Ok(silent);
@@ -1619,5 +1655,207 @@ mod stop_repeat_tests {
         assert!(last.as_ref().unwrap().1 > STOP_HOOK_REPEAT_LIMIT);
         assert_eq!(next_repeat_count(last.as_ref(), "Call next."), 1);
         assert_eq!(next_repeat_count(None, "Call done."), 1);
+    }
+}
+
+#[cfg(test)]
+mod done_running_tests {
+    use super::*;
+    use crate::testutil::temp_repo;
+
+    fn ask(engine: &Engine, request: Value) -> Value {
+        adlc_models::stub::without_provider_env(|| engine.handle(&request))
+    }
+
+    fn claude_stop(active: bool) -> Value {
+        let mut request = json!({"op":"turn-ended","session":"s-1","harness":"claude-code"});
+        if active {
+            request["stopHookActive"] = json!(true);
+        }
+        request
+    }
+
+    fn started(label: &str) -> (crate::testutil::Scratch, Engine, PathBuf, String) {
+        let top = temp_repo(label);
+        let engine = Engine::new(top.to_path_buf(), crate::steps::stubs());
+        let reply = ask(
+            &engine,
+            json!({"op":"start","session":"s-1","request":"Add a note"}),
+        );
+        let run = reply["run"].as_str().expect("a run").to_owned();
+        let repo = git::discover(&top).unwrap();
+        let dir = state::run_dir(&repo.common_dir, &run);
+        (top, engine, dir, run)
+    }
+
+    fn nudges(dir: &Path, run: &str) -> (u32, usize) {
+        let st = state::load_from_dir(dir, run).unwrap();
+        (
+            st.nudges.get("stub-one").copied().unwrap_or_default(),
+            st.questions.len(),
+        )
+    }
+
+    /// The dogfood sequence: `done` runs in the background and holds the run, and the agent
+    /// ends its turn three times and more. No turn end asks for done, none counts, and no
+    /// handover opens. When done returns, the reminders count as before.
+    #[test]
+    fn a_running_done_holds_back_reminders_until_it_returns() {
+        let (_top, engine, dir, run) = started("done-running-dogfood");
+        let lock = state::lock(&dir).unwrap();
+        let marker = crate::done_running::Marker::begin(&dir, "s-1", Some("stub-one"));
+        for _ in 0..=NUDGE_LIMIT {
+            let reply = ask(&engine, claude_stop(false));
+            let nudge = reply["nudge"].as_str().expect("a wait nudge");
+            assert!(
+                nudge.starts_with("A done call for step `stub-one` is still running."),
+                "{nudge}"
+            );
+            assert!(!nudge.contains("made no tool call"), "{nudge}");
+            assert!(!nudge.contains("action done when"), "{nudge}");
+            assert!(!nudge.contains(HANDOVER_PREFIX), "{nudge}");
+            assert!(!nudge.contains("mutant"), "{nudge}");
+        }
+        // A stop that follows a block of this hook passes, so the agent can wait.
+        assert_eq!(ask(&engine, claude_stop(true))["nudge"], Value::Null);
+        // Another session of the run is not the holder: it gets nothing.
+        let other = ask(
+            &engine,
+            json!({"op":"turn-ended","session":"s-2","harness":"claude-code"}),
+        );
+        assert_eq!(other["nudge"], Value::Null, "{other}");
+        // done returns: the marker goes before the lock.
+        drop(marker);
+        drop(lock);
+        assert_eq!(nudges(&dir, &run), (0, 0));
+        for count in 1..=NUDGE_LIMIT {
+            let reply = ask(&engine, claude_stop(false));
+            let nudge = reply["nudge"].as_str().expect("a step nudge");
+            assert!(nudge.starts_with("The open step is `stub-one`."), "{nudge}");
+            assert_eq!(nudges(&dir, &run), (count, 0));
+        }
+        let reply = ask(&engine, claude_stop(false));
+        assert!(
+            reply["nudge"]
+                .as_str()
+                .is_some_and(|nudge| nudge.contains("handover-stub-one")),
+            "{reply}"
+        );
+    }
+
+    /// A mutation check applied a mutant: the turn end names the file as the core's mutant and
+    /// asks for no commit of it. Without a mutant, the text has no such note.
+    #[test]
+    fn a_turn_end_during_a_mutant_says_the_core_restores_it() {
+        let (_top, engine, dir, run) = started("done-running-mutant");
+        let lock = state::lock(&dir).unwrap();
+        let marker = crate::done_running::Marker::begin(&dir, "s-1", Some("mutation"));
+        std::fs::create_dir_all(dir.join("mutation")).unwrap();
+        std::fs::write(
+            dir.join("mutation/restore.json"),
+            json!({"file":"src/stats.rs","originalSha256":"0","mutantSha256":"1"}).to_string(),
+        )
+        .unwrap();
+        let reply = ask(&engine, claude_stop(false));
+        let nudge = reply["nudge"].as_str().expect("a wait nudge");
+        assert!(
+            nudge.contains(
+                "The uncommitted change in `src/stats.rs` is the core's own mutant, and the running done call restores it. Do not commit, stash, revert or push it"
+            ),
+            "{nudge}"
+        );
+        assert!(!nudge.contains(HOOK_ORDER), "{nudge}");
+        // The mutant is restored: the note goes, and still nothing counts.
+        std::fs::remove_file(dir.join("mutation/restore.json")).unwrap();
+        let reply = ask(&engine, claude_stop(false));
+        assert!(
+            !reply["nudge"].as_str().unwrap().contains("mutant"),
+            "{reply}"
+        );
+        drop(marker);
+        drop(lock);
+        assert_eq!(nudges(&dir, &run), (0, 0));
+    }
+
+    /// A marker that a dead process left beside a free lock holds nothing back, for either
+    /// harness, and the next call clears it.
+    #[test]
+    fn a_stale_marker_does_not_hold_back_a_reminder() {
+        let (_top, engine, dir, run) = started("done-running-stale");
+        for request in [
+            claude_stop(false),
+            json!({"op":"turn-ended","session":"s-1","turnId":"event-a"}),
+        ] {
+            std::mem::forget(crate::done_running::Marker::begin(
+                &dir,
+                "s-1",
+                Some("stub-one"),
+            ));
+            let reply = ask(&engine, request);
+            let nudge = reply["nudge"].as_str().expect("a step nudge");
+            assert!(nudge.starts_with("The open step is `stub-one`."), "{nudge}");
+            assert_eq!(crate::done_running::running_step(&dir), None);
+        }
+        assert_eq!(nudges(&dir, &run), (2, 0));
+    }
+
+    /// A real `done` whose check waits: its marker exists while it runs, the turn ends meanwhile
+    /// spend nothing, and after it returns the next step counts as before.
+    #[cfg(unix)]
+    #[test]
+    fn a_done_in_another_thread_marks_itself_while_it_runs() {
+        let (top, engine, dir, run) = started("done-running-thread");
+        let notes = top.join(".adlc/changes").join(&run);
+        std::fs::create_dir_all(&notes).unwrap();
+        let note = notes.join("stub-one.md");
+        // The check reads the note. A pipe makes that read wait until the test writes it.
+        let made = std::process::Command::new("mkfifo")
+            .arg(&note)
+            .status()
+            .unwrap();
+        assert!(made.success());
+
+        std::thread::scope(|scope| {
+            let done = scope.spawn(|| ask(&engine, json!({"op":"done","session":"s-1"})));
+            let started = std::time::Instant::now();
+            while crate::done_running::running_step(&dir).is_none() {
+                assert!(
+                    started.elapsed() < Duration::from_secs(60),
+                    "done never started"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            for _ in 0..=NUDGE_LIMIT {
+                let reply = ask(&engine, claude_stop(false));
+                assert!(
+                    reply["nudge"].as_str().is_some_and(|nudge| nudge
+                        .starts_with("A done call for step `stub-one` is still running.")),
+                    "{reply}"
+                );
+            }
+            std::fs::write(&note, "done\n").unwrap();
+            let reply = done.join().unwrap();
+            assert_eq!(reply["step"], "stub-two", "{reply}");
+        });
+        assert_eq!(crate::done_running::running_step(&dir), None);
+        let st = state::load_from_dir(&dir, &run).unwrap();
+        assert!(st.questions.is_empty());
+        assert_eq!(st.nudges.get("stub-one"), None);
+        let reply = ask(&engine, claude_stop(false));
+        assert!(
+            reply["nudge"]
+                .as_str()
+                .is_some_and(|nudge| nudge.starts_with("The open step is `stub-two`.")),
+            "{reply}"
+        );
+    }
+
+    /// `done` removes its marker when it returns.
+    #[test]
+    fn done_leaves_no_marker() {
+        let (_top, engine, dir, _run) = started("done-running-after-done");
+        let reply = ask(&engine, json!({"op":"done","session":"s-1"}));
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(crate::done_running::running_step(&dir), None);
     }
 }

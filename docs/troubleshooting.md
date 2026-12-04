@@ -43,13 +43,18 @@ every line.
 | `opencode-path:` | The desktop app's `PATH` would not find the binary, so doctor pinned its path. | Nothing. |
 | `pack-tools …` | The tools for each language pack. | On `missing`, follow the printed fix. |
 | `curl:` | The curl version. | On a warning, install a newer curl. |
+| `git:` | The git version. `missing` means git is older than 2.39 or did not answer. | Install git 2.39 or later. Then run doctor again. |
+| `origin: warning:` | The clone has no remote named `origin`. A run cannot publish its evidence or open its pull request. | Run the commands that the line prints. |
+| `repository: skipped:` | Doctor ran outside a git repository, so it skipped the repository checks. | Run doctor again from inside the repository. |
 | `cargo-test-wrapper:` | The Cargo test wrapper that this shell sets. Doctor prints it only when `ADLC_NEXT_CARGO_TEST_WRAPPER` is set. | On a warning, set an absolute path to an executable file, or unset it. Then restart OpenCode. |
 | `cargo-target: warning:` | `CARGO_TARGET_DIR` or `CARGO_BUILD_TARGET_DIR` is set. The Cargo checks of every run and your own builds then share one target folder. They wait for each other and rebuild each other's changes. | Unset the variable that the line names. Then restart OpenCode. |
 | `git-signing:` | A git signing key is set. | See [signing](#signing-problems). |
 | `git-signing: warning:` | `git config user.email` is not in `signing.emailDomain`, so the gate refuses your owner approvals. | Run the `git config user.email` command that the line prints. See [signing](#signing-problems). |
 | `git-signing: note:` | `commit.gpgsign` is set. `adlc-next` asks for signatures itself. | Nothing. |
+| `git-signing: missing:` | Git cannot sign: the key file does not exist, or the clone's own git config sets a signing program that the signer refuses. | Follow the printed fix. See [signing](#signing-problems). |
 | `gateway:` | `AI_GATEWAY_API_KEY` is set in this shell. | See [the AI key](#the-ai-key-is-missing). |
 | `gh-auth:` | A GitHub token can read the current repository. The line names the cause when it cannot. | Follow the printed fix. |
+| `gh-auth: warning:` | The token can read the repository, but GitHub says it cannot push. A run cannot push its branch or open its pull request. | Use a token with write access. See [GitHub access fails](#github-access-fails). |
 | `completion:` | Tab completion for the shell that `SHELL` names. `installed` means doctor wrote or updated it. | On `missing`, follow the printed fix. Open a new shell after `installed`. |
 | `run-documents:` | Run files under `.adlc/changes/` can be committed. | Follow the fix it prints. |
 | `runs:` | Each open run that needs attention: a leftover mutant, an older approval schema, a check command group that a dead core left, or evidence from another core version. `runs: ok` means none. | Follow the `Fix:` text on the line. |

@@ -289,6 +289,20 @@
       }
     },
     "checkOutputs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "versionChecks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["program", "missing", "fix"],
+        "properties": {
+          "program": { "type": "string", "minLength": 1 },
+          "missing": { "type": "string", "minLength": 1 },
+          "fix": { "type": "string", "minLength": 1 },
+          "minimumMajor": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
     "syntaxCheck": { "type": "string", "minLength": 1 },
     "setup": {
       "type": "object",
