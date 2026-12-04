@@ -209,10 +209,7 @@ fn a_large_stdin_batch_does_not_stall_with_or_without_a_deadline() {
         let text = String::from_utf8(output.stdout).unwrap();
         assert_eq!(text.lines().count(), LINES);
         assert!(text.lines().all(|line| line.ends_with(" missing")));
-        assert!(
-            text.len() > 1 << 20,
-            "the answer must outgrow a pipe"
-        );
+        assert!(text.len() > 1 << 20, "the answer must outgrow a pipe");
     }
 }
 
