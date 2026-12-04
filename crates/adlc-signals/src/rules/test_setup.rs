@@ -197,73 +197,87 @@ struct ModLine {
     attributes: String,
 }
 
-/// The module lines of Rust source text. Visibility and whitespace do not count.
+/// The module lines of Rust source text: each `mod <name>;` item at the top level of the file.
+/// Visibility, whitespace and comments do not count.
+///
+/// The rule reads the text without comments and without the text of strings and characters. A
+/// line inside a block comment, a multi-line string, a block such as `mod off { … }` or the
+/// brackets of a macro call is no module line of the file. So such a line, when it replaces a
+/// real one, counts as a removed line.
 fn mod_lines(text: &str) -> Vec<ModLine> {
+    let code = code_only(text);
+    let bytes = code.as_bytes();
     let mut lines = vec![];
     let mut attributes = String::new();
-    let mut depth = 0i32;
-    for line in text.lines().map(str::trim) {
+    // The bracket depth, and where the current top-level item starts.
+    let mut depth = 0usize;
+    let mut start: Option<usize> = None;
+    let mut at = 0;
+    while at < bytes.len() {
+        let c = bytes[at];
         if depth > 0 {
-            attributes.push_str(&squash(line));
-            depth += attribute_nesting(line);
-            continue;
-        }
-        if line.is_empty() || line.starts_with("//") {
-            continue;
-        }
-        let mut rest = line;
-        while rest.starts_with("#[") {
-            match attribute_end(rest) {
-                Some(end) => {
-                    attributes.push_str(&squash(&rest[..=end]));
-                    rest = rest[end + 1..].trim_start();
+            match c {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth -= 1;
+                    // A block ends the item it belongs to, such as `mod off { … }`.
+                    if depth == 0 && c == b'}' {
+                        start = None;
+                        attributes.clear();
+                    }
                 }
-                None => {
-                    attributes.push_str(&squash(rest));
-                    depth = attribute_nesting(rest).max(0);
-                    rest = "";
-                }
+                _ => {}
             }
-        }
-        if rest.is_empty() {
+            at += 1;
             continue;
         }
-        if let Some(name) = declared(rest) {
-            lines.push(ModLine {
-                name: name.into(),
-                attributes: std::mem::take(&mut attributes),
-            });
+        if c.is_ascii_whitespace() {
+            at += 1;
+            continue;
         }
-        attributes.clear();
+        if start.is_none() && (code[at..].starts_with("#[") || code[at..].starts_with("#![")) {
+            let open = at + code[at..].find('[').unwrap_or(0);
+            let end = closing(bytes, open).unwrap_or(bytes.len() - 1);
+            // An inner attribute is about the file, not about the next item.
+            if bytes[at + 1] == b'[' {
+                attributes.push_str(&squash(&text[at..=end]));
+            }
+            at = end + 1;
+            continue;
+        }
+        let item = *start.get_or_insert(at);
+        match c {
+            b';' => {
+                if let Some(name) = declared(code[item..at + 1].trim()) {
+                    lines.push(ModLine {
+                        name: name.into(),
+                        attributes: std::mem::take(&mut attributes),
+                    });
+                }
+                attributes.clear();
+                start = None;
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                attributes.clear();
+                start = None;
+            }
+            _ => {}
+        }
+        at += 1;
     }
     lines
 }
 
-/// Rust source has no `#` comments, so only strings hide a bracket.
-fn attribute_nesting(line: &str) -> i32 {
-    nesting(&line.replace('#', " "))
-}
-
-/// The index of the `]` that closes the attribute at the start of `line`.
-fn attribute_end(line: &str) -> Option<usize> {
-    let mut depth = 0;
-    let mut quoted = false;
-    let mut escape = false;
-    for (index, c) in line.char_indices() {
-        if quoted {
-            match c {
-                _ if escape => escape = false,
-                '\\' => escape = true,
-                '"' => quoted = false,
-                _ => {}
-            }
-            continue;
-        }
+/// The index of the bracket that closes the bracket at `open`, in text without comments and
+/// strings.
+fn closing(bytes: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, c) in bytes.iter().enumerate().skip(open) {
         match c {
-            '"' => quoted = true,
-            '[' | '(' | '{' => depth += 1,
-            ']' | ')' | '}' => {
-                depth -= 1;
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth = depth.checked_sub(1)?;
                 if depth == 0 {
                     return Some(index);
                 }
@@ -272,6 +286,110 @@ fn attribute_end(line: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// The Rust text `text` with each comment and the text of each string or character literal
+/// replaced by spaces. The quotes of a literal stay, and so do line breaks and byte positions.
+/// A comment or a literal that does not end runs to the end of the text.
+fn code_only(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = bytes.to_vec();
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let blank = |out: &mut Vec<u8>, range: std::ops::Range<usize>| {
+        for b in &mut out[range] {
+            if *b != b'\n' {
+                *b = b' ';
+            }
+        }
+    };
+    let mut at = 0;
+    while at < bytes.len() {
+        let rest = &bytes[at..];
+        if rest.starts_with(b"//") {
+            let end = rest
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(bytes.len(), |n| at + n);
+            blank(&mut out, at..end);
+            at = end;
+        } else if rest.starts_with(b"/*") {
+            // Block comments nest.
+            let mut depth = 0usize;
+            let mut end = at;
+            while end < bytes.len() {
+                if bytes[end..].starts_with(b"/*") {
+                    depth += 1;
+                    end += 2;
+                } else if bytes[end..].starts_with(b"*/") {
+                    depth -= 1;
+                    end += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    end += 1;
+                }
+            }
+            let end = end.min(bytes.len());
+            blank(&mut out, at..end);
+            at = end;
+        } else if bytes[at] == b'r'
+            && (at == 0
+                || !word(bytes[at - 1])
+                || (bytes[at - 1] == b'b' && (at < 2 || !word(bytes[at - 2]))))
+            && let Some(hashes) = rest[1..].iter().position(|&b| b != b'#')
+            && rest.get(1 + hashes) == Some(&b'"')
+        {
+            // A raw string: `r"…"`, `r#"…"#` and so on.
+            let close: Vec<u8> = std::iter::once(b'"')
+                .chain(std::iter::repeat_n(b'#', hashes))
+                .collect();
+            let start = at + hashes + 2;
+            let end = bytes[start..]
+                .windows(close.len())
+                .position(|window| window == close.as_slice())
+                .map_or(bytes.len(), |n| start + n);
+            blank(&mut out, start..end);
+            at = (end + close.len()).min(bytes.len());
+        } else if bytes[at] == b'"' {
+            let mut end = at + 1;
+            while end < bytes.len() && bytes[end] != b'"' {
+                end += if bytes[end] == b'\\' { 2 } else { 1 };
+            }
+            let end = end.min(bytes.len());
+            blank(&mut out, at + 1..end);
+            at = end + 1;
+        } else if bytes[at] == b'\'' {
+            // A character literal, not a lifetime or a label: an escape, or one character and
+            // then a quote.
+            let after = &text[at + 1..];
+            let mut chars = after.char_indices();
+            let literal = match chars.next() {
+                Some((_, '\\')) => after
+                    .char_indices()
+                    .skip(2)
+                    .find(|(_, c)| *c == '\'')
+                    .map(|(n, _)| at + 1 + n),
+                Some((_, c)) if c != '\'' && c != '\n' => chars
+                    .next()
+                    .filter(|(_, next)| *next == '\'')
+                    .map(|(n, _)| at + 1 + n),
+                _ => None,
+            };
+            match literal {
+                Some(end) => {
+                    blank(&mut out, at + 1..end);
+                    at = end + 1;
+                }
+                None => at += 1,
+            }
+        } else {
+            at += 1;
+        }
+    }
+    // Only whole characters inside comments and literals became spaces, byte by byte, so the
+    // text stays UTF-8.
+    String::from_utf8(out).unwrap_or_default()
 }
 
 /// The name in `mod <name>;`, after an optional visibility.
@@ -639,6 +757,61 @@ mod tests {
         ]
         .map(|(name, attributes)| (name.to_string(), attributes.to_string()));
         assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn a_module_line_that_is_only_text_is_no_module_line() {
+        let names = |text: &str| -> Vec<String> {
+            mod_lines(text).into_iter().map(|line| line.name).collect()
+        };
+        for text in [
+            "/*\nmod tests;\n*/\n",
+            "/* outer /* inner */\nmod tests;\n*/\n",
+            "#[cfg(any())]\nmod off {\n    mod tests;\n}\n",
+            "drop_all! {\n    mod tests;\n}\n",
+            "drop_all!(\n    struct A;\n    mod tests;\n);\n",
+            "drop_all![mod tests;];\n",
+            "const NOTE: &str = \"\nmod tests;\n\";\n",
+            "const NOTE: &str = r#\"\"\nmod tests;\n\"#;\n",
+            "fn f() {\n    mod tests;\n}\n",
+            "// mod tests;\n",
+        ] {
+            assert!(names(text).is_empty(), "{text}");
+        }
+        // The code after such text still counts.
+        for text in [
+            "/* mod a; */ mod tests;\n",
+            "const C: char = '\"';\nmod tests;\n",
+            "const S: &str = \"a \\\" b\";\nmod tests;\n",
+            "fn f<'a>(x: &'a str) {}\nmod tests;\n",
+            "#![allow(dead_code)]\nmod tests;\n",
+            "drop_all! { mod a; }\nmod tests;\n",
+            "pub\n    mod /* the cases */ tests;\n",
+        ] {
+            assert_eq!(names(text), ["tests"], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_module_line_that_turns_into_text_counts_as_removed() {
+        let lib = "mod parse;\nmod util;\n";
+        let parse = change("src/parse.rs", None, Some("#[cfg(test)]\nmod tests {}\n"));
+        for new in [
+            "/*\nmod parse;\n*/\nmod util;\n",
+            "#[cfg(any())]\nmod off {\n    mod parse;\n}\nmod util;\n",
+            "macro_rules! drop_all {\n    ($($t:tt)*) => {};\n}\ndrop_all! {\n    mod parse;\n}\nmod util;\n",
+            "const NOTE: &str = \"\nmod parse;\n\";\nmod util;\n",
+        ] {
+            let lib = change("src/lib.rs", Some(lib), Some(new));
+            assert!(raised(vec![lib, parse.clone()]), "{new}");
+        }
+        // A copy of the line in a comment beside the real line keeps it.
+        let lib = change(
+            "src/lib.rs",
+            Some(lib),
+            Some("/* mod parse; */\nmod parse;\nmod util;\n"),
+        );
+        assert!(!raised(vec![lib, parse]));
     }
 
     #[test]
