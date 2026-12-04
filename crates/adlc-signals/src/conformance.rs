@@ -10,6 +10,21 @@ fn strings(v: &Value) -> Vec<String> {
         .map(String::from)
         .collect()
 }
+/// The provider error that a vector's `judge.error` kind names.
+fn judge_error(kind: &str) -> ProviderError {
+    match kind {
+        "http" => ProviderError::Http {
+            status: 500,
+            body: "synthetic server error".into(),
+        },
+        "bad-reply" => ProviderError::BadReply {
+            message: "synthetic reply that is not JSON".into(),
+            usage: None,
+            next: "Run the step again.",
+        },
+        _ => ProviderError::NoKey,
+    }
+}
 pub fn rules_reply(v: &Value) -> Value {
     if v["baseConfigUnreadable"] == true {
         return json!({"id":v["id"],"signals":[],"judgeAsked":[],"error":"base-config-unreadable"});
@@ -105,7 +120,9 @@ pub fn rules_reply(v: &Value) -> Value {
         }
         _ => diff_rules(&diff, &repo),
     };
-    let result = if v["judge"]["error"].is_string() || v.get("judge").is_none() {
+    let result = if let Some(kind) = v["judge"]["error"].as_str() {
+        Err(judge_error(kind))
+    } else if v.get("judge").is_none() {
         Err(ProviderError::NoKey)
     } else {
         Ok(ModelReply {

@@ -2163,6 +2163,9 @@ run starts, so the owner hears it before any build work. It only reports: it ski
 - `adlc-next doctor --run-base-tests` runs the build test command once, on the tree at `HEAD`, in the working
   checkout (§7.1, "Base test run"). The command is `test.command` from `.adlc/config.json`, as `build` runs it when
   no scope applies. The time limit is the 1500 s step budget of `build`.
+- The run takes the machine-wide lock of heavy steps (§13). When another run holds it, doctor prints what it waits
+  for, then waits up to 30 minutes.
+- When `HEAD` moves while the command runs, doctor saves no record and says so.
 - The core saves the result in `<git dir>/adlc-next/base-tests.json`, schema `adlc.base-tests/1`. It holds the
   commit and tree, the command, the outcome (`passed`, `failed` or `stopped`), the exit code, the duration in seconds
   and the failed Cargo test targets. The targets are read as in "A test outside the change fails". `failed` is
@@ -16372,7 +16375,8 @@ config (§7.5). No repository strength or effort override applies to it.
 - Not built yet: a push copies the run state to `refs/adlc/runs/<ticket id>`.
 - A new session resumes a run with `/adlc-next` and no other text.
 - Heavy steps take a machine-wide lock. Heavy steps are the core checks of `test-first`, `base-proof`, `build` and
-  `mutation`: builds, test suites and mutation. The lock is a file in the system temporary folder.
+  `mutation`: builds, test suites and mutation. The base test run of `doctor --run-base-tests` (§6) takes the lock
+  too. The lock is a file in the system temporary folder.
   - The lock is per user. The file names carry the user id, so users of one host do not share a lock. The core opens
     the lock file and the holder note without following a link, creates them with mode 0600, and refuses a file that
     another user owns.
