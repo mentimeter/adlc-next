@@ -14,6 +14,7 @@ mod report;
 mod review_eval;
 pub mod stack;
 mod ticket;
+mod times;
 pub use comment::{Comment, Comments, GitHubComments};
 pub use git::{GitRead, SafeGit};
 pub use mode::Mode;
@@ -42,7 +43,28 @@ pub fn verify_with_eval(
     comments: &dyn Comments,
     allow_eval: bool,
 ) -> Report {
-    adlc_evidence::reuse_object_reads(|| verify_scoped(input, git, host, comments, allow_eval))
+    verify_at(
+        input,
+        git,
+        host,
+        comments,
+        allow_eval,
+        &adlc_evidence::timestamp(),
+    )
+}
+
+/// Like [`verify_with_eval`], with the gate's clock at `now`, a UTC time
+/// `YYYY-MM-DDTHH:MM:SSZ`. The gate holds statement times against this clock
+/// (contract §10, "Statement times").
+pub fn verify_at(
+    input: Input<'_>,
+    git: &dyn GitRead,
+    host: &dyn HostVerifier,
+    comments: &dyn Comments,
+    allow_eval: bool,
+    now: &str,
+) -> Report {
+    adlc_evidence::reuse_object_reads(|| verify_scoped(input, git, host, comments, allow_eval, now))
 }
 
 fn verify_scoped(
@@ -51,6 +73,7 @@ fn verify_scoped(
     host: &dyn HostVerifier,
     comments: &dyn Comments,
     allow_eval: bool,
+    now: &str,
 ) -> Report {
     let refusal = |e: adlc_evidence::Error| Report {
         verdict: Verdict::Refused,
@@ -124,7 +147,18 @@ fn verify_scoped(
         if chain.eval {
             eval_report = Some(chain.signatures);
         }
-        checks::check(&view, &id, &ticket, &policy, host, &diff, input.secret, git)
+        let clock = times::Clock::at(now.to_string(), comments, input.pr);
+        checks::check(
+            &view,
+            &id,
+            &ticket,
+            &policy,
+            host,
+            &diff,
+            input.secret,
+            git,
+            &clock,
+        )
     })();
     // Eval refusal fails even in warn mode.
     let refused_eval = checked

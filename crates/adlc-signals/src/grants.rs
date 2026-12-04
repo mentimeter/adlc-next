@@ -12,6 +12,9 @@ pub const GRANT_SCHEMA: &str = "adlc.grant/1";
 /// The schema of the `run-grant` evidence of a closing statement.
 pub const RUN_GRANT_SCHEMA: &str = "adlc.run-grant/1";
 
+/// The most seconds from the issue time of a terminal grant to its expiry: 30 days.
+pub const TERMINAL_MAX_SECONDS: u64 = 30 * 24 * 60 * 60;
+
 /// The most bytes of a grant file or of its signature.
 pub const MAX_BYTES: usize = 16 * 1024;
 
@@ -24,6 +27,9 @@ pub struct Grant {
     pub scope: Vec<String>,
     /// The end of the grant: a UTC time `YYYY-MM-DDTHH:MM:SSZ`.
     pub expires: String,
+    /// The signed issue time, in the same form. The grant holds from it. `None` in a
+    /// grant from before grants carried an issue time.
+    pub issued: Option<String>,
     /// `sha256:<hex>` of the request text, when the grant is for one request.
     pub request: Option<String>,
     /// The personal level of a standing grant. It raises the gates whose preset at this
@@ -58,8 +64,9 @@ pub fn request_digest(text: &str) -> String {
     adlc_evidence::sha256(text.as_bytes())
 }
 
-/// Whether `time` is a UTC time in the form `YYYY-MM-DDTHH:MM:SSZ`. Such times compare
-/// as text.
+/// Whether `time` has the form `YYYY-MM-DDTHH:MM:SSZ`. Such times compare as text. The
+/// shape alone does not make a real time; [`crate::remote::seconds`] also checks the
+/// calendar.
 pub fn utc_time(time: &str) -> bool {
     let shape = b"0000-00-00T00:00:00Z";
     time.len() == shape.len()
@@ -102,10 +109,16 @@ impl Grant {
         for key in fields.keys() {
             if !matches!(
                 key.as_str(),
-                "schema" | "repository" | "scope" | "expires" | "request" | "personalLevel"
+                "schema"
+                    | "repository"
+                    | "scope"
+                    | "issued"
+                    | "expires"
+                    | "request"
+                    | "personalLevel"
             ) {
                 return Err(format!(
-                    "The grant file has the unknown key {key}. Remove it; use only schema, repository, scope, expires, request and personalLevel. Then sign it again."
+                    "The grant file has the unknown key {key}. Remove it; use only schema, repository, scope, issued, expires, request and personalLevel. Then sign it again."
                 ));
             }
         }
@@ -140,10 +153,21 @@ impl Grant {
             }
             scope.push(gate.into());
         }
-        let expires = value["expires"]
-            .as_str()
-            .filter(|time| utc_time(time))
-            .ok_or_else(|| fix("expires", "a UTC time such as 2026-12-02T18:00:00Z"))?;
+        // A time must be a real calendar time, so month 99 or hour 99 never parses.
+        let time = |key: &str| {
+            value[key]
+                .as_str()
+                .filter(|time| crate::remote::seconds(time).is_some())
+                .ok_or_else(|| fix(key, "a UTC time such as 2026-12-02T18:00:00Z"))
+        };
+        let expires = time("expires")?;
+        let issued = match value.get("issued") {
+            None => None,
+            Some(_) => Some(time("issued")?),
+        };
+        if issued.is_some_and(|issued| expires <= issued) {
+            return Err(fix("expires", "a UTC time after issued"));
+        }
         let request = match value.get("request") {
             None => None,
             Some(digest) => Some(
@@ -174,6 +198,7 @@ impl Grant {
             repository: repository_text.into(),
             scope,
             expires: expires.into(),
+            issued: issued.map(str::to_owned),
             request,
             personal_level,
         })
@@ -192,8 +217,11 @@ pub struct Binding<'a> {
     pub repository: Option<&'a str>,
     /// The request text of the run.
     pub request: &'a str,
-    /// The time to check the expiry against, `YYYY-MM-DDTHH:MM:SSZ`.
+    /// The time to check the issue time and the expiry against, `YYYY-MM-DDTHH:MM:SSZ`.
     pub at: &'a str,
+    /// Whether the grant is a terminal grant. A terminal grant lasts at most
+    /// [`TERMINAL_MAX_SECONDS`].
+    pub terminal: bool,
 }
 
 /// Why a grant does not bind to a run, apart from its signature.
@@ -203,6 +231,10 @@ pub enum Unbound {
     Request,
     /// The grant expired at or before the time of the check.
     Expired,
+    /// The grant's issue time is after the time of the check.
+    NotYet,
+    /// A terminal grant lasts longer than a terminal grant may.
+    Lifetime,
     /// The repository of the change is unknown.
     UnknownRepository,
     /// The grant names another repository.
@@ -215,15 +247,39 @@ impl Unbound {
         match self {
             Self::Request => "grant-request",
             Self::Expired => "grant-expired",
+            Self::NotYet => "grant-not-yet",
+            Self::Lifetime => "grant-lifetime",
             Self::UnknownRepository => "grant-unknown-repository",
             Self::Repository => "grant-repository",
         }
     }
 }
 
+/// The next action when a check does not know the repository. A run reads the
+/// repository from `origin`; the gate reads it from `--repo` or
+/// `GITHUB_REPOSITORY` and never from `origin`.
+pub const NAME_THE_REPOSITORY: &str = "In a run, set origin to the GitHub repository, then start a new run. In the gate, pass --repo owner/name or set GITHUB_REPOSITORY.";
+
 impl Grant {
-    /// Checks the request, the expiry and the repository against `binding`. The
-    /// signature is checked apart, by [`check`].
+    /// Checks the length of a terminal grant at the time `at`: at most 30 days from its
+    /// issue time. A grant without an issue time is measured from `at`, so a far expiry
+    /// never holds.
+    pub fn terminal_length(&self, at: &str) -> Result<(), String> {
+        let from = self.issued.as_deref().unwrap_or(at);
+        let length = crate::remote::seconds(&self.expires)
+            .zip(crate::remote::seconds(from))
+            .map(|(to, from)| to.saturating_sub(from));
+        if length.is_none_or(|length| length > TERMINAL_MAX_SECONDS) {
+            return Err(format!(
+                "The terminal grant ends at {}, more than 30 days after {from}. Run adlc-next grant in a terminal for a new grant of at most 30 days.",
+                self.expires
+            ));
+        }
+        Ok(())
+    }
+
+    /// Checks the request, the issue time, the expiry, the length of a terminal grant
+    /// and the repository against `binding`. The signature is checked apart, by [`check`].
     pub fn binds(&self, binding: &Binding<'_>) -> Result<(), (Unbound, String)> {
         if let Some(digest) = &self.request
             && *digest != request_digest(binding.request)
@@ -234,7 +290,8 @@ impl Grant {
                     .into(),
             ));
         }
-        if !utc_time(binding.at) || self.expires.as_str() <= binding.at {
+        let at = crate::remote::seconds(binding.at);
+        if at.is_none() || self.expires.as_str() <= binding.at {
             return Err((
                 Unbound::Expired,
                 format!(
@@ -243,11 +300,26 @@ impl Grant {
                 ),
             ));
         }
+        if let Some(issued) = &self.issued
+            && binding.at < issued.as_str()
+        {
+            return Err((
+                Unbound::NotYet,
+                format!(
+                    "The grant holds from {issued}. Check the clock of the machine that signed it, then sign a new grant."
+                ),
+            ));
+        }
+        if binding.terminal {
+            self.terminal_length(binding.at)
+                .map_err(|reason| (Unbound::Lifetime, reason))?;
+        }
         let Some(repository) = binding.repository else {
             return Err((
                 Unbound::UnknownRepository,
-                "The repository of this change is unknown, so no grant can apply. Set origin to the GitHub repository, then start a new run."
-                    .into(),
+                format!(
+                    "The repository of this change is unknown, so no grant can apply. {NAME_THE_REPOSITORY}"
+                ),
             ));
         };
         if !self.repository.eq_ignore_ascii_case(repository) {
@@ -298,6 +370,23 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_repository_names_where_each_reader_takes_it_from() {
+        let grant = parse(valid()).unwrap();
+        let (code, reason) = grant
+            .binds(&Binding {
+                repository: None,
+                request: "x",
+                at: "2026-12-01T00:00:00Z",
+                terminal: false,
+            })
+            .unwrap_err();
+        assert_eq!(code, Unbound::UnknownRepository);
+        for needle in ["set origin", "--repo", "GITHUB_REPOSITORY"] {
+            assert!(reason.contains(needle), "{reason}");
+        }
+    }
+
+    #[test]
     fn a_valid_grant_parses() {
         let grant = parse(valid()).unwrap();
         assert_eq!(grant.repository, "acme/app");
@@ -316,6 +405,13 @@ mod tests {
             ("scope", json!(["unknown"]), "scope"),
             ("scope", json!(["questions", "questions"]), "scope"),
             ("expires", json!("2026-12-02"), "expires"),
+            ("expires", json!("2026-99-02T18:00:00Z"), "expires"),
+            ("expires", json!("2026-12-02T99:00:00Z"), "expires"),
+            ("expires", json!("2026-02-30T18:00:00Z"), "expires"),
+            ("issued", json!("2026-12-01"), "issued"),
+            ("issued", json!("2026-13-01T00:00:00Z"), "issued"),
+            ("issued", json!("2026-12-02T18:00:00Z"), "expires"),
+            ("issued", json!("2026-12-03T00:00:00Z"), "expires"),
             ("request", json!("sha256:ABC"), "request"),
             ("extra", json!(true), "unknown key extra"),
         ] {
@@ -324,6 +420,79 @@ mod tests {
             let error = parse(grant).unwrap_err();
             assert!(error.contains(needle), "{key}: {error}");
         }
+    }
+
+    fn binding(at: &str, terminal: bool) -> Binding<'_> {
+        Binding {
+            repository: Some("acme/app"),
+            request: "Synthetic change",
+            at,
+            terminal,
+        }
+    }
+
+    fn unbound(grant: &Value, at: &str, terminal: bool) -> Option<Unbound> {
+        parse(grant.clone())
+            .unwrap()
+            .binds(&binding(at, terminal))
+            .err()
+            .map(|(why, _)| why)
+    }
+
+    #[test]
+    fn a_grant_holds_from_its_issue_time_until_before_its_expiry() {
+        let mut grant = valid();
+        grant["issued"] = json!("2026-12-01T18:00:00Z");
+        assert_eq!(
+            parse(grant.clone()).unwrap().issued.as_deref(),
+            Some("2026-12-01T18:00:00Z")
+        );
+        assert_eq!(
+            unbound(&grant, "2026-12-01T17:59:59Z", false),
+            Some(Unbound::NotYet)
+        );
+        assert_eq!(unbound(&grant, "2026-12-01T18:00:00Z", false), None);
+        assert_eq!(unbound(&grant, "2026-12-02T17:59:59Z", false), None);
+        assert_eq!(
+            unbound(&grant, "2026-12-02T18:00:00Z", false),
+            Some(Unbound::Expired)
+        );
+        // A time of the check that is no calendar time never binds.
+        assert_eq!(
+            unbound(&grant, "2026-12-01T99:00:00Z", false),
+            Some(Unbound::Expired)
+        );
+    }
+
+    #[test]
+    fn a_terminal_grant_lasts_at_most_30_days_from_its_issue_time() {
+        let mut grant = valid();
+        grant["issued"] = json!("2026-11-02T18:00:00Z");
+        assert_eq!(unbound(&grant, "2026-12-01T00:00:00Z", true), None);
+        grant["issued"] = json!("2026-11-02T17:59:59Z");
+        assert_eq!(
+            unbound(&grant, "2026-12-01T00:00:00Z", true),
+            Some(Unbound::Lifetime)
+        );
+        // The cap is for terminal grants only.
+        assert_eq!(unbound(&grant, "2026-12-01T00:00:00Z", false), None);
+    }
+
+    #[test]
+    fn a_terminal_grant_without_an_issue_time_is_measured_from_the_check() {
+        let grant = valid();
+        assert_eq!(unbound(&grant, "2026-11-02T18:00:00Z", true), None);
+        assert_eq!(
+            unbound(&grant, "2026-11-02T17:59:59Z", true),
+            Some(Unbound::Lifetime)
+        );
+        let mut far = valid();
+        far["expires"] = json!("2999-01-01T00:00:00Z");
+        assert_eq!(
+            unbound(&far, "2026-12-01T00:00:00Z", true),
+            Some(Unbound::Lifetime)
+        );
+        assert_eq!(unbound(&far, "2026-12-01T00:00:00Z", false), None);
     }
 
     #[test]

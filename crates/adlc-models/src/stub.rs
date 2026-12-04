@@ -91,7 +91,8 @@ impl Response {
         }
     }
 
-    /// Hold the connection without sending headers or a body, then close it.
+    /// Hold the connection without sending headers or a body, then close it. Dropping the stub
+    /// ends the stall early.
     pub fn stall(duration: Duration) -> Self {
         Self {
             status: 0,
@@ -161,7 +162,12 @@ impl Stub {
                         })
                     };
                     if let Some(duration) = response.stall {
-                        std::thread::sleep(duration);
+                        // Stall in short slices, so dropping the stub ends a long stall at once.
+                        let until = std::time::Instant::now() + duration;
+                        while !stopped.load(Ordering::Relaxed) && std::time::Instant::now() < until
+                        {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
                     } else if let Some(raw) = response.raw {
                         let _ = stream.write_all(raw.as_bytes());
                     } else {

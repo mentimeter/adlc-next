@@ -376,6 +376,7 @@ fn signing_commands_are_denied_even_with_broad_writes() {
         may_write: vec!["**".into()],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     for command in [
         "adlc-next approve",
@@ -422,6 +423,7 @@ fn team_review_skip_is_terminal_only_and_marking_ready_is_step_scoped() {
         may_write: vec![".adlc/changes/**".into()],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     for command in [
         "adlc-next approve --without-team-review",
@@ -616,4 +618,102 @@ fn an_unproven_part_never_hides_a_direct_settings_write() {
         );
         assert_eq!(reply["next"], SETTINGS_DIRECT_NEXT, "{command}: {reply}");
     }
+}
+
+/// A run whose state does not load may govern any caller. The guard, `next`
+/// and `start` refuse. They do not read the run as absent.
+#[test]
+fn a_run_state_that_does_not_load_denies_writes_and_refuses_a_second_start() {
+    for (name, damage) in [
+        ("truncated", "{"),
+        (
+            "wrong-type",
+            r#"{"run":"RUN","status":"open","open":"text"}"#,
+        ),
+    ] {
+        let mut model = Model::new(&format!("tool-before-damaged-state-{name}"));
+        let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+        let run = started["run"].as_str().unwrap().to_string();
+        let runs = model.repo.join(".git/adlc-next/runs");
+        let before = tool_before(&mut model, "s-1", None, "src/lib.rs");
+        assert_eq!(before["decision"], "deny", "{name}: {before}");
+        std::fs::write(
+            runs.join(&run).join("state.json"),
+            damage.replace("RUN", &run),
+        )
+        .unwrap();
+
+        let guarded = tool_before(&mut model, "s-1", None, "src/lib.rs");
+        assert_eq!(guarded["decision"], "deny", "{name}: {guarded}");
+        let other = tool_before(&mut model, "another-session", None, "src/lib.rs");
+        assert_eq!(other["decision"], "deny", "{name}: {other}");
+        let next = model.one(Call::send("next"));
+        assert_eq!(
+            next["refusal"]["code"], "state-unreadable",
+            "{name}: {next}"
+        );
+        let second = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+        assert_eq!(
+            second["refusal"]["code"], "state-unreadable",
+            "{name}: {second}"
+        );
+        assert_eq!(std::fs::read_dir(&runs).unwrap().count(), 1, "{name}");
+    }
+}
+
+/// A closed run that an older core saved in another shape governs no call.
+#[test]
+fn a_closed_run_state_that_does_not_load_does_not_block_other_work() {
+    let mut model = Model::new("tool-before-damaged-closed-state");
+    let runs = model.repo.join(".git/adlc-next/runs");
+    let old = runs.join("T-00000000000000000000000000");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(
+        old.join("state.json"),
+        r#"{"status":"finished","open":"text"}"#,
+    )
+    .unwrap();
+    // A folder without a state file is the leftover of a refused start.
+    std::fs::create_dir_all(runs.join("T-00000000000000000000000001")).unwrap();
+
+    let reply = tool_before(&mut model, "s-1", None, "src/lib.rs");
+    assert_eq!(reply["decision"], "allow", "{reply}");
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    assert!(started["run"].is_string(), "{started}");
+}
+
+/// The guard uses the scratchpad only where it checks real places on disk.
+#[cfg(unix)]
+#[test]
+fn the_harness_scratchpad_takes_plain_notes_but_no_escapes() {
+    let mut model = Model::new("tool-before-scratchpad");
+    model.one(Call::send_with("start", json!({ "request": "Add a note" })));
+    let guard = adlc_conformance::fixture::Scratch::temp("tool-before-scratchpad");
+    let elsewhere = adlc_conformance::fixture::Scratch::temp("tool-before-elsewhere");
+    let pad = std::fs::canonicalize(&*guard).unwrap();
+    let mut write = |path: &str, scratchpad: Value| {
+        model.one(Call::send_with(
+            "tool-before",
+            json!({
+                "session": "s-1",
+                "tool": "write",
+                "args": { "filePath": path, "content": "x" },
+                "scratchpad": scratchpad,
+            }),
+        ))
+    };
+    let folder = pad.to_string_lossy().into_owned();
+    let notes = pad.join("notes.md").to_string_lossy().into_owned();
+    let reply = write(&notes, json!(folder));
+    assert_eq!(reply["decision"], "allow", "{reply}");
+    // Without the harness's folder, the same write is outside the repository.
+    let reply = write(&notes, Value::Null);
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    // A link out of the folder keeps the denial.
+    std::os::unix::fs::symlink(&*elsewhere, pad.join("out")).unwrap();
+    let out = pad.join("out/notes.md").to_string_lossy().into_owned();
+    let reply = write(&out, json!(folder));
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    let reply = write(&notes, json!(7));
+    assert_eq!(reply["ok"], false, "{reply}");
 }

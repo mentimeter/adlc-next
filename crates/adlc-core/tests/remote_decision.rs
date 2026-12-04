@@ -86,9 +86,10 @@ impl World {
             .arg("--version")
             .output();
         if !script.is_ok_and(|output| output.status.success()) {
-            assert!(
-                std::env::var_os("CI").is_none(),
-                "Install script (util-linux) to run the remote decision tests"
+            adlc_conformance::test_env::skip(
+                "the remote decision tests",
+                "the program `script`",
+                "Install script (util-linux).",
             );
             return None;
         }
@@ -139,7 +140,12 @@ impl World {
     /// A run on branch `feature` at its first step, with origin and the owner's key in
     /// the base's grantKeys. `gates` overrides human gates of the base.
     fn started(&self, label: &str, gates: Value) -> (Model, String) {
-        let mut model = Model::builtin(label).with_env(vec![
+        self.started_on(Model::builtin(label), gates)
+    }
+
+    /// [`World::started`] on `model`.
+    fn started_on(&self, model: Model, gates: Value) -> (Model, String) {
+        let mut model = model.with_env(vec![
             ("GIT_SSH_COMMAND", self.ssh.clone()),
             ("GIT_CONFIG_GLOBAL", "/dev/null".into()),
             ("GIT_CONFIG_NOSYSTEM", "1".into()),
@@ -181,7 +187,12 @@ impl World {
 
     /// A run on branch `feature` that waits for the owner's plan approval.
     fn run_at_approval(&self, label: &str) -> (Model, String) {
-        let (mut model, run) = self.started(label, json!({}));
+        self.run_at_approval_on(Model::builtin(label))
+    }
+
+    /// [`World::run_at_approval`] on `model`.
+    fn run_at_approval_on(&self, model: Model) -> (Model, String) {
+        let (mut model, run) = self.started_on(model, json!({}));
         let repo = model.repo.clone();
         let mut ticket: Value = serde_json::from_str(TICKET).unwrap();
         ticket["id"] = json!(run);
@@ -301,6 +312,15 @@ impl World {
     }
 
     fn push_files(&self, run: &str, name: &str, decision: &[u8], signature: &[u8]) {
+        self.push_files_to(
+            &format!("refs/adlc/remote/{run}/{name}"),
+            decision,
+            signature,
+        );
+    }
+
+    /// Writes a decision commit straight to `reference` on origin.
+    fn push_files_to(&self, reference: &str, decision: &[u8], signature: &[u8]) {
         let bare = &self.bare;
         let blob_a = run_git_input(bare, &["hash-object", "-w", "--stdin"], decision);
         let blob_b = run_git_input(bare, &["hash-object", "-w", "--stdin"], signature);
@@ -322,15 +342,7 @@ impl World {
             ],
             &["commit-tree", &tree, "-m", "Remote decision"],
         );
-        run_git(
-            bare,
-            &[],
-            &[
-                "update-ref",
-                &format!("refs/adlc/remote/{run}/{name}"),
-                &commit,
-            ],
-        );
+        run_git(bare, &[], &["update-ref", reference, &commit]);
     }
 }
 
@@ -527,6 +539,155 @@ fn a_forged_or_wrong_run_decision_is_refused_and_the_owner_approves_from_another
     let reply = model.one(Call::send("done"));
     assert_eq!(reply["ok"], true, "{reply}");
     assert_ne!(reply["step"], "plan-approval", "{reply}");
+}
+
+#[test]
+fn a_damaged_record_of_seen_decisions_refuses_and_is_not_rewritten() {
+    let Some(world) = World::new("remote-seen") else {
+        return;
+    };
+    let (mut model, run) = world.run_at_approval("remote-seen");
+    model.one(Call::send("next"));
+    let seen = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/remote.json"));
+    // A cut record reads as no record at all only when the file is missing.
+    let damaged = br#"{"entries":[{"name":"20260101T000000Z-remote-0123"#;
+    std::fs::write(&seen, damaged).unwrap();
+    let clone = world.owner_clone("seen");
+    let key = world.owner_key.to_str().unwrap();
+    let approve = [
+        "approve", "--remote", "feature", "--run", &run, "--key", key,
+    ];
+    let signed = world.owner(&clone, &approve, "approve");
+    assert_eq!(signed["ok"], true, "{signed}");
+    let reply = model.one(Call::send("next"));
+    assert_eq!(outcomes(&reply), ["state-io"], "{reply}");
+    assert!(approval(&model.repo, &run).is_none());
+    assert_eq!(std::fs::read(&seen).unwrap(), damaged);
+    // A record that is not a file refuses too.
+    std::fs::remove_file(&seen).unwrap();
+    std::fs::create_dir(&seen).unwrap();
+    let reply = model.one(Call::send("next"));
+    assert_eq!(outcomes(&reply), ["state-io"], "{reply}");
+    assert!(approval(&model.repo, &run).is_none());
+    // Only a missing record is empty.
+    std::fs::remove_dir(&seen).unwrap();
+    let reply = model.one(Call::send("next"));
+    assert_eq!(outcomes(&reply), ["applied"], "{reply}");
+}
+
+#[test]
+fn a_remote_approval_covers_only_the_gated_signals_that_the_owner_signed() {
+    let Some(world) = World::new("remote-signals") else {
+        return;
+    };
+    // A run with signal state: its approval statement records the run's signals.
+    let (mut model, run) = world.run_at_approval_on(Model::signal_driven("remote-signals"));
+    model.one(Call::send("next"));
+    let clone = world.owner_clone("signals");
+    let key = world.owner_key.to_str().unwrap();
+    let approve = [
+        "approve", "--remote", "feature", "--run", &run, "--key", key,
+    ];
+    // The owner signs the gated signal that the plan's ticket records.
+    let signed = world.owner(&clone, &approve, "approve");
+    assert_eq!(signed["ok"], true, "{signed}");
+    let reference = format!(
+        "refs/adlc/remote/{run}/{}",
+        signed["ref"].as_str().unwrap().rsplit('/').next().unwrap()
+    );
+    let bytes = run_git(
+        &world.bare,
+        &[],
+        &[
+            "show",
+            &format!("{}:decision.json", signed["commit"].as_str().unwrap()),
+        ],
+    );
+    let mut decision: Value = serde_json::from_str(&bytes).unwrap();
+    assert_eq!(decision["signals"], json!(["sensitive-code"]), "{decision}");
+    run_git(&world.bare, &[], &["update-ref", "-d", &reference]);
+
+    // The same approval with an empty list, or without the key, covers no gated signal.
+    for (at, signals) in [(1, Some(json!([]))), (2, None)] {
+        match signals {
+            Some(signals) => decision["signals"] = signals,
+            None => {
+                decision.as_object_mut().unwrap().remove("signals");
+            }
+        }
+        decision["nonce"] = json!(format!("{at}").repeat(32));
+        world.push_signed(
+            &run,
+            &world.owner_key,
+            &decision,
+            &format!("20260101T00000{at}Z"),
+        );
+        let reply = model.one(Call::send("next"));
+        assert_eq!(outcomes(&reply), ["remote-signals"], "{reply}");
+        assert!(approval(&model.repo, &run).is_none());
+    }
+
+    // The owner's own command signs it, and the approval records it.
+    let signed = world.owner(&clone, &approve, "approve");
+    assert_eq!(signed["ok"], true, "{signed}");
+    let reply = model.one(Call::send("next"));
+    assert_eq!(outcomes(&reply), ["applied"], "{reply}");
+    let (_, statement) = approval(&model.repo, &run).unwrap();
+    // The statement carries the time at which the core checked the decision.
+    let checked = model
+        .log(&run)
+        .into_iter()
+        .rfind(|event| event["event"] == "remote-decision" && event["outcome"] == "applied")
+        .unwrap();
+    assert_eq!(statement["predicate"]["time"], checked["at"], "{checked}");
+    assert!(
+        statement["predicate"]["signals"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("sensitive-code")),
+        "{statement}"
+    );
+}
+
+#[test]
+fn a_ref_in_one_namespace_does_not_hide_a_decision_of_the_same_name_in_the_other() {
+    let Some(world) = World::new("remote-shadow") else {
+        return;
+    };
+    let (mut model, run) = world.run_at_approval("remote-shadow");
+    model.one(Call::send("next"));
+    // The owner's stop, signed but not pushed yet.
+    let decision = fresh_stop(&run);
+    let bytes = format!("{decision}\n");
+    let file = world.dir.path.join("shadowed.json");
+    std::fs::write(&file, &bytes).unwrap();
+    let signed = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-Y", "sign", "-n", "adlc-next-remote", "-f"])
+        .arg(&world.owner_key)
+        .arg(&file)
+        .status()
+        .unwrap();
+    assert!(signed.success());
+    let signature = std::fs::read(world.dir.path.join("shadowed.json.sig")).unwrap();
+    let name = format!(
+        "20260101T000001Z-{}",
+        adlc_signals::remote::id(bytes.as_bytes())
+    );
+    // Junk under the same name in the canonical namespace is checked and refused first.
+    world.push_files(&run, &name, b"{}", b"");
+    let reply = model.one(Call::send("next"));
+    assert_eq!(outcomes(&reply), ["remote-invalid"], "{reply}");
+    // The genuine decision under that name in the branch mirror is still checked.
+    world.push_files_to(
+        &format!("refs/heads/adlc/remote/{run}/{name}"),
+        bytes.as_bytes(),
+        &signature,
+    );
+    let reply = model.one(Call::send("status"));
+    assert_eq!(outcomes(&reply), ["applied"], "{reply}");
+    assert_eq!(reply["status"], "stopped", "{reply}");
 }
 
 #[test]

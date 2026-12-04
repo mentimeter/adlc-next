@@ -22,7 +22,7 @@ node --test 'release/npm/test/*.test.mjs'
 - Add `darwin-arm64` as the last argument of the pack command for a local two-tarball check.
 - The main package always pins the three platform packages to the exact version.
 - Publishing sends the platform packages first and the launcher last. It skips versions already published.
-  Pre-releases use the `next` dist-tag.
+  It refuses a pre-release version: pre-releases are not published to npm.
 
 ### Check a local install
 

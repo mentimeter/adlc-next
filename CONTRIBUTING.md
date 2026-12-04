@@ -82,6 +82,10 @@ The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `sig
   `ADLC_TEST_REQUIRE_SSH_KEYGEN=1`, `ADLC_TEST_REQUIRE_PERMISSIONS=1` and `ADLC_TEST_REQUIRE_GIT_FEATURES=1`, so
   there a skip is a failure. See
   [test_env.rs](crates/adlc-conformance/src/test_env.rs).
+- A test that needs another program, such as `node` or `script`, skips with `test_env::skip`. Do not write your
+  own `return`. The skip fails when `CI` or `ADLC_TEST_REQUIRE_ALL=1` is set.
+- A wall-clock assertion checks that an event happened, such as a kill or a cut-off stall. Make the bound
+  generous, well above the expected time, and well below the time of the failure it catches.
 
 ## A red main
 
@@ -117,6 +121,7 @@ instead.
 [wait-checks.sh](scripts/wait-checks.sh) waits for the required checks. Then it looks for open `main-red` issues.
 
 - It exits with code 3 if a `main-red` issue is open, or if the issue query fails.
+- It exits with code 4 if it cannot read the required checks of `main`, or if `main` has none.
 - A `main-red` label added by hand also blocks merges. The watch never removes it. Remove it yourself to lift the
   block.
 - Set `ADLC_MAIN_FIX=1` only when your pull request fixes `main`. It skips the issue query, not the required checks.

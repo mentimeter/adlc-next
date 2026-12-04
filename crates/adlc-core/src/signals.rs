@@ -2588,6 +2588,28 @@ pub(crate) fn schedule_feedback_round(
     Ok(round)
 }
 
+/// The steps of a feedback round that a stopped reopen may already have scheduled: the
+/// steps past the finished run's open step. Without such steps, it schedules the round
+/// as [`schedule_feedback_round`] does.
+pub(crate) fn resume_feedback_round(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+) -> Result<Vec<String>, Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let run = verified(&repo.top, &dir, st, &table.ids())?;
+    if run.derived.steps.len() <= st.open {
+        return schedule_feedback_round(repo, st, table);
+    }
+    if run.derived.steps.get(st.open).map(String::as_str) != Some("build") {
+        return Err(failure(
+            "the steps past the finished run's open step are not a feedback round",
+        ));
+    }
+    crate::dispatch_state::clear_at_open(&dir, st.open).map_err(failure)?;
+    Ok(run.derived.steps[st.open..].to_vec())
+}
+
 /// Whether the latest passing plan approval of the run holds a schema 2 digest.
 /// It does when the digest is the schema 2 digest of the current plan, or when
 /// the run's saved request with that digest has no `schema` field.

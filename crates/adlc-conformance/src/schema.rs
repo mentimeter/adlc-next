@@ -2084,6 +2084,8 @@ pub const SPECS: &[Spec] = &[
                     opt("question", Ty::Str),
                     opt("plan", Ty::Str),
                     opt("checks", Ty::Str),
+                    // The signal ids that the plan approval records.
+                    opt("signals", Ty::StrList),
                     opt("commit", Ty::Str),
                     opt("round", Ty::Count),
                     opt("items", Ty::StrList),
@@ -2111,6 +2113,7 @@ pub const SPECS: &[Spec] = &[
                             "remote-question",
                             "remote-plan",
                             "remote-checks",
+                            "remote-signals",
                             "remote-commit",
                             "remote-round",
                             "remote-item",
@@ -2376,6 +2379,8 @@ pub const SPECS: &[Spec] = &[
                             "grant-invalid",
                             "grant-request",
                             "grant-expired",
+                            "grant-not-yet",
+                            "grant-lifetime",
                             "grant-unknown-repository",
                             "grant-repository",
                             "grant-key",
@@ -3374,6 +3379,7 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
             req("mayWrite", Ty::StrList),
             req("frozen", Ty::StrList),
             req("harnessOwned", Ty::StrList),
+            opt("scratchpad", Ty::NonEmptyStr),
         ],
         "context",
     )?;

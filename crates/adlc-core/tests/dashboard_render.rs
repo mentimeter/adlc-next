@@ -802,7 +802,11 @@ fn colour_only_on_terminal_and_no_color() {
         if let Err(error) = &probe
             && error.kind() == std::io::ErrorKind::NotFound
         {
-            eprintln!("skipped: dashboard pty colour check needs script installed");
+            adlc_conformance::test_env::skip(
+                "dashboard pty colour check",
+                "the program `script`",
+                "Install script (util-linux).",
+            );
             return;
         }
         probe.unwrap();

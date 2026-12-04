@@ -17,7 +17,8 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # Not a required check. The mode comes from the base .adlc/config.json; warn reports and exits zero.
+  # Not a required check. gate.mode in the base .adlc/config.json sets the mode; it wins over --mode.
+  # --mode warn below applies only when the base config sets no gate.mode. warn reports and exits zero.
   gate:
     name: adlc-gate
     if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'

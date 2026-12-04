@@ -16,6 +16,7 @@ mod grant;
 mod identity;
 mod memo;
 mod not_run;
+mod object_id;
 #[cfg(unix)]
 mod private_group;
 mod program;
@@ -33,6 +34,7 @@ pub mod visual;
 mod waiver;
 pub use feedback_round::{FEEDBACK_ROUND_EVIDENCE, FEEDBACK_ROUND_STEP, feedback_round_evidence};
 pub use not_run::{NotRun, not_run};
+pub use object_id::object_id;
 pub use waiver::{WAIVABLE_STEPS, WAIVED_PREFIX, WAIVER_STEP, WaiverTarget, waived, waiver_target};
 
 pub use chain::{
@@ -48,10 +50,10 @@ pub use close::{
 };
 pub use evidence::{
     Namespace, PUBLICATION_PROBE_LIMIT, PublicationProbe, UsageCheck, UsageError, check_usage,
-    check_usage_entries, in_branch_mirror, local_refs, mirror_name, origin_head_branch,
-    probe_publication, probe_publication_cache, probe_publication_reading, probe_publication_with,
-    publish, publish_plan_branch, publish_to, push, push_run_branch, put_evidence,
-    remove_created_refs, set_reviewed, unreferenced_usage, usage_bytes_safe,
+    check_usage_entries, in_branch_mirror, kept_probe_ref, local_refs, mirror_name,
+    origin_head_branch, probe_publication, probe_publication_cache, probe_publication_reading,
+    probe_publication_with, publish, publish_plan_branch, publish_to, push, push_run_branch,
+    put_evidence, remove_created_refs, set_reviewed, unreferenced_usage, usage_bytes_safe,
 };
 pub use existing_work::{existing_work_bytes, existing_work_digest};
 pub use flagged::crlf_checkout;

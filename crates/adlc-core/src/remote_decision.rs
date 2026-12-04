@@ -62,6 +62,10 @@ struct Seen {
 struct SeenEntry {
     /// The last part of the decision's ref name.
     name: String,
+    /// The commit that the ref named. Older records have none: they name the ref by its
+    /// name only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commit: Option<String>,
     /// The decision id, when the ref held a readable decision file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<String>,
@@ -70,15 +74,41 @@ struct SeenEntry {
 }
 
 impl Seen {
-    fn load(dir: &Path) -> Self {
-        std::fs::read(dir.join(FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+    /// The checked refs. Only a missing file is empty: an unreadable or invalid record
+    /// refuses, so a damaged record never lets a used decision act again, and the core
+    /// never rewrites it.
+    fn load(dir: &Path) -> Result<Self, Refusal> {
+        let unreadable = |cause: String| {
+            Refusal::new(
+                "state-io",
+                format!(
+                    "Cannot read {FILE} in the run folder: {cause}, so no remote decision was checked."
+                ),
+                format!(
+                    "Restore {FILE} from a backup of the run folder, or stop the run and start a new one."
+                ),
+            )
+        };
+        let bytes = match std::fs::read(dir.join(FILE)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(unreadable(error.to_string())),
+        };
+        serde_json::from_slice(&bytes).map_err(|_| unreadable("it is not a valid record".into()))
     }
 
-    fn has_name(&self, name: &str) -> bool {
-        self.entries.iter().any(|entry| entry.name == name)
+    /// Whether the record names the listed ref: its name and commit, or its name alone
+    /// in an older record.
+    fn has_ref(&self, listed: &adlc_evidence::ListedDecision) -> bool {
+        self.entries.iter().any(|entry| {
+            entry.name == listed.name
+                && entry
+                    .commit
+                    .as_deref()
+                    .is_none_or(|commit| commit == listed.oid)
+        })
     }
 
     fn has_id(&self, id: &str) -> bool {
@@ -88,7 +118,7 @@ impl Seen {
     }
 
     fn add(dir: &Path, entry: SeenEntry) -> Result<(), Refusal> {
-        let mut seen = Self::load(dir);
+        let mut seen = Self::load(dir)?;
         seen.entries.push(entry);
         let bytes = serde_json::to_vec(&seen).expect("remote decisions");
         let temp = dir.join(format!("{FILE}.tmp"));
@@ -300,14 +330,24 @@ pub(crate) fn pickup_with(
         Ok(None) | Err(_) => return false,
     };
     let dir = state::run_dir(&repo.common_dir, &st.run);
-    let seen = Seen::load(&dir);
+    let seen = match Seen::load(&dir) {
+        Ok(seen) => seen,
+        Err(error) => {
+            notice(
+                json!({"outcome":error.code,"reason":format!("{} {}", error.message, error.next)}),
+            );
+            return false;
+        }
+    };
     let mut unseen: Vec<_> = listed
         .into_iter()
-        .filter(|decision| !seen.has_name(&decision.name))
+        .filter(|decision| !seen.has_ref(decision))
         .collect();
     // Newest first by name; a name sorts by its time. Both namespaces may list one name.
-    unseen.sort_by(|a, b| b.name.cmp(&a.name));
-    unseen.dedup_by(|a, b| a.name == b.name);
+    // The same commit counts once; different commits are checked apart, so a ref in one
+    // namespace cannot hide the other.
+    unseen.sort_by(|a, b| b.name.cmp(&a.name).then_with(|| a.oid.cmp(&b.oid)));
+    unseen.dedup_by(|a, b| a.name == b.name && a.oid == b.oid);
     unseen.truncate(remote::MAX_UNSEEN);
     if unseen.is_empty() {
         return false;
@@ -317,7 +357,9 @@ pub(crate) fn pickup_with(
         Ok(false) | Err(_) => return false,
     }
     for listed in unseen {
-        let (id, result) = check_one(engine, repo, &st.run, &listed, snapshot);
+        // One time for the decision's checks, the statement it signs and the log.
+        let at = adlc_evidence::timestamp();
+        let (id, result) = check_one(engine, repo, &st.run, &listed, snapshot, &at);
         let (action, outcome, reason, archived) = match &result {
             Ok((action, archived)) => (Some(*action), "applied", None, *archived),
             Err((code, reason)) => (None, *code, Some(reason.clone()), false),
@@ -326,6 +368,7 @@ pub(crate) fn pickup_with(
             "ts": crate::engine::now_millis(),
             "event": "remote-decision",
             "name": listed.name,
+            "at": at,
             "decision": id,
             "action": action.map(Action::as_str),
             "outcome": outcome,
@@ -349,6 +392,7 @@ pub(crate) fn pickup_with(
             &dir,
             SeenEntry {
                 name: listed.name.clone(),
+                commit: Some(listed.oid.clone()),
                 id: id.clone(),
                 outcome: outcome.into(),
             },
@@ -379,6 +423,7 @@ fn check_one(
     run: &str,
     listed: &adlc_evidence::ListedDecision,
     snapshot: crate::reopen::Snapshot<'_>,
+    at: &str,
 ) -> (Option<String>, Checked) {
     let invalid = |reason: String| Err((Refused::Invalid.as_str(), reason));
     if !adlc_evidence::valid_remote_decision_name(&listed.name) {
@@ -390,7 +435,8 @@ fn check_one(
             ),
         );
     }
-    let local = match adlc_evidence::remote_decision_ref(run, &listed.name)
+    let local = match listed
+        .local_ref(run)
         .and_then(|reference| adlc_evidence::resolve_ref(&repo.top, &reference))
     {
         Ok(Some(commit)) => commit,
@@ -402,7 +448,16 @@ fn check_one(
     };
     let id = remote::id(&bytes);
     let dir = state::run_dir(&repo.common_dir, run);
-    if Seen::load(&dir).has_id(&id) {
+    let seen = match Seen::load(&dir) {
+        Ok(seen) => seen,
+        Err(error) => {
+            return (
+                Some(id),
+                Err((error.code, format!("{} {}", error.message, error.next))),
+            );
+        }
+    };
+    if seen.has_id(&id) {
         return (
             Some(id),
             Err((
@@ -420,7 +475,7 @@ fn check_one(
             ),
         );
     }
-    let result = apply(engine, repo, run, &id, &bytes, &signature, snapshot);
+    let result = apply(engine, repo, run, &id, &bytes, &signature, snapshot, at);
     (Some(id), result)
 }
 
@@ -439,6 +494,7 @@ fn record(id: &str, bytes: &[u8], signature: &[u8]) -> Result<Record, (&'static 
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply(
     engine: &crate::engine::Engine,
     repo: &Repo,
@@ -447,6 +503,7 @@ fn apply(
     bytes: &[u8],
     signature: &[u8],
     snapshot: crate::reopen::Snapshot<'_>,
+    at: &str,
 ) -> Checked {
     let table = &engine.table;
     let refused = |why: Refused, reason: String| Err((why.as_str(), reason));
@@ -463,7 +520,6 @@ fn apply(
         Err(reason) => return refused(Refused::Key, reason),
     };
     let repository = crate::grant::repository(repo);
-    let at = adlc_evidence::timestamp();
     let mut expected = Expected {
         repository: repository.as_deref(),
         run,
@@ -471,16 +527,17 @@ fn apply(
         question: None,
         plan: None,
         checks: None,
+        signals: None,
         commit: None,
         round: None,
         items: None,
         generation: None,
         answers: None,
         options: None,
-        at: &at,
+        at,
     };
     let dir = state::run_dir(&repo.common_dir, run);
-    let (open, plan, checks, certified, reopen_question, generation, options);
+    let (open, plan, checks, approved, certified, reopen_question, generation, options);
     if decision.action == Action::Answer {
         // Only an open question that a remote answer can answer, at the generation that
         // the core showed, binds. Anything else leaves the question or generation unknown,
@@ -516,11 +573,16 @@ fn apply(
             .find(|question| question.id.starts_with("approval-"))
             .map_or_else(|| "(no open plan approval)".to_string(), |q| q.id.clone());
         let plan_files = crate::planning::checked_plan(&repo.top, run);
-        (plan, checks) = match plan_files {
-            Ok(files) => (
-                adlc_ticket::approval::covered_ticket(&files.spec, &files.ticket).hash(),
-                adlc_ticket::approval::checks_hash(&files.spec),
-            ),
+        (plan, checks, approved) = match plan_files {
+            Ok(files) => {
+                let covered = adlc_ticket::approval::covered_ticket(&files.spec, &files.ticket);
+                (
+                    covered.hash(),
+                    adlc_ticket::approval::checks_hash(&files.spec),
+                    // The signals that the approval statement would record.
+                    crate::planning::approved_signals(&repo.top, run, &covered),
+                )
+            }
             Err(error) => {
                 return refused(Refused::Plan, format!("{} {}", error.message, error.next));
             }
@@ -528,6 +590,7 @@ fn apply(
         expected.question = Some(&open);
         expected.plan = Some(&plan);
         expected.checks = Some(&checks);
+        expected.signals = Some(&approved);
     }
     let checked = if decision.action == Action::UpdateCore {
         // An update-core binds only to the release target of this machine.
@@ -583,8 +646,11 @@ fn apply(
                 run,
                 crate::approve::Source::Remote {
                     id,
+                    plan: decision.plan.as_deref().unwrap_or_default(),
                     checks: decision.checks.as_deref().unwrap_or_default(),
+                    signals: decision.signals.as_deref().unwrap_or_default(),
                     record: &record,
+                    at,
                 },
                 &mut Accept,
             )
@@ -681,6 +747,7 @@ fn apply(
                     commit: decision.commit.as_deref().unwrap_or_default(),
                     round: decision.round.unwrap_or_default(),
                     record,
+                    at,
                 },
             )
             .map(|_| (Action::Reopen, false))
@@ -1160,6 +1227,7 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         question: request.action.as_str().into(),
         plan: None,
         checks: None,
+        signals: None,
         signer: None,
         signer_expires: None,
         commit: None,
@@ -1225,6 +1293,20 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
             let covered = adlc_ticket::approval::covered_ticket(&spec, &ticket);
             let plan = covered.hash();
             let checks = adlc_ticket::approval::checks_hash(&spec);
+            // The approval covers only the gated signals that the owner sees and signs here:
+            // those that the plan's ticket records (contract §7.2, "Remote decisions").
+            let signals = remote::gated_signals(
+                ticket["signals"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|signal| signal["id"].as_str()),
+            );
+            let signal_text = if signals.is_empty() {
+                "none".to_string()
+            } else {
+                signals.join(", ")
+            };
             decision.question = remote::approval_question(&plan).expect("sha256 digest");
             let diff = crate::git::git(
                 top,
@@ -1243,13 +1325,14 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
             let stat = crate::git::git(top, &["diff", "--no-color", "--stat", &base, &tip])
                 .unwrap_or_default();
             let shown = format!(
-                "Run: {run}\nRepository: {repository}\nBranch: {branch} at {tip}\nBase: {base} on {default}\n\n{}\n\nPlan files changed on the branch:\n{}\nAll changed files:\n{}\nCovered digest: {plan}\nChecks digest: {checks}",
+                "Run: {run}\nRepository: {repository}\nBranch: {branch} at {tip}\nBase: {base} on {default}\n\n{}\n\nPlan files changed on the branch:\n{}\nAll changed files:\n{}\nCovered digest: {plan}\nChecks digest: {checks}\nGated signals that this approval covers: {signal_text}",
                 crate::approve::covered_text(&covered),
                 diff,
                 stat
             );
             decision.plan = Some(plan);
             decision.checks = Some(checks);
+            decision.signals = Some(signals);
             // The run's signer key, when origin's default branch allows delegated signers
             // and the run published one. The expiry is set when the owner signs.
             let delegates = adlc_gate::policy::BasePolicy::read(top, default_tip, None)

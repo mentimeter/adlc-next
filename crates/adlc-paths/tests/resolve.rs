@@ -25,6 +25,7 @@ fn context(root: &Path) -> StepContext {
         may_write: vec!["src/**".into(), "tests/**".into()],
         frozen: vec!["tests/fee_test.rs".into()],
         harness_owned: vec![],
+        scratchpad: None,
     }
 }
 

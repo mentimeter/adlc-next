@@ -10,6 +10,21 @@ fn strings(v: &Value) -> Vec<String> {
         .map(String::from)
         .collect()
 }
+/// The provider error that a vector's `judge.error` kind names.
+fn judge_error(kind: &str) -> ProviderError {
+    match kind {
+        "http" => ProviderError::Http {
+            status: 500,
+            body: "synthetic server error".into(),
+        },
+        "bad-reply" => ProviderError::BadReply {
+            message: "synthetic reply that is not JSON".into(),
+            usage: None,
+            next: "Run the step again.",
+        },
+        _ => ProviderError::NoKey,
+    }
+}
 pub fn rules_reply(v: &Value) -> Value {
     if v["baseConfigUnreadable"] == true {
         return json!({"id":v["id"],"signals":[],"judgeAsked":[],"error":"base-config-unreadable"});
@@ -105,7 +120,9 @@ pub fn rules_reply(v: &Value) -> Value {
         }
         _ => diff_rules(&diff, &repo),
     };
-    let result = if v["judge"]["error"].is_string() || v.get("judge").is_none() {
+    let result = if let Some(kind) = v["judge"]["error"].as_str() {
+        Err(judge_error(kind))
+    } else if v.get("judge").is_none() {
         Err(ProviderError::NoKey)
     } else {
         Ok(ModelReply {
@@ -274,6 +291,7 @@ pub fn grants_reply(v: &Value) -> Value {
             repository: binding["repository"].as_str(),
             request: binding["request"].as_str().unwrap_or_default(),
             at: binding["at"].as_str().unwrap_or_default(),
+            terminal: binding["terminal"] == true,
         });
         return match bound {
             Ok(()) => json!({"id": v["id"], "bound": true}),
@@ -346,6 +364,7 @@ pub fn remote_decision_reply(v: &Value) -> Value {
     let e = &v["expected"];
     let items = e.get("items").map(strings);
     let options = e.get("options").map(strings);
+    let signals = e.get("signals").map(strings);
     let expected = Expected {
         repository: e["repository"].as_str(),
         run: e["run"].as_str().unwrap_or_default(),
@@ -353,6 +372,7 @@ pub fn remote_decision_reply(v: &Value) -> Value {
         question: e["question"].as_str(),
         plan: e["plan"].as_str(),
         checks: e["checks"].as_str(),
+        signals: signals.as_deref(),
         commit: e["commit"].as_str(),
         round: e["round"].as_u64(),
         items: items.as_deref(),

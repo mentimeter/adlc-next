@@ -26,6 +26,22 @@ fn gone(pid: u32) -> bool {
     }
 }
 
+/// Whether `SIGKILL` is pending for `pid`, so it ends as soon as it runs. A missing process
+/// counts as pending.
+fn kill_pending(pid: u32) -> bool {
+    const SIGKILL_BIT: u64 = 1 << 8;
+    let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
+        return true;
+    };
+    status.lines().any(|line| {
+        ["SigPnd:", "ShdPnd:"].iter().any(|name| {
+            line.strip_prefix(name).is_some_and(|mask| {
+                u64::from_str_radix(mask.trim(), 16).is_ok_and(|mask| mask & SIGKILL_BIT != 0)
+            })
+        })
+    })
+}
+
 fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !ready() {
@@ -148,8 +164,9 @@ fn a_command_that_ends_leaves_its_background_children() {
     let ran = run(&top, "./check", &Limits::default()).unwrap();
     assert!(ran.passed(), "{}", ran.tail);
     let background = read_pid(&top.join("background")).unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    let alive = !gone(background);
+    // `run` waits for the watchdog to exit, so a kill from it is already sent: the process is
+    // gone, or the kill is pending.
+    let alive = !gone(background) && !kill_pending(background);
     let _ = Command::new("/bin/kill")
         .args(["-s", "KILL", &background.to_string()])
         .status();

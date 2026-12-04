@@ -11,3 +11,4 @@
 {"id":"check-lines.other-marker","section":"4","issue":37,"checks":"* Check 1: `cargo test`\nCheck 2: `cargo test`","expect":"missing","outcome":1}
 {"id":"check-lines.twice","section":"4","issue":37,"checks":"Check 1: `cargo test`\nCheck 1: `cargo test`\nCheck 2: `cargo test`","expect":"missing","outcome":1}
 {"id":"check-lines.in-fence","section":"4","issue":37,"checks":"```\nCheck 1: `cargo test`\n```\nCheck 2: `cargo test`","expect":"missing","outcome":1}
+{"id":"check-lines.signed-number","section":"4","issue":1249,"checks":"Check +1: `cargo test`\nCheck 2: `cargo test`","expect":"missing","outcome":1}

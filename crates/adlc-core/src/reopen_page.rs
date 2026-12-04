@@ -121,12 +121,7 @@ fn saved(params: &Value) -> Result<Saved, Refusal> {
     let (run, items) = parse_fields(params, &SAVED).map_err(|_| stale())?;
     let commit = object["commit"]
         .as_str()
-        .filter(|commit| {
-            matches!(commit.len(), 40 | 64)
-                && commit
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        })
+        .filter(|commit| adlc_evidence::object_id(commit))
         .ok_or_else(stale)?
         .to_owned();
     let round = object["round"]

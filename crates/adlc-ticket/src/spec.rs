@@ -303,23 +303,49 @@ pub(crate) fn parse_partial(text: &str) -> (Spec, Vec<Problem>) {
             ));
         }
         let mut has_parent = false;
+        // Whether the line above holds an entry, or a line that continues one.
+        let mut after_entry = false;
+        // Whether the line above starts an entry with a path but no reason.
+        let mut after_bare_path = false;
         for (offset, line) in body.lines().enumerate() {
             if line.trim().is_empty() {
+                after_entry = false;
+                after_bare_path = false;
                 continue;
             }
-            if !line.starts_with([' ', '\t']) {
+            let indented = line.starts_with([' ', '\t']);
+            if !indented {
                 has_parent = changed_test_entry(line).is_some();
                 if has_parent {
+                    after_entry = true;
+                    after_bare_path = false;
                     continue;
                 }
             } else if has_parent {
                 // A nested list item, or a wrapped line that continues the line above.
                 continue;
             }
+            // Say how to wrap an entry when the refused line looks like a wrapped one.
+            let lazy = !indented && after_entry && !line.trim_start().starts_with(['-', '*', '+']);
+            let hint = if lazy {
+                "If this line continues the entry above, indent it by two spaces. Otherwise list each changed test file on its own line as - `<test file>`: <why it changes>.".to_string()
+            } else if indented && after_bare_path {
+                format!(
+                    "Put the reason on the entry's first line, after the colon; indent only the lines that continue it. {next}"
+                )
+            } else {
+                next.into()
+            };
+            after_entry = false;
+            after_bare_path = !indented
+                && line
+                    .strip_prefix("- `")
+                    .and_then(|rest| rest.split_once('`'))
+                    .is_some_and(|(_, rest)| rest.trim() == ":");
             errors.push(problem(
                 Some(start + offset),
                 "## Changed tests needs a test path and a reason.".into(),
-                next.into(),
+                hint,
             ));
         }
     }
@@ -710,6 +736,10 @@ impl Spec {
                 }
                 let line = line.strip_prefix("- ").unwrap_or(line);
                 let (number, command) = line.strip_prefix("Check ")?.split_once(':')?;
+                // The number is digits only: `parse` alone also reads `+1`.
+                if !number.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
                 let number = number.parse().ok()?;
                 let command = command.trim().strip_prefix('`')?.strip_suffix('`')?;
                 if command.contains('`') {
@@ -889,6 +919,29 @@ fn absence_script(script: &str) -> bool {
         (tail.clone().eq(["exit", "1"]) || tail.eq(["false"]))
             && program::words(prefix).is_ok_and(|words| search_or_test(&command_words(&words)))
     })
+}
+
+#[cfg(test)]
+mod check_number_tests {
+    use super::*;
+
+    /// The outcome number is digits only (§4). A signed number is prose.
+    #[test]
+    fn a_check_number_with_a_sign_is_not_a_check() {
+        let good = include_str!("../tests/fixtures/specs/good.md");
+        let numbers = |text: &str| -> Vec<usize> {
+            parse(text)
+                .unwrap()
+                .checks()
+                .iter()
+                .map(|check| check.number)
+                .collect()
+        };
+        let plain = numbers(good);
+        assert!(plain.contains(&1), "{plain:?}");
+        let signed = numbers(&good.replacen("Check 1:", "Check +1:", 1));
+        assert!(!signed.contains(&1), "{signed:?}");
+    }
 }
 
 #[cfg(test)]

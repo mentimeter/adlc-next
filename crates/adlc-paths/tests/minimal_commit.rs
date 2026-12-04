@@ -40,6 +40,7 @@ fn repo(label: &str) -> (Scratch, StepContext) {
             ".adlc/changes/T-x/ticket.json".into(),
         ],
         harness_owned: vec![],
+        scratchpad: None,
     };
     (scratch, ctx)
 }
@@ -161,6 +162,7 @@ fn minimal_unscoped_commits_fail_closed_when_git_cannot_read_the_index() {
         may_write: vec!["**".into()],
         frozen: vec!["tests/old.rs".into()],
         harness_owned: vec![],
+        scratchpad: None,
     };
     let Decision::Deny { next, .. } = check(&ctx, "git commit -m x") else {
         panic!("unreadable index must refuse");
@@ -289,6 +291,7 @@ fn unreadable_repository_runs_no_hooks() {
         may_write: vec!["**".into()],
         frozen: vec!["tests/old.rs".into()],
         harness_owned: vec![],
+        scratchpad: None,
     };
     for command in ["git add a.md", "git commit -m x -- a.md"] {
         assert_eq!(check(&ctx, command), Decision::Allow, "{command}");

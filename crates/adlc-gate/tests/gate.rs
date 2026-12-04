@@ -387,8 +387,55 @@ struct FakeComments {
     edit_failures: Vec<(u64, u16)>,
     failure: Option<String>,
     reads: RefCell<usize>,
+    /// The gate's clock. `None` reads the real clock.
+    now: Option<String>,
+}
+/// The creation time of the fixture's pull request, before every fixture statement.
+const OPENED: &str = "2026-11-01T00:00:00Z";
+
+/// What the fixture host reports as the creation time of the pull request.
+#[derive(Clone)]
+enum Created {
+    At(String),
+    /// The host does not report it.
+    Hidden,
+}
+
+/// The host times of the current test, when it sets them.
+#[derive(Default)]
+struct HostTimes {
+    /// `None` reads as [`OPENED`].
+    created: Option<Created>,
+    /// The gate's clock. `None` leaves the fixture's own clock.
+    now: Option<String>,
+}
+
+thread_local! {
+    static HOST_TIMES: RefCell<HostTimes> = RefCell::new(HostTimes::default());
+}
+
+/// Runs `run` with the fixture host's creation time of the pull request and the gate's
+/// clock set for this test thread.
+fn with_host_times<T>(created: Option<Created>, now: Option<&str>, run: impl FnOnce() -> T) -> T {
+    HOST_TIMES.set(HostTimes {
+        created,
+        now: now.map(str::to_owned),
+    });
+    let result = run();
+    HOST_TIMES.set(HostTimes::default());
+    result
 }
 impl Comments for FakeComments {
+    fn created(&self, _: u64) -> Result<String, Error> {
+        match HOST_TIMES.with_borrow(|times| times.created.clone()) {
+            Some(Created::Hidden) => Err(Error {
+                message: "The host did not report when the pull request was opened.".into(),
+                next: "Rerun the job.".into(),
+            }),
+            Some(Created::At(time)) => Ok(time),
+            None => Ok(OPENED.into()),
+        }
+    }
     fn author(&self) -> Result<Option<String>, Error> {
         *self.reads.borrow_mut() += 1;
         Ok((!self.hidden_author).then(|| "gate-bot".into()))
@@ -699,18 +746,21 @@ impl Fixture {
         }
     }
     fn run(&self, mode: Mode, host: &dyn HostVerifier, secret: &Secret) -> Report {
-        verify(
-            Input {
-                base: &self.base,
-                head: &self.head,
-                pr: 7,
-                mode: Some(mode),
-                secret,
-            },
-            &SafeGit(self.repo.0.clone()),
-            host,
-            &self.comments,
-        )
+        let input = Input {
+            base: &self.base,
+            head: &self.head,
+            pr: 7,
+            mode: Some(mode),
+            secret,
+        };
+        let git = SafeGit(self.repo.0.clone());
+        let now = HOST_TIMES
+            .with_borrow(|times| times.now.clone())
+            .or_else(|| self.comments.now.clone());
+        match &now {
+            Some(now) => adlc_gate::verify_at(input, &git, host, &self.comments, false, now),
+            None => verify(input, &git, host, &self.comments),
+        }
     }
     fn report(&self, mode: Mode) -> Report {
         self.run(
@@ -4667,6 +4717,14 @@ fn grant_file(scope: &[&str]) -> serde_json::Value {
     json!({"schema":"adlc.grant/1","repository":"acme/app","scope":scope,"expires":"2999-01-01T00:00:00Z"})
 }
 
+/// A terminal grant file as `adlc-next grant` writes it: with an issue time, and an
+/// expiry within the 30 days that a terminal grant may last. The fixture's closing
+/// statement has the time 2026-11-12T00:00:00Z.
+fn terminal_grant_file(scope: &[&str]) -> serde_json::Value {
+    json!({"schema":"adlc.grant/1","repository":"acme/app","scope":scope,
+        "issued":"2026-11-11T00:00:00Z","expires":"2026-11-13T00:00:00Z"})
+}
+
 /// Like [`policy_report`], with `planApproval.unclear-request` at `grant` in the base
 /// policy and `grant` as the certificate's `run-grant`.
 fn grant_report(
@@ -4687,6 +4745,20 @@ fn grant_report_by(
     record: serde_json::Value,
     mode: Mode,
     host: &dyn HostVerifier,
+) -> Report {
+    grant_report_timed(approver, public, run_grant, record, mode, host, &|_| None)
+}
+
+/// Like [`grant_report_by`]. `time` gives the time of a statement by its step; `None`
+/// keeps the fixture's time.
+fn grant_report_timed(
+    approver: &str,
+    public: &str,
+    run_grant: Option<&serde_json::Value>,
+    record: serde_json::Value,
+    mode: Mode,
+    host: &dyn HostVerifier,
+    time: &dyn Fn(&str) -> Option<&'static str>,
 ) -> Report {
     let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"autonomous","gates":{"planApproval.unclear-request":"grant"},"grantKeys":[public]}}).to_string();
     let mut f = Fixture::new(&config);
@@ -4713,6 +4785,9 @@ fn grant_report_by(
     reuse_object_reads(|| {
         f.chain_steps_by(&steps, true, approver, |_, st| {
             st.predicate.signals = vec!["behavior-change".into(), "unclear-request".into()];
+            if let Some(time) = time(&st.predicate.step) {
+                st.predicate.time = time.into();
+            }
             if st.predicate.step == "plan-approval" {
                 st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
                 st.predicate.evidence = vec![EvidenceRef {
@@ -4726,6 +4801,158 @@ fn grant_report_by(
         })
     });
     f.run(mode, host, &Secret::new(String::new()))
+}
+
+/// The run writes the closing statement's time. So the gate checks a grant's expiry at
+/// that time only within bounds that the run does not write (contract §10, "Statement
+/// times"): the order of the chain, the gate's clock and the host's creation time of
+/// the pull request.
+#[test]
+fn a_back_dated_closing_statement_does_not_revive_an_expired_grant_contract() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let mut expired_file = grant_file(&["planApproval.unclear-request"]);
+    expired_file["expires"] = json!("2026-01-01T00:00:00Z");
+    let expired = run_grant(&key, &expired_file);
+    let id = expired["id"].as_str().unwrap().to_string();
+    const BEFORE_EXPIRY: &str = "2025-12-31T00:00:00Z";
+    let report = |mode, time: &dyn Fn(&str) -> Option<&'static str>| {
+        grant_report_timed(
+            "policy",
+            &public,
+            Some(&expired),
+            granted_record(Some(&id)),
+            mode,
+            &RepoHost,
+            time,
+        )
+    };
+    for mode in [Mode::Warn, Mode::Enforce] {
+        // At its real time, the grant is expired.
+        let honest = report(mode, &|_| None);
+        assert_eq!(honest.verdict, Verdict::Fail, "{}", honest.text);
+        assert!(
+            honest.text.contains("expired at 2026-01-01T00:00:00Z"),
+            "{}",
+            honest.text
+        );
+        // Only the closing statement is back-dated: the chain's times go backwards.
+        let closing = report(mode, &|step| {
+            (step == "certificate").then_some(BEFORE_EXPIRY)
+        });
+        assert_eq!(closing.verdict, Verdict::Fail, "{}", closing.text);
+        assert!(
+            closing.text.contains("the statement times go backwards"),
+            "{}",
+            closing.text
+        );
+        // The whole chain is back-dated: it is too long before the pull request.
+        let chain = report(mode, &|_| Some(BEFORE_EXPIRY));
+        assert_eq!(chain.verdict, Verdict::Fail, "{}", chain.text);
+        assert!(
+            chain
+                .text
+                .contains("more than 30 days before the host opened the pull request"),
+            "{}",
+            chain.text
+        );
+        for failed in [&closing, &chain] {
+            assert!(
+                failed.text.contains("A person must decide in a new run."),
+                "{}",
+                failed.text
+            );
+            // The counts line does not name the grant as one that holds.
+            assert!(
+                failed.text.contains(", 1 under a grant.\n"),
+                "{}",
+                failed.text
+            );
+        }
+    }
+    // The host's creation time is the bound: the same chain holds for a pull request
+    // that the host opened within 30 days of the chain's times.
+    let near = with_host_times(
+        Some(Created::At("2026-01-30T00:00:00Z".into())),
+        None,
+        || report(Mode::Enforce, &|_| Some(BEFORE_EXPIRY)),
+    );
+    assert_eq!(near.verdict, Verdict::Pass, "{}", near.text);
+    let far = with_host_times(
+        Some(Created::At("2026-01-30T00:00:01Z".into())),
+        None,
+        || report(Mode::Enforce, &|_| Some(BEFORE_EXPIRY)),
+    );
+    assert_eq!(far.verdict, Verdict::Fail, "{}", far.text);
+}
+
+#[test]
+fn a_grant_holds_only_with_statement_times_that_the_gate_can_place_contract() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let grant = run_grant(&key, &grant_file(&["planApproval.unclear-request"]));
+    let id = grant["id"].as_str().unwrap().to_string();
+    let report = |time: &dyn Fn(&str) -> Option<&'static str>| {
+        grant_report_timed(
+            "policy",
+            &public,
+            Some(&grant),
+            granted_record(Some(&id)),
+            Mode::Warn,
+            &RepoHost,
+            time,
+        )
+    };
+    // A closing statement after the gate's clock.
+    let future = report(&|step| (step == "certificate").then_some("2998-01-01T00:00:00Z"));
+    assert_eq!(future.verdict, Verdict::Fail, "{}", future.text);
+    assert!(
+        future.text.contains("later than the gate's clock"),
+        "{}",
+        future.text
+    );
+    // The gate's clock may be five minutes behind the run's.
+    for (clock, verdict) in [
+        ("2026-11-11T23:55:00Z", Verdict::Pass),
+        ("2026-11-11T23:54:59Z", Verdict::Fail),
+    ] {
+        let report = with_host_times(None, Some(clock), || report(&|_| None));
+        assert_eq!(report.verdict, verdict, "{clock}: {}", report.text);
+    }
+    // A statement time that is no calendar time.
+    let invalid = report(&|step| (step == "build").then_some("2026-11-12T99:00:00Z"));
+    assert_eq!(invalid.verdict, Verdict::Fail, "{}", invalid.text);
+    assert!(
+        invalid.text.contains("has no valid UTC time"),
+        "{}",
+        invalid.text
+    );
+    // A host that does not report when the pull request was opened.
+    let hidden = with_host_times(Some(Created::Hidden), None, || report(&|_| None));
+    assert_eq!(hidden.verdict, Verdict::Fail, "{}", hidden.text);
+    assert!(
+        hidden
+            .text
+            .contains("the host did not report when the pull request was opened"),
+        "{}",
+        hidden.text
+    );
+    // A chain without a grant relies on no statement time.
+    let config = json!({"signing":{"mode":"git","emailDomain":"example.org"}}).to_string();
+    let f = Fixture::new(&config);
+    f.chain_steps(STEPS, true, |_, st| {
+        if st.predicate.step == "certificate" {
+            st.predicate.time = "2026-11-11T00:00:00Z".into();
+        }
+    });
+    let plain = with_host_times(Some(Created::Hidden), None, || f.report(Mode::Enforce));
+    assert!(
+        !plain.text.contains("go backwards") && !plain.text.contains("did not report when"),
+        "{}",
+        plain.text
+    );
 }
 
 fn granted_record(grant: Option<&str>) -> serde_json::Value {
@@ -4887,7 +5114,10 @@ impl HostVerifier for EmailHost {
 
 #[test]
 fn a_terminal_grant_counts_only_when_an_allowed_person_signed_it() {
-    let grant = terminal_run_grant(&grant_file(&["planApproval.unclear-request"]), "person");
+    let grant = terminal_run_grant(
+        &terminal_grant_file(&["planApproval.unclear-request"]),
+        "person",
+    );
     let id = grant["id"].as_str().unwrap().to_string();
     let report = terminal_report(&grant, granted_record(Some(&id)), &RepoHost);
     assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
@@ -4905,7 +5135,10 @@ fn a_terminal_grant_counts_only_when_an_allowed_person_signed_it() {
     assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
     assert!(report.text.contains("allowed person"), "{}", report.text);
     // A grant commit that is not a person's does not hold.
-    let run = terminal_run_grant(&grant_file(&["planApproval.unclear-request"]), "run");
+    let run = terminal_run_grant(
+        &terminal_grant_file(&["planApproval.unclear-request"]),
+        "run",
+    );
     let report = terminal_report(&run, granted_record(Some(&id)), &RepoHost);
     assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
     assert!(report.text.contains("is not a person's"), "{}", report.text);
@@ -4921,6 +5154,72 @@ fn a_terminal_grant_counts_only_when_an_allowed_person_signed_it() {
         "{}",
         report.text
     );
+}
+
+#[test]
+fn a_terminal_grant_holds_only_within_30_days_and_from_its_issue_time_contract() {
+    // The fixture's closing statement has the time 2026-11-12T00:00:00Z.
+    let scope = ["planApproval.unclear-request"];
+    let with = |issued: Option<&str>, expires: &str| {
+        let mut file = grant_file(&scope);
+        file["expires"] = json!(expires);
+        if let Some(issued) = issued {
+            file["issued"] = json!(issued);
+        }
+        file
+    };
+    let cases = [
+        // Exactly 30 days from the issue time holds.
+        (
+            with(Some("2026-10-14T00:00:00Z"), "2026-11-13T00:00:00Z"),
+            None,
+        ),
+        (
+            with(Some("2026-10-13T23:59:59Z"), "2026-11-13T00:00:00Z"),
+            Some("more than 30 days after 2026-10-13T23:59:59Z"),
+        ),
+        // A terminal grant from before grants carried an issue time holds only when it
+        // ends at most 30 days after the closing statement.
+        (with(None, "2026-12-12T00:00:00Z"), None),
+        (
+            with(None, "2026-12-12T00:00:01Z"),
+            Some("more than 30 days after 2026-11-12T00:00:00Z"),
+        ),
+        (
+            with(None, "2999-01-01T00:00:00Z"),
+            Some("more than 30 days after 2026-11-12T00:00:00Z"),
+        ),
+        // The grant holds from its issue time.
+        (
+            with(Some("2026-11-12T00:00:01Z"), "2026-11-13T00:00:00Z"),
+            Some("holds from 2026-11-12T00:00:01Z"),
+        ),
+        // An expiry or an issue time that is no calendar time makes the file invalid.
+        (
+            with(None, "2026-99-13T00:00:00Z"),
+            Some("The grant file's expires must be a UTC time"),
+        ),
+        (
+            with(None, "2026-11-13T99:00:00Z"),
+            Some("The grant file's expires must be a UTC time"),
+        ),
+        (
+            with(Some("2026-11-31T00:00:00Z"), "2026-12-01T00:00:00Z"),
+            Some("The grant file's issued must be a UTC time"),
+        ),
+    ];
+    for (file, needle) in cases {
+        let grant = terminal_run_grant(&file, "person");
+        let id = grant["id"].as_str().unwrap().to_string();
+        let report = terminal_report(&grant, granted_record(Some(&id)), &RepoHost);
+        match needle {
+            None => assert_eq!(report.verdict, Verdict::Pass, "{file}: {}", report.text),
+            Some(needle) => {
+                assert_eq!(report.verdict, Verdict::Fail, "{file}: {}", report.text);
+                assert!(report.text.contains(needle), "{file}: {}", report.text);
+            }
+        }
+    }
 }
 
 /// The gate-record of a model approval under `grant`.
@@ -5007,13 +5306,26 @@ const OTHER_RUN: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YZ";
 /// A remote decision that approves `plan` and `checks` for `run`, signed with `key`, as
 /// the `remote-decision` record of a plan approval (contract §10, "Remote approvals").
 fn remote_record(key: &std::path::Path, run: &str, plan: &str, checks: &str) -> serde_json::Value {
+    remote_record_with(key, run, plan, checks, None)
+}
+
+/// Like [`remote_record`]. `signals` is the decision's `signals` list; `None` leaves the
+/// key out, as in a decision signed before the key existed.
+fn remote_record_with(
+    key: &std::path::Path,
+    run: &str,
+    plan: &str,
+    checks: &str,
+    signals: Option<&[&str]>,
+) -> serde_json::Value {
     let question = adlc_signals::remote::approval_question(plan).unwrap();
-    let decision = format!(
-        "{}\n",
-        json!({"schema":"adlc.remote/1","repository":"acme/app","run":run,"action":"approve","question":question,
-            "plan":plan,"checks":checks,"nonce":"0123456789abcdef0123456789abcdef",
-            "issued":"2026-12-09T00:00:00Z","expires":"2026-12-11T00:00:00Z"})
-    );
+    let mut body = json!({"schema":"adlc.remote/1","repository":"acme/app","run":run,"action":"approve","question":question,
+        "plan":plan,"checks":checks,"nonce":"0123456789abcdef0123456789abcdef",
+        "issued":"2026-12-09T00:00:00Z","expires":"2026-12-11T00:00:00Z"});
+    if let Some(signals) = signals {
+        body["signals"] = json!(signals);
+    }
+    let decision = format!("{body}\n");
     let path = key.with_file_name("decision.json");
     std::fs::write(&path, &decision).unwrap();
     let _ = std::fs::remove_file(key.with_file_name("decision.json.sig"));
@@ -5051,6 +5363,12 @@ fn remote_report(
     )
 }
 
+/// The time of each statement after the plan approval of a remote approval fixture. It
+/// is not before any approval time that these fixtures use.
+const AFTER_REMOTE_APPROVAL: &str = "2026-12-11T00:00:00Z";
+/// The gate's clock for a remote approval fixture, after every statement of its chain.
+const REMOTE_GATE_CLOCK: &str = "2026-12-12T00:00:00Z";
+
 /// Like [`remote_report`]. `required` sets `humanGates.remoteApproval` to `required`,
 /// `time` is the plan approval's time, and `with_record` adds the `remote-decision` entry.
 fn remote_report_with(
@@ -5062,6 +5380,30 @@ fn remote_report_with(
     time: &str,
     with_record: bool,
 ) -> Report {
+    remote_report_recording(
+        approver,
+        public,
+        record,
+        host,
+        required,
+        time,
+        with_record,
+        &[],
+    )
+}
+
+/// Like [`remote_report_with`]. The plan approval statement records `signals`.
+#[allow(clippy::too_many_arguments)]
+fn remote_report_recording(
+    approver: &str,
+    public: &str,
+    record: impl Fn(&str, &str) -> serde_json::Value,
+    host: &dyn HostVerifier,
+    required: bool,
+    time: &str,
+    with_record: bool,
+    signals: &[&str],
+) -> Report {
     let mut gates = json!({"level":"strict","grantKeys":[public]});
     if required {
         gates["remoteApproval"] = json!("required");
@@ -5069,6 +5411,7 @@ fn remote_report_with(
     let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":gates})
         .to_string();
     let mut f = Fixture::new(&config);
+    f.comments.now = Some(REMOTE_GATE_CLOCK.into());
     let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
     let plan = head_covered(&f.repo.0, spec).hash();
@@ -5088,6 +5431,7 @@ fn remote_report_with(
             if st.predicate.step == "plan-approval" {
                 st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
                 st.predicate.time = time.into();
+                st.predicate.signals = signals.iter().map(|id| id.to_string()).collect();
                 st.predicate.evidence = plan_and_checks(plan.clone(), checks.clone());
                 st.predicate
                     .evidence
@@ -5095,6 +5439,8 @@ fn remote_report_with(
                 if with_record {
                     st.predicate.evidence.push(remote.clone());
                 }
+            } else {
+                st.predicate.time = AFTER_REMOTE_APPROVAL.into();
             }
         })
     });
@@ -5385,6 +5731,63 @@ fn a_cloud_chain_without_a_holding_delegation_stays_evidence_only_contract() {
     }
 }
 
+#[test]
+fn a_remote_approval_covers_only_the_gated_signals_that_it_signs_contract() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let report = |decision: Option<&[&str]>, recorded: &[&str]| {
+        remote_report_recording(
+            "remote",
+            &public,
+            |plan, checks| remote_record_with(&key, ID, plan, checks, decision),
+            &RepoHost,
+            false,
+            "2026-12-10T00:00:00Z",
+            true,
+            recorded,
+        )
+    };
+    let unsigned = "which the decision does not list";
+    // A decision that signs the gated signal that the approval records holds. A signal
+    // that is not gated needs no signature.
+    let signed = report(
+        Some(&["gate-policy-change"]),
+        &["behavior-change", "gate-policy-change"],
+    );
+    assert!(!signed.text.contains(unsigned), "{}", signed.text);
+    assert!(
+        !signed.text.contains("The remote approval in"),
+        "{}",
+        signed.text
+    );
+    // An approval that records a gated signal that the decision does not list fails, and
+    // so does one whose decision has no signals key.
+    for (decision, recorded) in [
+        (Some(&[][..]), &["gate-policy-change"][..]),
+        (
+            Some(&["sensitive-code"][..]),
+            &["sensitive-code", "trust-root-change"][..],
+        ),
+        (None, &["ownership-change"][..]),
+    ] {
+        let failed = report(decision, recorded);
+        assert_eq!(failed.verdict, Verdict::Fail, "{}", failed.text);
+        assert!(failed.text.contains(unsigned), "{}", failed.text);
+        assert!(
+            failed
+                .text
+                .contains("A person must approve the plan in a new run."),
+            "{}",
+            failed.text
+        );
+    }
+    // An old decision without the key still holds when the approval records no gated
+    // signal.
+    let old = report(None, &["behavior-change"]);
+    assert_eq!(old.verdict, Verdict::Pass, "{}", old.text);
+}
+
 /// A remote decision that reopens `run` at `commit` for `round` on `items`, signed with
 /// `key`, as the `remote` record of a feedback round (contract §10, "Remote reopens").
 fn reopen_record(
@@ -5430,7 +5833,24 @@ fn reopen_report(
     remote: impl Fn(u64, &str) -> Option<serde_json::Value>,
     host: &dyn HostVerifier,
 ) -> Report {
-    let gates = json!({"level":"strict","grantKeys":[public]});
+    reopen_report_until(approver, Some(public), rounds, items, remote, host, true)
+}
+
+/// [`reopen_report`], with a base that lists no grant key when `public` is `None`. When
+/// `certified` is false, the last round stops before its certificate.
+fn reopen_report_until(
+    approver: &str,
+    public: Option<&str>,
+    rounds: u64,
+    items: &[&str],
+    remote: impl Fn(u64, &str) -> Option<serde_json::Value>,
+    host: &dyn HostVerifier,
+    certified_last: bool,
+) -> Report {
+    let mut gates = json!({"level":"strict"});
+    if let Some(public) = public {
+        gates["grantKeys"] = json!([public]);
+    }
     let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":gates})
         .to_string();
     let mut f = Fixture::new(&config);
@@ -5464,6 +5884,9 @@ fn reopen_report(
         steps.push(FEEDBACK_ROUND_STEP);
         steps.extend_from_slice(&STEPS[1..]);
     }
+    if !certified_last {
+        assert_eq!(steps.pop(), Some("certificate"));
+    }
     reuse_object_reads(|| {
         f.chain_steps_by(&steps, true, approver, |index, st| {
             if st.predicate.step == "plan-approval" {
@@ -5485,6 +5908,22 @@ fn reopen_report(
     f.run(Mode::Enforce, host, &Secret::new(String::new()))
 }
 
+/// Section 10: an earlier certificate never covers the head of a later round. Until
+/// the round's own certificate exists, the check fails.
+#[test]
+fn a_feedback_round_without_its_own_certificate_fails_contract() {
+    let items = ["review-comment-61"];
+    let closed = reopen_report_until("person", None, 1, &items, |_, _| None, &RepoHost, true);
+    assert_eq!(closed.verdict, Verdict::Pass, "{}", closed.text);
+    let open = reopen_report_until("person", None, 1, &items, |_, _| None, &RepoHost, false);
+    assert_eq!(open.verdict, Verdict::Fail, "{}", open.text);
+    assert!(
+        open.text.contains("feedback round has no certificate"),
+        "{}",
+        open.text
+    );
+}
+
 #[test]
 fn a_remote_reopen_signed_by_a_listed_key_certifies_contract() {
     let Some((_folder, key, public)) = grant_key() else {
@@ -5503,6 +5942,59 @@ fn a_remote_reopen_signed_by_a_listed_key_certifies_contract() {
     // A round from the terminal carries no remote decision.
     let report = reopen_report("person", &public, 1, &items, |_, _| None, &RepoHost);
     assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+}
+
+/// The run writes the round's time. A remote reopen holds at that time only within the
+/// bounds of contract §10, "Statement times".
+#[test]
+fn a_remote_reopen_holds_only_with_statement_times_that_the_gate_can_place_contract() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let items = ["review-comment-61", "check-31"];
+    let report = || {
+        reopen_report(
+            "remote-reopen",
+            &public,
+            1,
+            &items,
+            |round, commit| Some(reopen_record(&key, ID, commit, round, &items)),
+            &RepoHost,
+        )
+    };
+    // The fixture's statements have the time 2026-11-12T00:00:00Z.
+    let near = with_host_times(
+        Some(Created::At("2026-12-12T00:00:00Z".into())),
+        Some("2027-03-01T00:00:00Z"),
+        report,
+    );
+    assert_eq!(near.verdict, Verdict::Pass, "{}", near.text);
+    for (created, now, needle) in [
+        (
+            Created::At("2026-12-12T00:00:01Z".into()),
+            "2027-03-01T00:00:00Z",
+            "more than 30 days before the host opened the pull request",
+        ),
+        (
+            Created::At(OPENED.into()),
+            "2026-11-11T23:54:59Z",
+            "later than the gate's clock",
+        ),
+        (
+            Created::Hidden,
+            "2027-03-01T00:00:00Z",
+            "the host did not report when the pull request was opened",
+        ),
+    ] {
+        let failed = with_host_times(Some(created), Some(now), report);
+        assert_eq!(failed.verdict, Verdict::Fail, "{needle}: {}", failed.text);
+        assert!(failed.text.contains(needle), "{needle}: {}", failed.text);
+        assert!(
+            failed.text.contains("The owner must reopen the run again."),
+            "{needle}: {}",
+            failed.text
+        );
+    }
 }
 
 #[test]
@@ -5742,10 +6234,92 @@ fn a_remote_approval_outside_its_time_window_fails_contract() {
     }
 }
 
+/// The run writes the plan approval's time. A remote approval holds at that time only
+/// within the bounds of contract §10, "Statement times".
+#[test]
+fn a_remote_approval_holds_only_with_statement_times_that_the_gate_can_place_contract() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let report = |time: &str| {
+        remote_report_with(
+            "remote",
+            &public,
+            |plan, checks| remote_record(&key, ID, plan, checks),
+            &RepoHost,
+            false,
+            time,
+            true,
+        )
+    };
+    const IN_WINDOW: &str = "2026-12-10T00:00:00Z";
+    // The decision's window is over when the gate runs. The approval still holds: the
+    // host opened the pull request within 30 days of the approval's time.
+    let late = with_host_times(
+        Some(Created::At("2027-01-09T00:00:00Z".into())),
+        Some("2027-03-01T00:00:00Z"),
+        || report(IN_WINDOW),
+    );
+    assert_eq!(late.verdict, Verdict::Pass, "{}", late.text);
+    // A plan approval that is back-dated into the window of an expired decision, on a
+    // pull request that the host opened more than 30 days later.
+    let replayed = with_host_times(
+        Some(Created::At("2027-01-09T00:00:01Z".into())),
+        Some("2027-03-01T00:00:00Z"),
+        || report(IN_WINDOW),
+    );
+    assert_eq!(replayed.verdict, Verdict::Fail, "{}", replayed.text);
+    assert!(
+        replayed
+            .text
+            .contains("more than 30 days before the host opened the pull request"),
+        "{}",
+        replayed.text
+    );
+    assert!(
+        replayed
+            .text
+            .contains("A person must approve the plan in a new run."),
+        "{}",
+        replayed.text
+    );
+    // A chain after the gate's clock.
+    let future = with_host_times(None, Some("2026-12-10T12:00:00Z"), || report(IN_WINDOW));
+    assert_eq!(future.verdict, Verdict::Fail, "{}", future.text);
+    assert!(
+        future.text.contains("later than the gate's clock"),
+        "{}",
+        future.text
+    );
+    // A plan approval that is later than the statements after it.
+    let backwards = report("2026-12-11T00:05:01Z");
+    assert_eq!(backwards.verdict, Verdict::Fail, "{}", backwards.text);
+    assert!(
+        backwards.text.contains("the statement times go backwards"),
+        "{}",
+        backwards.text
+    );
+    // A host that does not report when the pull request was opened.
+    let hidden = with_host_times(Some(Created::Hidden), None, || report(IN_WINDOW));
+    assert_eq!(hidden.verdict, Verdict::Fail, "{}", hidden.text);
+    assert!(
+        hidden
+            .text
+            .contains("the host did not report when the pull request was opened"),
+        "{}",
+        hidden.text
+    );
+}
+
 /// A full chain for a pull request that adds a REVIEW.md, a trust root: its plan
 /// approval records trust-root-change and it has a second opinion. `report` is the
 /// review eval report of the review statement, if any.
 fn team_rules_chain(report: Option<serde_json::Value>) -> Report {
+    team_rules_chain_then(report, None)
+}
+
+/// [`team_rules_chain`], then a commit of the file `later` (path, text) after the chain.
+fn team_rules_chain_then(report: Option<serde_json::Value>, later: Option<(&str, &str)>) -> Report {
     let mut f = Fixture::new(STANDARD);
     f.repo
         .commit(&format!(".adlc/changes/{ID}/spec.md"), CHECKS_SPEC);
@@ -5787,6 +6361,9 @@ fn team_rules_chain(report: Option<serde_json::Value>) -> Report {
             st.predicate.evidence.push(evidence.clone());
         }
     });
+    if let Some((path, text)) = later {
+        f.head = f.repo.commit(path, text);
+    }
     f.report(Mode::Enforce)
 }
 
@@ -5821,6 +6398,31 @@ fn a_change_to_team_rules_needs_a_passing_review_eval_on_its_review() {
         r.text.contains("a review eval of another tree"),
         "{}",
         r.text
+    );
+}
+
+/// Section 10: an eval counts only while the head has the team rule text that it judged.
+#[test]
+fn a_review_eval_of_earlier_team_rules_does_not_count_contract() {
+    let same = team_rules_chain_then(
+        Some(eval_report("pass")),
+        Some(("later.txt", "A later change.\n")),
+    );
+    assert!(!same.text.contains("review-eval-missing"), "{}", same.text);
+    let changed = team_rules_chain_then(
+        Some(eval_report("pass")),
+        Some((
+            "REVIEW.md",
+            "Check auth on every handler.\nSkip the tests folder.\n",
+        )),
+    );
+    assert_eq!(changed.verdict, Verdict::Fail, "{}", changed.text);
+    assert!(
+        changed
+            .text
+            .contains("records a review eval of team rules that changed after it"),
+        "{}",
+        changed.text
     );
 }
 

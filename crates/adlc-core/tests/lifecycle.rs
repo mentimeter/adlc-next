@@ -1343,7 +1343,13 @@ fn notification_unsuccessful_program(action: &str, hangs: bool) {
     }
     let now = Instant::now();
     assert_eq!(finish(&mut model, &run, "stub-three")["ok"], true);
-    assert!(now.elapsed() < Duration::from_secs(7));
+    // The event is that finish returns before the hanging program ends (30 s). The bound leaves
+    // room for a loaded host.
+    assert!(
+        now.elapsed() < Duration::from_secs(25),
+        "{:?}",
+        now.elapsed()
+    );
     if hangs {
         assert!(now.elapsed() >= Duration::from_secs(5));
     }

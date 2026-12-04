@@ -218,7 +218,7 @@ pub fn base(run_dir: &Path) -> Result<String, PackError> {
     let text = std::fs::read_to_string(run_dir.join("base"))
         .map_err(|e| state_error(format!("Cannot read the run base: {e}.")))?;
     let id = text.trim();
-    if ![40, 64].contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !adlc_evidence::object_id(id) {
         return Err(state_error("The run base is not a git object id.".into()));
     }
     Ok(id.into())
@@ -935,13 +935,18 @@ impl ChangeSnapshot<'_> {
         } else {
             success(out)?
         };
-        let text =
-            std::str::from_utf8(&diff).map_err(|_| error("Git diff is not UTF-8.".into()))?;
+        // Only the hunk headers are read. The changed lines themselves may hold
+        // any bytes: a binary file, or text in another encoding.
         let mut lines = BTreeSet::new();
-        for header in text.lines().filter(|line| line.starts_with("@@ ")) {
+        for header in diff
+            .split(|byte| *byte == b'\n')
+            .filter(|line| line.starts_with(b"@@ "))
+        {
+            // Git repeats the line after the range in the header. Read the range only.
             let range = header
-                .split_whitespace()
+                .split(|byte| *byte == b' ')
                 .nth(2)
+                .and_then(|range| std::str::from_utf8(range).ok())
                 .and_then(|s| s.strip_prefix('+'))
                 .ok_or_else(|| error("Invalid diff hunk header.".into()))?;
             let (start, count) = range.split_once(',').unwrap_or((range, "1"));

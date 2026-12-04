@@ -188,16 +188,7 @@ pub fn record_answer_from(
 }
 
 /// Records the core's reserved intent decision before the planner's first ticket is checked.
-pub fn record_intent_answer(
-    path: &Path,
-    question: &str,
-    answer: &str,
-    expected_sha256: Option<&str>,
-) -> io::Result<Write> {
-    record_intent_answer_from(path, question, answer, "owner", expected_sha256)
-}
-
-/// Preserves the source of a simulated intent answer.
+/// `by` names the source of the answer.
 pub fn record_intent_answer_from(
     path: &Path,
     question: &str,

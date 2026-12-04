@@ -38,6 +38,8 @@ pub struct StoreLookup<'a> {
     /// The harness that sent the call. It picks the harness's message tools and the tool
     /// names in denials.
     harness: &'a str,
+    /// The harness's per-session notes folder, as its hook input names it.
+    scratchpad: Option<&'a str>,
 }
 
 impl<'a> StoreLookup<'a> {
@@ -125,6 +127,14 @@ impl<'a> StoreLookup<'a> {
             runs.sort_by_key(|run| std::cmp::Reverse((run.session == session, run.run.clone())));
             Ok(runs)
         });
+        // A run that does not load may govern this caller. Deny, as for a damaged policy.
+        let runs = match state::damaged_run(&repo.common_dir) {
+            Some(refusal) => Err(Decision::Deny {
+                reason: refusal.message,
+                next: refusal.next,
+            }),
+            None => runs,
+        };
         let outside = match &runs {
             Ok(governing) => {
                 let mut candidates = open
@@ -163,6 +173,7 @@ impl<'a> StoreLookup<'a> {
             outside,
             eval: None,
             harness: DEFAULT_HARNESS,
+            scratchpad: None,
         }
     }
 
@@ -175,6 +186,13 @@ impl<'a> StoreLookup<'a> {
     /// Judge calls as calls of `harness`, one of [`adlc_paths::tools::HARNESSES`].
     pub fn with_harness(mut self, harness: &'a str) -> Self {
         self.harness = harness;
+        self
+    }
+
+    /// Let plain writes land in the harness's per-session notes folder `scratchpad`
+    /// (contract 8, "Agent notes"). Only the harness's own hook input names it.
+    pub fn with_scratchpad(mut self, scratchpad: Option<&'a str>) -> Self {
+        self.scratchpad = scratchpad;
         self
     }
 
@@ -269,6 +287,7 @@ impl RunLookup for StoreLookup<'_> {
             return StoreLookup::new(self.repo, self.table, session, None)
                 .with_eval(self.eval)
                 .with_harness(self.harness)
+                .with_scratchpad(self.scratchpad)
                 .guarded_runs_for_session(session);
         }
         self.runs.as_ref().map_err(Clone::clone)?
@@ -290,6 +309,7 @@ impl RunLookup for StoreLookup<'_> {
             return StoreLookup::new(self.repo, self.table, session, None)
                 .with_eval(self.eval)
                 .with_harness(self.harness)
+                .with_scratchpad(self.scratchpad)
                 .outside_runs_for_session(session);
         }
         self.outside
@@ -659,6 +679,8 @@ impl StoreLookup<'_> {
             },
             frozen: frozen.into_iter().collect(),
             harness_owned,
+            // Test config repair writes only the config, as with `harnessOwned`.
+            scratchpad: self.scratchpad.filter(|_| !test_repair).map(str::to_string),
         };
         // A pending answer refusal lets the agent run the one restore it names.
         let restore = if crate::second_opinion_step::review_like(step.id) {
@@ -1121,6 +1143,7 @@ mod tests {
             may_write: vec!["**".into()],
             frozen: vec!["".into()],
             harness_owned: vec![],
+            scratchpad: None,
         };
         let absolute = format!("\"{}\"", root.replace('\\', "/"));
         for command in [
