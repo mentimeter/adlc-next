@@ -15971,6 +15971,9 @@ the text is identical at the run's base and in the working tree. The same code r
   differs in the working tree. A removed script differs too.
 - A script that the run base does not hold has no earlier text, so the change can add it. One case still refuses. The
   form `<manager> <name>` runs a program when no script has that name, so a new script of that name refuses.
+- The core reads each `package.json` without a leading byte order mark. A working-tree `package.json` that exists but
+  is no regular file, such as a symbolic link, or that is not JSON hides its scripts. When the run base holds the
+  file, `build` refuses as for a changed script.
 - The refusal names the command, the script and the file. The next action is to restore the script. When the script must
   change, the owner changes it on the base branch and starts a new run.
 - The core checks each selected command: `test.command` and the commands of `test.scopes`.
@@ -16098,6 +16101,7 @@ A change to a script, a manifest, a runner config or such a `mod` line raises `t
 `tests` reviewer.
 
 The pinning tests are `build_refuses_a_changed_script_behind_the_test_command`,
+`build_refuses_a_package_manifest_that_hides_a_new_script`,
 `build_allows_a_test_script_that_the_run_base_does_not_hold`,
 `build_refuses_a_new_script_that_replaces_the_program_of_the_test_command`,
 `build_refuses_a_frozen_cargo_test_without_a_result_line`,
@@ -16136,6 +16140,9 @@ When `build` passes with unproven files:
 
 - The core saves the record in `unproven-tests.json` in the run folder. A new `build` or `static-checks` check removes
   the old record first.
+- The check also keeps the record in memory, and the statement of the same `done` call takes it from there. A process
+  that the tests leave behind can remove or rewrite the run file, but that does not change the statement. Only a
+  statement without a check in the same process reads the run file.
 - The statement of the step that ran the tests carries one `unproven-tests` evidence entry with schema
   `adlc.unproven-tests/1`. It holds `step`, `tree`, `files` and `commands`: the step, the checked tree, the unproven
   files in path order and the test commands that cover them.
@@ -16153,9 +16160,11 @@ record.
 The pinning tests are `build_notes_frozen_tests_that_an_unknown_command_form_does_not_prove`,
 `build_notes_a_frozen_test_behind_a_script_that_is_not_a_plain_runner_command` and
 `a_new_build_removes_the_record_of_unproven_tests` in
-[`runner_proof_step.rs`](../crates/adlc-packs/tests/support/runner_proof_step.rs), and
+[`runner_proof_step.rs`](../crates/adlc-packs/tests/support/runner_proof_step.rs),
 `build_statement_records_frozen_tests_that_the_core_did_not_prove` in
-[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs), and
+`a_removed_or_rewritten_run_file_does_not_hide_the_checked_record` in
+[`steps.rs`](../crates/adlc-packs/src/steps.rs).
 
 #### Inline test modules
 
