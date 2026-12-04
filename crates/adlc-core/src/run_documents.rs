@@ -646,17 +646,10 @@ mod tests {
     fn repo(rule: &str) -> crate::testutil::Scratch {
         let top = crate::testutil::temp_dir("run-documents");
         for args in [
-            vec!["init", "--quiet", "--initial-branch=master"],
-            vec!["config", "core.excludesFile", "empty-excludes"],
+            &["init", "--quiet", "--initial-branch=master"][..],
+            &["config", "core.excludesFile", "empty-excludes"],
         ] {
-            let output = adlc_conformance::test_env::git()
-                .current_dir(&top)
-                .env("GIT_CONFIG_GLOBAL", top.join("absent-global"))
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
+            crate::testutil::git(&top, args).unwrap();
         }
         fs::write(top.join("empty-excludes"), "").unwrap();
         fs::write(top.join(".gitignore"), rule).unwrap();

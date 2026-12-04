@@ -42,6 +42,10 @@ pub struct State {
     #[serde(default, skip_serializing)]
     pub statement_written: bool,
     pub owner_reason: Option<String>,
+    /// The owner handover left this round's confirmed findings unfixed. An
+    /// owner accept sends them to the fixer, in place of a pass.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fix_after_accept: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_run_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

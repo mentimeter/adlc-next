@@ -90,6 +90,10 @@ pub struct Mutant {
     /// The runner's line that reported the first failed test, when the run stopped there.
     #[serde(default, rename = "stoppedAt", skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<String>,
+    /// What the covering tests did for this mutant before any full run. Absent when the
+    /// mutant had no coverage record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subset: Option<Subset>,
     #[serde(skip)]
     pub start: usize,
     #[serde(skip)]
@@ -186,6 +190,19 @@ impl SyntaxCheck {
         }
     }
 }
+/// The run of the test units whose measured coverage touches a mutant's line.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Subset {
+    /// How many measured units cover the mutant's line.
+    pub units: usize,
+    /// The command that ran only those units. Absent when no unit covers the line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// The time of that command, with its confirming run.
+    pub ms: u128,
+    /// True when that command proved the kill. Otherwise the full command decided the outcome.
+    pub killed: bool,
+}
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum TestSelection {
@@ -193,6 +210,8 @@ pub enum TestSelection {
     Selected,
     /// The earlier killing file alone killed the mutant.
     Recheck,
+    /// The units that cover the mutant's line killed the mutant.
+    Covering,
 }
 pub trait Runner {
     fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError>;
@@ -225,6 +244,15 @@ pub trait Runner {
     /// Each call takes the value, so it never applies to a later mutant.
     fn take_stopped_at(&mut self) -> Option<String> {
         None
+    }
+    /// What the covering tests did during the last `run_mutant` call, if they had a record.
+    /// Each call takes the value, so it never applies to a later mutant.
+    fn take_subset(&mut self) -> Option<Subset> {
+        None
+    }
+    /// Called after each mutant, when the source holds its original bytes again.
+    fn after_restore(&mut self, _deadline: Instant) -> Result<(), MutatorError> {
+        Ok(())
     }
     /// Time left before `deadline` for the mutant whose command starts next.
     fn time_left(&mut self, deadline: Instant) -> Duration {

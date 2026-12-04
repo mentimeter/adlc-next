@@ -223,7 +223,7 @@ pub fn approval_question(plan: &str) -> Option<String> {
 /// The question id of the reopen of the certified commit `commit`: `reopen-` and the
 /// first 12 hex digits of the commit.
 pub fn reopen_question(commit: &str) -> Option<String> {
-    commit_id(commit).then(|| format!("reopen-{}", &commit[..12]))
+    adlc_evidence::object_id(commit).then(|| format!("reopen-{}", &commit[..12]))
 }
 
 /// The answers that a remote answer decision may give.
@@ -276,14 +276,6 @@ pub fn release_tag(text: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
     })
-}
-
-/// Whether `text` is a full git object id: 40 or 64 lowercase hex digits.
-fn commit_id(text: &str) -> bool {
-    matches!(text.len(), 40 | 64)
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Whether `id` has the shape of a pull request feedback item id: `check-`, `status-`,
@@ -537,7 +529,7 @@ impl Decision {
             Some(commit) => Some(
                 commit
                     .as_str()
-                    .filter(|commit| commit_id(commit))
+                    .filter(|commit| adlc_evidence::object_id(commit))
                     .ok_or_else(|| invalid("commit is not 40 or 64 lowercase hex digits"))?
                     .to_string(),
             ),

@@ -176,21 +176,34 @@ pub(crate) struct Required {
     pub skip_markers: Vec<String>,
 }
 
-/// Whether the frozen test file `path` itself holds one of `markers`, so that it leaves
-/// some of its own tests out. The core reads the file only when its bytes are the frozen
-/// bytes. A file that changed since the freeze, or that the core cannot read, holds none.
+/// `None` when the frozen test file `path` itself holds none of `markers`. Otherwise
+/// whether its frozen bytes skip each of its tests ([`crate::whole_skip::skips_each_test`]).
 ///
-/// The match is the match of the `test-first` focus and skip check
+/// A file with a marker leaves some of its own tests out. The core reads the file only when
+/// its bytes are the frozen bytes. A file that changed since the freeze, or that the core
+/// cannot read, holds none. The match is the match of the `test-first` focus and skip check
 /// ([`adlc_paths::focus_markers`]).
+pub(crate) fn frozen_marker(
+    frozen: &crate::freeze::Frozen,
+    top: &Path,
+    path: &str,
+    markers: &[String],
+) -> Option<Result<(), String>> {
+    let bytes = frozen.read_matching(top, path)?;
+    let text = String::from_utf8_lossy(&bytes);
+    adlc_paths::focus_markers::find(&text, markers)?;
+    Some(crate::whole_skip::skips_each_test(&text))
+}
+
+/// Whether the frozen test file `path` itself holds one of `markers` ([`frozen_marker`]).
+#[cfg(test)]
 pub(crate) fn holds_skip_marker(
     frozen: &crate::freeze::Frozen,
     top: &Path,
     path: &str,
     markers: &[String],
 ) -> bool {
-    frozen.read_matching(top, path).is_some_and(|bytes| {
-        adlc_paths::focus_markers::find(&String::from_utf8_lossy(&bytes), markers).is_some()
-    })
+    frozen_marker(frozen, top, path, markers).is_some()
 }
 
 /// The frozen test files that no test command proves, and the commands that cover them.

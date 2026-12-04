@@ -19,13 +19,16 @@
 //! a command. Runner words and working folders are kept for visible path checks.
 
 mod git;
+mod home;
 mod lexer;
 mod reads;
 mod signing;
 mod transfer;
 
+use crate::quote::shell_quote;
 use crate::tools::Target;
 use git::*;
+pub(crate) use home::{UNRESOLVED, expand_home, mark_expansions};
 pub(crate) use lexer::*;
 pub(crate) use reads::*;
 pub(crate) use signing::*;
@@ -2872,10 +2875,6 @@ pub(crate) fn simple_command_after(command: &str, prefix_words: usize) -> Option
     Some(words.join(" "))
 }
 
-fn shell_quote(word: &str) -> String {
-    format!("'{}'", word.replace('\'', "'\\''"))
-}
-
 /// True when a shell line invokes Cargo directly or through a command wrapper.
 pub(crate) fn has_cargo_command(command: &str) -> bool {
     if command.contains(['\0', '\r']) {
@@ -3073,6 +3072,42 @@ pub(crate) fn known_writes(command: &str, workdir: Option<&str>, root: &str) -> 
         Err(_) if visible => Some(unknown_protected_worktree()),
         Err(_) => None,
     }
+}
+
+/// Whether a write of the line goes to a path that depends on an expansion the scan does not
+/// resolve, such as `$DEST` or `~user`. The scan reads the line with each such expansion
+/// replaced by a marker, then looks for the marker in the places the line writes.
+pub(crate) fn unresolved_write(command: &str, workdir: Option<&str>, root: &str) -> bool {
+    let Some(marked) = mark_expansions(command) else {
+        return false;
+    };
+    let Ok(line) = read_checked_inner(&marked, workdir, Some(root), None, true, false) else {
+        return false;
+    };
+    let unresolved = |target: &Target| {
+        target.raw.contains(UNRESOLVED)
+            || target
+                .cwd
+                .as_deref()
+                .is_some_and(|cwd| cwd.contains(UNRESOLVED))
+    };
+    line.commands.iter().any(|cmd| {
+        cmd.targets
+            .iter()
+            .chain(&cmd.redirects)
+            .chain(&cmd.subtrees)
+            .chain(&cmd.bsd_subtrees)
+            .chain(&cmd.removed)
+            .chain(&cmd.restored)
+            .chain(&cmd.restored_below)
+            .chain(&cmd.hard_link_sources)
+            .any(unresolved)
+            || cmd.links.iter().any(|link| {
+                link.places
+                    .iter()
+                    .any(|place| unresolved(&place.path) || unresolved(&place.target))
+            })
+    })
 }
 
 /// A line whose only unknown parts are plain calls to unlisted programs, with the
@@ -3792,19 +3827,135 @@ fn chooses_the_program(name: &str) -> bool {
         .any(|prefix| name.starts_with(prefix))
 }
 
-/// The families of variables that change the code a program loads at start-up, as
+/// A family of variables that change the code a program loads at start-up, as
 /// "Start-up variables in steps that are not broad" in contract section 8 lists them.
-/// Each entry is a family name, its exact names and its name prefixes.
-pub const START_UP_VARIABLES: [(&str, &[&str], &[&str]); 4] = [
-    (
-        "a dynamic-loader variable",
-        &["GCONV_PATH"],
-        &["LD_", "DYLD_"],
-    ),
-    ("the program search path", &["PATH"], &[]),
-    (
-        "a shell start-up variable",
-        &[
+pub struct StartUpFamily {
+    /// The family as a denial names it.
+    pub family: &'static str,
+    /// The exact names.
+    pub names: &'static [&'static str],
+    /// The name prefixes.
+    pub prefixes: &'static [&'static str],
+    /// Name patterns, each a prefix and a suffix, such as `CARGO_TARGET_` and `_RUNNER`.
+    pub patterns: &'static [(&'static str, &'static str)],
+    /// When not empty, a value counts only if it holds one of these words, without
+    /// regard to letter case. A value that the shell expands, or one that the line does
+    /// not show, always counts.
+    pub value_words: &'static [&'static str],
+    /// Option prefixes, without regard to letter case. A value also counts when one of
+    /// its words starts with one of these.
+    pub value_options: &'static [&'static str],
+    /// When not empty, a value counts unless every word of it is one of these, without
+    /// regard to letter case.
+    pub safe_values: &'static [&'static str],
+}
+
+/// The words of a Rust flags value that make the compiler or the documentation tool
+/// start another program or load other code: a linker or link argument, a code
+/// generation backend, a plugin, a test runner or builder, an extern crate, another
+/// sysroot, or an argument file.
+const RUST_FLAG_WORDS: &[&str] = &[
+    "link",
+    "extern",
+    "sysroot",
+    "codegen-backend",
+    "plugin",
+    "runtool",
+    "test-builder",
+    "@",
+];
+
+/// The Rust flag options that add a library search folder or a library: `-L` and `-l`,
+/// also with the value in the same word.
+const RUST_FLAG_OPTIONS: &[&str] = &["-l"];
+
+/// Whether a word of `value` starts with one of `options`, without regard to letter
+/// case. Words are split at white space, at the separator of encoded flags, and at the
+/// quotes, brackets and commas of a TOML list.
+fn value_has_option(value: &str, options: &[&str]) -> bool {
+    value_words(value).any(|word| options.iter().any(|option| word.starts_with(option)))
+}
+
+/// The words of a value in lower case, split as `value_has_option` splits them.
+fn value_words(value: &str) -> impl Iterator<Item = String> + '_ {
+    value
+        .split(|c: char| c.is_whitespace() || "\u{1f}\"',[]{}".contains(c))
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+}
+
+/// The pytest options that load no code and name no file: output detail, the first
+/// failure, capture, traceback style, colour and the order of failed tests.
+const PYTEST_SAFE_OPTIONS: &[&str] = &[
+    "-q",
+    "-qq",
+    "--quiet",
+    "-v",
+    "-vv",
+    "-vvv",
+    "--verbose",
+    "-x",
+    "--exitfirst",
+    "-s",
+    "-l",
+    "--showlocals",
+    "--capture=no",
+    "--capture=sys",
+    "--capture=fd",
+    "--capture=tee-sys",
+    "--tb=auto",
+    "--tb=long",
+    "--tb=short",
+    "--tb=line",
+    "--tb=native",
+    "--tb=no",
+    "-ra",
+    "-rf",
+    "-rfe",
+    "-rs",
+    "--no-header",
+    "--no-summary",
+    "--disable-warnings",
+    "--strict-markers",
+    "--color=yes",
+    "--color=no",
+    "--color=auto",
+    "--lf",
+    "--last-failed",
+    "--ff",
+    "--failed-first",
+];
+
+/// Whether a Rust flags value holds a linker or tool option.
+fn rust_flags_count(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    RUST_FLAG_WORDS.iter().any(|word| lower.contains(word))
+        || value_has_option(value, RUST_FLAG_OPTIONS)
+}
+
+/// The families of start-up variables.
+pub const START_UP_VARIABLES: [StartUpFamily; 9] = [
+    StartUpFamily {
+        family: "a dynamic-loader variable",
+        names: &["GCONV_PATH"],
+        prefixes: &["LD_", "DYLD_"],
+        patterns: &[],
+        value_words: &[],
+        value_options: &[],
+        safe_values: &[],
+    },
+    StartUpFamily {
+        family: "the program search path",
+        names: &["PATH"],
+        prefixes: &[],
+        patterns: &[],
+        value_words: &[],
+        value_options: &[],
+        safe_values: &[],
+    },
+    StartUpFamily {
+        family: "a shell start-up variable",
+        names: &[
             "BASH_ENV",
             "ENV",
             "ZDOTDIR",
@@ -3813,11 +3964,15 @@ pub const START_UP_VARIABLES: [(&str, &[&str], &[&str]); 4] = [
             "PROMPT_COMMAND",
             "PS4",
         ],
-        &["BASH_FUNC_"],
-    ),
-    (
-        "an interpreter or runner option variable",
-        &[
+        prefixes: &["BASH_FUNC_"],
+        patterns: &[],
+        value_words: &[],
+        value_options: &[],
+        safe_values: &[],
+    },
+    StartUpFamily {
+        family: "an interpreter or runner option variable",
+        names: &[
             "NODE_OPTIONS",
             "NODE_PATH",
             "NPM_CONFIG_NODE_OPTIONS",
@@ -3826,6 +3981,8 @@ pub const START_UP_VARIABLES: [(&str, &[&str], &[&str]); 4] = [
             "PYTHONSTARTUP",
             "PYTHONHOME",
             "PYTHONUSERBASE",
+            "PYTEST_PLUGINS",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
             "PERLLIB",
             "RUBYOPT",
             "RUBYLIB",
@@ -3837,20 +3994,122 @@ pub const START_UP_VARIABLES: [(&str, &[&str], &[&str]); 4] = [
             "CARGO_BUILD_RUSTC_WRAPPER",
             "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
         ],
-        &["PERL5"],
-    ),
+        prefixes: &["PERL5"],
+        patterns: &[],
+        value_words: &[],
+        value_options: &[],
+        safe_values: &[],
+    },
+    StartUpFamily {
+        family: "a Rust compiler or Cargo tool variable",
+        names: &[
+            "RUSTC",
+            "RUSTDOC",
+            "CARGO_BUILD_RUSTC",
+            "CARGO_BUILD_RUSTDOC",
+            "CARGO_HOST_LINKER",
+            "CARGO_HOME",
+            "RUSTUP_TOOLCHAIN",
+            "RUSTUP_HOME",
+        ],
+        prefixes: &[],
+        patterns: &[("CARGO_TARGET_", "_RUNNER"), ("CARGO_TARGET_", "_LINKER")],
+        value_words: &[],
+        value_options: &[],
+        safe_values: &[],
+    },
+    StartUpFamily {
+        family: "a Rust flags variable with a linker or tool option",
+        names: &[
+            "RUSTFLAGS",
+            "RUSTDOCFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CARGO_ENCODED_RUSTDOCFLAGS",
+            "CARGO_BUILD_RUSTFLAGS",
+            "CARGO_BUILD_RUSTDOCFLAGS",
+            "CARGO_HOST_RUSTFLAGS",
+        ],
+        prefixes: &[],
+        patterns: &[("CARGO_TARGET_", "_RUSTFLAGS")],
+        value_words: RUST_FLAG_WORDS,
+        value_options: RUST_FLAG_OPTIONS,
+        safe_values: &[],
+    },
+    StartUpFamily {
+        family: "the Go flags variable with a tool-exec option",
+        names: &["GOFLAGS"],
+        prefixes: &[],
+        patterns: &[],
+        value_words: &["exec", "overlay", "extld"],
+        value_options: &[],
+        safe_values: &[],
+    },
+    StartUpFamily {
+        family: "the pytest options variable with an option that is not known to be safe",
+        names: &["PYTEST_ADDOPTS"],
+        prefixes: &[],
+        patterns: &[],
+        value_words: &[],
+        value_options: &[],
+        safe_values: PYTEST_SAFE_OPTIONS,
+    },
+    StartUpFamily {
+        family: "a C or C++ compiler variable",
+        names: &[
+            "CC",
+            "CXX",
+            "HOST_CC",
+            "HOST_CXX",
+            "TARGET_CC",
+            "TARGET_CXX",
+        ],
+        prefixes: &["CC_", "CXX_"],
+        patterns: &[],
+        value_words: &[],
+        value_options: &[],
+        safe_values: &[],
+    },
 ];
 
+/// The family of a Cargo `--config` option that can set a wrapper, runner or linker.
+pub const CARGO_CONFIG_FAMILY: &str =
+    "a Cargo configuration option that can set a wrapper, runner or linker";
+
 /// The family of a start-up variable, without regard to letter case, or `None` when
-/// `name` is not one.
-fn start_up_family(name: &str) -> Option<&'static str> {
-    let name = name.trim_end_matches('+').to_ascii_uppercase();
+/// `name` is not one. A `-` in the name counts as `_`, as npm reads it. `value` is the
+/// value the line gives, or `None` when the line does not show it.
+fn start_up_family(name: &str, value: Option<&str>) -> Option<&'static str> {
+    let name = name
+        .trim_end_matches('+')
+        .to_ascii_uppercase()
+        .replace('-', "_");
+    let value = value.map(str::to_ascii_lowercase);
     START_UP_VARIABLES
         .iter()
-        .find(|(_, exact, prefixes)| {
-            exact.contains(&name.as_str()) || prefixes.iter().any(|prefix| name.starts_with(prefix))
+        .find(|family| {
+            let named = family.names.contains(&name.as_str())
+                || family
+                    .prefixes
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
+                || family.patterns.iter().any(|(prefix, suffix)| {
+                    name.len() > prefix.len() + suffix.len()
+                        && name.starts_with(prefix)
+                        && name.ends_with(suffix)
+                });
+            named
+                && ((family.value_words.is_empty()
+                    && family.value_options.is_empty()
+                    && family.safe_values.is_empty())
+                    || value.as_deref().is_none_or(|value| {
+                        family.value_words.iter().any(|word| value.contains(word))
+                            || value_has_option(value, family.value_options)
+                            || (!family.safe_values.is_empty()
+                                && !value_words(value)
+                                    .all(|word| family.safe_values.contains(&word.as_str())))
+                    }))
         })
-        .map(|(family, _, _)| *family)
+        .map(|family| family.family)
 }
 
 /// The builtins that set, export or read into a variable by its name.
@@ -3871,42 +4130,52 @@ fn sets_a_named_variable(program: &str) -> bool {
     )
 }
 
+/// Whether a line must be read as text by the start-up checks: it has a command
+/// substitution or a process substitution.
+fn start_up_reads_as_text(command: &str) -> bool {
+    ["$(", "`", "<(", ">("]
+        .iter()
+        .any(|marker| command.contains(marker))
+}
+
 /// The first start-up variable that a shell line sets, with its family, or `None`
 /// (contract section 8, "Start-up variables in steps that are not broad").
 ///
 /// A variable counts when the line sets it in front of a command, in a command of its
 /// own, through `env`, or through a builtin such as `export`. The check reads every
 /// command of the line, whatever its program. A line that the reader cannot read, or
-/// one with a command substitution, is read as text: any `NAME=` of the list counts.
+/// one with a command substitution, is read as text: any `NAME=` of the list counts,
+/// whatever its value.
 pub fn start_up_assignment(command: &str) -> Option<(String, &'static str)> {
     let as_text = || {
         let upper = command.to_ascii_uppercase();
         let bytes = upper.as_bytes();
-        let mut at = 0;
-        while at < bytes.len() {
-            let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-            if ident(bytes[at]) && (at == 0 || !ident(bytes[at - 1])) {
-                let end = (at..bytes.len())
-                    .find(|&i| !ident(bytes[i]))
-                    .unwrap_or(bytes.len());
-                let name = &upper[at..end];
-                let rest = &upper[end..];
-                if (rest.starts_with('=') || rest.starts_with("+="))
-                    && let Some(family) = start_up_family(name)
-                {
-                    return Some((name.to_string(), family));
+        // Read once with names of letters, digits and `_`, and once with `-` too, so
+        // that a name such as `npm_config_node-options` counts as well.
+        for dash in [false, true] {
+            let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || (dash && b == b'-');
+            let mut at = 0;
+            while at < bytes.len() {
+                if ident(bytes[at]) && (at == 0 || !ident(bytes[at - 1])) {
+                    let end = (at..bytes.len())
+                        .find(|&i| !ident(bytes[i]))
+                        .unwrap_or(bytes.len());
+                    let name = &upper[at..end];
+                    let rest = &upper[end..];
+                    if (rest.starts_with('=') || rest.starts_with("+="))
+                        && let Some(family) = start_up_family(name, None)
+                    {
+                        return Some((name.to_string(), family));
+                    }
+                    at = end;
+                } else {
+                    at += 1;
                 }
-                at = end;
-            } else {
-                at += 1;
             }
         }
         None
     };
-    if ["$(", "`", "<(", ">("]
-        .iter()
-        .any(|marker| command.contains(marker))
-    {
+    if start_up_reads_as_text(command) {
         return as_text();
     }
     let Ok(commands) = tokenise(command).and_then(split_commands) else {
@@ -3924,21 +4193,109 @@ pub fn start_up_assignment(command: &str) -> Option<(String, &'static str)> {
             .find(|word| !matches!(word.text.as_str(), "builtin" | "command"))
             .is_some_and(|word| sets_a_named_variable(&word.text));
         for word in &cmd.words {
-            let name = word
-                .text
-                .split_once('=')
-                .map_or(word.text.as_str(), |(name, _)| name);
+            let (name, value) = match word.text.split_once('=') {
+                Some((name, value)) => (name, (!word.dollar && !word.glob).then_some(value)),
+                None => (word.text.as_str(), None),
+            };
             let counts = if word.text.contains('=') {
                 word.assignment || names_env || builtin
             } else {
                 builtin
             };
-            if counts && let Some(family) = start_up_family(name) {
+            if counts && let Some(family) = start_up_family(name, value) {
                 return Some((name.trim_end_matches('+').to_string(), family));
             }
         }
     }
     None
+}
+
+/// Whether the text of a Cargo `--config` option can set a wrapper, runner or linker:
+/// a file, a key or value that names one, an `env` key, or a flags value with a Rust
+/// flag word.
+fn cargo_config_sets_a_tool(text: &str) -> bool {
+    let lower = text.trim().to_ascii_lowercase();
+    let Some((key, value)) = lower.split_once('=') else {
+        return true;
+    };
+    if lower.ends_with(".toml") {
+        return true;
+    }
+    let key: String = key
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\''))
+        .collect();
+    key.split('.').next() == Some("env")
+        || ["wrapper", "runner", "link", "rustc", "rustdoc"]
+            .iter()
+            .any(|word| lower.contains(word))
+        || (lower.contains("flags") && rust_flags_count(value))
+}
+
+/// The first Cargo `--config` option of a shell line that can set a wrapper, runner or
+/// linker, as the denial names it, or `None` (contract section 8, "Start-up variables
+/// in steps that are not broad").
+///
+/// The check reads the words after a `cargo` word, up to `--`. A line that the reader
+/// cannot read, or one with a command substitution, is read as text: a `--config`
+/// after `cargo` counts.
+pub fn start_up_cargo_config(command: &str) -> Option<String> {
+    let as_text = || {
+        let lower = command.to_ascii_lowercase();
+        let cargo = lower.find("cargo")?;
+        lower[cargo..]
+            .contains("--config")
+            .then(|| "--config".to_string())
+    };
+    if start_up_reads_as_text(command) {
+        return as_text();
+    }
+    let Ok(commands) = tokenise(command).and_then(split_commands) else {
+        return as_text();
+    };
+    for cmd in &commands {
+        let Some(cargo) = cmd.words.iter().position(|word| {
+            word.text
+                .rsplit(['/', '\\'])
+                .next()
+                .map(str::to_ascii_lowercase)
+                .is_some_and(|name| name == "cargo" || name == "cargo.exe")
+        }) else {
+            continue;
+        };
+        let mut words = cmd.words[cargo + 1..]
+            .iter()
+            .take_while(|word| word.text != "--");
+        while let Some(word) = words.next() {
+            let option = if word.text == "--config" {
+                match words.next() {
+                    Some(next) => next,
+                    None => break,
+                }
+            } else if word.text.starts_with("--config=") {
+                word
+            } else {
+                continue;
+            };
+            let text = option
+                .text
+                .strip_prefix("--config=")
+                .unwrap_or(&option.text);
+            if option.dollar || option.glob || cargo_config_sets_a_tool(text) {
+                let key = text.split_once('=').map_or(text, |(key, _)| key).trim();
+                return Some(format!("--config {key}"));
+            }
+        }
+    }
+    None
+}
+
+/// The first start-up variable or Cargo `--config` option that a shell line sets, with
+/// its family, or `None` (contract section 8, "Start-up variables in steps that are not
+/// broad").
+pub fn start_up_setting(command: &str) -> Option<(String, &'static str)> {
+    start_up_assignment(command)
+        .or_else(|| start_up_cargo_config(command).map(|name| (name, CARGO_CONFIG_FAMILY)))
 }
 
 /// Why a command changes the shell or reaches outside it in a way that the path rules
@@ -4315,7 +4672,7 @@ fn visible_git_c_writer(command: &str) -> bool {
                     .get(options.used..)
                     .unwrap_or_default()
                     .iter()
-                    .map(|word| format!("'{}'", word.text.replace('\'', "'\\''")))
+                    .map(|word| shell_quote(&word.text))
                     .collect::<Vec<_>>()
                     .join(" ");
                 if options.code.iter().any(|word| {

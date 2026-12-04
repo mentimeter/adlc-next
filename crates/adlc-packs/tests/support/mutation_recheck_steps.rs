@@ -96,6 +96,7 @@ impl Recheck {
             same_build: vec![],
             options: None,
             dependents: None,
+            coverage: None,
             recheck: recheck.then(|| RecheckForm {
                 args: vec!["run".into(), "{file}".into(), "--isolate".into()],
                 project: Some(vec!["--project".into(), "{project}".into()]),

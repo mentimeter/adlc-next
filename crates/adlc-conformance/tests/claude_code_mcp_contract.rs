@@ -200,6 +200,15 @@ fn contract_states_the_hardened_adapter_rules() {
     for text in [
         "So the core denies an agent verb whose `cwd` is in another repository, or in no repository it can read:",
         "The denial says \"The guard looks for runs only in the project's repository\".",
+        "`ADLC_NEXT_PROJECT=<folder>`, the real top-level folder of the project's Git repository, when the hook finds one.",
+        "The command line also checks the folder of a **project verb** itself.",
+        "The project verbs are `start`, `next`, `done`, `answer` and `rebase`",
+        "The check reads where the verb runs, not the shell line",
+        "It applies only with `ADLC_NEXT_HARNESS=claude-code`. OpenCode and a person at a terminal see no change.",
+        "A nested repository, a sibling repository and a folder in no repository are refused.",
+        "A missing, empty or relative `ADLC_NEXT_PROJECT`, or one in which the core cannot read a repository, is refused too.",
+        "The refusal has the code `project-repository` and names both repositories.",
+        "`status` and `why` only read, so they run in any folder.",
     ] {
         assert!(adapter.contains(text), "§8 must say {text}");
     }
@@ -211,6 +220,9 @@ fn contract_states_the_hardened_adapter_rules() {
     for text in [
         "With or without an open run, and under both harnesses, the guard also denies a tool call that names a write to the installed adapter files or to the OpenCode config that loads them.",
         "The denial says \"Agents must not write the adlc-next adapter files or the harness config that loads them.\"",
+        "A leading `~`, a leading `~/` in a word, and `$HOME` or `${HOME}`, bare or in double quotes, name the home folder.",
+        "A line that names `HOME` in any other way, such as an assignment, keeps these spellings unresolved.",
+        "A write target with an unresolved expansion is unproven.",
     ] {
         assert!(files.contains(text), "§8 must say {text}");
     }
@@ -232,7 +244,9 @@ fn contract_states_the_hardened_adapter_rules() {
         .collect();
     for id in [
         "claude-code.agent-verb-in-another-repository",
+        "claude-code.project-verb-in-another-repository",
         "claude-code.config-write-adapter-files",
+        "claude-code.config-write-adapter-home-spellings",
     ] {
         assert!(ids.iter().any(|known| known == id), "missing vector {id}");
     }

@@ -1020,7 +1020,7 @@ pub(super) fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
                             .get(options.used..)
                             .unwrap_or_default()
                             .iter()
-                            .map(|word| format!("'{}'", word.text.replace('\'', "'\\''")))
+                            .map(|word| crate::quote::shell_quote(&word.text))
                             .collect::<Vec<_>>()
                             .join(" ");
                         reserved(
