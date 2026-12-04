@@ -42,7 +42,7 @@ fn hash(top: &Path, path: &str) -> Result<String, PackError> {
     Ok(adlc_evidence::lower_hex(&Sha256::digest(read(top, path)?)))
 }
 fn read(top: &Path, path: &str) -> Result<Vec<u8>, PackError> {
-    std::fs::read(top.join(path)).map_err(|e| {
+    adlc_paths::config::read_regular(&top.join(path)).map_err(|e| {
         PackError::new(
             format!("Cannot read frozen file `{path}`: {e}."),
             format!("Make `{path}` readable, then call done again."),

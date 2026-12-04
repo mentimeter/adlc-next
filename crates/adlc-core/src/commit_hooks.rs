@@ -7,6 +7,7 @@
 //!    requesting session, the command and a digest of the hooks.
 //! 3. `tool-before` lets that exact command run its hooks once, while the hooks still
 //!    match the digest. The allow removes the grant.
+use crate::remote_run::one_line;
 use crate::{
     git::Repo,
     refusal::Refusal,
@@ -135,9 +136,11 @@ pub(crate) fn request(
     }
     let list: String = labels.iter().map(|label| format!("\n- {label}")).collect();
     let detail = format!(
-        "Run: {}\nBranch: {}\nStep: minimal\nHEAD: {head}\nCommand: {command}\nHooks that will run:{list}\nReason: {reason}\nGit runs these hooks as project code during this commit. `minimal` runs no project code otherwise. This allows the exact command once, while the hooks, the branch and HEAD stay unchanged.",
+        "Run: {}\nStep: minimal\nHEAD: {head}\nHooks that will run:{list}\nGit runs these hooks as project code during this commit. `minimal` runs no project code otherwise. This allows the exact command once, while the hooks, the branch and HEAD stay unchanged.\nBranch: {}\nCommand: {}\nReason: {}",
         st.run,
-        st.branch.as_deref().unwrap_or("detached"),
+        one_line(st.branch.as_deref().unwrap_or("detached")),
+        one_line(command),
+        one_line(reason),
     );
     Ok((detail, digest))
 }

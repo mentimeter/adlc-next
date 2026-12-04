@@ -1,7 +1,6 @@
 use super::*;
 use adlc_signals::{FileChange, Status};
 use serde_json::json;
-use std::process::Command;
 
 fn change(path: &str, status: Status, old: Option<&str>, new: Option<&str>) -> FileChange {
     FileChange {
@@ -182,7 +181,7 @@ fn the_message_lists_at_most_ten_findings() {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
+    let status = adlc_conformance::test_env::git()
         .args(args)
         .current_dir(dir)
         .status()

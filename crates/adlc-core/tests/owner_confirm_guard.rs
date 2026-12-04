@@ -7,7 +7,7 @@ use support::model::{Call, Model};
 fn acting_cli_variables_are_denied_in_a_broad_step() {
     use adlc_core::steps::{CheckCtx, Outcome, Step, StepTable};
     let repo = support::scratch_repo("guard-acting-variables");
-    let commit = std::process::Command::new("git")
+    let commit = adlc_conformance::test_env::git()
         .current_dir(&repo)
         .args(["commit", "--allow-empty", "--no-gpg-sign", "-m", "base"])
         .output()
@@ -20,7 +20,7 @@ fn acting_cli_variables_are_denied_in_a_broad_step() {
     // Keep the shared Git directory outside the worktree. Otherwise the core
     // freezes it, and the separate scope rule denies every unknown shell target.
     let linked = repo.join("linked");
-    let worktree = std::process::Command::new("git")
+    let worktree = adlc_conformance::test_env::git()
         .current_dir(&repo)
         .args([
             "worktree",

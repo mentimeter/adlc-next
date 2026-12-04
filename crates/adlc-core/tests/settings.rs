@@ -1197,7 +1197,7 @@ fn runs_ignore_working_tree_policy_and_repository_settings() {
         &["commit", "-qm", "Synthetic settings"],
     ] {
         assert!(
-            std::process::Command::new("git")
+            adlc_conformance::test_env::git()
                 .current_dir(&repo.0)
                 .args(args)
                 .status()

@@ -394,7 +394,7 @@ mod tests {
 
     fn commit(dir: &Path, message: &str) -> String {
         let run = |args: &[&str]| {
-            let out = std::process::Command::new("git")
+            let out = adlc_conformance::test_env::git()
                 .args(args)
                 .current_dir(dir)
                 .output()
