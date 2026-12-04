@@ -10460,6 +10460,8 @@ later shell commands of the session.
 
 - `ADLC_NEXT_HARNESS=claude-code`, `ADLC_NEXT_SESSION=<session_id>`, and `ADLC_NEXT_HARNESS_MODEL=<model>` when the
   hook input has `model`.
+- `ADLC_NEXT_PROJECT=<folder>`, the real top-level folder of the project's Git repository, when the hook finds one.
+  The project folder is `CLAUDE_PROJECT_DIR`, or the hook's folder when that is unset.
 - With `ADLC_NEXT_HARNESS=claude-code`, the command line uses `ADLC_NEXT_SESSION` when `--session` is absent.
 - `start` then reports the Claude Code capabilities. `start` and `next` report the `harness` object.
 - Any other value of `ADLC_NEXT_HARNESS` is a usage error.
@@ -10509,6 +10511,23 @@ project folder. So the core denies an agent verb whose `cwd` is in another repos
 
 The `claude-code.agent-verb-in-another-repository` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this
 rule.
+
+The command line also checks the folder of a **project verb** itself. The project verbs are `start`, `next`, `done`,
+`answer` and `rebase`: the agent verbs that change run state or drive the gate. The check reads where the verb runs,
+not the shell line, so the form of the line cannot move a verb out of the project's repository.
+
+- It applies only with `ADLC_NEXT_HARNESS=claude-code`. OpenCode and a person at a terminal see no change.
+- The project is the folder in `ADLC_NEXT_PROJECT`. The check compares the Git common directories of the working
+  folder and of the project, as the guard does. A subfolder and another worktree of the same repository pass.
+- A nested repository, a sibling repository and a folder in no repository are refused.
+- A missing, empty or relative `ADLC_NEXT_PROJECT`, or one in which the core cannot read a repository, is refused too.
+- The refusal has the code `project-repository` and names both repositories. The command line exits 2, and no verb
+  runs.
+- `status` and `why` only read, so they run in any folder. The MCP server runs each verb in the project folder, so the
+  check does not apply to it.
+
+The `claude-code.project-verb-in-another-repository` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins
+this rule.
 
 A subagent shares the shell environment of its parent, and `ADLC_NEXT_SESSION` names the parent. So a `Bash` call with
 `agent_id` is denied when it may run an agent verb as another session:
@@ -11292,8 +11311,8 @@ With or without an open run, the guard also denies these calls:
 - A write to the session-start record folder, by any tool. The denial says "Agents must not write the core's
   session-start records."
 - A file write that names `ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION`, `ADLC_NEXT_HARNESS`,
-  `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH`, or a route variable, in its arguments, when its target
-  is one of the files below.
+  `ADLC_NEXT_PROJECT`, `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH`, or a route variable, in its
+  arguments, when its target is one of the files below.
 - A shell command that names one of those variables in its arguments and may write one of the files below:
   - When the shell scan knows every write of the command, the command counts only when a write target is one of the
     files, names one of them, or holds `$`, `%`, `` ` `` or `~`.
