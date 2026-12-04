@@ -8,8 +8,8 @@
     "addedTestNames": ["*.test.*", "*.spec.*"],
     "addedTestForbiddenDirs": ["__mocks__"],
     "relatedPrefixes": [
-      ["node"], ["npx"], ["npx", "--no-install"], ["bunx"],
-      ["npm", "exec", "--"], ["pnpm", "exec"], ["pnpm", "exec", "--"],
+      ["node"], ["npx"], ["npx", "--no-install"], ["bunx"], ["bunx", "--no-install"],
+      ["npm", "exec", "--"], ["npm", "exec", "--no", "--"], ["pnpm", "exec"], ["pnpm", "exec", "--"],
       ["pnpm", "--dir", "{dir}", "exec"], ["pnpm", "--dir", "{dir}", "exec", "--"],
       ["pnpm", "-C", "{dir}", "exec"], ["pnpm", "-C", "{dir}", "exec", "--"],
       ["yarn", "exec"], ["yarn", "exec", "--"]

@@ -134,16 +134,16 @@ fn a_vitest_script_runs_the_related_form_through_the_manager_exec() {
     let top = &scratch.path;
     let form = "vitest related src/a.ts --run --bail=1 --isolate";
     for (selected, expected) in [
-        ("npm test", format!("npm exec -- {form}")),
-        ("npm run --silent test", format!("npm exec -- {form}")),
+        ("npm test", format!("npm exec --no -- {form}")),
+        ("npm run --silent test", format!("npm exec --no -- {form}")),
         ("pnpm test", format!("pnpm exec {form}")),
         ("yarn test", format!("yarn exec -- {form}")),
-        ("bun run test", format!("bunx {form}")),
+        ("bun run test", format!("bunx --no-install {form}")),
         ("CI=1 pnpm test", format!("CI=1 pnpm exec {form}")),
         // The script's safe options stay last.
         (
             "npm run unit",
-            format!("npm exec -- {form} --passWithNoTests --silent"),
+            format!("npm exec --no -- {form} --passWithNoTests --silent"),
         ),
         (
             "pnpm unit",
@@ -154,6 +154,14 @@ fn a_vitest_script_runs_the_related_form_through_the_manager_exec() {
             related(top, &base, selected, "src/a.ts").as_deref(),
             Some(expected.as_str()),
             "{selected}"
+        );
+    }
+    // No `exec` form that the core writes may fetch a runner that the project lacks.
+    for selected in ["npm test", "bun run test"] {
+        let command = related(top, &base, selected, "src/a.ts").unwrap();
+        assert!(
+            command.starts_with("npm exec --no -- ") || command.starts_with("bunx --no-install "),
+            "{command}"
         );
     }
     // A recheck keeps the script's options too.
@@ -350,7 +358,7 @@ fn a_script_related_baseline_must_pass_and_find_a_test() {
     );
     let top = &scratch.path;
     // A manager that runs the fixture's scripts with the runners in `bin`.
-    let manager = "#!/bin/sh\nhere=$(cd \"$(dirname \"$0\")\" && pwd)\nPATH=\"$here/bin:$PATH\"\nexport PATH\ncase \"$1\" in\n  exec) shift; [ \"$1\" = -- ] && shift; exec \"$@\";;\n  test) shift; [ \"$1\" = -- ] && shift; exec vitest run \"$@\";;\n  run) shift 2; [ \"$1\" = -- ] && shift; exec jest --ci \"$@\";;\nesac\nexit 2\n";
+    let manager = "#!/bin/sh\nhere=$(cd \"$(dirname \"$0\")\" && pwd)\nPATH=\"$here/bin:$PATH\"\nexport PATH\ncase \"$1\" in\n  exec) shift; [ \"$1\" = --no ] && [ \"$2\" = -- ] || exit 3; shift 2; exec \"$@\";;\n  test) shift; [ \"$1\" = -- ] && shift; exec vitest run \"$@\";;\n  run) shift 2; [ \"$1\" = -- ] && shift; exec jest --ci \"$@\";;\nesac\nexit 2\n";
     executable(&top.join("npm"), manager);
     executable(
         &top.join("bin/vitest"),
@@ -382,7 +390,7 @@ fn a_script_related_baseline_must_pass_and_find_a_test() {
     for (selected, expected) in [
         (
             "./npm test",
-            "./npm exec -- vitest related src.ts --run --bail=1 --isolate",
+            "./npm exec --no -- vitest related src.ts --run --bail=1 --isolate",
         ),
         (
             "./npm run unit",

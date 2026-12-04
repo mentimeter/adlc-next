@@ -2869,7 +2869,8 @@ The related command reaches the runner through the package manager in one of two
   command. npm needs `--` before them. pnpm, yarn and bun need no separator. So `npm test` becomes
   `npm test -- --findRelatedTests <file> --bail`.
 - **Through `exec`.** A script cannot turn `vitest run` into `vitest related`. So the core runs the runner through the
-  manager's `exec`: `npm exec --`, `pnpm exec`, `pnpm --dir <dir> exec`, `yarn exec --` or `bunx`. The form's arguments
+  manager's `exec`: `npm exec --no --`, `pnpm exec`, `pnpm --dir <dir> exec`, `yarn exec --` or `bunx --no-install`.
+  `--no` and `--no-install` stop npm and bun from fetching a runner that the project lacks. The form's arguments
   follow, then the script's options, which a recheck also keeps at its end. The prefix must be one of the pack's
   `mutation.relatedPrefixes`. The script must have no `pre` or `post` script, because `exec` leaves it out.
 

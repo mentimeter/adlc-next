@@ -440,7 +440,8 @@ fn script_run(top: &Path, base: &str, selected: &str) -> Option<ScriptRun> {
 /// - When the form's arguments only add words after the runner, the related command is the
 ///   selected command, the manager's words that pass arguments through, and those words.
 /// - Otherwise the related command runs the runner through the manager's `exec`, in the
-///   script's folder, with the form's arguments and the script's options. The form's prefixes
+///   script's folder, with the form's arguments and the script's options. The `exec` never
+///   fetches a runner that the project lacks. The form's prefixes
 ///   must allow that `exec`, and the script must have no `pre` or `post` script.
 fn script_plan(
     top: &Path,
@@ -510,11 +511,12 @@ fn script_plan(
     }
     let manager = &words[program].text;
     let exec: Vec<&str> = match (run.script.manager.as_str(), run.folder.as_str()) {
-        ("npm", "") => vec![manager, "exec", "--"],
+        // `--no` and `--no-install` refuse to fetch a runner that the project lacks.
+        ("npm", "") => vec![manager, "exec", "--no", "--"],
         ("pnpm", "") => vec![manager, "exec"],
         ("pnpm", folder) => vec![manager, "--dir", folder, "exec"],
         ("yarn", "") => vec![manager, "exec", "--"],
-        ("bun", "") if manager == "bun" => vec!["bunx"],
+        ("bun", "") if manager == "bun" => vec!["bunx", "--no-install"],
         _ => return None,
     };
     let mut direct = render_prefix(&words[..program], program)?;
