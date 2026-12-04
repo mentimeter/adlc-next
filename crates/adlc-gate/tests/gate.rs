@@ -5683,6 +5683,11 @@ fn a_remote_approval_outside_its_time_window_fails_contract() {
 /// approval records trust-root-change and it has a second opinion. `report` is the
 /// review eval report of the review statement, if any.
 fn team_rules_chain(report: Option<serde_json::Value>) -> Report {
+    team_rules_chain_then(report, None)
+}
+
+/// [`team_rules_chain`], then a commit of the file `later` (path, text) after the chain.
+fn team_rules_chain_then(report: Option<serde_json::Value>, later: Option<(&str, &str)>) -> Report {
     let mut f = Fixture::new(STANDARD);
     f.repo
         .commit(&format!(".adlc/changes/{ID}/spec.md"), CHECKS_SPEC);
@@ -5724,6 +5729,9 @@ fn team_rules_chain(report: Option<serde_json::Value>) -> Report {
             st.predicate.evidence.push(evidence.clone());
         }
     });
+    if let Some((path, text)) = later {
+        f.head = f.repo.commit(path, text);
+    }
     f.report(Mode::Enforce)
 }
 
@@ -5758,6 +5766,31 @@ fn a_change_to_team_rules_needs_a_passing_review_eval_on_its_review() {
         r.text.contains("a review eval of another tree"),
         "{}",
         r.text
+    );
+}
+
+/// Section 10: an eval counts only while the head has the team rule text that it judged.
+#[test]
+fn a_review_eval_of_earlier_team_rules_does_not_count_contract() {
+    let same = team_rules_chain_then(
+        Some(eval_report("pass")),
+        Some(("later.txt", "A later change.\n")),
+    );
+    assert!(!same.text.contains("review-eval-missing"), "{}", same.text);
+    let changed = team_rules_chain_then(
+        Some(eval_report("pass")),
+        Some((
+            "REVIEW.md",
+            "Check auth on every handler.\nSkip the tests folder.\n",
+        )),
+    );
+    assert_eq!(changed.verdict, Verdict::Fail, "{}", changed.text);
+    assert!(
+        changed
+            .text
+            .contains("records a review eval of team rules that changed after it"),
+        "{}",
+        changed.text
     );
 }
 
