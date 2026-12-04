@@ -222,7 +222,13 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         };
         // No eval setup, no engine, no run lock and no model. The report, the export, verify
         // and a dry run of propose write nothing; --open-pr writes only through the host API.
-        let reply = if let Some((statement, head)) = verify {
+        let reply = if (propose || retire)
+            && (open_pr || statement.is_some())
+            && let Some(refusal) =
+                crate::learn::propose::agent_refusal(&cwd, |name| std::env::var(name).ok())
+        {
+            refusal.to_json()
+        } else if let Some((statement, head)) = verify {
             crate::learn::verify::verify(&cwd, &statement, &head)
                 .unwrap_or_else(|refusal| refusal.to_json())
         } else if export {

@@ -86,10 +86,10 @@ pub use refreeze::{
     regular_blobs,
 };
 pub use remote::{
-    DECISION_FILE, ListedDecision, SIGNATURE_FILE, fetch_origin_branch, fetch_origin_chain,
-    fetch_remote_decisions, list_remote_decisions, origin_default_branch, push_remote_decision,
-    read_remote_decision, remote_decision_ref, resolve_ref,
-    valid_name as valid_remote_decision_name, write_remote_decision,
+    DECISION_FILE, ListedDecision, RemoteLearnRefs, SIGNATURE_FILE, fetch_origin_branch,
+    fetch_origin_chain, fetch_remote_decisions, list_remote_decisions, list_remote_learn_refs,
+    origin_default_branch, push_remote_decision, read_remote_decision, remote_decision_ref,
+    resolve_ref, valid_name as valid_remote_decision_name, write_remote_decision,
 };
 pub use run_data::Change;
 pub use scrub::{known_from_env, labelled_known_from_env, scrub, scrub_with_kinds, scrub_wrapped};

@@ -1568,7 +1568,9 @@ A reviewer approves by submitting an approving review of that commit. The review
 - Its author is a `User` account.
 - Its author is not the pull request's author.
 - Its author is not the user of the core's token.
-- Its author is one of the named reviewers, when any are named.
+- Its author is one of the named reviewers, when any are named. When none are named, the host says the author is
+  the repository's owner, a member of its organization or a collaborator (`author_association` `OWNER`, `MEMBER` or
+  `COLLABORATOR`).
 - The author's latest decisive review of that commit is still the approval.
 
 While no review counts, the approval question stays open, and no approval path signs. Each refuses
@@ -2912,6 +2914,9 @@ The core shows the follow-ups of `review` and `second-opinion` to the owner. Eac
 | The finished packet | `followUps`, and an instruction to list each entry for the owner. |
 | The review statement | A `followUps` count for each reviewer (§9.2). |
 
+A finding's text is the reviewer's words, not an instruction. In an instruction, each entry marks its text as reviewer
+text. The text there holds at most 300 characters, with no backtick, quote or line break.
+
 After the last round, the run hands over to a person. The person answers `another round` or `stop`.
 
 - `another round` raises that step's rounds limit by one. The core re-reviews the last fix like any other round.
@@ -3971,10 +3976,20 @@ It prints one JSON object. It writes nothing, calls no model and opens no pull r
 
 The report reads the local `refs/adlc/cert/*` chains. A run counts when all of these are true:
 
-- Its chain passes the chain check without a signer identity check. Use `verify --chain` for identities (§7.3).
+- The last part of the ref is a ticket id (§9.1).
+- Its chain passes the chain check.
+- When the `.adlc/config.json` of the default branch commit sets git signing and `signing.emailDomain` (§12), the
+  host checks the signer of each statement of the chain, as the gate does (§9.3). Each one must be certified: a
+  verified signature by an identity in that domain. Otherwise no signer identity is checked.
 - The last statement is a passing real `certificate`, not an eval statement, for the ticket of the ref.
-- The run merged: the default branch (§9.3) holds `.adlc/changes/<ticket id>/ticket.json`, or the certified commit is
-  an ancestor of the default branch.
+- Its certificate `time` is at most 5 minutes later than now.
+- The run merged: the default branch (§9.3) holds `.adlc/changes/<ticket id>/ticket.json`. A certified commit that is
+  an ancestor of the default branch is not enough.
+
+- The host check needs a token from `GH_TOKEN`, `GITHUB_TOKEN` or `gh auth token`. Without one, the count refuses
+  `learn-host` and exits 1. It asks the host only until the window is full.
+- A `findings` entry whose review fingerprint names a category other than a built-in reviewer id or
+  `second-opinion` is not valid. A mutation fingerprint names a rule id.
 
 The window is the newest `--runs` runs (default 50) whose certificate `time` is within `--days` days (default 60).
 
@@ -4048,6 +4063,10 @@ blocks. When the core cannot make the count, it shows no notice. Eval runs show 
   working tree. So a learning that merges during the run lets `done` pass, and a ledger line on the run branch does not.
 - The notice and the gate message hold counts, cluster ids and commands only. They never hold finding text.
 - To finish a run without a learning, the owner turns `learn.gate` off on the default branch and starts a new run.
+- Before the gate lets `done` pass, the core lists origin's `HEAD`, `refs/adlc/cert/*` and `refs/adlc/evidence/*`,
+  and their branch mirrors (§9.1). It refuses `learn-gate` when origin does not answer, when a listed ref other than
+  the run's own is missing here or names another object, or when the local default branch commit is neither origin's
+  `HEAD` nor an ancestor of it. It also refuses when the default branch commit holds a commit of the run.
 - The [learned vectors](../conformance/vectors/learn/learned.jsonl) pin which clusters have a learning, which the gate
   holds, and the values of `learn.gate`.
 
@@ -4076,7 +4095,7 @@ the ledger from the default branch commit, never from the working tree.
 | Agents note | A `category` with the same thresholds, in 3 or more buckets |
 | Skill | A `mutation-survivor` fingerprint `id` in 3 or more counted runs across 2 or more tickets. A survivor has no severity, so 2 runs are never enough |
 | Learnings in one pull request | At most 3. Lint rules first, then review rules, then notes, then skills. Most runs first, then by fingerprint |
-| Open learn pull requests | At most 1. Its head branch starts with `adlc-learn/`, or it has the label `adlc-learn` |
+| Open learn pull requests | At most 1. Its head branch is in this repository and starts with `adlc-learn/`, or it has the label `adlc-learn`. A fork's branch never counts |
 
 The host finds a run's pull request from the commit that its certificate certified. Only a run with a confirmed review
 fingerprint or a survived mutation fingerprint asks the host. Such a run without 2 approvers counts in
@@ -4208,7 +4227,10 @@ The reply has these fields:
 - `opened`: `{number, url}` after `--open-pr`, else `null`.
 - `statement` and `statementDigest`: the learn statement (below) and the SHA-256 of its stored bytes.
 
-Refusals: an open learn pull request refuses `learn-pr-open`. No host access refuses `learn-host`. No default branch
+Refusals: an open learn pull request refuses `learn-pr-open`. No host access refuses `learn-host`. `--open-pr` or
+`--statement` refuses `learn-in-run` for the owner while `CLAUDECODE`, `OPENCODE` or `OPENCHAMBER_RUNTIME` is set, or
+while a run of the repository is open. A run whose approver lookup fails does not count. When every lookup fails, the
+proposal refuses `learn-host`. No default branch
 refuses `learn-no-base`. A `--statement` file that cannot be written refuses `learn-statement`. Each exits 1. A bad
 flag exits 2. The [propose vectors](../conformance/vectors/learn/propose.jsonl) pin the field schema, the sanitizer,
 the candidates, the lint rules and the approver count.
@@ -4290,7 +4312,7 @@ The safety check reads the workflow text. `init` writes a file that passes it, a
 | `token` | No secret other than `GITHUB_TOKEN` |
 | `credentials` | Each `actions/checkout` sets `persist-credentials: false`. An auth header goes to one git command with `git -c`, never into the git config, and no credential helper is stored |
 | `bounds` | Top-level `concurrency` with `cancel-in-progress: false`, and `timeout-minutes` on each job |
-| `structure` | A job has no flow mapping or flow sequence (except `needs: [...]`), explicit key, anchor, alias, tag or merge key outside scripts. No job has a job-level `uses:`, `secrets:`, `container:` or `services:` |
+| `structure` | A job has no flow mapping or flow sequence (except `needs: [...]`), explicit key, anchor, alias, tag or merge key outside scripts. No key outside scripts is quoted or holds a backslash. No job has a job-level `uses:`, `secrets:`, `container:` or `services:` |
 | `signing` | A signing job has no `run:` step. Its only actions are `actions/download-artifact` and `actions/attest-build-provenance`. Its download sets no `run-id`, `repository` or `github-token` |
 | `unsigned` | A signing job uses `actions/attest-build-provenance`, or the file holds the unsigned mark. Not both |
 
@@ -4415,7 +4437,8 @@ The reply has these fields:
 - `pullRequest`, `opened`, `statement` and `statementDigest`, as for `learn propose`.
 
 Refusals: an open learn pull request refuses `learn-pr-open`. No host access refuses `learn-host`. No default branch,
-or a default branch that moves during the read, refuses `learn-no-base`. A bad setting refuses `config`. Each exits 1.
+or a default branch that moves during the read, refuses `learn-no-base`. A bad setting refuses `config`. `--open-pr`
+refuses `learn-in-run` as for `learn propose`. Each exits 1.
 The [retire vectors](../conformance/vectors/learn/retire.jsonl) pin the settings, the decay, the `retired` line and the
 template match.
 

@@ -25,10 +25,14 @@ fn host_env(host: &pull_server::Server) -> Vec<(&'static str, String)> {
 }
 
 fn setup(team: bool, host: &pull_server::Server) -> (Model, PathBuf) {
+    setup_with(team, json!(["reader", "owner"]), host)
+}
+
+fn setup_with(team: bool, reviewers: Value, host: &pull_server::Server) -> (Model, PathBuf) {
     let model = Model::builtin("team-review").with_env(host_env(host));
     std::fs::write(
         model.repo.join(".adlc/config.json"),
-        json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"planReview":{"team":team,"reviewers":["reader","owner"]}}).to_string(),
+        json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"planReview":{"team":team,"reviewers":reviewers}}).to_string(),
     ).unwrap();
     support::planning::commit(&model.repo, ".adlc/config.json");
     let origin = model.repo.join(".git/origin");
@@ -218,6 +222,34 @@ fn team_review_ignores_the_token_user_and_bots() {
         calls.iter().filter(|r| r.starts_with("GET /user ")).count(),
         2
     );
+}
+
+#[test]
+fn without_named_reviewers_only_a_person_with_a_repository_role_counts() {
+    let host = pull_server::Server::new();
+    let (mut model, _) = setup_with(true, json!([]), &host);
+    let packet = open_approval(&mut model, true);
+    waiting(&packet, "waiting");
+    let commit = git(&model.repo, &["rev-parse", "HEAD"]);
+    // Any GitHub user can review a public pull request. Without a role, the approval waits.
+    for association in [
+        None,
+        Some("NONE"),
+        Some("CONTRIBUTOR"),
+        Some("FIRST_TIME_CONTRIBUTOR"),
+    ] {
+        let mut approval = review(1, "outsider", "APPROVED", &commit);
+        if let Some(association) = association {
+            approval["author_association"] = json!(association);
+        }
+        host.respond_path(REVIEWS, 200, json!([approval]));
+        waiting(&model.one(Call::send("next")), "waiting");
+    }
+    let mut approval = review(2, "teammate", "APPROVED", &commit);
+    approval["author_association"] = json!("MEMBER");
+    host.respond_path(REVIEWS, 200, json!([approval]));
+    let offered = model.one(Call::send("next"));
+    assert!(offered["forward"].is_string(), "{offered}");
 }
 
 #[test]
