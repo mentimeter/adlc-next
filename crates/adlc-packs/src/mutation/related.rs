@@ -2,7 +2,7 @@ use super::*;
 use adlc_ticket::program::{Word, words};
 use std::collections::BTreeSet;
 
-fn literal(word: &str) -> Option<String> {
+pub(crate) fn literal(word: &str) -> Option<String> {
     if word.contains(['\r', '\n']) {
         return None;
     }
@@ -573,20 +573,19 @@ pub(crate) fn prepare_plans(
                 .same_build
                 .iter()
                 .all(|same| same_build(top, same, deadline, &mut outputs));
-            let ran = same
+            let stop = packs
+                .iter()
+                .find(|pack| pack.owns(file))
+                .and_then(|pack| super::stop_at(std::slice::from_ref(pack), command));
+            let (ran, names) = same
                 .then(|| {
                     crate::trace::without_causes(|| {
-                        run_tests(
-                            top,
-                            command,
-                            super::time_left(deadline),
-                            Kind::Baseline,
-                            None,
-                        )
+                        super::run_baseline_tests(top, command, super::time_left(deadline), stop)
                     })
                     .ok()
                 })
-                .flatten();
+                .flatten()
+                .unzip();
             let passed = ran.as_ref().is_some_and(|ran| {
                 ran.passed()
                     && (!require_test.contains(command.as_str())
@@ -609,6 +608,10 @@ pub(crate) fn prepare_plans(
                     .and_then(|ran| test_report::executed_files(&ran.tail))
                 {
                     record["testFiles"] = json!(files);
+                }
+                // The tests that a mutant run of this command may stop early on.
+                if let Some(names) = names.flatten() {
+                    record["passedTests"] = json!(names);
                 }
             }
             baselines.records.insert(command.clone(), record);

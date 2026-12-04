@@ -175,9 +175,9 @@ struct Capture {
     /// of their line. The log and the tail get whole lines, so that the bytes of one
     /// stream never stand inside a line of the other.
     partial: [Vec<u8>; 2],
-    /// The standard output line that ends the run early, and the first line that matched it.
-    stop: Option<crate::manifest::StopAt>,
-    stopped: Option<String>,
+    /// What the run watches for in its standard output, and what it saw.
+    watch: Option<Watch>,
+    watched: Watched,
 }
 impl Capture {
     /// Take in bytes of one stream. Push its whole lines, and a part without a line end
@@ -192,14 +192,35 @@ impl Capture {
         };
         let lines: Vec<u8> = self.partial[stream].drain(..end).collect();
         if stream == 0
-            && self.stopped.is_none()
-            && let Some(stop) = &self.stop
+            && let Some(watch) = &self.watch
         {
-            self.stopped = String::from_utf8_lossy(&lines)
-                .split('\n')
-                .map(|line| line.strip_suffix('\r').unwrap_or(line))
-                .find(|line| stop.matches(line))
-                .map(str::to_owned);
+            let text = String::from_utf8_lossy(&lines);
+            for line in text.split('\n') {
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                match watch {
+                    Watch::Collect(at) => {
+                        if at.failed_name(line).is_some() {
+                            self.watched.failed = true;
+                        } else if let Some(name) = at.passed_name(line) {
+                            if self.watched.passed.len() >= WATCHED_NAMES {
+                                // Too many names to keep: never stop on this command.
+                                self.watched.failed = true;
+                            } else {
+                                self.watched.passed.insert(name.to_owned());
+                            }
+                        }
+                    }
+                    Watch::Stop(at, passed) => {
+                        if self.watched.stopped.is_none()
+                            && at
+                                .failed_name(line)
+                                .is_some_and(|name| passed.contains(name))
+                        {
+                            self.watched.stopped = Some(line.to_owned());
+                        }
+                    }
+                }
+            }
         }
         self.push(&lines)
     }
@@ -310,32 +331,60 @@ pub fn run_test(top: &Path, command: &str, limits: &Limits) -> Result<Ran, PackE
     run_test_with_env(top, command, limits, &[], &[]).map(|(ran, _)| ran)
 }
 
-thread_local! {
-    static STOP_AT: std::cell::RefCell<Option<crate::manifest::StopAt>> = const { std::cell::RefCell::new(None) };
-    static STOPPED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+/// The most names of passed tests that one watched run keeps.
+const WATCHED_NAMES: usize = 200_000;
+
+/// What a test run watches for in its own standard output.
+#[derive(Debug, Clone)]
+pub(crate) enum Watch {
+    /// Keep the names of passed tests and note any failed-test line. Never stops the run.
+    Collect(crate::manifest::StopAt),
+    /// Stop at the first failed-test line that names one of these tests.
+    Stop(
+        crate::manifest::StopAt,
+        std::sync::Arc<std::collections::BTreeSet<String>>,
+    ),
 }
 
-/// Run a configured test command that stops at the first standard output line that `stop`
-/// matches. Also returns that line. Without a match the command runs to its end, as in
-/// [`run_test`].
-pub(crate) fn run_test_until(
+/// What a watched test run saw on its standard output.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Watched {
+    /// The failed-test line that stopped the run.
+    pub stopped: Option<String>,
+    /// A failed-test line appeared, or too many names did.
+    pub failed: bool,
+    /// The names of the tests that passed.
+    pub passed: std::collections::BTreeSet<String>,
+}
+
+thread_local! {
+    static WATCH: std::cell::RefCell<Option<Watch>> = const { std::cell::RefCell::new(None) };
+    static WATCHED: std::cell::RefCell<Watched> = std::cell::RefCell::new(Watched::default());
+}
+
+/// Run a configured test command, as in [`run_test`], that watches its standard output.
+/// A [`Watch::Stop`] run ends at the first failed-test line that names a listed test.
+pub(crate) fn run_test_watched(
     top: &Path,
     command: &str,
     limits: &Limits,
-    stop: Option<&crate::manifest::StopAt>,
-) -> Result<(Ran, Option<String>), PackError> {
+    watch: Option<Watch>,
+) -> Result<(Ran, Watched), PackError> {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
-            STOP_AT.with(|cell| *cell.borrow_mut() = None);
-            STOPPED.with(|cell| *cell.borrow_mut() = None);
+            WATCH.with(|cell| *cell.borrow_mut() = None);
+            WATCHED.with(|cell| *cell.borrow_mut() = Watched::default());
         }
     }
     let _reset = Reset;
-    STOPPED.with(|cell| *cell.borrow_mut() = None);
-    STOP_AT.with(|cell| *cell.borrow_mut() = stop.cloned());
+    WATCHED.with(|cell| *cell.borrow_mut() = Watched::default());
+    WATCH.with(|cell| *cell.borrow_mut() = watch);
     let ran = run_test(top, command, limits)?;
-    Ok((ran, STOPPED.with(|cell| cell.borrow_mut().take())))
+    Ok((
+        ran,
+        WATCHED.with(|cell| std::mem::take(&mut *cell.borrow_mut())),
+    ))
 }
 
 /// Run a configured test command with caller-owned environment and isolation settings.
@@ -558,8 +607,8 @@ fn execute(
         stderr_prefix: Vec::new(),
         limit: limits.tail_bytes,
         partial: [Vec::new(), Vec::new()],
-        stop: STOP_AT.with(|stop| stop.borrow().clone()),
-        stopped: None,
+        watch: WATCH.with(|watch| watch.borrow().clone()),
+        watched: Watched::default(),
     }));
     // Step setup can read certificate objects after the engine's boundary.
     // Reap those readers before the person's program starts.
@@ -626,7 +675,7 @@ fn execute(
         }
         if capture
             .lock()
-            .is_ok_and(|capture| capture.stopped.is_some())
+            .is_ok_and(|capture| capture.watched.stopped.is_some())
         {
             kill(&mut child).map_err(|e| {
                 error(format!(
@@ -669,11 +718,12 @@ fn execute(
     let stopped = capture
         .lock()
         .map_err(|_| error("Cannot read captured output. Retry the command."))?
+        .watched
         .stopped
-        .clone();
+        .is_some();
     if !(stdout.is_finished() && stderr.is_finished()) {
         let _ = kill(&mut child);
-        if exit != Exit::TimedOut && stopped.is_none() {
+        if exit != Exit::TimedOut && !stopped {
             return Err(error(format!(
                 "`{command}` exited but left a process holding its output; it was stopped."
             )));
@@ -712,7 +762,7 @@ fn execute(
     let whole_stderr = (capture.stderr_prefix.len() < LOG_BYTES).then(|| stderr.into_owned());
     let took = started.elapsed();
     record.took = Some(took);
-    STOPPED.with(|cell| *cell.borrow_mut() = stopped);
+    WATCHED.with(|cell| *cell.borrow_mut() = std::mem::take(&mut capture.watched));
     Ok((
         Ran {
             exit,
@@ -774,13 +824,22 @@ mod cargo_program_tests {
 mod stop_tests {
     use super::*;
     use crate::manifest::StopAt;
-    use std::os::unix::fs::PermissionsExt;
+    use std::{collections::BTreeSet, os::unix::fs::PermissionsExt, sync::Arc};
 
     fn libtest() -> StopAt {
         StopAt {
             prefix: "test ".into(),
             suffix: " ... FAILED".into(),
+            passed: " ... ok".into(),
+            alone: vec!["--".into(), "--exact".into(), "{test}".into()],
         }
+    }
+
+    fn stop(names: &[&str]) -> Option<Watch> {
+        Some(Watch::Stop(
+            libtest(),
+            Arc::new(names.iter().map(|name| (*name).to_owned()).collect()),
+        ))
     }
 
     fn script(top: &Path, body: &str) {
@@ -797,43 +856,60 @@ mod stop_tests {
     }
 
     #[test]
-    fn a_run_stops_at_its_first_failed_test_line() {
+    fn a_run_stops_at_the_first_failed_line_of_a_test_that_passed_in_the_baseline() {
         let top = adlc_conformance::fixture::Scratch::temp("stop-first-failure");
         script(
             &top,
             "printf 'test a ... ok\\ntest b ... FAILED\\n'; sleep 30; printf 'test c ... ok\\n'",
         );
         let started = Instant::now();
-        let (ran, stopped) =
-            run_test_until(&top, "./suite", &limits(60), Some(&libtest())).unwrap();
+        let (ran, watched) =
+            run_test_watched(&top, "./suite", &limits(60), stop(&["a", "b"])).unwrap();
         assert!(started.elapsed() < Duration::from_secs(20), "{ran:?}");
-        assert_eq!(stopped.as_deref(), Some("test b ... FAILED"));
+        assert_eq!(watched.stopped.as_deref(), Some("test b ... FAILED"));
         assert_eq!(ran.exit, Exit::Signal);
         assert!(!ran.tail.contains("test c"), "{}", ran.tail);
     }
 
     #[test]
-    fn only_a_whole_standard_output_line_stops_a_run() {
-        let top = adlc_conformance::fixture::Scratch::temp("stop-only-stdout");
-        // A line on standard error, a line with more text after the suffix, and a bare
-        // prefix and suffix do not stop the run.
+    fn a_failed_line_of_an_unknown_test_or_off_standard_output_runs_to_the_end() {
+        let top = adlc_conformance::fixture::Scratch::temp("stop-only-known");
+        // A line on standard error, a line that names a test the baseline did not pass, a line
+        // with more text after the suffix, and a bare prefix and suffix do not stop the run.
         script(
             &top,
-            "printf 'test e ... FAILED\\n' >&2; printf 'test f ... FAILED later\\ntest  ... FAILED\\n'; sleep 1; exit 3",
+            "printf 'test b ... FAILED\\n' >&2; printf 'test fake ... FAILED\\ntest b ... FAILED later\\ntest  ... FAILED\\n'; sleep 1; exit 3",
         );
-        let (ran, stopped) =
-            run_test_until(&top, "./suite", &limits(60), Some(&libtest())).unwrap();
-        assert_eq!(stopped, None);
+        let (ran, watched) = run_test_watched(&top, "./suite", &limits(60), stop(&["b"])).unwrap();
+        assert_eq!(watched.stopped, None);
         assert_eq!(ran.exit, Exit::Code(3));
-        // Without a pattern, nothing stops the run.
+        // Without a watch, nothing stops the run.
         script(&top, "printf 'test b ... FAILED\\n'; sleep 1; exit 101");
-        let (ran, stopped) = run_test_until(&top, "./suite", &limits(60), None).unwrap();
-        assert_eq!(stopped, None);
+        let (ran, watched) = run_test_watched(&top, "./suite", &limits(60), None).unwrap();
+        assert_eq!(watched, Watched::default());
         assert_eq!(ran.exit, Exit::Code(101));
-        // A passing run that prints no failure ends normally.
-        script(&top, "printf 'test a ... ok\\n'");
-        let (ran, stopped) =
-            run_test_until(&top, "./suite", &limits(60), Some(&libtest())).unwrap();
-        assert_eq!((ran.exit, stopped), (Exit::Code(0), None));
+    }
+
+    #[test]
+    fn a_collecting_run_keeps_passed_names_and_notes_a_failed_line() {
+        let top = adlc_conformance::fixture::Scratch::temp("stop-collect");
+        script(
+            &top,
+            "printf 'running 2 tests\\ntest a::one ... ok\\ntest b ... ok\\ntest c ... ignored\\n'",
+        );
+        let watch = Some(Watch::Collect(libtest()));
+        let (ran, watched) = run_test_watched(&top, "./suite", &limits(60), watch.clone()).unwrap();
+        assert!(ran.passed());
+        assert!(!watched.failed);
+        assert_eq!(
+            watched.passed,
+            BTreeSet::from(["a::one".to_owned(), "b".to_owned()])
+        );
+        // A passing run that prints a failed-test line is noted, so its command never stops.
+        script(&top, "printf 'test a ... ok\\ntest a ... FAILED\\n'");
+        let (ran, watched) = run_test_watched(&top, "./suite", &limits(60), watch).unwrap();
+        assert!(ran.passed());
+        assert!(watched.failed);
+        assert_eq!(watched.stopped, None);
     }
 }

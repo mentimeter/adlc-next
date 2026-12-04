@@ -117,13 +117,26 @@ pub(crate) struct Mutation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StopAt {
     pub prefix: String,
+    /// Ends the line of a failed test.
     pub suffix: String,
+    /// Ends the line of a passed test.
+    pub passed: String,
+    /// The words that, after the test command, run one test alone. `{test}` names it.
+    pub alone: Vec<String>,
 }
 impl StopAt {
-    pub(crate) fn matches(&self, line: &str) -> bool {
-        line.len() > self.prefix.len() + self.suffix.len()
-            && line.starts_with(&self.prefix)
-            && line.ends_with(&self.suffix)
+    fn name<'a>(&self, line: &'a str, suffix: &str) -> Option<&'a str> {
+        line.strip_prefix(self.prefix.as_str())?
+            .strip_suffix(suffix)
+            .filter(|name| !name.trim().is_empty())
+    }
+    /// The test that a failed-test line names.
+    pub(crate) fn failed_name<'a>(&self, line: &'a str) -> Option<&'a str> {
+        self.name(line, &self.suffix)
+    }
+    /// The test that a passed-test line names.
+    pub(crate) fn passed_name<'a>(&self, line: &'a str) -> Option<&'a str> {
+        self.name(line, &self.passed)
     }
 }
 /// Items inside implementation files that count as tests (contract 11.1).
@@ -629,13 +642,25 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     let stop = StopAt {
                         prefix: text("prefix"),
                         suffix: text("suffix"),
+                        passed: text("passed"),
+                        alone: stop["alone"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|word| word.as_str().unwrap_or("").to_owned())
+                            .collect(),
                     };
-                    if [&stop.prefix, &stop.suffix]
+                    if [&stop.prefix, &stop.suffix, &stop.passed]
                         .iter()
                         .any(|part| part.trim().is_empty() || part.contains(['\r', '\n', '\0']))
+                        || stop.alone.iter().filter(|word| *word == "{test}").count() != 1
+                        || stop.alone.iter().any(|word| {
+                            word.contains(['\r', '\n', '\0'])
+                                || (word != "{test}" && word.contains("{test}"))
+                        })
                     {
                         return Err(error(
-                            "/mutation/stopAt needs a prefix and a suffix on one line.".to_owned(),
+                            "/mutation/stopAt needs a prefix, a suffix and a passed suffix, each on one line, and alone words with {test} once as its own word.".to_owned(),
                         ));
                     }
                     Ok(stop)

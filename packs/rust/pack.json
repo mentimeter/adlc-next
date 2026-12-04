@@ -29,7 +29,12 @@
   },
   "testFocusSkipMarkers": ["#[ignore"],
   "mutation": {
-    "stopAt": { "prefix": "test ", "suffix": " ... FAILED" },
+    "stopAt": {
+      "prefix": "test ",
+      "suffix": " ... FAILED",
+      "passed": " ... ok",
+      "alone": ["--", "--exact", "{test}"]
+    },
     "related": [
       {
         "endsWith": ["cargo", "test"],

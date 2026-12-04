@@ -38,10 +38,12 @@
         "stopAt": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["prefix", "suffix"],
+          "required": ["prefix", "suffix", "passed", "alone"],
           "properties": {
             "prefix": { "type": "string", "minLength": 1 },
-            "suffix": { "type": "string", "minLength": 1 }
+            "suffix": { "type": "string", "minLength": 1 },
+            "passed": { "type": "string", "minLength": 1 },
+            "alone": { "$ref": "#/$defs/words" }
           }
         },
         "related": {

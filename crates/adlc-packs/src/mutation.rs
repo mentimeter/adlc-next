@@ -106,6 +106,9 @@ struct CommandRunner<'a> {
     decided_by: Option<(String, TestSelection)>,
     /// The line that stopped the last mutant run at its first failed test.
     stopped_at: Option<String>,
+    /// For each test command, the tests that passed in its baseline. A mutant run of a command
+    /// stops early only on a failed-test line that names one of them.
+    passed_tests: BTreeMap<String, std::sync::Arc<std::collections::BTreeSet<String>>>,
 }
 pub(crate) mod carry;
 pub(crate) mod incremental;
@@ -219,20 +222,25 @@ impl CommandRunner<'_> {
     }
 
     /// Runs a mutant's tests, and stops at the first failed test that the owning pack's
-    /// `stopAt` line reports. A command with a `--` word passes options to the test binary,
-    /// such as one that prints test output, so it always runs to its end.
+    /// `stopAt` line reports.
     fn run_mutant_tests(
         &mut self,
         file: &str,
         command: &str,
         timeout: Duration,
+        may_stop: bool,
     ) -> Result<(command::Ran, Option<String>), MutatorError> {
-        let stop = self
+        // Only a failed-test line that names a test that passed in this command's baseline
+        // stops the run. A test that prints such a line itself, or a command whose baseline
+        // printed one, never stops early.
+        let watch = self
             .packs
             .iter()
             .find(|pack| pack.owns(file))
-            .and_then(|pack| pack.mutation.stop_at.as_ref())
-            .filter(|_| !command::words(command).iter().any(|word| word == "--"));
+            .and_then(|pack| stop_at(std::slice::from_ref(pack), command))
+            .zip(self.passed_tests.get(command))
+            .filter(|_| may_stop)
+            .map(|(stop, passed)| command::Watch::Stop(stop.clone(), passed.clone()));
         let limits = Limits {
             kind: Kind::Mutant,
             id: "mutant".into(),
@@ -240,7 +248,8 @@ impl CommandRunner<'_> {
             log: self.log.clone(),
             tail_bytes: 64 * 1024,
         };
-        command::run_test_until(self.top, command, &limits, stop)
+        command::run_test_watched(self.top, command, &limits, watch)
+            .map(|(ran, watched)| (ran, watched.stopped))
             .map_err(|error| crate::setup::program(error, None, "Test command", false))
             .map_err(|error| self.capture_error(error))
     }
@@ -330,6 +339,46 @@ impl Runner for CommandRunner<'_> {
 impl CommandRunner<'_> {
     /// Runs the killing file alone against the mutant. Only a verified assertion report that names
     /// that file in every failure header is a kill; anything else gives `None`.
+    /// Runs the test that `line` names alone against the mutant. True only when the run
+    /// exits with a failure and prints that same line.
+    fn failed_alone(
+        &mut self,
+        file: &str,
+        command: &str,
+        line: &str,
+        timeout: Duration,
+    ) -> Result<bool, MutatorError> {
+        let Some(stop) = self
+            .packs
+            .iter()
+            .find(|pack| pack.owns(file))
+            .and_then(|pack| pack.mutation.stop_at.as_ref())
+        else {
+            return Ok(false);
+        };
+        let Some(name) = stop.failed_name(line) else {
+            return Ok(false);
+        };
+        let Some(words) = stop
+            .alone
+            .iter()
+            .map(|word| related::literal(if word == "{test}" { name } else { word }))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(false);
+        };
+        if timeout.is_zero() {
+            return Ok(false);
+        }
+        let alone = format!("{command} {}", words.join(" "));
+        let ran = self.run_tests(&alone, timeout)?;
+        Ok(matches!(ran.exit, Exit::Code(code) if code != 0)
+            && ran
+                .tail
+                .lines()
+                .any(|out| out.strip_suffix('\r').unwrap_or(out) == line))
+    }
+
     fn recheck(
         &mut self,
         recheck: &incremental::Recheck,
@@ -360,14 +409,25 @@ impl CommandRunner<'_> {
         self.killing_file = None;
         self.syntax_check = None;
         self.stopped_at = None;
-        let (ran, stopped) = self.run_mutant_tests(file, command, timeout)?;
-        if let Some(line) = stopped
-            && ran.exit != Exit::Code(0)
-        {
-            // The runner reported a failed test, so the mutant compiled and a test caught it.
-            self.stopped_at = Some(line);
-            self.syntax_check = Some(adlc_mutator::SyntaxCheck::not_run());
-            return Ok(RunResult::Failed);
+        let (mut ran, stopped) = self.run_mutant_tests(file, command, timeout, true)?;
+        if let Some(line) = stopped {
+            // A test could print the line itself. The kill holds only when that test, run
+            // alone, fails as the runner reports it.
+            if self.failed_alone(
+                file,
+                command,
+                &line,
+                timeout.saturating_sub(start.elapsed()),
+            )? {
+                self.stopped_at = Some(line);
+                self.syntax_check = Some(adlc_mutator::SyntaxCheck::not_run());
+                return Ok(RunResult::Failed);
+            }
+            let left = timeout.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return Ok(RunResult::TimedOut);
+            }
+            ran = self.run_mutant_tests(file, command, left, false)?.0;
         }
         match ran.exit {
             Exit::Code(0) => return Ok(RunResult::Passed),
@@ -429,12 +489,85 @@ impl CommandRunner<'_> {
         }
     }
 }
+#[cfg(test)]
 fn baseline(
     top: &Path,
     command: &str,
     deadline: Instant,
     packs: &[(&Pack, Vec<String>)],
 ) -> Result<Duration, PackError> {
+    baseline_watched(top, command, deadline, packs, None).map(|(took, _)| took)
+}
+
+/// The failed-test line of the first pack that has one. A command with a `--` word passes
+/// options to the test binary, such as one that prints test output, so it has none.
+pub(crate) fn stop_at<'a>(packs: &'a [Pack], command: &str) -> Option<&'a manifest::StopAt> {
+    if command::words(command).iter().any(|word| word == "--") {
+        return None;
+    }
+    packs.iter().find_map(|pack| pack.mutation.stop_at.as_ref())
+}
+
+/// Runs a baseline test command, as `run_tests` does. With `stop`, it also returns the names
+/// of the tests that passed, when an early stop may rely on them: the run passed, printed no
+/// failed-test line and named at least one test.
+pub(crate) fn run_baseline_tests(
+    top: &Path,
+    command: &str,
+    timeout: Duration,
+    stop: Option<&manifest::StopAt>,
+) -> Result<(command::Ran, Option<Vec<String>>), PackError> {
+    let limits = Limits {
+        kind: Kind::Baseline,
+        id: "baseline".into(),
+        timeout,
+        log: None,
+        tail_bytes: 64 * 1024,
+    };
+    let (ran, watched) = command::run_test_watched(
+        top,
+        command,
+        &limits,
+        stop.map(|stop| command::Watch::Collect(stop.clone())),
+    )
+    .map_err(|error| crate::setup::program(error, None, "Test command", false))?;
+    crate::setup::failed_output(top, &ran, &limits, "Test command", false)?;
+    let names = (stop.is_some() && ran.passed() && !watched.failed && !watched.passed.is_empty())
+        .then(|| watched.passed.into_iter().collect());
+    Ok((ran, names))
+}
+
+/// The passed tests of each command's baseline: the selected command's, and those of each
+/// related baseline that passed under `key`.
+fn passed_tests(
+    selected: &str,
+    passed: Option<&[String]>,
+    key: &str,
+    related: &serde_json::Map<String, Value>,
+) -> BTreeMap<String, std::sync::Arc<std::collections::BTreeSet<String>>> {
+    let set = |names: &[String]| std::sync::Arc::new(names.iter().cloned().collect());
+    let mut all = BTreeMap::new();
+    if let Some(names) = passed {
+        all.insert(selected.to_owned(), set(names));
+    }
+    for (command, record) in related {
+        if related::passed(record, key, command)
+            && let Ok(names) = serde_json::from_value::<Vec<String>>(record["passedTests"].clone())
+        {
+            all.insert(command.clone(), set(&names));
+        }
+    }
+    all
+}
+
+/// As `baseline`, and the names of the passed tests that `run_baseline_tests` keeps.
+fn baseline_watched(
+    top: &Path,
+    command: &str,
+    deadline: Instant,
+    packs: &[(&Pack, Vec<String>)],
+    stop: Option<&manifest::StopAt>,
+) -> Result<(Duration, Option<Vec<String>>), PackError> {
     baseline_syntax(top, deadline, packs)?;
     let budget_cut = || {
         PackError::new(
@@ -450,7 +583,8 @@ fn baseline(
         return Err(budget_cut());
     }
     let started = Instant::now();
-    match run_tests(top, command, left, Kind::Baseline, None)?.exit {
+    let (ran, names) = run_baseline_tests(top, command, left, stop)?;
+    match ran.exit {
         Exit::Code(0) => {}
         Exit::TimedOut => return Err(budget_cut()),
         _ => {
@@ -460,7 +594,7 @@ fn baseline(
             ).with_cause("baseline-failed"));
         }
     }
-    Ok(started.elapsed())
+    Ok((started.elapsed(), names))
 }
 fn baseline_syntax(
     top: &Path,
@@ -654,9 +788,15 @@ pub fn mutate_reply(input: &Value) -> Value {
         } else {
             vec![(pack, files)]
         };
-        let baseline = baseline(top, command, deadline, &syntax_packs)?;
-        let mut related_baselines = serde_json::Map::new();
         let packs = std::slice::from_ref(pack);
+        let (baseline, passed) = baseline_watched(
+            top,
+            command,
+            deadline,
+            &syntax_packs,
+            stop_at(packs, command),
+        )?;
+        let mut related_baselines = serde_json::Map::new();
         let related = related::prepare(
             top,
             packs,
@@ -673,6 +813,7 @@ pub fn mutate_reply(input: &Value) -> Value {
         let mut runner = CommandRunner {
             top,
             command,
+            passed_tests: passed_tests(command, passed.as_deref(), "", &related_baselines),
             related,
             packs,
             log: None,
@@ -1849,12 +1990,25 @@ fn mutation_check(
     let (mut result, ran) = if complete {
         (cached.clone().unwrap(), Ok(()))
     } else {
-        let baseline = if reuse {
-            Duration::from_millis(cached.as_ref().unwrap()["baselineMs"].as_u64().unwrap())
+        let (baseline, passed) = if reuse {
+            let saved = cached.as_ref().unwrap();
+            (
+                Duration::from_millis(saved["baselineMs"].as_u64().unwrap()),
+                serde_json::from_value::<Vec<String>>(saved["passedTests"].clone()).ok(),
+            )
         } else {
-            let duration = baseline(ctx.top, &command, ctx.deadline, &[])?;
+            let (duration, passed) = baseline_watched(
+                ctx.top,
+                &command,
+                ctx.deadline,
+                &[],
+                stop_at(packs, &command),
+            )?;
             // Use the same millisecond value both now and on later calls.
-            Duration::from_millis(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+            (
+                Duration::from_millis(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
+                passed,
+            )
         };
         frozen.verify(ctx.top, ctx.run_dir)?;
         let mut changed = changes::ChangeSnapshot::read(ctx.top, &base)?;
@@ -2038,6 +2192,7 @@ fn mutation_check(
             },
             verify_related,
         )?;
+        let passed_tests = passed_tests(&command, passed.as_deref(), &key, &related_baselines);
         let mut recheck_baselines = cached
             .as_ref()
             .filter(|_| reuse)
@@ -2067,7 +2222,7 @@ fn mutation_check(
         }
         let value = json!({
             "schema":"adlc.mutation-result/1","key":key,"base":base,"binaryVersion":crate::binary_version(),
-            "baselineMs":baseline.as_millis(),"testCommand":command,"relatedBaselines":related_baselines,
+            "baselineMs":baseline.as_millis(),"passedTests":passed,"testCommand":command,"relatedBaselines":related_baselines,
             "recheckBaselines":recheck_baselines,
             "packAssets":assets,"carry":carry,"ms":previous_ms,"mutants":generated.mutants,
             "skipped":generated.skipped,"unmatched":generated.unmatched,"noMutants":no_mutants
@@ -2081,6 +2236,7 @@ fn mutation_check(
         let mut runner = CommandRunner {
             top: ctx.top,
             command: &command,
+            passed_tests,
             related: prepared.related,
             packs,
             log: Some(ctx.run_dir.join("output/mutation/test.log")),
