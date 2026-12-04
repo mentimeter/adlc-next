@@ -22,11 +22,13 @@ const STALE_AFTER: Duration = Duration::from_secs(60 * 60);
 ///   process. It is opened with `create_new`, so a link planted at its name is never followed,
 ///   and two writers never share one. Concurrent writers of one file do not need a lock: the
 ///   last rename wins and each reader sees one whole file.
-/// - A leftover `<name>.tmp` from an older version is removed first. A path there that cannot
-///   be removed, such as a folder, fails the write.
+/// - A leftover `<name>.tmp` from a failed write is removed first. A path there that cannot be
+///   removed, such as a folder, fails the write.
 /// - The bytes are synced before the rename, and the folder is synced after it where the
 ///   platform allows.
-/// - On an error, `path` keeps its old content and the temporary file is removed.
+/// - On an error, `path` keeps its old content. The temporary file moves to `<name>.tmp` to
+///   name the failed write, and the next write removes it. Where that move fails, the temporary
+///   file is removed.
 /// - Once per folder and process, temporary files older than one hour are removed. They belong
 ///   to a writer that stopped before its rename.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -36,9 +38,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
             format!("{} names no file in a folder", path.display()),
         ));
     };
-    let mut legacy = name.to_os_string();
-    legacy.push(TEMP_SUFFIX);
-    match std::fs::remove_file(dir.join(legacy)) {
+    let mut failed = name.to_os_string();
+    failed.push(TEMP_SUFFIX);
+    let failed = dir.join(failed);
+    match std::fs::remove_file(&failed) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
@@ -52,7 +55,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         std::fs::rename(&temp, path)
     })();
     if let Err(error) = result {
-        let _ = std::fs::remove_file(&temp);
+        // `rename` does not follow a link at `failed`; it replaces the link itself.
+        if std::fs::rename(&temp, &failed).is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
         return Err(error);
     }
     sync_dir(dir);
@@ -179,23 +185,14 @@ mod tests {
     #[test]
     fn a_failed_rename_keeps_the_old_target_and_the_next_write_clears_the_leftover() {
         let dir = scratch("fail");
-        // A folder at the target makes the rename fail. The failed write removes its own
-        // temporary file.
+        // A folder at the target makes the rename fail.
         std::fs::create_dir_all(dir.join("value.json").join("inner")).unwrap();
         assert!(write_atomic(&dir.join("value.json"), b"new").is_err());
         assert!(dir.join("value.json/inner").is_dir());
-        assert_eq!(names(&dir), ["value.json"]);
-        // A leftover from an older version is removed by the next write.
+        assert_eq!(names(&dir), ["value.json", "value.json.tmp"]);
         std::fs::remove_dir_all(dir.join("value.json")).unwrap();
-        std::fs::write(dir.join("value.json.tmp"), "partial").unwrap();
         write_atomic(&dir.join("value.json"), b"new").unwrap();
         assert_eq!(names(&dir), ["value.json"]);
-        // A folder at the older temporary name cannot be removed, so the write fails and the
-        // target keeps its content.
-        std::fs::create_dir(dir.join("value.json.tmp")).unwrap();
-        assert!(write_atomic(&dir.join("value.json"), b"newer").is_err());
-        assert_eq!(std::fs::read(dir.join("value.json")).unwrap(), b"new");
-        assert_eq!(names(&dir), ["value.json", "value.json.tmp"]);
         let missing = dir.join("missing").join("value.json");
         assert_eq!(
             write_atomic(&missing, b"x").unwrap_err().kind(),
@@ -242,6 +239,16 @@ mod tests {
         });
         assert!(bodies.contains(&std::fs::read(&path).unwrap()));
         assert_eq!(names(&dir), ["value.json"]);
+    }
+
+    #[test]
+    fn a_folder_at_the_failed_write_name_fails_the_write_and_keeps_the_target() {
+        let dir = scratch("failed-name-folder");
+        write_atomic(&dir.join("value.json"), b"new").unwrap();
+        std::fs::create_dir(dir.join("value.json.tmp")).unwrap();
+        assert!(write_atomic(&dir.join("value.json"), b"newer").is_err());
+        assert_eq!(std::fs::read(dir.join("value.json")).unwrap(), b"new");
+        assert_eq!(names(&dir), ["value.json", "value.json.tmp"]);
     }
 
     #[test]
