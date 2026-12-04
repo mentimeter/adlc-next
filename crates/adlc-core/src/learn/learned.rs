@@ -160,8 +160,9 @@ fn origin_refusal(message: String) -> Refusal {
 ///
 /// - Each certificate and evidence ref that origin lists, other than the run's own, is here
 ///   with the same object. A missing chain would drop a cluster from the count.
-/// - The local default branch commit is origin's, or an ancestor of it. So the ledger is one
-///   that merged, not a remote-tracking ref moved by hand.
+/// - The local default branch commit is origin's `HEAD` commit. So the ledger and the ticket
+///   files are the ones that merged, not those of a remote-tracking ref moved by hand or not
+///   fetched.
 /// - The default branch holds none of the run's own commits, so the run cannot bring its own
 ///   ledger line.
 fn matches_origin(repo: &Repo, st: &RunState, run_base: Option<&str>) -> Result<(), Refusal> {
@@ -213,23 +214,11 @@ fn matches_origin(repo: &Repo, st: &RunState, run_base: Option<&str>) -> Result<
             "The learn gate cannot name the default branch commit here and on origin.".into(),
         ));
     };
-    let ancestor = |older: &str, newer: &str| {
-        crate::git::git_input(
-            top,
-            &[
-                "merge-base",
-                "--is-ancestor",
-                "--end-of-options",
-                older,
-                newer,
-            ],
-            &[],
-        )
-        .is_ok_and(|out| out.status.success())
-    };
-    if local != head && !ancestor(&local, &head) {
+    // Equal, not an ancestor: an older local commit can lack the ticket files of merged runs,
+    // and then no run counts and no cluster holds the gate.
+    if local != head {
         return Err(origin_refusal(format!(
-            "The local default branch commit {local} is not origin's {head} or an ancestor of it."
+            "The local default branch commit {local} is not origin's {head}."
         )));
     }
     if let Some(run_base) = run_base {
