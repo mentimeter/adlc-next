@@ -219,6 +219,9 @@ fn contract_states_the_hardened_adapter_rules() {
     for text in [
         "With or without an open run, and under both harnesses, the guard also denies a tool call that names a write to the installed adapter files or to the OpenCode config that loads them.",
         "The denial says \"Agents must not write the adlc-next adapter files or the harness config that loads them.\"",
+        "A leading `~`, a leading `~/` in a word, and `$HOME` or `${HOME}`, bare or in double quotes, name the home folder.",
+        "A line that names `HOME` in any other way, such as an assignment, keeps these spellings unresolved.",
+        "A write target with an unresolved expansion is unproven.",
     ] {
         assert!(files.contains(text), "§8 must say {text}");
     }
@@ -242,6 +245,7 @@ fn contract_states_the_hardened_adapter_rules() {
         "claude-code.agent-verb-in-another-repository",
         "claude-code.agent-verb-line-in-another-repository",
         "claude-code.config-write-adapter-files",
+        "claude-code.config-write-adapter-home-spellings",
     ] {
         assert!(ids.iter().any(|known| known == id), "missing vector {id}");
     }

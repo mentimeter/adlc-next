@@ -826,7 +826,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             flagged.join(", "),
             flagged
                 .iter()
-                .map(|p| format!("'{}'", p.replace('\'', "'\\''")))
+                .map(|p| adlc_paths::quote::shell_quote(p))
                 .collect::<Vec<_>>()
                 .join(" ")
         )));

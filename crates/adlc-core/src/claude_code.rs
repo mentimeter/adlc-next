@@ -3,6 +3,7 @@
 //! prints Claude Code's hook output. The adapter files only install the hooks.
 
 use crate::native_question::HookText;
+use adlc_paths::quote::shell_quote;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::Path;
@@ -751,10 +752,6 @@ impl EnvFile for ClaudeEnvFile<'_> {
             .open(self.0)?;
         file.write_all(text.as_bytes())
     }
-}
-
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// The session's scratchpad folder, from the hook input's `scratchpad_dir`. Claude Code

@@ -460,6 +460,21 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
     }
     let action = match state.phase {
         Phase::Passed => passed(ctx, &mut state)?,
+        // An accepted handover that left confirmed findings unfixed goes on to
+        // the fixer with them. The tree must still be the reviewed tree.
+        Phase::Owner if state.accepted && state.fix_after_accept => {
+            if crate::snapshot::tree(ctx.top)? != state.to {
+                return Err(format!(
+                    "The change moved after the owner's decision on {}. Restore the reviewed tree, then call done; otherwise ask the owner to stop this run and start a new one (stop it with the `confirm` action, kind `stop`).",
+                    ctx.kind.id()
+                ));
+            }
+            state.accepted = false;
+            state.fix_after_accept = false;
+            state.owner_reason = None;
+            state.phase = Phase::Fixing;
+            Action::Continue
+        }
         // An accepted handover passes on the reviewed tree. A later change
         // reopens review like a passed step, and the acceptance ends.
         Phase::Owner if state.accepted => {
@@ -541,6 +556,7 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         evidence: vec![],
         statement_written: false,
         owner_reason: None,
+        fix_after_accept: false,
         not_run_reason: None,
         resolution_note: None,
         rounds_limit_from: None,
@@ -1309,19 +1325,32 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
     // The verifier's committed reply is part of the reviewed tree. Record it
     // before any outcome, so the statement compares HEAD with this tree.
     state.to = after.clone();
-    if dismissed_high {
-        return owner(
-            ctx,
-            state,
+    let handover = if dismissed_high {
+        Some(
             "A verifier dismissed a high or critical finding. Ask the owner to inspect the finding and verdict before continuing.",
-        );
-    }
-    if unchecked_dismissal {
-        return owner(
-            ctx,
-            state,
+        )
+    } else if unchecked_dismissal {
+        Some(
             "A verifier dismissed a finding, and no provider checked the dismissal. Ask the owner to inspect the finding and verdict before continuing.",
-        );
+        )
+    } else {
+        None
+    };
+    if let Some(reason) = handover {
+        if state.confirmed.is_empty() {
+            return owner(ctx, state, reason);
+        }
+        // The confirmed findings of this round still go to the fixer. The owner
+        // decides on the dismissal first, and an accept continues to the fix.
+        state::write(
+            ctx.run_dir,
+            &ctx.kind.file("-findings.json"),
+            &state.confirmed,
+        )?;
+        clear_rerun_failure(ctx.run_dir, ctx.kind)?;
+        state.fix_after_accept = true;
+        let reason = format!("{reason} {}", unfixed_findings(&state.confirmed));
+        return owner(ctx, state, &reason);
     }
     if state.confirmed.is_empty() {
         state.phase = Phase::Passed;
@@ -1497,6 +1526,7 @@ pub fn grant_feedback_round(dir: &Path, kind: Kind) -> Result<bool> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnerDecision {
     /// Pass the step on the reviewed tree. The statement keeps `needs-attention`.
+    /// A dismissal handover that left confirmed findings unfixed goes on to the fixer instead.
     Accept,
     /// Start the review again at round 1 on the current tree.
     Restart,
@@ -1536,6 +1566,31 @@ pub fn decide_kind(dir: &Path, kind: Kind, decision: OwnerDecision) -> Result<()
         OwnerDecision::Restart => state.restart = true,
     }
     state::save_kind(dir, &state, kind)
+}
+/// The owner reason's note on confirmed findings that no fixer has fixed yet. It names each
+/// finding by id, severity and place, not by the reviewer's text.
+fn unfixed_findings(confirmed: &[Finding]) -> String {
+    let names = confirmed
+        .iter()
+        .map(|f| {
+            let severity = match f.severity {
+                Severity::Low => "low",
+                Severity::Medium => "medium",
+                Severity::High => "high",
+                Severity::Critical => "critical",
+            };
+            format!(
+                "{} ({severity}, {}:{})",
+                f.id,
+                f.path.escape_debug(),
+                f.line
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "The verifier also confirmed findings that are not fixed yet: {names}. If the owner accepts, the fixer fixes them next, and review checks the fix."
+    )
 }
 fn owner(ctx: &StepContext, state: &mut State, reason: &str) -> Result<Action> {
     state.phase = Phase::Owner;

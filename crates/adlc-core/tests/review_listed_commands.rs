@@ -107,6 +107,7 @@ impl Fixture {
                     evidence: vec![],
                     statement_written: false,
                     owner_reason: None,
+                    fix_after_accept: false,
                     not_run_reason: None,
                     resolution_note: None,
                     rounds_limit_from: None,

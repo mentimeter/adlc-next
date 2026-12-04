@@ -20,14 +20,17 @@
 
 mod folder;
 mod git;
+mod home;
 mod lexer;
 mod reads;
 mod signing;
 mod transfer;
 
+use crate::quote::shell_quote;
 use crate::tools::Target;
 pub use folder::{code_parts, could_form, line_folders};
 use git::*;
+pub(crate) use home::{UNRESOLVED, expand_home, mark_expansions};
 pub(crate) use lexer::*;
 pub(crate) use reads::*;
 pub(crate) use signing::*;
@@ -2817,10 +2820,6 @@ pub(crate) fn simple_command_after(command: &str, prefix_words: usize) -> Option
     Some(words.join(" "))
 }
 
-fn shell_quote(word: &str) -> String {
-    format!("'{}'", word.replace('\'', "'\\''"))
-}
-
 /// True when a shell line invokes Cargo directly or through a command wrapper.
 pub(crate) fn has_cargo_command(command: &str) -> bool {
     if command.contains(['\0', '\r']) {
@@ -3018,6 +3017,42 @@ pub(crate) fn known_writes(command: &str, workdir: Option<&str>, root: &str) -> 
         Err(_) if visible => Some(unknown_protected_worktree()),
         Err(_) => None,
     }
+}
+
+/// Whether a write of the line goes to a path that depends on an expansion the scan does not
+/// resolve, such as `$DEST` or `~user`. The scan reads the line with each such expansion
+/// replaced by a marker, then looks for the marker in the places the line writes.
+pub(crate) fn unresolved_write(command: &str, workdir: Option<&str>, root: &str) -> bool {
+    let Some(marked) = mark_expansions(command) else {
+        return false;
+    };
+    let Ok(line) = read_checked_inner(&marked, workdir, Some(root), None, true, false) else {
+        return false;
+    };
+    let unresolved = |target: &Target| {
+        target.raw.contains(UNRESOLVED)
+            || target
+                .cwd
+                .as_deref()
+                .is_some_and(|cwd| cwd.contains(UNRESOLVED))
+    };
+    line.commands.iter().any(|cmd| {
+        cmd.targets
+            .iter()
+            .chain(&cmd.redirects)
+            .chain(&cmd.subtrees)
+            .chain(&cmd.bsd_subtrees)
+            .chain(&cmd.removed)
+            .chain(&cmd.restored)
+            .chain(&cmd.restored_below)
+            .chain(&cmd.hard_link_sources)
+            .any(unresolved)
+            || cmd.links.iter().any(|link| {
+                link.places
+                    .iter()
+                    .any(|place| unresolved(&place.path) || unresolved(&place.target))
+            })
+    })
 }
 
 /// A line whose only unknown parts are plain calls to unlisted programs, with the
@@ -4260,7 +4295,7 @@ fn visible_git_c_writer(command: &str) -> bool {
                     .get(options.used..)
                     .unwrap_or_default()
                     .iter()
-                    .map(|word| format!("'{}'", word.text.replace('\'', "'\\''")))
+                    .map(|word| shell_quote(&word.text))
                     .collect::<Vec<_>>()
                     .join(" ");
                 if options.code.iter().any(|word| {
