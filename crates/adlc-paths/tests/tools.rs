@@ -905,6 +905,46 @@ fn a_frozen_file_is_denied_with_its_reason() {
 }
 
 #[test]
+fn a_git_folder_write_is_outside_the_step_and_not_called_frozen() {
+    let ctx = StepContext {
+        harness: "opencode".into(),
+        root: "/work/repo".into(),
+        step: "test-first".into(),
+        may_write: vec!["tests/**".into()],
+        frozen: vec![
+            "".into(),
+            ".git".into(),
+            ".git/adlc-next".into(),
+            ".git/adlc-next/**".into(),
+        ],
+        harness_owned: vec![],
+    };
+    let (reason, next) = deny(decide(&ctx, "write", &write_to(".git/change.diff")));
+    assert!(!reason.contains("frozen"), "{reason}");
+    assert!(
+        reason.starts_with(
+            "Step `test-first` may write only tests/**; `.git/change.diff` is outside it."
+        ),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("No step writes inside the `.git` folder."),
+        "{reason}"
+    );
+    assert!(next.starts_with("Write only inside tests/**"), "{next}");
+    // A path that the frozen list names keeps the frozen reason.
+    let (reason, _) = deny(decide(
+        &ctx,
+        "write",
+        &write_to(".git/adlc-next/runs/state.json"),
+    ));
+    assert!(
+        reason.contains("is frozen in step `test-first`"),
+        "{reason}"
+    );
+}
+
+#[test]
 fn a_path_outside_may_write_is_denied_with_its_reason() {
     let (reason, next) = deny(decide(&plan(), "write", &write_to("src/lib.rs")));
     assert_eq!(

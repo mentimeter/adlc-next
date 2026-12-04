@@ -3226,14 +3226,20 @@ impl Engine {
                 };
                 let plan_prefix = matches!(open.id, "plan" | "questions" | "plan-approval")
                     .then(|| format!(".adlc/changes/{}", st.run));
-                let commit_next = if open.id == "plan-approval" {
-                    crate::planning::approval_commit_next(&st.run, ctx.state_dir)
-                } else {
-                    crate::planning::commit_next(&st.run)
+                // The refusal gives one command that commits exactly the paths it lists, unless
+                // the ticket is frozen and only the owner may commit spec.md.
+                let run_id = st.run.clone();
+                let state_dir = ctx.state_dir.to_path_buf();
+                let commit_next = |paths: &[String]| {
+                    if open.id == "plan-approval" && state_dir.join("ticket-lock.json").exists() {
+                        crate::planning::approval_commit_next(&run_id, &state_dir)
+                    } else {
+                        crate::planning::commit_paths_next(&run_id, paths)
+                    }
                 };
                 // Label only a refusal caused by the core's own run-field write.
                 let plan_clean_before = plan_prefix.as_deref().is_some_and(|prefix| {
-                    crate::statements::require_clean_under(repo, open.id, prefix, &commit_next)
+                    crate::statements::require_clean_under_with(repo, open.id, prefix, commit_next)
                         .is_ok()
                 });
                 timing::phase("signals", || {
@@ -3249,9 +3255,12 @@ impl Engine {
                 })?;
                 if matches!(open.id, "plan" | "questions" | "plan-approval") {
                     let prefix = format!(".adlc/changes/{}", st.run);
-                    if let Err(refusal) =
-                        crate::statements::require_clean_under(repo, open.id, &prefix, &commit_next)
-                    {
+                    if let Err(refusal) = crate::statements::require_clean_under_with(
+                        repo,
+                        open.id,
+                        &prefix,
+                        commit_next,
+                    ) {
                         if refusal.code == "uncommitted-changes" {
                             if plan_clean_before {
                                 adlc_packs::trace::cause("run-fields-updated");

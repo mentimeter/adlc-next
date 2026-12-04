@@ -255,6 +255,35 @@ pub(crate) fn commit_next(run: &str) -> String {
     )
 }
 
+/// The next action for uncommitted plan files: one command that stages and commits exactly
+/// `paths`. Without paths, it names the run folder.
+pub(crate) fn commit_paths_next(run: &str, paths: &[String]) -> String {
+    if paths.is_empty() {
+        return commit_next(run);
+    }
+    let words = paths
+        .iter()
+        .map(|path| quote_path(path))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "From the repository root, run `git add -- {words} && git commit -m \"chore(plan): update plan files\" -- {words}`. Call done again; the core has updated the run fields. Keep these files committed in this planning step."
+    )
+}
+
+/// A path as one shell word: plain when it holds only safe characters, else single-quoted.
+fn quote_path(path: &str) -> String {
+    if !path.is_empty()
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_./:,@%+=-".contains(c))
+    {
+        path.to_owned()
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    }
+}
+
 pub(crate) fn approval_commit_next(run: &str, state_dir: &std::path::Path) -> String {
     if !state_dir.join("ticket-lock.json").exists() {
         return commit_next(run);
@@ -992,6 +1021,41 @@ pub(crate) mod tests {
         );
         assert_ne!(without_action, approval);
         assert!(without_action.contains(early), "{without_action}");
+    }
+
+    /// The uncommitted-changes refusal of a planning step gives one command for its paths,
+    /// and the guard of that step allows it.
+    #[test]
+    fn the_planning_commit_refusal_gives_one_command_for_its_paths() {
+        let paths = vec![
+            format!(".adlc/changes/{RUN}/ticket.json"),
+            format!(".adlc/changes/{RUN}/spec.md"),
+        ];
+        let next = commit_paths_next(RUN, &paths);
+        let words = paths.join(" ");
+        let command = format!(
+            "git add -- {words} && git commit -m \"chore(plan): update plan files\" -- {words}"
+        );
+        assert!(next.contains(&format!("`{command}`")), "{next}");
+        assert_eq!(next.matches('`').count(), 2, "{next}");
+        let ctx = adlc_paths::decide::StepContext {
+            harness: "opencode".into(),
+            root: "/work/repo".into(),
+            step: "questions".into(),
+            may_write: vec![format!(".adlc/changes/{RUN}/**")],
+            frozen: vec![],
+            harness_owned: vec![],
+        };
+        assert_eq!(
+            adlc_paths::decide::decide(&ctx, "bash", &serde_json::json!({"command": command})),
+            adlc_paths::decide::Decision::Allow
+        );
+        let spaced = commit_paths_next(RUN, &[format!(".adlc/changes/{RUN}/my notes.md")]);
+        assert!(
+            spaced.contains(&format!("git add -- '.adlc/changes/{RUN}/my notes.md' && ")),
+            "{spaced}"
+        );
+        assert_eq!(commit_paths_next(RUN, &[]), commit_next(RUN));
     }
 
     /// Each commit the core asks for in planning has a Conventional Commits message.

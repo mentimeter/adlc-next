@@ -406,6 +406,17 @@ pub fn require_clean_under(
     prefix: &str,
     next: &str,
 ) -> Result<(), Refusal> {
+    require_clean_under_with(repo, step, prefix, |_| next.to_owned())
+}
+
+/// [`require_clean_under`], with a next action built from the changed paths that the refusal
+/// lists. The paths are repository-relative and complete, not shortened as in the message.
+pub(crate) fn require_clean_under_with(
+    repo: &Repo,
+    step: &str,
+    prefix: &str,
+    next: impl Fn(&[String]) -> String,
+) -> Result<(), Refusal> {
     let baseline = crate::ignore_baseline::for_step(repo, step)?;
     let mut hidden = Vec::new();
     let mut changed = Vec::new();
@@ -427,13 +438,15 @@ pub fn require_clean_under(
     hidden.retain(under);
     changed.retain(under);
     let hidden_next = format!(
-        "Run git update-index --no-skip-worktree / --no-assume-unchanged on the listed paths. {next}"
+        "Run git update-index --no-skip-worktree / --no-assume-unchanged on the listed paths. {}",
+        next(&hidden)
     );
+    let next = next(&changed);
     clean_paths(
         step,
         hidden,
         changed,
-        (next, &hidden_next),
+        (&next, &hidden_next),
         baseline.as_ref(),
     )
 }
