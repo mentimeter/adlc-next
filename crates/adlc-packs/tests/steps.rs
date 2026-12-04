@@ -1966,6 +1966,148 @@ fn a_fail_fast_cargo_run_gets_no_rerun() {
     assert!(!s.state.join(steps::FLAKY_FILE).exists());
 }
 
+/// Replaces the fake `cargo` of a [`flaky_scenario`]. A run with `--test passing` passes.
+/// Any other run executes the shell lines of `first` and exits with 101.
+#[cfg(unix)]
+fn first_run(s: &Scenario, first: &str) {
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in\n  *'--test passing'*) echo 'test result: ok. 1 passed'; exit 0 ;;\nesac\n{first}\nexit 101\n"
+        ),
+        0o755,
+    );
+}
+
+/// The whole command fails for real and its rerun never starts.
+#[cfg(unix)]
+fn assert_no_rerun(s: &Scenario) {
+    let message = refusal(steps::build(&s.ctx()), "failed with exit code 101");
+    assert!(!message.contains("rerun of"), "{message}");
+    assert!(!s.state.join("output/build/test-rerun.log").exists());
+    assert!(!s.state.join("output/build/test-full.log").exists());
+    assert!(!s.state.join(steps::FLAKY_FILE).exists());
+}
+
+#[cfg(unix)]
+fn passing_scenario(label: &str) -> Scenario {
+    flaky_scenario(
+        label,
+        "./cargo test --no-fail-fast",
+        "passing",
+        "echo 'test result: ok. 1 passed'; exit 0",
+    )
+}
+
+#[cfg(unix)]
+const ONLY_PASSING: &str =
+    "printf '%s\\n' 'error: 1 target failed:' '    `-p shipping --test passing`' >&2";
+
+#[cfg(unix)]
+#[test]
+fn a_flaky_pass_reads_the_failed_targets_from_the_whole_output() {
+    // Cargo prints its lines on standard error: one line per failed target, then the list.
+    let s = passing_scenario("flaky-whole-output");
+    first_run(
+        &s,
+        &format!(
+            "echo 'test result: FAILED. 0 passed; 1 failed'\necho 'error: test failed, to rerun pass `-p shipping --test passing`' >&2\n{ONLY_PASSING}"
+        ),
+    );
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert!(s.state.join("output/build/test-rerun.log").exists());
+    assert!(s.state.join(steps::FLAKY_FILE).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_failed_target_list_gets_no_rerun() {
+    // tests/new.rs is frozen. Cargo's own list names it. A list below it names only an
+    // unprotected target.
+    for stream in ["", " >&2"] {
+        let s = passing_scenario("flaky-two-lists");
+        first_run(
+            &s,
+            &format!(
+                "printf '%s\\n' 'error: 2 targets failed:' '    `-p shipping --test new`' '    `-p shipping --test passing`'{stream}\n{ONLY_PASSING}"
+            ),
+        );
+        assert_no_rerun(&s);
+    }
+    // Two lists that name the same unprotected target get no rerun either.
+    let s = passing_scenario("flaky-two-equal-lists");
+    first_run(&s, &format!("{ONLY_PASSING}\n{ONLY_PASSING}"));
+    assert_no_rerun(&s);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_frozen_target_named_anywhere_in_the_output_gets_no_rerun() {
+    // The last list names only an unprotected target, but an earlier line names the frozen
+    // target as failed. Text in front of Cargo's words hides nothing.
+    for line in [
+        "error: test failed, to rerun pass `-p shipping --test new`",
+        "noise error: test failed, to rerun pass `--test new`",
+        "    `-p shipping --test new`",
+    ] {
+        for stream in ["", " >&2"] {
+            let s = passing_scenario("flaky-named-frozen");
+            first_run(&s, &format!("echo '{line}'{stream}\n{ONLY_PASSING}"));
+            assert_no_rerun(&s);
+        }
+    }
+    // A failed target that the last list leaves out gets no rerun, also when it is unprotected.
+    let s = passing_scenario("flaky-named-other");
+    first_run(
+        &s,
+        &format!("echo 'error: test failed, to rerun pass `--test other`' >&2\n{ONLY_PASSING}"),
+    );
+    assert_no_rerun(&s);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_process_that_holds_the_output_after_the_test_command_exits_gets_no_rerun() {
+    // The process writes nothing. It only keeps the output open past the settle time, so
+    // it could have written below Cargo's list.
+    let s = passing_scenario("flaky-late-output");
+    first_run(&s, &format!("(sleep 0.3) &\n{ONLY_PASSING}"));
+    assert_no_rerun(&s);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files() {
+    // tests/common/mod.rs is no target of its own. Any failed target can use it, so the
+    // failure can be the run's own.
+    let s = passing_scenario("flaky-helper-module");
+    std::fs::create_dir_all(s.top.join("tests/common")).unwrap();
+    std::fs::write(s.top.join("tests/common/mod.rs"), "// Synthetic helper.\n").unwrap();
+    assert_no_rerun(&s);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_frozen_target_named_in_the_output_gets_no_rerun_by_name() {
+    // The failed unit test is outside the change and would pass alone. A line with text in
+    // front of Cargo's words names the frozen target `new` as failed too.
+    let s = unit_flaky_scenario(
+        "unit-flaky-named-frozen",
+        &["lock::tests::free"],
+        "echo 'test result: ok. 1 passed'; exit 0",
+        "echo 'test result: ok. 2 passed'; exit 0",
+    );
+    let cargo = s.top.join("cargo");
+    let script = std::fs::read_to_string(&cargo).unwrap();
+    let forged = script.replace(
+        "printf '%s\\n' 'running 2 tests'",
+        "echo 'noise error: test failed, to rerun pass `-p shipping --test new`' >&2\nprintf '%s\\n' 'running 2 tests'",
+    );
+    assert_ne!(forged, script);
+    evidence_repo::write_executable(&cargo, &forged, 0o755);
+    assert_no_rerun(&s);
+}
+
 /// A fake fail-fast `cargo` whose first run fails in library unit tests `names` of package
 /// `shipping`. `alone` is what the rerun of those tests alone does, and `again` what a later
 /// run of the whole command does.

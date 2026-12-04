@@ -5184,7 +5184,7 @@ fn review_fix_reopens_full_build_and_verifies_the_final_head() {
             "{step} must not cite a scope for the full rerun"
         );
     }
-    assert_eq!(reused_rerun(&run), None, "a scoped rerun is never reused");
+    assert!(!names_reused_rerun(&run), "a scoped rerun is never reused");
     let output = run.verify();
     assert!(
         output.status.success(),
@@ -5194,7 +5194,8 @@ fn review_fix_reopens_full_build_and_verifies_the_final_head() {
     );
 }
 
-fn reused_rerun(run: &Run) -> Option<Value> {
+/// Whether the last `build` statement names a reused review rerun.
+fn names_reused_rerun(run: &Run) -> bool {
     let chain = run.chain();
     let build = &chain
         .iter()
@@ -5205,8 +5206,7 @@ fn reused_rerun(run: &Run) -> Option<Value> {
         .predicate
         .evidence
         .iter()
-        .any(|e| e.name == "reused-review-rerun")
-        .then(|| json!(build.subject[0].digest.git_commit))
+        .any(|e| e.name.contains("rerun") && e.name.contains("reused"))
 }
 
 /// A fix outside every scope makes the review rerun use the full command.
@@ -5242,25 +5242,40 @@ fn full_review_rerun() -> (Run, String) {
 
 #[cfg(unix)]
 #[test]
-fn build_reuses_a_full_review_rerun_on_the_final_tree() {
-    if fixture::isolated("build_reuses_a_full_review_rerun_on_the_final_tree") {
+fn build_runs_the_full_command_again_after_a_full_review_rerun() {
+    if fixture::isolated("build_runs_the_full_command_again_after_a_full_review_rerun") {
         return;
     }
+    use sha2::{Digest, Sha256};
     let (run, final_head) = full_review_rerun();
+    // A file in the run folder claims that the full command passed on the final tree.
+    // The run can write that folder, so the claim proves nothing.
+    let tree = git(
+        &run.repo.0,
+        &["rev-parse", &format!("{final_head}^{{tree}}")],
+    );
+    let config = std::fs::read(run.repo.0.join(".adlc/config.json")).unwrap();
+    let digest = format!(
+        "sha256:{}",
+        adlc_evidence::lower_hex(&Sha256::digest(config))
+    );
+    let claim = json!({
+        "schema":"adlc.review-rerun/1", "step":"review", "round":1, "tree":tree,
+        "command":"sh full-tests.sh", "full":true, "exit":0,
+        "configDigest":digest, "wrapperDigest":null,
+    });
+    for name in ["review-full-rerun.json", "build-reused-rerun.json"] {
+        std::fs::write(run.dir().join(name), claim.to_string()).unwrap();
+    }
     let packet = run.call(&["done"]);
     assert_eq!(packet["step"], "static-checks", "{packet}");
-    assert!(
-        packet
-            .to_string()
-            .contains("reused the passing full test run"),
-        "{packet}"
-    );
+    assert!(!packet.to_string().contains("reused"), "{packet}");
     assert_eq!(
         std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
-        format!("{final_head}\n"),
-        "build must not run the full command again"
+        format!("{final_head}\n{final_head}\n"),
+        "build must run the full command itself"
     );
-    assert_eq!(reused_rerun(&run), Some(json!(final_head)));
+    assert!(!names_reused_rerun(&run));
     let packet = run.call(&["done"]);
     assert_eq!(packet["step"], "mutation", "{packet}");
     let packet = run.call(&["done"]);
@@ -5278,31 +5293,6 @@ fn build_reuses_a_full_review_rerun_on_the_final_tree() {
             .evidence
             .iter()
             .all(|e| e.name != "test-scope")
-    );
-    let entry = build
-        .predicate
-        .evidence
-        .iter()
-        .find(|e| e.name == "reused-review-rerun")
-        .unwrap();
-    let hex = entry.digest.strip_prefix("sha256:").unwrap();
-    let reference = format!(
-        "refs/adlc/evidence/{}/{}:sha256/{hex}",
-        adlc_evidence::shard(&run.id),
-        run.id
-    );
-    let marker: Value =
-        serde_json::from_str(&git(&run.repo.0, &["cat-file", "blob", &reference])).unwrap();
-    assert_eq!(marker["reusedRerun"], json!({"step":"review","round":1}));
-    assert_eq!(marker["command"], "sh full-tests.sh");
-    assert_eq!(marker["full"], true);
-    assert_eq!(marker["exit"], 0);
-    assert_eq!(
-        marker["tree"],
-        git(
-            &run.repo.0,
-            &["rev-parse", &format!("{final_head}^{{tree}}")]
-        )
     );
     let output = run.verify();
     assert!(
@@ -5329,7 +5319,7 @@ fn build_runs_the_full_command_when_the_tree_moved_after_the_rerun() {
         std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
         format!("{rerun_head}\n{final_head}\n"),
     );
-    assert_eq!(reused_rerun(&run), None);
+    assert!(!names_reused_rerun(&run));
 }
 
 #[cfg(unix)]
