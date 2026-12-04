@@ -358,13 +358,14 @@ fn clear_dispatch_issued(ctx: &StepContext, round: u8, role: &str) -> Result<()>
         _ => Ok(()),
     }
 }
-/// Whether the step may take the file that `role` writes in this round.
+/// Whether the step may take the file that `role` writes in this round. A record that is
+/// missing, unreadable or not the value that the core wrote never counts as present.
 fn dispatch_issued(ctx: &StepContext, round: u8, role: &str) -> bool {
     !ctx.dispatch_proof
-        || ctx
-            .run_dir
-            .join(issued_file(ctx.kind, round, role))
-            .is_file()
+        || std::fs::read(ctx.run_dir.join(issued_file(ctx.kind, round, role)))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<bool>(&bytes).ok())
+            == Some(true)
 }
 fn verdict_file(ctx: &StepContext) -> PathBuf {
     ctx.top.join(format!(

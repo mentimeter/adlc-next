@@ -36,6 +36,8 @@ fn contract_states_the_proof_of_reviewer_answers_and_verdicts() {
         "| Provider check | A provider key exists | The provider checks each dismissal. A dismissal stands only when the provider upholds it. |",
         "| Owner | A dismissal that no provider checked, or a dismissed high or critical finding | The step hands over to the owner. |",
         "`done` refuses a changed answer or verdict file without that call.",
+        "Only the core writes the record, from the tool hook.",
+        "A record that is missing, unreadable or changed never counts as present.",
         "On a harness that does not report both capabilities, `done` does not refuse.",
         "The check is a packet-only call as `reviewer.dismissal`.",
         "A dismissal that the provider does not uphold counts as confirmed.",
@@ -57,6 +59,17 @@ fn contract_states_the_proof_of_reviewer_answers_and_verdicts() {
     assert!(rounds.contains(
         "A medium finding that the verifier dismisses needs a person, unless a provider upheld the dismissal"
     ));
+    let ids: Vec<String> = vectors::load("path-rules/tool-before.jsonl")
+        .unwrap()
+        .iter()
+        .filter_map(|case| case.value["id"].as_str().map(str::to_string))
+        .collect();
+    for id in [
+        "tool-before.review-dispatch-record-write-denied",
+        "tool-before.review-dispatch-record-shell-write-denied",
+    ] {
+        assert!(ids.iter().any(|known| known == id), "missing vector {id}");
+    }
     let statement = section(
         &contract,
         "### 9.2 A statement",

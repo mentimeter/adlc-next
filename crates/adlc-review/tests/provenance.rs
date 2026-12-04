@@ -136,6 +136,13 @@ fn an_answer_or_a_verdict_without_a_subagent_call_is_refused_where_the_harness_r
     step::record_dispatch_issued(&repo.dir, Kind::Review, "reviewer.tests").unwrap();
     step::record_dispatch_issued(&repo.dir, Kind::Review, "verifier").unwrap();
     assert!(advance_with_proof(&ctx).is_err());
+    // A record that the core did not write this way never counts as present.
+    let record = repo.dir.join("review-issued-r1-reviewer.correctness.json");
+    for bytes in ["", "false", "not json", "{}"] {
+        std::fs::write(&record, bytes).unwrap();
+        assert!(advance_with_proof(&ctx).is_err(), "{bytes:?}");
+    }
+    std::fs::remove_file(&record).unwrap();
     step::record_dispatch_issued(&repo.dir, Kind::Review, "reviewer.correctness").unwrap();
     assert_eq!(advance_with_proof(&ctx).unwrap(), Action::Continue);
 

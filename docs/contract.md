@@ -3253,7 +3253,10 @@ them. The core cannot see who wrote a file. It applies these rules:
 
 - The call counts for the role that the step waits for when the holder makes it: `reviewer.<id>` for the reviewer
   whose answer is due, or `verifier`.
+- Only the core writes the record, from the tool hook. It is in the run's state folder, which the path guard denies
+  to every agent write (§8).
 - `done` refuses a changed answer or verdict file without that call. The next action is to dispatch the role as given.
+  A record that is missing, unreadable or changed never counts as present.
 - On a harness that does not report both capabilities, `done` does not refuse.
 
 **Provider check.** The check is a packet-only call as `reviewer.dismissal`. `models.roles` can set that role.
