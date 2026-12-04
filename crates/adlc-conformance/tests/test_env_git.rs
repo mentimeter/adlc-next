@@ -5,7 +5,7 @@
 
 use adlc_conformance::target_scratch;
 use adlc_conformance::test_env::{
-    FIXTURE_GIT_EMAIL, FIXTURE_GIT_NAME, GIT_CONFIG_FROM_PARENT, git,
+    FIXTURE_GIT_EMAIL, FIXTURE_GIT_NAME, GIT_CONFIG_FROM_PARENT, git, init_repo,
 };
 use std::path::Path;
 use std::process::{Command, Output};
@@ -138,6 +138,43 @@ fn a_repository_identity_wins_over_the_fixture_identity() {
     );
     let author = text(run(&repo.path, &["log", "-1", "--format=%an <%ae>"]));
     assert_eq!(author, "Local <local@example.invalid>");
+}
+
+#[test]
+fn init_repo_makes_a_repository_that_commits_with_its_own_settings() {
+    let repo = target_scratch!("test-env-init-repo");
+    init_repo(&repo);
+    assert_eq!(
+        text(run(&repo, &["symbolic-ref", "--short", "HEAD"])).trim(),
+        "master"
+    );
+    for (key, value) in [
+        ("user.name", "Fixture"),
+        ("user.email", "fixture@example.test"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+    ] {
+        assert_eq!(
+            text(run(&repo, &["config", "--local", "--get", key])).trim(),
+            value,
+            "{key}"
+        );
+    }
+    let head = git()
+        .current_dir(&repo)
+        .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(!head.status.success(), "the new repository has a commit");
+    assert!(
+        run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "Base"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        text(run(&repo, &["log", "-1", "--format=%an <%ae>"])).trim(),
+        "Fixture <fixture@example.test>"
+    );
 }
 
 #[test]
