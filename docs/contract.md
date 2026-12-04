@@ -13043,6 +13043,8 @@ key as `signer`, with `signerExpires` (§7.2, "Remote decisions").
   no run key.
 - A statement from the expiry on is evidence only. This includes a feedback round that starts later.
 - Statement times come from the agent's machine.
+- The opt-in and the owner keys come from the trusted base. So a delegation is only as strong as the protection
+  of the default branch: whoever can change that branch can change both.
 
 The [remote decision tests](../crates/adlc-core/tests/remote_decision.rs)
 `the_owners_remote_approval_delegates_the_run_signer_where_the_base_allows_it` and
