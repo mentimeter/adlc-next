@@ -3345,6 +3345,15 @@ After the person types `reopen`, the core:
    the statement commit. A remote round's event also has `decision`. A chat round's event also has `session`, the
    clicking chat, and `kind: reopen`.
 
+Steps 3 to 5 come after the signature. When one of them fails, the run is still finished, but the tip of its chain
+is the new `feedback-round` statement. At the next `next`, `done` or `status` for the run, the core completes the
+round:
+
+- It reads the round record from the statement's `feedback-round` evidence, under the run lock.
+- It keeps the steps that the failed reopen already queued, or queues them, and does steps 3 to 5.
+- The log event also has `recovered: true`, and `decision` when the round record holds `remote`.
+- When the round record cannot be read, the request refuses `evidence`, and the run stays finished.
+
 The round's `build` packet:
 
 - dispatches the builder. It is not a build that only reruns the checks after review;
@@ -6448,8 +6457,9 @@ all of these hold:
 - The clone has origin.
 
 It lists `refs/adlc/remote/<id>/*` and `refs/heads/adlc/remote/<id>/*` on origin, with one `ls-remote` that may take
-30 s. It fetches the refs that `remote.json` in the run folder does not name yet: at most 32 in one call, newest first
-by name. Each fetch also has 30 s. When origin does not answer in time or git fails, the request goes on as if no
+30 s. It fetches the refs that `remote.json` in the run folder does not name yet, by name and commit: at most 32 in one
+call, newest first by name. When both namespaces list one name with different commits, the core checks each, so a
+ref in one namespace never hides the other. Each fetch also has 30 s. When origin does not answer in time or git fails, the request goes on as if no
 decision were there, and the next call tries again.
 
 **The checks.** For each fetched ref, in that order, the core checks:
@@ -6544,8 +6554,9 @@ decision never makes the core read GitHub.
 **Records.** The core records each checked ref in `remote.json`, with its name, its decision id when the file was
 readable, and the outcome: `applied` or the refusal code. Only a missing `remote.json` is empty. When the file cannot
 be read or is not a valid record, the core checks no decision and does not rewrite the file, and `remoteDecisions`
-has one entry with the outcome `state-io`. The log gets a `remote-decision` event with `name`,
-`decision`, `action`, `outcome` and `reason`. A ref that `remote.json` names is never checked again. A refused decision
+has one entry with the outcome `state-io`. The log gets a `remote-decision` event with `name`, `at`,
+`decision`, `action`, `outcome` and `reason`. `at` is the time of the checks. An approval or a reopen statement that
+the decision signs carries the same time. A ref that `remote.json` names, with its commit, is never checked again. An entry without a commit, from an older core, names every ref of its name. A refused decision
 does not count; the owner signs a new one. The exception is `remote-not-yet`: the core does not record it, so a later
 call checks the decision again, for example after a clock on the signing machine ran ahead.
 

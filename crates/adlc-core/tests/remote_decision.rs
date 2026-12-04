@@ -308,6 +308,15 @@ impl World {
     }
 
     fn push_files(&self, run: &str, name: &str, decision: &[u8], signature: &[u8]) {
+        self.push_files_to(
+            &format!("refs/adlc/remote/{run}/{name}"),
+            decision,
+            signature,
+        );
+    }
+
+    /// Writes a decision commit straight to `reference` on origin.
+    fn push_files_to(&self, reference: &str, decision: &[u8], signature: &[u8]) {
         let bare = &self.bare;
         let blob_a = run_git_input(bare, &["hash-object", "-w", "--stdin"], decision);
         let blob_b = run_git_input(bare, &["hash-object", "-w", "--stdin"], signature);
@@ -329,15 +338,7 @@ impl World {
             ],
             &["commit-tree", &tree, "-m", "Remote decision"],
         );
-        run_git(
-            bare,
-            &[],
-            &[
-                "update-ref",
-                &format!("refs/adlc/remote/{run}/{name}"),
-                &commit,
-            ],
-        );
+        run_git(bare, &[], &["update-ref", reference, &commit]);
     }
 }
 
@@ -630,6 +631,13 @@ fn a_remote_approval_covers_only_the_gated_signals_that_the_owner_signed() {
     let reply = model.one(Call::send("next"));
     assert_eq!(outcomes(&reply), ["applied"], "{reply}");
     let (_, statement) = approval(&model.repo, &run).unwrap();
+    // The statement carries the time at which the core checked the decision.
+    let checked = model
+        .log(&run)
+        .into_iter()
+        .rfind(|event| event["event"] == "remote-decision" && event["outcome"] == "applied")
+        .unwrap();
+    assert_eq!(statement["predicate"]["time"], checked["at"], "{checked}");
     assert!(
         statement["predicate"]["signals"]
             .as_array()
@@ -637,6 +645,45 @@ fn a_remote_approval_covers_only_the_gated_signals_that_the_owner_signed() {
             .contains(&json!("sensitive-code")),
         "{statement}"
     );
+}
+
+#[test]
+fn a_ref_in_one_namespace_does_not_hide_a_decision_of_the_same_name_in_the_other() {
+    let Some(world) = World::new("remote-shadow") else {
+        return;
+    };
+    let (mut model, run) = world.run_at_approval("remote-shadow");
+    model.one(Call::send("next"));
+    // The owner's stop, signed but not pushed yet.
+    let decision = fresh_stop(&run);
+    let bytes = format!("{decision}\n");
+    let file = world.dir.path.join("shadowed.json");
+    std::fs::write(&file, &bytes).unwrap();
+    let signed = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-Y", "sign", "-n", "adlc-next-remote", "-f"])
+        .arg(&world.owner_key)
+        .arg(&file)
+        .status()
+        .unwrap();
+    assert!(signed.success());
+    let signature = std::fs::read(world.dir.path.join("shadowed.json.sig")).unwrap();
+    let name = format!(
+        "20260101T000001Z-{}",
+        adlc_signals::remote::id(bytes.as_bytes())
+    );
+    // Junk under the same name in the canonical namespace is checked and refused first.
+    world.push_files(&run, &name, b"{}", b"");
+    let reply = model.one(Call::send("next"));
+    assert_eq!(outcomes(&reply), ["remote-invalid"], "{reply}");
+    // The genuine decision under that name in the branch mirror is still checked.
+    world.push_files_to(
+        &format!("refs/heads/adlc/remote/{run}/{name}"),
+        bytes.as_bytes(),
+        &signature,
+    );
+    let reply = model.one(Call::send("status"));
+    assert_eq!(outcomes(&reply), ["applied"], "{reply}");
+    assert_eq!(reply["status"], "stopped", "{reply}");
 }
 
 #[test]

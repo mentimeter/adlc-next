@@ -920,6 +920,17 @@ impl Engine {
             }
             refusal
         })?;
+        // A reopen that stopped after its statement was signed completes first, from the
+        // statement's round evidence (contract §6).
+        let st = if matches!(op, "next" | "done" | "status")
+            && self.eval.is_none()
+            && st.status == state::RunStatus::Finished
+            && crate::reopen::recover(&repo, &st.run, &self.table)?
+        {
+            state::load(&repo.common_dir, &st.run)?
+        } else {
+            st
+        };
         let dir = state::run_dir(&repo.common_dir, &st.run);
         // An owner's signed decision from another machine acts before the run lock is
         // taken here, because it takes the lock itself (contract §7.2, "Remote decisions").

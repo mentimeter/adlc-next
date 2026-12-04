@@ -5787,6 +5787,70 @@ fn reopen(
     )
 }
 
+/// A reopen whose local writes fail after its statement is signed leaves a finished run
+/// whose chain ends with the round. The next call completes the round from the
+/// statement's round evidence, once.
+#[cfg(unix)]
+#[test]
+fn a_reopen_stopped_after_signing_completes_at_the_next_call() {
+    if fixture::isolated("a_reopen_stopped_after_signing_completes_at_the_next_call") {
+        return;
+    }
+    let (run, _) = scoped_review_fixed();
+    for next in ["static-checks", "mutation"] {
+        assert_eq!(run.call(&["done"])["step"], next);
+    }
+    let finished = run.call(&["done"]);
+    assert!(finished["step"].is_null(), "{finished}");
+    let certified = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    std::fs::write(
+        run.dir().join("pull-request.json"),
+        json!({"schema":"adlc.pull-request/1","number":7,"url":"https://github.com/example/project/pull/7","headRef":"main","headSha":certified}).to_string(),
+    )
+    .unwrap();
+    // The round file cannot be written, so the reopen fails after it signs.
+    let blocked = run.dir().join(adlc_core::reopen::ROUND_FILE);
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::write(blocked.join("keep"), "").unwrap();
+    let error = reopen(&run, &certified, &["review-comment-61"], true).unwrap_err();
+    assert_eq!(error.code, "state-io", "{error:?}");
+    let chain = run.chain();
+    assert_eq!(
+        chain.last().unwrap().1.predicate.step,
+        adlc_evidence::FEEDBACK_ROUND_STEP
+    );
+    std::fs::remove_dir_all(&blocked).unwrap();
+
+    // The next call reopens the run from the signed round.
+    let packet = run.call(&["next"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    let round: Value = serde_json::from_slice(
+        &std::fs::read(run.dir().join(adlc_core::reopen::ROUND_FILE)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(round["round"], 1, "{round}");
+    assert!(round["build"].is_u64(), "{round}");
+    let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
+    let recovered: Vec<Value> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["event"] == "feedback-round")
+        .collect();
+    assert_eq!(recovered.len(), 1, "{log}");
+    assert_eq!(recovered[0]["recovered"], true, "{log}");
+    assert_eq!(recovered[0]["source"], "terminal", "{log}");
+    // The round counts once: the chain holds one round, and the run is open.
+    assert_eq!(
+        run.chain()
+            .iter()
+            .filter(|(_, st)| st.predicate.step == adlc_evidence::FEEDBACK_ROUND_STEP)
+            .count(),
+        1
+    );
+    let again = reopen(&run, &certified, &["review-comment-61"], true).unwrap_err();
+    assert_eq!(again.code, "run-open");
+}
+
 /// A person reopens a certified run for a feedback round. The round builds, checks and
 /// reviews the new diff, and a new certificate closes the chain; the gate accepts it.
 #[cfg(unix)]
