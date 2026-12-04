@@ -259,8 +259,7 @@ impl Drop for Restore {
 }
 pub fn save(state: &Path, value: &Value) -> Result<(), MutatorError> {
     fs::create_dir_all(state).map_err(error)?;
-    fs::write(state.join("result.json.tmp"), format!("{value}\n"))
-        .and_then(|()| fs::rename(state.join("result.json.tmp"), state.join("result.json")))
+    adlc_evidence::write_atomic(&state.join("result.json"), format!("{value}\n").as_bytes())
         .map_err(error)
 }
 pub fn run(

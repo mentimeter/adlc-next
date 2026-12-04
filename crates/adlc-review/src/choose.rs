@@ -153,6 +153,54 @@ pub fn choose(
     by_rules(&paths, listed, signals, &base_config, &working_config)
 }
 
+/// The reviewers that the diff of a fix chooses, from `from` to `fixed`:
+///
+/// - each reviewer of a signal that the diff rules raise on that diff, or cannot decide,
+/// - each reviewer that a path or size rule chooses for that diff.
+///
+/// The signal rules and the reviewer rules come from the run `base`, so a fix cannot turn
+/// them off. The working rules of `fixed` can only add reviewers. `fixed_commit` is a commit of
+/// the tree `fixed`, which the signal rules read.
+pub fn for_fix(
+    top: &Path,
+    base: &str,
+    from: &str,
+    fixed: &str,
+    fixed_commit: &str,
+) -> Result<Vec<String>> {
+    let config = crate::packet::base_text(top, base, ".adlc/config.json")?;
+    let rules = adlc_signals::RepoRules::from_config_json(config.as_deref()).map_err(|error| {
+        format!(
+            "{} Fix .adlc/config.json on the base branch and start a new run.",
+            error.message
+        )
+    })?;
+    let diff = adlc_signals::diff_between(top, from, fixed_commit).map_err(|error| {
+        format!("Cannot read the diff of the fix to choose its reviewers: {error}. Check git and retry done.")
+    })?;
+    let outcome = adlc_signals::diff_rules(&diff, &rules);
+    let signals: BTreeSet<&str> = outcome
+        .raised
+        .iter()
+        .map(|signal| signal.id.as_str())
+        .chain(outcome.undecided.iter().map(|open| open.id.as_str()))
+        .collect();
+    let mut reviewers: BTreeSet<String> = crate::reviewers::all()
+        .iter()
+        .filter(|spec| spec.signals.iter().any(|id| signals.contains(id.as_str())))
+        .map(|spec| spec.id.clone())
+        .collect();
+    let paths = crate::snapshot::paths(top, from, fixed)?;
+    let base_config = config::at_tree(top, base, "base")?;
+    let working_config = config::at_tree(top, fixed, "working tree")?;
+    reviewers.extend(
+        by_rules(&paths, &[], &[], &base_config, &working_config)?
+            .into_iter()
+            .map(|choice| choice.reviewer),
+    );
+    Ok(reviewers.into_iter().collect())
+}
+
 /// Add the tests reviewer when a changed path has an approved reason.
 pub fn include_approved_tests(
     top: &Path,

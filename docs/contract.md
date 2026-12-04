@@ -2411,6 +2411,8 @@ replaced lint check uses only the common rules, in process.
 - An error finding refuses the step. The freeze does not change.
 - A reasoned ignore is accepted and listed for review.
 - A deadline cut freezes nothing.
+- The common rule `test-reads-source-file` (§11.3) is part of this lint. So a new test cannot kill mutants by a check of
+  the source text, unless a reasoned ignore says why it reads the file.
 
 A deadline cut returns one of two results:
 
@@ -2889,6 +2891,39 @@ The manifest loader refuses unknown or malformed keys. The mutation code holds n
   [test module](#inline-test-modules). The rest of the file is mutated as usual.
 - **Generated files.** The core does not mutate a changed file that counts as generated under §5. `result.json` lists
   it under `skipped` with reason `generated`.
+- **Test files that code uses.** A path that `testFiles` match can hold code that other code imports. The core does not
+  mutate that file either, so no mutant checks its code. `result.json` lists it under `skipped` with reason `test file
+  that code uses` and with `usedBy`, the first code file that uses it, in path order.
+
+Mutation does not pass when code uses a changed test file. It finishes its other work and reports `not-run`, as in
+[changed code without mutants](#mutation-changed-code-without-mutants). This holds also when other files have mutants.
+
+- The reason names each such file with the code file that uses it, at most 20, then the count of the rest. It tells the
+  builder to move the code to a file outside the test paths, or to remove the import.
+- The summary starts with `Mutation not run: code uses a changed test file.`
+- The statement and the `not-run-mutation` question are those of "Mutation: changed code without mutants".
+
+The core finds a use with text rules, not with a compiler. A **code file** is a file that a pack's `files` match and
+that is no test file. The core searches the tracked and the untracked files of the checkout. A code file uses a changed
+test file when one of these holds:
+
+- A line of the code file holds `import`, `require`, `from`, `include` or `#[path`, and a quoted text on that line names
+  the test file. The text is a path from the folder of the code file or from the repository top. It names the file with
+  its extension, without it or with another one. A folder names its `index` or `mod` file.
+- On such a line, a quoted path that is not relative, such as a path alias, ends with the last folder and the name of
+  the test file.
+- For Rust, the code file declares the module of the test file with `mod <name>;`. The test file is in the folder where
+  that code file declares its modules.
+
+A line that is for tests only does not count. That is a line inside an [inline test module](#inline-test-modules), or a
+line with `#[cfg(test)]` among the attribute lines right before it. So `#[cfg(test)] mod tests;` is no use.
+
+When a rule cannot tell, it names the file. The owner then decides at the question.
+
+The pinning tests are `mutation_reports_not_run_when_code_uses_a_changed_test_file` and
+`mutation_passes_when_only_tests_use_a_changed_test_file` in
+[`mutation_used_tests.rs`](../crates/adlc-packs/tests/support/mutation_used_tests.rs). The unit tests of the rules are
+in [`test_imports.rs`](../crates/adlc-packs/src/test_imports.rs).
 
 #### Mutation: changed code without mutants
 
@@ -2906,8 +2941,8 @@ reports `not-run`:
   asks the owner `not-run-mutation`, with options `continue` and `stop`.
 - `continue` ends the step without a second statement. The gate reports mutation as not run until the owner waives it
   with `adlc-next approve --waive mutation`, or until the eval `notRun` policy writes its waiver (§7.5).
-- Test files, generated files and files that no grammar matches give no reason (see
-  [files that are not mutated](#mutation-files-that-are-not-mutated)).
+- Test files, generated files and files that no grammar matches give no reason (see [files that are not
+  mutated](#mutation-files-that-are-not-mutated)). A test file that code uses gives its own reason there.
 
 The pinning tests are:
 
@@ -2973,6 +3008,11 @@ progress.
   that a test assertion caught it.
 - **Slow classification.** When tests fail and classification uses up the shared limit, the full-limit `timeout` counts
   as caught. It gets no viability decision and never counts as a compile failure.
+- **Test files that code uses.** The rules read text. They do not see a use that a tool makes without a path to the
+  file, such as a glob import or a path alias under another name. They do not see a use through a second file.
+- **Tests that read source text.** A test that reads a source file and checks its text kills every mutant of that file.
+  The `test-reads-source-file` lint rule (§11.3) refuses the read that it can see on one line. It does not see a path
+  that the test builds on another line.
 
 These tests pin the limits:
 
@@ -2984,12 +3024,15 @@ These tests pin the limits:
 
 #### Review: rounds
 
-Review runs one full round. Then it re-reviews each fix's diff with the reviewer that fits. Then the fixer fixes what
-that re-review finds. The number of rounds is a repository setting, `review.rounds`. The limit is the smaller of the
-values in the run base and in the working tree, so a change cannot raise its own limit.
+Review runs one full round. Then it re-reviews each fix's diff with the reviewers that fit (see "Review: choosing
+reviewers"). Then the fixer fixes what that re-review finds. The number of rounds is a repository setting,
+`review.rounds`. The limit is the smaller of the values in the run base and in the working tree, so a change cannot
+raise its own limit.
 
 - Low findings become follow-ups. The verifier does not check them and the fixer does not fix them.
 - A high or critical finding that the verifier dismisses needs a person.
+- A medium finding that the verifier dismisses needs a person, unless a provider upheld the dismissal (see "Review:
+  proof of reviewer answers and verdicts").
 
 The core shows the follow-ups of `review` and `second-opinion` to the owner. Each entry has `step`, `reviewer`, `path`,
 `line` and `text`, `review` first.
@@ -3057,6 +3100,9 @@ The verifier writes one verdict for each finding in `review-verdicts.json` (`sec
 | `checked.paths` | Each repository path the verifier read. It includes the finding's path, exactly as the finding gives it. |
 | `checked.commands` | Each command the verifier ran, as `{"command": ..., "exit": <exit code>}`. Empty when it ran none. |
 
+The core adds `providerCheck` to the recorded verdict of each dismissal that a provider checked. It holds `model`,
+`upheld` and `reason`. The verifier does not write this field.
+
 The core refuses a reply with a missing, repeated or unknown verdict, a verdict without `checked`, or an empty path or
 command. It also refuses a verdict whose `checked.paths` does not cite the finding's path. The refusal names each bad
 verdict or finding by its id, or by its place in the list when it has no id, with the reason for each. The pinning test is
@@ -3077,8 +3123,22 @@ The choice and the `why` preview name `approved-test` as a reason.
 The core also includes the `tests` reviewer when the last passing `mutation` statement records an explained survivor
 (§6, "Mutation: explained survivors"). The choice and the `why` preview name `mutation-explanation` as a reason.
 
-Later rounds run the reviewers that raised confirmed findings, on the fix's diff. When a fix changes a listed test or a
-possible moved destination, the `tests` reviewer also runs on that fix. It runs even if it raised no confirmed findings.
+A later round reviews the diff of the fix. The core chooses its reviewers again, from that diff:
+
+- each reviewer that raised a confirmed finding;
+- each reviewer of a signal that the diff rules (§5) raise on the diff of the fix, or cannot decide without a
+  judgment;
+- each reviewer that a path or size rule chooses for the diff of the fix.
+
+So a fix that changes files outside the confirmed finding's area gets the reviewers of those files. The signal rules
+and the base reviewer rules come from the run's base, so a fix cannot turn them off. A fix that changes only run data
+adds no reviewer.
+
+When a fix changes a listed test or a possible moved destination, the `tests` reviewer also runs on that fix. It runs
+even if it raised no confirmed findings.
+
+The pinning test is `a_fix_round_adds_the_reviewers_that_the_diff_of_the_fix_chooses` in
+[`provenance.rs`](../crates/adlc-review/tests/provenance.rs).
 
 #### Review: the later-round packet
 
@@ -3276,7 +3336,52 @@ such path. Its next action names the one restore line that the path guard then a
 refusal asks for"). When a path is frozen or cannot be named safely, the next action asks the owner to restore the files.
 
 The statement records the mapped gateway model from the reviewer dispatch. When no model was mapped, it records
-`unknown`, with `reviewer-other-family` missing. The core cannot prove which model the harness used.
+`unknown`, with `reviewer-other-family` missing. The core cannot prove which model the harness used. So every statement
+with a harness-route answer also has `reviewer-model-proof` missing.
+
+#### Review: proof of reviewer answers and verdicts
+
+A harness-route reviewer answer and every verifier verdict file are files in the branch. The main agent can write
+them. The core cannot see who wrote a file. It applies these rules:
+
+| Rule | Applies | Effect |
+| --- | --- | --- |
+| Statement mark | Every statement with a harness-route reviewer answer | `missingCapabilities` holds `reviewer-model-proof` (§9.2). The gate and the owner see it. |
+| Subagent call | The harness reports `toolHook` and `subagents` (§7.4) | `done` takes a reviewer answer or a verdict file only after the holder's allowed `task` or `subagent` call for that role. |
+| Provider check | A provider key exists | The provider checks each dismissal. A dismissal stands only when the provider upholds it. |
+| Owner | A dismissal that no provider checked, or a dismissed high or critical finding | The step hands over to the owner. |
+
+**Subagent call.** The core keeps the call for the round, apart from the wait record
+(§7.2, "Rules for `done`: a dispatched subagent of any role"):
+
+- The call counts for the role that the step waits for when the holder makes it: `reviewer.<id>` for the reviewer
+  whose answer is due, or `verifier`.
+- Only the core writes the record, from the tool hook. It is in the run's state folder, which the path guard denies
+  to every agent write (§8).
+- `done` refuses a changed answer or verdict file without that call. The next action is to dispatch the role as given.
+  A record that is missing, unreadable or changed never counts as present.
+- On a harness that does not report both capabilities, `done` does not refuse.
+
+**Provider check.** The check is a packet-only call as `reviewer.dismissal`. `models.roles` can set that role.
+
+- Its packet holds each dismissed finding, the verifier's reason and the diff of each cited file.
+- The answer has one `{"id", "upheld", "reason"}` check for each dismissed finding.
+- A dismissal that the provider does not uphold counts as confirmed. Its recorded verdict becomes `confirmed`, and
+  the finding goes to the fixer.
+- A failed or invalid check refuses `done`. The next action is to call `done` again.
+- The verifier itself stays a harness subagent, because it reads the repository and runs code.
+
+**Limits.** These rules do not prove who wrote a file:
+
+- The subagent call shows that the holder dispatched a subagent while the step waited for the role. It does not show
+  that the subagent wrote the file, that it read its packet, or which model ran.
+- The provider check reads the diff and the verifier's reason. It does not read the repository or run code.
+- The verifier does not check low findings. They are follow-ups for the owner.
+- A `confirmed` verdict has no check. A wrong confirmation costs a fix and hides nothing.
+
+The pinning tests are in [`provenance.rs`](../crates/adlc-review/tests/provenance.rs). They include
+`keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it` in
+[`review.rs`](../crates/adlc-core/tests/review.rs).
 
 #### Review: fixes
 
@@ -4261,6 +4366,11 @@ The host finds a run's pull request from the commit that its certificate certifi
 fingerprint or a survived mutation fingerprint asks the host. Such a run without 2 approvers counts in
 `runs.notApproved`.
 
+A squash or rebase merge keeps no merged pull request for the certified commit. Then the core finds the newest commit
+on the first-parent line of the default branch that added `.adlc/changes/<ticket id>/ticket.json`. The host counts
+the merged pull request that brought that commit, into this repository, only when its head commit is the certified
+commit.
+
 ##### The forms
 
 | Form | Target | What it adds |
@@ -4330,8 +4440,8 @@ A skill is an agent skill that both Claude Code and OpenCode load from the repos
 - A line has no other field. Each field must match the others: the id, the fingerprint with its check, the target and
   the probes. A line without a check has no `check` key. The fingerprint of a skill has the kind `mutation-survivor`;
   every other form has the kind `review`.
-- A fingerprint already in the ledger, or an id already in the target file, is never proposed again. A retired
-  fingerprint is skipped with `retired`, and any other one with `already-learned`.
+- A fingerprint already in the ledger, or an id already in the target file, is never proposed again. A fingerprint
+  that is retired now is skipped with `retired`, and any other one with `already-learned`.
 - The ledger also holds `retired` lines (see "Retire learnings" below). A retired learning is not active: `learn
   report`, the gate, the notice and `stats` read only active learnings.
 - A ledger line that breaks the schema refuses `learn-ledger` and exits 1.
@@ -4352,13 +4462,19 @@ Each finished text must then pass every check of its profile, or the learning is
 | Check | Prose | Probe diff | Lint block |
 |---|---|---|---|
 | `length`: a rule at most 12 lines and 1200 bytes, a note 300 bytes, a skill 20 lines and 1500 bytes, a diff 2 KB, a lint block 8 KB | Yes | Yes | Yes |
-| `control`: no control character other than a line break | Yes | Yes | Yes |
+| `control`: no control character other than a line break, no zero-width character and no bidirectional control | Yes | Yes | Yes |
 | `url`: no URL scheme or web address | Yes | Yes | Yes |
+| `url` in prose: no `//` link, and no domain name outside a code span | Yes | No | No |
 | `agent-instruction`: no text that steers an agent, such as "ignore previous" or a system prompt | Yes | Yes | Yes |
 | `secret`: the evidence scrubber does not change the text | Yes | Yes | Yes |
 | `markup`: no `<` or `>`, other than the section markers | Yes | No | No |
-| `command`: no command word or operator, no code fence, and code spans hold only an id or a path | Yes | No | No |
+| `command`: no command word outside a code span or a path, no operator, no code fence, and code spans hold only an id or a path | Yes | No | No |
 
+- A domain name is two or more labels joined by `.`, before any `/`, whose last label is 2 or more letters and is not
+  a file extension of `FILE_EXTENSIONS` in [`sanitize.rs`](../crates/adlc-core/src/learn/sanitize.rs). So
+  `example.com` and `example.org/x` are domain names, and `REVIEW.md` and `src/main.rs` are not.
+- A path is names joined by `/`, such as `src/test/`. A command word that is a name of a path or a code span, such as
+  a folder named `sh`, is not a command.
 - The sanitizer never repairs a text. It rejects the learning.
 - Each touched file keeps every line of the base, in order. A proposal that would change or remove a line refuses
   `learn-not-additive`. Retiring a learning is a separate pull request (see "Retire learnings" below).
@@ -4372,6 +4488,11 @@ Each finished text must then pass every check of its profile, or the learning is
 - Label: `adlc-learn`.
 - Body: a table of the learnings, the evidence references of each, the window, the base and the input digest, and a
   review checklist. The body passes the prose checks, or the proposal refuses `learn-sanitize`.
+- Stale branches: with `--open-pr`, and when no learn pull request is open, the job first deletes the head branch of
+  each closed, unmerged pull request whose branch is in this repository and starts with `adlc-learn/`. It reads the
+  100 most recently updated closed pull requests. It deletes a branch only when the branch still names the head
+  commit of that pull request. A failed delete leaves the branch and does not stop the job. `learn propose --retire
+  --open-pr` does the same.
 - The token comes from `GH_TOKEN`, `GITHUB_TOKEN` or `gh auth token`. A dry run needs read access to pull requests.
   `--open-pr` also needs write access to contents, pull requests and issues (for the label).
 
@@ -4556,10 +4677,12 @@ The pull request appends one line to `.adlc/learnings/ledger.jsonl` for each ret
 | `window` | `days`, `runs` and `base` of the proposal |
 | `inputDigest` | The input digest of the proposal |
 
-- A line has no other field. It must name an earlier learning line with the same id and fingerprint, and a learning
-  is retired once. Otherwise the ledger refuses `learn-ledger`.
-- The ledger only grows. A retired learning is not proposed again by `learn propose`. To bring it back, a person adds
-  it by hand.
+- A line has no other field. It must name an earlier learning line with the same id and fingerprint, and that
+  learning must be active at that line. Otherwise the ledger refuses `learn-ledger`.
+- Activity follows ledger order. A `retired` line retires the learning lines before it. A learning line after it makes
+  the learning active again.
+- The ledger only grows. A learning that is retired now is not proposed again by `learn propose`. To bring it back, a
+  person adds its learning line again by hand. Then it is active, and `learn propose` skips it with `already-learned`.
 
 ##### Safety
 
@@ -4622,7 +4745,7 @@ The reply is `{ok, export}`. `export` has the schema `adlc.learn-export/1`:
 | `tool` | `{version}` of adlc-next |
 | `learnings` | One object for each exported learning, by id |
 | `counts` | `byForm`, `byCategory` and `byPack`: the exported learnings counted by form, by category, and by the pack of their check. A learning without a check counts in no pack |
-| `retired` | The learnings of the ledger that a `retired` line retires |
+| `retired` | The learnings of the ledger that are retired now: their last line is a `retired` line |
 | `notHeld` | The active learnings that their target does not hold |
 
 Each learning has exactly these fields:
@@ -6866,9 +6989,15 @@ uses the same settlement loop as eval mode (§7.5), with `by: policy`.
   A section only in the working tree decides nothing.
 - A `paths` entry caps each human gate for a change under its globs. The core matches the paths that the run changed
   from its base to HEAD.
-- A failed policy decision restores the question for a person and logs `policy-skipped`.
 - Each decision logs `policy-decision` with `gate`, `question`, `answer` and `approver`: `rules`, or `model` for a
   decision that the grant opened. Such a decision also has `grant`: the grant's id.
+- A decision that signs a statement, a plan approval or a waiver, logs `policy-decision` before it signs. So a
+  signed policy statement always has its logged decision.
+- A failed policy decision restores the question for a person and logs `policy-skipped`. When the decision had
+  already logged `policy-decision`, `policy-skipped` has `void: true`, and that line no longer counts as a decision.
+- A decision that fails after its statement is in the chain keeps its policy answer, so the run state matches the
+  chain. It logs `policy-incomplete` with the refusal's `code`, and the reply is that refusal. A retry of a waiver
+  finds the signed waiver and does not sign again.
 - The reply that follows a decision has the notice `Decided without you by the human gate policy: <id> (<gate>):
   <answer>; …`.
 - `status` has `automated`: one entry `{gate, question, answer, by: "policy", approver, at}` for each decision, in
@@ -8790,6 +8919,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `builder` | Subagent | mid | The harness | `test-first` and `build`, for every change; one session from `test-first` through `mutation` when `behavior-change` is the only signal |
 | `reviewer.<id>` | Direct calls in parallel with a key; fresh-context subagents one at a time without one | mid, from a model family other than the builder's, unless its model is pinned | A provider, or the harness | One review angle on a packet |
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
+| `reviewer.dismissal` | Direct call, only with a key | mid, from a model family other than the builder's, unless its model is pinned | A provider | Upholding or rejecting each dismissal of the verifier (§6, "Review: proof of reviewer answers and verdicts") |
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
 | `premortem` | Direct call with a key; a fresh-context subagent without one | cheap | A provider, or the harness | At most 3 spec ambiguities or failure causes, by signal |
@@ -10280,8 +10410,9 @@ pin these rules.
 
 #### Merged learnings at session start
 
-The `session-start` context ends with a short summary of the repository's **merged learnings**: the ledger lines of
-"Propose learnings: `adlc-next learn propose`" (§7.1) whose target file still holds them. The summary delivers only.
+The `session-start` context ends with a short summary of the repository's **merged learnings**: the active ledger
+learnings of "Propose learnings: `adlc-next learn propose`" (§7.1) whose target file still holds them. A retired
+learning neither shows nor counts. The summary delivers only.
 It is never a gate, and it never changes the hook's exit code or the rest of its output.
 
 The core reads the summary from the committed tree of the default branch commit (§9.3), never from the working tree
@@ -10295,13 +10426,14 @@ or the current branch. So a learning shows from the first session start after it
 | A skill holds | Its `SKILL.md` has the line `` # Learned skill `<id>` `` |
 | Order | Ledger order. A repeated id shows once |
 | Cap | At most 10 learnings and 1200 bytes. One last line counts the learnings that do not fit |
+| Large ledger | Over 256 KiB, the core checks learnings in ledger order only until the list is full or it has read 32 target files. The last line also counts the active learnings after that, unchecked |
 | Freshness | The first line names the first 12 hex digits of the default branch commit |
 
 - Each line comes from a fixed template and the checked ledger fields `id`, `form`, `category`, `scope` and `target`.
   It never holds finding text, evidence references or text copied from a target file.
 - The finished summary must pass the prose checks of "The sanitizer" (§7.1).
-- No summary shows when any of these is true: no learning holds; there is no default branch or no ledger; a ledger
-  line breaks the schema; the ledger is over 256 KiB; the summary fails a check; or a read fails.
+- No summary shows when any of these is true: no learning holds and none is left unchecked; there is no default
+  branch or no ledger; a ledger line breaks the schema; the summary fails a check; or a read fails.
 - The OpenCode adapter has no session-start hook, so it shows no summary.
 - The [session-learnings vectors](../conformance/vectors/adapter/session-learnings.jsonl) pin which learnings show.
 
@@ -11026,6 +11158,18 @@ read it, because shell files name it for many reasons.
 
 The gateway base and the judge endpoint must use HTTPS. Only a test build accepts plain HTTP on loopback, for its
 fixtures.
+
+Review and `second-opinion` choose their model route from the run's pinned routes, not from the live environment:
+
+- The gateway route is used only when the pin holds `AI_GATEWAY_API_KEY`. Otherwise review takes the harness route,
+  and a key or gateway base set after start is ignored.
+- With a pinned key, `ADLC_CURL`, `ADLC_AI_GATEWAY_URL` and the presence of `AI_GATEWAY_API_KEY` must match the pin.
+  A gateway base that was unset at start means the default base. Any other value refuses `route-changed` for the
+  owner, also when the value was added after start.
+- A run without pinned routes refuses `route-unpinned` for the owner. The refusal says that the run was started before
+  routes were pinned. Its next action asks the person to stop the run and start a new one. An eval run takes its route from the process, which `eval.json` pins (§7.4). A test build does
+  so too when it pins no routes.
+- The review statement names the endpoint ("Review endpoint evidence" in §9.2).
 
 #### Claude Code's config files
 
@@ -12407,6 +12551,35 @@ This rule accepts these limits:
 The `tool-before.unlisted-*` vectors in
 [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
 
+#### Start-up variables in steps that are not broad
+
+A **start-up variable** changes the code that a program loads when it starts. A runner, such as `cargo` or `npm`, can
+then run other code without a change to a guarded file. So a step that is not broad denies a shell line that sets
+one, also in front of a known runner or a plain call.
+
+| Family | Variables |
+|---|---|
+| Dynamic loader | Every name that starts with `LD_` or `DYLD_`, and `GCONV_PATH`. |
+| Program search path | `PATH`. |
+| Shell start-up | `BASH_ENV`, `ENV`, `ZDOTDIR`, `SHELLOPTS`, `BASHOPTS`, `PROMPT_COMMAND`, `PS4`, and every name that starts with `BASH_FUNC_`. |
+| Interpreter and runner options | `NODE_OPTIONS`, `NODE_PATH`, `NPM_CONFIG_NODE_OPTIONS`, `NPM_CONFIG_SCRIPT_SHELL`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `PYTHONUSERBASE`, `PERLLIB`, every name that starts with `PERL5`, `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`. |
+
+- The names match without regard to letter case.
+- A line sets a variable when a `NAME=value` or `NAME+=value` word sets it: in front of a command, as a command of its
+  own, or after `env`. A builtin that sets or exports a variable by its name, such as `export`, `declare`, `read` or
+  `printf -v`, counts when it names one.
+- The check reads every command of the line, whatever its program.
+- A line that the reader cannot read, or one with a command substitution, is read as text. Any `NAME=` or `NAME+=` of
+  the table counts.
+- The check runs after the other rules, so an earlier denial keeps its reason.
+- A command from the repository's test configuration, as "Listed commands in review steps" matches it, skips this
+  check.
+- The denial names the variable and its family. The next action asks the agent to run the command without it, or to
+  ask the person to add the command to the repository's test configuration.
+
+A broad step keeps its rules. The `tool-before.start-up-*` vectors in
+[tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
+
 #### Listed commands in review steps
 
 In `review` and `second-opinion`, a shell call may also run a listed command. The list holds:
@@ -12928,7 +13101,8 @@ The shape follows the in-toto statement format, so standard tools can read it:
 - The review statement lists one entry for every reviewer that ran in any round, sorted by id. When all six reviewers
   ran, it has six entries. This includes reviewers that did not run again after a fix.
 - Each reviewer entry holds the counts of that reviewer's findings: `confirmed` and `dismissed` by the verifier,
-  `needsPerson` for a dismissed high or critical finding, and `followUps` for low findings (§6, "Review: rounds").
+  `needsPerson` for a dismissed high or critical finding and for a dismissal that no provider checked, and `followUps`
+  for low findings (§6, "Review: rounds").
 - `followUps` follows `needsPerson`. It is present only when it is more than zero, so a statement written before the
   field existed keeps its bytes. A stored `followUps` of 0 is not canonical.
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit.
@@ -12943,6 +13117,12 @@ The shape follows the in-toto statement format, so standard tools can read it:
 
 A `-family-proof` value means that the independence is assumed from the owner's settings. The core cannot see the model
 behind a virtual alias.
+
+A `review` statement can also hold `reviewer-model-proof`, after the family value:
+
+| Value | When |
+|---|---|
+| `reviewer-model-proof` | A reviewer answer came through the harness route. The core cannot prove which model wrote it (§6, "Review: proof of reviewer answers and verdicts") |
 
 #### Stored bytes and the chain
 
@@ -13091,6 +13271,17 @@ record-only:
 A schema-valid edit to a record-only field after certification does not fail `verify` on its own. Plan approval still
 covers the spec's human sections and decision `id` and `answer`. Signals and steps still add required checks. The
 core's planning and freeze checks are separate.
+
+#### Review endpoint evidence
+
+A `review` or `second-opinion` statement has one evidence entry that names the model endpoint that judged it.
+
+- On the gateway route, its name is `review-endpoint:` and the host of the gateway base, such as
+  `review-endpoint:gateway.example.test`. The host is in lower case, without the scheme, user information, port, path
+  or query. On the harness route, the name is `review-endpoint:harness`.
+- Its digest pins scrubbed JSON with `schema` (`adlc.review-endpoint/1`), `route` (`gateway` or `harness`) and `host`
+  (the host, or `null`).
+- The core takes the route from the run's pinned routes (§8, "Route variables"). It never records a path or a key.
 
 #### Test scope evidence
 
@@ -14857,9 +15048,10 @@ The shipped Rust and TypeScript packs name no format, so they set `test.results`
 - A TypeScript test command can write JUnit XML, but each repository chooses its runner and reporter. A shipped format
   would refuse every repository whose command does not write that file.
 
-With no format, `build` proves the frozen tests only from the test command's exit code. A filter or a skip in the
-command can then leave a frozen test out without a refusal. The `test-first` focus and skip markers still catch
-markers that a change adds to an existing test file.
+With no format, `build` proves the frozen tests from the test command's exit code and from the checks of [frozen tests
+without a results file](#frozen-tests-without-a-results-file). Beyond those checks, a filter or a skip in the command
+can leave a frozen test out without a refusal. The `test-first` focus and skip markers still catch markers that a change
+adds to an existing test file.
 
 A repository opts in, per pack, with `test.results` in `.adlc/config.json`:
 
@@ -14875,7 +15067,7 @@ A repository opts in, per pack, with `test.results` in `.adlc/config.json`:
   another value, or a value that is not an object, and names the key.
 - The test command writes results in that format to the file that `ADLC_NEXT_TEST_RESULTS` names. Build fails closed. When the
   file is missing or empty, no case names a frozen test, so `build` refuses.
-- Without the setting, the default stays exit codes only.
+- Without the setting, the default stays the exit code and the checks of "Frozen tests without a results file".
 
 The core reads TAP (version 13 or 14) like this:
 
@@ -14915,6 +15107,163 @@ Libtest JSON applies only when the repository can run it:
 A TypeScript command can use the vitest or jest JUnit reporter with that file as its output. A Rust command can run
 `cargo nextest run` and copy its JUnit output to that file. Nextest names the test binary, not the file. So the command
 adds a `file` attribute to each `testsuite`, with the path of the test file from the repository top.
+
+#### Frozen tests without a results file
+
+A pack without a result format proves the frozen tests from the exit code of the test command. The code change of
+`build` can then stop a frozen test from running, and the command still passes. So `build` also checks two facts that it
+can read. Each check only refuses. It never makes a step pass.
+
+**The script behind the test command.** A test command can run a package script, such as `npm test`. That script must
+stay as it is at the run base. The rule is the rule of a static check's script ([package scripts](#package-scripts)):
+the text is identical at the run's base and in the working tree. The same code reads the script.
+
+- The core names the script of these forms: `<manager> test`, `<manager> run <name>` and, for pnpm and yarn, `<manager>
+  <name>`. The manager is npm, pnpm, yarn or bun. `bun test` is Bun's own test runner, so it names no script.
+- The script is in the root `package.json`. The options `--dir`, `-C`, `--prefix` and `--cwd` name another package
+  folder inside the repository.
+- `build` refuses before it runs a command when that `package.json` is a file at the run base and the text of the script
+  differs in the working tree. A removed script differs too.
+- A script that the run base does not hold has no earlier text, so the change can add it. One case still refuses. The
+  form `<manager> <name>` runs a program when no script has that name, so a new script of that name refuses.
+- The refusal names the command, the script and the file. The next action is to restore the script. When the script must
+  change, the owner changes it on the base branch and starts a new run.
+- The core checks each selected command: `test.command` and the commands of `test.scopes`.
+- The core names no script when another option stands before the script name, when an option selects other packages,
+  such as `--filter` or `--workspaces`, or when the command runs a program directly. Such a command keeps the exit code
+  only.
+
+**Result lines of `cargo test`.** libtest prints one line for each test, such as `test api::get ... ok`. After the test
+commands pass, the core reads these lines from the full log of each command.
+
+A frozen test file needs result lines when all of these hold:
+
+- The file is `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`, and `<crate>/Cargo.toml` names a package. A
+  deleted frozen test needs none.
+- That `Cargo.toml` has no `[[test]]` table and no `autotests` key, so Cargo finds the file by its name. In another
+  crate, the core cannot tell under which name a test runs.
+- A selected command covers the file. `test.command` covers every file. A scope command covers the files that its
+  `paths` match.
+- That command is `cargo test` with only package, feature, profile, job and network options. It has no target, test name
+  filter or `--` argument, and no `-q` or `--quiet`.
+- The command selects the package: with `-p` or `--package`, with `--workspace` or `--all`, or as the root package.
+- The crate is the root package, or a sure member of the root workspace. A member has no `[workspace]` table of its own.
+  The root `Cargo.toml` names its folder in `workspace.members` and not in `workspace.exclude`.
+- `ADLC_NEXT_CARGO_TEST_WRAPPER` is not set. The output of a wrapper can have any form.
+
+The core reads these manifests at the run base, not in the working tree. So the change cannot turn the check off:
+
+- The crate's `Cargo.toml` at the run base gives the package name, the test target keys and the crate's own
+  `[workspace]` table. The root `Cargo.toml` at the run base gives `workspace.members` and `workspace.exclude`.
+- A change that takes the crate out of the workspace, gives it a workspace of its own, removes its package name or sets
+  its test targets does not change which files need lines. When the frozen tests then print no line, `build` refuses.
+- A crate whose `Cargo.toml` the run base does not hold is new in this run. The core then reads that manifest and the
+  root manifest in the working tree, because nothing else exists.
+
+The core names the tests of the file with the pack's own grammar:
+
+- A test is a function with `#[test]`, or with an attribute whose path ends in `::test`, such as `#[tokio::test]`.
+- Its name is the libtest name: the names of its inline modules and its own name, joined with `::`.
+- A function with `#[ignore]`, `#[cfg(…)]`, `#[cfg_attr(…)]` or another macro attribute has no name. The frozen file
+  itself lets the test be left out, or the core cannot know the libtest name. Lint attributes, doc comments and
+  `#[should_panic]` keep the name.
+- A test in a module with a `cfg` attribute other than `#[cfg(test)]` has no name. Neither has a test in a file with an
+  inner `cfg` attribute, or in a file that does not parse.
+
+`build` refuses `not-ready`, and the refusal counts as a try, in two cases:
+
+- A named test has no line that starts with `test <name> ... ` in the logs of the covering commands.
+- The line of a named test says `ignored`.
+
+**Output with no result line.** The logs of the covering commands can hold no result line at all. Cargo prints none with
+quiet output (`term.quiet`), and a target runner (`target.<triple>.runner` or `target.<cfg>.runner`) can pass without
+running the test program. `build` refuses then too, because each named test has no line. One case keeps the exit code:
+quiet output or a target runner is set where the change cannot set it. These places count:
+
+- A Cargo config file of the run base: `.cargo/config.toml` or `.cargo/config`, in each folder from the crate folder up
+  to the repository top. The core reads them from the base tree. Cargo itself reads the files of its working folder and
+  of each parent folder.
+- A Cargo config file in a parent folder of the repository, and in the Cargo home: `CARGO_HOME`, or `.cargo` in the home
+  folder. The run does not own these files, so the core reads them from disk.
+- The environment of the core: `CARGO_TERM_QUIET` with a value other than `false`, or a variable
+  `CARGO_TARGET_<TRIPLE>_RUNNER`.
+- The config reader is not a TOML parser. When it cannot tell, it counts the setting as set. A top-level `include` key
+  counts as set, and so does a file that exists and cannot be read.
+
+A config file that only the working tree holds never counts. When the command prints result lines, each named test needs
+its line, whatever a config sets.
+
+**A cut log.** The log of a command keeps the first 1 MiB of its output. When a named test has no line in a cut log,
+`build` refuses. The refusal names the test and says that the output passed the 1 MiB limit. The next action is to make
+the command print less: remove output that tests or build scripts print, or split the suite with `test.scopes` before a
+new run. A repository with a larger suite names a result format. A cut log that holds the line of each named test
+passes.
+
+More rules:
+
+- The command passed, so a test with a line ran and did not fail. The core reads only `ignored` after the ` ... `,
+  because other output can follow it on the same line.
+- A line in one log of a covering command is enough. After a flaky pass of a command that stops at its first failed
+  target (§6, "`build`: a failed test command"), the log of the whole command's run, `<id>-full.log`, counts too.
+- The log and the output tail of a command get the standard output and the standard error in whole lines. So the text of
+  one stream does not stand inside a line of the other, such as Cargo's `Running` inside a result line. A part of more
+  than 64 KiB without a line end does not wait for its end.
+- A result counts only at the start of a line. Text after other text on a line can come from any program, such as a
+  warning of a build script. So `warning: test missing ... ok` is no result line, and the frozen test `missing` still
+  needs its own line.
+- A log that the core cannot read holds no line.
+- The refusal names the file, the command and the test. The next action names the settings to look at: the test target
+  settings in `Cargo.toml` (`[[test]]`, `autotests`, `test`, `harness`, `required-features`), the workspace members, the
+  Cargo config (`term.quiet`, a target `runner`) and the features.
+
+So `build` refuses a change that turns a frozen integration test target off, that takes it out of the build or out of
+the workspace, that makes libtest ignore its tests, or that hides the result lines.
+
+**What the core cannot prove.** These checks do not prove that every frozen test ran. Without a results file, the core
+cannot prove these:
+
+- **The script.** The core compares the text of one script. It does not read the scripts, programs and files that the
+  script runs, or the package manager settings. A script that the run base does not hold can be any script.
+- **The manifest.** Only Rust integration test files need result lines. A unit test file, an inline test module and a
+  module file under `tests/<name>/` need none. So the core does not see a removed `mod` line that names such a frozen
+  file, a `cfg` attribute on that line or a `[lib]` table with `test = false`.
+- **A new crate.** For a crate that is new in the run, the working tree decides whether its files need lines. The run
+  wrote all of it.
+- **The runner config.** The core does not read a runner config, such as a vitest or jest config file or the `jest` and
+  `vitest` keys of `package.json`. An `exclude` there can leave a frozen test out.
+- **The output.** The result lines come from the command's own output, and a program that the command runs can print
+  them. A test with the same libtest name in another target counts as the frozen test.
+- **Settings outside the run.** When the run base, the environment or a config file outside the repository sets quiet
+  output or a target runner, output with no result line keeps the exit code only. The core does not read a file that a
+  config `include` names.
+- **Other commands.** A command that is not a plain `cargo test`, such as `cargo nextest run`, keeps the exit code only.
+  So does a command with `-q`, a wrapper, or a crate that sets its test targets at the run base.
+
+One limit refuses an honest run. A test command that prints more than 1 MiB before the line of a frozen test is refused,
+as "A cut log" says.
+
+Review sees the script, the manifest and the runner config in the run's diff. A repository that needs proof names a
+result format ([per-test results at `build`](#per-test-results-at-build)).
+
+The pinning tests are `build_refuses_a_changed_script_behind_the_test_command`,
+`build_allows_a_test_script_that_the_run_base_does_not_hold`,
+`build_refuses_a_new_script_that_replaces_the_program_of_the_test_command`,
+`build_refuses_a_frozen_cargo_test_without_a_result_line`,
+`build_refuses_a_frozen_cargo_test_that_the_output_reports_as_ignored`,
+`build_refuses_when_the_change_turns_the_frozen_test_target_off`, `build_refuses_quiet_output_that_the_change_sets`,
+`build_refuses_a_target_runner_that_the_change_sets`,
+`build_refuses_when_the_change_leaves_the_crate_without_a_test_that_prints`,
+`build_reads_the_workspace_and_the_package_at_the_run_base`, `build_refuses_a_frozen_test_without_a_line_in_a_cut_log`,
+`build_keeps_the_exit_code_when_the_run_base_sets_quiet_output_or_a_runner`,
+`build_reads_a_crate_that_is_new_in_the_run_from_the_working_tree`,
+`build_needs_no_result_line_for_a_test_that_the_frozen_file_ignores_or_gates`,
+`build_needs_no_result_line_when_the_base_manifest_sets_its_test_targets`,
+`build_keeps_the_exit_code_when_it_cannot_read_result_lines`,
+`build_refuses_a_result_that_follows_other_text_on_a_line` and
+`a_flaky_pass_reads_the_result_lines_of_the_whole_command_run` in
+[`test_proof_step.rs`](../crates/adlc-packs/tests/support/test_proof_step.rs). The unit tests are in
+[`test_proof.rs`](../crates/adlc-packs/src/test_proof.rs). `each_stream_reaches_the_log_and_the_tail_in_whole_lines` in
+[`command.rs`](../crates/adlc-packs/tests/command.rs) pins the whole lines.
 
 #### Inline test modules
 
@@ -16067,6 +16416,30 @@ The always-on common rule `run-data-reference` refuses changed text lines outsid
 - Its fix text names the route for a test fixture that only names the folder: an `adlc-lint-ignore` comment with a
   reason. Reviewers see that reason in the packet. The fix text also says never to split the path to avoid the check.
 - It has the limits in §9.2.
+
+#### The `test-reads-source-file` rule
+
+A test that reads a source file and checks its text does not check what the code does. It also fails for every mutant of
+that file, because each mutant changes the text. The always-on common rule `test-reads-source-file` refuses a changed
+line of a test file that reads a source file.
+
+- A source file name ends in `.rs`, `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` or `.cjs`.
+- The rule reports `include!`, `include_str!` and `include_bytes!` with a quoted source file name.
+- It reports a file read call whose first argument is a quoted source file name. The calls are `read_to_string`,
+  `fs::read`, `File::open`, `readFileSync`, `readFile`, `createReadStream`, `readTextFile`, `readTextFileSync` and
+  `Bun.file`.
+- It reports such a call when its line starts the path at the package. That is `CARGO_MANIFEST_DIR`, `__dirname`,
+  `__filename`, `import.meta` or `process.cwd()` before the quoted name, or `new URL(` as the first argument.
+- A path with a folder named `fixture`, `fixtures`, `__fixtures__`, `testdata`, `test-data`, `test_data`, `snapshot`,
+  `snapshots`, `__snapshots__` or `golden` is test data. The rule does not report it.
+- The rule does not report a read below a folder that a variable names, such as a scratch folder that the test made:
+  `read_to_string(dir.join("src/lib.rs"))`.
+- It checks test files only, and it allows the usual reasoned ignore. Reviewers see the reason in the packet.
+- Its fix text says to call the code and to check its result. It also says never to build the path in parts to avoid the
+  check.
+- The rule reads one line. It does not see a path that the test builds on another line.
+
+The [common vectors](../conformance/vectors/lint/common.jsonl) pin the rule.
 
 #### Secret file names
 

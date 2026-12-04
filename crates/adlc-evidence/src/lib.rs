@@ -1,4 +1,5 @@
 //! Statements and content-addressed evidence in git refs (contract 9).
+mod atomic;
 mod batch;
 mod chain;
 mod close;
@@ -32,6 +33,7 @@ mod statement;
 mod time;
 pub mod visual;
 mod waiver;
+pub use atomic::{sync_dir, write_atomic};
 pub use feedback_round::{FEEDBACK_ROUND_EVIDENCE, FEEDBACK_ROUND_STEP, feedback_round_evidence};
 pub use not_run::{NotRun, not_run};
 pub use object_id::object_id;
@@ -63,8 +65,8 @@ pub use flaky::{
 };
 pub use git::{DefaultBase, SET_HEAD, default_base, local_commit_ref, subject, untracked};
 pub use git_deadline::{
-    git_deadline, git_deadline_expired, git_output, git_output_limited, set_git_deadline,
-    with_git_deadline,
+    git_deadline, git_deadline_expired, git_output, git_output_limited, git_output_untimed,
+    set_git_deadline, with_git_deadline,
 };
 pub use github::{GitHub, RATE_LIMIT_MESSAGE, Secret};
 pub use grant::{

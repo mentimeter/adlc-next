@@ -32,7 +32,9 @@ fn git(top: &Path, args: &[&str]) -> Result<Vec<u8>> {
         .args(args)
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|_| "Cannot run git to read team rules. Install git and retry.".to_string())?;
+        .map_err(|e| {
+            format!("Cannot run git to read team rules: {e}. Fix the cause, then retry.")
+        })?;
     if !output.status.success() {
         return Err("Git could not read team rules from the run base. Check the run base and repository, then retry.".into());
     }

@@ -235,9 +235,14 @@ fn yarn(text: &str) -> Vec<Package> {
                 continue;
             };
             // Yarn 2 and later name the protocol. Only registry entries count.
-            let registry = match range.split_once(':') {
-                Some((protocol, _)) => protocol == "npm",
-                None => true,
+            let (registry, found) = match range.split_once(':') {
+                // An alias, `alias@npm:real@^1.0.0`, installs the real package.
+                Some(("npm", rest)) => match split_at_version(rest) {
+                    Some((real, _)) => (true, real),
+                    None => (true, found),
+                },
+                Some(_) => (false, found),
+                None => (true, found),
             };
             if registry {
                 name = Some(found.to_string());
@@ -317,6 +322,17 @@ mod tests {
         assert_eq!(pins(Kind::Yarn, classic), ["npm:@s/a@1.2.0", "npm:b@2.0.1"]);
         let berry = "__metadata:\n  version: 8\n\n\"c@npm:^3.0.0\":\n  version: 3.1.0\n  resolution: \"c@npm:3.1.0\"\n\n\"web@workspace:.\":\n  version: 0.0.0-use.local\n";
         assert_eq!(pins(Kind::Yarn, berry), ["npm:c@3.1.0"]);
+    }
+
+    #[test]
+    fn yarn_reads_an_alias_as_its_real_package() {
+        let classic = "# yarn lockfile v1\n\n\"alias@npm:real-pkg@^1.0.0\":\n  version \"1.2.0\"\n  resolved \"https://example.com/real-pkg\"\n\n\"scoped@npm:@s/real@^2\":\n  version \"2.0.1\"\n";
+        assert_eq!(
+            pins(Kind::Yarn, classic),
+            ["npm:@s/real@2.0.1", "npm:real-pkg@1.2.0"]
+        );
+        let berry = "__metadata:\n  version: 8\n\n\"alias@npm:real-pkg@^1.0.0\":\n  version: 1.4.0\n  resolution: \"real-pkg@npm:1.4.0\"\n";
+        assert_eq!(pins(Kind::Yarn, berry), ["npm:real-pkg@1.4.0"]);
     }
 
     #[test]

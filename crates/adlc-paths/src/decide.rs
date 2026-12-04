@@ -512,6 +512,14 @@ fn decide_line(
         test_config_repair,
         hooks_confirmed,
     );
+    // A step that is not broad refuses a variable that changes the code a program
+    // loads at start-up. An earlier denial keeps its reason (contract section 8,
+    // "Start-up variables in steps that are not broad").
+    if decision == Decision::Allow
+        && let Some(denial) = start_up_variable_denial(ctx, listed, tool, args)
+    {
+        return denial;
+    }
     // A forced or orphan branch moves a ref or leaves the run's branch. Only a step
     // that may write the whole worktree may do that. An earlier denial keeps its reason.
     if decision == Decision::Allow
@@ -532,6 +540,39 @@ fn decide_line(
         );
     }
     decision
+}
+
+/// The denial for a shell line that sets a start-up variable in a step that is not
+/// broad, or `None`. A command from the repository's test configuration, as the
+/// listed commands match it, skips this check.
+fn start_up_variable_denial(
+    ctx: &StepContext,
+    listed: &[Listed],
+    tool: &str,
+    args: &Value,
+) -> Option<Decision> {
+    if !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        || (!is_narrow(&ctx.may_write) && ctx.frozen.is_empty())
+    {
+        return None;
+    }
+    let command = args.get("command").and_then(Value::as_str)?;
+    let (name, family) = shell::start_up_assignment(command)?;
+    let configured = root_workdir(&ctx.root, args)
+        && shell::simple_runner(command)
+            .is_some_and(|runner| listed.iter().any(|entry| entry.matches(ctx, &runner)));
+    if configured {
+        return None;
+    }
+    Some(deny(
+        format!(
+            "`{name}` is {family}. It can change the code that a program loads without a change to a guarded file, and step `{}` is not broad.",
+            ctx.step
+        ),
+        format!(
+            "Run the command without `{name}`. If the tests need it, ask the person to add the command to the repository's test configuration."
+        ),
+    ))
 }
 
 fn decide_line_by_rules(

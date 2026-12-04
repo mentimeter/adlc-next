@@ -6710,6 +6710,155 @@ fn chooses_the_program(name: &str) -> bool {
         .any(|prefix| name.starts_with(prefix))
 }
 
+/// The families of variables that change the code a program loads at start-up, as
+/// "Start-up variables in steps that are not broad" in contract section 8 lists them.
+/// Each entry is a family name, its exact names and its name prefixes.
+pub const START_UP_VARIABLES: [(&str, &[&str], &[&str]); 4] = [
+    (
+        "a dynamic-loader variable",
+        &["GCONV_PATH"],
+        &["LD_", "DYLD_"],
+    ),
+    ("the program search path", &["PATH"], &[]),
+    (
+        "a shell start-up variable",
+        &[
+            "BASH_ENV",
+            "ENV",
+            "ZDOTDIR",
+            "SHELLOPTS",
+            "BASHOPTS",
+            "PROMPT_COMMAND",
+            "PS4",
+        ],
+        &["BASH_FUNC_"],
+    ),
+    (
+        "an interpreter or runner option variable",
+        &[
+            "NODE_OPTIONS",
+            "NODE_PATH",
+            "NPM_CONFIG_NODE_OPTIONS",
+            "NPM_CONFIG_SCRIPT_SHELL",
+            "PYTHONPATH",
+            "PYTHONSTARTUP",
+            "PYTHONHOME",
+            "PYTHONUSERBASE",
+            "PERLLIB",
+            "RUBYOPT",
+            "RUBYLIB",
+            "JAVA_TOOL_OPTIONS",
+            "_JAVA_OPTIONS",
+            "JDK_JAVA_OPTIONS",
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+        ],
+        &["PERL5"],
+    ),
+];
+
+/// The family of a start-up variable, without regard to letter case, or `None` when
+/// `name` is not one.
+fn start_up_family(name: &str) -> Option<&'static str> {
+    let name = name.trim_end_matches('+').to_ascii_uppercase();
+    START_UP_VARIABLES
+        .iter()
+        .find(|(_, exact, prefixes)| {
+            exact.contains(&name.as_str()) || prefixes.iter().any(|prefix| name.starts_with(prefix))
+        })
+        .map(|(family, _, _)| *family)
+}
+
+/// The builtins that set, export or read into a variable by its name.
+fn sets_a_named_variable(program: &str) -> bool {
+    matches!(
+        program,
+        "export"
+            | "declare"
+            | "typeset"
+            | "local"
+            | "readonly"
+            | "read"
+            | "printf"
+            | "mapfile"
+            | "readarray"
+            | "getopts"
+            | "let"
+    )
+}
+
+/// The first start-up variable that a shell line sets, with its family, or `None`
+/// (contract section 8, "Start-up variables in steps that are not broad").
+///
+/// A variable counts when the line sets it in front of a command, in a command of its
+/// own, through `env`, or through a builtin such as `export`. The check reads every
+/// command of the line, whatever its program. A line that the reader cannot read, or
+/// one with a command substitution, is read as text: any `NAME=` of the list counts.
+pub fn start_up_assignment(command: &str) -> Option<(String, &'static str)> {
+    let as_text = || {
+        let upper = command.to_ascii_uppercase();
+        let bytes = upper.as_bytes();
+        let mut at = 0;
+        while at < bytes.len() {
+            let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+            if ident(bytes[at]) && (at == 0 || !ident(bytes[at - 1])) {
+                let end = (at..bytes.len())
+                    .find(|&i| !ident(bytes[i]))
+                    .unwrap_or(bytes.len());
+                let name = &upper[at..end];
+                let rest = &upper[end..];
+                if (rest.starts_with('=') || rest.starts_with("+="))
+                    && let Some(family) = start_up_family(name)
+                {
+                    return Some((name.to_string(), family));
+                }
+                at = end;
+            } else {
+                at += 1;
+            }
+        }
+        None
+    };
+    if ["$(", "`", "<(", ">("]
+        .iter()
+        .any(|marker| command.contains(marker))
+    {
+        return as_text();
+    }
+    let Ok(commands) = tokenise(command).and_then(split_commands) else {
+        return as_text();
+    };
+    for cmd in &commands {
+        let names_env = cmd.words.iter().any(|word| {
+            word.text
+                .rsplit(['/', '\\'])
+                .next()
+                .is_some_and(|name| name == "env")
+        });
+        let builtin = skip_assignments(&cmd.words)
+            .iter()
+            .find(|word| !matches!(word.text.as_str(), "builtin" | "command"))
+            .is_some_and(|word| sets_a_named_variable(&word.text));
+        for word in &cmd.words {
+            let name = word
+                .text
+                .split_once('=')
+                .map_or(word.text.as_str(), |(name, _)| name);
+            let counts = if word.text.contains('=') {
+                word.assignment || names_env || builtin
+            } else {
+                builtin
+            };
+            if counts && let Some(family) = start_up_family(name) {
+                return Some((name.trim_end_matches('+').to_string(), family));
+            }
+        }
+    }
+    None
+}
+
 /// Why a command changes the shell or reaches outside it in a way that the path rules
 /// do not read, or `None` when it does not (contract section 8).
 fn environment_refusal(cmd: &Command) -> Option<&'static str> {

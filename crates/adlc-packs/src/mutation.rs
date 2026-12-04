@@ -1085,11 +1085,10 @@ pub(crate) fn pending_result(
 fn summary(ctx: &Ctx, message: &str) -> Result<(), PackError> {
     let state = ctx.run_dir.join("mutation");
     fs::create_dir_all(&state).map_err(|e| error(e.to_string()))?;
-    fs::write(
-        state.join("summary.json.tmp"),
-        json!({"message":message}).to_string(),
+    adlc_evidence::write_atomic(
+        &state.join("summary.json"),
+        json!({"message":message}).to_string().as_bytes(),
     )
-    .and_then(|()| fs::rename(state.join("summary.json.tmp"), state.join("summary.json")))
     .map_err(|e| error(format!("Cannot save mutation summary: {e}.")))?;
     // The existing verdict has no success payload. Keep stdout JSON-only.
     eprintln!("{message}");
@@ -1109,15 +1108,13 @@ fn keep_previous(state: &Path, cached: Option<&Value>) -> Result<(), PackError> 
         };
     };
     fs::create_dir_all(state).map_err(|e| error(e.to_string()))?;
-    fs::write(state.join("previous.json.tmp"), format!("{cached}\n"))
-        .and_then(|()| fs::rename(state.join("previous.json.tmp"), &path))
+    adlc_evidence::write_atomic(&path, format!("{cached}\n").as_bytes())
         .map_err(|e| error(format!("Cannot keep the earlier mutation result: {e}.")))
 }
 
 fn save_totals(state: &Path, totals: &Value) -> Result<(), PackError> {
     fs::create_dir_all(state).map_err(|e| error(e.to_string()))?;
-    fs::write(state.join("totals.json.tmp"), totals.to_string())
-        .and_then(|()| fs::rename(state.join("totals.json.tmp"), state.join("totals.json")))
+    adlc_evidence::write_atomic(&state.join("totals.json"), totals.to_string().as_bytes())
         .map_err(|e| error(format!("Cannot save mutation totals: {e}.")))
 }
 
@@ -1476,11 +1473,12 @@ impl LintProgress<'_> {
     fn save(&mut self, file: &lint_worker::File) -> Result<(), PackError> {
         self.clean.insert(file.path.clone(), file.digest.clone());
         fs::create_dir_all(&self.state).map_err(|e| error(e.to_string()))?;
-        fs::write(
-            self.state.join("lint-clean.json.tmp"),
-            json!({"key": self.key, "files": self.clean}).to_string(),
+        adlc_evidence::write_atomic(
+            &self.cache_path,
+            json!({"key": self.key, "files": self.clean})
+                .to_string()
+                .as_bytes(),
         )
-        .and_then(|()| fs::rename(self.state.join("lint-clean.json.tmp"), &self.cache_path))
         .map_err(|e| error(format!("Cannot save clean lint progress: {e}.")))?;
         self.linted = true;
         Ok(())
@@ -1790,8 +1788,19 @@ fn mutation_check(
             .map(|file| Ok((file, changed.changed_lines(file)?)))
             .collect::<Result<BTreeMap<_, _>, PackError>>()?;
         let mut generated = Generated::default();
+        // A test file that code uses can hold code that no mutant checks.
+        let tests: Vec<String> = paths
+            .iter()
+            .filter(|file| is_test(packs, file))
+            .cloned()
+            .collect();
+        let used = crate::test_imports::used_by_code(ctx.top, &tests, |file| {
+            !is_test(packs, file) && packs.iter().any(|pack| pack.owns(file))
+        })?;
         generated.skipped.extend(paths.iter().filter_map(|file| {
-            if is_test(packs, file) {
+            if let Some((_, by)) = used.iter().find(|(test, _)| test == file) {
+                Some(crate::test_imports::skipped(file, by))
+            } else if is_test(packs, file) {
                 Some(skipped_test(file))
             } else if marked.contains(file) {
                 Some(json!({"file":file,"reason":"generated"}))
@@ -2094,11 +2103,16 @@ fn mutation_check(
         })
         .map(|(id, _)| id)
         .collect::<Vec<_>>();
-    let not_run = result["noMutants"]
-        .as_str()
-        .filter(|_| mutants.is_empty())
-        .map(str::to_owned);
-    let verdict = if not_run.is_some() {
+    let used_tests = crate::test_imports::not_run_reason(&result);
+    let not_run = used_tests.clone().or_else(|| {
+        result["noMutants"]
+            .as_str()
+            .filter(|_| mutants.is_empty())
+            .map(str::to_owned)
+    });
+    let verdict = if used_tests.is_some() {
+        "Mutation not run: code uses a changed test file."
+    } else if not_run.is_some() {
         "Mutation not run: no mutants on changed lines."
     } else {
         "Mutation passed:"

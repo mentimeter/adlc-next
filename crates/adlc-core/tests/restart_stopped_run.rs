@@ -12,19 +12,7 @@ use std::{
     time::Duration,
 };
 
-fn git(path: &Path, args: &[&str]) -> String {
-    let out = adlc_conformance::test_env::git()
-        .args(args)
-        .current_dir(path)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().into()
-}
+use support::git;
 
 struct Yes;
 impl Confirm for Yes {

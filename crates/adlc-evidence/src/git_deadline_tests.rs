@@ -161,3 +161,70 @@ fn limited_output_keeps_output_within_the_limit_and_feeds_input() {
         assert_eq!(output.stderr, b"err");
     }
 }
+
+/// Runs `run` on a thread and fails, instead of hanging, when it does not finish in time.
+fn finishes<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> T {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(run());
+    });
+    receive
+        .recv_timeout(Duration::from_secs(120))
+        .expect("git stalled on a large stdin batch: both pipes filled")
+}
+
+/// A batch much larger than a pipe buffer, which answers one line per input line. Writing
+/// all input before reading any output stalls once both pipes are full.
+#[test]
+fn a_large_stdin_batch_does_not_stall_with_or_without_a_deadline() {
+    let repo = adlc_conformance::fixture::Scratch::temp("git-large-batch");
+    let init = adlc_conformance::test_env::git()
+        .args(["init", "--quiet"])
+        .current_dir(&*repo)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    const LINES: usize = 50_000;
+    let mut input = Vec::with_capacity(LINES * 41);
+    for n in 0..LINES {
+        input.extend_from_slice(format!("{n:040x}\n").as_bytes());
+    }
+    let input = std::sync::Arc::new(input);
+    for (timed, untimed) in [(false, false), (true, false), (true, true)] {
+        let (repo, input) = (repo.to_path_buf(), input.clone());
+        let output = finishes(move || {
+            let mut command = crate::git_read_command(&repo).unwrap();
+            command.args(["cat-file", "--batch-check"]);
+            let deadline = timed.then(|| Instant::now() + Duration::from_secs(90));
+            crate::with_git_deadline(deadline, || {
+                if untimed {
+                    crate::git_output_untimed(&mut command, &input)
+                } else {
+                    crate::git_output(&mut command, &input)
+                }
+            })
+        })
+        .unwrap();
+        assert!(output.status.success(), "{:?}", output.status);
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(text.lines().count(), LINES);
+        assert!(text.lines().all(|line| line.ends_with(" missing")));
+        assert!(text.len() > 1 << 20, "the answer must outgrow a pipe");
+    }
+}
+
+/// A child that exits without reading its input returns its own output and status.
+#[cfg(unix)]
+#[test]
+fn a_child_that_ignores_a_large_input_keeps_its_own_answer() {
+    let output = finishes(|| {
+        let mut command = Command::new("sh");
+        command.args(["-c", "printf no >&2; exit 5"]);
+        crate::with_git_deadline(None, || {
+            crate::git_output(&mut command, &vec![b'x'; 4 << 20])
+        })
+    })
+    .unwrap();
+    assert_eq!(output.status.code(), Some(5));
+    assert_eq!(output.stderr, b"no");
+}

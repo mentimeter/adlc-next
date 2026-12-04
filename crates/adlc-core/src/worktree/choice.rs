@@ -90,9 +90,7 @@ pub fn ask(repo: &Repo, session: &str, choice: Choice, request: &str) -> Result<
     let path = file(&repo.common_dir, session);
     let dir = path.parent().expect("a folder");
     std::fs::create_dir_all(dir).map_err(io_error)?;
-    let temp = path.with_extension("tmp");
-    std::fs::write(&temp, serde_json::to_vec(&pending).expect("serializable"))
-        .and_then(|()| std::fs::rename(&temp, &path))
+    adlc_evidence::write_atomic(&path, &serde_json::to_vec(&pending).expect("serializable"))
         .map_err(io_error)?;
     let explain = match choice {
         Choice::HereOrNew => format!(
