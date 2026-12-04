@@ -3862,8 +3862,11 @@ It reads the repository with one REST request.
 | `gh-auth: missing: GitHub did not answer within 10 seconds when doctor read <owner/name>. …` | The read stalled. |
 | `gh-auth: missing: the read of <API> failed: …` | Any other failure of the read. |
 | `gh-auth: missing: <what>` | Doctor cannot read origin, or `GITHUB_API_URL` or the repository name is invalid. |
+| `gh-auth: warning: the token reads <owner/name>, but GitHub says it cannot push to it, … Fix: …` | The read worked, and its answer has `permissions.push` set to false. |
 
 - Doctor does not read `/user`. A token that can read the repository but not the user is enough.
+- Doctor reads `permissions.push` from the answer of the same request. When the answer has no such field, doctor
+  cannot tell and prints the `ok` line. The `warning` line does not fail doctor.
 - Outside a repository, doctor only looks for a token: a token variable, or `gh auth token` on PATH.
 - When `gh` gave no token, the line names the folder that `gh` reads. With `GH_CONFIG_DIR` set, it names that folder.
   Otherwise, with `XDG_CONFIG_HOME` set, it names `$XDG_CONFIG_HOME/gh`. Doctor treats an empty variable as unset.
@@ -3964,6 +3967,17 @@ compares `git config user.email` with the domain, as the gate does. A mismatch o
   "Delegated run signers"). It has no `Fix:`.
 - Doctor prints no line when signing is `unsigned`, when no domain is set, or when the config cannot be read.
 - The line does not fail doctor. `git-signing: ok` keeps its meaning: git has a signing key.
+
+**Signing problems.** Doctor prints a `git-signing: missing:` line in place of `git-signing: ok` for each signing
+problem that it finds. When git has no supported key, the lines come after the `git-signing: missing:` line of the key.
+
+| Line | When |
+|---|---|
+| `git-signing: missing: user.signingkey names the file <key>, which does not exist, so git cannot sign. Fix: …` | `gpg.format` is `ssh`, and `user.signingkey` names a file that does not exist. A literal key (`key::` or `ssh-`) names no file. |
+| `git-signing: missing: <the signer's refusal> Fix: <its next action>` | In a repository, the signer's own check of the clone's git config refuses (§9, "Trusted git for evidence writes"). Doctor runs the same check. |
+
+- Doctor expands a leading `~/` with `HOME`.
+- The lines do not fail doctor.
 
 **Signing-key note.** The `signing: note:` line names the signing-key limit of §8 (Not a security boundary). It then
 names the key that git signs with, from `user.signingkey` and `gpg.format`, and ends with
