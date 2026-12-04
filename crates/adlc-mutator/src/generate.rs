@@ -57,6 +57,24 @@ fn code_lines(
     }
     out
 }
+
+/// The byte ranges of executable code: the `@code` captures. `None` without a `code` query,
+/// so every node counts.
+fn code_ranges(tree: &Tree, source: &[u8], code: Option<&Query>) -> Option<Vec<(usize, usize)>> {
+    let query = code?;
+    let capture = query
+        .capture_index_for_name("code")
+        .expect("validated capture");
+    let mut ranges = Vec::new();
+    let mut cursor = QueryCursor::new();
+    let mut matches = cursor.matches(query, tree.root_node(), source);
+    while let Some(found) = matches.next() {
+        for capture in found.captures().iter().filter(|c| c.index == capture) {
+            ranges.push((capture.node.start_byte(), capture.node.end_byte()));
+        }
+    }
+    Some(ranges)
+}
 impl Mutator {
     pub fn generate(&mut self, mut inputs: Vec<Input>) -> Result<Generated, MutatorError> {
         inputs.sort_by(|a, b| a.file.cmp(&b.file));
@@ -96,6 +114,7 @@ impl Mutator {
                     input.lines.as_ref(),
                 ),
             );
+            let code = code_ranges(&tree, &input.bytes, self.code[index].as_ref());
             let mut edits = Vec::new();
             let mut seen = BTreeSet::new();
             for (rule_index, rule) in self.rules.iter().enumerate() {
@@ -105,11 +124,29 @@ impl Mutator {
                 let target = query
                     .capture_index_for_name("target")
                     .expect("validated capture");
+                let wrap_capture = rule
+                    .switch
+                    .as_ref()
+                    .and_then(|_| query.capture_index_for_name("wrap"));
                 let mut cursor = QueryCursor::new();
                 let mut matches = cursor.matches(query, tree.root_node(), input.bytes.as_slice());
                 while let Some(found) = matches.next() {
+                    // A switch replaces the `@wrap` node of the same match. It must hold the
+                    // target and lie inside executable code.
+                    let wrap = found
+                        .captures()
+                        .iter()
+                        .find(|c| Some(c.index) == wrap_capture)
+                        .map(|c| (c.node.start_byte(), c.node.end_byte()));
                     for capture in found.captures().iter().filter(|c| c.index == target) {
                         let node = capture.node;
+                        let wrap = wrap.filter(|(start, end)| {
+                            *start <= node.start_byte()
+                                && node.end_byte() <= *end
+                                && code.as_ref().is_none_or(|ranges| {
+                                    ranges.iter().any(|(from, to)| from <= start && end <= to)
+                                })
+                        });
                         let text = &source[node.byte_range()];
                         let candidates = if let Some(substitute) = &rule.substitute {
                             substitute.edits(text)
@@ -139,14 +176,14 @@ impl Mutator {
                             {
                                 continue;
                             }
-                            edits.push((start, end, rule_index, replacement, line));
+                            edits.push((start, end, rule_index, replacement, line, wrap));
                         }
                     }
                 }
             }
             edits.sort_by(|a, b| (&a.0, &a.1, &a.2, &a.3).cmp(&(&b.0, &b.1, &b.2, &b.3)));
             let mut ids = BTreeMap::<String, usize>::new();
-            for (start, end, rule_index, replacement, line) in edits {
+            for (start, end, rule_index, replacement, line, wrap) in edits {
                 let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
                 let column = source[line_start..start].chars().count() + 1;
                 let line_end = source[start..]
@@ -183,6 +220,9 @@ impl Mutator {
                     killing_file: None,
                     recheck: None,
                     subset: None,
+                    path: None,
+                    reach: None,
+                    wrap,
                     matched: false,
                     syntax_check: None,
                     stopped_at: None,

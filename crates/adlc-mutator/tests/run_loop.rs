@@ -845,3 +845,105 @@ fn a_mutant_that_the_time_left_cannot_finish_waits_for_the_next_call() {
     .unwrap();
     assert!(mutants.iter().all(|m| m.outcome == "killed"));
 }
+
+#[test]
+fn a_switched_mutant_is_decided_without_a_write_to_the_source() {
+    use adlc_mutator::{DecidedBy, Mutant, Reach};
+    // The first mutant is decided on the switched build. The second is not, so it runs the
+    // classic way. The third is cut, so it stays pending and ends the call.
+    struct Switched {
+        file: PathBuf,
+        state: PathBuf,
+        source: Vec<u8>,
+        modified: SystemTime,
+        asked: usize,
+        classic: Vec<Vec<u8>>,
+    }
+    impl Runner for Switched {
+        fn run(&mut self, _: Duration) -> Result<RunResult, MutatorError> {
+            self.classic.push(std::fs::read(&self.file).unwrap());
+            Ok(RunResult::Failed)
+        }
+        fn switches(&self, _: &Mutant) -> bool {
+            true
+        }
+        fn run_switched(
+            &mut self,
+            _: &Mutant,
+            _: Duration,
+        ) -> Result<Option<RunResult>, MutatorError> {
+            // The source holds its own bytes and time, and no restore journal exists.
+            assert_eq!(std::fs::read(&self.file).unwrap(), self.source);
+            assert!(!self.state.join("restore.json").exists());
+            if self.asked == 0 {
+                assert_eq!(
+                    std::fs::metadata(&self.file).unwrap().modified().unwrap(),
+                    self.modified
+                );
+            }
+            self.asked += 1;
+            Ok(match self.asked {
+                1 => Some(RunResult::Passed),
+                2 => None,
+                _ => Some(RunResult::Cut),
+            })
+        }
+        fn take_path(&mut self) -> Option<(DecidedBy, Option<Reach>)> {
+            Some(match self.asked {
+                1 => (
+                    DecidedBy::Switch,
+                    Some(Reach {
+                        units: 2,
+                        complete: true,
+                        command: Some("run two".into()),
+                    }),
+                ),
+                _ => (DecidedBy::Classic, None),
+            })
+        }
+    }
+    let (scratch, mut mutants, source, fake) = setup("mutator-switched");
+    let mut runner = Switched {
+        modified: std::fs::metadata(&fake.file).unwrap().modified().unwrap(),
+        file: fake.file,
+        state: scratch.path.join("state"),
+        source: source.clone(),
+        asked: 0,
+        classic: Vec::new(),
+    };
+    let second = mutants[1].apply(&source);
+    adlc_mutator::run(
+        &scratch.path,
+        &scratch.path.join("state"),
+        &mut mutants,
+        Instant::now() + Duration::from_secs(60),
+        Duration::from_secs(60),
+        &mut runner,
+    )
+    .unwrap();
+    assert_eq!(runner.asked, 3);
+    // Only the second mutant was written into the source.
+    assert_eq!(runner.classic, [second]);
+    assert_eq!(std::fs::read(&runner.file).unwrap(), source);
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(scratch.path.join("state/result.json")).unwrap())
+            .unwrap();
+    let saved = saved["mutants"].as_array().unwrap();
+    assert_eq!(saved[0]["outcome"], "survived");
+    assert_eq!(saved[0]["path"], "switch");
+    assert_eq!(
+        saved[0]["reach"],
+        serde_json::json!({"units":2,"complete":true,"command":"run two"})
+    );
+    assert_eq!(saved[0]["syntaxCheck"]["status"], "not-run");
+    assert_eq!(saved[1]["outcome"], "killed");
+    assert_eq!(saved[1]["path"], "classic");
+    assert!(saved[1].get("reach").is_none());
+    assert_eq!(saved[2]["outcome"], "pending");
+    assert!(saved[2].get("path").is_none());
+    assert!(
+        saved[3..]
+            .iter()
+            .all(|m| m["outcome"] == "pending" && m["timeoutMs"] == 0)
+    );
+}

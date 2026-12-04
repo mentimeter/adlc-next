@@ -380,6 +380,17 @@ pub(crate) fn run_test_watched(
     limits: &Limits,
     watch: Option<Watch>,
 ) -> Result<(Ran, Watched), PackError> {
+    run_test_watched_with_env(top, command, limits, watch, &[])
+}
+
+/// As [`run_test_watched`], with caller-owned environment variables.
+pub(crate) fn run_test_watched_with_env(
+    top: &Path,
+    command: &str,
+    limits: &Limits,
+    watch: Option<Watch>,
+    env: &[(&str, &std::ffi::OsStr)],
+) -> Result<(Ran, Watched), PackError> {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -390,7 +401,7 @@ pub(crate) fn run_test_watched(
     let _reset = Reset;
     WATCHED.with(|cell| *cell.borrow_mut() = Watched::default());
     WATCH.with(|cell| *cell.borrow_mut() = watch);
-    let ran = run_test(top, command, limits)?;
+    let (ran, _) = run_test_with_env(top, command, limits, env, &[])?;
     Ok((
         ran,
         WATCHED.with(|cell| std::mem::take(&mut *cell.borrow_mut())),

@@ -41,6 +41,7 @@ fn mutation_records_baseline_mutant_and_syntax_kinds() {
         )
         .unwrap();
         let mut runner = CommandRunner {
+            switched: None,
             top,
             command: "./check",
             related: BTreeMap::new(),
@@ -110,6 +111,7 @@ fn mutant_missing_tool_diagnostic_does_not_change_classification() {
             .mutants;
         mutants.truncate(1);
         let mut runner = CommandRunner {
+            switched: None,
             top,
             command: "./check",
             related: BTreeMap::new(),
@@ -275,6 +277,7 @@ fn main() {
         let command = format!("./{executable} {report}");
         // The same log is reused: a previous assertion must not classify this run.
         let mut runner = CommandRunner {
+            switched: None,
             top,
             related: BTreeMap::new(),
             command: &command,
@@ -426,6 +429,7 @@ fn main() {
     mutants.truncate(1);
     assert_eq!(mutants.len(), 1);
     let mut runner = CommandRunner {
+        switched: None,
         top,
         related: BTreeMap::new(),
         command: &command,

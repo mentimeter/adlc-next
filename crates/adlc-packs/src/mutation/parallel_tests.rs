@@ -84,6 +84,7 @@ fn paths() -> Vec<String> {
 
 fn sequential(top: &Path, packs: &[Pack], mutants: &mut [Mutant], deadline: Instant) {
     let mut runner = CommandRunner {
+        switched: None,
         top,
         command: "./check",
         related: BTreeMap::new(),

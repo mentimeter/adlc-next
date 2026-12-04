@@ -72,6 +72,17 @@
           "report": ["llvm-cov", "export", "-format=lcov", "-instr-profile", "{profile}", "{objects}", "-sources", "{sources}"],
           "fix": "Run `rustup component add llvm-tools`."
         },
+        "switch": {
+          "env": [{ "name": "CARGO_TARGET_DIR", "value": "{dir}/build" }],
+          "list": ["--no-run", "--message-format=json"],
+          "units": [
+            { "kind": "lib", "select": ["--lib"] },
+            { "kind": "test", "select": ["--test", "{name}"] },
+            { "kind": "bin", "select": ["--bin", "{name}"] }
+          ],
+          "rest": ["--doc"],
+          "check": { "args": ["--message-format=short"], "error": ": error" }
+        },
         "sameBuild": [
           {
             "selected": ["tree", "-q", "--prefix", "none", "-f", "{p} {f}"],

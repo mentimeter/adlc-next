@@ -329,6 +329,8 @@ fn worker(
     let unchanged = || snapshot(&tree, modules).is_ok_and(|now| now == start);
     let log = batch.logs.join(format!("worker-{n}/test.log"));
     let mut runner = CommandRunner {
+        // A worker runs mutants in its own copy of the source, the classic way.
+        switched: None,
         top: &tree,
         command: batch.command,
         related: batch.related.clone(),

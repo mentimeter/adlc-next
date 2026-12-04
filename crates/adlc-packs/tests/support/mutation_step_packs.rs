@@ -13,6 +13,9 @@ use std::{
 
 #[path = "mutation_recheck_steps.rs"]
 mod recheck_steps;
+#[cfg(unix)]
+#[path = "mutation_switched_steps.rs"]
+mod switched_steps;
 #[path = "mutation_used_tests.rs"]
 mod used_tests;
 

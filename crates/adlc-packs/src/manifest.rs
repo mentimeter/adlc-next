@@ -106,6 +106,27 @@ pub(crate) struct RelatedForm {
     pub script_options: Vec<String>,
     pub dependents: Option<Dependents>,
     pub coverage: Option<Coverage>,
+    pub switch: Option<Switch>,
+}
+/// How the core builds every mutant of a change into one copy of the source, each behind a
+/// switch, and lists the test units of that build (contract, "Mutation: switched build").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Switch {
+    /// Variables for every command on the switched copy. `{dir}` stands for the core's
+    /// switched folder.
+    pub env: Vec<(String, String)>,
+    /// Words added to the full command. That command builds the units and lists them.
+    pub list: Vec<String>,
+    /// For each kind of unit, the words that select one unit. `{name}` stands for its name.
+    pub units: BTreeMap<String, Vec<String>>,
+    /// Words added to the full command. That command runs only the tests that are no unit.
+    /// Empty when the pack cannot name them.
+    pub rest: Vec<String>,
+    /// Words added to the pack's `syntaxCheck`, so each error is one line that starts with
+    /// its file and line.
+    pub check_args: Vec<String>,
+    /// The text that follows `<file>:<line>:<column>` in the line of an error.
+    pub check_error: String,
 }
 /// How the core measures which test units run each line, so a mutant can first run only the
 /// units that cover its line (contract, "Mutation: covering tests").
@@ -635,7 +656,70 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     Ok(found)
                 })
                 .transpose()?;
+            let switch = form
+                .get("switch")
+                .map(|switch| {
+                    let field = format!("related/{index}/switch");
+                    let found = Switch {
+                        env: switch["env"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|entry| {
+                                let text = |key: &str| entry[key].as_str().unwrap_or("").to_owned();
+                                (text("name"), text("value"))
+                            })
+                            .collect(),
+                        list: word_list(&format!("{field}/list"), &switch["list"])?,
+                        units: switch["units"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .enumerate()
+                            .map(|(unit, entry)| {
+                                Ok((
+                                    entry["kind"].as_str().unwrap_or("").to_owned(),
+                                    word_list(&format!("{field}/units/{unit}/select"), &entry["select"])?,
+                                ))
+                            })
+                            .collect::<Result<_, PackError>>()?,
+                        rest: switch
+                            .get("rest")
+                            .map(|rest| word_list(&format!("{field}/rest"), rest))
+                            .transpose()?
+                            .unwrap_or_default(),
+                        check_args: word_list(
+                            &format!("{field}/check/args"),
+                            &switch["check"]["args"],
+                        )?,
+                        check_error: switch["check"]["error"].as_str().unwrap_or("").to_owned(),
+                    };
+                    if package.is_none()
+                        || found.env.iter().any(|(_, value)| {
+                            value.contains(['\0', '\r', '\n'])
+                                || value.replace("{dir}", "").contains(['{', '}'])
+                        })
+                        || [&found.list, &found.check_args, &found.rest]
+                            .iter()
+                            .any(|words| words.iter().any(|word| word.contains('{')))
+                        || found.units.values().any(|words| {
+                            words.iter().filter(|word| *word == "{name}").count() > 1
+                                || words
+                                    .iter()
+                                    .any(|word| word.contains('{') && word != "{name}")
+                        })
+                        || found.check_error.trim().is_empty()
+                        || found.check_error.contains(['\0', '\r', '\n'])
+                    {
+                        return Err(error(format!(
+                            "/mutation/{field}: only a form with package has switch. env values may contain {{dir}}. A units entry may contain {{name}} once, as its own word. check needs args and a one-line error text. No other word has a placeholder."
+                        )));
+                    }
+                    Ok(found)
+                })
+                .transpose()?;
             related.push(RelatedForm {
+                switch,
                 coverage,
                 options,
                 script_options,

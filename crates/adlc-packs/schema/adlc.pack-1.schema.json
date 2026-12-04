@@ -177,6 +177,50 @@
                   "report": { "$ref": "#/$defs/words" },
                   "fix": { "type": "string", "minLength": 1 }
                 }
+              },
+              "switch": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["env", "list", "units", "check"],
+                "properties": {
+                  "env": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["name", "value"],
+                      "properties": {
+                        "name": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+                        "value": { "type": "string", "minLength": 1 }
+                      }
+                    }
+                  },
+                  "list": { "$ref": "#/$defs/words" },
+                  "units": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["kind", "select"],
+                      "properties": {
+                        "kind": { "type": "string", "minLength": 1 },
+                        "select": { "$ref": "#/$defs/words" }
+                      }
+                    }
+                  },
+                  "rest": { "$ref": "#/$defs/words" },
+                  "check": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["args", "error"],
+                    "properties": {
+                      "args": { "$ref": "#/$defs/words" },
+                      "error": { "type": "string", "minLength": 1 }
+                    }
+                  }
+                }
               }
             }
           }
