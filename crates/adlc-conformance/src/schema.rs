@@ -2146,6 +2146,52 @@ pub const SPECS: &[Spec] = &[
         check: |_| Ok(()),
     },
     Spec {
+        file: "signing/delegated-signer.jsonl",
+        id_prefix: "signing.delegated.",
+        fields: &[
+            req("domain", Ty::Str),
+            req("verification", Ty::Obj),
+            req("step", Ty::NonEmptyStr),
+            req("actor", Ty::Str),
+            opt(
+                "source",
+                Ty::OneOf(&["terminal", "chat", "remote", "prompt"]),
+            ),
+            req("time", Ty::Str),
+            // The checker's own clock.
+            req("now", Ty::Str),
+            // The holding delegation whose key signed the statement. Absent: there is none.
+            opt("delegation", Ty::Obj),
+            opt("allowExpress", Ty::Bool),
+            opt("allowPolicy", Ty::Bool),
+            opt("allowPolicyWaiver", Ty::Bool),
+            req(
+                "expect",
+                Ty::OneOf(&["certified", "evidence-only", "unsigned", "eval"]),
+            ),
+            opt("reason", Ty::NonEmptyStr),
+        ],
+        check: |v| {
+            if v.get("delegation").is_some() {
+                check_fields(
+                    &v["delegation"],
+                    &[req("key", Ty::NonEmptyStr), req("expires", Ty::NonEmptyStr)],
+                    "delegation",
+                )?;
+            }
+            check_fields(
+                &v["verification"],
+                &[
+                    req("sha", Ty::NonEmptyStr),
+                    req("verified", Ty::Bool),
+                    req("reason", Ty::NonEmptyStr),
+                    req("committer_email", Ty::Str),
+                ],
+                "verification",
+            )
+        },
+    },
+    Spec {
         file: "signing/identity.jsonl",
         id_prefix: "signing.",
         fields: &[
