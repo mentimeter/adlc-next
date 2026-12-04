@@ -1,7 +1,6 @@
 //! Finding the repository, its shared git folder and the current branch.
 
 use crate::refusal::Refusal;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -178,30 +177,12 @@ pub(crate) fn git_read_raw(top: &Path, args: &[&str]) -> Result<Output, Refusal>
 }
 
 /// Like `git`, retain the caller's git environment, with stdin and raw exit status.
+/// A failed command may close stdin before reading it; the runner then returns git's output.
 pub(crate) fn git_input(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output, Refusal> {
-    if adlc_evidence::git_deadline().is_some() {
-        let mut command = Command::new("git");
-        command.args(args).current_dir(cwd);
-        return adlc_evidence::git_output(&mut command, input)
-            .map_err(|e| no_repo(cwd, &format!("cannot run git: {e}")));
-    }
-    let mut child = Command::new("git")
-        .args(args)
-        .current_dir(cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| no_repo(cwd, &format!("cannot run git: {e}")))?;
-    let written = child.stdin.take().unwrap().write_all(input);
-    let output = child
-        .wait_with_output()
-        .map_err(|e| no_repo(cwd, &format!("cannot read git's answer: {e}")))?;
-    // A failed command may close stdin before reading it.
-    if output.status.success() {
-        written.map_err(|e| no_repo(cwd, &format!("cannot send paths to git: {e}")))?;
-    }
-    Ok(output)
+    let mut command = Command::new("git");
+    command.args(args).current_dir(cwd);
+    adlc_evidence::git_output(&mut command, input)
+        .map_err(|e| no_repo(cwd, &format!("cannot run git: {e}")))
 }
 
 fn no_repo(cwd: &Path, why: &str) -> Refusal {
@@ -316,6 +297,35 @@ mod tests {
             std::os::unix::fs::symlink(plain.join("no-such-git"), dangling.join(".git")).unwrap();
             assert!(!outside_any_checkout(&dangling));
         }
+    }
+
+    /// Without a request deadline, a batch larger than both pipe buffers still finishes.
+    #[test]
+    fn git_input_feeds_a_large_batch_without_a_deadline() {
+        let repo = temp_repo("git-input-large");
+        let input: Vec<u8> = (0..50_000)
+            .flat_map(|n: u32| format!("{n:040x}\n").into_bytes())
+            .collect();
+        let (send, receive) = std::sync::mpsc::channel();
+        let top = repo.to_path_buf();
+        std::thread::spawn(move || {
+            let out = adlc_evidence::with_git_deadline(None, || {
+                git_input(&top, &["cat-file", "--batch-check"], &input)
+            });
+            let _ = send.send(out);
+        });
+        let out = receive
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("git_input stalled on a large batch")
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            out.stdout
+                .split(|b| *b == b'\n')
+                .filter(|l| !l.is_empty())
+                .count(),
+            50_000
+        );
     }
 
     #[test]
