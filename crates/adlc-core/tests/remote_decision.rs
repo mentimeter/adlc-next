@@ -84,9 +84,10 @@ impl World {
             .arg("--version")
             .output();
         if !script.is_ok_and(|output| output.status.success()) {
-            assert!(
-                std::env::var_os("CI").is_none(),
-                "Install script (util-linux) to run the remote decision tests"
+            adlc_conformance::test_env::skip(
+                "the remote decision tests",
+                "the program `script`",
+                "Install script (util-linux).",
             );
             return None;
         }

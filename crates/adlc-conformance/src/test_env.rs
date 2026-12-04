@@ -8,6 +8,8 @@
 //! - In CI, a skip would hide a regression, so the test fails instead. CI sets
 //!   [`REQUIRE_SSH_KEYGEN`], [`REQUIRE_PERMISSIONS`] and [`REQUIRE_GIT_FEATURES`] to `1`. The `CI` variable that hosted CI
 //!   services set has the same effect.
+//! - A test that needs another program, or a user that file permissions bind, skips with [`skip`] or
+//!   [`skip_without_program`], never with its own `return`. [`skip`] fails when `CI` is set.
 
 use std::io::ErrorKind;
 use std::process::{Command, Output};
@@ -74,6 +76,41 @@ pub fn git() -> Command {
 /// Whether `variable` is `1`, or the `CI` variable is set.
 fn required(variable: &str) -> bool {
     std::env::var_os(variable).is_some_and(|value| value == "1") || std::env::var_os("CI").is_some()
+}
+
+/// Set to `1` to make every [`skip`] a test failure, not a skip. The `CI` variable has the same effect.
+pub const REQUIRE_ALL: &str = "ADLC_TEST_REQUIRE_ALL";
+
+/// Skips `test`, or a check in it, because this computer lacks `need`, such as a program or a user
+/// that file permissions bind. `fix` tells the reader how to get it.
+///
+/// Prints why on stderr, so the caller then returns. Panics instead when `CI` or [`REQUIRE_ALL`] is
+/// set: in CI, a skip would lose the test's coverage without notice.
+pub fn skip(test: &str, need: &str, fix: &str) {
+    assert!(
+        !required(REQUIRE_ALL),
+        "{test} needs {need}, and this CI run requires it ({REQUIRE_ALL}=1 or CI is set). {fix}"
+    );
+    eprintln!(
+        "Skipping {test}: it needs {need}. {fix} Set {REQUIRE_ALL}=1 to make this a failure."
+    );
+}
+
+/// Whether `program` starts on this computer. A program that starts and then fails counts.
+pub fn has_program(program: impl AsRef<std::ffi::OsStr>, probe: &[&str]) -> bool {
+    match Command::new(program).args(probe).output() {
+        Ok(_) => true,
+        Err(error) => error.kind() != ErrorKind::NotFound,
+    }
+}
+
+/// Whether a test that needs `program` must skip. Returns `true` after [`skip`] printed why.
+pub fn skip_without_program(test: &str, program: &str, probe: &[&str], fix: &str) -> bool {
+    if has_program(program, probe) {
+        return false;
+    }
+    skip(test, &format!("the program `{program}`"), fix);
+    true
 }
 
 /// Whether `ssh-keygen` can run on this computer.

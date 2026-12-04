@@ -382,10 +382,12 @@ fn terminal_output(mut command: std::process::Command) -> std::process::Output {
 #[cfg(unix)]
 #[test]
 fn explicit_json_is_json_on_a_terminal() {
-    use std::process::Command;
-
-    if Command::new("script").arg("--version").output().is_err() {
-        eprintln!("skipped: terminal check needs script installed");
+    if adlc_conformance::test_env::skip_without_program(
+        "terminal check",
+        "script",
+        &["--version"],
+        "Install script (util-linux).",
+    ) {
         return;
     }
     let repo = scratch_repo("cli-human-terminal-json");
@@ -420,10 +422,12 @@ fn explicit_json_is_json_on_a_terminal() {
 #[cfg(unix)]
 #[test]
 fn status_and_why_are_readable_on_a_terminal() {
-    use std::process::Command;
-
-    if Command::new("script").arg("--version").output().is_err() {
-        eprintln!("skipped: terminal check needs script installed");
+    if adlc_conformance::test_env::skip_without_program(
+        "terminal check",
+        "script",
+        &["--version"],
+        "Install script (util-linux).",
+    ) {
         return;
     }
     let repo = scratch_repo("cli-human-terminal");
@@ -965,8 +969,12 @@ esac
             input: &str,
         ) -> Option<Output> {
             use std::io::Write;
-            if Command::new("script").arg("--version").output().is_err() {
-                eprintln!("skipped: terminal check needs script installed");
+            if adlc_conformance::test_env::skip_without_program(
+                "terminal check",
+                "script",
+                &["--version"],
+                "Install script (util-linux).",
+            ) {
                 return None;
             }
             let mut command = Command::new("script");

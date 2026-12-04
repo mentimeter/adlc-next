@@ -78,7 +78,7 @@ fn judge_discovery_respects_the_provider_deadline() {
             Some(self.deadline)
         }
         fn lists(&self, _: &ModelId) -> Option<bool> {
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(Duration::from_secs(30));
             None
         }
         fn lists_with_deadline(&self, model: &ModelId, deadline: Instant) -> Option<bool> {
@@ -99,7 +99,7 @@ fn judge_discovery_respects_the_provider_deadline() {
             self.provider.send_with_deadline(request, deadline)
         }
     }
-    let stub = Stub::with_catalogue(vec![], Response::stall(Duration::from_secs(2)));
+    let stub = Stub::with_catalogue(vec![], Response::stall(Duration::from_secs(60)));
     let start = Instant::now();
     let provider = SlowDiscovery {
         provider: provider(&stub),
@@ -107,7 +107,12 @@ fn judge_discovery_respects_the_provider_deadline() {
     };
     let answer = ask(&provider, &support::config(), None);
     assert!(matches!(answer.reply, Err(ProviderError::Timeout { .. })));
-    assert!(start.elapsed() < Duration::from_secs(1));
+    // Discovery without the deadline waits 30 s or more. The bound leaves room for a loaded host.
+    assert!(
+        start.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        start.elapsed()
+    );
     assert!(stub.requests().is_empty());
 }
 

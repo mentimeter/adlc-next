@@ -181,7 +181,7 @@ fn slow_fallback_log_does_not_record_a_switch_without_calling() {
 
 #[test]
 fn fallback_deadline_bounds_catalogue_discovery() {
-    let stub = stub::Stub::with_catalogue(vec![], stub::Response::stall(Duration::from_secs(2)));
+    let stub = stub::Stub::with_catalogue(vec![], stub::Response::stall(Duration::from_secs(60)));
     let provider =
         GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
     let config = support::config();
@@ -202,7 +202,13 @@ fn fallback_deadline_bounds_catalogue_discovery() {
             deadline: Some(start + Duration::from_millis(200)),
         },
     );
-    assert!(start.elapsed() < Duration::from_secs(1));
+    // Discovery without the deadline waits for the 60 s stall or the 10 s catalogue limit. The
+    // bound leaves room for a loaded host.
+    assert!(
+        start.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        start.elapsed()
+    );
     assert!(matches!(answer.reply, Err(ProviderError::Timeout { .. })));
     assert!(stub.requests().is_empty());
 }

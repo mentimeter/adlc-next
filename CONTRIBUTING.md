@@ -82,6 +82,10 @@ The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `sig
   `ADLC_TEST_REQUIRE_SSH_KEYGEN=1`, `ADLC_TEST_REQUIRE_PERMISSIONS=1` and `ADLC_TEST_REQUIRE_GIT_FEATURES=1`, so
   there a skip is a failure. See
   [test_env.rs](crates/adlc-conformance/src/test_env.rs).
+- A test that needs another program, such as `node` or `script`, skips with `test_env::skip`. Do not write your
+  own `return`. The skip fails when `CI` or `ADLC_TEST_REQUIRE_ALL=1` is set.
+- A wall-clock assertion checks that an event happened, such as a kill or a cut-off stall. Make the bound
+  generous, well above the expected time, and well below the time of the failure it catches.
 
 ## A red main
 
