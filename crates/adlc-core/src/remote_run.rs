@@ -346,7 +346,7 @@ pub(crate) fn request(
     };
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let target = worktree(repo, &st)?;
-    let branch = st.branch.as_deref().unwrap_or("(detached)");
+    let branch = one_line(st.branch.as_deref().unwrap_or("(detached)"));
     if parsed.action != Action::Stop && target.is_none() {
         return Err(refused(
             "remote-worktree-missing",
@@ -362,14 +362,13 @@ pub(crate) fn request(
     let waiting = serde_json::to_value(st.waiting_for).expect("serializable waitingFor");
     let folder = target.as_ref().map_or_else(
         || "(no worktree has this branch)".to_string(),
-        |target| target.top.display().to_string(),
+        |target| one_line(&target.top.display().to_string()),
     );
-    // Agent-written text (reason, request, question, options, answer) stays on one
-    // line each, so it cannot draw a fake field. The reason comes first; the
-    // bound facts follow under a fixed header.
+    // Agent-written text (reason, request, question, options, answer, branch and worktree)
+    // stays on one line each, so it cannot draw a fake field. The bound facts come first
+    // under a fixed header; the agent's reason comes after them.
     let mut detail = format!(
-        "Reason: {}\n\n{BOUND}\nAction: {}\nRun: {}\nIssue: {}\nRepository: {}\nBranch: {branch}\nWorktree: {folder}\nStep: {step}\nWaiting for: {}\nRequest: {}\nHolder chat: {}\n",
-        one_line(reason),
+        "{BOUND}\nAction: {}\nRun: {}\nIssue: {}\nRepository: {}\nBranch: {branch}\nWorktree: {folder}\nStep: {step}\nWaiting for: {}\nRequest: {}\nHolder chat: {}\n\nReason: {}\n",
         parsed.action.as_str(),
         st.run,
         one_line(
@@ -381,6 +380,7 @@ pub(crate) fn request(
         waiting.as_str().unwrap_or("(unknown)"),
         one_line(&st.request),
         one_line(&st.session),
+        one_line(reason),
     );
     if let Some(question) = question {
         detail.push_str(&format!(

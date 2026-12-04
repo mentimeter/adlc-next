@@ -3349,6 +3349,8 @@ Steps 3 to 5 come after the signature. When one of them fails, the run is still 
 is the new `feedback-round` statement. At the next `next`, `done` or `status` for the run, the core completes the
 round:
 
+- It completes only a statement with the `person` actor. When the repository signs with git, the statement's commit
+  must also carry a signature header, as a signed approval must. Any other tip leaves the run finished.
 - It reads the round record from the statement's `feedback-round` evidence, under the run lock.
 - It keeps the steps that the failed reopen already queued, or queues them, and does steps 3 to 5.
 - The log event also has `recovered: true`, and `decision` when the round record holds `remote`.
@@ -6008,6 +6010,8 @@ A move never carries a plan approval to a different base:
 - A signed approval refuses the move (`rebase-approved`), as above.
 - The move removes open `approval-*` questions and the team-review skip. The core asks for approval again on the
   new base.
+- A remote `approve` decision signed before the last move does not bind (§7.2, "Remote decisions"). The owner read the
+  plan on the old base, so the core refuses it with `plan`. The owner signs a new approval.
 
 The record of a move:
 
@@ -6029,6 +6033,10 @@ To request confirmation, call `confirm` with `kind`, `params` and `reason`. It a
 setting change, team-review skip, change to frozen tests, run archive, blocked resume, review decision, commit with
 git hooks, core install, remote run action or feedback round. The request
 does not act.
+
+A confirmation page shows the facts that the core checked first. Text that an agent can write comes after them, each on
+one line, as for a remote run action: the branch, the request, the command, the frozen test paths, the note and the
+reason.
 
 For a pending `stop`, `archive` or `skip-team-review`, the agent can relay the owner's go-ahead in a second `confirm`
 call. Pass the same `kind` and the owner's words verbatim in a nonblank `reply`. Optionally pass `params.run` to select
@@ -6266,14 +6274,14 @@ worktree must belong to the same shared git folder and have the same branch.
 - `answer` and `retry` need the worktree. Without one, they refuse `remote-worktree-missing`.
 - `stop` does not need it. A leftover mutant follows "Mutation: restoring the source", as for a terminal stop.
 
-**The page** shows the reason first. Then, under the fixed header "What the click does", it shows the action, the run,
-the saved issue, the shared git folder, the branch, the worktree, the open step, `waitingFor`, the request, the holder
-chat, the question with its options, the answer as it will be recorded and the consequences. A stop says that it does
-not end an agent that is already running.
+**The page** starts under the fixed header "What the click does". It shows the action, the run, the saved issue, the
+shared git folder, the branch, the worktree, the open step, `waitingFor`, the request and the holder chat. The agent's
+reason follows them. Then come the question with its options, the answer as it will be recorded and the consequences.
+A stop says that it does not end an agent that is already running.
 
 - Text that an agent can write stays on one line. These are the reason, the issue, the request, the holder, the
-  question, its options and the answer. Line breaks, tabs, other control characters, zero-width characters and
-  bidirectional controls show as escapes such as `\n` or `\u{202E}`.
+  branch, the worktree, the question, its options and the answer. Line breaks, tabs, other control characters,
+  zero-width characters and bidirectional controls show as escapes such as `\n` or `\u{202E}`.
 - The page escapes HTML.
 
 | Action | Buttons |
@@ -7744,6 +7752,8 @@ origin.
 
 - It holds `approve` and `stop`: the exact commands of §7.1, "Act on a run from another machine", for this run and
   its branch. It also holds `branchPushed` and `text`.
+- The owner pastes the commands into a shell. So the field is absent when the branch name holds a character other than
+  a letter, a digit, `.`, `_`, `-` or `/`, or starts with `-`.
 - Before the packet is built, the core pushes the run branch to the plan commit, fast-forward only, as team review
   does (§9.3, "The run branch"). `branchPushed` says whether the push succeeded.
 - The instruction ends with `text`. It tells the agent to give the owner the commands word for word, to use them from
@@ -13346,6 +13356,8 @@ branch is the run's branch.
 - Earlier publications never push the branch. The exceptions are team review (§6) and the `approveElsewhere` packet
   field (§7.2). Each pushes the branch fast-forward only, to the plan commit.
 - Run state's published tips cover only `refs/adlc/…`.
+- `start` refuses with `publication-refused` for the owner on a branch named `adlc` or under `adlc/`, whatever
+  namespace origin accepts. Such a branch would be pushed into the branch mirror.
 - The core never forces the branch.
 - Origin's branch can exist without being contained in the certified commit. Then publication pushes nothing and names
   the conflict.

@@ -701,6 +701,19 @@ fn finish(
     Ok((picked, queued))
 }
 
+/// Whether `commit` is a person's statement with the signature that a signed approval needs:
+/// the `person` actor and, when the clone signs with git, a signature header. The chain check
+/// alone reads only the statements' shape, and a step can write a local ref.
+fn person_signed(top: &std::path::Path, commit: &str) -> bool {
+    if !adlc_evidence::actor(top, commit).is_ok_and(|actor| actor == "person") {
+        return false;
+    }
+    let git_signed = crate::signing::load(top)
+        .map(|settings| matches!(settings.signer, adlc_evidence::Signer::Git))
+        .unwrap_or(true);
+    !git_signed || adlc_evidence::signature_shaped(top, commit).unwrap_or(false)
+}
+
 /// Completes a reopen that stopped after its `feedback-round` statement was signed and
 /// before the run state was saved: the run is finished, but the tip of its chain is a
 /// `feedback-round` statement. The round comes back from that statement's round
@@ -710,7 +723,8 @@ pub(crate) fn recover(repo: &git::Repo, run: &str, table: &StepTable) -> Result<
         let entries = adlc_evidence::checked_chain(&repo.top, run).ok()?;
         let (commit, bytes) = entries.last()?;
         let statement = serde_json::from_slice::<Statement>(bytes).ok()?;
-        (statement.predicate.step == FEEDBACK_ROUND_STEP).then(|| (commit.clone(), statement))
+        (statement.predicate.step == FEEDBACK_ROUND_STEP && person_signed(&repo.top, commit))
+            .then(|| (commit.clone(), statement))
     };
     // Most finished runs end with a certificate: they take no lock here.
     if tip().is_none() {
@@ -890,6 +904,33 @@ pub(crate) fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_trusts_only_a_signed_person_round() {
+        let repo = crate::testutil::temp_repo("reopen-recover-person");
+        let top: &std::path::Path = &repo;
+        let commit = |message: &str| {
+            crate::git::git(top, &["commit", "-q", "--allow-empty", "-m", message]).unwrap();
+            crate::git::git(top, &["rev-parse", "HEAD"])
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        let run = commit("Round\n\nAdlc-Actor: run");
+        let person = commit("Round\n\nAdlc-Actor: person");
+        // Git signing is the default: a person round without a signature header is not trusted.
+        assert!(!person_signed(top, &run));
+        assert!(!person_signed(top, &person));
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            r#"{"signing":{"mode":"unsigned"}}"#,
+        )
+        .unwrap();
+        // An unsigned repository needs only the person actor.
+        assert!(!person_signed(top, &run));
+        assert!(person_signed(top, &person));
+    }
 
     fn state(holder: &str) -> RunState {
         serde_json::from_value(json!({

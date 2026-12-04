@@ -663,7 +663,9 @@ fn agent_text_cannot_draw_a_fake_answer_line() {
         .filter(|line| line.starts_with("Answer: "))
         .collect();
     assert_eq!(answers, ["Answer: Postgres"], "{html}");
+    // The bound facts come first; the agent's reason follows them.
     let reason = html.find("Reason: ").unwrap();
     let bound = html.find("What the click does").unwrap();
-    assert!(reason < bound, "{html}");
+    let branch = html.find("Branch: ").unwrap();
+    assert!(bound < branch && branch < reason, "{html}");
 }
