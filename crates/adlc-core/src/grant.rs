@@ -134,6 +134,7 @@ fn check(
             repository: repository.as_deref(),
             request: &st.request,
             at,
+            terminal: false,
         },
     )
 }
@@ -189,7 +190,7 @@ fn keep(repo: &Repo, st: &RunState, record: &RunGrant, source: &str) -> Result<(
 
 /// Checks a terminal grant: its commit holds the grant file and is a person's, the
 /// commit carries a signature header unless the repository is unsigned, and the grant
-/// binds to the run at `at`. The host checks the signature itself at the gate.
+/// binds to the run at `at` and lasts no longer than a terminal grant may. The host checks the signature itself at the gate.
 fn check_terminal(
     repo: &Repo,
     st: &RunState,
@@ -216,6 +217,7 @@ fn check_terminal(
             repository: repository.as_deref(),
             request: &st.request,
             at,
+            terminal: true,
         })
         .map_err(|(_, reason)| reason)?;
     Ok(parsed)
@@ -285,25 +287,37 @@ pub(crate) fn standing_line(top: &Path) -> Option<String> {
         .map_or("no personal level".to_string(), |level| {
             format!("personal level {}", level.as_str())
         });
-    Some(
-        if grant.expires.as_str() <= adlc_evidence::timestamp().as_str() {
-            format!(
-                "standing-grant: warning: {id} expired at {}; runs ignore it. Fix: run adlc-next grant --standing in a terminal for a new one",
-                grant.expires
-            )
-        } else {
-            format!(
-                "standing-grant: ok ({id} for {}, scope {}, {level}, until {})",
-                grant.repository,
-                grant.scope.join(", "),
-                grant.expires
-            )
-        },
-    )
+    let now = adlc_evidence::timestamp();
+    Some(if grant.expires.as_str() <= now.as_str() {
+        format!(
+            "standing-grant: warning: {id} expired at {}; runs ignore it. Fix: run adlc-next grant --standing in a terminal for a new one",
+            grant.expires
+        )
+    } else if grant
+        .issued
+        .as_deref()
+        .is_some_and(|issued| now.as_str() < issued)
+    {
+        format!(
+            "standing-grant: warning: {id} holds only from {}; runs ignore it until then. Fix: check the clock of this machine, then run adlc-next grant --standing in a terminal for a new one",
+            grant.issued.as_deref().unwrap_or_default()
+        )
+    } else if grant.terminal_length(&now).is_err() {
+        format!(
+            "standing-grant: warning: {id} lasts more than {MAX_DAYS} days; runs ignore it. Fix: run adlc-next grant --standing in a terminal for a new one"
+        )
+    } else {
+        format!(
+            "standing-grant: ok ({id} for {}, scope {}, {level}, until {})",
+            grant.repository,
+            grant.scope.join(", "),
+            grant.expires
+        )
+    })
 }
 
 /// The most days that a terminal grant may last.
-pub const MAX_DAYS: u64 = 30;
+pub const MAX_DAYS: u64 = grants::TERMINAL_MAX_SECONDS / 86400;
 
 /// Reads `--expires`: a number of hours (`8h`) or days (`3d`), at most 30 days.
 fn expiry(text: &str, now: u64) -> Result<String, Refusal> {
@@ -321,7 +335,7 @@ fn expiry(text: &str, now: u64) -> Result<String, Refusal> {
         "d" => count.checked_mul(86400),
         _ => None,
     }
-    .filter(|seconds| *seconds <= MAX_DAYS * 86400)
+    .filter(|seconds| *seconds <= grants::TERMINAL_MAX_SECONDS)
     .ok_or_else(invalid)?;
     Ok(adlc_evidence::timestamp_at(now + seconds))
 }
@@ -366,6 +380,7 @@ pub fn create(
         "schema": grants::GRANT_SCHEMA,
         "repository": repository,
         "scope": scope(scope_text),
+        "issued": adlc_evidence::timestamp_at(now),
         "expires": expiry(expires, now)?,
     });
     let level = if standing {

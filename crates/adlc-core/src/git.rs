@@ -66,6 +66,23 @@ pub fn discover(cwd: &Path) -> Result<Repo, Refusal> {
     })
 }
 
+/// Whether `cwd` is outside every git checkout: no folder from it upward has a `.git`
+/// entry of any kind, and neither `GIT_DIR` nor `GIT_COMMON_DIR` is set. Any doubt, such
+/// as a folder that does not resolve or an unreadable entry, answers `false`.
+pub(crate) fn outside_any_checkout(cwd: &Path) -> bool {
+    if std::env::var_os("GIT_DIR").is_some() || std::env::var_os("GIT_COMMON_DIR").is_some() {
+        return false;
+    }
+    let Ok(here) = cwd.canonicalize() else {
+        return false;
+    };
+    here.ancestors()
+        .all(|dir| match dir.join(".git").symlink_metadata() {
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            Ok(_) => false,
+        })
+}
+
 /// Run trusted git at `top`. `GIT_WORK_TREE` names the top, so clone config cannot
 /// redirect the working tree.
 fn trusted(top: &Path, cwd: &Path, args: &[&str]) -> Result<String, Refusal> {
@@ -131,6 +148,35 @@ pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, Refusal> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// An object or ref read through the trusted git lookup, as `discover` uses. The caller's
+/// environment, global config and replace objects do not apply. Use it for every read that
+/// a guard or gate decision depends on. It cannot read working-tree content.
+pub(crate) fn git_read(top: &Path, args: &[&str]) -> Result<String, Refusal> {
+    let out = git_read_raw(top, args)?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        return Err(no_repo(top, why.trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Like `git_read`, with the raw output and exit status.
+pub(crate) fn git_read_raw(top: &Path, args: &[&str]) -> Result<Output, Refusal> {
+    let mut command = adlc_evidence::git_read_command(top).map_err(|e| {
+        Refusal::new(
+            "no-repo",
+            format!("{} has no trusted git: {}", top.display(), e.message),
+            e.next,
+        )
+    })?;
+    command
+        .env("GIT_WORK_TREE", top)
+        .args(args)
+        .stdin(Stdio::null());
+    adlc_evidence::git_output(&mut command, &[])
+        .map_err(|e| no_repo(top, &format!("cannot run git: {e}")))
+}
+
 /// Like `git`, retain the caller's git environment, with stdin and raw exit status.
 pub(crate) fn git_input(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output, Refusal> {
     if adlc_evidence::git_deadline().is_some() {
@@ -173,6 +219,104 @@ fn no_repo(cwd: &Path, why: &str) -> Refusal {
 mod tests {
     use super::*;
     use crate::testutil::{temp_dir, temp_repo};
+
+    const READ_CHILD: &str = "ADLC_TEST_GIT_READ_CHILD";
+
+    /// Runs in a child process that a caller started with a hostile git environment.
+    /// Without the child variable it does nothing.
+    #[test]
+    fn git_read_child() {
+        let Some(top) = std::env::var_os(READ_CHILD) else {
+            return;
+        };
+        let top = PathBuf::from(top);
+        let expected = std::env::var("ADLC_TEST_GIT_READ_HEAD").unwrap();
+        assert!(
+            git(&top, &["cat-file", "blob", "HEAD:tests/fee.test.ts"]).is_err(),
+            "the hostile environment must break plain git"
+        );
+        let head = git_read(&top, &["rev-parse", "--verify", "HEAD^{commit}"]).unwrap();
+        assert_eq!(head.trim(), expected);
+        let listing = git_read(&top, &["ls-tree", "-r", "-z", "--name-only", "HEAD"]).unwrap();
+        assert!(
+            listing.split('\0').any(|path| path == "tests/fee.test.ts"),
+            "{listing}"
+        );
+        let raw = git_read_raw(&top, &["cat-file", "blob", "HEAD:tests/fee.test.ts"]).unwrap();
+        assert!(raw.status.success(), "{raw:?}");
+        assert_eq!(raw.stdout, b"it('charges a fee')\n");
+    }
+
+    #[test]
+    fn git_read_ignores_the_callers_git_environment() {
+        let repo = temp_repo("git-read-env");
+        std::fs::create_dir_all(repo.join("tests")).unwrap();
+        std::fs::write(repo.join("tests/fee.test.ts"), "it('charges a fee')\n").unwrap();
+        for args in [&["add", "."][..], &["commit", "--quiet", "-m", "base"][..]] {
+            let status = adlc_conformance::test_env::git()
+                .args(args)
+                .current_dir(&*repo)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let head = git_read(&repo, &["rev-parse", "HEAD"]).unwrap();
+        let empty = temp_dir("git-read-env-objects");
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "git::tests::git_read_child", "--nocapture"])
+            .env(READ_CHILD, &*repo)
+            .env("ADLC_TEST_GIT_READ_HEAD", head.trim())
+            // A caller's environment that points git at other objects and another index.
+            .env("GIT_OBJECT_DIRECTORY", &*empty)
+            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", "")
+            .env("GIT_INDEX_FILE", empty.join("index"))
+            .env("GIT_NAMESPACE", "elsewhere")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(text.contains("1 passed"), "{text}");
+    }
+
+    #[test]
+    fn only_a_folder_with_no_git_entry_above_is_outside_every_checkout() {
+        let repo = temp_repo("git-outside-repo");
+        let sub = repo.join("a");
+        std::fs::create_dir_all(&sub).unwrap();
+        assert!(!outside_any_checkout(&repo));
+        assert!(!outside_any_checkout(&sub));
+        assert!(!outside_any_checkout(&repo.join("missing")));
+
+        let plain = temp_dir("git-outside-plain");
+        if plain
+            .canonicalize()
+            .unwrap()
+            .ancestors()
+            .any(|dir| dir.join(".git").symlink_metadata().is_ok())
+        {
+            // The temp folder itself is inside a checkout; nothing to check.
+            return;
+        }
+        if std::env::var_os("GIT_DIR").is_none() && std::env::var_os("GIT_COMMON_DIR").is_none() {
+            assert!(outside_any_checkout(&plain));
+        }
+        // A `.git` file that names nothing still counts: discovery cannot prove there is no run.
+        let odd = plain.join("odd");
+        std::fs::create_dir_all(&odd).unwrap();
+        std::fs::write(odd.join(".git"), "gitdir: nowhere\n").unwrap();
+        assert!(!outside_any_checkout(&odd));
+        #[cfg(unix)]
+        {
+            let dangling = plain.join("dangling");
+            std::fs::create_dir_all(&dangling).unwrap();
+            std::os::unix::fs::symlink(plain.join("no-such-git"), dangling.join(".git")).unwrap();
+            assert!(!outside_any_checkout(&dangling));
+        }
+    }
 
     #[test]
     fn discover_finds_top_common_dir_and_branch() {

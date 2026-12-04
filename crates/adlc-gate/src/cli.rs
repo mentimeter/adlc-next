@@ -46,6 +46,9 @@ impl Comments for Client {
     fn pull_request(&self, pr: u64) -> Result<crate::bots::PullRequest, Error> {
         GitHubComments(self.github()?).pull_request(pr)
     }
+    fn created(&self, pr: u64) -> Result<String, Error> {
+        GitHubComments(self.github()?).created(pr)
+    }
 }
 pub fn run(args: &[String]) -> Result<i32, String> {
     let mut base = None;

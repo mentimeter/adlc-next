@@ -19,23 +19,94 @@ pub enum Modules {
     Parsed {
         spans: Vec<Range<usize>>,
         outside: Vec<Vec<u8>>,
+        /// For each span, the lines that name what encloses it. See [`Modules::digest`].
+        around: Vec<Vec<u8>>,
+        /// The assertion names that the file defines or imports outside the spans, sorted.
+        shadows: Vec<String>,
     },
     /// The file cannot be parsed. The reason names why.
     Unparsed(String),
 }
 
 impl Modules {
-    /// The digest of the module texts that the core freezes. See [`digest`].
+    /// The digest that the core freezes: the module texts, what encloses each module, and the
+    /// assertion names that the file defines or imports outside the modules.
+    ///
+    /// The input is the input of [`digest`], with two additions. After the bytes of a module
+    /// that has lines around it come `around `, the byte length of those lines in decimal, a
+    /// `:` and the lines. After the last module of a file that shadows an assertion name come
+    /// `shadows `, the byte length of the names in decimal, a `:` and the names, each with a
+    /// newline. A file without such lines and names has the digest of [`digest`].
     pub fn digest(&self, bytes: &[u8]) -> Option<String> {
-        match self {
-            Modules::Parsed { spans, .. } => Some(digest(bytes, spans)),
-            Modules::Unparsed(_) => None,
+        let Modules::Parsed {
+            spans,
+            around,
+            shadows,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let mut hash = Sha256::new();
+        for (index, span) in spans.iter().enumerate() {
+            hash.update(format!("{}:", span.len()).as_bytes());
+            hash.update(&bytes[span.clone()]);
+            if let Some(lines) = around.get(index).filter(|lines| !lines.is_empty()) {
+                hash.update(format!("around {}:", lines.len()).as_bytes());
+                hash.update(lines);
+            }
         }
+        if !spans.is_empty() && !shadows.is_empty() {
+            let names: String = shadows.iter().map(|name| format!("{name}\n")).collect();
+            hash.update(format!("shadows {}:", names.len()).as_bytes());
+            hash.update(names.as_bytes());
+        }
+        Some(adlc_evidence::lower_hex(&hash.finalize()))
+    }
+
+    /// What the digest covers besides the module texts, for a refusal: one sentence for each
+    /// module that an item encloses and one for the shadowed assertion names. Empty when the
+    /// digest covers only the module texts.
+    pub fn outside_note(&self) -> String {
+        let Modules::Parsed {
+            spans,
+            around,
+            shadows,
+            ..
+        } = self
+        else {
+            return String::new();
+        };
+        let mut note = String::new();
+        for lines in around.iter().filter(|lines| !lines.is_empty()) {
+            let lines = String::from_utf8_lossy(lines);
+            let enclosing: Vec<&str> = lines.lines().collect();
+            note.push_str(&format!(
+                " A test module is inside these items or under these attributes: {}.",
+                enclosing
+                    .iter()
+                    .map(|line| format!("`{}`", line.trim()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if !spans.is_empty() && !shadows.is_empty() {
+            note.push_str(&format!(
+                " The file defines or imports these assertion names outside its test modules: {}.",
+                shadows
+                    .iter()
+                    .map(|name| format!("`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        note
     }
 }
 
 /// The SHA-256 of each module's bytes, in file order. Each module adds its byte length in
 /// decimal, a `:` and then its bytes. A file without a module has the digest of no bytes.
+/// [`Modules::digest`] adds what is around the modules.
 pub fn digest(bytes: &[u8], spans: &[Range<usize>]) -> String {
     let mut hash = Sha256::new();
     for span in spans {
@@ -68,10 +139,14 @@ pub fn change(path: &str, before: Option<&[u8]>, after: Option<&[u8]>) -> Option
     let read = |bytes: Option<&[u8]>| match bytes {
         None => Ok((0, digest(&[], &[]), Vec::new())),
         Some(bytes) => match find(path, bytes) {
-            Some(Modules::Parsed { spans, outside }) => {
-                Ok((spans.len(), digest(bytes, &spans), outside))
-            }
             Some(Modules::Unparsed(reason)) => Err(reason),
+            Some(modules) => {
+                let digest = modules.digest(bytes).unwrap_or_default();
+                let Modules::Parsed { spans, outside, .. } = modules else {
+                    unreachable!("an unparsed file returned above");
+                };
+                Ok((spans.len(), digest, outside))
+            }
             None => Ok((0, digest(&[], &[]), Vec::new())),
         },
     };
@@ -148,37 +223,85 @@ fn find_with(pack: &Pack, rule: &TestModules, path: &str, bytes: &[u8]) -> Modul
             return Modules::Unparsed("the file has a syntax error".into());
         }
         let mut spans = Vec::new();
-        collect(root, rule, bytes, &mut spans);
+        let mut around = Vec::new();
+        collect(root, rule, bytes, &mut spans, &mut Vec::new(), &mut around);
         let mut outside = Vec::new();
         leaves(root, &spans, bytes, &mut outside);
-        Modules::Parsed { spans, outside }
+        let mut shadows = Vec::new();
+        shadowed(root, rule, &spans, bytes, &mut shadows);
+        shadows.sort();
+        shadows.dedup();
+        Modules::Parsed {
+            spans,
+            outside,
+            around,
+            shadows,
+        }
     })
+}
+
+/// The bytes of `node` without ASCII whitespace.
+fn squeezed(node: Node<'_>, bytes: &[u8]) -> Vec<u8> {
+    bytes[node.byte_range()]
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect()
+}
+
+/// The attribute nodes right before `children[index]`, with comments between them, nearest
+/// first.
+fn attributes_before<'a>(children: &[Node<'a>], index: usize, rule: &TestModules) -> Vec<Node<'a>> {
+    children[..index]
+        .iter()
+        .rev()
+        .filter(|before| !before.is_extra())
+        .take_while(|before| before.kind() == rule.attribute_item)
+        .copied()
+        .collect()
 }
 
 /// Collect the span of each item that a test attribute marks. A module inside a test module is
 /// part of the outer span.
-fn collect(node: Node<'_>, rule: &TestModules, bytes: &[u8], spans: &mut Vec<Range<usize>>) {
+///
+/// `chain` holds the lines of the nodes that enclose `node`, outermost first. `around` gets the
+/// joined lines for each span. A node adds these lines, each with a newline:
+/// - for a node below the root, its kind, a space and the text of its `name` field, if any;
+/// - for a node below the root, each attribute right before it, without whitespace;
+/// - each condition attribute that is a child of it, without whitespace.
+fn collect(
+    node: Node<'_>,
+    rule: &TestModules,
+    bytes: &[u8],
+    spans: &mut Vec<Range<usize>>,
+    chain: &mut Vec<Vec<u8>>,
+    around: &mut Vec<Vec<u8>>,
+) {
     let mut cursor = node.walk();
     let children: Vec<_> = node.children(&mut cursor).collect();
+    // The condition attributes inside this node apply to everything in it.
+    let mut inner = Vec::new();
+    for child in &children {
+        if Some(child.kind()) == rule.inner_attribute_item.as_deref() {
+            let text = squeezed(*child, bytes);
+            if rule
+                .condition_attributes
+                .iter()
+                .any(|prefix| text.starts_with(prefix.as_bytes()))
+            {
+                inner.extend(text);
+                inner.push(b'\n');
+            }
+        }
+    }
+    chain.push(inner);
     for (index, child) in children.iter().enumerate() {
+        let attributes = attributes_before(&children, index, rule);
         if child.kind() == rule.item && child.child_by_field_name("body").is_some() {
-            // The attributes right before the item, with comments between them.
-            let mut start = None;
             let mut marked = false;
             let mut excluded = false;
-            for before in children[..index].iter().rev() {
-                if before.is_extra() {
-                    continue;
-                }
-                if before.kind() != rule.attribute_item {
-                    break;
-                }
-                start = Some(before.start_byte());
-                let text: Vec<u8> = bytes[before.byte_range()]
-                    .iter()
-                    .copied()
-                    .filter(|b| !b.is_ascii_whitespace())
-                    .collect();
+            for before in &attributes {
+                let text = squeezed(*before, bytes);
                 marked |= text == rule.attribute.as_bytes();
                 excluded |= rule
                     .exclude_attributes
@@ -187,13 +310,79 @@ fn collect(node: Node<'_>, rule: &TestModules, bytes: &[u8], spans: &mut Vec<Ran
             }
             if marked
                 && !excluded
-                && let Some(start) = start
+                && let Some(first) = attributes.last()
             {
-                spans.push(start..child.end_byte());
+                spans.push(first.start_byte()..child.end_byte());
+                around.push(chain.concat());
                 continue;
             }
         }
-        collect(*child, rule, bytes, spans);
+        if child.child_count() == 0 {
+            continue;
+        }
+        let mut lines = child.kind().as_bytes().to_vec();
+        lines.push(b' ');
+        if let Some(name) = child.child_by_field_name("name") {
+            lines.extend(&bytes[name.byte_range()]);
+        }
+        lines.push(b'\n');
+        for before in attributes.iter().rev() {
+            lines.extend(squeezed(*before, bytes));
+            lines.push(b'\n');
+        }
+        chain.push(lines);
+        collect(*child, rule, bytes, spans, chain, around);
+        chain.pop();
+    }
+    chain.pop();
+}
+
+/// Collect each assertion name that the file defines or imports outside the spans.
+///
+/// A definition is a node of a `definitionItems` kind whose `name` field is an assertion name.
+/// An import is a node of the `importItem` kind. It binds each token that is an assertion name
+/// and that the path separator does not follow.
+fn shadowed(
+    node: Node<'_>,
+    rule: &TestModules,
+    spans: &[Range<usize>],
+    bytes: &[u8],
+    names: &mut Vec<String>,
+) {
+    let range = node.byte_range();
+    if spans
+        .iter()
+        .any(|span| span.start <= range.start && range.end <= span.end)
+    {
+        return;
+    }
+    let assertion = |text: &[u8]| {
+        rule.assertion_names
+            .iter()
+            .find(|name| name.as_bytes() == text)
+    };
+    if rule.definition_items.iter().any(|kind| kind == node.kind())
+        && let Some(name) = node.child_by_field_name("name")
+        && let Some(name) = assertion(&bytes[name.byte_range()])
+    {
+        names.push(name.clone());
+    }
+    if Some(node.kind()) == rule.import_item.as_deref() {
+        let mut tokens = Vec::new();
+        leaves(node, &[], bytes, &mut tokens);
+        for (index, token) in tokens.iter().enumerate() {
+            let separated = tokens.get(index + 1).is_some_and(|next| {
+                Some(next.as_slice()) == rule.path_separator.as_deref().map(str::as_bytes)
+            });
+            if !separated && let Some(name) = assertion(token) {
+                names.push(name.clone());
+            }
+        }
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        shadowed(child, rule, spans, bytes, names);
     }
 }
 
