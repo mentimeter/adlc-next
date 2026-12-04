@@ -1966,6 +1966,155 @@ fn a_fail_fast_cargo_run_gets_no_rerun() {
     assert!(!s.state.join(steps::FLAKY_FILE).exists());
 }
 
+/// A fake fail-fast `cargo` whose first run fails in library unit tests `names` of package
+/// `shipping`. `alone` is what the rerun of those tests alone does, and `again` what a later
+/// run of the whole command does.
+#[cfg(unix)]
+fn unit_flaky_scenario(label: &str, names: &[&str], alone: &str, again: &str) -> Scenario {
+    let s = flaky_scenario(label, "./cargo test", "passing", "exit 0");
+    let marker = s.state.join("cargo-ran");
+    let mut lines = vec![
+        "running 2 tests".to_string(),
+        String::new(),
+        "failures:".into(),
+    ];
+    for name in names {
+        lines.push(String::new());
+        lines.push(format!("---- {name} stdout ----"));
+        lines.push("    synthetic load failure".into());
+    }
+    lines.push(String::new());
+    lines.push("failures:".into());
+    lines.extend(names.iter().map(|name| format!("    {name}")));
+    lines.push(String::new());
+    lines.push(format!(
+        "test result: FAILED. 0 passed; {} failed",
+        names.len()
+    ));
+    lines.push(String::new());
+    lines.push("error: test failed, to rerun pass `-p shipping --lib`".into());
+    let quoted: Vec<String> = lines.iter().map(|line| format!("'{line}'")).collect();
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in\n  *'-- --exact'*) {alone} ;;\nesac\nif [ -f '{marker}' ]; then {again}; fi\ntouch '{marker}'\nprintf '%s\\n' {}\nexit 101\n",
+            quoted.join(" "),
+            marker = marker.display(),
+        ),
+        0o755,
+    );
+    s
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_unit_test_outside_the_change_that_passes_alone_is_a_flaky_pass_by_name() {
+    let s = unit_flaky_scenario(
+        "unit-flaky-pass",
+        &["lock::tests::free"],
+        "echo 'test result: ok. 1 passed'; exit 0",
+        "echo 'test result: ok. 2 passed'; exit 0",
+    );
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let output = s.state.join("output/build");
+    for log in ["test.log", "test-rerun.log", "test-full.log"] {
+        assert!(output.join(log).exists(), "{log}");
+    }
+    let record: adlc_evidence::FlakyEvidence =
+        serde_json::from_slice(&std::fs::read(s.state.join(steps::FLAKY_FILE)).unwrap()).unwrap();
+    assert_eq!(record.shape_problem(), None);
+    let [rerun] = record.reruns.as_slice() else {
+        panic!("one flaky command: {record:?}");
+    };
+    assert_eq!(rerun.command, "./cargo test");
+    assert_eq!(rerun.failed, ["lock::tests::free"]);
+    assert_eq!(
+        rerun.rerun,
+        "./cargo test -p shipping --lib -- --exact lock::tests::free && ./cargo test"
+    );
+    assert_eq!(rerun.exit, 101);
+    assert!(rerun.first_log.contains("lock::tests::free"), "{rerun:?}");
+    assert!(rerun.rerun_log.contains("2 passed"), "{rerun:?}");
+    assert!(!s.state.join(adlc_packs::test_failure::FILE).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_unit_test_outside_the_change_that_fails_alone_too_is_named_and_recorded() {
+    let s = unit_flaky_scenario(
+        "unit-flaky-real",
+        &["lock::tests::free"],
+        "echo 'test result: FAILED. 0 passed; 1 failed'; exit 101",
+        "exit 0",
+    );
+    let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+        panic!("expected a refusal");
+    };
+    for part in [
+        "(`./cargo test -p shipping --lib -- --exact lock::tests::free`), failed too, so this is a real failure",
+        "The failed tests `lock::tests::free` are tests that this run did not freeze or change.",
+    ] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+    assert!(
+        next.contains("can still fail because of the change"),
+        "{next}"
+    );
+    assert!(!s.state.join("output/build/test-full.log").exists());
+    assert!(!s.state.join(steps::FLAKY_FILE).exists());
+    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+    let record = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
+    assert_eq!(record.tests.untouched, ["lock::tests::free"]);
+    assert!(record.only_untouched() && !record.any_frozen());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fail_fast_flake_needs_the_whole_command_to_pass_once_more() {
+    // The failed tests pass alone, but the whole command fails again: a real failure.
+    let s = unit_flaky_scenario(
+        "unit-flaky-whole",
+        &["lock::tests::free"],
+        "echo 'test result: ok. 1 passed'; exit 0",
+        "echo 'test result: FAILED. 0 passed; 1 failed'; exit 101",
+    );
+    let message = refusal(steps::build(&s.ctx()), "failed with exit code 101");
+    assert!(
+        message.contains(
+            "but the whole test command failed when it ran once more, so this is a real failure"
+        ),
+        "{message}"
+    );
+    assert!(s.state.join("output/build/test-full.log").exists());
+    assert!(!s.state.join(steps::FLAKY_FILE).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_unit_test_that_the_run_froze_or_changed_is_never_rerun() {
+    // tests/new.rs, frozen at test-first, defines `missing`; the change defines `mine`.
+    let s = unit_flaky_scenario(
+        "unit-flaky-frozen",
+        &["new_mod::tests::missing", "flaky::tests::mine"],
+        "exit 0",
+        "exit 0",
+    );
+    std::fs::write(
+        s.top.join("src/flaky.rs"),
+        "// Synthetic change.\n#[test]\nfn mine() {}\n",
+    )
+    .unwrap();
+    let message = refusal(steps::build(&s.ctx()), "failed with exit code 101");
+    assert!(!message.contains("real failure"), "{message}");
+    assert!(!message.contains("did not freeze or change"), "{message}");
+    assert!(!s.state.join("output/build/test-rerun.log").exists());
+    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+    let record = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
+    assert_eq!(record.tests.frozen, ["new_mod::tests::missing"]);
+    assert_eq!(record.tests.changed, ["flaky::tests::mine"]);
+    assert!(record.any_frozen() && !record.only_untouched());
+}
+
 /// Notices in the vectors are prefixes: the loader's own message follows them.
 #[test]
 fn team_lint_vectors_pass() {

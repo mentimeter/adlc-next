@@ -2074,14 +2074,21 @@ The builder must not edit a frozen test. When it finds one that is wrong, it rep
   re-freeze ("Re-freezing at build"), then reply `retry`. It does not name how the harness offers the re-freeze. In a
   run with `base-proof`, it tells the owner to reply `stop`.
 - The report unlocks nothing. The frozen tests change only after the owner confirms a re-freeze.
-- When the last `build` check at HEAD failed only in tests that the run did not freeze or change, the question is the
-  one of "A test outside the change fails" instead.
+- The question is asked only when a frozen test failed. The core reads the record of "A test outside the change
+  fails". When that record names the tree at HEAD and no failed frozen test, the core asks no frozen-test question:
+  - When every failed test is one that the run did not freeze or change, the question is the one of "A test outside
+    the change fails" instead.
+  - Otherwise tests that the change adds or edits failed. `done` refuses `not-ready`, names those tests, asks nothing
+    and spends no try. The builder fixes them.
+- With no record of the tree at HEAD, such as on the first try, the core cannot tell which tests failed. It asks the
+  frozen-test question.
 
 At another step, or in a request that also has `question`, `text` is no report: `done` ignores it, as before. An empty
 or longer report at `build` refuses `bad-request`. A report while a re-freeze is unlocked refuses `refreeze-unlocked`:
 the builder finishes that change first.
 
-The pinning test is `frozen_test_wrong_report_asks_the_owner_on_the_first_try` in
+The pinning tests are `frozen_test_wrong_report_asks_the_owner_on_the_first_try` and
+`report_asks_the_frozen_test_question_only_when_a_frozen_test_failed` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
 
 #### A test outside the change fails
@@ -2091,28 +2098,40 @@ fail on the base branch or on this machine. The owner decides which, and no chec
 
 The core records which test targets failed. The record is `build-test-failure.json` in the run folder:
 
-- A failed test command at `build` writes it when the language pack names the failed integration test targets. The
-  Cargo pack reads the complete `--no-fail-fast` list (§11.1, "Rerun of failed test files"), or the one target in the
-  last line of a fail-fast run, `` error: test failed, to rerun pass `<target>` ``.
+- A failed test command at `build` writes it when the language pack names the failed integration test targets or the
+  failed tests. The Cargo pack reads the complete `--no-fail-fast` list (§11.1, "Rerun of failed test files"), or the
+  one target in the last line of a fail-fast run, `` error: test failed, to rerun pass `<target>` ``. It names failed
+  tests as §11.1, "Rerun of failed tests by name" says.
 - It holds the checked tree and three target lists: `frozen` (tests that `test-first` or `base-proof` froze), `changed`
   (test files that the run's change adds or edits) and `untouched` (all others).
+- It also holds `tests`, the failed tests by name, in the same three lists, when the pack names them (§11.1, "Rerun of
+  failed tests by name"). An integration test has the kind of its target. A unit test in a library or binary target
+  is `frozen` when a frozen Rust file defines a function of its name, and `changed` when a changed Rust file does. A
+  record without `tests` names no test. A name that is not letters, digits, `_` and `::` voids the record.
 - A frozen or changed Rust file under a `tests/` folder that is no test target of its own, such as a shared helper
   module, can be used by any target. The core then calls no failed target untouched.
 - Each `build` check removes the old record before its commands run and again after them, so a file that a command
   wrote never counts. A record with a target name that is not letters, digits, `_` and `-` counts as no record.
 - The record names failures only. It makes no check pass, and the gate does not read it.
 
-When a failed target is untouched, the refusal names those targets and says that the run did not freeze or change them.
-The next action tells the builder to check first that the change does not cause the failure. If it does not, the
-builder must not change or skip that test: it reports the test with the report of "A frozen test is wrong".
+When a failed target or a failed unit test is untouched, the refusal names those targets and tests and says that the
+run did not freeze or change them. The next action tells the builder to check first that the change does not cause the
+failure. If it does not, the builder must not change or skip that test: it reports the test with the report of "A
+frozen test is wrong".
 
 When the builder reports, the core reads the record. It uses this section's question only when the record names the
-tree at HEAD and every failed target is untouched. Otherwise it asks the frozen-test question of "A frozen test is
-wrong". This section's question `handover-build`:
+tree at HEAD and every failed target and test is untouched. In other cases, "A frozen test is wrong" says what the core
+does. This section's question `handover-build`:
 
-- names the untouched targets, says that the run did not freeze or change them, and shows the report;
+- names the untouched targets and tests, says that the run did not freeze or change them and that they are outside the
+  change and not frozen, and shows the report;
 - says whether the base test run of the run base failed in the same targets ("The base test run"), or that no base
   test run is recorded;
+- for failed unit tests only, says that a passed base test run did not fail in them, and that a failed one cannot
+  tell, because its record names only integration test targets;
+- recommends `retry`, with the reason that load or setup on this machine can cause such a failure and that a retry
+  skips no check. The core asks only after such tests failed again on their rerun alone, when the pack could name
+  them ("`build`: a failed test command");
 - does not say that a frozen test is wrong, and does not offer a re-freeze;
 - says that no answer skips a check: `build` passes only when its test command and every done-when check pass;
 - tells the owner to fix the test on the base branch in a separate pull request, or to fix the machine or its setup
@@ -2123,9 +2142,12 @@ wrong". This section's question `handover-build`:
 The owner's own words are the answer's `reply` (§7.2, "The decision record"). A `retry` with a `reply` keeps its own
 entry, so a later answer does not fold the reason away.
 
-The pinning tests are `report_of_a_failed_test_outside_the_change_asks_the_owner_with_fitting_words` and
-`report_keeps_the_frozen_test_question_unless_only_untouched_tests_failed_at_head` in
-[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs), and
+The pinning tests are `report_of_a_failed_test_outside_the_change_asks_the_owner_with_fitting_words`,
+`report_keeps_the_frozen_test_question_unless_only_untouched_tests_failed_at_head` and
+`report_asks_the_frozen_test_question_only_when_a_frozen_test_failed` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs),
+`a_failed_unit_test_outside_the_change_that_fails_alone_too_is_named_and_recorded`,
+`a_failed_unit_test_that_the_run_froze_or_changed_is_never_rerun` and
 `a_failed_test_outside_the_change_is_named_and_recorded`,
 `a_changed_shared_test_module_names_no_test_outside_the_change` and
 `a_failed_frozen_test_is_recorded_as_frozen_and_a_pass_clears_the_record` in
@@ -2169,12 +2191,20 @@ The core reruns a failed test command only when all of these hold:
 
 - The command exited with a nonzero exit code. A command that the core stopped at its time limit, or that ended by a
   signal, gets no rerun. The tests after the stop never ran.
-- The language pack can select the failed test files from the command's output (§11.1, "Rerun of failed test files").
+- The language pack can select the failed test files from the command's output (§11.1, "Rerun of failed test files"),
+  or it can name every failed test (§11.1, "Rerun of failed tests by name").
 - No failed test file is a test that `test-first` or `base-proof` froze, and none is a test file that the run's
-  change adds or edits. A failure of the run's own tests is always a real failure.
+  change adds or edits. When the pack names failed tests, none is such a test by the kinds of "A test outside the
+  change fails". A failure of the run's own tests is always a real failure.
 
-The rerun runs the pack's rerun command under the same step budget. Its log is `output/build/<id>-rerun.log`, such as
+The pack selects the failed test files when it can. Otherwise it reruns the failed tests alone, by name. The rerun runs
+the pack's rerun command under the same step budget. Its log is `output/build/<id>-rerun.log`, such as
 `output/build/test-rerun.log`.
+
+A command that stops at its first failed target never ran the targets after it. So when the failed tests of such a
+command pass alone, the core runs the whole test command once more. Its log is `output/build/<id>-full.log`. It must
+pass too, or the failure is real. A pass proves the frozen tests again: the core removes the first run's results file
+before it starts.
 
 | Rerun | Result |
 |---|---|
@@ -2189,6 +2219,9 @@ A flaky pass is recorded, not hidden:
 - The statement of the step that ran the tests carries one `flaky-test` evidence entry with schema
   `adlc.flaky-test/1`. It holds the step, the checked tree and, for each flaky command, the command, its first exit
   code, the failed test files, the rerun command and the end of both logs, at most 64 KiB each.
+- After a rerun by name, the failed test files are the failed test names. The rerun command is the rerun alone, and
+  for a command that stops at its first failed target, `<rerun> && <command>`. The rerun log is then the log of the
+  whole command's run.
 - The `tests` reviewer's packet names it in `flakyTests` (see "`tests` reviewer: `flakyTests`").
 - The gate status comment names it (§10).
 
@@ -2197,7 +2230,9 @@ too. `test-first`, `base-proof`, mutation, the quick test rerun before re-review
 
 The pinning tests are `build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files`,
 `a_test_that_fails_on_its_rerun_too_is_a_real_failure`, `a_test_command_stopped_at_its_time_limit_gets_no_rerun`,
-`a_failed_frozen_test_is_never_rerun` and `a_fail_fast_cargo_run_gets_no_rerun` in
+`a_failed_frozen_test_is_never_rerun`, `a_fail_fast_cargo_run_gets_no_rerun`,
+`a_failed_unit_test_outside_the_change_that_passes_alone_is_a_flaky_pass_by_name` and
+`a_fail_fast_flake_needs_the_whole_command_to_pass_once_more` in
 [`steps.rs`](../crates/adlc-packs/tests/steps.rs).
 
 #### `build`: the failure text
@@ -14306,6 +14341,28 @@ Other packs select no failed test files, so their failed test commands get no re
 The checks are `cargo_failed_targets_reads_the_complete_no_fail_fast_list` and
 `cargo_failed_targets_refuses_what_it_cannot_select` in
 [`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs).
+
+#### Rerun of failed tests by name
+
+When the Rust pack cannot select failed test files, it can still name each failed test. A failed library unit test is
+an example. The core then reruns those tests alone (§6, "`build`: a failed test command"). The pack names them only
+when all of these hold:
+
+- The command is `cargo test` with only package, feature, profile, job and network options. It has no target, test
+  name filter or `--` argument. It can stop at its first failed target, or have `--no-fail-fast`.
+- For each failed target, the output holds libtest's `failures:` list of test names, its `test result: FAILED` line,
+  and then Cargo's `` error: test failed, to rerun pass `<target>` `` line.
+- Each target is `--lib`, `--bin <name>` or `--test <name>`, with an optional `-p <package>` before it. The package and
+  target names have only ASCII letters, digits, `_` and `-`. A failed doc test target gets no rerun.
+- Each test name has only ASCII letters, digits, `_` and `::`, in at most 256 bytes.
+- Without `--no-fail-fast`, the one `to rerun pass` line ends the output. With it, the output ends with Cargo's
+  `error: <n> target(s) failed:` list, which names exactly the targets read above.
+
+The core reads the full log of the command, or its tail when the log is cut at its size limit. The rerun command is the
+configured command with each failed target once, in output order, then `-- --exact` and each failed test name once.
+
+The checks are `cargo_failed_tests_names_each_failed_test_by_target_and_name` and
+`cargo_failed_tests_refuses_what_it_cannot_name` in [`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs).
 
 #### Quick test rerun before re-review
 

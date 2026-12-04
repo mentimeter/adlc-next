@@ -22,12 +22,52 @@ pub struct TestFailure {
     pub changed: Vec<String>,
     /// Targets of test files that the run did not freeze and did not change.
     pub untouched: Vec<String>,
+    /// The failed tests by name, by the same kinds. A unit test in a library or binary
+    /// target counts as frozen or changed when a frozen or changed Rust file defines a
+    /// function of its name.
+    pub tests: TestNames,
+}
+
+/// Failed test names by kind (contract §6, "A test outside the change fails").
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TestNames {
+    pub frozen: Vec<String>,
+    pub changed: Vec<String>,
+    pub untouched: Vec<String>,
+}
+
+impl TestNames {
+    fn is_empty(&self) -> bool {
+        self.frozen.is_empty() && self.changed.is_empty() && self.untouched.is_empty()
+    }
 }
 
 impl TestFailure {
     /// Whether every failed target is a test that the run did not freeze or change.
     pub fn only_untouched(&self) -> bool {
-        !self.untouched.is_empty() && self.frozen.is_empty() && self.changed.is_empty()
+        (!self.untouched.is_empty() || !self.tests.untouched.is_empty())
+            && !self.any_frozen()
+            && self.changed.is_empty()
+            && self.tests.changed.is_empty()
+    }
+
+    /// Whether a test that `test-first` or `base-proof` froze failed.
+    pub fn any_frozen(&self) -> bool {
+        !self.frozen.is_empty() || !self.tests.frozen.is_empty()
+    }
+
+    /// Adds the failed test `name` to its kind once.
+    pub(crate) fn add_test(&mut self, name: String, frozen: bool, changed: bool) {
+        let list = if frozen {
+            &mut self.tests.frozen
+        } else if changed {
+            &mut self.tests.changed
+        } else {
+            &mut self.tests.untouched
+        };
+        if !list.contains(&name) {
+            list.push(name);
+        }
     }
 
     /// Adds `target` to its kind once.
@@ -45,7 +85,10 @@ impl TestFailure {
     }
 
     fn is_empty(&self) -> bool {
-        self.frozen.is_empty() && self.changed.is_empty() && self.untouched.is_empty()
+        self.frozen.is_empty()
+            && self.changed.is_empty()
+            && self.untouched.is_empty()
+            && self.tests.is_empty()
     }
 
     fn to_json(&self) -> Value {
@@ -54,6 +97,11 @@ impl TestFailure {
             "frozen": self.frozen,
             "changed": self.changed,
             "untouched": self.untouched,
+            "tests": {
+                "frozen": self.tests.frozen,
+                "changed": self.tests.changed,
+                "untouched": self.tests.untouched,
+            },
         })
     }
 
@@ -69,11 +117,31 @@ impl TestFailure {
                 })
                 .collect()
         };
+        // A record without test names names none; a list of another shape voids the record.
+        let names = |key: &str| -> Option<Vec<String>> {
+            match &value["tests"] {
+                Value::Null => Some(Vec::new()),
+                tests => tests[key]
+                    .as_array()?
+                    .iter()
+                    .map(|item| {
+                        item.as_str()
+                            .filter(|name| crate::test_targets::test_name(name))
+                            .map(str::to_string)
+                    })
+                    .collect(),
+            }
+        };
         Some(Self {
             tree: value["tree"].as_str()?.to_string(),
             frozen: list("frozen")?,
             changed: list("changed")?,
             untouched: list("untouched")?,
+            tests: TestNames {
+                frozen: names("frozen")?,
+                changed: names("changed")?,
+                untouched: names("untouched")?,
+            },
         })
     }
 }
@@ -146,6 +214,15 @@ mod tests {
         changed.add("report".into(), false, false);
         changed.add("mine".into(), false, true);
         assert!(!changed.only_untouched());
+        // Failed unit tests count by name.
+        let mut unit = TestFailure::default();
+        unit.add_test("lock::tests::free".into(), false, false);
+        assert!(unit.only_untouched());
+        assert!(!unit.any_frozen());
+        unit.add_test("plan::tests::mine".into(), false, true);
+        assert!(!unit.only_untouched());
+        unit.add_test("plan::tests::frozen".into(), true, false);
+        assert!(unit.any_frozen());
     }
 
     #[test]
@@ -167,6 +244,19 @@ mod tests {
             None,
             "a name of another shape voids the record"
         );
+        let named = TestFailure {
+            tree: "a".into(),
+            tests: TestNames {
+                untouched: vec!["lock::tests::free".into()],
+                ..TestNames::default()
+            },
+            ..TestFailure::default()
+        };
+        std::fs::write(dir.join(FILE), named.to_json().to_string()).unwrap();
+        assert_eq!(last(&dir, "a"), Some(named));
+        let odd = r#"{"tree":"a","frozen":[],"changed":[],"untouched":[],"tests":{"frozen":[],"changed":[],"untouched":["x y"]}}"#;
+        std::fs::write(dir.join(FILE), odd).unwrap();
+        assert_eq!(last(&dir, "a"), None, "an odd test name voids the record");
         std::fs::write(dir.join(FILE), b"not json").unwrap();
         assert_eq!(last(&dir, "a"), None);
         clear(&dir).unwrap();

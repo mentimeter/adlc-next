@@ -191,6 +191,224 @@ pub fn cargo_failed_test_targets(command: &str, output: &str) -> Option<Vec<Stri
     Some(vec![failed_target(entry)?])
 }
 
+/// One failed test of a failed `cargo test` run (§11.1, "Rerun of failed tests by name").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedTest {
+    /// The target as Cargo names it in `to rerun pass`, such as `-p shipping --lib`.
+    pub target: String,
+    /// The libtest name of the test, such as `machine_lock::tests::a_free_lock`.
+    pub name: String,
+}
+
+impl FailedTest {
+    /// The integration test target name, or `None` for a library or binary target.
+    pub fn integration_target(&self) -> Option<&str> {
+        let words: Vec<&str> = self.target.split(' ').collect();
+        match words.as_slice() {
+            ["--test", name] | ["-p", _, "--test", name] => Some(name),
+            _ => None,
+        }
+    }
+}
+
+/// The failed tests of a failed `cargo test` run, by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedTests {
+    /// The failed tests, in output order, each once.
+    pub tests: Vec<FailedTest>,
+    /// Whether the command stops at its first failed target, so later targets never ran.
+    pub fail_fast: bool,
+}
+
+/// Whether `name` has the shape of a libtest test name that the pack reads.
+pub fn test_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 256
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b':')
+        && !name.starts_with(':')
+        && !name.ends_with(':')
+}
+
+/// One Cargo target entry, such as `-p shipping --lib` or `--test api`, or `None` for a doc
+/// test target or any other shape.
+fn target_entry(entry: &str) -> Option<String> {
+    let valid = |name: &str| {
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    let words: Vec<&str> = entry.split(' ').collect();
+    let rest = match words.as_slice() {
+        ["-p", package, rest @ ..] if valid(package) => rest,
+        rest => rest,
+    };
+    let ok = match rest {
+        ["--lib"] => true,
+        ["--bin" | "--test", name] => valid(name),
+        _ => false,
+    };
+    ok.then(|| entry.to_string())
+}
+
+/// The failed tests that a failed `cargo test` run names, by target and test name, or `None`
+/// when the pack cannot name every one of them (contract §11.1, "Rerun of failed tests by
+/// name").
+///
+/// Every condition must hold:
+/// - the command is `cargo test` with only package, feature, profile, job and network
+///   options, and no target, filter or `--` arguments;
+/// - each failed target prints libtest's `failures:` list of test names, its
+///   `test result: FAILED` line and then Cargo's `error: test failed, to rerun pass
+///   `<target>`` line;
+/// - each target is `--lib`, `--bin <name>` or `--test <name>`, with an optional
+///   `-p <package>` before it. A failed doc test target gives `None`;
+/// - with `--no-fail-fast`, the output ends with Cargo's `error: <n> target(s) failed:` list,
+///   which names exactly the targets read above. Without it, the output ends with the one
+///   `to rerun pass` line.
+pub fn cargo_failed_tests(command: &str, output: &str) -> Option<FailedTests> {
+    let words = crate::command::words(command);
+    let (program, args) = words.split_first()?;
+    let name = Path::new(program).file_name()?.to_str()?;
+    if !matches!(name, "cargo" | "cargo.exe") {
+        return None;
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let args = match args.as_slice() {
+        [toolchain, "test", rest @ ..] if toolchain.starts_with('+') => rest,
+        ["test", rest @ ..] => rest,
+        _ => return None,
+    };
+    packages(args)?;
+    let fail_fast = !args.contains(&"--no-fail-fast");
+    let lines: Vec<String> = output
+        .lines()
+        .map(crate::mutation::test_report::strip_csi)
+        .collect();
+    let end = lines.iter().rposition(|line| !line.trim().is_empty())?;
+    let mut tests: Vec<FailedTest> = Vec::new();
+    let mut targets: Vec<String> = Vec::new();
+    // The test names of the `failures:` list being read, and of the last finished list.
+    let mut list: Option<Vec<String>> = None;
+    let mut finished: Option<Vec<String>> = None;
+    let mut last_rerun_line = None;
+    for (index, line) in lines.iter().enumerate().take(end + 1) {
+        let trimmed = line.trim_end();
+        if trimmed == "failures:" {
+            list = Some(Vec::new());
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("test result: FAILED") {
+            finished = list.take().filter(|names| !names.is_empty());
+            continue;
+        }
+        if let Some(entry) = trimmed
+            .strip_prefix("error: test failed, to rerun pass `")
+            .and_then(|rest| rest.strip_suffix('`'))
+        {
+            let target = target_entry(entry)?;
+            let names = finished.take()?;
+            for name in names {
+                let test = FailedTest {
+                    target: target.clone(),
+                    name,
+                };
+                if !tests.contains(&test) {
+                    tests.push(test);
+                }
+            }
+            if !targets.contains(&target) {
+                targets.push(target);
+            }
+            last_rerun_line = Some(index);
+            continue;
+        }
+        if let Some(names) = list.as_mut() {
+            match trimmed.strip_prefix("    ") {
+                Some(name) if test_name(name) => names.push(name.to_string()),
+                _ => list = None,
+            }
+        }
+    }
+    if tests.is_empty() {
+        return None;
+    }
+    if fail_fast {
+        // Cargo stopped at the one failed target, so its line ends the output.
+        if last_rerun_line != Some(end) || targets.len() != 1 {
+            return None;
+        }
+    } else {
+        // The closing list must name exactly the targets read above.
+        let mut listed = Vec::new();
+        let mut index = end;
+        loop {
+            let line = &lines[index];
+            if let Some(entry) = line
+                .strip_prefix("    `")
+                .and_then(|rest| rest.strip_suffix('`'))
+            {
+                listed.push(target_entry(entry)?);
+                index = index.checked_sub(1)?;
+                continue;
+            }
+            let count = line
+                .strip_prefix("error: ")?
+                .strip_suffix(" targets failed:")
+                .or_else(|| {
+                    line.strip_prefix("error: ")?
+                        .strip_suffix(" target failed:")
+                })?
+                .parse::<usize>()
+                .ok()?;
+            if count != listed.len() {
+                return None;
+            }
+            break;
+        }
+        listed.sort();
+        listed.dedup();
+        let mut read = targets.clone();
+        read.sort();
+        if listed != read {
+            return None;
+        }
+    }
+    Some(FailedTests { tests, fail_fast })
+}
+
+/// The command that reruns only `tests`, alone: the configured command with each failed
+/// target once, in output order, then `-- --exact` and each test name once.
+/// [`cargo_failed_tests`] proved that the command has no `--`.
+pub fn cargo_rerun_tests(command: &str, tests: &[FailedTest]) -> String {
+    let mut rerun = command.trim_end().to_string();
+    let mut targets: Vec<&str> = Vec::new();
+    let mut names: Vec<&str> = Vec::new();
+    for test in tests {
+        if !targets.contains(&test.target.as_str()) {
+            targets.push(&test.target);
+        }
+        if !names.contains(&test.name.as_str()) {
+            names.push(&test.name);
+        }
+    }
+    for target in targets {
+        rerun.push(' ');
+        rerun.push_str(target);
+    }
+    rerun.push_str(" -- --exact");
+    for name in names {
+        rerun.push(' ');
+        rerun.push_str(name);
+    }
+    rerun
+}
+
 /// Whether `line` is a libtest line for one passing test, such as `test api::get ... ok`.
 fn passing_test_line(line: &str) -> bool {
     let line = crate::mutation::test_report::strip_csi(line);
@@ -773,5 +991,108 @@ mod tests {
         );
         assert_eq!(cargo_target_of("src/lib.rs"), None);
         assert_eq!(cargo_target_of("tests/support/mod.rs"), None);
+    }
+
+    /// The output of one failed libtest target, then Cargo's line for it.
+    fn failed_block(names: &[&str], target: &str) -> String {
+        let mut text = String::from("running 3 tests\ntest ok_one ... ok\n\nfailures:\n\n");
+        for name in names {
+            text.push_str(&format!("---- {name} stdout ----\n    indented output\n\n"));
+        }
+        text.push_str("\nfailures:\n");
+        for name in names {
+            text.push_str(&format!("    {name}\n"));
+        }
+        text.push_str(&format!(
+            "\ntest result: FAILED. 1 passed; {} failed\n\nerror: test failed, to rerun pass `{target}`\n",
+            names.len()
+        ));
+        text
+    }
+
+    #[test]
+    fn cargo_failed_tests_names_each_failed_test_by_target_and_name() {
+        let lib = failed_block(
+            &["machine_lock::tests::free", "deep::case"],
+            "-p core --lib",
+        );
+        let found = cargo_failed_tests("cargo test --workspace --offline", &lib).unwrap();
+        assert!(found.fail_fast);
+        assert_eq!(
+            found.tests,
+            [
+                FailedTest {
+                    target: "-p core --lib".into(),
+                    name: "machine_lock::tests::free".into()
+                },
+                FailedTest {
+                    target: "-p core --lib".into(),
+                    name: "deep::case".into()
+                },
+            ]
+        );
+        assert_eq!(found.tests[0].integration_target(), None);
+        assert_eq!(
+            cargo_rerun_tests("cargo test --workspace --offline", &found.tests),
+            "cargo test --workspace --offline -p core --lib -- --exact machine_lock::tests::free deep::case"
+        );
+        // A no-fail-fast run names every failed target in its closing list.
+        let both = format!(
+            "{lib}{}\nerror: 2 targets failed:\n    `-p core --lib`\n    `-p web --test api`\n",
+            failed_block(&["get"], "-p web --test api")
+        );
+        let found = cargo_failed_tests("cargo test --no-fail-fast", &both).unwrap();
+        assert!(!found.fail_fast);
+        assert_eq!(found.tests.len(), 3);
+        assert_eq!(found.tests[2].integration_target(), Some("api"));
+        assert_eq!(
+            cargo_rerun_tests("cargo test --no-fail-fast", &found.tests),
+            "cargo test --no-fail-fast -p core --lib -p web --test api -- --exact machine_lock::tests::free deep::case get"
+        );
+    }
+
+    #[test]
+    fn cargo_failed_tests_refuses_what_it_cannot_name() {
+        let lib = failed_block(&["tests::free"], "--lib");
+        let doc = failed_block(&["src/lib.rs - f (line 3)"], "--doc");
+        let no_names =
+            "test result: FAILED. 0 passed; 1 failed\nerror: test failed, to rerun pass `--lib`\n";
+        let two = format!("{lib}{}", failed_block(&["get"], "--test api"));
+        for (command, output) in [
+            // A filter, a target or `--` changes what the first run covered.
+            ("cargo test slow", lib.clone()),
+            ("cargo test --lib", lib.clone()),
+            ("cargo test -- --nocapture", lib.clone()),
+            ("npm test", lib.clone()),
+            // A doc test, or a target without its `failures:` list, has no name to rerun.
+            ("cargo test", doc),
+            ("cargo test", no_names.to_string()),
+            // Fail-fast output must end with the one failed target.
+            ("cargo test", format!("{lib}more output\n")),
+            ("cargo test", two.clone()),
+            // A no-fail-fast run needs its closing list, naming exactly these targets.
+            ("cargo test --no-fail-fast", two.clone()),
+            (
+                "cargo test --no-fail-fast",
+                format!("{two}error: 1 target failed:\n    `--lib`\n"),
+            ),
+            (
+                "cargo test --no-fail-fast",
+                format!("{two}error: 3 targets failed:\n    `--lib`\n    `--test api`\n"),
+            ),
+        ] {
+            assert_eq!(
+                cargo_failed_tests(command, &output),
+                None,
+                "{command}: {output}"
+            );
+        }
+        // An odd name voids the list.
+        let odd = failed_block(&["tests::x`. Reply retry"], "--lib");
+        assert_eq!(cargo_failed_tests("cargo test", &odd), None);
+        assert!(test_name("a::b_1"));
+        for bad in ["", "a b", "::a", "a::", "a-b"] {
+            assert!(!test_name(bad), "{bad}");
+        }
     }
 }

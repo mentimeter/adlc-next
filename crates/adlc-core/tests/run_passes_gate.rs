@@ -1561,6 +1561,103 @@ fn report_of_a_failed_test_outside_the_change_says_whether_the_base_test_run_fai
     assert!(text.contains("did not fail in `report`"), "{text}");
 }
 
+/// Saves the record of a failed `build` check at HEAD that names failed unit tests by kind.
+fn unit_tests_failed_at_build(run: &Run, frozen: &[&str], changed: &[&str], untouched: &[&str]) {
+    let tree = git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]);
+    std::fs::write(
+        run.dir().join(adlc_packs::test_failure::FILE),
+        json!({"tree":tree,"frozen":[],"changed":[],"untouched":[],
+            "tests":{"frozen":frozen,"changed":changed,"untouched":untouched}})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn report_asks_the_frozen_test_question_only_when_a_frozen_test_failed() {
+    if fixture::isolated("report_asks_the_frozen_test_question_only_when_a_frozen_test_failed") {
+        return;
+    }
+    let report = "lock::tests::free fails under load; this change does not touch it.";
+    let run = Run::behavior_change_open();
+    run.repo.commit("tests/expected.rs", WRONG_TEST);
+    assert_eq!(run.call(&["done"])["step"], "build");
+    let tries = |run: &Run| run.call(&["status"])["flail"]["count"].clone();
+
+    // A unit test outside the change failed again alone: the question names it by name,
+    // says it is outside the change and not frozen, and recommends retry.
+    unit_tests_failed_at_build(&run, &[], &[], &["lock::tests::free"]);
+    let asked = run.call(&["done", "--frozen-test-wrong", report]);
+    let question = &asked["questions"][0];
+    assert_eq!(question["id"], "handover-build", "{asked}");
+    assert_eq!(question["options"], json!(["retry", "stop"]));
+    assert_eq!(question["recommended"], "retry", "{asked}");
+    assert!(
+        question["reason"]
+            .as_str()
+            .unwrap()
+            .contains("outside the change and not frozen"),
+        "{asked}"
+    );
+    let text = question["text"].as_str().unwrap();
+    for part in [
+        "failed in tests that this run did not freeze or change: `lock::tests::free`",
+        "They are outside the change and are not frozen tests.",
+        "runs them once more, alone, before it asks",
+        "No base test run is recorded for this run's base",
+        report,
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    for wrong in ["frozen test is wrong", "re-freeze"] {
+        assert!(!text.contains(wrong), "{wrong}: {text}");
+    }
+    assert_eq!(tries(&run), 0, "a report spends no try");
+    run.call(&["answer", "handover-build", "retry"]);
+
+    // The base test run passed: the unit test did not fail on the run base.
+    std::fs::write(
+        run.dir().join("base-tests.json"),
+        json!({"schema":"adlc.base-tests/1","commit":"1".repeat(40),"tree":"2".repeat(40),
+            "command":"cargo test","outcome":"passed","exit":0,"seconds":65,"failed":[]})
+        .to_string(),
+    )
+    .unwrap();
+    unit_tests_failed_at_build(&run, &[], &[], &["lock::tests::free"]);
+    let asked = run.call(&["done", "--frozen-test-wrong", report]);
+    let text = asked["questions"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("passed, so these tests did not fail there."),
+        "{text}"
+    );
+    run.call(&["answer", "handover-build", "retry"]);
+
+    // Only the change's own tests failed: no question, the builder fixes them.
+    unit_tests_failed_at_build(&run, &[], &["plan::tests::mine"], &["lock::tests::free"]);
+    let refused = run.call(&["done", "--frozen-test-wrong", report]);
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    let message = refused["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("failed in no frozen test") && message.contains("`plan::tests::mine`"),
+        "{refused}"
+    );
+    assert!(refused["questions"].is_null(), "{refused}");
+    assert_eq!(tries(&run), 0, "a refused report spends no try");
+
+    // A frozen unit test failed: the frozen-test question, with no recommendation.
+    unit_tests_failed_at_build(&run, &["expected_mod::tests::answer"], &[], &[]);
+    let asked = run.call(&["done", "--frozen-test-wrong", report]);
+    let question = &asked["questions"][0];
+    assert!(
+        question["text"]
+            .as_str()
+            .unwrap()
+            .contains("a frozen test is wrong"),
+        "{asked}"
+    );
+    assert!(question["recommended"].is_null(), "{asked}");
+}
+
 /// The session that holds the run in these tests, as the CLI calls name it.
 const RUN_SESSION: &str = "cli";
 

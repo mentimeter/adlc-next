@@ -83,15 +83,22 @@ fn froze_at_test_first(dir: &Path) -> Result<bool, Refusal> {
 /// The longest frozen-test report that `done build` takes.
 pub(crate) const REPORT_LIMIT: usize = 2000;
 
-/// The owner's handover text after the builder reports at `build` a test that it may not
-/// change (contract §6, "A frozen test is wrong"). It only asks: it unlocks nothing and
-/// skips no check. A run whose owner already allowed a change refuses, so the
-/// builder finishes that change.
-///
-/// When the last `build` check at HEAD failed only in tests that the run did not freeze or
-/// change, the text says so and names them ("A test outside the change fails"). Otherwise
-/// it is the frozen-test question.
-pub(crate) fn report_text(repo: &Repo, st: &RunState, report: &str) -> Result<String, Refusal> {
+/// The `build` handover question for the builder's report: its text and, when the core
+/// recommends an answer, that answer and why.
+pub(crate) struct ReportQuestion {
+    pub(crate) text: String,
+    pub(crate) recommended: Option<(String, String)>,
+}
+
+/// The owner's question for the builder's report that a test it may not change is wrong
+/// (contract §6, "A frozen test is wrong" and "A test outside the change fails"). The
+/// frozen-test question is asked only when the record of the last `build` check at HEAD
+/// names a failed frozen test, or names no failure at HEAD at all.
+pub(crate) fn report_text(
+    repo: &Repo,
+    st: &RunState,
+    report: &str,
+) -> Result<ReportQuestion, Refusal> {
     if let Some(refreeze) = &st.refreeze {
         return Err(refused(
             "refreeze-unlocked",
@@ -104,16 +111,32 @@ pub(crate) fn report_text(repo: &Repo, st: &RunState, report: &str) -> Result<St
     }
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let block = crate::engine::handover::text_block(report);
-    if let Some(failure) = untouched_failure(repo, &dir) {
-        let tests = failure
-            .untouched
-            .iter()
-            .map(|target| format!("`{target}`"))
-            .collect::<Vec<_>>()
-            .join(", ");
+    let failure = failure_at_head(repo, &dir);
+    if let Some(failure) = failure.as_ref().filter(|f| f.only_untouched()) {
+        let mut names = failure.untouched.clone();
+        names.extend(failure.tests.untouched.iter().cloned());
+        let tests = backticked(&names);
         let base = crate::base_tests::handover_text(&dir, &failure.untouched);
-        return Ok(format!(
-            "The test command at build failed in tests that this run did not freeze or change: {tests}. The builder reports that its change does not cause this failure. It did not change those tests. It needs your decision before build can go on.\n\n{base}\n\nReport:\n\n{block}\n\nNo answer skips a check: build passes only when its test command and every done-when check pass. To fix the test, fix it on the base branch in a separate pull request. If the cause is this machine or its setup, fix that instead. In your reply, you can say in your own words why the test fails, for example that it fails on the base branch too; the decision record keeps your words.\n\nReply with one choice:\n\n- `retry`: the builder goes on at build. Choose it only when the fix reaches this run, such as a fixed machine.\n- `stop`: end the run. Start a new run once the fix is on the base branch."
+        return Ok(ReportQuestion {
+            text: format!(
+                "The test command at build failed in tests that this run did not freeze or change: {tests}. They are outside the change and are not frozen tests. When the core can name such tests, it runs them once more, alone, before it asks; a test that passes then does not reach you. The builder reports that its change does not cause this failure. It did not change those tests. It needs your decision before build can go on.\n\n{base}\n\nReport:\n\n{block}\n\nNo answer skips a check: build passes only when its test command and every done-when check pass. To fix the test, fix it on the base branch in a separate pull request. If the cause is this machine or its setup, fix that instead. In your reply, you can say in your own words why the test fails, for example that it fails on the base branch too; the decision record keeps your words.\n\nReply with one choice:\n\n- `retry`: the builder goes on at build. Choose it only when the fix reaches this run, such as a fixed machine.\n- `stop`: end the run. Start a new run once the fix is on the base branch."
+            ),
+            recommended: Some((
+                "retry".into(),
+                "The failed tests are outside the change and not frozen, so load or setup on this machine can cause the failure. A retry runs every check again and skips none.".into(),
+            )),
+        });
+    }
+    if let Some(failure) = failure.as_ref().filter(|f| !f.any_frozen()) {
+        let mut names = failure.changed.clone();
+        names.extend(failure.tests.changed.iter().cloned());
+        return Err(refused(
+            "not-ready",
+            format!(
+                "The last build check at HEAD failed in no frozen test. It failed in tests that this run's change adds or edits: {}.",
+                backticked(&names)
+            ),
+            "Fix the change or those tests so they pass, then call done. Report a frozen test only when a frozen test fails.",
         ));
     }
     let intro = "The builder reports that a frozen test is wrong. It did not change the test. It needs your decision before build can go on.";
@@ -122,19 +145,29 @@ pub(crate) fn report_text(repo: &Repo, st: &RunState, report: &str) -> Result<St
     } else {
         "This run proved its tests at base-proof, so its frozen tests cannot change. To fix a test, reply `stop` and start a new run."
     };
-    Ok(format!(
-        "{intro}\n\nReport:\n\n{block}\n\n{route}\n\nReply with one choice:\n\n- `retry`: the builder goes on at build. The frozen tests stay as they are unless you confirmed a re-freeze.\n- `stop`: end the run."
-    ))
+    Ok(ReportQuestion {
+        text: format!(
+            "{intro}\n\nReport:\n\n{block}\n\n{route}\n\nReply with one choice:\n\n- `retry`: the builder goes on at build. The frozen tests stay as they are unless you confirmed a re-freeze.\n- `stop`: end the run."
+        ),
+        recommended: None,
+    })
 }
 
-/// The last `build` check's failure, when it ran on the tree at HEAD and failed only in
-/// tests that the run did not freeze or change.
-fn untouched_failure(repo: &Repo, dir: &Path) -> Option<adlc_packs::test_failure::TestFailure> {
+/// `names` in backticks, joined with commas.
+fn backticked(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The record of the last `build` check's failure, when it ran on the tree at HEAD.
+fn failure_at_head(repo: &Repo, dir: &Path) -> Option<adlc_packs::test_failure::TestFailure> {
     let tree = adlc_evidence::subject(&repo.top, "HEAD", None)
         .ok()?
         .git_tree;
     adlc_packs::test_failure::last(dir, &tree)
-        .filter(adlc_packs::test_failure::TestFailure::only_untouched)
 }
 
 /// Subject commit of the last passing `test-first` statement.
