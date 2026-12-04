@@ -117,6 +117,12 @@ pub mod lint_worker;
 pub(crate) mod related;
 pub(crate) mod test_report;
 
+/// True when a failed test command's captured output reports a test failure that proves
+/// the mutant loaded, so the outcome needs no `syntaxCheck`.
+pub fn reports_test_failure(output: &str) -> bool {
+    test_report::reports_failed_test(output)
+}
+
 #[cfg(test)]
 thread_local! {
     static TEST_COMMAND_BUDGET: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };

@@ -320,3 +320,26 @@ fn mutation_requires_the_sealed_ticket_and_cannot_waive_its_tests() {
     std::fs::write(path, ticket.to_string()).unwrap();
     support::refusal(adlc_packs::steps::mutation(&ctx), "ticket");
 }
+
+#[test]
+fn kill_evidence_vectors_hold() {
+    const FILE: &str = "mutator/kill-evidence.jsonl";
+    let cases = vectors::load(FILE).unwrap();
+    for case in &cases {
+        adlc_conformance::schema::check_vector(FILE, &case.value)
+            .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
+        let report = case.value["report"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| line.as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            adlc_packs::mutation::reports_test_failure(&report),
+            case.str("expect") == "killed",
+            "{}",
+            case.at()
+        );
+    }
+}
