@@ -471,6 +471,7 @@ fn apply(
         question: None,
         plan: None,
         checks: None,
+        signals: None,
         commit: None,
         round: None,
         items: None,
@@ -480,7 +481,7 @@ fn apply(
         at: &at,
     };
     let dir = state::run_dir(&repo.common_dir, run);
-    let (open, plan, checks, certified, reopen_question, generation, options);
+    let (open, plan, checks, approved, certified, reopen_question, generation, options);
     if decision.action == Action::Answer {
         // Only an open question that a remote answer can answer, at the generation that
         // the core showed, binds. Anything else leaves the question or generation unknown,
@@ -516,11 +517,16 @@ fn apply(
             .find(|question| question.id.starts_with("approval-"))
             .map_or_else(|| "(no open plan approval)".to_string(), |q| q.id.clone());
         let plan_files = crate::planning::checked_plan(&repo.top, run);
-        (plan, checks) = match plan_files {
-            Ok(files) => (
-                adlc_ticket::approval::covered_ticket(&files.spec, &files.ticket).hash(),
-                adlc_ticket::approval::checks_hash(&files.spec),
-            ),
+        (plan, checks, approved) = match plan_files {
+            Ok(files) => {
+                let covered = adlc_ticket::approval::covered_ticket(&files.spec, &files.ticket);
+                (
+                    covered.hash(),
+                    adlc_ticket::approval::checks_hash(&files.spec),
+                    // The signals that the approval statement would record.
+                    crate::planning::approved_signals(&repo.top, run, &covered),
+                )
+            }
             Err(error) => {
                 return refused(Refused::Plan, format!("{} {}", error.message, error.next));
             }
@@ -528,6 +534,7 @@ fn apply(
         expected.question = Some(&open);
         expected.plan = Some(&plan);
         expected.checks = Some(&checks);
+        expected.signals = Some(&approved);
     }
     let checked = if decision.action == Action::UpdateCore {
         // An update-core binds only to the release target of this machine.
@@ -575,6 +582,7 @@ fn apply(
                 crate::approve::Source::Remote {
                     id,
                     checks: decision.checks.as_deref().unwrap_or_default(),
+                    signals: decision.signals.as_deref().unwrap_or_default(),
                     record: &record,
                 },
                 &mut Accept,
@@ -1136,6 +1144,7 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         question: request.action.as_str().into(),
         plan: None,
         checks: None,
+        signals: None,
         commit: None,
         round: None,
         items: None,
@@ -1199,6 +1208,20 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
             let covered = adlc_ticket::approval::covered_ticket(&spec, &ticket);
             let plan = covered.hash();
             let checks = adlc_ticket::approval::checks_hash(&spec);
+            // The approval covers only the gated signals that the owner sees and signs here:
+            // those that the plan's ticket records (contract §7.2, "Remote decisions").
+            let signals = remote::gated_signals(
+                ticket["signals"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|signal| signal["id"].as_str()),
+            );
+            let signal_text = if signals.is_empty() {
+                "none".to_string()
+            } else {
+                signals.join(", ")
+            };
             decision.question = remote::approval_question(&plan).expect("sha256 digest");
             let diff = crate::git::git(
                 top,
@@ -1217,13 +1240,14 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
             let stat = crate::git::git(top, &["diff", "--no-color", "--stat", &base, &tip])
                 .unwrap_or_default();
             let shown = format!(
-                "Run: {run}\nRepository: {repository}\nBranch: {branch} at {tip}\nBase: {base} on {default}\n\n{}\n\nPlan files changed on the branch:\n{}\nAll changed files:\n{}\nCovered digest: {plan}\nChecks digest: {checks}",
+                "Run: {run}\nRepository: {repository}\nBranch: {branch} at {tip}\nBase: {base} on {default}\n\n{}\n\nPlan files changed on the branch:\n{}\nAll changed files:\n{}\nCovered digest: {plan}\nChecks digest: {checks}\nGated signals that this approval covers: {signal_text}",
                 crate::approve::covered_text(&covered),
                 diff,
                 stat
             );
             decision.plan = Some(plan);
             decision.checks = Some(checks);
+            decision.signals = Some(signals);
             escaped(&shown)
         }
         Action::Stop => format!(

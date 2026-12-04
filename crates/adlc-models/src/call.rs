@@ -247,18 +247,6 @@ pub fn call_judge_with(
     }
 }
 
-/// Select the judge as usual, but make at most one model call.
-pub fn call_judge_once(
-    provider: &dyn Provider,
-    cfg: &crate::ModelsConfig,
-    step: &str,
-    packet: &str,
-    schema: Value,
-    spend: Option<&Path>,
-) -> JudgeAnswer {
-    call_judge_once_with(provider, cfg, step, packet, schema, spend, None, None)
-}
-
 /// Select the judge as usual and make at most one model call, with a System One ask.
 pub fn call_judge_once_with_ask(
     provider: &dyn Provider,

@@ -63,6 +63,19 @@ pub(crate) fn no_approve_action(st: &RunState) -> bool {
     st.capabilities.get(crate::native_question::CAPABILITY) == Some(&true)
 }
 
+/// The refusal of an owner op that reaches `adlc-next serve` for a run whose adapter reports
+/// `nativeQuestion`. Such a run has no harness plugin on serve, so the request came from
+/// somewhere else, such as an agent's shell (contract §8, "The serve verb").
+pub(crate) fn serve_native_refusal(op: &str) -> Refusal {
+    Refusal::new(
+        "serve-native-question",
+        format!(
+            "`{op}` through adlc-next serve is refused for this run: its adapter asks the owner through the harness prompt, and no harness plugin serves it."
+        ),
+        "Ask the owner to approve or confirm in their own terminal, or in the harness prompt when the packet's nativeQuestion offers it. Then call next.",
+    )
+}
+
 /// The `plan-approval` instruction as the run's harness can follow it. The packet and the
 /// turn-end nudge both use it, so they never disagree about the `approve` action.
 pub(crate) fn approval_text(st: &RunState, instruction: &str) -> String {
@@ -93,6 +106,10 @@ pub struct Engine {
     /// False in a core that a command of another core's check started. That
     /// core already holds the machine-wide lock, so a wait here would deadlock.
     machine_lock: bool,
+    /// Whether requests come through `adlc-next serve`, the request interface of harness
+    /// plugins. A run whose adapter reports `nativeQuestion` has no plugin there, so serve
+    /// refuses its owner ops (contract §8, "The serve verb").
+    serve: bool,
 }
 
 fn record_dispatch(dir: &Path, st: &RunState, reply: &Value) -> Result<(), Refusal> {
@@ -403,7 +420,14 @@ impl Engine {
             // scratch: allow: production code; the shared machine-wide lock folder.
             machine_lock_dir: std::env::temp_dir(),
             machine_lock: !crate::machine_lock::inherited(),
+            serve: false,
         }
+    }
+
+    /// Marks this engine as the one behind `adlc-next serve`.
+    pub fn with_serve(mut self) -> Self {
+        self.serve = true;
+        self
     }
 
     /// Tests put the machine-wide lock in their own folder.
@@ -751,7 +775,7 @@ impl Engine {
                 }
             }
             return if obj.contains_key("reply") {
-                crate::confirm::relay(&repo, obj, &session)
+                crate::confirm::relay(&repo, obj, &session, self.serve)
             } else {
                 crate::confirm::request(&repo, obj, &session)
             };
@@ -897,6 +921,9 @@ impl Engine {
             let result = (|| {
                 if self.eval.is_some() || st.eval {
                     return Err(crate::approve::eval_refusal());
+                }
+                if self.serve && no_approve_action(&st) {
+                    return Err(serve_native_refusal("approve"));
                 }
                 let (Some(question), Some(reply)) = (
                     obj.get("question")
@@ -1711,7 +1738,16 @@ impl Engine {
                 "Check out the branch of the run, or pass the run id with `run`.",
             ));
         };
-        state::find_run(&repo.common_dir, branch).ok_or_else(|| {
+        let found = state::find_run(&repo.common_dir, branch);
+        // A run that does not load may be the open run of this branch.
+        if found
+            .as_ref()
+            .is_none_or(|run| run.status != RunStatus::Open)
+            && let Some(refusal) = state::damaged_run(&repo.common_dir)
+        {
+            return Err(refusal);
+        }
+        found.ok_or_else(|| {
             if let Ok(work) = crate::existing_work::local::gather(repo) {
                 let message = format!(
                     "This branch already has {} commits that no run has checked.",
@@ -1873,6 +1909,13 @@ impl Engine {
                 "Check out a branch, then call start again.",
             ));
         };
+        // A run that does not load may be the open run of this branch. Do not
+        // open a second run beside it.
+        if state::find_run(&repo.common_dir, branch).is_none_or(|run| run.status != RunStatus::Open)
+            && let Some(refusal) = state::damaged_run(&repo.common_dir)
+        {
+            return Err(refusal);
+        }
         let unreadable_open_ancestry = state::find_run(&repo.common_dir, branch)
             .is_some_and(|run| run.status == RunStatus::Open)
             && crate::adoption::checked_chain(&repo.common_dir, session).is_err();

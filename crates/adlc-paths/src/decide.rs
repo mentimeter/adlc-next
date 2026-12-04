@@ -500,7 +500,7 @@ fn decide_line(
     // "Message tools").
     let message = crate::tools::is_message_tool(&ctx.harness, tool)
         || crate::tools::has_message_ids(&ctx.harness, tool);
-    if (crate::tools::is_render_tool(tool) || message)
+    if (crate::tools::scans_as_page(tool) || message)
         && let Some(denial) = signing_scan(ctx, args, message)
     {
         return denial;
@@ -1327,6 +1327,7 @@ fn signing_denial(denial: shell::SigningDenial, harness: &str) -> Decision {
         shell::SigningDenial::HookCommand => deny("`adlc-next hook` is the command that Claude Code's hooks run, not an agent command.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next. The owner answers prompts in Claude Code itself.".into()),
         shell::SigningDenial::HookCopy => deny("This command passes a Claude Code hook event to a script or a renamed program, as Claude Code's hooks do. Only Claude Code runs the adapter's hook.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next. The owner answers prompts in Claude Code itself.".into()),
         shell::SigningDenial::UnreadProgram => deny("Cannot read the program name of this command, and an argument names a reserved adlc-next verb or hook event.".into(), "Spell the program literally, such as cargo or git in place of $CARGO or $GIT. If it is adlc-next: hook and mcp are for Claude Code, and update, grant, archive, reopen and answer --remote are for the owner.".into()),
+        shell::SigningDenial::ServeVerb => deny("`adlc-next serve` is the request interface that a harness plugin starts, not an agent command.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next.".into()),
         shell::SigningDenial::McpServer => deny("`adlc-next mcp` is the MCP server that Claude Code starts, not an agent command.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next.".into()),
         shell::SigningDenial::VariableVerb => deny("Cannot establish that this adlc-next command avoids a reserved action.".into(), "Write the verb and reserved arguments literally. For an owner decision, use the `confirm` action with the appropriate kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`.".into()),
         // Claude Code's adlc_next tool has no approve action, so the owner approves outside it.
@@ -2688,13 +2689,18 @@ pub const TEST_FIRST_DATA_NEXT: &str = "A data file outside the test globs, such
 /// The denial for a write into git's own folder that no frozen path covers. Such a path is
 /// outside every step's write list, even when a write-list pattern would match it.
 fn git_dir_denial(ctx: &StepContext, path: &str) -> Decision {
-    match outside_step(ctx, path) {
-        Decision::Deny { reason, next } => deny(
-            format!("{reason} No step writes inside the `.git` folder."),
-            next,
+    let (reason, next) = match outside_step(ctx, path) {
+        Decision::Deny { reason, next } => (reason, next),
+        // `outside_step` always denies. Should that change, the `.git` folder stays closed.
+        Decision::Allow => (
+            format!("{} is inside the `.git` folder.", place_first(path)),
+            format!("Call next to see what step `{}` may write.", ctx.step),
         ),
-        Decision::Allow => Decision::Allow,
-    }
+    };
+    deny(
+        format!("{reason} No step writes inside the `.git` folder."),
+        next,
+    )
 }
 
 fn outside_step(ctx: &StepContext, path: &str) -> Decision {
@@ -3146,5 +3152,31 @@ fn names(
             })
             .any(|(_, v)| names(v, cwd, folders, unknown, depth + 1, file_content)),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod git_dir_tests {
+    use super::*;
+
+    #[test]
+    fn the_git_folder_denial_always_denies() {
+        for may_write in [vec![], vec!["**".to_string()], vec![".git/**".to_string()]] {
+            let ctx = StepContext {
+                harness: "opencode".into(),
+                root: "/work/repo".into(),
+                step: "build".into(),
+                may_write,
+                frozen: vec![],
+                harness_owned: vec![],
+            };
+            match git_dir_denial(&ctx, "/work/repo/.git/config") {
+                Decision::Deny { reason, next } => {
+                    assert!(reason.contains("No step writes inside the `.git` folder."));
+                    assert!(!next.is_empty());
+                }
+                Decision::Allow => panic!("the .git folder was opened"),
+            }
+        }
     }
 }

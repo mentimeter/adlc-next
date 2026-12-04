@@ -125,6 +125,14 @@ impl<'a> StoreLookup<'a> {
             runs.sort_by_key(|run| std::cmp::Reverse((run.session == session, run.run.clone())));
             Ok(runs)
         });
+        // A run that does not load may govern this caller. Deny, as for a damaged policy.
+        let runs = match state::damaged_run(&repo.common_dir) {
+            Some(refusal) => Err(Decision::Deny {
+                reason: refusal.message,
+                next: refusal.next,
+            }),
+            None => runs,
+        };
         let outside = match &runs {
             Ok(governing) => {
                 let mut candidates = open
