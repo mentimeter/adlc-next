@@ -18,7 +18,7 @@ const REQUEST: &str = "Document the invoice export format";
 const TWO_JUDGMENTS_MS: u64 = 2 * 145_000 + 10_000;
 
 fn git(repo: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = adlc_conformance::test_env::git()
         .current_dir(repo)
         .args(args)
         .output()

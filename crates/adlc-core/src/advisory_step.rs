@@ -169,10 +169,9 @@ mod tests {
     use super::*;
     use crate::testutil::temp_repo;
     use serde_json::json;
-    use std::process::Command;
 
     fn git(dir: &std::path::Path, args: &[&str]) {
-        let status = Command::new("git")
+        let status = adlc_conformance::test_env::git()
             .args(args)
             .current_dir(dir)
             .status()

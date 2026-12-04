@@ -1923,7 +1923,7 @@ mod tests {
         let scratch = crate::testutil::temp_dir("doctor-shallow");
         let top: &Path = &scratch;
         let git = |args: &[&str]| {
-            let status = std::process::Command::new("git")
+            let status = adlc_conformance::test_env::git()
                 .arg("-C")
                 .arg(top)
                 .args(args)

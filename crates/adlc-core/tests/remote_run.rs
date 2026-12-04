@@ -429,7 +429,7 @@ fn worktrees_are_resolved_and_rechecked() {
         .to_owned();
     ask_question(&model.repo, &run, "D1", &["Markdown", "Plain text"]);
     let git = |dir: &Path, args: &[&str]| {
-        let out = std::process::Command::new("git")
+        let out = adlc_conformance::test_env::git()
             .current_dir(dir)
             .args(args)
             .output()

@@ -5,7 +5,7 @@ use adlc_packs::visual_check::{self, Rung};
 use serde_json::{Value, json};
 
 fn git(top: &std::path::Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
+    let output = adlc_conformance::test_env::git()
         .args([
             "-c",
             "user.name=Synthetic",

@@ -6012,7 +6012,7 @@ fn isolated_git(command: &mut std::process::Command) -> &mut std::process::Comma
 
 fn git_in(dir: &std::path::Path, args: &[&str], input: Option<&[u8]>) -> String {
     use std::io::Write;
-    let mut child = isolated_git(&mut std::process::Command::new("git"))
+    let mut child = isolated_git(&mut adlc_conformance::test_env::git())
         .current_dir(dir)
         .args(args)
         .stdin(std::process::Stdio::piped())

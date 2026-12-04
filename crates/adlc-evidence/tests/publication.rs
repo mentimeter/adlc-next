@@ -738,6 +738,7 @@ fn publish_allows_global_program_keys() {
         .args(["--exact", name, "--nocapture"])
         .env("ADLC_PUBLICATION_GLOBAL", &repo.0)
         .env("GIT_CONFIG_GLOBAL", &config)
+        .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")
         .output()
         .unwrap();
     assert!(

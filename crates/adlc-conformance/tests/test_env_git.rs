@@ -1,0 +1,180 @@
+//! `test_env::git` keeps the computer's git setup out of test fixtures.
+//!
+//! Each test runs its body in a child test process with a hostile git environment, because a test
+//! cannot change the environment of its own process safely.
+
+use adlc_conformance::target_scratch;
+use adlc_conformance::test_env::{
+    FIXTURE_GIT_EMAIL, FIXTURE_GIT_NAME, GIT_CONFIG_FROM_PARENT, git,
+};
+use std::path::Path;
+use std::process::{Command, Output};
+
+const CHILD: &str = "ADLC_TEST_ENV_GIT_CHILD";
+
+/// Writes a global git config that breaks fixture commits: a hooks path with a failing hook,
+/// signing on, and an identity only from config.
+fn hostile_config(dir: &Path) -> std::path::PathBuf {
+    let hooks = dir.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    for hook in ["pre-commit", "commit-msg", "post-checkout"] {
+        let path = hooks.join(hook);
+        std::fs::write(&path, "#!/bin/sh\necho hostile hook ran >&2\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let config = dir.join("hostile.gitconfig");
+    std::fs::write(
+        &config,
+        format!(
+            "[core]\n\thooksPath = {}\n[commit]\n\tgpgsign = true\n[user]\n\tuseConfigOnly = true\n\tname = Hostile\n\temail = hostile@example.invalid\n",
+            hooks.display().to_string().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    config
+}
+
+/// Runs the test `name` again in a child process with `env` set. Returns `false` in the child.
+fn in_child(name: &str, env: &[(&str, &std::ffi::OsStr)]) -> bool {
+    if std::env::var_os(CHILD).is_some_and(|value| value == name) {
+        return false;
+    }
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", name, "--nocapture"])
+        .env(CHILD, name)
+        .env_remove(GIT_CONFIG_FROM_PARENT);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    true
+}
+
+fn run(dir: &Path, args: &[&str]) -> Output {
+    let output = git().current_dir(dir).args(args).output().unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+fn text(output: Output) -> String {
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+#[test]
+fn a_fixture_commit_ignores_a_hostile_global_config_and_git_variables() {
+    let scratch = target_scratch!("test-env-hostile");
+    let config = hostile_config(&scratch.path);
+    let bogus = scratch.path.join("not-a-repository");
+    if in_child(
+        "a_fixture_commit_ignores_a_hostile_global_config_and_git_variables",
+        &[
+            ("GIT_CONFIG_GLOBAL", config.as_os_str()),
+            ("GIT_DIR", bogus.as_os_str()),
+            ("GIT_WORK_TREE", bogus.as_os_str()),
+            ("GIT_AUTHOR_NAME", "Inherited".as_ref()),
+            ("GIT_CONFIG_COUNT", "1".as_ref()),
+            ("GIT_CONFIG_KEY_0", "commit.gpgsign".as_ref()),
+            ("GIT_CONFIG_VALUE_0", "true".as_ref()),
+        ],
+    ) {
+        return;
+    }
+    let repo = target_scratch!("test-env-hostile-repo");
+    run(&repo.path, &["init", "-q"]);
+    std::fs::write(repo.path.join("file"), "content\n").unwrap();
+    run(&repo.path, &["add", "file"]);
+    run(&repo.path, &["commit", "-q", "-m", "fixture"]);
+    let author = text(run(
+        &repo.path,
+        &["log", "-1", "--format=%an <%ae>|%cn <%ce>"],
+    ));
+    let fixture = format!("{FIXTURE_GIT_NAME} <{FIXTURE_GIT_EMAIL}>");
+    assert_eq!(author, format!("{fixture}|{fixture}"));
+    let hooks = git()
+        .current_dir(&repo.path)
+        .args(["config", "core.hooksPath"])
+        .output()
+        .unwrap();
+    assert!(!hooks.status.success(), "the hostile hooks path leaked");
+}
+
+#[test]
+fn a_repository_identity_wins_over_the_fixture_identity() {
+    let repo = target_scratch!("test-env-local-identity");
+    run(&repo.path, &["init", "-q"]);
+    run(&repo.path, &["config", "user.name", "Local"]);
+    run(
+        &repo.path,
+        &["config", "user.email", "local@example.invalid"],
+    );
+    run(
+        &repo.path,
+        &["commit", "-q", "--allow-empty", "-m", "fixture"],
+    );
+    let author = text(run(&repo.path, &["log", "-1", "--format=%an <%ae>"]));
+    assert_eq!(author, "Local <local@example.invalid>");
+}
+
+#[test]
+fn a_child_keeps_the_git_config_that_its_parent_hands_it() {
+    let scratch = target_scratch!("test-env-handed");
+    let config = scratch.path.join("handed.gitconfig");
+    std::fs::write(&config, "[adlc]\n\thanded = yes\n").unwrap();
+    let name = "a_child_keeps_the_git_config_that_its_parent_hands_it";
+    if std::env::var_os(CHILD).is_none_or(|value| value != name) {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", name, "--nocapture"])
+            .env(CHILD, name)
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env(GIT_CONFIG_FROM_PARENT, "1");
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    let handed = git()
+        .args(["config", "--global", "adlc.handed"])
+        .output()
+        .unwrap();
+    assert_eq!(text(handed), "yes");
+}
+
+#[test]
+fn a_global_config_write_fails_and_leaves_the_fixture_identity_as_it_is() {
+    let repo = target_scratch!("test-env-global-write");
+    run(&repo.path, &["init", "-q"]);
+    let write = git()
+        .current_dir(&repo.path)
+        .args(["config", "--global", "user.name", "Written"])
+        .output()
+        .unwrap();
+    assert!(!write.status.success(), "a global config write must fail");
+    run(
+        &repo.path,
+        &["commit", "-q", "--allow-empty", "-m", "fixture"],
+    );
+    let author = text(run(&repo.path, &["log", "-1", "--format=%an"]));
+    assert_eq!(author, FIXTURE_GIT_NAME);
+}

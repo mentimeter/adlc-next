@@ -92,6 +92,7 @@ fn flagged_crlf_checkout_matches_person_autocrlf() {
                     (setting == "true" && !edited).to_string(),
                 )
                 .env("GIT_CONFIG_GLOBAL", &config)
+                .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")
                 .env(
                     "GIT_CONFIG_SYSTEM",
                     if cfg!(windows) { "NUL" } else { "/dev/null" },
@@ -219,7 +220,7 @@ fn git(top: &Path, args: &[&str]) {
     );
 }
 fn git_command(top: &Path) -> Command {
-    let mut command = Command::new("git");
+    let mut command = adlc_conformance::test_env::git();
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
             command.env_remove(key);

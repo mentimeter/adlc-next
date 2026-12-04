@@ -45,21 +45,60 @@ pub fn child_skipped(output: &Output) -> bool {
         && String::from_utf8_lossy(&output.stderr).contains("Skipping ")
 }
 
-/// Keeps the global and system git config of the computer out of `command` and the git processes it
-/// starts. A test repository then reads only its own config, so a global signing setup cannot sign
-/// a test commit with another key.
+/// Set to `1` on a child test process, together with its `GIT_CONFIG_GLOBAL`, by a parent test that
+/// hands the child a chosen git config. The child then keeps the `GIT_CONFIG_GLOBAL`,
+/// `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` it was started with. Without it,
+/// [`isolate_git_config`] replaces them, so a global config of the computer, also one named by
+/// `GIT_CONFIG_GLOBAL`, never reaches a test.
+pub const GIT_CONFIG_FROM_PARENT: &str = "ADLC_TEST_GIT_CONFIG_FROM_PARENT";
+
+/// The author and committer name that [`git`] gives a fixture commit when the repository names none.
+pub const FIXTURE_GIT_NAME: &str = "adlc fixture";
+
+/// The author and committer email that [`git`] gives a fixture commit when the repository names none.
+pub const FIXTURE_GIT_EMAIL: &str = "fixture@example.invalid";
+
+/// The git config variables that a parent test can hand its child with [`GIT_CONFIG_FROM_PARENT`].
+const CONFIG_LOCATIONS: [&str; 3] = [
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_NOSYSTEM",
+];
+
+/// Whether a parent test chose the git config of this test process.
+fn config_from_parent() -> bool {
+    std::env::var_os(GIT_CONFIG_FROM_PARENT).is_some_and(|value| value == "1")
+}
+
+/// Keeps the git setup of the computer and of the parent process out of `command` and the git
+/// processes it starts. A test repository then reads only its own config, so a global hooks path,
+/// signing setup or identity rule cannot change a test.
 ///
-/// A `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` or `GIT_CONFIG_NOSYSTEM` that the test process already
-/// has stays: a parent test sets it on purpose for its child. A test that needs another config sets
-/// the variable on `command` after this call.
+/// - Every inherited `GIT_*` variable is dropped, such as a `GIT_DIR` from a git hook that runs the
+///   tests, or a `GIT_CONFIG_COUNT` that adds config.
+/// - `GIT_CONFIG_GLOBAL` names a file in a folder that does not exist, and `GIT_CONFIG_NOSYSTEM` is `1`.
+/// - A parent test that sets [`GIT_CONFIG_FROM_PARENT`] keeps its chosen config locations.
+///
+/// A test that needs another config or another `GIT_*` variable sets it on `command` after this call.
 pub fn isolate_git_config(command: &mut Command) -> &mut Command {
-    if std::env::var_os("GIT_CONFIG_GLOBAL").is_none() {
-        let name = format!("adlc-absent-git-config-{}", std::process::id());
-        // scratch: allow: this file is never created, so git reads no global config.
-        command.env("GIT_CONFIG_GLOBAL", std::env::temp_dir().join(name));
+    let from_parent = config_from_parent();
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy();
+        if name.starts_with("GIT_") && !(from_parent && CONFIG_LOCATIONS.contains(&name.as_ref())) {
+            command.env_remove(&key);
+        }
     }
-    if std::env::var_os("GIT_CONFIG_SYSTEM").is_none()
-        && std::env::var_os("GIT_CONFIG_NOSYSTEM").is_none()
+    if !from_parent || std::env::var_os("GIT_CONFIG_GLOBAL").is_none() {
+        let folder = format!("adlc-absent-git-config-{}", std::process::id());
+        // A file in a folder that is never created: git reads no global config, and a
+        // `git config --global` write fails instead of leaving a file for a later process.
+        // scratch: allow: this folder is never created.
+        let absent = std::env::temp_dir().join(folder).join("gitconfig");
+        command.env("GIT_CONFIG_GLOBAL", absent);
+    }
+    if !from_parent
+        || (std::env::var_os("GIT_CONFIG_SYSTEM").is_none()
+            && std::env::var_os("GIT_CONFIG_NOSYSTEM").is_none())
     {
         command.env("GIT_CONFIG_NOSYSTEM", "1");
     }
@@ -67,10 +106,91 @@ pub fn isolate_git_config(command: &mut Command) -> &mut Command {
 }
 
 /// A `git` command for a test fixture, with [`isolate_git_config`] applied.
+///
+/// It also gives git a fallback identity, [`FIXTURE_GIT_NAME`] and [`FIXTURE_GIT_EMAIL`], so a fixture
+/// commit works on a computer that has none. The identity is the system config, the lowest level, so a
+/// `user.name` or `user.email` in the global or repository config still wins. A parent test that hands
+/// its child a chosen config with [`GIT_CONFIG_FROM_PARENT`] keeps that config, without the fallback
+/// identity.
 pub fn git() -> Command {
     let mut command = Command::new("git");
     isolate_git_config(&mut command);
+    if !config_from_parent() {
+        command
+            .env_remove("GIT_CONFIG_NOSYSTEM")
+            .env("GIT_CONFIG_SYSTEM", fixture_identity_config());
+    }
     command
+}
+
+/// The path of a system git config that holds only the fixture identity.
+///
+/// All test processes share one file in the temporary folder, so the suite leaves no file per process.
+/// A process writes it through a temporary file and a rename, so another process never reads half of it.
+fn fixture_identity_config() -> &'static std::path::Path {
+    static CONFIG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    CONFIG.get_or_init(|| {
+        let content =
+            format!("[user]\n\tname = {FIXTURE_GIT_NAME}\n\temail = {FIXTURE_GIT_EMAIL}\n");
+        // scratch: allow: one shared file that every test process reuses and rewrites when it differs.
+        let path = std::env::temp_dir().join("adlc-fixture-git-identity.gitconfig");
+        if std::fs::read_to_string(&path).is_ok_and(|found| found == content) {
+            return path;
+        }
+        let partial = path.with_extension(format!("gitconfig.{}", std::process::id()));
+        std::fs::write(&partial, &content)
+            .and_then(|()| std::fs::rename(&partial, &path))
+            .unwrap_or_else(|error| {
+                let _ = std::fs::remove_file(&partial);
+                panic!(
+                    "Cannot write the fixture git identity to {}: {error}. Make the temporary folder writable.",
+                    path.display()
+                )
+            });
+        path
+    })
+}
+
+/// Set in a child test process that [`in_git_isolated_child`] started, to the name of its test.
+const GIT_ISOLATED_CHILD: &str = "ADLC_TEST_GIT_ISOLATED_CHILD";
+
+/// Runs the calling test again in a child test process with [`isolate_git_config`] applied, and
+/// returns `true` in the parent once the child passed or skipped. Returns `false` in the child, which
+/// runs the test body. Start the test with `if in_git_isolated_child() { return; }`.
+///
+/// Use it for a test whose code under test runs git in the test process, such as a library call that
+/// makes a worktree or reads the hooks. That git reads the environment of the test process, so [`git`]
+/// cannot keep the global git config of the computer out of it.
+pub fn in_git_isolated_child() -> bool {
+    let thread = std::thread::current();
+    let name = thread
+        .name()
+        .filter(|name| *name != "main")
+        .expect("in_git_isolated_child reads the test name from the test thread. Call it from the test function itself.");
+    if std::env::var_os(GIT_ISOLATED_CHILD).is_some_and(|value| value == name) {
+        return false;
+    }
+    let exe = std::env::current_exe()
+        .unwrap_or_else(|error| panic!("Cannot find the test binary to rerun {name}: {error}."));
+    let mut command = Command::new(exe);
+    command
+        .args(["--exact", name, "--nocapture", "--include-ignored"])
+        .env(GIT_ISOLATED_CHILD, name);
+    isolate_git_config(&mut command);
+    let output = command
+        .output()
+        .unwrap_or_else(|error| panic!("Cannot rerun {name} in a child test process: {error}."));
+    relay_skips(&output.stderr);
+    if child_skipped(&output) {
+        return true;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{name} failed in its git-isolated child test process.\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
 }
 
 /// Whether `variable` is `1`, or the `CI` variable is set.

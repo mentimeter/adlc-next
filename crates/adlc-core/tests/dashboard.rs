@@ -662,7 +662,7 @@ fn dash_is_dashboard() {
 fn worktrees_share_one_repo_and_open_the_recorded_root() {
     let (path, common, mut st) = fixture("dashboard-worktree");
     let git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
+        let out = adlc_conformance::test_env::git()
             .current_dir(&path)
             .args(args)
             .output()
@@ -697,7 +697,7 @@ fn worktrees_share_one_repo_and_open_the_recorded_root() {
     assert!(folder.is_absolute());
     // This prefix check only adds coverage on Windows; on Unix such a path is not absolute.
     assert!(!folder.as_os_str().as_encoded_bytes().starts_with(br"\\?\"));
-    let top = std::process::Command::new("git")
+    let top = adlc_conformance::test_env::git()
         .current_dir(&worktree)
         .args(["rev-parse", "--show-toplevel"])
         .output()

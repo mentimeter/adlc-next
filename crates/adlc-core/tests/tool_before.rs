@@ -20,7 +20,7 @@ fn tool_before(model: &mut Model, session: &str, parent: Option<&str>, path: &st
 
 /// The root as git prints it, which is the form the core compares against.
 fn repository_root(model: &Model) -> String {
-    let out = std::process::Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(&model.repo)
         .output()

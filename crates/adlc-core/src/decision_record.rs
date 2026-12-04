@@ -846,6 +846,7 @@ pub(crate) fn after_stop(repo: &crate::git::Repo, st: &mut RunState) {
 mod tests {
     use super::*;
     use crate::state::{Answer, Question};
+    use crate::testutil::git;
 
     fn state() -> RunState {
         let mut st: RunState = serde_json::from_value(json!({

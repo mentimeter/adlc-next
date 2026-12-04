@@ -811,7 +811,7 @@ fn finished_session_title_reports_pull_request_and_local_certification() {
     let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     state["status"] = json!("finished");
     std::fs::write(&path, state.to_string()).unwrap();
-    let head = std::process::Command::new("git")
+    let head = adlc_conformance::test_env::git()
         .args(["rev-parse", "HEAD"])
         .current_dir(&model.repo)
         .output()
