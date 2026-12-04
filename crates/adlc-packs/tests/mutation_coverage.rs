@@ -134,31 +134,38 @@ fn on_lines(result: &Value, lines: std::ops::RangeInclusive<u64>) -> Vec<&Value>
 fn rust_mutant_runs_only_the_test_targets_that_cover_its_line() {
     let result = result();
     let covering = measured(result);
-    // `fee` runs only in `tests/fees.rs`. Its mutants never build or run `tests/slow.rs`,
-    // which takes 3 seconds.
-    for mutant in on_lines(result, FEE) {
-        assert_eq!(mutant["outcome"], "killed", "{result}");
+    // `fee` runs only in `tests/fees.rs`, and `idle` only in `tests/slow.rs`. The first
+    // mutant that a test kills runs the full command, while the core proves that the test
+    // passes alone without a mutant. Each later mutant never builds or runs another target.
+    for (lines, command) in [
+        (FEE, "cargo test -p base --test fees"),
+        (IDLE, "cargo test -p base --test slow"),
+    ] {
+        let mutants = on_lines(result, lines);
+        for mutant in &mutants {
+            assert_eq!(mutant["outcome"], "killed", "{result}");
+        }
         if !covering {
             continue;
         }
-        assert_eq!(mutant["tests"], "covering", "{result}");
-        assert_eq!(
-            mutant["command"], "cargo test -p base --test fees",
-            "{result}"
-        );
-        assert_eq!(mutant["subset"]["killed"], true, "{result}");
-        assert_eq!(mutant["subset"]["units"], 1, "{result}");
-        assert_eq!(mutant["subset"]["command"], mutant["command"], "{result}");
-        assert_eq!(mutant["syntaxCheck"]["status"], "not-run", "{result}");
-        assert!(mutant["ms"].as_u64().unwrap() < 3_000, "{result}");
+        let (first, later) = mutants.split_first().unwrap();
+        assert_eq!(first["tests"], "related", "{result}");
+        assert_eq!(first["command"], RELATED, "{result}");
+        assert_eq!(first["subset"]["killed"], false, "{result}");
+        assert_eq!(first["subset"]["command"], command, "{result}");
+        assert!(!later.is_empty(), "{result}");
+        for mutant in later {
+            assert_eq!(mutant["tests"], "covering", "{result}");
+            assert_eq!(mutant["command"], command, "{result}");
+            assert_eq!(mutant["subset"]["killed"], true, "{result}");
+            assert_eq!(mutant["subset"]["units"], 1, "{result}");
+            assert_eq!(mutant["syntaxCheck"]["status"], "not-run", "{result}");
+        }
     }
-    for mutant in on_lines(result, IDLE) {
-        assert_eq!(mutant["outcome"], "killed", "{result}");
-        if covering {
-            assert_eq!(
-                mutant["command"], "cargo test -p base --test slow",
-                "{result}"
-            );
+    // A covering kill of `fee` is over before `tests/slow.rs` could finish its 3 seconds.
+    if covering {
+        for mutant in &on_lines(result, FEE)[1..] {
+            assert!(mutant["ms"].as_u64().unwrap() < 3_000, "{result}");
         }
     }
 }
@@ -223,4 +230,75 @@ fn rust_run_with_few_mutants_measures_no_coverage() {
         assert_eq!(mutant["tests"], "related", "{result}");
         assert!(mutant.get("subset").is_none(), "{result}");
     }
+}
+
+/// A workspace where `tests/b_second.rs` passes only after `tests/a_first.rs` in the same
+/// run: the first writes a marker for the process that started both, and the second needs
+/// it. No test calls `unused`.
+fn order_dependent_workspace(name: &str) -> adlc_conformance::fixture::Scratch {
+    let scratch = workspace(name);
+    let top = &scratch.path;
+    for file in ["fees.rs", "slow.rs", "weak.rs"] {
+        fs::remove_file(top.join("base/tests").join(file)).unwrap();
+    }
+    fs::write(
+        top.join("base/src/lib.rs"),
+        "pub fn unused(n: u32) -> u32 {\n    if n > 3 {\n        return 1;\n    }\n    2\n}\n",
+    )
+    .unwrap();
+    let marker = "std::env::temp_dir().join(format!(\"adlc-coverage-marker-{}\", std::os::unix::process::parent_id()))";
+    fs::write(
+        top.join("base/tests/a_first.rs"),
+        format!(
+            "#[test]\nfn writes_marker() {{\n    std::fs::write({marker}, \"\").unwrap();\n}}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        top.join("base/tests/b_second.rs"),
+        format!("#[test]\nfn needs_marker() {{\n    let marker = {marker};\n    assert!(marker.exists());\n    std::fs::remove_file(marker).unwrap();\n}}\n"),
+    )
+    .unwrap();
+    scratch
+}
+
+#[test]
+fn rust_target_that_fails_alone_never_kills_a_mutant() {
+    let outcomes = |coverage: bool| {
+        let scratch = order_dependent_workspace(if coverage {
+            "coverage-cargo-order"
+        } else {
+            "coverage-cargo-order-plain"
+        });
+        let result = mutate_reply(
+            &json!({"repo":scratch.path,"pack":"rust","testCommand":"cargo test","coverage":coverage,
+            "changed":[{"file":"base/src/lib.rs","lines":null}]}),
+        );
+        let mutants = result["mutants"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{result}"));
+        assert!(mutants.len() >= 4, "{result}");
+        if coverage && result["coverage"][RELATED]["status"] == "measured" {
+            // `tests/b_second.rs` fails alone, so the measurement chooses no tests.
+            let units = result["coverage"][RELATED]["units"].as_array().unwrap();
+            assert!(
+                units
+                    .iter()
+                    .any(|u| u["select"] == json!(["--test", "b_second"]) && u["passed"] == false),
+                "{result}"
+            );
+        }
+        for mutant in mutants {
+            assert_eq!(mutant["outcome"], "survived", "{result}");
+            assert_eq!(mutant["tests"], "related", "{result}");
+            assert_eq!(mutant["command"], RELATED, "{result}");
+            assert!(mutant.get("subset").is_none(), "{result}");
+        }
+        mutants
+            .iter()
+            .map(|m| (m["id"].clone(), m["outcome"].clone()))
+            .collect::<Vec<_>>()
+    };
+    // With coverage on, every mutant survives, exactly as without it.
+    assert_eq!(outcomes(true), outcomes(false));
 }

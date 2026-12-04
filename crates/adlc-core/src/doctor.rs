@@ -165,52 +165,6 @@ fn pack_tools(
     Ok(lines)
 }
 
-/// One `pack-coverage` line for each detected pack that can measure which tests cover a
-/// line (contract, "Mutation: covering tests"). Missing programs never block a run: mutation
-/// then runs every test of the related command for each mutant.
-fn pack_coverage_lines(top: &Path) -> Vec<String> {
-    let detected = crate::init::detected_pack_ids(top, Path::is_file);
-    adlc_packs::mutation::coverage::tools(top)
-        .into_iter()
-        .filter(|(id, _)| detected.contains(id))
-        .map(|(id, found)| pack_coverage_line(&id, found))
-        .collect()
-}
-
-fn pack_coverage_line(
-    id: &str,
-    found: Result<(), adlc_packs::mutation::coverage::Missing>,
-) -> String {
-    match found {
-        Ok(()) => format!("pack-coverage {id}: ok"),
-        Err((missing, fix)) => format!(
-            "pack-coverage {id}: missing: {}. Mutation still works: each mutant runs every test of its test command. Fix: {fix}",
-            missing.join(", ")
-        ),
-    }
-}
-
-#[cfg(test)]
-mod pack_coverage_tests {
-    #[test]
-    fn line_names_the_missing_programs_and_the_fix() {
-        assert_eq!(
-            super::pack_coverage_line("rust", Ok(())),
-            "pack-coverage rust: ok"
-        );
-        assert_eq!(
-            super::pack_coverage_line(
-                "rust",
-                Err((
-                    vec!["merge".into(), "report".into()],
-                    "Install them.".into()
-                ))
-            ),
-            "pack-coverage rust: missing: merge, report. Mutation still works: each mutant runs every test of its test command. Fix: Install them."
-        );
-    }
-}
-
 /// One `external-pack` line for each external rule pack in the config of `HEAD` (§11.2,
 /// "External rule packs"). A run reads its packs from its base, so doctor reads the
 /// committed state and never the working tree.
@@ -1573,9 +1527,6 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
                 }
             }
             Err(error) => writeln!(out, "pack-tools: warning: {error}")?,
-        }
-        for line in pack_coverage_lines(&repo.top) {
-            writeln!(out, "{line}")?;
         }
         for line in external_pack_lines(&repo.top) {
             writeln!(out, "{line}")?;

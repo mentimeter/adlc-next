@@ -40,7 +40,6 @@ every line.
 | `plugin-binary:` | The binary path that the plugin is pinned to. | Nothing. |
 | `opencode-path:` | The desktop app's `PATH` would not find the binary, so doctor pinned its path. | Nothing. |
 | `pack-tools …` | The tools for each language pack. | On `missing`, follow the printed fix. |
-| `pack-coverage …` | The optional programs that let mutation run only the tests that cover a mutant's line. | On `missing`, follow the printed fix to make mutation faster. A run works without them. |
 | `curl:` | The curl version. | On a warning, install a newer curl. |
 | `cargo-test-wrapper:` | The Cargo test wrapper that this shell sets. Doctor prints it only when `ADLC_NEXT_CARGO_TEST_WRAPPER` is set. | On a warning, set an absolute path to an executable file, or unset it. Then restart OpenCode. |
 | `git-signing:` | A git signing key is set. | See [signing](#signing-problems). |

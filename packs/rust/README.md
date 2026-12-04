@@ -30,7 +30,7 @@ rustup component add llvm-tools
 
 - Without the component, mutation still works. Each mutant then runs every test of its test command, and the step
   summary says so.
-- `adlc-next doctor` prints `pack-coverage rust: ok`, or `pack-coverage rust: missing` with this fix.
+- `adlc-next doctor` does not check the component. The mutation summary names it when it is missing.
 - The measured build uses `RUSTFLAGS=-C instrument-coverage` in a folder of its own. It does not use the flags of a
   `RUSTFLAGS` variable or of `build.rustflags` in your Cargo configuration.
 - [Covering tests](../../docs/contract.md#mutation-covering-tests) in the contract gives the rules.

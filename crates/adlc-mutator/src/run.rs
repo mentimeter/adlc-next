@@ -381,6 +381,7 @@ fn run_inner(
         let subset = runner.take_subset();
         restore.restore()?;
         let ran = ran?;
+        runner.after_restore(deadline)?;
         let cut = ran == RunResult::Cut || (ran == RunResult::TimedOut && allowed < timeout);
         if !cut {
             if let Some((command, tests)) = decided_by {

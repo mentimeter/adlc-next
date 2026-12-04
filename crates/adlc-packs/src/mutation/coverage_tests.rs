@@ -193,23 +193,9 @@ fn measurement_keeps_the_units_that_pass_and_the_mutated_lines_they_run() {
             .all(|line| line.ends_with(&format!("--sources {}", source.display())))
     );
     let subsets = subsets(&prepared, SELECTED, &mutants, "this-key", &records);
-    // The unit that failed is unknown, so every covering command runs it too.
-    for mutant in &mutants {
-        let expected = match mutant.line {
-            2 => (
-                3,
-                "./runner test --unit two --unit three --unit broken --kept",
-            ),
-            3 => (2, "./runner test --unit three --unit broken --kept"),
-            _ => (1, "./runner test --unit broken --kept"),
-        };
-        assert_eq!(
-            subsets[&mutant.id],
-            (expected.0, Some(expected.1.to_owned())),
-            "line {}",
-            mutant.line
-        );
-    }
+    // The unit that failed alone can fail without any mutant, so this record chooses no
+    // tests: every mutant runs the full command.
+    assert!(subsets.is_empty());
     // Without an unknown unit, a line that no unit runs has no covering command.
     let mut clean = records.clone();
     clean[RELATED]["units"].as_array_mut().unwrap().pop();
@@ -302,8 +288,14 @@ fn mutants_that_run_the_selected_command_measure_it_and_add_the_words_at_its_end
     );
     let subsets = subsets(&prepared, SELECTED, &mutants, "this-key", &records);
     let line_3 = mutants.iter().find(|mutant| mutant.line == 3).unwrap();
-    let command = "./runner test --all --unit three --unit broken";
-    assert_eq!(subsets[&line_3.id], (2, Some(command.to_owned())));
+    assert!(
+        subsets.is_empty(),
+        "the unit that failed alone stops every choice"
+    );
+    records[SELECTED]["units"].as_array_mut().unwrap().pop();
+    let subsets = super::coverage::subsets(&prepared, SELECTED, &mutants, "this-key", &records);
+    let command = "./runner test --all --unit three";
+    assert_eq!(subsets[&line_3.id], (1, Some(command.to_owned())));
     // The saved kill holds with the baseline of the selected command under the same key.
     let kill = json!({"outcome":"killed","tests":"covering","file":"source.rs","line":3,
         "command":command,"subset":{"units":1,"command":command,"ms":1,"killed":true}});
@@ -427,7 +419,6 @@ fn a_saved_kill_by_covering_tests_needs_its_measurement_and_related_baseline() {
     let units = json!([
         {"select":["--unit","two"],"passed":true,"lines":{"source.rs":[2]}},
         {"select":["--unit","three"],"passed":true,"lines":{"source.rs":[2,3]}},
-        {"select":["--unit","broken"],"passed":false},
     ]);
     let result = json!({
         "key":"this-key",
@@ -438,35 +429,34 @@ fn a_saved_kill_by_covering_tests_needs_its_measurement_and_related_baseline() {
         json!({"outcome":"killed","tests":"covering","file":"source.rs","line":line,
             "command":command,"subset":{"units":1,"command":command,"ms":1,"killed":true}})
     };
-    let both = "./runner test --unit two --unit three --unit broken --kept";
-    // The unit that did not pass is unknown, so it is in every covering command.
-    for (line, command) in [
-        (2, both),
-        (3, "./runner test --unit three --unit broken --kept"),
-        (4, "./runner test --unit broken --kept"),
-    ] {
+    let both = "./runner test --unit two --unit three --kept";
+    for (line, command) in [(2, both), (3, "./runner test --unit three --kept")] {
         assert!(
             related::verified_kill(&result, &kill(line, command)),
             "{line} {command}"
         );
     }
     for (line, command) in [
-        // Not the units that may run the line.
+        // Not the units that run the line.
         (3, both),
-        (2, "./runner test --unit two --unit three --kept"),
+        (2, "./runner test --unit three --kept"),
         (2, "./runner test --unit two --kept"),
         (5, RELATED),
-        (2, "./runner test --unit two --unit three --unit broken"),
-        (
-            2,
-            "./other test --unit two --unit three --unit broken --kept",
-        ),
+        (2, "./runner test --unit two --unit three"),
+        (2, "./other test --unit two --unit three --kept"),
     ] {
         assert!(
             !related::verified_kill(&result, &kill(line, command)),
             "{line} {command}"
         );
     }
+    // A unit that did not pass alone voids every saved kill of the command.
+    let mut with_failed = result.clone();
+    with_failed["coverage"][RELATED]["units"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"select":["--unit","broken"],"passed":false}));
+    assert!(!related::verified_kill(&with_failed, &kill(2, both)));
     let good = kill(2, both);
     let mut other = good.clone();
     other["subset"]["killed"] = json!(false);
@@ -497,7 +487,11 @@ fn a_saved_kill_by_covering_tests_needs_its_measurement_and_related_baseline() {
 
 /// What libtest prints for the failed test `a`, with the exit code of a failed run.
 const FAILED_TEST: &str = "printf 'test a ... FAILED\\n\\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\\n'; exit 101";
+/// What libtest prints when test `a` passes.
+const PASSED_TEST: &str = "printf 'test a ... ok\\n'; exit 0";
 
+/// Runs every mutant with the covering command `./check subset` and the full command
+/// `./check full`. Test `a` passed in the baseline of the full command.
 fn run_with_subset(
     top: &Path,
     mutants: &mut [Mutant],
@@ -519,16 +513,14 @@ fn run_with_subset(
         rechecks: Rechecks {
             limit,
             deadline: Some(deadline),
-            subsets: [(
-                mutants[0].id.clone(),
-                (1, Some("./check subset".to_owned())),
-            )]
-            .into(),
+            subsets: mutants
+                .iter()
+                .map(|mutant| (mutant.id.clone(), (1, Some("./check subset".to_owned()))))
+                .collect(),
             ..Default::default()
         },
         decided_by: None,
         stopped_at: None,
-        // Test `a` passed in the baseline of the full command.
         passed_tests: [(
             "./check full".to_owned(),
             std::sync::Arc::new(["a".to_owned()].into()),
@@ -545,12 +537,34 @@ fn run_with_subset(
     )
 }
 
+/// A `check` script that logs each call as `<source state> <words>`. On the unmutated
+/// source it runs `clean`. On a mutant, the covering command runs `subset` and the full
+/// command runs `full`.
+fn check_script(top: &Path, clean: &str, subset: &str, full: &str) {
+    script(
+        top,
+        "check",
+        &format!(
+            "if cmp -s source.rs original; then state=clean; else state=mutant; fi\nprintf '%s %s\\n' \"$state\" \"$*\" >> calls\nif [ $state = clean ]; then {clean}; fi\nif [ \"$1\" = subset ]; then {subset}; fi\n{full}"
+        ),
+    );
+}
+
+/// Two mutants of the same line, so both get the same covering command.
+fn two_mutants(top: &Path) -> Vec<Mutant> {
+    let mut mutants = mutants(top);
+    mutants.truncate(2);
+    fs::copy(top.join("source.rs"), top.join("original")).unwrap();
+    mutants
+}
+
 #[test]
 fn only_a_named_baseline_test_that_fails_again_alone_is_a_kill_by_the_covering_tests() {
     let unknown = FAILED_TEST.replace("test a ", "test b ");
     // A test that prints the failed line itself: it passes when it runs alone.
     let fake = format!("if [ \"$2\" = -- ]; then exit 0; fi; {FAILED_TEST}");
-    // What the covering tests do, what the full command does, and the outcome.
+    // What the covering tests do, what the full command does, and the outcome of the
+    // second mutant. The first mutant always runs the full command: no test is proven yet.
     let cases = [
         (FAILED_TEST, "exit 0", "killed", true),
         (fake.as_str(), "exit 0", "survived", false),
@@ -568,15 +582,8 @@ fn only_a_named_baseline_test_that_fails_again_alone_is_a_kill_by_the_covering_t
     for (index, (subset, full, outcome, by_subset)) in cases.into_iter().enumerate() {
         let scratch = scratch(&format!("coverage-runner-{index}"));
         let top = &scratch.path;
-        script(
-            top,
-            "check",
-            &format!(
-                "printf '%s\\n' \"$1\" >> calls\nif [ \"$1\" = subset ]; then {subset}; fi\n{full}"
-            ),
-        );
-        let mut mutants = mutants(top);
-        mutants.truncate(1);
+        let mut mutants = two_mutants(top);
+        check_script(top, PASSED_TEST, subset, full);
         run_with_subset(
             top,
             &mut mutants,
@@ -584,9 +591,21 @@ fn only_a_named_baseline_test_that_fails_again_alone_is_a_kill_by_the_covering_t
             Instant::now() + Duration::from_secs(120),
         )
         .unwrap();
-        let mutant = &mutants[0];
-        assert_eq!(mutant.outcome, outcome, "{index}");
         let calls = fs::read_to_string(top.join("calls")).unwrap();
+        // The first mutant: the full command decided it.
+        assert_eq!(mutants[0].tests, Some(TestSelection::Selected), "{index}");
+        assert_eq!(
+            mutants[0].outcome,
+            if full == "exit 0" {
+                "survived"
+            } else {
+                "killed"
+            },
+            "{index}"
+        );
+        assert_eq!(mutants[0].subset.as_ref().unwrap().killed, false, "{index}");
+        let mutant = &mutants[1];
+        assert_eq!(mutant.outcome, outcome, "{index}");
         let subset = mutant.subset.as_ref().unwrap();
         assert_eq!(subset.units, 1, "{index}");
         assert_eq!(subset.command.as_deref(), Some("./check subset"), "{index}");
@@ -595,15 +614,51 @@ fn only_a_named_baseline_test_that_fails_again_alone_is_a_kill_by_the_covering_t
             assert_eq!(mutant.tests, Some(TestSelection::Covering), "{index}");
             assert_eq!(mutant.command.as_deref(), Some("./check subset"), "{index}");
             assert_eq!(mutant.stopped_at.as_deref(), Some("test a ... FAILED"));
-            // The covering run, then the same test alone. The full command never ran.
-            assert_eq!(calls, "subset\nsubset\n", "{index}");
+            // The first mutant: covering run, full command, then the proof on the restored
+            // source. The second: covering run and the same test alone. No full command.
+            assert_eq!(
+                calls,
+                "mutant subset\nmutant full\nclean subset -- --exact a\nmutant subset\nmutant subset -- --exact a\n",
+                "{index}"
+            );
         } else {
             // The full command decided, with its full limit, after the covering tests.
             assert_eq!(mutant.tests, Some(TestSelection::Selected), "{index}");
             assert_eq!(mutant.command.as_deref(), Some("./check full"), "{index}");
-            assert!(calls.starts_with("subset\n"), "{index}: {calls}");
-            assert!(calls.ends_with("full\n"), "{index}: {calls}");
+            // A full run that stops at a failed test confirms it alone, as without coverage.
+            let last = calls.lines().last().unwrap();
+            assert!(last.starts_with("mutant full"), "{index}: {calls}");
         }
+    }
+}
+
+#[test]
+fn a_test_that_fails_alone_without_the_mutant_never_kills_by_the_covering_tests() {
+    // The test fails alone on the unmutated source too, or passes there without its
+    // passed-test line. Either way it is no proof, and the full command decides each mutant.
+    for (index, clean) in [FAILED_TEST, "exit 0", "exit 101"].into_iter().enumerate() {
+        let scratch = scratch(&format!("coverage-runner-unproven-{index}"));
+        let top = &scratch.path;
+        let mut mutants = two_mutants(top);
+        check_script(top, clean, FAILED_TEST, "exit 0");
+        run_with_subset(
+            top,
+            &mut mutants,
+            Duration::from_secs(2),
+            Instant::now() + Duration::from_secs(120),
+        )
+        .unwrap();
+        for mutant in &mutants {
+            assert_eq!(mutant.outcome, "survived", "{index}");
+            assert_eq!(mutant.tests, Some(TestSelection::Selected), "{index}");
+            assert_eq!(mutant.subset.as_ref().unwrap().killed, false, "{index}");
+        }
+        // One proof run for the call. The second mutant does not ask again.
+        assert_eq!(
+            fs::read_to_string(top.join("calls")).unwrap(),
+            "mutant subset\nmutant full\nclean subset -- --exact a\nmutant subset\nmutant full\n",
+            "{index}"
+        );
     }
 }
 

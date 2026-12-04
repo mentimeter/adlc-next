@@ -2945,6 +2945,11 @@ Coverage only chooses which tests run first. It never decides an outcome. These 
 - The covering tests can only kill a mutant. They never make a survivor, a timeout or an unviable mutant.
 - A kill needs the evidence of "Mutation: stopping at the first failed test". The run stops at the failed-test line
   of a test that passed in the baseline of the full command. Then that test, run alone, fails with the same line.
+- A kill also needs a proof that the test passes alone without the mutant, in the build that the mutants use. The
+  proof is the same alone command on the unmutated tree: it exits 0 and prints the passed-test line of that test. The
+  measured build is no proof.
+- The core makes a proof after the first mutant that needs it, when the source is restored. That mutant runs the full
+  command. The core keeps each proof for the call, by alone command. A test that is not proven never kills here.
 - Anything else proves nothing. This covers a pass, a timeout, a build error, a unit that no longer exists, a failed
   test that the baseline does not name and a test that passes alone. The `syntaxCheck` never makes a kill here.
 - Then the full command runs with `min(per-mutant limit, time left)` and decides the outcome as without coverage. So a
@@ -2979,8 +2984,10 @@ tree, with the pack's `env` set:
   `target.kind`, `target.name` and `profile.test`. With `profile.test` true, it names a unit of the first kind in
   `target.kind`. Otherwise it names a program that the report also reads, when the pack's `objects` list its kind.
 - The core leaves out a unit whose kind the pack does not name, and a unit whose name starts with `-`.
-- A unit that fails or gives no whole report is recorded as not passed. What it runs is unknown, so every covering
-  command includes it. A unit that the end of the measurement's time cuts is not recorded.
+- A unit that fails alone, or whose merge or report fails or is cut, is recorded as not passed. What it runs is
+  unknown, and a test in it can fail without any mutant. So a measurement with such a unit chooses no tests: every
+  mutant of that full command runs the full command at once. A unit that the end of the measurement's time cuts is
+  not recorded.
 - Each unit runs alone, and the core empties the raw profile folder before it.
 - The report is in the lcov form. A `DA:<line>,<count>` line with a count above zero, after the `SF:<file>` line of
   a mutated file, means that the unit runs that line.
@@ -3004,7 +3011,8 @@ why in `note`. The step summary repeats the note. This holds when:
 With `tools`, a program counts only as a file in the folder that the active toolchain names. A program of the same
 name on `PATH` does not count.
 
-`adlc-next doctor` reports the programs (§7.1, "Pack tools").
+Doctor does not look for the programs, because it never runs a pack command (§7.1, "Pack tools"). The core looks for
+them only inside a run.
 
 **The record.** `result.json` saves each measurement in `coverage`, by full command, under the cache key:
 
@@ -3037,6 +3045,7 @@ Otherwise the mutant runs again. A new cache key, such as after a source change,
 The checks are:
 
 - `only_a_named_baseline_test_that_fails_again_alone_is_a_kill_by_the_covering_tests`,
+  `a_test_that_fails_alone_without_the_mutant_never_kills_by_the_covering_tests`,
   `a_full_run_after_the_covering_tests_without_its_full_limit_stays_pending`,
   `a_mutant_without_a_covering_unit_runs_the_full_command_at_once`,
   `measurement_keeps_the_units_that_pass_and_the_mutated_lines_they_run`,
@@ -3047,10 +3056,13 @@ The checks are:
   [`coverage_tests.rs`](../crates/adlc-packs/src/mutation/coverage_tests.rs),
 - `rust_mutant_runs_only_the_test_targets_that_cover_its_line`,
   `rust_mutant_that_the_covering_tests_do_not_kill_runs_the_full_command`,
-  `rust_mutant_on_a_line_that_no_unit_covers_survives_only_after_the_full_command` and
-  `rust_run_with_few_mutants_measures_no_coverage` in
+  `rust_mutant_on_a_line_that_no_unit_covers_survives_only_after_the_full_command`,
+  `rust_target_that_fails_alone_never_kills_a_mutant` and `rust_run_with_few_mutants_measures_no_coverage` in
   [`mutation_coverage.rs`](../crates/adlc-packs/tests/mutation_coverage.rs). They use the real toolchain. On a machine
   without the coverage programs, they check the note and that every mutant runs the full command.
+- `coverage_contract_matches_the_rust_pack`, `coverage_contract_states_each_rule_that_keeps_the_verdict` and
+  `coverage_contract_names_its_checks` in
+  [`mutation_coverage_contract.rs`](../crates/adlc-conformance/tests/mutation_coverage_contract.rs).
 
 #### Mutation: carry-over
 
@@ -4174,9 +4186,6 @@ host, the selected model and the gateway fallback.
 - When a tool is missing and a nested package declares the pack's detection dependency (§11.1, `init`), the fix names
   that folder and says to install there, not at the root.
 - It resolves the programs of `syntaxCheck` and of the shipped command-based static checks.
-- For a pack with `mutation.related[].coverage`, it also prints `pack-coverage <id>: ok` or
-  `pack-coverage <id>: missing: <programs>. … Fix: <fix>`. A missing program does not block a run (§6, "Mutation:
-  covering tests").
 - It never runs a pack command.
 - Missing tools do not fail doctor.
 

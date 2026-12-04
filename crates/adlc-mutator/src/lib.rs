@@ -250,6 +250,10 @@ pub trait Runner {
     fn take_subset(&mut self) -> Option<Subset> {
         None
     }
+    /// Called after each mutant, when the source holds its original bytes again.
+    fn after_restore(&mut self, _deadline: Instant) -> Result<(), MutatorError> {
+        Ok(())
+    }
     /// Time left before `deadline` for the mutant whose command starts next.
     fn time_left(&mut self, deadline: Instant) -> Duration {
         deadline.saturating_duration_since(Instant::now())

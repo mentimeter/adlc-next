@@ -111,7 +111,7 @@ struct CommandRunner<'a> {
     passed_tests: BTreeMap<String, std::sync::Arc<std::collections::BTreeSet<String>>>,
 }
 pub(crate) mod carry;
-pub mod coverage;
+pub(crate) mod coverage;
 pub(crate) mod incremental;
 pub mod lint_worker;
 pub(crate) mod related;
@@ -306,6 +306,25 @@ impl Runner for CommandRunner<'_> {
         self.rechecks.subset.take()
     }
 
+    fn after_restore(&mut self, deadline: Instant) -> Result<(), MutatorError> {
+        // Prove, on the unmutated tree, each test that the covering tests wanted as a killer.
+        while let Some((alone, passed)) = self.rechecks.to_prove.pop_first() {
+            let timeout = self.rechecks.limit.min(time_left(deadline));
+            if timeout.is_zero() {
+                // No time now. A later mutant asks again.
+                continue;
+            }
+            let ran = self.run_tests(&alone, timeout)?;
+            let proven = ran.exit == Exit::Code(0)
+                && ran
+                    .tail
+                    .lines()
+                    .any(|out| out.strip_suffix('\r').unwrap_or(out) == passed);
+            self.rechecks.proven.insert(alone, proven);
+        }
+        Ok(())
+    }
+
     fn test_command(&self, file: &str) -> Option<(&str, TestSelection)> {
         Some(
             self.related
@@ -393,12 +412,27 @@ impl CommandRunner<'_> {
         // here. The full command decides it.
         let killed = match stopped {
             Some(line) => {
-                let left = timeout.saturating_sub(start.elapsed());
-                let alone = self.failed_alone(file, subset, &line, left)?;
-                if alone {
-                    self.stopped_at = Some(line);
+                let Some((alone, passed)) = self.alone(file, subset, &line) else {
+                    return Ok(false);
+                };
+                // The test must pass alone without the mutant, in this build. Without that
+                // proof it could fail alone for another reason, such as a need for a test
+                // that ran before it. The proof runs when the source is restored.
+                match self.rechecks.proven.get(&alone) {
+                    Some(true) => {
+                        let left = timeout.saturating_sub(start.elapsed());
+                        let failed = self.failed_alone(file, subset, &line, left)?;
+                        if failed {
+                            self.stopped_at = Some(line);
+                        }
+                        failed
+                    }
+                    Some(false) => false,
+                    None => {
+                        self.rechecks.to_prove.insert(alone, passed);
+                        false
+                    }
                 }
-                alone
             }
             None => false,
         };
@@ -408,8 +442,26 @@ impl CommandRunner<'_> {
         Ok(killed)
     }
 
-    /// Runs the killing file alone against the mutant. Only a verified assertion report that names
-    /// that file in every failure header is a kill; anything else gives `None`.
+    /// The command that runs the test that the failed-test `line` names alone, and the line
+    /// that the runner prints when that test passes.
+    fn alone(&self, file: &str, command: &str, line: &str) -> Option<(String, String)> {
+        let stop = self
+            .packs
+            .iter()
+            .find(|pack| pack.owns(file))
+            .and_then(|pack| pack.mutation.stop_at.as_ref())?;
+        let name = stop.failed_name(line)?;
+        let words = stop
+            .alone
+            .iter()
+            .map(|word| related::literal(if word == "{test}" { name } else { word }))
+            .collect::<Option<Vec<_>>>()?;
+        Some((
+            format!("{command} {}", words.join(" ")),
+            format!("{}{name}{}", stop.prefix, stop.passed),
+        ))
+    }
+
     /// Runs the test that `line` names alone against the mutant. True only when the run
     /// exits with a failure and prints that same line.
     fn failed_alone(
@@ -419,29 +471,12 @@ impl CommandRunner<'_> {
         line: &str,
         timeout: Duration,
     ) -> Result<bool, MutatorError> {
-        let Some(stop) = self
-            .packs
-            .iter()
-            .find(|pack| pack.owns(file))
-            .and_then(|pack| pack.mutation.stop_at.as_ref())
-        else {
-            return Ok(false);
-        };
-        let Some(name) = stop.failed_name(line) else {
-            return Ok(false);
-        };
-        let Some(words) = stop
-            .alone
-            .iter()
-            .map(|word| related::literal(if word == "{test}" { name } else { word }))
-            .collect::<Option<Vec<_>>>()
-        else {
+        let Some((alone, _)) = self.alone(file, command, line) else {
             return Ok(false);
         };
         if timeout.is_zero() {
             return Ok(false);
         }
-        let alone = format!("{command} {}", words.join(" "));
         let ran = self.run_tests(&alone, timeout)?;
         Ok(matches!(ran.exit, Exit::Code(code) if code != 0)
             && ran
@@ -2383,7 +2418,7 @@ fn mutation_check(
                 limit: timeout(baseline),
                 deadline: Some(ctx.deadline),
                 subsets,
-                subset: None,
+                ..Default::default()
             },
             decided_by: None,
             stopped_at: None,

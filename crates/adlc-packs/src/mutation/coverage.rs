@@ -226,10 +226,16 @@ fn measured(record: &Value, key: &str) -> bool {
     record["key"] == key && record["status"] == "measured" && record["units"].is_array()
 }
 
-/// True when the record names every unit of the command under `key`. Only then can it
-/// choose tests: a unit that is not measured yet could run any line.
+/// True when the record can choose tests: it names every unit of the command under `key`,
+/// and every unit passed alone. A unit that is not measured could run any line. A unit that
+/// did not pass alone could also fail without any mutant, so nothing may run it apart from
+/// the full command.
 fn usable(record: &Value, key: &str) -> bool {
-    measured(record, key) && record["complete"] == true
+    measured(record, key)
+        && record["complete"] == true
+        && record["units"]
+            .as_array()
+            .is_some_and(|units| units.iter().all(|unit| unit["passed"] == true))
 }
 
 /// Measures, for each full command with enough pending mutants, which units run the
@@ -467,15 +473,14 @@ pub(crate) fn measure(
     Ok(())
 }
 
-/// The words of the units that may run `line` of `file`, and how many there are. A unit
-/// that passed counts when its report holds the line. A unit that did not pass is unknown,
-/// so it always counts.
+/// The words of the units that run `line` of `file`, and how many there are. Only a unit
+/// that passed alone and whose report holds the line counts.
 fn covering(record: &Value, file: &str, line: usize) -> (usize, Vec<String>) {
     let mut units = 0;
     let mut words = Vec::new();
     for unit in record["units"].as_array().into_iter().flatten() {
-        let covers = unit["passed"] != true
-            || unit["lines"][file]
+        let covers = unit["passed"] == true
+            && unit["lines"][file]
                 .as_array()
                 .is_some_and(|lines| lines.iter().any(|l| l.as_u64() == Some(line as u64)));
         if !covers {
@@ -587,27 +592,4 @@ pub(crate) fn summary(result: &Value) -> String {
         }
     }
     text
-}
-
-/// The coverage programs that are missing, and the pack's fix.
-pub type Missing = (Vec<String>, String);
-
-/// For each built-in pack that can measure covering tests: its id, and the coverage
-/// programs that are missing with the pack's fix. `adlc-next doctor` prints one line each.
-pub fn tools(top: &Path) -> Vec<(String, Result<(), Missing>)> {
-    manifest::builtin()
-        .into_iter()
-        .flatten()
-        .filter_map(|pack| {
-            let form = pack
-                .mutation
-                .related
-                .iter()
-                .find_map(|form| form.coverage.as_ref())?;
-            let found = programs(top, form, Duration::from_secs(10))
-                .map(|_| ())
-                .map_err(|missing| (missing, form.fix.clone()));
-            Some((pack.id.clone(), found))
-        })
-        .collect()
 }

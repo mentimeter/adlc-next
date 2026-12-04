@@ -97,6 +97,11 @@ pub(crate) struct Rechecks {
     pub subsets: BTreeMap<String, (usize, Option<String>)>,
     /// What the covering tests did for the last mutant.
     pub subset: Option<adlc_mutator::Subset>,
+    /// For each alone command of the covering tests: whether its test passed alone on the
+    /// unmutated tree, in the build that the mutants use.
+    pub proven: BTreeMap<String, bool>,
+    /// The alone commands that still need that proof, each with its passed-test line.
+    pub to_prove: BTreeMap<String, String>,
 }
 
 /// The recheck baselines of one call may use at most this share of the time left.
