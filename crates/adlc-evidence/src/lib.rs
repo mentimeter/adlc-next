@@ -62,8 +62,8 @@ pub use flaky::{
 };
 pub use git::{DefaultBase, SET_HEAD, default_base, local_commit_ref, subject, untracked};
 pub use git_deadline::{
-    git_deadline, git_deadline_expired, git_output, git_output_limited, set_git_deadline,
-    with_git_deadline,
+    git_deadline, git_deadline_expired, git_output, git_output_limited, git_output_untimed,
+    set_git_deadline, with_git_deadline,
 };
 pub use github::{GitHub, RATE_LIMIT_MESSAGE, Secret};
 pub use grant::{
