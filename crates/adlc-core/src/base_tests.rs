@@ -88,8 +88,7 @@ impl BaseRun {
         }
         let id = |key: &str| -> Option<String> {
             let id = value[key].as_str()?;
-            ([40, 64].contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit()))
-                .then(|| id.to_string())
+            adlc_evidence::object_id(id).then(|| id.to_string())
         };
         let failed = match &value["failed"] {
             Value::Null => None,

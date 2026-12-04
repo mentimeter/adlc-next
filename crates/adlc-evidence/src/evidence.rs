@@ -1312,7 +1312,7 @@ fn probe_publication_inner(
             Ok(Some(text)) => {
                 let mut here = (None, None);
                 for (oid, name) in text.lines().filter_map(|line| line.split_once('\t')) {
-                    if !crate::memo::full_oid(oid) {
+                    if !crate::object_id(oid) {
                         continue;
                     }
                     if Some(name) == branch {
