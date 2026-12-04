@@ -11,6 +11,7 @@ fn context(frozen: &[&str]) -> StepContext {
         may_write: vec!["**".into()],
         frozen: frozen.iter().map(|path| path.to_string()).collect(),
         harness_owned: vec![],
+        scratchpad: None,
     }
 }
 

@@ -837,6 +837,8 @@ fn planner_brief_preserves_answer_and_check_instructions() {
         "Core runs the test command; checks add filters.",
         "keep steps/size/tests; append-only signals add steps (unsure:",
         "paths only where asked; others/code/commands below",
+        "Under ## Changed tests after Out of scope, list each expected existing test edit",
+        "Decisions: sections changed above ---, else noChange:true, specSection:null.",
     ] {
         assert!(brief.contains(instruction), "{instruction}: {brief}");
     }
@@ -846,6 +848,8 @@ fn planner_brief_preserves_answer_and_check_instructions() {
         "keep steps/size/tests; append-only signals (unsure:",
         "don't repeat any part in checks",
         "product managers; other paths",
+        "Under ## Changed tests above ---",
+        "Decisions: sections above --- or noChange:true",
     ] {
         assert!(!brief.contains(contradiction), "{contradiction}: {brief}");
     }

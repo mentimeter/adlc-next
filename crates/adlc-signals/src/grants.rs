@@ -221,6 +221,11 @@ impl Unbound {
     }
 }
 
+/// The next action when a check does not know the repository. A run reads the
+/// repository from `origin`; the gate reads it from `--repo` or
+/// `GITHUB_REPOSITORY` and never from `origin`.
+pub const NAME_THE_REPOSITORY: &str = "In a run, set origin to the GitHub repository, then start a new run. In the gate, pass --repo owner/name or set GITHUB_REPOSITORY.";
+
 impl Grant {
     /// Checks the request, the expiry and the repository against `binding`. The
     /// signature is checked apart, by [`check`].
@@ -246,8 +251,9 @@ impl Grant {
         let Some(repository) = binding.repository else {
             return Err((
                 Unbound::UnknownRepository,
-                "The repository of this change is unknown, so no grant can apply. Set origin to the GitHub repository, then start a new run."
-                    .into(),
+                format!(
+                    "The repository of this change is unknown, so no grant can apply. {NAME_THE_REPOSITORY}"
+                ),
             ));
         };
         if !self.repository.eq_ignore_ascii_case(repository) {
@@ -295,6 +301,22 @@ mod tests {
 
     fn valid() -> Value {
         json!({"schema":GRANT_SCHEMA,"repository":"acme/app","scope":["planApproval.sensitive-code"],"expires":"2026-12-02T18:00:00Z"})
+    }
+
+    #[test]
+    fn an_unknown_repository_names_where_each_reader_takes_it_from() {
+        let grant = parse(valid()).unwrap();
+        let (code, reason) = grant
+            .binds(&Binding {
+                repository: None,
+                request: "x",
+                at: "2026-12-01T00:00:00Z",
+            })
+            .unwrap_err();
+        assert_eq!(code, Unbound::UnknownRepository);
+        for needle in ["set origin", "--repo", "GITHUB_REPOSITORY"] {
+            assert!(reason.contains(needle), "{reason}");
+        }
     }
 
     #[test]

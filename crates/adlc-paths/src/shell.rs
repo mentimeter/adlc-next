@@ -5292,7 +5292,8 @@ fn tokenise(command: &str) -> Result<Vec<Token>, String> {
 
     while let Some(c) = chars.next() {
         match c {
-            ' ' | '\t' | '\r' => flush(&mut word, &mut tokens),
+            // Bash keeps a carriage return inside a word, so it is a word character here.
+            ' ' | '\t' => flush(&mut word, &mut tokens),
             '\n' => {
                 flush(&mut word, &mut tokens);
                 tokens.push(Token::Sep(Sep::Newline));
@@ -6572,7 +6573,129 @@ fn read_checked_inner(
     {
         return Err(ReadError::Unknown(why.into()));
     }
+    if let Some(why) = commands.iter().find_map(environment_refusal) {
+        return Err(ReadError::Unknown(why.into()));
+    }
     Ok(line)
+}
+
+/// Whether a `printf` format holds `%n`, which stores a count in the variable that the
+/// matching argument names. `%%` is a literal percent sign.
+pub(crate) fn printf_format_stores_a_count(format: &str) -> bool {
+    let mut chars = format.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            continue;
+        }
+        if chars.peek() == Some(&'%') {
+            chars.next();
+            continue;
+        }
+        // Flags, width and precision, then a length modifier. Bash reads all of them
+        // before the letter.
+        while chars.peek().is_some_and(|c| {
+            c.is_ascii_digit()
+                || matches!(
+                    c,
+                    '-' | '+'
+                        | ' '
+                        | '#'
+                        | '.'
+                        | '*'
+                        | '\''
+                        | 'l'
+                        | 'h'
+                        | 'j'
+                        | 'z'
+                        | 't'
+                        | 'L'
+                        | 'q'
+                )
+        }) {
+            chars.next();
+        }
+
+        if chars.peek() == Some(&'n') {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a redirect target is one of the paths that bash opens as a network
+/// connection.
+pub(crate) fn network_device(target: &str) -> bool {
+    target.starts_with("/dev/tcp/") || target.starts_with("/dev/udp/")
+}
+
+/// Whether an assignment to `name` can change which program a later word runs, or the
+/// code that a listed program loads: the search path, the loader, the shell's start-up
+/// file and word splitting, and the option files of `rg` and `perl`.
+fn chooses_the_program(name: &str) -> bool {
+    matches!(
+        name,
+        "PATH"
+            | "ENV"
+            | "BASH_ENV"
+            | "IFS"
+            | "GLOBIGNORE"
+            | "SHELLOPTS"
+            | "BASHOPTS"
+            | "PS4"
+            | "PROMPT_COMMAND"
+            | "RIPGREP_CONFIG_PATH"
+    ) || ["LD_", "DYLD_", "PERL5"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+/// Why a command changes the shell or reaches outside it in a way that the path rules
+/// do not read, or `None` when it does not (contract section 8).
+fn environment_refusal(cmd: &Command) -> Option<&'static str> {
+    const PROGRAM: &str = "an assignment to a variable that chooses the program that runs";
+    const COUNT: &str = "a `printf` format with `%n`, which sets a variable";
+    const NETWORK: &str = "a redirect from a network device";
+    let assigned = |word: &Word| {
+        word.text
+            .split_once('=')
+            .is_some_and(|(name, _)| chooses_the_program(name.trim_end_matches('+')))
+    };
+    // A runner runs code of the repository in any case, so such a variable adds
+    // nothing there. The runner rules read a runner's variables.
+    let runs_a_runner = skip_assignments(&cmd.words)
+        .first()
+        .is_some_and(|program| program_name(program).is_ok_and(is_runner));
+    if !runs_a_runner && cmd.words.iter().take_while(|w| w.assignment).any(assigned) {
+        return Some(PROGRAM);
+    }
+    if cmd
+        .redirects
+        .iter()
+        .any(|(kind, word)| *kind == Redirect::Read && network_device(&word.text))
+    {
+        return Some(NETWORK);
+    }
+    let mut words = skip_assignments(&cmd.words);
+    while words.first().is_some_and(|word| {
+        word.literal()
+            .is_ok_and(|text| matches!(text, "command" | "builtin" | "time" | "env"))
+    }) {
+        words = &words[1..];
+        // `env NAME=value program` sets the variable for the program.
+        let named = words.iter().take_while(|w| w.text.contains('=')).count();
+        if words[..named].iter().any(assigned) {
+            return Some(PROGRAM);
+        }
+        words = &words[named..];
+    }
+    let (program, args) = words.split_first()?;
+    match program_name(program).ok()? {
+        "printf" => {
+            let format = args.iter().find(|word| word.text != "--")?;
+            printf_format_stores_a_count(&format.text).then_some(COUNT)
+        }
+        _ => None,
+    }
 }
 
 fn parallel_cd_refusal(keep_known: bool) -> Result<Line, ReadError> {
@@ -6742,7 +6865,8 @@ fn visible_git_c_writer(command: &str) -> bool {
             }
             if quote.is_none()
                 && c == '#'
-                && (at == 0 || chars[at - 1].is_whitespace() || ";|&()".contains(chars[at - 1]))
+                // Bash starts a comment after a space, a tab or a newline only.
+                && (at == 0 || " \t\n;|&()".contains(chars[at - 1]))
             {
                 while at < chars.len() && chars[at] != '\n' {
                     at += 1;
@@ -7430,6 +7554,60 @@ fn source_is_folder(
     Ok(folder)
 }
 
+/// One argument of `test` or `[`, as the path rules see it.
+pub(crate) struct TestWord<'a> {
+    pub(crate) text: &'a str,
+    /// The shell does not expand the word.
+    pub(crate) literal: bool,
+    /// The word is expanded outside quotes, so it can become several words.
+    pub(crate) splits: bool,
+}
+
+/// Whether a `test` or `[` call with an expanded word may run `-v NAME`, which
+/// evaluates the subscript in `NAME`. With every word literal, the caller's own `-v`
+/// rule decides. An expanded word can become `-v` or its operand, whatever its text
+/// holds: a quote form or a file name can supply a `[`. So such a call passes only in
+/// the forms where the count and the literal operator leave no place for `-v`:
+///
+/// - one argument that cannot split, which bash tests as a string;
+/// - two arguments, the first a literal `!` or a literal unary operator other than
+///   `-v`, `-R`, `-a` and `-o`;
+/// - three arguments, the second a literal binary operator.
+///
+/// In the last two forms no operand may split: more words would change the count.
+pub(crate) fn test_expansion_may_read_a_name(program: &str, words: &[TestWord]) -> bool {
+    const BINARY: &[&str] = &[
+        "=", "==", "!=", "<", ">", "-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-nt", "-ot", "-ef",
+    ];
+    let words = match (program, words.split_last()) {
+        ("[", Some((close, rest))) if close.literal && close.text == "]" => rest,
+        _ => words,
+    };
+    if words.iter().all(|word| word.literal) {
+        return false;
+    }
+    let unary = |word: &TestWord| {
+        word.literal
+            && (word.text == "!"
+                || (word.text.len() == 2
+                    && word.text.starts_with('-')
+                    && word.text.as_bytes()[1].is_ascii_alphabetic()
+                    && !matches!(word.text, "-v" | "-R" | "-a" | "-o")))
+    };
+    let one_word = |word: &TestWord| !word.splits;
+    match words {
+        [only] => only.splits,
+        [first, operand] => !(unary(first) && one_word(operand)),
+        [left, operator, right] => {
+            !(operator.literal
+                && BINARY.contains(&operator.text)
+                && one_word(left)
+                && one_word(right))
+        }
+        _ => true,
+    }
+}
+
 /// Why a `printf` or `test` call can make bash read a variable's value as arithmetic, or
 /// `None` when it cannot. `printf -v NAME` and `test -v NAME` evaluate the array subscript
 /// in `NAME`, and a subscript such as `$(cmd)` runs `cmd` (contract section 8, "Arithmetic
@@ -7440,6 +7618,8 @@ fn arithmetic_name_argument(cmd: &Command, names: &Names) -> Option<&'static str
     const TEST: &str = "a `test -v` operand that is not a plain name";
     const TEST_VARIABLE: &str =
         "a `test` argument with a variable that the line sets, which can expand to `-v`";
+    const TEST_EXPANSION: &str =
+        "a `test` argument that the shell expands, which can read as `-v` or its operand";
     let plain_name =
         |word: Option<&Word>| word.is_some_and(|w| w.literal().is_ok_and(assignment_name));
     let mut words = skip_assignments(&cmd.words);
@@ -7488,7 +7668,21 @@ fn arithmetic_name_argument(cmd: &Command, names: &Names) -> Option<&'static str
                     return Some(TEST_VARIABLE);
                 }
             }
-            None
+            // An expanded word can become `-v` or its operand. The text of such a word
+            // says nothing: a quote form or a file name can supply the `[`.
+            let words: Vec<TestWord> = args
+                .iter()
+                .map(|word| {
+                    let literal = word.literal().is_ok() && !word.ansi_escape;
+                    TestWord {
+                        text: &word.text,
+                        literal,
+                        splits: !literal && (word.plain || word.glob || word.tilde),
+                    }
+                })
+                .collect();
+            test_expansion_may_read_a_name(program_name(program).ok()?, &words)
+                .then_some(TEST_EXPANSION)
         }
         _ => None,
     }
@@ -8407,6 +8601,7 @@ mod carry_tests {
             may_write: vec!["src/**".into()],
             frozen: vec![],
             harness_owned: vec![],
+            scratchpad: None,
         };
         let result = crate::decide::decide(
             &ctx,
@@ -8458,6 +8653,7 @@ mod carry_tests {
             may_write: vec!["src/**".into()],
             frozen: vec![],
             harness_owned: vec![],
+            scratchpad: None,
         };
         for command in ["git restore src/loop/file", "git checkout -- src/loop/file"] {
             let result =
@@ -8482,6 +8678,7 @@ mod carry_tests {
             may_write: vec!["*.rs".into()],
             frozen: vec![],
             harness_owned: vec![],
+            scratchpad: None,
         };
         let result = crate::decide::decide(
             &ctx,
@@ -8521,6 +8718,7 @@ mod carry_tests {
                 may_write: vec![may_write.into()],
                 frozen: vec![],
                 harness_owned: vec![],
+                scratchpad: None,
             };
             let result = crate::decide::decide(
                 &ctx,
@@ -8563,6 +8761,7 @@ mod carry_tests {
                 may_write: vec!["src/*.rs".into()],
                 frozen: vec![],
                 harness_owned: vec![],
+                scratchpad: None,
             };
             let result =
                 crate::decide::decide(&ctx, "bash", &serde_json::json!({"command": command}));
@@ -11951,6 +12150,12 @@ fn rsync(args: &[Word]) -> Result<Vec<String>, String> {
             } else if base.is_empty() {
                 found.push(format!("/{place}"));
             } else {
+                // rsync resolves the place from the folder of a file destination, and
+                // the words do not say whether the destination is a file. Without `..`
+                // both readings stay below the destination's folder.
+                if place.split('/').any(|part| part == "..") {
+                    return Err("rsync with a place that leaves its destination".into());
+                }
                 found.push(format!("{base}/{place}"));
             }
         }
@@ -11995,8 +12200,20 @@ fn with_target_directory(args: &[Word], valued: &[&str]) -> Result<Vec<String>, 
             words.next();
             continue;
         }
-        if let Some(dir) = text.strip_prefix("--target-directory=") {
-            found.push(attached(word, dir)?);
+        if let Some(long) = text.strip_prefix("--") {
+            let (key, value) = match long.split_once('=') {
+                Some((key, value)) => (key, Some(value)),
+                None => (long, None),
+            };
+            // GNU programs read a long option by any unique prefix of its name.
+            if spells_long_option(key, &["strip-program"]) && key.len() > "strip".len() {
+                return Err("an install with a strip program".into());
+            }
+            if spells_long_option(key, &["target-directory"])
+                && let Some(dir) = value
+            {
+                found.push(attached(word, dir)?);
+            }
         } else if let Some(dir) = text.strip_prefix("-t").filter(|dir| !dir.is_empty()) {
             found.push(attached(word, dir)?);
         }
@@ -12021,7 +12238,7 @@ enum Editor {
 ///
 /// Without `-i`, `perl` is unknown, as its script can do anything. `sed`
 /// writes to its output and names no target, unless a script has a `w` or `e`
-/// command (see [`sed_script_may_write`]) or comes from a file, which is not
+/// command (see [`sed_script_is_plain`]) or comes from a file, which is not
 /// read.
 fn in_place_editor(args: &[Word], editor: Editor) -> Result<Vec<String>, String> {
     let mut in_place = false;
@@ -12043,8 +12260,23 @@ fn in_place_editor(args: &[Word], editor: Editor) -> Result<Vec<String>, String>
                 Some((key, _)) => (key, true),
                 None => (long, false),
             };
+            // GNU sed reads a long option by any unique prefix of its name.
+            let key = if editor == Editor::Sed {
+                unique_long_option(key, &SED_LONG_OPTIONS)
+                    .ok_or_else(|| format!("sed with the option `--{key}`, which is not read"))?
+            } else {
+                key
+            };
             match key {
-                "in-place" => in_place = true,
+                "in-place" => {
+                    if long
+                        .split_once('=')
+                        .is_some_and(|(_, suffix)| suffix.contains(['/', '*']))
+                    {
+                        return Err("an in-place edit with a backup in another place".into());
+                    }
+                    in_place = true;
+                }
                 "expression" | "file" => {
                     script_given = true;
                     if key == "file" {
@@ -12070,7 +12302,11 @@ fn in_place_editor(args: &[Word], editor: Editor) -> Result<Vec<String>, String>
                 let rest_is_empty = cluster[at + c.len_utf8()..].is_empty();
                 match c {
                     'i' => {
-                        // The rest of the word is the backup suffix.
+                        // The rest of the word is the backup suffix. With `/` it names
+                        // another folder, and `*` stands for the file name.
+                        if cluster[at + c.len_utf8()..].contains(['/', '*']) {
+                            return Err("an in-place edit with a backup in another place".into());
+                        }
                         in_place = true;
                         break;
                     }
@@ -12089,20 +12325,23 @@ fn in_place_editor(args: &[Word], editor: Editor) -> Result<Vec<String>, String>
                         }
                         break;
                     }
-                    'e' | 'E' if editor == Editor::Perl => {
+                    'e' if editor == Editor::Perl => {
                         script_given = true;
-                        if rest_is_empty {
-                            words.next();
-                        }
+                        let attached = &cluster[at + c.len_utf8()..];
+                        let value = if rest_is_empty {
+                            words.next().map(|w| w.text.as_str())
+                        } else {
+                            Some(attached)
+                        };
+                        scripts.extend(value);
                         break;
+                    }
+                    // Other perl switches can load a module or change how the
+                    // script is read.
+                    c if editor == Editor::Perl && !matches!(c, 'p' | 'n' | 'l' | 'w') => {
+                        return Err(format!("perl with the switch `-{c}`, which is not read"));
                     }
                     'l' if editor == Editor::Sed => {
-                        if rest_is_empty {
-                            words.next();
-                        }
-                        break;
-                    }
-                    'I' if editor == Editor::Perl => {
                         if rest_is_empty {
                             words.next();
                         }
@@ -12113,20 +12352,28 @@ fn in_place_editor(args: &[Word], editor: Editor) -> Result<Vec<String>, String>
             }
         }
     }
-    if !in_place {
-        if editor == Editor::Perl {
+    if editor == Editor::Perl {
+        if !in_place {
             return Err("perl without -i".into());
         }
+        // A perl script can do anything. Only a plain substitution is read.
+        if scripts.is_empty() || !scripts.iter().all(|script| perl_script_is_plain(script)) {
+            return Err("perl -i with a script that is not one plain substitution".into());
+        }
+    } else {
         if script_file {
             return Err("sed with a script file".into());
         }
         if !script_given {
             scripts.extend(found.first().map(|w| w.text.as_str()));
         }
-        if scripts.iter().any(|script| sed_script_may_write(script)) {
+        // The script is checked with `-i` too: `w` and `e` work the same there.
+        if !scripts.iter().all(|script| sed_script_is_plain(script)) {
             return Err("sed with a script that may write a file or run a command".into());
         }
-        return Ok(Vec::new());
+        if !in_place {
+            return Ok(Vec::new());
+        }
     }
     let files = if script_given {
         &found[..]
@@ -12136,22 +12383,290 @@ fn in_place_editor(args: &[Word], editor: Editor) -> Result<Vec<String>, String>
     files.iter().map(|w| Ok(w.literal()?.to_string())).collect()
 }
 
-/// True when a `sed` script may have a `w` or `W` command or flag (write to a
-/// file) or an `e` one (run a command). The letter counts when it starts the
-/// script or follows `;`, `{`, `}`, `/`, white space, a digit or `$`, and is
-/// followed by white space or the end. So `s/the/x/` and `/e/d` pass, and
-/// `s/a/b/w out`, `s/a/b/e` and `1,3w out` do not. A script that says `e` as a
-/// word of its own text is flagged too; that is the safe side.
-fn sed_script_may_write(script: &str) -> bool {
+/// The long options of GNU sed.
+const SED_LONG_OPTIONS: [&str; 17] = [
+    "debug",
+    "expression",
+    "file",
+    "follow-symlinks",
+    "help",
+    "in-place",
+    "line-length",
+    "null-data",
+    "posix",
+    "quiet",
+    "regexp-extended",
+    "sandbox",
+    "separate",
+    "silent",
+    "unbuffered",
+    "version",
+    "zero-terminated",
+];
+
+/// The option of `names` that `key` spells: its full name, or the only name that
+/// starts with `key`. GNU programs read long options this way.
+fn unique_long_option<'a>(key: &str, names: &[&'a str]) -> Option<&'a str> {
+    if let Some(exact) = names.iter().find(|name| **name == key) {
+        return Some(exact);
+    }
+    let mut matches = names.iter().filter(|name| name.starts_with(key));
+    match (matches.next(), matches.next()) {
+        (Some(only), None) if !key.is_empty() => Some(only),
+        _ => None,
+    }
+}
+
+/// Whether `key` can spell one of `names`: it is a name, or a name starts with it.
+fn spells_long_option(key: &str, names: &[&str]) -> bool {
+    !key.is_empty() && names.iter().any(|name| name.starts_with(key))
+}
+
+/// True when a `sed` script holds only commands that print, delete, substitute or
+/// branch. Any other command fails: `w`, `W` and the `w` flag write a file, `e` and
+/// the `e` flag run a command, and `r` and `R` name a file. So do forms that this
+/// reader does not know.
+///
+/// A command is: addresses, an optional `!`, then one of
+/// `p d q Q n N g G h H x D P = l z`, a `{` or `}`, `s` or `y` with its parts,
+/// `a`, `i` or `c` with its text, a `:label`, or `b`, `t` or `T` with a label.
+fn sed_script_is_plain(script: &str) -> bool {
     let chars: Vec<char> = script.chars().collect();
-    chars.iter().enumerate().any(|(at, c)| {
-        let before_ok = at == 0
-            || matches!(chars[at - 1], ';' | '{' | '}' | '/' | '$')
-            || chars[at - 1].is_whitespace()
-            || chars[at - 1].is_ascii_digit();
-        let after_ok = chars.get(at + 1).is_none_or(|next| next.is_whitespace());
-        matches!(c, 'w' | 'W' | 'e') && before_ok && after_ok
-    })
+    let mut at = 0;
+    let blank = |c: char| c == ' ' || c == '\t';
+    // Skip one delimited part, such as the pattern of `s/pattern/…`. In a pattern,
+    // sed versions differ on a delimiter inside `[…]`. So a bracket expression that
+    // holds the delimiter, a backslash or a newline fails: both readings then agree.
+    fn part(chars: &[char], at: &mut usize, close: char, pattern: bool) -> bool {
+        while let Some(&c) = chars.get(*at) {
+            *at += 1;
+            match c {
+                '\\' => *at += 1,
+                '\n' => return false,
+                c if c == close => return true,
+                '[' if pattern => {
+                    if chars.get(*at) == Some(&'^') {
+                        *at += 1;
+                    }
+                    if chars.get(*at) == Some(&']') {
+                        *at += 1;
+                    }
+                    loop {
+                        match chars.get(*at) {
+                            Some(']') => break,
+                            Some('[') if matches!(chars.get(*at + 1), Some(':' | '.' | '=')) => {
+                                let kind = chars[*at + 1];
+                                *at += 2;
+                                while !(chars.get(*at) == Some(&kind)
+                                    && chars.get(*at + 1) == Some(&']'))
+                                {
+                                    if chars.get(*at).is_none_or(|c| *c == '\n') {
+                                        return false;
+                                    }
+                                    *at += 1;
+                                }
+                                *at += 1;
+                            }
+                            Some(&c) if c == close || c == '\\' || c == '\n' => return false,
+                            None => return false,
+                            Some(_) => {}
+                        }
+                        *at += 1;
+                    }
+                    *at += 1;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+    fn address(chars: &[char], at: &mut usize) -> bool {
+        match chars.get(*at) {
+            Some('$') => *at += 1,
+            Some('/') => {
+                *at += 1;
+                if !part(chars, at, '/', true) {
+                    return false;
+                }
+                // `I` and `M` change how the pattern matches.
+                while matches!(chars.get(*at), Some('I' | 'M')) {
+                    *at += 1;
+                }
+            }
+            Some(c) if c.is_ascii_digit() || *c == '+' || *c == '~' => {
+                while chars
+                    .get(*at)
+                    .is_some_and(|c| c.is_ascii_digit() || matches!(c, '~' | '+'))
+                {
+                    *at += 1;
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+    loop {
+        while chars
+            .get(at)
+            .is_some_and(|&c| blank(c) || c == ';' || c == '\n')
+        {
+            at += 1;
+        }
+        let Some(&first) = chars.get(at) else {
+            return true;
+        };
+        if first == '$' || first == '/' || first.is_ascii_digit() {
+            if !address(&chars, &mut at) {
+                return false;
+            }
+            if chars.get(at) == Some(&',') {
+                at += 1;
+                if !address(&chars, &mut at) {
+                    return false;
+                }
+            }
+        }
+        while chars.get(at).is_some_and(|&c| blank(c) || c == '!') {
+            at += 1;
+        }
+        let Some(&command) = chars.get(at) else {
+            return false;
+        };
+        at += 1;
+        match command {
+            '{' | '}' => continue,
+            'p' | 'd' | 'n' | 'N' | 'g' | 'G' | 'h' | 'H' | 'x' | 'D' | 'P' | '=' | 'l' | 'z' => {}
+            'q' | 'Q' => {
+                while chars
+                    .get(at)
+                    .is_some_and(|&c| blank(c) || c.is_ascii_digit())
+                {
+                    at += 1;
+                }
+            }
+            's' | 'y' => {
+                let Some(&close) = chars.get(at) else {
+                    return false;
+                };
+                at += 1;
+                if close == '\\' || close == '\n' || close.is_ascii_alphanumeric() {
+                    return false;
+                }
+                if !part(&chars, &mut at, close, command == 's')
+                    || !part(&chars, &mut at, close, false)
+                {
+                    return false;
+                }
+                // The flags of `s`. `w` and `e` are not among them.
+                while command == 's'
+                    && chars.get(at).is_some_and(|c| {
+                        c.is_ascii_digit() || matches!(c, 'g' | 'p' | 'I' | 'i' | 'm' | 'M')
+                    })
+                {
+                    at += 1;
+                }
+            }
+            'a' | 'i' | 'c' => {
+                // The text runs to the end of the line.
+                while chars.get(at).is_some_and(|&c| c != '\n') {
+                    at += 1;
+                }
+                continue;
+            }
+            ':' | 'b' | 't' | 'T' => {
+                while chars.get(at).is_some_and(|&c| blank(c)) {
+                    at += 1;
+                }
+                while chars
+                    .get(at)
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
+                {
+                    at += 1;
+                }
+            }
+            _ => return false,
+        }
+        // A command ends at `;`, a newline, `}` or the end of the script.
+        while chars.get(at).is_some_and(|&c| blank(c)) {
+            at += 1;
+        }
+        if !matches!(chars.get(at), None | Some(';' | '\n' | '}')) {
+            return false;
+        }
+    }
+}
+
+/// True when a `perl` script is one substitution `s/pattern/text/flags` that runs no
+/// code. The delimiter is not a letter, a digit, a bracket or white space. The flags
+/// are from `g i m s x`, so `e` cannot run the text. The parts hold no `@`, no
+/// backquote, no variable and no `(?{`, which make perl run code inside them.
+fn perl_script_is_plain(script: &str) -> bool {
+    let script = script.trim().trim_end_matches(';').trim_end();
+    let mut chars = script.chars();
+    if chars.next() != Some('s') {
+        return false;
+    }
+    let Some(close) = chars.next() else {
+        return false;
+    };
+    if close.is_alphanumeric()
+        || close.is_whitespace()
+        || matches!(close, '\\' | '{' | '(' | '[' | '<' | '\'' | '#' | '_')
+    {
+        return false;
+    }
+    let rest: Vec<char> = chars.collect();
+    let mut parts = vec![String::new()];
+    let mut at = 0;
+    while let Some(&c) = rest.get(at) {
+        at += 1;
+        if c == '\\' {
+            let Some(&next) = rest.get(at) else {
+                return false;
+            };
+            at += 1;
+            parts.last_mut().expect("a part").extend([c, next]);
+        } else if c == close {
+            parts.push(String::new());
+        } else {
+            parts.last_mut().expect("a part").push(c);
+        }
+    }
+    let [pattern, text, flags] = parts.as_slice() else {
+        return false;
+    };
+    // Perl puts a variable into both parts, and a subscript of one can call code. A
+    // `$` passes only as a group such as `$1` or `$&` with no subscript after it, or
+    // as the end of the pattern. A `$` after a backslash is judged the same way: an
+    // even run of backslashes does not escape it.
+    let runs_code = |part: &str| {
+        let chars: Vec<char> = part.chars().collect();
+        part.contains(['@', '`'])
+            || part.contains("(?{")
+            || part.contains("(??{")
+            || chars.iter().enumerate().any(|(at, c)| {
+                if *c != '$' {
+                    return false;
+                }
+                let mut next = at + 1;
+                match chars.get(next) {
+                    None | Some(')' | '|') => return false,
+                    Some('&') => next += 1,
+                    Some(digit) if digit.is_ascii_digit() => {
+                        while chars.get(next).is_some_and(char::is_ascii_digit) {
+                            next += 1;
+                        }
+                    }
+                    Some(_) => return true,
+                }
+                matches!(chars.get(next), Some('[' | '{' | '-'))
+            })
+    };
+    !runs_code(pattern)
+        && !runs_code(text)
+        && flags
+            .chars()
+            .all(|flag| matches!(flag, 'g' | 'i' | 'm' | 's' | 'x'))
 }
 
 /// Strip only global options whose effects the path guard can account for.
@@ -12487,6 +13002,22 @@ fn git(args: &[Word]) -> Result<Vec<String>, String> {
     if GIT_READ_ONLY.contains(&sub) {
         if rest.iter().any(|a| a.text.starts_with("--output")) {
             return Err(format!("git {sub} with an output file"));
+        }
+        // `git grep -O<program>` runs the program. Git reads the long name by any
+        // unique prefix.
+        if sub == "grep"
+            && rest.iter().take_while(|a| a.text != "--").any(|a| {
+                // The option may sit in a cluster of short options, such as `-nO`.
+                (a.text.starts_with('-') && !a.text.starts_with("--") && a.text.contains('O'))
+                    || a.text.strip_prefix("--").is_some_and(|long| {
+                        spells_long_option(
+                            long.split_once('=').map_or(long, |(key, _)| key),
+                            &["open-files-in-pager"],
+                        )
+                    })
+            })
+        {
+            return Err("git grep with a program to open files".into());
         }
         Ok(Vec::new())
     } else if (sub == "branch"
@@ -12832,9 +13363,20 @@ fn find(args: &[Word]) -> Result<Vec<String>, String> {
 fn sort(args: &[Word]) -> Result<Vec<String>, String> {
     let writes = args.iter().any(|a| {
         let text = a.text.as_str();
-        text.starts_with("--output")
-            || text.starts_with("--compress-program")
-            || (text.starts_with('-') && !text.starts_with("--") && text.contains('o'))
+        // GNU sort reads a long option by any unique prefix of its name. These
+        // options write a file, run a program or name a file to read.
+        text.strip_prefix("--").is_some_and(|long| {
+            spells_long_option(
+                long.split_once('=').map_or(long, |(key, _)| key),
+                &[
+                    "output",
+                    "compress-program",
+                    "temporary-directory",
+                    "files0-from",
+                    "random-source",
+                ],
+            )
+        }) || (text.starts_with('-') && !text.starts_with("--") && text.contains(['o', 'T']))
     });
     if writes {
         Err("sort with an output file".into())

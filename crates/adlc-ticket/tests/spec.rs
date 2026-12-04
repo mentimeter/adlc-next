@@ -993,3 +993,51 @@ fn a_wrapped_unchanged_entry_keeps_its_files() {
         ]
     );
 }
+
+#[test]
+fn changed_tests_refusal_says_how_to_wrap_an_entry() {
+    let text = fixture("good");
+    let plan =
+        |section: &str| text.replace("\n---", &format!("\n## Changed tests\n{section}\n\n---"));
+    let hint = |section: &str, needle: &str| {
+        let plan = plan(section);
+        let line = plan.lines().position(|line| line.contains(needle)).unwrap() + 1;
+        spec::parse(&plan)
+            .unwrap_err()
+            .into_iter()
+            .find(|p| p.line == Some(line))
+            .map(|p| p.next)
+            .unwrap_or_default()
+    };
+    // An unindented line right after an entry reads as a wrapped line.
+    let next = hint(
+        "- `tests/rows.rs`: Rows now have a header, so the\nexpected output changes.",
+        "expected output",
+    );
+    assert!(next.contains("indent it by two spaces"), "{next}");
+    assert!(next.contains("- `<test file>`: <why it changes>"), "{next}");
+    // A reason that starts on the next line belongs on the first line.
+    let next = hint(
+        "- `tests/rows.rs`:\n  Rows now have a header.",
+        "Rows now have",
+    );
+    assert!(
+        next.contains("Put the reason on the entry's first line"),
+        "{next}"
+    );
+    // A line after a blank line, or a list item, is not a wrapped line.
+    for (section, needle) in [
+        ("- `tests/rows.rs`: Valid.\n\nOrphan line.", "Orphan line."),
+        (
+            "- `tests/rows.rs`: Valid.\n- tests/other.rs: No backticks.",
+            "No backticks",
+        ),
+    ] {
+        let next = hint(section, needle);
+        assert!(!next.contains("indent it"), "{section}: {next}");
+        assert!(
+            next.starts_with("List each changed test file"),
+            "{section}: {next}"
+        );
+    }
+}

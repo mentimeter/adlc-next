@@ -18,6 +18,7 @@ fn context() -> (Scratch, StepContext) {
         may_write: vec!["**".into()],
         frozen: vec!["tests/unit/fee_test.rs".into()],
         harness_owned: vec![],
+        scratchpad: None,
     };
     (scratch, ctx)
 }

@@ -80,8 +80,9 @@ Closing this automatically: ${reason}
 - Feature: open a [feature request](${root}/issues/new?template=feature_request.yml) using the [.github/ISSUE_TEMPLATE/feature_request.yml](${root}/blob/HEAD/.github/ISSUE_TEMPLATE/feature_request.yml) form and wait for \`accepted\`.
 - See [CONTRIBUTING.md](${root}/blob/HEAD/CONTRIBUTING.md).
 
-Link the issue with \`Fixes #N\`, \`Closes #N\`, \`Resolves #N\`, the Development sidebar, or \`Part of #N\`.
-This PR reopens automatically once it links a bug report or an accepted issue.`;
+Link the issue with \`Fixes #N\`, \`Closes #N\`, \`Resolves #N\` or \`Part of #N\` in the PR description.
+This PR reopens automatically once its description links a bug report or an accepted issue, or once a linked issue gets the \`bug\` or \`accepted\` label.
+A link added only in the Development sidebar does not start a check: after you add one, comment \`/recheck-intake\`.`;
 }
 
 export function reopenedComment(reason: string): string {
