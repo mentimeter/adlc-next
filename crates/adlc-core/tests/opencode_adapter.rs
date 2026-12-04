@@ -1093,10 +1093,12 @@ fn assert_install_message(text: &Value) {
 #[test]
 fn opencode_broken_core_allows_tools_without_a_run() {
     let mut replies = Vec::new();
-    for mode in ["exit", "junk", "unknown-id", "null-id", "silent"] {
+    // A silent core is late, not down, so its calls are denied; see
+    // `opencode_late_check_without_a_run_is_denied`.
+    for mode in ["exit", "junk", "unknown-id", "null-id"] {
         let Some(r) = fake_scaled(
             mode,
-            if mode == "silent" { 0.01 } else { 1.0 },
+            1.0,
             &[
                 json!({"tool":"write"}),
                 json!({"tool":"read"}),
@@ -1413,6 +1415,48 @@ fn opencode_missing_binary_notices_once_but_adlc_still_requires_the_core() {
 }
 
 #[test]
+fn opencode_eval_mode_outage_denies_reads_and_calls_without_a_run() {
+    // Without the core the plugin cannot check the eval boundary, so nothing passes.
+    let repo = scratch_repo("shim-eval-outage");
+    let Some(r) = drive(
+        "eval-outage",
+        &repo.join("missing"),
+        &repo,
+        &[
+            json!({"harness":{"pluginEnv":{"ADLC_NEXT_EVAL":"eval.json"}},"tool":"read"}),
+            json!({"tool":"write"}),
+            json!({"kind":"prompts"}),
+        ],
+    ) else {
+        return;
+    };
+    for i in [0, 1] {
+        assert_eq!(r[i]["decision"], "deny", "{r:?}");
+        assert_install_message(&r[i]["message"]);
+    }
+    assert_eq!(r[2], json!([]), "a denial needs no outage notice: {r:?}");
+}
+
+#[test]
+fn opencode_outage_fails_closed_at_an_empty_git_folder() {
+    // A `.git` folder without HEAD is not a repository, so the plugin cannot prove that no run
+    // entry exists.
+    let repo = scratch_repo("shim-empty-git");
+    let nested = repo.join("nested");
+    std::fs::create_dir_all(nested.join(".git")).unwrap();
+    let Some(r) = drive(
+        "empty-git",
+        &repo.join("missing"),
+        &nested,
+        &[json!({"harness":{"directory":nested},"tool":"write"})],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["decision"], "deny", "{r:?}");
+    assert_install_message(&r[0]["message"]);
+}
+
+#[test]
 fn opencode_retries_a_missing_binary_on_a_later_call() {
     let scratch = adlc_conformance::target_scratch!("shim-restore-binary");
     let repo = &scratch.path;
@@ -1528,7 +1572,9 @@ fn opencode_slow_check_is_refused_without_stopping_the_core() {
 }
 
 #[test]
-fn opencode_slow_check_without_a_run_passes_with_a_notice() {
+fn opencode_late_check_without_a_run_is_denied() {
+    // A late core is still running, so the outage rule does not apply. With no run entry the
+    // call is still denied, and it says why; the late reply keeps the core.
     let Some(r) = fake_scaled_with(
         "valid",
         0.1,
@@ -1542,16 +1588,13 @@ fn opencode_slow_check_without_a_run_passes_with_a_notice() {
     ) else {
         return;
     };
-    assert_eq!(r[0]["decision"], "allow", "{r:?}");
-    let notices = r[1].as_array().unwrap();
-    assert_eq!(notices.len(), 1, "{r:?}");
-    assert_outage_notice(&notices[0], "s-1");
+    assert_eq!(r[0]["decision"], "deny", "{r:?}");
+    let message = r[0]["message"].as_str().unwrap();
     assert!(
-        notices[0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("still running")
+        message.contains("still running") && message.contains("tool-before"),
+        "{message}"
     );
+    assert_eq!(r[1], json!([]), "a denial needs no outage notice: {r:?}");
     assert_eq!(r[2]["decision"], "allow", "{r:?}");
     assert_eq!(r[3], 1, "{r:?}");
 }
