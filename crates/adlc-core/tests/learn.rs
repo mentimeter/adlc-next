@@ -106,7 +106,7 @@ fn findings_vectors_pass() {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .args(args)
         .current_dir(dir)
         .output()
@@ -823,13 +823,40 @@ fn ask(engine: &adlc_core::engine::Engine, op: &str) -> Value {
     })
 }
 
+/// Publishes the default branch and the run evidence to a bare origin next to `dir`, as a
+/// merged repository holds them. The learn gate counts only what origin holds.
+fn publish(dir: &Path) -> std::path::PathBuf {
+    let origin = dir.with_extension("origin.git");
+    if !origin.exists() {
+        git(
+            dir.parent().unwrap(),
+            &["init", "--quiet", "--bare", origin.to_str().unwrap()],
+        );
+        git(&origin, &["symbolic-ref", "HEAD", "refs/heads/master"]);
+        git(dir, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    }
+    git(
+        dir,
+        &[
+            "push",
+            "--quiet",
+            "--force",
+            "origin",
+            "HEAD:refs/heads/master",
+            "+refs/adlc/*:refs/adlc/*",
+        ],
+    );
+    git(dir, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+    origin
+}
+
 /// Commits the base config, starts a run on a new branch and calls done once.
 fn close_run(dir: &Path, config: Value) -> (adlc_core::engine::Engine, Value) {
     std::fs::create_dir_all(dir.join(".adlc")).unwrap();
     std::fs::write(dir.join(".adlc/config.json"), config.to_string()).unwrap();
     git(dir, &["add", "-A"]);
     git(dir, &["commit", "--quiet", "-m", "Config"]);
-    git(dir, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+    publish(dir);
     git(dir, &["checkout", "--quiet", "-b", "change"]);
     let engine = one_step_engine(dir);
     let start = ask(&engine, "start");
@@ -1135,7 +1162,7 @@ fn a_ledger_line_on_the_run_branch_does_not_open_the_gate() {
     .unwrap();
     git(dir, &["add", "-A"]);
     git(dir, &["commit", "--quiet", "-m", "Config"]);
-    git(dir, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+    publish(dir);
     git(dir, &["checkout", "--quiet", "-b", "change"]);
     let engine = one_step_engine(dir);
     assert_eq!(ask(&engine, "start")["ok"], true);
@@ -1157,6 +1184,69 @@ fn a_ledger_line_on_the_run_branch_does_not_open_the_gate() {
     );
     let reply = ask(&engine, "done");
     assert_eq!(reply["refusal"]["code"], "learn-gate", "{reply}");
+    // Moving the local remote-tracking ref onto the run branch does not open the gate: the
+    // default branch would then hold the run's own commits, and origin does not hold it.
+    git(dir, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["refusal"]["code"], "learn-gate", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("not origin's") || message.contains("commits of this run"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn the_gate_refuses_while_origin_holds_evidence_that_is_not_here() {
+    let dir = support::scratch_repo("learn-gate-missing-ref");
+    let dir = &dir.path;
+    cluster_repo(dir, "high", "correctness");
+    publish(dir);
+    // This clone lacks two certificate chains that origin holds. Without them, the high cluster
+    // falls below the threshold, so a local count alone would pass the gate.
+    let missing = git(
+        dir,
+        &[
+            "for-each-ref",
+            "--count=2",
+            "--format=%(refname)",
+            "refs/adlc/cert/",
+        ],
+    );
+    for name in missing.lines() {
+        git(dir, &["update-ref", "-d", name]);
+    }
+    let (_, reply) = close_run(
+        dir,
+        json!({"signing":{"mode":"unsigned"},"learn":{"gate":"high"}}),
+    );
+    assert_eq!(reply["refusal"]["code"], "learn-gate", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("2 certificate or evidence ref(s)"),
+        "{reply}"
+    );
+    assert!(message.contains(missing.lines().next().unwrap()), "{reply}");
+
+    // With the gate off, the same gap only changes the notice.
+    let dir2 = support::scratch_repo("learn-gate-missing-ref-off");
+    let dir2 = &dir2.path;
+    cluster_repo(dir2, "high", "correctness");
+    publish(dir2);
+    let missing = git(
+        dir2,
+        &[
+            "for-each-ref",
+            "--count=2",
+            "--format=%(refname)",
+            "refs/adlc/cert/",
+        ],
+    );
+    for name in missing.lines() {
+        git(dir2, &["update-ref", "-d", name]);
+    }
+    let (_, reply) = close_run(dir2, json!({"signing":{"mode":"unsigned"}}));
+    assert_eq!(reply["ok"], true, "{reply}");
 }
 
 #[test]

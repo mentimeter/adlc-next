@@ -5895,6 +5895,23 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     assert_eq!(unknown.code, "unknown-feedback-item");
     let moved = reopen(&run, &"f".repeat(40), &["review-comment-61"], true).unwrap_err();
     assert_eq!(moved.code, "head-moved");
+    // A tracked change that an index flag hides from `git status` still counts as a change.
+    let tracked = git(&run.repo.0, &["ls-files", "--", "src"]);
+    let tracked = tracked.lines().next().unwrap().to_owned();
+    let original = std::fs::read(run.repo.0.join(&tracked)).unwrap();
+    git(
+        &run.repo.0,
+        &["update-index", "--assume-unchanged", "--", &tracked],
+    );
+    std::fs::write(run.repo.0.join(&tracked), b"// A hidden change.\n").unwrap();
+    let hidden = reopen(&run, &certified, &["review-comment-61"], true).unwrap_err();
+    assert_eq!(hidden.code, "uncommitted-changes", "{hidden:?}");
+    assert!(hidden.message.contains(&tracked), "{hidden:?}");
+    std::fs::write(run.repo.0.join(&tracked), original).unwrap();
+    git(
+        &run.repo.0,
+        &["update-index", "--no-assume-unchanged", "--", &tracked],
+    );
     assert_eq!(certificates(&run), 1, "a refused reopen writes nothing");
 
     let reply = reopen(&run, &certified, &["review-comment-61", "comment-72"], true).unwrap();
@@ -6018,7 +6035,7 @@ fn isolated_git(command: &mut std::process::Command) -> &mut std::process::Comma
 
 fn git_in(dir: &std::path::Path, args: &[&str], input: Option<&[u8]>) -> String {
     use std::io::Write;
-    let mut child = isolated_git(&mut std::process::Command::new("git"))
+    let mut child = isolated_git(&mut adlc_conformance::test_env::git())
         .current_dir(dir)
         .args(args)
         .stdin(std::process::Stdio::piped())

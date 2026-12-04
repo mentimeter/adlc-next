@@ -8,7 +8,7 @@ use crate::{
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -186,13 +186,12 @@ fn read_log(dir: &Path, known: &[&str]) -> (Option<[String; 3]>, VecDeque<String
     let field = |text: &str| field(text, FIELD_LIMIT, known);
     let mut last_refusal = None;
     let mut events = VecDeque::with_capacity(EVENT_LIMIT);
-    let Ok(log) = File::open(dir.join("log.jsonl")) else {
+    let Ok(log) = crate::state::read_log_tail(dir) else {
         return (last_refusal, events);
     };
-    for entry in BufReader::new(log)
-        .split(b'\n')
-        .map_while(Result::ok)
-        .filter_map(|line| serde_json::from_slice::<Value>(&line).ok())
+    for entry in log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
     {
         let reply = &entry["reply"];
         let Some(ok) = reply["ok"].as_bool() else {

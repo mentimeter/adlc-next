@@ -1220,6 +1220,9 @@ fn keyless_missing_invalid_or_outside_answers_are_refused_with_next_action() {
 
 #[test]
 fn keyless_outside_files_restore_with_the_named_command() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let repo = Repo::default();
     support::git(&repo.top, &["config", "commit.gpgsign", "false"]);
     repo.write("src/a.rs", "original\nchanged\n");

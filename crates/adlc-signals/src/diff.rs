@@ -1702,7 +1702,7 @@ mod tests {
     fn stat_cache_skips_settled_files_and_never_hides_a_rewrite() {
         let top = adlc_conformance::fixture::Scratch::temp("stat-cache");
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
+            let out = adlc_conformance::test_env::git()
                 .args(["-c", "user.name=Fixture", "-c", "user.email=f@example.test"])
                 .args(["-c", "commit.gpgsign=false"])
                 .args(args)

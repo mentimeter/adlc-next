@@ -14,13 +14,16 @@ const DENY = {
 };
 
 // Runs hook.mjs for `event` with a stub core that prints `stdout` and exits with `status`.
-function hook({ event = "pre-tool-use", tool = "Bash", status = 0, stdout = "", openRun = true }) {
+function hook({ event = "pre-tool-use", tool = "Bash", status = 0, stdout = "", openRun = true, script, env: extra = {} }) {
   const dir = mkdtempSync(join(tmpdir(), "adlc-claude-hook-"));
   try {
     if (openRun) mkdirSync(join(dir, ".git", "adlc-next", "runs", RUN), { recursive: true });
     else mkdirSync(join(dir, ".git"));
-    writeFileSync(join(dir, "hook"), `process.stdout.write(${JSON.stringify(stdout)});process.exit(${status});\n`);
-    const env = { ...process.env, ADLC_NEXT_BIN: process.execPath, CLAUDE_PROJECT_DIR: dir };
+    writeFileSync(
+      join(dir, "hook"),
+      script ?? `process.stdout.write(${JSON.stringify(stdout)});process.exit(${status});\n`,
+    );
+    const env = { ...process.env, ADLC_NEXT_BIN: process.execPath, CLAUDE_PROJECT_DIR: dir, ...extra };
     delete env.GIT_DIR;
     delete env.GIT_COMMON_DIR;
     delete env.NODE_OPTIONS;
@@ -107,4 +110,22 @@ test("other hooks still forward a core notice that exits 1", () => {
   const out = hook({ event: "stop", status: 1, stdout: "" });
   assert.equal(out.status, 1);
   assert.equal(out.stdout, "");
+});
+
+test("a core that does not answer before the deadline is an outage", () => {
+  // The stub core never exits, as a core blocked on a read would not.
+  const script = "setInterval(() => {}, 1000);\n";
+  const env = { ADLC_NEXT_HOOK_TIMEOUT_MS: "500" };
+  const started = Date.now();
+  const out = hook({ script, env });
+  assert.ok(Date.now() - started < 30_000);
+  assert.equal(out.status, 0);
+  assert.equal(decision(out.stdout), "deny");
+  assert.match(out.stdout, /did not answer within 1 seconds/);
+  // Without a run entry the outage rule lets the call through.
+  assert.equal(hook({ script, env, openRun: false }).stdout, "");
+  // Other hooks name the slow core and pass over it.
+  const stop = hook({ event: "stop", script, env });
+  assert.equal(stop.status, 1);
+  assert.match(stop.stderr, /did not answer/);
 });

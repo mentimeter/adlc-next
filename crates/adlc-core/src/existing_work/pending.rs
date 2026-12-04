@@ -632,10 +632,9 @@ mod tests {
         git,
         testutil::{Scratch, temp_repo},
     };
-    use std::process::Command;
 
     fn run(dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
+        let output = adlc_conformance::test_env::git()
             .args(args)
             .current_dir(dir)
             .output()

@@ -43,7 +43,7 @@ fn publication_fields(
     values: &str,
 ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, Refusal> {
     let bad = |what: &str| config_error(what, key, values);
-    let text = match std::fs::read_to_string(top.join(".adlc/config.json")) {
+    let text = match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(bad(&format!("cannot read the file: {error}."))),
