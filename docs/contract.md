@@ -76,8 +76,24 @@ published JSON Schema.
 - `size` is an internal summary for metrics: `small`, `standard` or `deep`. The core shows people the steps and the
   reasons, not the size.
 - `decisions` holds each owner question with the recorded answer, word for word.
-  - Each decision names the spec section that the answer changed. Otherwise `specSection` is `null`, with
-    `"noChange": true`. Planning cannot finish while an answer has neither.
+  - Each decision links its answer in one of three ways. Planning cannot finish while an answer has no link.
+
+    | Link | Fields | Core check |
+    |---|---|---|
+    | Changed | `specSection` | The named section changed after the answer |
+    | Confirmed | `specSection` and `"confirms": true` | The named section did not change after the answer, and it reflects the answer |
+    | No change | `specSection: null` and `"noChange": true` | None |
+
+  - A confirmed link records an answer that the spec already stated, for example when the planner wrote the
+    recommended option before the owner chose it. It counts as acted on, apart from a changed link.
+  - A section reflects an answer when both rules hold after the core normalizes the texts. To normalize, the core
+    lowercases the text, removes each `` ` `` and `*`, and makes each run of whitespace one space.
+    - The section contains the answer, without one final period, as whole words.
+    - The section contains no other option of the question as whole words. An option that the answer contains does
+      not count.
+  - An answer without a letter or a digit reflects nothing. The core refuses a confirmed link to a section that does
+    not reflect the answer, or that changed after the answer.
+  - `confirms` without `specSection`, or with `noChange`, is refused.
   - When the owner picks a planner option by its number, the answer is that option's text, byte for byte. The run
     state keeps the owner's words as the answer's `reply` (§7.2).
   - `by` is `owner`, `away`, `eval` or `policy`.
@@ -7515,7 +7531,11 @@ The instruction tells the agent to:
 - call the tool in `tool` with `args` exactly, with no `answers` field;
 - not call `answer` for the prompt's answers, because the hook submits them;
 - ask the `chat` questions in chat and relay them with `answer`;
-- ask in chat only if the owner dismisses the prompt or replies in chat.
+- call the tool again once with the same `args` when the prompt returns without an answer, for example when it is
+  denied, dismissed, cancelled or interrupted, and not leave the question in chat only;
+- if that prompt also returns without an answer, tell the owner in chat that the question waits and end the turn, so
+  the next turn end asks again;
+- relay the owner's words with `answer` only when the owner replies in chat instead.
 
 When `refused` is present, the instruction starts with it and asks the agent to show the prompt again.
 
@@ -7926,8 +7946,11 @@ For every step, another session's turn end and a change of open step also end th
 
 While the dispatch is outstanding, a turn end of the holder adds no try and spends no reminder:
 
-- The first such turn end nudges with `A subagent you dispatched is still working; wait for it, then call done.`
-- Later turn ends stay silent. So a harness that answers a nudge with a new turn does not loop.
+- The first such turn end nudges with `A subagent you dispatched is still working. To wait for it, end your turn now:
+  this hook lets the next turn end pass, and the subagent's return wakes you. Do not poll it with a shell loop. When it
+  returns, call done.`
+- Later turn ends stay silent. So a harness that answers a nudge with a new turn does not loop, and ending the turn is
+  the agent's way to wait. The guard does not need to allow a polling loop for it.
 - The reply carries `wakeAfterMs`: the time left until the 30-minute limit, plus one second. A scheduled wake before
   the limit stays silent and sets the timer again.
 
@@ -9252,6 +9275,8 @@ lists an idle event but never emits it.
 - If a discovered run vanishes or cannot be loaded, `turn-ended` returns nothing.
 - A nudge goes only to the session that owns the run. It goes at most three times per try at a step. Then the
   handover of §7.2 follows.
+- While the run waits for the owner, `turn-ended` is silent, with one exception: an open question that the
+  `nativeQuestion` answer prompt asks gets a nudge that asks again (§8, "Native owner questions").
 - A refused `done` that counts as a flail (§7.2) starts a new count.
 - A refusal that does not count as a flail keeps the count. An example is a first planning `uncommitted-changes`
   refusal.
@@ -9409,6 +9434,18 @@ When nothing binds, or the core refuses an answer:
   folder. The packet shows it as `nativeQuestion.refused`. A recorded prompt answer removes the file.
 - The run log gets a `prompt-mismatch` refusal.
 - A session without an open run gets no text.
+
+A prompt that returns without an answer does not show that the person saw the question. The harness can close a
+prompt with no answer: denied, dismissed, cancelled or interrupted by a restart. So the core asks again:
+
+- The answer prompt's instruction tells the agent to call the tool again once with the same `args` (§7.2).
+- A completed prompt with no answer records nothing, and the hook's text asks the agent to show the prompt again.
+- At each `turn-ended` of the holder while the run waits for the owner and the packet would carry the answer prompt,
+  the reply's nudge says which questions are still open and gives the prompt's `args` again. A turn end leaves no
+  prompt open, so the owner is asked on each turn end. The nudge does not use the three-nudge budget. The cap on
+  repeated stop-hook blocks still applies.
+- None of these answers, approves or fills in an answer. Only the person's answer in the prompt, or their words
+  relayed with `answer`, moves the run.
 
 Only a harness hook reaches this binding. No op of the request interface does, so neither `serve` nor an MCP tool can
 submit a completed prompt.
@@ -10914,7 +10951,13 @@ it still names its own child session. The `tool-before.*-agent-verb-*` vectors p
 
 - A narrow step, or a step with frozen files, denies it. The denial says "`git fetch` writes refs and `FETCH_HEAD`
   under `.git`", and names the step's write limit.
-- The next action asks the owner to run `git fetch` in their terminal.
+- The guard allows no form of `git fetch`, also not a plain one. A fetch can run repository hooks and the remote
+  helper that the remote's URL names. The refspecs in the repository config can write local branches or `refs/adlc/`,
+  with no word on the command line.
+- The next action names the refs that are already in the clone, such as `origin/main`, and the read commands `git log`,
+  `git show` and `git diff`. When `start` can read origin, it refuses a stale run base (§9.3, "A stale default branch at
+  `start`"). The next action then asks the owner to run `git fetch` in their terminal when newer commits are needed.
+  `GIT_FETCH_NEXT` in [decide.rs](../crates/adlc-paths/src/decide.rs) holds the text.
 - In `questions` and `plan-approval`, the denial of "Planning steps" comes first.
 - A fetch into `refs/adlc/` gets the signing denial.
 - The `tool-before.git-fetch-*` vectors pin this rule.
@@ -11114,12 +11157,23 @@ The guard allows the call only when all of these hold:
     planner. The agent gets no packet from the prompt, so it can resume its planner before it calls `next`;
 - when a planner already runs for that offer, `<caller>:<to>` is that planner.
 
-The message text still passes the scan of "Signing actions in messages". Any other `SendMessage` call keeps the rule
-of "Message tools", and stays denied in these steps. In other steps, `SendMessage` keeps the rule for unmapped tools.
+The message text still passes the scan of "Signing actions in messages". In other steps, `SendMessage` keeps the rule
+for unmapped tools.
 
-A call that has the resume form, but fails a rule above, gets the step's denial. Its reason starts with
-``SendMessage cannot resume `<to>` here:`` and names the first rule that fails, such as a run that waits for the
-owner, a packet that does not dispatch the planner, or an agent that this session did not start.
+The arguments may also hold `notify_when_idle` set to `false`. It asks for no notice, so it changes nothing.
+
+Every other `SendMessage` call in these steps gets the step's denial. Its reason starts with
+``SendMessage cannot resume `<to>` here:`` and names the first rule that fails. Examples:
+
+- an argument other than `to`, `message` and `summary`, or one that is not text;
+- no `message`, or no `to`. Without `to`, or with a `to` longer than 128 characters, the reason says
+  ``SendMessage cannot resume an agent here:``;
+- a `to` that is not an agent id, such as a name with a ` [ref]` or a session;
+- a run that waits for the owner, a packet that does not dispatch the planner, or an agent that this session did not
+  start.
+
+The next action says how to resume the planner: `to` is the agent id from the planner's dispatch result, not its name.
+A message that holds a signing action keeps the denial of "Signing actions in messages".
 
 The `tool-before.*-send-message-own-agent-*` vectors pin these rules. Their context field `ownAgents` lists the agent
 ids that the core would find. The `tool-before.*-send-message-resume-planner-*` vectors pin that the same resume is
@@ -12320,7 +12374,7 @@ record-only:
 
 - `title`, `request`, `scope`, `size`, `tests` and `links`.
 - signal `from` and `reason`.
-- decision `question`, `by`, `specSection` and `noChange`.
+- decision `question`, `by`, `specSection`, `confirms` and `noChange`.
 
 A schema-valid edit to a record-only field after certification does not fail `verify` on its own. Plan approval still
 covers the spec's human sections and decision `id` and `answer`. Signals and steps still add required checks. The

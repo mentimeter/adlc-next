@@ -232,6 +232,40 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "planning/decision-links.jsonl",
+        id_prefix: "decision-links.",
+        fields: &[
+            req("options", Ty::StrList),
+            req("answer", Ty::Str),
+            // The `Behavior choices` text when the answer is recorded.
+            req("before", Ty::NonEmptyStr),
+            // The text the planner leaves after the answer, or `null` for no edit.
+            req("after", Ty::NonEmptyStrOrNull),
+            req("link", Ty::Obj),
+            req("expect", Ty::OneOf(&["accept", "refuse"])),
+            opt("refusal", Ty::NonEmptyStr),
+            opt("outcome", Ty::OneOf(&["changed", "confirmed", "no-change"])),
+        ],
+        check: |v| {
+            check_fields(
+                &v["link"],
+                &[
+                    req("specSection", Ty::NonEmptyStrOrNull),
+                    opt("confirms", Ty::Bool),
+                    opt("noChange", Ty::Bool),
+                ],
+                "link",
+            )?;
+            let accept = v["expect"] == "accept";
+            if accept != v.get("outcome").is_some() || accept == v.get("refusal").is_some() {
+                return Err(
+                    "an accepted vector names its outcome; a refused one names its refusal".into(),
+                );
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "planning/eval-stop-reply.jsonl",
         id_prefix: "eval-stop-reply.",
         fields: &[
