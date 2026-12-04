@@ -425,27 +425,26 @@ impl Log {
         let mut prints_tests = false;
         for line in text.lines() {
             let line = crate::mutation::test_report::strip_csi(line);
-            // The log mixes two streams, so text of the other stream, such as Cargo's
-            // `Running`, can stand before `test ` on a line.
-            for (at, _) in line.match_indices("test ") {
-                let Some((name, result)) = line[at + "test ".len()..].split_once(" ... ") else {
-                    break;
-                };
-                prints_tests = true;
-                let name = name.strip_suffix(" - should panic").unwrap_or(name);
-                if !crate::test_targets::test_name(name) {
-                    continue;
-                }
-                let status = if result.trim_start().starts_with("ignored") {
-                    Status::Ignored
-                } else if result.trim_start().starts_with("FAILED") {
-                    continue;
-                } else {
-                    Status::Ran
-                };
-                let known = tests.entry(name.to_string()).or_insert(status);
-                *known = (*known).max(status);
+            let Some((name, result)) = line
+                .strip_prefix("test ")
+                .and_then(|rest| rest.split_once(" ... "))
+            else {
+                continue;
+            };
+            prints_tests = true;
+            let name = name.strip_suffix(" - should panic").unwrap_or(name);
+            if !crate::test_targets::test_name(name) {
+                continue;
             }
+            let status = if result.trim_start().starts_with("ignored") {
+                Status::Ignored
+            } else if result.trim_start().starts_with("FAILED") {
+                continue;
+            } else {
+                Status::Ran
+            };
+            let known = tests.entry(name.to_string()).or_insert(status);
+            *known = (*known).max(status);
         }
         Self {
             whole: true,
@@ -694,9 +693,6 @@ mod tests {
         assert_eq!(log.tests.get("busy"), Some(&Status::Ran));
         assert_eq!(log.tests.get("broken"), None);
         assert_eq!(log.tests.len(), 5);
-        // Text of the other stream can stand before `test ` on a line.
-        let mixed = Log::parse("     Runningtest zero_weight_is_free ... ok\n");
-        assert_eq!(mixed.tests.get("zero_weight_is_free"), Some(&Status::Ran));
         let quiet = Log::parse("running 2 tests\n..\ntest result: ok. 2 passed\n");
         assert!(!quiet.prints_tests);
         // A pass in one target wins over an ignored test of the same name in another.
