@@ -22,12 +22,16 @@ pub(super) struct Word {
     pub(super) ansi_escape: bool,
     /// An unquoted `\` escape, which cmd reads as a folder separator.
     pub(super) backslash: bool,
+    /// Each character is in single quotes, or is an unquoted ASCII letter or digit or one
+    /// of `_./:,@%+=-`. See [`single_quoted_words`].
+    pub(super) simple: bool,
 }
 
 impl Word {
     pub(super) fn new() -> Word {
         Word {
             plain: true,
+            simple: true,
             ..Word::default()
         }
     }
@@ -206,6 +210,11 @@ pub(super) fn arithmetic_expansion(rest: impl Iterator<Item = char>) -> Option<&
 
 /// Reads quotes, escapes and operators.
 pub(super) fn tokenise(command: &str) -> Result<Vec<Token>, String> {
+    read_tokens(command, &mut false)
+}
+
+/// [`tokenise`], which also sets `skipped` when it drops a comment or a line continuation.
+pub(super) fn read_tokens(command: &str, skipped: &mut bool) -> Result<Vec<Token>, String> {
     let mut tokens = Vec::new();
     let mut word: Option<Word> = None;
     let mut chars = command.chars().peekable();
@@ -237,16 +246,18 @@ pub(super) fn tokenise(command: &str) -> Result<Vec<Token>, String> {
                 tokens.push(Token::Sep(Sep::Newline));
             }
             '#' if word.is_none() => {
+                *skipped = true;
                 while chars.peek().is_some_and(|&next| next != '\n') {
                     chars.next();
                 }
             }
             '\\' => match chars.next() {
                 None => return Err("the command ends with a backslash".into()),
-                Some('\n') => {}
+                Some('\n') => *skipped = true,
                 Some(escaped) => {
                     let w = word.get_or_insert_with(Word::new);
                     w.plain = false;
+                    w.simple = false;
                     w.backslash = true;
                     w.text.push(escaped);
                 }
@@ -265,6 +276,7 @@ pub(super) fn tokenise(command: &str) -> Result<Vec<Token>, String> {
             '"' => {
                 let w = word.get_or_insert_with(Word::new);
                 w.plain = false;
+                w.simple = false;
                 loop {
                     match chars.next() {
                         None => return Err("a double quote is never closed".into()),
@@ -303,6 +315,7 @@ pub(super) fn tokenise(command: &str) -> Result<Vec<Token>, String> {
                 }
                 let w = word.get_or_insert_with(Word::new);
                 w.dollar = true;
+                w.simple = false;
                 w.text.push('$');
                 if chars.peek() == Some(&'\'') {
                     chars.next();
@@ -331,12 +344,14 @@ pub(super) fn tokenise(command: &str) -> Result<Vec<Token>, String> {
             '*' | '?' | '[' | '{' | '}' => {
                 let w = word.get_or_insert_with(Word::new);
                 w.glob = true;
+                w.simple = false;
                 w.text.push(c);
             }
             '~' => {
                 let starts_word = word.is_none();
                 let w = word.get_or_insert_with(Word::new);
                 w.tilde |= starts_word;
+                w.simple = false;
                 w.assignment_tilde |= w.assignment
                     && w.text
                         .split_once('=')
@@ -423,7 +438,11 @@ pub(super) fn tokenise(command: &str) -> Result<Vec<Token>, String> {
                 }
                 w.text.push('=');
             }
-            other => word.get_or_insert_with(Word::new).text.push(other),
+            other => {
+                let w = word.get_or_insert_with(Word::new);
+                w.simple &= other.is_ascii_alphanumeric() || "_./:,@%+-".contains(other);
+                w.text.push(other);
+            }
         }
     }
     flush(&mut word, &mut tokens);
