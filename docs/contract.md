@@ -270,10 +270,19 @@ At `plan`, `questions` and `plan-approval`, the core refuses a spec when a line 
 character. A terminal can hide such a character, or it can move, repaint or reorder the text around it. So the owner
 could approve text that they did not see.
 
-- A hidden character is a control character other than a line break or a tab. It is also a format, bidirectional or
-  line separator character, such as `U+200B` or `U+202E`.
+- A hidden character is a control character other than a line break or a tab. It is also one of these:
+  - a format character, Unicode category `Cf`, such as `U+200B`, `U+202E` or `U+1D173`
+  - a line or paragraph separator, `U+2028` or `U+2029`
+  - a character of the tag block, `U+E0000` to `U+E007F`
+  - an invisible filler: the combining grapheme joiner `U+034F`, the Hangul fillers `U+115F`, `U+1160`, `U+3164` and
+    `U+FFA0`, the Khmer inherent vowels `U+17B4` and `U+17B5`, and the reserved `U+2065` and `U+FFF0` to `U+FFF8`
+- A terminal approval and a waiver prompt show each hidden character as an escape. They also show variation selectors
+  and private use characters as escapes, which the plan may hold.
 - One problem names each such line and the characters on it as `U+XXXX`.
 - The pull request gate applies the same rule to the spec that the plan approval covers (§10).
+
+The [spec test](../crates/adlc-ticket/tests/spec.rs) `every_group_of_hidden_characters_is_refused_above_the_line`
+covers each group.
 
 #### Docs changes
 
