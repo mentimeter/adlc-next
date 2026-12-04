@@ -379,6 +379,8 @@ fn pinned_same_family_reviewer_dispatch_shows_advisory_note() {
 fn keyed_pinned_same_family_reviewers_show_one_advisory_note() {
     let repo = Repo::default();
     repo.write(".adlc/config.json", &json!({"signing":{"mode":"unsigned"},"models":{"strengths":{"mid":["acme/mid","other/mid"]},"roles":{"reviewer":{"model":"acme/pinned"}}}}).to_string());
+    // Review reads its model settings from the run base.
+    commit(&repo);
     let engine = Engine::new(
         repo.top.clone(),
         StepTable::new(vec![Step {

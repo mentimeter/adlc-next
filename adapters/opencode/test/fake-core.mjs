@@ -7,7 +7,7 @@ if (process.argv.slice(3, 5).join(" ") === "approve --chat") {
   const r = JSON.parse(input), header = r.input?.questions?.[0]?.header;
   await new Promise(resolve => setTimeout(resolve, Number(process.argv[5] ?? 0)));
   if (mode === "chat-junk") { console.log("not JSON"); process.exit(0); }
-  if (mode === "forward-test") { console.log(JSON.stringify({ ok: true, text: JSON.stringify(r.nonces) })); process.exit(0); }
+  if (mode === "forward-test" || mode === "late-start-forward") { console.log(JSON.stringify({ ok: true, text: JSON.stringify(r.nonces) })); process.exit(0); }
   if (mode === "capture-envelope") { console.log(JSON.stringify({ ok: true, text: JSON.stringify(r) })); process.exit(0); }
   console.log(JSON.stringify({ ok: true, text: header === "Plan approval" ? `chat ${r.session} ${JSON.stringify(r.answers)}` : r.tool?.endsWith("openchamber_render") ? `page ${r.session} ${JSON.stringify(r.input)} ${JSON.stringify(r.data)}` : header === "Owner confirmation" ? `confirmation ${r.session} ${JSON.stringify(r.answers)}` : null }));
   process.exit(0);
@@ -112,6 +112,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
   }
   if (mode === "late-answer" && r.op === "answer") await new Promise(resolve => setTimeout(resolve, 250));
+  // A start reply that arrives after the plugin's limit still carries its forward nonce.
+  if (mode === "late-start-forward" && r.op === "start") {
+    reply.forward = `forward-${r.id}`;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
   if (mode === "null-id") reply.id = null;
   if (mode === "unknown-id") reply.id += 999;
   if (mode === "missing-decision") delete reply.decision;

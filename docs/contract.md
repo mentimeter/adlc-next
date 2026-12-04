@@ -1448,7 +1448,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `static-checks` | Nothing | The language packs' static checks, adlc-lint and the checks of the active `storybook` pack (§11.2); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
-| `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs |
+| `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained, for at most 10 mutants | `behavior-change`, including `base-proof` runs |
 | `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
 | `certificate` | Nothing. The core's closing action, not an agent step | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
@@ -2639,6 +2639,37 @@ The core counts `unviable` separately, not as a fault that tests caught. Only un
 mutation step. The Rust [`type-error-is-unviable` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pins that
 distinction.
 
+#### Mutation: explained survivors
+
+An explanation is a `{mutant, reason}` entry in the run's `mutation.json`. It lets one surviving mutant pass without a
+test that kills it. The reason is not blank and has at most 2000 characters. The first valid reason for a mutant counts.
+
+- A run can explain at most 10 survivors. With more, the step is `not-ready` with the cause `mutants-survived`, and the
+  next action asks for tests.
+- A passing check records each explained survivor in the `explained` list of the statement's `mutation` evidence
+  record. So the reasons are on the evidence ref, and not only in run data.
+- Each entry has `mutant`, `path`, `line`, `original`, `replacement` and `reason`. The reason has no white space at
+  its ends.
+- The `tests` reviewer judges each reason (see "`tests` reviewer: `mutationExplanations`").
+
+The core shows the explained survivors of the last passing check to the owner:
+
+| Where | What it shows |
+| --- | --- |
+| `status` | `mutationExplanations`, the list of entries. Absent when the run has none. |
+| The `pull-request` instruction | Each entry, with an instruction to list them in a section of the description. |
+| The finished packet | `mutationExplanations`, and an instruction to list each entry for the owner. |
+
+The core scrubs each text field that it shows, like other packet text. An agent wrote the text. So in every place
+where the owner reads it, control, zero-width and bidirectional characters show as escapes, as in a terminal approval
+(§7.2). In an instruction, a line break in a field shows as a space. The checks are:
+
+- `only_survivors_with_a_valid_reason_are_recorded` and `more_explained_survivors_than_the_cap_are_refused` in
+  [`explained_tests.rs`](../crates/adlc-packs/src/mutation/explained_tests.rs),
+- `a_pass_on_explanations_records_each_explained_survivor` in [`steps.rs`](../crates/adlc-packs/tests/steps.rs),
+- `survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun` in
+  [`mutation_step.rs`](../crates/adlc-core/tests/mutation_step.rs).
+
 #### Mutation: restoring the source
 
 Before the core writes a mutant:
@@ -2913,6 +2944,9 @@ The summary, `status` (`mutation`) and the passing statement's `mutation` eviden
 | `skipped` | The files skipped, by reason |
 | `ms` | Time spent in this step across calls, including a call that only reads a complete saved result |
 
+The evidence record also has `explained` when a survivor passed on an explanation (see "Mutation: explained
+survivors"). The summary and `status` (`mutation`) do not carry it.
+
 When no mutant is pending, `run` + `carriedOver` + `cached` = `selected`. A result saved by a different build is never
 reused or counted as `cached`: a new build starts a fresh run. `rechecked` and `new` count all mutants of the result, so
 they stay the same across resumes. Without usable hints, `new` = `selected`.
@@ -2951,7 +2985,8 @@ These tests pin the limits:
 #### Review: rounds
 
 Review runs one full round. Then it re-reviews each fix's diff with the reviewer that fits. Then the fixer fixes what
-that re-review finds. The number of rounds is a repository setting.
+that re-review finds. The number of rounds is a repository setting, `review.rounds`. The limit is the smaller of the
+values in the run base and in the working tree, so a change cannot raise its own limit.
 
 - Low findings become follow-ups. The verifier does not check them and the fixer does not fix them.
 - A high or critical finding that the verifier dismisses needs a person.
@@ -3038,6 +3073,9 @@ The core includes the `tests` reviewer, even when no signal chose it, when the i
 - a possible moved destination (see the `tests` reviewer, below).
 
 The choice and the `why` preview name `approved-test` as a reason.
+
+The core also includes the `tests` reviewer when the last passing `mutation` statement records an explained survivor
+(§6, "Mutation: explained survivors"). The choice and the `why` preview name `mutation-explanation` as a reason.
 
 Later rounds run the reviewers that raised confirmed findings, on the fix's diff. When a fix changes a listed test or a
 possible moved destination, the `tests` reviewer also runs on that fix. It runs even if it raised no confirmed findings.
@@ -3154,6 +3192,24 @@ The checks are `tests_reviewer_packet_lists_the_files_added_at_mutation`,
 `tests_reviewer_packet_omits_mutation_tests_without_a_mutation_pass` in
 [`harness.rs`](../crates/adlc-review/tests/harness.rs).
 
+#### `tests` reviewer: `mutationExplanations`
+
+The `tests` reviewer's packet lists in `mutationExplanations` the explained survivors that the last passing `mutation`
+statement records (§6, "Mutation: explained survivors"). The core reads them from the statement's `mutation` evidence
+record, and nothing else. So the packet hash rebuilds from evidence.
+
+- Each entry has `mutant`, `path`, `line`, `original`, `replacement` and `reason`. The list has at most 10 entries, in
+  the record's order.
+- The list keeps an entry only when the packet's diff holds its `path` and `line`. So a finding can cite each entry.
+- The core scrubs each text field like other packet text. It leaves out an entry whose path the scrubber would change.
+- The reviewer reports a reason that does not show that no test can kill the mutant, or that hides untested behavior.
+  The finding cites the entry's `path` and `line`.
+- The field is absent when no entry stays, or when the core cannot read the run's statements or the record.
+
+The checks are `tests_reviewer_runs_on_explained_survivors_and_gets_each_reason` and
+`a_mutation_pass_without_explanations_adds_no_reviewer_and_no_field` in
+[`harness.rs`](../crates/adlc-review/tests/harness.rs).
+
 #### `tests` reviewer: `flakyTests`
 
 The `tests` reviewer's packet lists in `flakyTests` each flaky pass that a passing `build` or `static-checks`
@@ -3170,10 +3226,10 @@ The check is `tests_reviewer_packet_names_a_flaky_pass_at_build` in
 
 #### `tests` reviewer: evidence and packet hashes
 
-When `testNeighbors`, `changedTests` or `flakyTests` is present, the round records a second `review-packet` evidence
-entry for the `tests` reviewer's packet. That entry is marked `"reviewer": "tests"`. Other reviewers' packets and their
-recorded packet hash never carry `testNeighbors`, `changedTests`, `testMoveCandidates`, `mutationTests` or
-`flakyTests`.
+When `testNeighbors`, `changedTests`, `flakyTests` or `mutationExplanations` is present, the round records a second
+`review-packet` evidence entry for the `tests` reviewer's packet. That entry is marked `"reviewer": "tests"`. Other
+reviewers' packets and their recorded packet hash never carry `testNeighbors`, `changedTests`, `testMoveCandidates`,
+`mutationTests`, `mutationExplanations` or `flakyTests`.
 
 #### `tests` reviewer: `## Outside states`
 
@@ -5034,6 +5090,7 @@ object on stdin: `{"session": S, "input": <question arguments>, "answers": [[lab
 
 - The adapter keeps the last 64 nonces in memory.
 - It removes `forward` before the agent sees the reply.
+- It keeps the nonce of a reply that arrives after its limit too, such as a late `start` reply.
 - It forwards the nonces only on stdin.
 
 **When it signs.** `approve --chat` signs only when all of these are true:
@@ -8198,7 +8255,7 @@ The dispatch is outstanding at a turn end of the holder when all of these hold:
 - less than 30 minutes passed since the dispatch call (`WAIT_LIMIT_MS` in
   [`dispatch_wait.rs`](../crates/adlc-core/src/dispatch_wait.rs));
 - the step's output file is not there yet, when the step names one (see the table below);
-- no other session reported a turn end since the dispatch call;
+- no session that the holder started reported a turn end since the dispatch call (see below);
 - no planner or builder dispatch record exists. While one exists, the rules for a running planner or builder apply.
 
 How each step with a dispatch sees the return:
@@ -8210,7 +8267,7 @@ How each step with a dispatch sees the return:
 | `test-first`, `build`, `mutation` | None: the 30-minute limit only |
 | `review`, `second-opinion` | None: the 30-minute limit only |
 
-For every step, another session's turn end and a change of open step also end the wait.
+For every step, a turn end of a session that the holder started and a change of open step also end the wait.
 
 `output_for` in [`dispatch_wait.rs`](../crates/adlc-core/src/dispatch_wait.rs) holds the output checks.
 
@@ -8224,8 +8281,14 @@ While the dispatch is outstanding, a turn end of the holder adds no try and spen
 - The reply carries `wakeAfterMs`: the time left until the 30-minute limit, plus one second. A scheduled wake before
   the limit stays silent and sets the timer again.
 
-The dispatch returns when its output file appears, or when another session reports a turn end. The holder's next turn
-end then clears the record and starts a new reminder count for the step.
+The dispatch returns when its output file appears, or when a session that the holder started reports a turn end. The
+holder's next turn end then clears the record and starts a new reminder count for the step.
+
+- A session counts as started by the holder when the holder is on its parent chain. The chain is the parents that
+  `tool-before` and `usage` recorded, or the `parentSession` that the `turn-ended` request names and that parent's
+  recorded chain.
+- A turn end of any other session in the repository is not the return. That covers a session without a known parent.
+  The wait then goes on until the output file appears or the 30-minute limit passes.
 
 A subagent that never returns still reaches the owner:
 
@@ -8679,8 +8742,9 @@ The adapter starts a new timer for each valid limit. Only the oldest pending req
 
 When the oldest request misses its limit, the adapter keeps the core. What it does next depends on the request:
 
-- **`tool-before`**: the adapter rejects it and applies the outage rule of §8. The rejection says that the core is
-  still running. It names the operation, a retry, `adlc-next doctor` and an OpenCode restart.
+- **`tool-before`**: the adapter denies the call, with or without a run entry. A late core is still running, so the
+  outage rule of §8 does not apply. The denial says that the core is still running. It names the operation, a retry,
+  `adlc-next doctor` and an OpenCode restart.
 - **`done` or `turn-ended`**: the adapter waits for the actual reply or for the core to stop. So a late wake or nudge
   is not lost, and a successful `done` does not invite a retry. If the core stops, the error says to call `next`
   before retrying `done`.
@@ -9368,7 +9432,7 @@ The adapter owns these naming facts. The core applies the mapping in one place:
 
 The core compares a base with the gateway base by these rules:
 
-- The base must use HTTPS or loopback HTTP. It must have no credentials, query or fragment.
+- The base must use HTTPS. Only a test build also accepts loopback HTTP. It must have no credentials, query or fragment.
 - Scheme and host are compared without case.
 - Default ports are dropped. Trailing slashes are trimmed.
 - Paths must match exactly.
@@ -9538,6 +9602,9 @@ lists an idle event but never emits it.
   again. Otherwise the core logs and drops the stale nudge. An incomplete or invalid log refuses recovery and asks the
   owner to restore the log.
 - An older adapter may omit `turnId`. Each such report is a distinct turn.
+- A `turn-ended` may carry `parentSession`: the session that started this one, as for `tool-before`. The core reads
+  it only to find whether the holder of a dispatch started the session (§7.2, "Rules for `done`: a dispatched subagent
+  of any role"). OpenCode does not send it: its `tool-before` calls and its dispatch `usage` report record the parent.
 - When an identified child completion clears a dispatch, or arrives before its child is bound, the core keeps the
   identity in the dispatch history across later offers. A repeat does not clear a later dispatch or block its child binding.
 - A reply with `wakeAfterMs` for an identified turn also carries `wakeId` and `wakeGeneration`. Each plugin may set
@@ -9634,6 +9701,11 @@ The `claude-code.other-session-write-denied` and `claude-code.detached-head-fail
 When the core cannot start or fails, known reads (`read`, `glob`, `grep`, `list`) still pass. Other tools pass or block
 by the check below. The adapter holds this logic because the core is down.
 
+When `ADLC_NEXT_EVAL` is set in the adapter's environment, the adapter denies every guarded call during an outage,
+reads included, with or without a run entry. Without the core it cannot apply the rules of eval mode (§7.5).
+The `claude-code.binary-missing.eval-denies-reads` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this
+rule.
+
 The adapter cannot validate saved run state without the core. So it fails closed: it blocks other tools whenever a run
 entry exists, whatever that run's status or branch. It reads only these facts:
 
@@ -9645,7 +9717,9 @@ The adapter does not read `GIT_CEILING_DIRECTORIES`. It blocks other tools when:
 
 - a run entry exists, as a folder or as any other kind of entry;
 - `GIT_DIR` or `GIT_COMMON_DIR` is set, because the adapter does not guess which Git directory the core would use;
-- the project path or the `.git` entry does not resolve, or the runs folder is unreadable.
+- the project path or the `.git` entry does not resolve, or the runs folder is unreadable;
+- the first `.git` entry above the project path does not lead to a Git folder with a `HEAD` file, such as an empty
+  `.git` folder or a `.git` file that names another kind of folder.
 
 Otherwise other tools pass. This trades availability for safety:
 
@@ -9656,6 +9730,7 @@ Otherwise other tools pass. This trades availability for safety:
 | Only finished or stopped runs | Blocked |
 | A run that belongs to another worktree of the same repository | Blocked |
 | A run entry or state that is unreadable or invalid | Blocked |
+| A `.git` entry that does not lead to a Git folder with a `HEAD` file | Blocked |
 
 The owner restores the core, for example with `adlc-next doctor`, to use other tools again. The adapter shows one repair
 notice per session per outage when it lets other tools pass.
@@ -10342,6 +10417,7 @@ the working folder first, and the agent can write there:
 3. `adlc-next` in the first absolute `PATH` folder that holds it, as `adlc-next.exe` on Windows. Relative and empty
    `PATH` entries are skipped. When no folder holds it, the core cannot start.
 
+When the core fails for a reason other than the deadline, `hook.mjs` runs it once more within the same deadline.
 When `hook.mjs` cannot run the core, it applies the rule of "When the core cannot start":
 
 - It starts at the real path of `CLAUDE_PROJECT_DIR`, or of the current folder when that is unset.
@@ -10351,6 +10427,8 @@ When `hook.mjs` cannot run the core, it applies the rule of "When the core canno
   through when it cancels a hook, so this deadline is shorter than the hook timeout of 60 seconds in
   [settings.json](../adapters/claude-code/settings.json). `ADLC_NEXT_HOOK_TIMEOUT_MS` can only shorten the deadline. The
   reason says that the core did not answer in time.
+- An error inside `hook.mjs` itself also counts as a core that cannot start, so it never lets a call through
+  unchecked.
 - For other events, the file prints the install message and exits 1.
 - It shows no repair notice when other tools pass. A one-shot hook cannot count notices per session.
 
@@ -10371,6 +10449,8 @@ Doctor always prints one `claude-code-hooks:` line, and the line does not fail d
 - Its command is exactly `adlc-next hook <event>` or `node <path>/hook.mjs <event>`. Plain words, quotes, `~`,
   `$NAME` and `${NAME}` are allowed. Any other shell form, such as a list, a pipe, a comment or a substitution, is not.
 - The `hook.mjs` path is absolute and the file exists. A binary path with a folder also exists.
+- `node` starts: a `node` path with a folder exists, and a bare `node` is in an absolute folder of doctor's `PATH`.
+  Without node, the hook cannot run and Claude Code passes every call.
 
 The line is one of:
 
@@ -10527,6 +10607,20 @@ guard reads its path-like values as write targets and judges them by the normal 
 The harness's own language-server tools only read: `lsp`, `lsp_hover` and `lsp_diagnostics` (`LSP_TOOLS` in
 [tools.rs](../crates/adlc-paths/src/tools.rs)). Claude Code's `LSP` tool is `lsp`. Any other tool whose name starts
 with `lsp`, such as a tool of an MCP server, is an unmapped tool. The `tool-before.lsp-*` vectors pin this rule.
+
+#### Long write lists
+
+A denial names the step's write limit. When `mayWrite` has more than 8 entries (`LISTED_WRITES` in
+[decide.rs](../crates/adlc-paths/src/decide.rs)), the denial does not repeat the list:
+
+- It names the refused path and the closest entry. That is the entry that shares the most leading folders with the
+  path. A glob wins a tie, then a shorter entry.
+- A glob shows as itself. A plain path shows as its folder, such as "files in `src/`".
+- It points to the step packet's write lists for the full list: `mayWrite`, and at `test-first` also
+  `mayWriteTestModules`. A denial that names no path only points to the packet.
+
+The `tool-before.test-first-long-write-list-*` vectors and
+[long_write_list.rs](../crates/adlc-paths/tests/long_write_list.rs) pin this rule.
 
 #### Arithmetic in expansions
 
@@ -10842,7 +10936,8 @@ session to `<git common dir>/adlc-next/claude-code/`. The record holds:
 
 - the SHA-256 of the `ADLC_NEXT_GRANT` value, or null when the variable is unset or empty;
 - the SHA-256 of the `ADLC_NEXT_EVAL` value, or null;
-- the path that `CLAUDE_ENV_FILE` names.
+- the path that `CLAUDE_ENV_FILE` names;
+- under `routes`, the route variables that are set, as "Route variables" below holds them.
 
 A later session-start of the same session replaces the record. With `ADLC_NEXT_HARNESS=claude-code`, the command line
 checks the record before it reads a grant or an eval config:
@@ -10850,17 +10945,22 @@ checks the record before it reads a grant or an eval config:
 - It reads the record of the call's session, from `--session` or `ADLC_NEXT_SESSION`.
 - Each of `ADLC_NEXT_GRANT` and `ADLC_NEXT_EVAL` that is set must have the digest that the record holds.
 - A missing, unreadable or invalid record holds no grant and no eval mode. No Git repository holds no record.
+- Each route variable must be set as the record holds it, or be unset when the record does not hold it. A missing
+  record, or a record without `routes` from an older core, allows only unset route variables. The home folder is
+  always set, so it counts only against a record that holds `routes`. An unreadable or invalid record refuses when
+  a route variable is set.
 - A failed check prints a `launch-environment` refusal for the owner and exits 2. No verb runs.
 
-To use a grant or eval mode under Claude Code, the person sets the variable before starting Claude Code.
+To use a grant, eval mode or a route variable under Claude Code, the person sets the variable before starting Claude
+Code. The MCP server applies the same checks to each call.
 
 With or without an open run, the guard also denies these calls:
 
 - A write to the session-start record folder, by any tool. The denial says "Agents must not write the core's
   session-start records."
 - A file write that names `ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION`, `ADLC_NEXT_HARNESS`,
-  `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH` in its arguments, when its target is one of the files
-  below.
+  `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH`, or a route variable, in its arguments, when its target
+  is one of the files below.
 - A shell command that names one of those variables in its arguments and may write one of the files below:
   - When the shell scan knows every write of the command, the command counts only when a write target is one of the
     files, names one of them, or holds `$`, `%`, `` ` `` or `~`.
@@ -10889,6 +10989,43 @@ The files are:
 The denial says "The launch environment is set only by the person who starts the harness." Other writes to the shell
 files stay allowed. Writes to Claude Code's config files are denied by "Claude Code's config files" below. The `claude-code.launch-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) pin these
 rules.
+
+#### Route variables
+
+The **route variables** choose where the core sends model packets, keys and GitHub calls, and which programs send
+them. A process with other values could send every packet and the real key to its own program, or answer every
+reviewer with "no findings". So the core pins them.
+
+| Variable | What it selects | Held as |
+|---|---|---|
+| `ADLC_CURL` | The curl program for the gateway, the judge endpoint and the advisory database. | SHA-256 |
+| `ADLC_AI_GATEWAY_URL` | The gateway base URL. | SHA-256 |
+| `AI_GATEWAY_API_KEY` | The gateway key. Without it, review takes the harness route. | Presence |
+| `ADLC_JUDGE_URL`, `ADLC_JUDGE_MODEL` | The judge endpoint and its model. | SHA-256 |
+| `ADLC_JUDGE_API_KEY` | The judge endpoint key. | Presence |
+| `ADLC_NEXT_GH`, `GH_HOST`, `GH_CONFIG_DIR`, `GITHUB_API_URL` | The `gh` program, its host and login, and the GitHub API. | SHA-256 |
+| `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN` | GitHub tokens. | Presence |
+| `ADLC_NEXT_STEP_TABLE`, `ADLC_NEXT_SETTINGS`, `ADLC_NEXT_REPOS` | The step table, the personal settings file and the repository list. | SHA-256 |
+| `HOME`, or `USERPROFILE` on Windows | The home folder, which holds the personal settings file when `ADLC_NEXT_SETTINGS` is unset. | SHA-256 |
+| `ADLC_NEXT_CARGO_TEST_WRAPPER` | The program that runs configured Cargo test commands. Its exit code decides the test checks. | SHA-256 |
+| `ADLC_NEXT_NOTIFIER` | The program that shows owner notifications. | SHA-256 |
+
+The core holds a set variable as the SHA-256 of its value, or as `true` for a secret. It never holds a key or a token.
+An unset or empty variable is left out, so a variable that was unset at start must stay unset. The home folder is
+pinned but is not a launch variable: the startup-file guard of "The launch environment under Claude Code" does not
+read it, because shell files name it for many reasons.
+
+- Under Claude Code, the session-start record holds the launch environment's route variables ("The launch environment
+  under Claude Code").
+- `start` holds the route variables of its process in the run state, under `routes`. It leaves out
+  `ADLC_NEXT_STEP_TABLE`, because the run already binds its step table.
+- `next`, `done`, `answer` and `approve` refuse `route-changed` for the owner when a route variable differs from run
+  start. The refusal names the variables. `status` and `stop` stay open.
+- A run state without `routes` is not checked. An older core and an eval run write none. An eval run pins its
+  gateway inputs in `eval.json` (§7.4). A test build writes `routes` only when `ADLC_TEST_PIN_ROUTES` is `1`.
+
+The gateway base and the judge endpoint must use HTTPS. Only a test build accepts plain HTTP on loopback, for its
+fixtures.
 
 #### Claude Code's config files
 
@@ -16982,6 +17119,8 @@ The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`
 - `init` writes `"virtualFamilies": []`. The built-in setting is an empty list.
 - Each step that only reads a packet can run through a provider or through the harness. A provider runs it in
   parallel and the core counts its cost. The harness lets plan credits be used.
+- `review` and `second-opinion` read the `models` settings from `.adlc/config.json` at the run base, not from the
+  working tree. So a change cannot pick its own reviewer models or families.
 
 The built-in model settings equal the settings that `init` writes. Both use one shared default list. That list is
 checked offline against the saved gateway catalogue.

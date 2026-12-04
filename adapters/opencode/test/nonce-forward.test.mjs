@@ -48,3 +48,38 @@ test("keeps serve nonces out of agent-visible results and forwards the last 64 o
     syncBuiltinESMExports();
   }
 });
+
+test("keeps the forward nonce of a start reply that arrives after the time limit", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "adlc-nonce-late-start-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const entry = join(dir, "index.mjs");
+  await copyFile(new URL("../index.ts", import.meta.url), entry);
+  await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
+  const closed = [];
+  const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
+    const child = spawn(process.execPath, [fixture, "late-start-forward", ...args], opts);
+    closed.push(new Promise(resolve => child.once("close", resolve)));
+    return child;
+  });
+  // The 10 s reply limit becomes 50 ms, so the start reply (250 ms) is late.
+  const realSetTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => realSetTimeout(fn, ms === 10000 ? 50 : ms, ...args));
+  syncBuiltinESMExports();
+  const fake = fakeContext(dir);
+  let cleanup;
+  try {
+    cleanup = await (await import(pathToFileURL(entry).href)).default.setup(fake.ctx);
+    await fake.drive({ session: "s-1", args: { action: "start", request: "Add a note" } }).catch(() => {});
+    await new Promise(resolve => realSetTimeout(resolve, 600));
+    const result = await fake.drive({ session: "s-1", tool: "question", args: { questions: [{ header: "Plan approval" }] }, result: { content: [], output: { answers: [["Approve"]] } } });
+    const nonces = JSON.parse(result.result.content[0].text);
+    assert.equal(nonces.length, 1, JSON.stringify(nonces));
+    assert.match(nonces[0], /^forward-\d+$/);
+  } finally {
+    fake.stop();
+    await cleanup?.();
+    await Promise.all(closed);
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});

@@ -266,6 +266,9 @@ pub struct RunState {
     pub start_compaction: Option<Value>,
     #[serde(default, rename = "startedAt", skip_serializing_if = "Option::is_none")]
     pub started_at: Option<u64>,
+    /// The route variables at start (contract §8, "Route variables"). Absent on older runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routes: Option<crate::routes::Snapshot>,
     /// The title owner: set at start, or moved when next resumes from outside the run tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_session: Option<String>,
@@ -1230,6 +1233,7 @@ mod tests {
             start_context: None,
             start_compaction: None,
             started_at: None,
+            routes: None,
             root_session: None,
             builder: None,
             builder_step: None,
