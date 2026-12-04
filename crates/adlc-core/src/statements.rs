@@ -488,6 +488,7 @@ fn clean_paths(
     let action = match step {
         "start" => "start".to_owned(),
         "rebase" => "move the run onto a newer base".to_owned(),
+        "reopen" => "reopen the run".to_owned(),
         _ => format!("record {step}"),
     };
     if !hidden.is_empty() {

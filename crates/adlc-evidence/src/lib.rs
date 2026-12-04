@@ -77,8 +77,9 @@ pub use memo::request_resource_counts;
 /// Reuses successful immutable object reads within this thread's request scope.
 pub use memo::{check_boundary, reset_request_reads, reuse_object_reads};
 pub use program::{
-    GitReader, gh_auth_command, gh_read_command, git_publish_command, git_read_command,
-    git_write_command, local_url, owner_only_group, publication_programs,
+    GitReader, gh_auth_command, gh_read_command, git_checkout_command, git_publish_command,
+    git_read_command, git_write_command, local_url, owner_only_group, publication_programs,
+    signing_programs,
 };
 pub use refreeze::{
     REFREEZE_DIFF_CUT, REFREEZE_DIFF_LIMIT, REFREEZE_REASON_LIMIT, REFREEZE_SCHEMA,

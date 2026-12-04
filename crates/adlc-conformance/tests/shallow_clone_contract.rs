@@ -31,7 +31,8 @@ fn start_refuses_a_shallow_clone_without_the_base_history_and_never_fetches() {
         "In a shallow clone, every `git merge-base` failure refuses with `signals-diff`. The message says that the clone is shallow. The next action is `git fetch --unshallow origin`, then `start` again.",
         "A shallow clone with origin and no local ref of origin's default branch refuses in the same way.",
         "A shallow clone that holds the merge base starts as a full clone does.",
-        "Without origin, or in a full clone, a missing local ref of origin's default branch keeps `HEAD` as the run base.",
+        "A full clone with origin and no local ref of origin's default branch refuses with `signals-diff`. The next action is `git fetch origin` and `git remote set-head origin --auto`, then `start` again.",
+        "Without origin, a missing local ref of origin's default branch keeps `HEAD` as the run base.",
     ] {
         assert!(section.contains(text), "§9.3 must say {text}");
     }
