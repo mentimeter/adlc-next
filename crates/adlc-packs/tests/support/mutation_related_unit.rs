@@ -724,6 +724,11 @@ fn package_form_adds_each_tested_dependent_and_no_other_package() {
         format!("{PACKAGE_LINE}\ncli v0.1.0 (/w/crates/cli) \nserde v1.0.0\ncli v0.1.0 (/w/crates/cli) (*)\n"),
     )
     .unwrap();
+    fs::write(
+        top.join("roots-list"),
+        format!("{SELECTED_ROOTS}web v0.1.0 (/w/crates/web) \n"),
+    )
+    .unwrap();
     let (commands, records) = package_candidates(top, "./cargo test", &["crates/core/src/lib.rs"]);
     let command = "./cargo test -p core -p cli";
     assert_eq!(commands["crates/core/src/lib.rs"], command);
@@ -767,6 +772,17 @@ fn package_form_runs_the_selected_command_when_the_dependents_are_unclear() {
             "{name}: no related baseline may run"
         );
     }
+    // When the package and its tested dependents are every tested package, the selected
+    // command already runs them.
+    let scratch = package_fixture("related-dependents-all");
+    let top = &scratch.path;
+    fs::write(
+        top.join("dependents"),
+        format!("{PACKAGE_LINE}\ncli v0.1.0 (/w/crates/cli) \n"),
+    )
+    .unwrap();
+    let (commands, records) = package_candidates(top, "./cargo test", &["crates/core/src/lib.rs"]);
+    assert!(commands.is_empty() && records.is_empty(), "{commands:?}");
     // A package that the selected command does not test has no related command either.
     let scratch = package_fixture("related-dependents-not-a-root");
     let top = &scratch.path;

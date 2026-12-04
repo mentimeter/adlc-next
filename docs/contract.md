@@ -2777,9 +2777,16 @@ the selected command:
 | Dependents | `cargo tree -q -i <package> -e normal,build,dev --prefix none -f '{p}'` |
 
 The first word of each line is a package name. The tested dependents are the names in both listings, other than the
-package itself. They follow the package in name order. The mutant runs the selected command when either listing fails,
-reaches 8 MiB, has a line whose first word is not a plain package name, or does not name the package. The core runs each
-listing once per call.
+package itself. They follow the package in name order.
+
+The mutant runs the selected command in these cases:
+
+- The package and its tested dependents are all the tested packages. The related command would run the same tests.
+- Either listing fails or reaches 8 MiB.
+- A line's first word is not a plain package name.
+- A listing does not name the package.
+
+The core runs each listing once per call.
 
 A Rust related command must also build with the same features as the selected command. A package-only build can turn
 off features that other packages turn on, so its tests can see code that the selected command never builds. Before the

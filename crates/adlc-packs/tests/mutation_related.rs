@@ -312,6 +312,7 @@ fn cargo_mutation_with(top: &Path, command: &str, file: &str) -> serde_json::Val
 #[test]
 fn rust_related_runs_the_package_when_cargo_reports_the_same_features() {
     let scratch = cargo_workspace("related-cargo-same", false);
+    add_solo(&scratch.path);
     let result = cargo_mutation(&scratch.path);
     // `app` depends on `base`, so its tests can kill a mutant of `base` and run too.
     let related = "cargo test -p base -p app";
@@ -407,7 +408,10 @@ fn rust_related_adds_only_the_tested_crates_that_depend_on_the_mutated_crate() {
             "cargo test -p base -p app --offline",
         ),
         ("cargo test -p base -p solo", "cargo test -p base"),
-        ("cargo test -p app -p base", "cargo test -p base -p app"),
+        (
+            "cargo test -p app -p solo -p base",
+            "cargo test -p base -p app",
+        ),
     ] {
         let result = cargo_mutation_with(top, command, "base/src/lib.rs");
         assert_eq!(
@@ -428,6 +432,20 @@ fn rust_related_falls_back_on_a_word_the_options_do_not_name() {
         "cargo test -p base --features extra",
         "cargo test --offline -- --nocapture",
     ] {
+        let result = cargo_mutation_with(top, command, "base/src/lib.rs");
+        assert_eq!(result["relatedBaselines"], json!({}), "{command}: {result}");
+        assert_every_mutant_runs(&result, command, "selected");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rust_related_is_not_used_when_it_runs_every_selected_package() {
+    let scratch = cargo_workspace("related-cargo-all", false);
+    let top = &scratch.path;
+    // `app` uses `base`, so a mutant of `base` needs both: the selected command already runs
+    // exactly those, and a related baseline would add nothing.
+    for command in ["cargo test --offline", "cargo test -p base -p app"] {
         let result = cargo_mutation_with(top, command, "base/src/lib.rs");
         assert_eq!(result["relatedBaselines"], json!({}), "{command}: {result}");
         assert_every_mutant_runs(&result, command, "selected");

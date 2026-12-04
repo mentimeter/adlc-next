@@ -487,8 +487,14 @@ fn with_dependents(
     if !roots.contains(&found.package) || !dependents.contains(&found.package) {
         return None;
     }
+    let tested: BTreeSet<_> = dependents.intersection(&roots).collect();
+    // The selected command already runs exactly these packages, so a related run would only
+    // add a baseline.
+    if tested.len() == roots.len() {
+        return None;
+    }
     let mut added = Vec::new();
-    for name in dependents.intersection(&roots) {
+    for name in tested {
         if *name == found.package {
             continue;
         }
