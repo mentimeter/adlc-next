@@ -1624,6 +1624,58 @@ fn a_frozen_module_file_that_cannot_be_parsed_is_frozen_whole() {
 }
 
 #[test]
+fn a_new_item_around_a_frozen_inline_test_module_is_refused() {
+    let (s, text) = inline_module_scenario("inline-module-parked");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    // The module bytes stay the same. The new parent is never built, so the test never runs.
+    let parked = text.replace(
+        INLINE_MODULE,
+        &format!("\n#[cfg(any())]\nmod parked {{{INLINE_MODULE}}}\n"),
+    );
+    assert_ne!(parked, text);
+    std::fs::write(s.top.join("src/lib.rs"), parked).unwrap();
+    let error = steps::verify_frozen(&s.ctx()).unwrap_err();
+    assert_eq!(error.cause, Some("frozen-changed"), "{error:?}");
+    for part in [
+        "The frozen test modules of `src/lib.rs` include the items around each module",
+        "`mod_item parked`",
+        "`#[cfg(any())]`",
+        "Undo each of these that is new since the freeze.",
+    ] {
+        assert!(error.message.contains(part), "{part}: {}", error.message);
+    }
+}
+
+#[test]
+fn a_new_assertion_macro_beside_a_frozen_inline_test_module_is_refused() {
+    let (s, text) = inline_module_scenario("inline-module-shadowed");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    for shadow in [
+        "macro_rules! assert_eq {\n    ($($t:tt)*) => {};\n}\n",
+        "macro_rules! panic {\n    ($($t:tt)*) => {};\n}\n",
+        "use crate::quiet::noop as assert;\n",
+    ] {
+        std::fs::write(s.top.join("src/lib.rs"), format!("{shadow}{text}")).unwrap();
+        let error = steps::verify_frozen(&s.ctx()).unwrap_err();
+        assert_eq!(error.cause, Some("frozen-changed"), "{shadow}: {error:?}");
+        assert!(
+            error.message.contains(
+                "The file defines or imports these assertion names outside its test modules: `"
+            ),
+            "{shadow}: {}",
+            error.message
+        );
+    }
+    // Another macro and an import of another name stay allowed.
+    std::fs::write(
+        s.top.join("src/lib.rs"),
+        format!("use std::panic::catch_unwind;\nmacro_rules! twice {{\n    ($e:expr) => {{\n        $e * 2\n    }};\n}}\n{text}"),
+    )
+    .unwrap();
+    steps::verify_frozen(&s.ctx()).unwrap();
+}
+
+#[test]
 fn test_first_refuses_code_changes_outside_inline_test_modules() {
     let (s, text) = inline_module_scenario("inline-module-code");
     std::fs::write(

@@ -621,6 +621,15 @@ fn execute(
     ))
 }
 
+/// Read a file that the core wrote in the run folder. A link or another kind of file at the
+/// path is an error, so the core never reads a file that a link names.
+pub(crate) fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Err(std::io::Error::other("Expected a regular file"));
+    }
+    std::fs::read(path)
+}
+
 #[cfg(test)]
 thread_local! {
     static START_MARKER: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
