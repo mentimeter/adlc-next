@@ -829,25 +829,60 @@ impl Spec {
     }
 }
 
-/// A character that the covered plan may not hold: a control other than a line break or a
-/// tab, or a format, bidirectional or line separator character. A terminal can hide such a
-/// character, or it can move, repaint or reorder the text around it.
+/// A character that the covered plan may not hold (contract §4, "Hidden characters above
+/// the line"). A terminal can hide such a character, or it can move, repaint or reorder the
+/// text around it. Every terminal approval and waiver prompt shows it as an escape too.
+///
+/// - A control character other than a line break or a tab.
+/// - A format character: Unicode category `Cf`.
+/// - A line or paragraph separator.
+/// - A character of the tag block, `U+E0000` to `U+E007F`.
+/// - An invisible filler: the combining grapheme joiner, the Hangul fillers, the Khmer
+///   inherent vowels, and the reserved invisible characters near the format characters.
 pub fn hidden_character(c: char) -> bool {
     (c.is_control() && c != '\n' && c != '\t')
+        || format_character(c)
         || matches!(
             c,
-            '\u{00AD}'
-                | '\u{061C}'
-                | '\u{180E}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{206F}'
-                | '\u{FEFF}'
-                | '\u{FFF9}'..='\u{FFFB}'
-                | '\u{E0001}'
-                | '\u{E0020}'..='\u{E007F}'
+            '\u{2028}'..='\u{2029}'
+                | '\u{E0000}'..='\u{E007F}'
+                | '\u{034F}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{2065}'
+                | '\u{3164}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFF8}'
         )
+}
+
+/// Whether `c` is in the Unicode General Category Format (`Cf`). The set is the same in
+/// Unicode 15, 16 and 17.
+fn format_character(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
 }
 
 /// One problem for each line above the `---` line that holds a [`hidden_character`].
@@ -876,7 +911,7 @@ pub fn check_hidden_characters(text: &str) -> Vec<Problem> {
                         index + 1,
                         found.join(", ")
                     ),
-                    "Remove control, format and bidirectional characters above the --- line. Keep only line breaks and tabs, then call done.".into(),
+                    "Remove control, format, bidirectional, tag and invisible filler characters above the --- line. Keep only line breaks and tabs, then call done.".into(),
                 )
             })
         })

@@ -970,30 +970,19 @@ pub(crate) fn escaped(text: &str) -> String {
     shown
 }
 
-/// Characters that a terminal may show as nothing, or that reorder or change other text:
-/// controls, format characters, invisible fillers, variation selectors, tag characters
-/// and private use characters.
+/// Characters that a terminal may show as nothing, or that reorder or change other text.
+/// The plan check refuses the shared set [`adlc_ticket::spec::hidden_character`]: controls,
+/// format characters, separators, tag characters and invisible fillers. A terminal also
+/// shows variation selectors and private use characters as escapes. The plan may hold
+/// these, such as an emoji's presentation selector.
 fn hidden(c: char) -> bool {
     c.is_control()
+        || adlc_ticket::spec::hidden_character(c)
         || matches!(
             c,
-            '\u{00AD}'
-                | '\u{034F}'
-                | '\u{061C}'
-                | '\u{115F}'..='\u{1160}'
-                | '\u{17B4}'..='\u{17B5}'
-                | '\u{180B}'..='\u{180F}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{206F}'
-                | '\u{3164}'
+            '\u{180B}'..='\u{180F}'
                 | '\u{E000}'..='\u{F8FF}'
                 | '\u{FE00}'..='\u{FE0F}'
-                | '\u{FEFF}'
-                | '\u{FFA0}'
-                | '\u{FFF0}'..='\u{FFFB}'
-                | '\u{1BCA0}'..='\u{1BCA3}'
-                | '\u{1D173}'..='\u{1D17A}'
                 | '\u{E0000}'..='\u{E0FFF}'
                 | '\u{F0000}'..='\u{10FFFF}'
         )
@@ -1618,9 +1607,59 @@ pub(crate) fn doctor_line(top: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Generations, current_generation, escaped, generations, only_remote, plain_branch, prune,
-        signed_before_rebase,
+        Generations, current_generation, escaped, generations, hidden, only_remote, plain_branch,
+        prune, signed_before_rebase,
     };
+
+    #[test]
+    fn the_terminal_escapes_every_character_that_the_plan_check_refuses() {
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            if adlc_ticket::spec::hidden_character(c) {
+                assert!(hidden(c), "U+{:04X}", u32::from(c));
+            }
+        }
+        // Groups that the terminal escapes, also outside the plan check's set.
+        for (first, last) in [
+            (0x0000, 0x001F),
+            (0x007F, 0x009F),
+            (0x00AD, 0x00AD),
+            (0x034F, 0x034F),
+            (0x061C, 0x061C),
+            (0x115F, 0x1160),
+            (0x17B4, 0x17B5),
+            (0x180B, 0x180F),
+            (0x200B, 0x200F),
+            (0x2028, 0x202E),
+            (0x2060, 0x206F),
+            (0x3164, 0x3164),
+            (0xE000, 0xF8FF),
+            (0xFE00, 0xFE0F),
+            (0xFEFF, 0xFEFF),
+            (0xFFA0, 0xFFA0),
+            (0xFFF0, 0xFFFB),
+            (0x13430, 0x1343F),
+            (0x1BCA0, 0x1BCA3),
+            (0x1D173, 0x1D17A),
+            (0xE0000, 0xE0FFF),
+            (0xF0000, 0x10FFFF),
+        ] {
+            for c in (first..=last).filter_map(char::from_u32) {
+                assert!(hidden(c), "U+{:04X}", u32::from(c));
+            }
+        }
+        assert_eq!(
+            escaped("a\u{1D173}b\u{1BCA0}c\u{13430}d\u{3164}e\u{034F}f\u{E0041}"),
+            "a\\u{1D173}b\\u{1BCA0}c\\u{13430}d\\u{3164}e\\u{034F}f\\u{E0041}"
+        );
+        for visible in [
+            "Ship it.",
+            "\u{0645}\u{0631}",
+            "\u{1100}\u{1161}",
+            "\u{00A0}",
+        ] {
+            assert_eq!(escaped(visible), visible);
+        }
+    }
 
     #[test]
     fn an_approval_signed_before_the_last_rebase_is_void() {
