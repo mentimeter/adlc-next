@@ -11130,6 +11130,18 @@ read it, because shell files name it for many reasons.
 The gateway base and the judge endpoint must use HTTPS. Only a test build accepts plain HTTP on loopback, for its
 fixtures.
 
+Review and `second-opinion` choose their model route from the run's pinned routes, not from the live environment:
+
+- The gateway route is used only when the pin holds `AI_GATEWAY_API_KEY`. Otherwise review takes the harness route,
+  and a key or gateway base set after start is ignored.
+- With a pinned key, `ADLC_CURL`, `ADLC_AI_GATEWAY_URL` and the presence of `AI_GATEWAY_API_KEY` must match the pin.
+  A gateway base that was unset at start means the default base. Any other value refuses `route-changed` for the
+  owner, also when the value was added after start.
+- A run without pinned routes refuses `route-unpinned` for the owner. The refusal says that the run was started before
+  routes were pinned. Its next action asks the person to stop the run and start a new one. An eval run takes its route from the process, which `eval.json` pins (§7.4). A test build does
+  so too when it pins no routes.
+- The review statement names the endpoint ("Review endpoint evidence" in §9.2).
+
 #### Claude Code's config files
 
 With or without an open run, the guard denies a tool call that names a write to a file that sets Claude Code's hooks,
@@ -13230,6 +13242,17 @@ record-only:
 A schema-valid edit to a record-only field after certification does not fail `verify` on its own. Plan approval still
 covers the spec's human sections and decision `id` and `answer`. Signals and steps still add required checks. The
 core's planning and freeze checks are separate.
+
+#### Review endpoint evidence
+
+A `review` or `second-opinion` statement has one evidence entry that names the model endpoint that judged it.
+
+- On the gateway route, its name is `review-endpoint:` and the host of the gateway base, such as
+  `review-endpoint:gateway.example.test`. The host is in lower case, without the scheme, user information, port, path
+  or query. On the harness route, the name is `review-endpoint:harness`.
+- Its digest pins scrubbed JSON with `schema` (`adlc.review-endpoint/1`), `route` (`gateway` or `harness`) and `host`
+  (the host, or `null`).
+- The core takes the route from the run's pinned routes (§8, "Route variables"). It never records a path or a key.
 
 #### Test scope evidence
 
