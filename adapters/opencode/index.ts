@@ -1,6 +1,6 @@
-import { observe, sessionTitles, undoReports } from "./undo.mjs";
+import { observe, sessionTitles, undoReports } from "./undo.mjs"; const RENDER=/^(?:[a-z0-9_-]+_)?openchamber_render$/i;
 import { spawn } from "node:child_process"; import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs"; import { createHash } from
-  "node:crypto"; import {dirname,isAbsolute,join,resolve} from "node:path"; import {createInterface} from "node:readline"; const RENDER=/^(?:[a-z0-9_-]+_)?openchamber_render$/i; export default { id: "adlc-next",
+  "node:crypto"; import {dirname,isAbsolute,join,resolve} from "node:path"; import {createInterface} from "node:readline"; export default { id: "adlc-next",
   async setup(ctx) { const install = "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. It retries on a later call.";
   const recover = "adlc-next stopped or sent an invalid reply. Run adlc-next doctor or restart OpenCode. Call status before retrying start or "+
   "answer, and next before retrying done, approve or confirm.", miss=op=>(/^(start|answer)$/.test(op)?unsure:slow)(op), unsure=op=>"adlc-next missed "+
