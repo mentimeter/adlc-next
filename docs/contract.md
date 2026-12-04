@@ -4017,8 +4017,12 @@ The report reads the local `refs/adlc/cert/*` chains. A run counts when all of t
 - The run merged: the default branch (§9.3) holds `.adlc/changes/<ticket id>/ticket.json`. A certified commit that is
   an ancestor of the default branch is not enough.
 
-- The host check needs a token from `GH_TOKEN`, `GITHUB_TOKEN` or `gh auth token`. Without one, the count refuses
-  `learn-host` and exits 1. It asks the host only until the window is full.
+- So in a signed repository, `learn report`, `learn propose` and `learn propose --retire` need a host token from
+  `GH_TOKEN`, `GITHUB_TOKEN` or `gh auth token`. The count fails closed: without a token, or when the host cannot
+  answer, it refuses `learn-host` and exits 1. It never falls back to counting without the identity check. It asks
+  the host only until the window is full.
+- A run whose statements are signed outside `signing.emailDomain`, such as a run in a cloud container that the gate
+  records as evidence-only, does not count in a signed repository.
 - A `findings` entry whose review fingerprint names a category other than a built-in reviewer id or
   `second-opinion` is not valid. A mutation fingerprint names a rule id.
 
