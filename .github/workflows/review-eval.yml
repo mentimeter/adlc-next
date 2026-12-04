@@ -3,8 +3,14 @@ name: Review eval
 # Runs `adlc-next review-eval` when a pull request may change team rules: a REVIEW.md,
 # a Markdown file that one imports, or the review eval examples. The verb itself skips
 # with no model call when no team rule changed. See docs/contract.md §11.2, "Review eval".
+#
+# The job needs the model gateway key, so it runs on pull_request_target: GitHub runs this
+# file as it is on the base branch, and a pull request cannot add a step that reads the key.
+# The job never runs code from the pull request. It builds adlc-next from the base commit
+# and reads the head commit only as data, in the head/ folder. Keep it that way: never
+# build, install or run anything from head/, and never use a local action from head/.
 on:
-  pull_request:
+  pull_request_target:
     branches: [main]
     paths:
       - "**/REVIEW.md"
@@ -15,8 +21,9 @@ permissions:
   contents: read
   pull-requests: write
 
+# The ref of a pull_request_target run is the base branch, so the group keys on the pull request.
 concurrency:
-  group: review-eval-${{ github.ref }}
+  group: review-eval-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 env:
@@ -24,40 +31,47 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # Not a required check yet.
+  # Not a required check. See the first step before you make it one.
   review-eval:
     name: review-eval
     if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Keep AI_GATEWAY_API_KEY as a secret of this environment, not of the repository.
+    # A repository secret reaches any workflow on any branch.
+    environment: review-eval
     env:
-      AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+      # Only whether the key is set. The key itself is in the one step that calls the model.
+      HAS_MODEL_KEY: ${{ secrets.AI_GATEWAY_API_KEY != '' }}
     steps:
+      # A missing key skips the eval and the job passes. If this job is ever made a required
+      # check, change this step to fail, so a missing key cannot turn the check green.
       - name: Skip without a model key
-        if: env.AI_GATEWAY_API_KEY == ''
+        if: env.HAS_MODEL_KEY != 'true'
         run: |
-          echo "::notice title=review-eval skipped::The AI_GATEWAY_API_KEY repository secret is not set, so the review eval did not run. Add the secret to run it."
+          echo "::notice title=review-eval skipped::The AI_GATEWAY_API_KEY secret is not set in the review-eval environment, so the review eval did not run. Add the secret to run it."
 
-      # Builds adlc-next from the base commit, so the pull request cannot change the eval.
+      # The workflow file and adlc-next both come from the base commit, so the pull request
+      # cannot change the eval or read the key.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: env.AI_GATEWAY_API_KEY != ''
+        if: env.HAS_MODEL_KEY == 'true'
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
 
       - uses: ./.github/actions/rust-setup
-        if: env.AI_GATEWAY_API_KEY != ''
+        if: env.HAS_MODEL_KEY == 'true'
         with:
           tests: false
 
       - name: Build adlc-next from base
-        if: env.AI_GATEWAY_API_KEY != ''
+        if: env.HAS_MODEL_KEY == 'true'
         run: |
           cargo build --locked -p adlc-core --bin adlc-next
           cp target/debug/adlc-next "$RUNNER_TEMP/adlc-next"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: env.AI_GATEWAY_API_KEY != ''
+        if: env.HAS_MODEL_KEY == 'true'
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           path: head
@@ -65,9 +79,10 @@ jobs:
           persist-credentials: false
 
       - name: adlc-next review-eval
-        if: env.AI_GATEWAY_API_KEY != ''
+        if: env.HAS_MODEL_KEY == 'true'
         working-directory: head
         env:
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -79,7 +94,7 @@ jobs:
           echo "status=$status" >> "$GITHUB_ENV"
 
       - name: Post the report on the pull request
-        if: env.AI_GATEWAY_API_KEY != '' && always()
+        if: env.HAS_MODEL_KEY == 'true' && always()
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
@@ -95,5 +110,5 @@ jobs:
           fi
 
       - name: Fail on block, needs-owner or partial
-        if: env.AI_GATEWAY_API_KEY != ''
+        if: env.HAS_MODEL_KEY == 'true'
         run: exit "${status:-1}"
