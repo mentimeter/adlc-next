@@ -1047,6 +1047,9 @@ fn transfer_folder(ctx: &StepContext, cmd: &shell::CommandWrites, target: &Targe
 }
 
 /// The one commit form that steps with a commit scope accept from the shell.
+/// The next action when a broad step denies a tool call whose command it cannot read.
+const BROAD_TOOL_NEXT: &str = "Run the command with the shell tool, so the core can read it. Name only paths inside the worktree, and none in `.git`.";
+
 const SCOPED_COMMIT_NEXT: &str = "Stage and commit in this exact form: `git add -- <paths>`, then `git commit -m \"<message>\" -- <paths>`. Run them from the repository root, alone or joined by `&&`, with no other options. A second `-m` may hold only `Key: value` trailer lines. Name files or a folder inside this step's mayWrite.";
 
 /// A git add or commit in another form, in a step that accepts only the scoped form.
@@ -1971,6 +1974,29 @@ fn decide_unknown(
             && let Some(risk) = crate::broad::risk(command, args["workdir"].as_str(), &ctx.root)
         {
             return broad_denial(ctx, why, &risk);
+        }
+        // Another tool with a command key gets the same scan, and fails closed where the
+        // guard cannot read the command's language (contract section 8, "Broad steps:
+        // tools the guard cannot read"). A tool with no command key stays allowed.
+        if !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
+            let texts = match crate::tools::exec_texts(args) {
+                Ok(texts) => texts,
+                Err(read) => return deny(read, BROAD_TOOL_NEXT.into()),
+            };
+            let workdir = ["workdir", "cwd"]
+                .into_iter()
+                .find_map(|key| args[key].as_str());
+            for text in texts {
+                if let Some(risk) = crate::broad::tool_command_risk(&text, workdir, &ctx.root) {
+                    return deny(
+                        format!(
+                            "Cannot find what this tool call writes ({why}), and its command {risk}; step `{}` may write only inside {} and never in `.git`.",
+                            ctx.step, ctx.root
+                        ),
+                        BROAD_TOOL_NEXT.into(),
+                    );
+                }
+            }
         }
         return Decision::Allow;
     }

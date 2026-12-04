@@ -577,10 +577,112 @@ fn narrow_and_frozen_unknown_answers_do_not_change() {
 
 #[test]
 fn unknown_non_shell_tools_stay_allowed() {
+    // A tool with no command key keeps the broad-step allow. Its text is not a command.
     assert_eq!(
-        decide(&context(), "custom", &json!({"command":"ln -s .. up"})),
+        decide(&context(), "custom", &json!({"query":"ln -s .. up"})),
         Decision::Allow
     );
+}
+
+#[test]
+fn unknown_tools_with_a_command_key_get_the_broad_scan() {
+    // Contract section 8, "Broad steps: tools the guard cannot read".
+    let mut claude = context();
+    claude.harness = "claude-code".into();
+    for (ctx, tool, args) in [
+        (&context(), "custom", json!({"command":"ln -s .. up"})),
+        (&claude, "PowerShell", json!({"command":"rm -rf .git"})),
+        (
+            &claude,
+            "PowerShell",
+            json!({"command":"Remove-Item -Recurse -Force .\\.GIT"}),
+        ),
+        (
+            &claude,
+            "PowerShell",
+            json!({"command":"Remove-Item C:\\Windows\\x"}),
+        ),
+        (&context(), "mcp__box__exec", json!({"run":"rm -rf .git"})),
+        (
+            &context(),
+            "mcp__box__exec",
+            json!({"args":["rm","-rf",".git/hooks"]}),
+        ),
+        (
+            &context(),
+            "mcp__box__exec",
+            json!({"args":["sh","-c","echo x > /etc/x"]}),
+        ),
+        (
+            &context(),
+            "mcp__box__exec",
+            json!({"job":{"steps":[{"cmd":"rm -rf .git"}]}}),
+        ),
+        (
+            &context(),
+            "mcp__box__exec",
+            json!({"content":{"script":"cat ~/.ssh/id"}}),
+        ),
+        (
+            &context(),
+            "mcp__py__run",
+            json!({"code":"import shutil; shutil.rmtree('.git')"}),
+        ),
+        (
+            &context(),
+            "mcp__py__run",
+            json!({"code":"p = Path('.') / '.git'; p.unlink()"}),
+        ),
+        (
+            &context(),
+            "mcp__js__run",
+            json!({"code":"fs.rmSync(root+'/.Git.',{recursive:true})"}),
+        ),
+        (
+            &context(),
+            "mcp__js__run",
+            json!({"code":"fs.writeFileSync(\"../x\",\"y\")"}),
+        ),
+        (
+            &context(),
+            "mcp__js__run",
+            json!({"code":"fs.writeFileSync(`/tmp/x`,1)"}),
+        ),
+        (
+            &context(),
+            "mcp__box__exec",
+            json!({"command":"make","cwd":"$HOME"}),
+        ),
+    ] {
+        let Decision::Deny { reason, next } = decide(ctx, tool, &args) else {
+            panic!("allowed {tool} {args}");
+        };
+        assert!(reason.contains("tool call"), "{tool} {args}: {reason}");
+        assert!(next.contains("shell tool"), "{tool} {args}: {next}");
+    }
+    for (tool, args) in [
+        (
+            "mcp__box__exec",
+            json!({"command":"cargo test --workspace"}),
+        ),
+        ("mcp__box__exec", json!({"args":["git","status"]})),
+        (
+            "mcp__box__exec",
+            json!({"command":"cat .gitignore src/x.git"}),
+        ),
+        ("mcp__py__run", json!({"code":"print(1 / 2)"})),
+        (
+            "mcp__js__run",
+            json!({"code":"fetch('https://example.com/a')"}),
+        ),
+        ("custom", json!({"command":"  "})),
+    ] {
+        assert_eq!(
+            decide(&context(), tool, &args),
+            Decision::Allow,
+            "{tool} {args}"
+        );
+    }
 }
 
 #[test]

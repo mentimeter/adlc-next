@@ -665,6 +665,87 @@ fn guess(args: &Value, root: Option<&Path>) -> Result<Found, String> {
     Ok(found)
 }
 
+/// The command texts of a call that a broad step scans (contract section 8, "Broad steps:
+/// tools the guard cannot read"). Each value under a command key gives one text: its
+/// strings, at any depth, joined by spaces. Command keys count at any depth, also under a
+/// content key. A call nested more than 8 levels deep, or with more than 1,024 strings, is
+/// an error, so the step denies it.
+pub(crate) fn exec_texts(args: &Value) -> Result<Vec<String>, String> {
+    fn too_deep() -> String {
+        "arguments are nested more than 8 levels; send a shallower call".into()
+    }
+    fn too_many() -> String {
+        "arguments hold more than 1,024 string values; send a smaller call".into()
+    }
+    fn strings<'a>(
+        value: &'a Value,
+        depth: usize,
+        count: &mut usize,
+        out: &mut Vec<&'a str>,
+    ) -> Result<(), String> {
+        if depth > 8 {
+            return Err(too_deep());
+        }
+        match value {
+            Value::String(text) => {
+                *count += 1;
+                if *count > 1024 {
+                    return Err(too_many());
+                }
+                out.push(text);
+            }
+            Value::Array(values) => {
+                for value in values {
+                    strings(value, depth + 1, count, out)?;
+                }
+            }
+            Value::Object(object) => {
+                for value in object.values() {
+                    strings(value, depth + 1, count, out)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn walk(
+        value: &Value,
+        depth: usize,
+        count: &mut usize,
+        texts: &mut Vec<String>,
+    ) -> Result<(), String> {
+        if depth > 8 {
+            return Err(too_deep());
+        }
+        match value {
+            Value::Array(values) => {
+                for value in values {
+                    walk(value, depth + 1, count, texts)?;
+                }
+            }
+            Value::Object(object) => {
+                for (name, value) in object {
+                    if EXEC_KEYS.contains(&command_key(name).as_str()) {
+                        let mut parts = Vec::new();
+                        strings(value, depth + 1, count, &mut parts)?;
+                        let text = parts.join(" ");
+                        if !text.trim().is_empty() {
+                            texts.push(text);
+                        }
+                    } else {
+                        walk(value, depth + 1, count, texts)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    let mut texts = Vec::new();
+    walk(args, 0, &mut 0, &mut texts)?;
+    Ok(texts)
+}
+
 /// Whether a string under a key that is not a path key still names a path: an
 /// absolute or home path, a path that starts with `.` or `..`, or a path that
 /// exists in the repository, or whose parent folder below the root exists.

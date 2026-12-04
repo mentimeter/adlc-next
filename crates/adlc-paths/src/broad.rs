@@ -291,6 +291,53 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
     scan_risk(&mask_quoted_globs(command), workdir, root).map(|why| unmask_globs(&why))
 }
 
+/// Scan the command text of a tool call that the guard cannot read, such as PowerShell or
+/// an MCP tool with a command key (contract section 8, "Broad steps: tools the guard cannot
+/// read"). The text gets the shell scan of `risk`. The guard does not know the language of
+/// the text, so it fails closed: it also scans the text with code punctuation read as word
+/// breaks, and denies any path segment that names `.git`.
+pub(crate) fn tool_command_risk(
+    command: &str,
+    workdir: Option<&str>,
+    root: &str,
+) -> Option<String> {
+    if let Some(risk) = risk(command, workdir, root) {
+        return Some(risk);
+    }
+    if names_git_segment(command) {
+        return Some(format!(
+            "names `.git` in `{}`, and the guard cannot read the language of the command",
+            command.trim()
+        ));
+    }
+    let split: String = command
+        .chars()
+        .map(|c| if FOREIGN_BREAKS.contains(c) { ' ' } else { c })
+        .collect();
+    if split != command {
+        return risk(&split, workdir, root);
+    }
+    None
+}
+
+/// Characters that separate words or values in other shells and languages, but not in a
+/// path. `$`, `~`, `.`, `/`, `\`, `:` and `-` stay, as they start or join a path.
+const FOREIGN_BREAKS: &str = "()[]{},;=+<>|&!'\"`@%^";
+
+/// Whether any path segment of `text` is `.git`, in any letter case and with trailing dots
+/// or spaces. Separators are `/`, `\`, white space, and every character that is not a
+/// letter, a digit, `.`, `-`, `_` or a space.
+fn names_git_segment(text: &str) -> bool {
+    text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ')))
+        .flat_map(|part| part.split(char::is_whitespace).chain([part]))
+        .any(|segment| {
+            segment
+                .trim_start()
+                .trim_end_matches(['.', ' '])
+                .eq_ignore_ascii_case(".git")
+        })
+}
+
 fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String> {
     if let Some(risk) = workdir_risk(workdir, root) {
         return Some(risk);

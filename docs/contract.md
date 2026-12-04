@@ -10195,7 +10195,8 @@ guard reads its path-like values as write targets and judges them by the normal 
 - The list of command keys is a heuristic. A tool can name its command with a key that is not on the list.
 - A string under a command key that is not empty or blank makes the call a command whose writes the guard cannot
   read. The guard never guesses that such a call only reads. Its path-like values pass the normal rules first. Then a
-  step with frozen files or a narrow `mayWrite` denies the call.
+  step with frozen files or a narrow `mayWrite` denies the call. A broad step scans its command (see "Broad steps:
+  tools the guard cannot read").
 - An OpenCode read-only session call or catalog lookup ("Session discovery in planning steps") is the one exception.
   The guard proves that its `code` runs nothing else, in every step.
 - An unmapped tool writes nothing only when its arguments hold no path-like value and no command.
@@ -11463,8 +11464,9 @@ The core also denies a workdir outside the worktree. These do not count as risks
 - Words made only of `/` characters, and `~` followed by a digit. They are not home or absolute path risks. Ordinary
   disk checks still apply to paths that start with `~` and a digit.
 
-Narrow steps, frozen files and unknown non-shell tools keep their own rules. See "Unlisted programs in build steps"
-for `test-first`, `build`, `static-checks` and `mutation`.
+Narrow steps and frozen files keep their own rules. A tool that is not the shell tool gets the scan only through its
+command keys. See "Broad steps: tools the guard cannot read". See "Unlisted programs in build steps" for `test-first`,
+`build`, `static-checks` and `mutation`.
 
 #### Broad steps: variables and escapes
 
@@ -11555,6 +11557,35 @@ The core denies a wrapped `cp` that has recursive or link-copy options.
 A line with an unknown command gets only the broad text scan. The exception is the `git -C` folder check below.
 
 For the other broad-scan denials, the next action is "Run the commands separately, or without bash -c."
+
+#### Broad steps: tools the guard cannot read
+
+A broad step scans a tool call that the guard reads as an unknown command, when the tool is not the shell tool and
+the call has a command key. Examples are PowerShell, an opaque tool, and an unmapped tool such as an MCP tool. A
+command key is a name in `EXEC_KEYS` (see "How `tool-before` reads a call").
+
+- Each value under a command key is one command. Its strings, at any depth, are joined with spaces. So an argv list
+  such as `["rm","-rf",".git"]` is one command.
+- Command keys count at any depth, also inside an object or a list under a content key.
+- The step denies the call when the broad-step scan of an unknown shell command denies the command text. A top-level
+  `workdir` or `cwd` string is the working folder of the scan.
+- The guard does not know the language of the command, so it fails closed:
+  - It denies the call when a path segment of the text names `.git`, in any letter case and with trailing dots or
+    spaces. The separators are `/`, `\`, white space and code punctuation. So `'.git'`, `.\.GIT` and `root+'/.git'`
+    are denied, and `.gitignore` is not. This covers the run folder, which is below `.git`.
+  - It scans the text again with code punctuation, such as brackets, commas, quotes and backticks, read as word
+    breaks (`FOREIGN_BREAKS` in [broad.rs](../crates/adlc-paths/src/broad.rs)). So a quoted absolute path, a `..`
+    segment or a `~` path inside code is denied.
+  - The scan reads only the literal text. A path that the code builds at run time, such as `'.g' + 'it'`, is not
+    seen.
+- Arguments nested more than 8 levels deep, or with more than 1,024 strings, deny the call.
+- The next action is "Run the command with the shell tool, so the core can read it. Name only paths inside the
+  worktree, and none in `.git`."
+- A tool call with no command key keeps the broad-step allow. Its path-like values still pass the normal rules.
+
+The `tool-before.broad-unmapped-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl)
+and the `claude-code-tools.powershell-broad-*` vectors in
+[claude-code-tools.jsonl](../conformance/vectors/adapter/claude-code-tools.jsonl) pin this rule.
 
 #### The `.git` folder
 
