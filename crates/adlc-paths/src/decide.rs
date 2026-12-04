@@ -814,12 +814,14 @@ fn decide_line_by_rules(
         };
     }
     // A line that the shell reader cannot read may still be proven read-only:
-    // substitutions, plain assignments and loops around listed reads.
+    // substitutions, plain assignments and loops around listed reads. A proven line
+    // writes nothing from any folder, so in the build steps it may run outside the root,
+    // such as in the run folder under `.git` (contract section 8, "Read-only forms in
+    // build steps").
     if matches!(access, Access::Unknown { .. })
         && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-        && root_workdir(&ctx.root, args)
         && args["command"].as_str().is_some_and(|command| {
-            crate::read_only::proven(command)
+            (root_workdir(&ctx.root, args) && crate::read_only::proven(command))
                 || (runs_unlisted_programs(&ctx.step) && crate::read_only::proven_in_build(command))
         })
     {

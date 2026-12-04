@@ -955,6 +955,7 @@ fn prompt_notices(repo: &Repo, st: &state::RunState) -> Result<String, Refusal> 
     Ok(crate::test_command::notice(repo, st)?
         + &crate::away::notice(st)
         + &crate::signals::late_signal_notice(repo, st)?
+        + &crate::human_gates::lapsed_notice(repo, st)
         + &crate::signals::why_person_notice(repo, st)?)
 }
 
@@ -1859,6 +1860,14 @@ pub(crate) fn policy_approvable(
         return Ok(None);
     };
     if !policy.allows_approval(&gates) {
+        return Ok(None);
+    }
+    // An approval that reopened because a policy decision no longer holds goes to a person.
+    let ids: Vec<_> = signals
+        .iter()
+        .filter_map(|signal| adlc_signals::SignalId::parse(signal))
+        .collect();
+    if crate::human_gates::lapsed(repo, st, &ids).is_some() {
         return Ok(None);
     }
     let covered = approval::covered_ticket(&plan.spec, &plan.ticket);

@@ -95,3 +95,65 @@ fn recheck_contract_matches_typescript_pack() {
         assert!(contract.contains(text), "contract must describe {text}");
     }
 }
+
+#[test]
+fn rust_related_contract_matches_the_rust_pack() {
+    let root = vectors::repo_root();
+    let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
+    let pack: Value =
+        serde_json::from_slice(&fs::read(root.join("packs/rust/pack.json")).unwrap()).unwrap();
+    let cargo = pack["mutation"]["related"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|form| form["endsWith"] == json!(["cargo", "test"]))
+        .unwrap();
+    assert_eq!(cargo["args"], json!(["test", "-p", "{package}"]));
+    assert_eq!(
+        cargo["options"],
+        json!({"keep":["--offline","--locked","--frozen"],"select":["-p","--package"],"selectAll":["--workspace"]})
+    );
+    assert_eq!(
+        cargo["dependents"],
+        json!({
+            "roots":["tree","-q","--depth","0","--prefix","none","-f","{p}"],
+            "args":["tree","-q","-i","{package}","-e","normal,build,dev","--prefix","none","-f","{p}"],
+            "each":["-p","{package}"]
+        })
+    );
+    for text in [
+        "| `--offline`, `--locked`, `--frozen` | The related command and its checks keep them, at the end. |",
+        "| `-p <name>`, `--package <name>` |",
+        "| `--workspace` | It picks every package of the workspace. |",
+        "| Tested packages | `cargo tree -q --depth 0 --prefix none -f '{p}'` |",
+        "| Dependents | `cargo tree -q -i <package> -e normal,build,dev --prefix none -f '{p}'` |",
+        "The dependency\ncan be normal, build or dev, and direct or through other packages.",
+        "So the related command leaves out no test that links it.",
+        "A related run is a subset of the selected command's tests, so a mutant it does not kill is `survived`.",
+        "Estimated time left: about <M> min for <N> pending mutants",
+    ] {
+        assert!(contract.contains(text), "contract must describe {text}");
+    }
+}
+
+#[test]
+fn stop_at_contract_matches_the_rust_pack() {
+    let root = vectors::repo_root();
+    let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
+    let pack: Value =
+        serde_json::from_slice(&fs::read(root.join("packs/rust/pack.json")).unwrap()).unwrap();
+    assert_eq!(
+        pack["mutation"]["stopAt"],
+        json!({"prefix":"test ","suffix":" ... FAILED","passed":" ... ok","alone":["--","--exact","{test}"]})
+    );
+    for text in [
+        "| `alone` | `-- --exact {test}` |",
+        "A baseline that prints a failed-test line keeps no names",
+        "The\n  kill holds only when that run exits with a failure and prints the same line.",
+        "A survivor prints no failed-test line, so it always runs every selected test.",
+        "the time left is shorter than the longest finished time",
+        "The first mutant of a call always starts.",
+    ] {
+        assert!(contract.contains(text), "contract must describe {text}");
+    }
+}

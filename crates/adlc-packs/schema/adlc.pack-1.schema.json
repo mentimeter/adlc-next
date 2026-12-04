@@ -35,6 +35,17 @@
         "addedTestNames": { "$ref": "#/$defs/globs" },
         "addedTestForbiddenDirs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "relatedPrefixes": { "type": "array", "items": { "$ref": "#/$defs/words" } },
+        "stopAt": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["prefix", "suffix", "passed", "alone"],
+          "properties": {
+            "prefix": { "type": "string", "minLength": 1 },
+            "suffix": { "type": "string", "minLength": 1 },
+            "passed": { "type": "string", "minLength": 1 },
+            "alone": { "$ref": "#/$defs/words" }
+          }
+        },
         "related": {
           "type": "array",
           "items": {
@@ -76,6 +87,25 @@
                 "properties": {
                   "args": { "$ref": "#/$defs/words" },
                   "project": { "$ref": "#/$defs/words" }
+                }
+              },
+              "options": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "keep": { "$ref": "#/$defs/words" },
+                  "select": { "$ref": "#/$defs/words" },
+                  "selectAll": { "$ref": "#/$defs/words" }
+                }
+              },
+              "dependents": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["roots", "args", "each"],
+                "properties": {
+                  "roots": { "$ref": "#/$defs/words" },
+                  "args": { "$ref": "#/$defs/words" },
+                  "each": { "$ref": "#/$defs/words" }
                 }
               }
             }

@@ -84,6 +84,28 @@ pub(crate) struct RelatedForm {
     pub package: Option<PackageKey>,
     pub same_build: Vec<SameBuild>,
     pub recheck: Option<RecheckForm>,
+    pub options: Option<RelatedOptions>,
+    pub dependents: Option<Dependents>,
+}
+/// The words that may follow `endsWith` in the selected command of a form with `package`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RelatedOptions {
+    /// Words that the related command and its checks keep.
+    pub keep: Vec<String>,
+    /// Options whose next word names one package that the selected command tests.
+    pub select: Vec<String>,
+    /// Options that select every package of the workspace.
+    pub select_all: Vec<String>,
+}
+/// How the core finds the tested packages that depend on the mutated file's package.
+#[derive(Debug, Clone)]
+pub(crate) struct Dependents {
+    /// Lists the packages that the selected command tests, one per line, the name first.
+    pub roots: Vec<String>,
+    /// Lists `{package}` and the packages that depend on it, one per line, the name first.
+    pub args: Vec<String>,
+    /// The words added to the related command for each dependent `{package}`.
+    pub each: Vec<String>,
 }
 /// The arguments that run one earlier killing file alone, after the same words as the related form.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +135,34 @@ pub(crate) struct Mutation {
     pub related_prefixes: Vec<Vec<String>>,
     pub added_test_names: Option<Vec<String>>,
     pub added_test_forbidden_dirs: Vec<String>,
+    pub stop_at: Option<StopAt>,
+}
+/// The line of a test runner's own output that reports one failed test. A mutant run stops
+/// at the first such line on standard output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StopAt {
+    pub prefix: String,
+    /// Ends the line of a failed test.
+    pub suffix: String,
+    /// Ends the line of a passed test.
+    pub passed: String,
+    /// The words that, after the test command, run one test alone. `{test}` names it.
+    pub alone: Vec<String>,
+}
+impl StopAt {
+    fn name<'a>(&self, line: &'a str, suffix: &str) -> Option<&'a str> {
+        line.strip_prefix(self.prefix.as_str())?
+            .strip_suffix(suffix)
+            .filter(|name| !name.trim().is_empty())
+    }
+    /// The test that a failed-test line names.
+    pub(crate) fn failed_name<'a>(&self, line: &'a str) -> Option<&'a str> {
+        self.name(line, &self.suffix)
+    }
+    /// The test that a passed-test line names.
+    pub(crate) fn passed_name<'a>(&self, line: &'a str) -> Option<&'a str> {
+        self.name(line, &self.passed)
+    }
 }
 /// Items inside implementation files that count as tests (contract 11.1).
 #[derive(Debug, Clone)]
@@ -360,7 +410,60 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     Ok(RecheckForm { args, project })
                 })
                 .transpose()?;
+            let options = form
+                .get("options")
+                .map(|options| {
+                    let field = format!("related/{index}/options");
+                    let list = |name: &str| {
+                        options
+                            .get(name)
+                            .map(|words| word_list(&format!("{field}/{name}"), words))
+                            .transpose()
+                            .map(Option::unwrap_or_default)
+                    };
+                    let options = RelatedOptions {
+                        keep: list("keep")?,
+                        select: list("select")?,
+                        select_all: list("selectAll")?,
+                    };
+                    if package.is_none()
+                        || [&options.keep, &options.select, &options.select_all]
+                            .iter()
+                            .flat_map(|words| words.iter())
+                            .any(|word| !word.starts_with('-') || word.contains('{'))
+                    {
+                        return Err(error(format!(
+                            "/mutation/{field}: only a form with package has options, and each option starts with - and has no placeholder."
+                        )));
+                    }
+                    Ok(options)
+                })
+                .transpose()?;
+            let dependents = form
+                .get("dependents")
+                .map(|dependents| {
+                    let field = format!("related/{index}/dependents");
+                    let roots = word_list(&format!("{field}/roots"), &dependents["roots"])?;
+                    let args = word_list(&format!("{field}/args"), &dependents["args"])?;
+                    let each = word_list(&format!("{field}/each"), &dependents["each"])?;
+                    if package.is_none()
+                        || placeholders(&roots) != 0
+                        || misplaced(&roots)
+                        || placeholders(&args) != 1
+                        || misplaced(&args)
+                        || placeholders(&each) != 1
+                        || misplaced(&each)
+                    {
+                        return Err(error(format!(
+                            "/mutation/{field}: only a form with package has dependents. args and each contain {{package}} once as its own word, and roots has none."
+                        )));
+                    }
+                    Ok(Dependents { roots, args, each })
+                })
+                .transpose()?;
             related.push(RelatedForm {
+                options,
+                dependents,
                 ends_with,
                 args,
                 require_test: form["requireTest"].as_bool().unwrap(),
@@ -615,6 +718,37 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             .map(strings)
             .unwrap_or_default(),
         mutation: Mutation {
+            stop_at: mutation
+                .get("stopAt")
+                .map(|stop| {
+                    let text = |key: &str| stop[key].as_str().unwrap_or("").to_owned();
+                    let stop = StopAt {
+                        prefix: text("prefix"),
+                        suffix: text("suffix"),
+                        passed: text("passed"),
+                        alone: stop["alone"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|word| word.as_str().unwrap_or("").to_owned())
+                            .collect(),
+                    };
+                    if [&stop.prefix, &stop.suffix, &stop.passed]
+                        .iter()
+                        .any(|part| part.trim().is_empty() || part.contains(['\r', '\n', '\0']))
+                        || stop.alone.iter().filter(|word| *word == "{test}").count() != 1
+                        || stop.alone.iter().any(|word| {
+                            word.contains(['\r', '\n', '\0'])
+                                || (word != "{test}" && word.contains("{test}"))
+                        })
+                    {
+                        return Err(error(
+                            "/mutation/stopAt needs a prefix, a suffix and a passed suffix, each on one line, and alone words with {test} once as its own word.".to_owned(),
+                        ));
+                    }
+                    Ok(stop)
+                })
+                .transpose()?,
             related,
             related_prefixes,
             added_test_names: mutation

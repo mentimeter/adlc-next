@@ -836,6 +836,8 @@ General rules:
   its statement records them (§9.3).
 - When the run has such a signal that the latest passing plan approval does not record, the core reopens
   `plan-approval` as the next step. This happens, for example, when the build writes a trust-root path.
+- A policy decision that a capped or floor path, changed since, no longer allows also reopens `plan-approval` (§7.2,
+  "Policy answers").
 - The reopened approval request names each such signal and the changed paths that raised it, under
   `Raised after the last approval`. The owner approves again. The new approval records the signal.
 - The core merges the signals from the checked statement chain into the run before it derives the run's steps.
@@ -2581,6 +2583,9 @@ is bounded by the worker kill. The other unbounded operations above can still pa
 - The baseline and every `syntaxCheck` share that deadline. This includes resumed calls.
 - Every mutant, the first included, receives `min(full per-mutant limit, time left)`.
 - No mutant starts when no time is left.
+- After a mutant finished in the call, no mutant starts when the time left is shorter than the longest finished time of
+  a mutant with the same test command in this result. Carried mutants do not count. That mutant stays `pending`, and
+  the next call gives it a whole budget. The first mutant of a call always starts.
 - A budget-cut mutant stays `pending` for the next call. The core never counts it as caught.
 - The work after the mutator loop starts only when at least 60 s remains. This work is `frozen.verify`, the change
   snapshot, the totals, the survivor check, the summary and the freeze.
@@ -2594,8 +2599,9 @@ When less than 60 s remains after the mutator loop, the call freezes nothing and
 
 The pinning tests are:
 
-- `no_mutant_runs_past_the_hard_deadline_even_with_a_longer_full_limit` and
-  `a_cut_first_mutant_stays_pending_and_the_next_call_finishes_it` in
+- `no_mutant_runs_past_the_hard_deadline_even_with_a_longer_full_limit`,
+  `a_cut_first_mutant_stays_pending_and_the_next_call_finishes_it` and
+  `a_mutant_that_the_time_left_cannot_finish_waits_for_the_next_call` in
   [`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs),
 - `slow_cached_baseline_does_not_stretch_a_call_past_the_step_budget` and
   `mutation_stall_after_mutants_leaves_the_step_pending_without_freezing` in
@@ -2609,6 +2615,19 @@ A call with pending mutants returns `not-ready`. It does not count as a try when
 - it finished more mutants in this call.
 
 Progress keeps any earlier try count and starts a new nudge count for the step (§7.2).
+
+Each reply with pending mutants ends with an estimate of the time left, so the agent and the owner can plan:
+
+`Estimated time left: about <M> min for <N> pending mutants at about <S> s each (<basis>), over about <C> more done calls.`
+
+| Part | Meaning |
+|---|---|
+| `S` | The mean time of the mutants that this result finished, carried mutants left out. Before any finished, the selected baseline time, and `<basis>` says that it leaves out rebuilds. |
+| `M` | `N` times `S`, in whole minutes, rounded up, at least 1. |
+| `C` | `N` times `S`, divided by the step budget less the 60 s reserve, rounded up, at least 1. |
+
+`progress_estimates_the_time_left_from_the_mutants_that_finished` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) pins this.
 
 These calls count as a try:
 
@@ -2700,6 +2719,40 @@ keeps the saved value. `syntax_check_is_recorded_for_each_mutant_that_ran` in
 The core counts `unviable` separately, not as a fault that tests caught. Only unexplained survivors block a completed
 mutation step. The Rust [`type-error-is-unviable` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pins that
 distinction.
+
+#### Mutation: stopping at the first failed test
+
+A mutant is killed as soon as one test fails, so a mutant run can stop there. A pack turns this on with
+`mutation.stopAt`. The Rust pack uses libtest's lines:
+
+| Field | Rust value | Meaning |
+|---|---|---|
+| `prefix` | `test ` | Starts the line of one test |
+| `suffix` | ` ... FAILED` | Ends the line of a failed test |
+| `passed` | ` ... ok` | Ends the line of a passed test |
+| `alone` | `-- --exact {test}` | Added to the test command, runs the named test alone |
+
+The text between the prefix and the suffix is the test's name. These rules keep the verdict as strict:
+
+- Each baseline of a command keeps the names of its passed tests, under the cache key. The selected baseline saves them
+  in `passedTests`, and each related baseline in its record.
+- A baseline that prints a failed-test line keeps no names, so mutant runs of that command never stop early.
+- A mutant run stops only at a whole standard output line that names a test from that list. The core then stops the
+  process group.
+- A test can print such a line itself, past the runner's capture. So the core runs that test alone with `alone`. The
+  kill holds only when that run exits with a failure and prints the same line. The mutant then records `stoppedAt`, the
+  line, and its `syntaxCheck` is `not-run`.
+- Otherwise the full test command runs again without the stop, with the rest of the mutant's limit, and decides the
+  outcome as usual.
+- A survivor prints no failed-test line, so it always runs every selected test.
+- A command with a `--` word can pass options such as `--nocapture` to the test binary, so it never stops early.
+
+The checks are `a_run_stops_at_the_first_failed_line_of_a_test_that_passed_in_the_baseline`,
+`a_failed_line_of_an_unknown_test_or_off_standard_output_runs_to_the_end` and
+`a_collecting_run_keeps_passed_names_and_notes_a_failed_line` in [`command.rs`](../crates/adlc-packs/src/command.rs),
+and `rust_mutant_run_stops_at_the_first_failed_test` and
+`a_test_that_prints_a_fake_failed_line_cannot_kill_a_mutant` in
+[`mutation_related.rs`](../crates/adlc-packs/tests/mutation_related.rs).
 
 #### Mutation: explained survivors
 
@@ -2794,9 +2847,17 @@ that the file is inside the folder.
 The folder must exist inside the repository and its path must not pass through a symbolic link. If any check fails, the
 mutant runs the selected command. On Windows, the folder check always fails, so scoped forms run the selected command.
 
-The Rust pack names related tests only when the selected test command is exactly `cargo test`, with optional variable
-assignments before it. Any other word, such as a feature flag, `--workspace` or a toolchain, runs the selected command.
-The pack runs `cargo test -p <package>` for the nearest package:
+The Rust pack names related tests when the selected test command is `cargo test`, with optional variable assignments
+before it. Only these words may follow `cargo test`:
+
+| Words | Effect |
+|---|---|
+| `--offline`, `--locked`, `--frozen` | The related command and its checks keep them, at the end. |
+| `-p <name>`, `--package <name>` | They pick a tested package. The name is a plain package name, as below. |
+| `--workspace` | It picks every package of the workspace. |
+
+Any other word, such as a feature flag, `--release`, `--` or a toolchain, runs the selected command. The pack runs
+`cargo test -p <package>` for the nearest package, and adds `-p <name>` for each tested dependent:
 
 - The core walks up from the mutated file's folder to the repository root. The first folder with a `Cargo.toml` file
   holds the package.
@@ -2805,14 +2866,40 @@ The pack runs `cargo test -p <package>` for the nearest package:
 - If the file has no such line, the line appears twice, or the manifest or its folder is a symbolic link, the mutant runs
   the selected command. On Windows, this check always fails.
 
+A tested dependent is a package that the selected command tests and that depends on the nearest package. The dependency
+can be normal, build or dev, and direct or through other packages. Only the tests of these packages link the mutated
+code. So the related command leaves out no test that links it. Before the same-build checks, the core runs two
+listings once on the unmutated tree, under the same deadline. Each runs with all the words that follow `cargo test` in
+the selected command:
+
+| Listing | Command |
+|---|---|
+| Tested packages | `cargo tree -q --depth 0 --prefix none -f '{p}'` |
+| Dependents | `cargo tree -q -i <package> -e normal,build,dev --prefix none -f '{p}'` |
+
+The first word of each line is a package name. The tested dependents are the names in both listings, other than the
+package itself. They follow the package in name order.
+
+The mutant runs the selected command in these cases:
+
+- The package and its tested dependents are all the tested packages. The related command would run the same tests.
+- Either listing fails or reaches 8 MiB.
+- A line's first word is not a plain package name.
+- A listing does not name the package.
+
+The core runs each listing once per call.
+
 A Rust related command must also build with the same features as the selected command. A package-only build can turn
 off features that other packages turn on, so its tests can see code that the selected command never builds. Before the
 related baseline, the core runs two pairs of commands once on the unmutated tree, under the same deadline:
 
 | Check | Selected form | Related form | Ignored lines |
 |---|---|---|---|
-| Dependencies | `cargo tree -q --prefix none -f '{p} {f}'` | the same words, then `-p <package>` | lines that end with ` (*)` |
-| Roots | `cargo tree -q --depth 0 --prefix none -f '{p} {f}'` | the same words, then `-p <package>` | none |
+| Dependencies | `cargo tree -q --prefix none -f '{p} {f}'` | the same words, then the related package words | lines that end with ` (*)` |
+| Roots | `cargo tree -q --depth 0 --prefix none -f '{p} {f}'` | the same words, then the related package words | none |
+
+The selected form ends with all the words that follow `cargo test` in the selected command. The related form ends with
+the `-p` words of the related command, then the kept words.
 
 Each line names a package and its enabled features. For each pair:
 
@@ -2836,6 +2923,12 @@ The core saves the related baselines with `baselineMs` under the cache key. A fo
 This can add survivors. A kill needs a related command that passed on the unmutated tree, and its same-build checks.
 
 Each attempted mutant records `tests` (`related`, `selected` or `recheck`) and the command that decided its outcome.
+
+The Rust checks are in [`mutation_related.rs`](../crates/adlc-packs/tests/mutation_related.rs), with
+`rust_related_scoped_command_runs_only_the_mutated_crate`,
+`rust_related_adds_only_the_tested_crates_that_depend_on_the_mutated_crate` and
+`rust_related_falls_back_on_a_word_the_options_do_not_name`, and in
+[`mutation_related_unit.rs`](../crates/adlc-packs/tests/support/mutation_related_unit.rs).
 
 #### Mutation: carry-over
 
@@ -2932,11 +3025,18 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 - `mutation.related[].sameBuild`, a list of checks with `selected` and `related` word lists and an optional
   `ignoreLinesEndingWith`. The core appends each list to the selected command's words up to its program. `related` may
   contain the form's placeholder once.
+- `mutation.related[].options`, with optional `keep`, `select` and `selectAll` word lists. They name the words that may
+  follow `endsWith` in the selected command. `keep` words stay on the related command. Each `select` word takes a package
+  name as the next word. Only a form with `package` has `options`. Without `options`, no word may follow `endsWith`.
+- `mutation.related[].dependents`, with `roots`, `args` and `each` word lists. `roots` lists the tested packages. `args`
+  lists the packages that depend on `{package}`. The core adds `each` to the related command for each tested
+  dependent, with its name as `{package}`. Only a form with `package` has `dependents`.
 - `mutation.related[].recheck`, with `args` and an optional `project` word list. `args` contains `{file}` once, as its
   own word, for the killing file as the runner reports it. `project` contains `{project}` once, as its own word. A form
   with `package` has no `recheck`.
 - `mutation.relatedPrefixes`. An entry can contain `{dir}` once, as a word after the first word, to bind the runner's
   folder.
+- `mutation.stopAt`, with `prefix`, `suffix`, `passed` and `alone`. `alone` contains `{test}` once, as its own word.
 - `mutation.addedTestNames`,
 - `mutation.addedTestForbiddenDirs`.
 
@@ -7072,8 +7172,21 @@ uses the same settlement loop as eval mode (§7.5), with `by: policy`.
   approver" below).
 - The policy reads only the run's base: `.adlc/config.json` and the policy file that it names, as the gate does (§10).
   A section only in the working tree decides nothing.
-- A `paths` entry caps each human gate for a change under its globs. The core matches the paths that the run changed
-  from its base to HEAD.
+- A `paths` entry caps each human gate for a change under its globs. The core matches two lists:
+  - the paths that the run changed from its base to HEAD;
+  - the plan's change list: the ticket's `scope` entries (§3). Before the run changes a file, only the plan says where
+    the change goes. An entry that is a path meets a cap when the cap's glob matches it or a path in that folder. An
+    entry that is a glob meets a cap when the literal parts before the first wildcard of the two globs do not part
+    ways. Any doubt counts as a meeting.
+  - A plan without a change list meets every cap: when any `paths` entry caps a gate, a person decides it.
+- The core checks the policy decisions of the run again at each `done` after the plan. A decision that the run's
+  change no longer allows reopens `plan-approval` for a person, as a late signal does (§5):
+  - a plan approval by the policy, when a `paths` entry now caps one of its gates for a path that the run changed;
+  - a decision after the plan by the policy since the latest plan approval, when the run now changes a floor path
+    (see "Decisions after the plan"), or a `paths` entry caps the decision's gate below `grant`.
+- Such a policy approval no longer covers the plan, and the policy does not approve the reopened plan. The request
+  says why under `A policy decision no longer holds`. The end gate still refuses the earlier policy decision for this
+  change, so the request tells the person to revert the change to that path, or to stop the run and start a new one.
 - Each decision logs `policy-decision` with `gate`, `question`, `answer` and `approver`: `rules`, or `model` for a
   decision that the grant opened. Such a decision also has `grant`: the grant's id.
 - A decision that signs a statement, a plan approval or a waiver, logs `policy-decision` before it signs. So a
@@ -7108,6 +7221,9 @@ share.
     (§5). The core also refuses a change in another run's folder under `.adlc/changes/`; the gate does not;
   - a changed path that a `floorPaths` entry of the base's `.adlc/config.json` or of the organisation policy matches,
     or that lies in a folder that the entry names;
+  - in the core only, an entry of the plan's change list that meets a `floorPaths` entry or `.adlc/` outside the
+    run's own folder, by the same rule as for `paths` caps. A `paths` cap below `grant` that the change list meets
+    also keeps the decision with a person;
   - a change to the organisation policy file, which holds the grant keys too;
   - a change to a CODEOWNERS file.
 - A decision after the plan in a run that changes the trust root (`trust-root-change`) needs a person, unless the
@@ -11549,7 +11665,8 @@ The same rules apply to the commands inside each substitution and loop body. The
 - Arithmetic can run the code that a variable holds. Bash removes a line continuation before it reads `((` or
   `$((`, so `(` or `$(` with only line continuations before a second `(` is arithmetic too.
 - Substitutions, process substitutions and loops may nest at most 8 deep.
-- The working folder must resolve to the repository root.
+- The working folder must resolve to the repository root. In the four steps of "Read-only forms in build steps", any
+  working folder passes.
 
 A line that the proof refuses keeps the rule for unknown commands. The signing check runs before the proof. The
 planning steps accept a proven line only when it has no assignment and no `for` loop ("Planning steps"). The
@@ -11563,7 +11680,17 @@ accepts these forms:
 
 - `which` with literal words. It prints where a program is.
 - `env` with no word, or with only `-0` or `--null`. It prints the environment and runs no program.
+- `sleep` with one or more literal durations. A duration is a number with an optional `s`, `m`, `h` or `d` suffix,
+  such as `5`, `0.5` or `1m`.
 - a subshell `( LIST )` whose commands the proof accepts, such as `(ls src; cat Cargo.toml) | head`.
+- a wait loop `while LIST; do LIST; done` or `until LIST; do LIST; done`. The proof must accept the condition and the
+  body, and the condition holds at least one command. So `until [ -s out.log ]; do sleep 5; done; cat out.log` passes.
+
+A proven line writes nothing, so in these steps it passes from any working folder. An example is `which cargo` or
+`n=$(jq length result.json)` with the shell in the run folder under `.git`. A write from that folder keeps the path
+rules. `Monitor` with a `command` is read as `Bash` ("The Claude Code adapter"), so a wait loop there passes too. The
+`tool-before.*-in-run-folder-*`, `tool-before.mutation-*-loop-*` and `claude-code-tools.monitor-wait-loop-*` vectors pin
+these forms.
 
 These stay refused:
 
@@ -11572,7 +11699,10 @@ These stay refused:
 - a subshell with a command that the proof refuses, such as `(cd src && ls)` or `(echo x > src/a.rs)`;
 - a redirect after the `)`, such as `(ls) > out.txt`, and `((…))`, which is arithmetic, also with a line
   continuation between the two `(`;
-- a subshell in a command list. The parentheses keep the rule for the whole line ("Command lists").
+- a subshell in a command list. The parentheses keep the rule for the whole line ("Command lists");
+- a wait loop with a write in it or after `done`, such as `while true; do date > now.txt; sleep 5; done`,
+  `until … done > copy.log` or a condition `test -s "$(touch out.log)"`;
+- `sleep` with an expansion, a quoted word or another form, such as `sleep $n`, `sleep '5'` or `sleep inf`.
 
 The planning steps and the other steps do not accept these forms. A line that assigns a variable, also inside a
 subshell, is not a read part of a command list.
