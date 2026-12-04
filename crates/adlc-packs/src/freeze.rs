@@ -16,11 +16,27 @@ pub struct FrozenFile {
 pub struct Frozen {
     pub files: Vec<FrozenFile>,
 }
+/// The run's saved state is missing or changed: only a restart can repair it.
 fn error(message: impl Into<String>) -> PackError {
     PackError::new(
         message,
         "The run's saved state is missing or changed. Ask the owner to restart the run with /adlc-next.",
     )
+}
+/// A read, write or git run failed, but the run state is intact: fix the cause and retry.
+fn io_error(message: impl Into<String>) -> PackError {
+    PackError::new(
+        message,
+        "Fix the cause that the message names, then call done again.",
+    )
+}
+/// A file error: a missing file or folder is changed state; any other error is I/O.
+fn fs_error(message: String, e: &std::io::Error) -> PackError {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        error(message)
+    } else {
+        io_error(message)
+    }
 }
 fn hash(top: &Path, path: &str) -> Result<String, PackError> {
     Ok(adlc_evidence::lower_hex(&Sha256::digest(read(top, path)?)))
@@ -45,7 +61,12 @@ pub(crate) fn no_symlink(top: &Path, path: &str) -> Result<(), PackError> {
             }
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(error(format!("Cannot inspect test path `{path}`: {e}."))),
+            Err(e) => {
+                return Err(fs_error(
+                    format!("Cannot inspect test path `{path}`: {e}."),
+                    &e,
+                ));
+            }
         }
     }
     Ok(())
@@ -145,7 +166,7 @@ impl Frozen {
         let temp = run_dir.join("frozen.json.tmp");
         std::fs::write(&temp, format!("{value}\n"))
             .and_then(|()| std::fs::rename(temp, run_dir.join("frozen.json")))
-            .map_err(|e| error(format!("Cannot save frozen.json: {e}.")))?;
+            .map_err(|e| fs_error(format!("Cannot save frozen.json: {e}."), &e))?;
         if let Some((file, bytes)) = ticket {
             save_ticket_seal(run_dir, &file.path, &bytes, true, None)?;
         }
@@ -171,10 +192,10 @@ impl Frozen {
                 .and_then(|()| std::fs::write(&temp, &bytes))
                 .and_then(|()| std::fs::rename(&temp, &target))
                 .map_err(|e| {
-                    error(format!(
-                        "Cannot save a copy of frozen test `{}`: {e}.",
-                        file.path
-                    ))
+                    fs_error(
+                        format!("Cannot save a copy of frozen test `{}`: {e}.", file.path),
+                        &e,
+                    )
                 })?;
         }
         Ok(())
@@ -192,8 +213,9 @@ impl Frozen {
                 .iter()
                 .any(|file| has_copy(file) && name.to_str() == Some(file.sha256.as_str()));
             if !kept {
-                std::fs::remove_file(entry.path())
-                    .map_err(|e| error(format!("Cannot remove an old frozen test copy: {e}.")))?;
+                std::fs::remove_file(entry.path()).map_err(|e| {
+                    fs_error(format!("Cannot remove an old frozen test copy: {e}."), &e)
+                })?;
             }
         }
         Ok(())
@@ -202,7 +224,7 @@ impl Frozen {
         let text = match std::fs::read_to_string(run_dir.join("frozen.json")) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(error(format!("Cannot read frozen.json: {e}."))),
+            Err(e) => return Err(fs_error(format!("Cannot read frozen.json: {e}."), &e)),
         };
         Self::parse(&text).map(Some)
     }
@@ -392,14 +414,10 @@ impl Record {
             }
             // Runs started before the first commit use a tree, not an ancestor commit.
             if base != crate::changes::empty_tree(top)? {
-                frozen_git(top, &["merge-base", "--is-ancestor", base, commit]).map_err(|_| {
-                    error(format!(
-                        "The frozen test base is not an ancestor of {step}."
-                    ))
-                })?;
+                ancestor(top, base, commit, step)?;
             }
             let diff = adlc_signals::diff_between(top, base, commit)
-                .map_err(|e| error(format!("Cannot read frozen test objects: {e}.")))?;
+                .map_err(|e| io_error(format!("Cannot read frozen test objects: {e}.")))?;
             if ctx.config_only_no_test {
                 let work = ctx
                     .existing_work
@@ -407,7 +425,7 @@ impl Record {
                     .ok_or_else(|| error("Config-only proof has no existing-work record."))?;
                 let config_only = |head: &str| {
                     adlc_signals::config_only_between(top, base, head, ctx.run)
-                        .map_err(|e| error(format!("Cannot check config-only proof: {e}.")))
+                        .map_err(|e| io_error(format!("Cannot check config-only proof: {e}.")))
                 };
                 if !base_proof
                     || !config_only(&work.head)?
@@ -542,7 +560,7 @@ impl Record {
                     // personal CRLF checkout exception as clean statements.
                     let (_, autocrlf) =
                         adlc_evidence::GitReader::open_with_checkout(top).map_err(|e| {
-                            error(format!("Cannot read frozen checkout settings: {e}."))
+                            io_error(format!("Cannot read frozen checkout settings: {e}."))
                         })?;
                     if !autocrlf || !adlc_evidence::crlf_checkout(&bytes, &read(top, &path)?) {
                         return Err(error(format!(
@@ -553,6 +571,22 @@ impl Record {
             }
         }
         self.verify(top, run_dir)
+    }
+}
+
+/// Refuse when `base` is not an ancestor of `commit`. Git exits 1 for "not an ancestor", which
+/// is changed state; any other exit is a git error that a retry may clear.
+fn ancestor(top: &Path, base: &str, commit: &str, step: &str) -> Result<(), PackError> {
+    let out = frozen_git_raw(top, &["merge-base", "--is-ancestor", base, commit])?;
+    match out.status.code() {
+        Some(0) => Ok(()),
+        Some(1) => Err(error(format!(
+            "The frozen test base is not an ancestor of {step}."
+        ))),
+        _ => Err(git_failed(
+            "Cannot check that the frozen test base precedes the statement",
+            &out,
+        )),
     }
 }
 
@@ -589,7 +623,7 @@ pub fn verify_committed_metadata(
     let checkout = read(top, path)?;
     if bytes != checkout {
         let (_, autocrlf) = adlc_evidence::GitReader::open_with_checkout(top)
-            .map_err(|e| error(format!("Cannot read frozen checkout settings: {e}.")))?;
+            .map_err(|e| io_error(format!("Cannot read frozen checkout settings: {e}.")))?;
         if !autocrlf || !adlc_evidence::crlf_checkout(&bytes, &checkout) {
             return Err(error(format!(
                 "Metadata `{path}` does not match the committed tree."
@@ -600,20 +634,24 @@ pub fn verify_committed_metadata(
 }
 
 fn frozen_git(top: &Path, args: &[&str]) -> Result<Vec<u8>, PackError> {
-    let out = adlc_evidence::git_output(
-        adlc_evidence::git_read_command(top)
-            .map_err(|e| error(format!("Cannot locate trusted git: {e}.")))?
-            .args(args),
-        &[],
-    )
-    .map_err(|e| error(format!("Cannot read frozen test objects: {e}.")))?;
+    let out = frozen_git_raw(top, args)?;
     if !out.status.success() {
-        return Err(error(format!(
-            "Cannot read frozen test objects: {}.",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
+        return Err(git_failed("Cannot read frozen test objects", &out));
     }
     Ok(out.stdout)
+}
+
+/// Git with its raw exit status. Only a lookup, spawn or deadline failure is an error here.
+fn frozen_git_raw(top: &Path, args: &[&str]) -> Result<std::process::Output, PackError> {
+    let mut command = adlc_evidence::git_read_command(top)
+        .map_err(|e| PackError::new(format!("Cannot locate trusted git: {}", e.message), e.next))?;
+    adlc_evidence::git_output(command.args(args), &[])
+        .map_err(|e| io_error(format!("Cannot run git to read frozen test objects: {e}.")))
+}
+
+/// A git run that failed: name the exit status and git's first error line.
+fn git_failed(what: &str, out: &std::process::Output) -> PackError {
+    io_error(format!("{what}: git {}.", crate::changes::git_stopped(out)))
 }
 
 fn ticket_path(run: &str) -> String {
@@ -677,7 +715,7 @@ fn ticket_locked(run_dir: &Path, path: &str) -> Result<bool, PackError> {
     let bytes = match std::fs::read(run_dir.join("ticket-lock.json")) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(error(format!("Cannot read ticket-lock.json: {e}."))),
+        Err(e) => return Err(fs_error(format!("Cannot read ticket-lock.json: {e}."), &e)),
     };
     let marker: Value = serde_json::from_slice(&bytes)
         .map_err(|e| error(format!("Invalid ticket-lock.json: {e}.")))?;
@@ -786,7 +824,7 @@ fn load_ticket_seal(run_dir: &Path) -> Result<Option<Value>, PackError> {
     let bytes = match std::fs::read(run_dir.join("ticket-seal.json")) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(error(format!("Cannot read ticket-seal.json: {e}."))),
+        Err(e) => return Err(fs_error(format!("Cannot read ticket-seal.json: {e}."), &e)),
     };
     let seal: Value = serde_json::from_slice(&bytes)
         .map_err(|e| error(format!("Invalid ticket-seal.json: {e}.")))?;
@@ -823,7 +861,12 @@ fn save_ticket_seal(
     let copy = run_dir.join("ticket-sealed.json.tmp");
     std::fs::write(&copy, bytes)
         .and_then(|()| std::fs::rename(copy, run_dir.join("ticket-sealed.json")))
-        .map_err(|e| error(format!("Cannot save the core's sealed ticket copy: {e}.")))?;
+        .map_err(|e| {
+            fs_error(
+                format!("Cannot save the core's sealed ticket copy: {e}."),
+                &e,
+            )
+        })?;
     if frozen {
         let marker = run_dir.join("ticket-lock.json.tmp");
         std::fs::write(
@@ -831,7 +874,7 @@ fn save_ticket_seal(
             json!({"schema":"adlc.ticket-lock/1","path":path}).to_string(),
         )
         .and_then(|()| std::fs::rename(marker, run_dir.join("ticket-lock.json")))
-        .map_err(|e| error(format!("Cannot record ticket freeze boundary: {e}.")))?;
+        .map_err(|e| fs_error(format!("Cannot record ticket freeze boundary: {e}."), &e))?;
     }
     let mut seal =
         json!({"schema":"adlc.ticket-seal/1","path":path,"sha256":digest,"frozen":frozen});
@@ -841,7 +884,7 @@ fn save_ticket_seal(
     let temp = run_dir.join("ticket-seal.json.tmp");
     std::fs::write(&temp, format!("{}\n", seal))
         .and_then(|()| std::fs::rename(temp, run_dir.join("ticket-seal.json")))
-        .map_err(|e| error(format!("Cannot record the core's ticket digest: {e}.")))
+        .map_err(|e| fs_error(format!("Cannot record the core's ticket digest: {e}."), &e))
 }
 /// Call only after a trusted write, with the old seal verified before that write.
 /// Only planning writes may receive a new seal; a frozen ticket stays immutable.
@@ -954,6 +997,63 @@ pub fn whole_frozen_paths(run_dir: &Path) -> Result<Vec<String>, PackError> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    fn git(top: &Path, args: &[&str]) -> String {
+        let out = adlc_conformance::test_env::git()
+            .args(args)
+            .current_dir(top)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().into()
+    }
+
+    fn commit(top: &Path, message: &str) -> String {
+        let id = [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ];
+        git(
+            top,
+            &[
+                &id[..],
+                &["commit", "--quiet", "--allow-empty", "-m", message],
+            ]
+            .concat(),
+        );
+        git(top, &["rev-parse", "HEAD"])
+    }
+
+    /// Exit 1 of the ancestor check is changed state; another exit is a git error to retry.
+    #[test]
+    fn the_ancestor_check_tells_exit_one_from_other_exits() {
+        let top = adlc_conformance::fixture::Scratch::under(
+            &std::env::temp_dir(),
+            "pack-freeze-ancestor",
+        );
+        git(&top, &["init", "--quiet", "--initial-branch=master"]);
+        let first = commit(&top, "first");
+        let second = commit(&top, "second");
+        super::ancestor(&top, &first, &second, "test-first").unwrap();
+
+        let error = super::ancestor(&top, &second, &first, "test-first").unwrap_err();
+        assert!(error.message.contains("not an ancestor"), "{error:?}");
+        assert!(error.next.contains("restart the run"), "{error:?}");
+
+        let missing = "0".repeat(first.len());
+        let error = super::ancestor(&top, &missing, &second, "test-first").unwrap_err();
+        assert!(!error.message.contains("not an ancestor"), "{error:?}");
+        assert!(
+            error.message.contains("git stopped with exit "),
+            "{error:?}"
+        );
+        assert!(!error.message.contains("exit 1:"), "{error:?}");
+        assert!(error.next.contains("call done again"), "{error:?}");
+    }
+
     #[test]
     fn windows_restore_paths_are_pasteable() {
         for (path, expected) in [

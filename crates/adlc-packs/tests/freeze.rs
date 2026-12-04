@@ -113,3 +113,53 @@ fn test_growth_vectors_pass() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+const RESTART: &str = "restart the run";
+const RETRY: &str = "call done again";
+
+#[test]
+fn a_failed_frozen_write_or_read_asks_to_retry_and_changed_state_asks_to_restart() {
+    let top = support::scratch("freeze-io");
+    std::fs::create_dir_all(top.join("tests")).unwrap();
+    std::fs::write(top.join("tests/a.rs"), "synthetic test").unwrap();
+    let frozen = freeze(&top, &["tests/a.rs".into()]).unwrap();
+    // A folder blocks the temporary file, so the write fails: the state is intact, retry.
+    let run_dir = top.join(".git/run");
+    std::fs::create_dir_all(run_dir.join("frozen.json.tmp")).unwrap();
+    let error = frozen.save(&top, &run_dir).unwrap_err();
+    assert!(
+        error.message.contains("Cannot save frozen.json"),
+        "{error:?}"
+    );
+    assert!(error.next.contains(RETRY), "{error:?}");
+    assert!(!error.next.contains(RESTART), "{error:?}");
+    std::fs::remove_dir(run_dir.join("frozen.json.tmp")).unwrap();
+    // frozen.json is a folder, so the read fails: retry.
+    std::fs::create_dir_all(run_dir.join("frozen.json")).unwrap();
+    let error = Frozen::load(&run_dir).unwrap_err();
+    assert!(error.next.contains(RETRY), "{error:?}");
+    // A changed frozen.json is changed state: restart.
+    std::fs::remove_dir(run_dir.join("frozen.json")).unwrap();
+    std::fs::write(run_dir.join("frozen.json"), "broken").unwrap();
+    let error = Frozen::load(&run_dir).unwrap_err();
+    assert!(error.next.contains(RESTART), "{error:?}");
+}
+
+#[test]
+fn a_missing_run_base_asks_to_restart_and_a_failed_read_or_write_asks_to_retry() {
+    let top = support::scratch("changes-io");
+    let run_dir = top.join(".git/run");
+    std::fs::create_dir_all(&run_dir).unwrap();
+    let error = adlc_packs::changes::base(&run_dir).unwrap_err();
+    assert!(error.next.contains(RESTART), "{error:?}");
+    std::fs::create_dir_all(run_dir.join("base")).unwrap();
+    let error = adlc_packs::changes::base(&run_dir).unwrap_err();
+    assert!(error.next.contains(RETRY), "{error:?}");
+    // The base path is a folder, so the write fails: retry.
+    let error = adlc_packs::changes::record_base(&top, &run_dir).unwrap_err();
+    assert!(
+        error.message.contains("Cannot record the run base"),
+        "{error:?}"
+    );
+    assert!(error.next.contains(RETRY), "{error:?}");
+}
