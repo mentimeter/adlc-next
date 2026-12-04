@@ -337,6 +337,57 @@ fn a_command_that_leaves_a_process_holding_its_output_fails() {
 }
 
 #[test]
+fn a_process_that_holds_the_output_past_the_settle_time_is_late_output() {
+    use adlc_packs::command::OUTPUT_SETTLE;
+    let top = support::scratch("late-output");
+    // The background process outlives the settle time and ends before the drain limit.
+    evidence_repo::write_executable(
+        &top.join("late"),
+        "#!/bin/sh\n(sleep 0.3; echo below) &\necho last >&2\nexit 3\n",
+        0o755,
+    );
+    assert!(OUTPUT_SETTLE < Duration::from_millis(300));
+    let ran = run(&top, "./late", &Limits::default()).unwrap();
+    assert_eq!(ran.exit, Exit::Code(3));
+    assert!(ran.late_output);
+    assert_eq!(ran.stderr.as_deref(), Some("last\n"));
+    assert!(ran.tail.ends_with("below\n"), "{}", ran.tail);
+}
+
+#[test]
+fn a_command_that_closes_its_output_at_exit_has_no_late_output() {
+    let top = support::scratch("prompt-output");
+    // More output than a pipe holds, and a child that ends before the command does.
+    evidence_repo::write_executable(
+        &top.join("prompt"),
+        "#!/bin/sh\n(echo child >&2) &\nwait\ni=0\nwhile [ $i -lt 4000 ]; do echo 'a line of ordinary test output' ; i=$((i+1)); done\necho 'error: 1 target failed:' >&2\nexit 101\n",
+        0o755,
+    );
+    for _ in 0..20 {
+        let ran = run(&top, "./prompt", &Limits::default()).unwrap();
+        assert_eq!(ran.exit, Exit::Code(101));
+        assert!(!ran.late_output);
+        assert_eq!(
+            ran.stderr.as_deref(),
+            Some("child\nerror: 1 target failed:\n")
+        );
+    }
+}
+
+#[test]
+fn standard_error_at_the_log_limit_is_not_whole() {
+    let top = support::scratch("cut-stderr");
+    evidence_repo::write_executable(
+        &top.join("loud"),
+        "#!/bin/sh\nhead -c 1048576 /dev/zero >&2\n",
+        0o755,
+    );
+    let ran = run(&top, "./loud", &Limits::default()).unwrap();
+    assert!(ran.passed());
+    assert_eq!(ran.stderr, None);
+}
+
+#[test]
 fn files_placeholder_keeps_paths_as_literal_arguments_and_omits_deleted_files() {
     use adlc_packs::steps;
     use serde_json::json;

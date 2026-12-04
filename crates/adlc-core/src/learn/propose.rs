@@ -715,7 +715,7 @@ pub(crate) fn base_file(
     base: &str,
     path: &str,
 ) -> Result<Option<String>, &'static str> {
-    let listing = crate::git::git(top, &["ls-tree", "-z", base, "--", path])
+    let listing = crate::git::git_read(top, &["ls-tree", "-z", base, "--", path])
         .map_err(|_| "base-unreadable")?;
     let Some(entry) = listing.split('\0').find(|entry| !entry.is_empty()) else {
         return Ok(None);
@@ -732,7 +732,7 @@ pub(crate) fn base_file(
     if !["100644", "100755"].contains(&mode) {
         return Err("target-not-file");
     }
-    crate::git::git(top, &["cat-file", "blob", object])
+    crate::git::git_read(top, &["cat-file", "blob", object])
         .map(Some)
         .map_err(|_| "base-unreadable")
 }

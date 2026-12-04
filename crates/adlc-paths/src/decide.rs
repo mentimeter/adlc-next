@@ -481,6 +481,46 @@ fn decide_line(
     test_config_repair: TestConfigRepair,
     hooks_confirmed: bool,
 ) -> Decision {
+    let decision = decide_line_by_rules(
+        ctx,
+        listed,
+        tool,
+        args,
+        number,
+        test_config_repair,
+        hooks_confirmed,
+    );
+    // A forced or orphan branch moves a ref or leaves the run's branch. Only a step
+    // that may write the whole worktree may do that. An earlier denial keeps its reason.
+    if decision == Decision::Allow
+        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && !ctx.may_write.iter().any(|pattern| pattern == "**")
+        && args
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(crate::shell::moves_or_orphans_branch)
+    {
+        return deny(
+            format!(
+                "Step `{}` may not force-create a branch or make an orphan branch.",
+                ctx.step
+            ),
+            "Create a new branch with `git checkout -b <name>`, or stay on the branch of the run."
+                .into(),
+        );
+    }
+    decision
+}
+
+fn decide_line_by_rules(
+    ctx: &StepContext,
+    listed: &[Listed],
+    tool: &str,
+    args: &Value,
+    number: Option<u64>,
+    test_config_repair: TestConfigRepair,
+    hooks_confirmed: bool,
+) -> Decision {
     if let Some(denial) = eval_boundary(tool, args, &[]) {
         return denial;
     }

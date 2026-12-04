@@ -2340,6 +2340,8 @@ pub const SPECS: &[Spec] = &[
                             "grant-invalid",
                             "grant-request",
                             "grant-expired",
+                            "grant-not-yet",
+                            "grant-lifetime",
                             "grant-unknown-repository",
                             "grant-repository",
                             "grant-key",
@@ -2376,10 +2378,11 @@ pub const SPECS: &[Spec] = &[
             req("source", Ty::StrList),
             req(
                 "expect",
-                Ty::OneOf(&["modules", "unparsed", "no-rule", "change"]),
+                Ty::OneOf(&["modules", "unparsed", "no-rule", "change", "frozen"]),
             ),
             opt("modules", Ty::StrList),
             opt("digest", Ty::NonEmptyStr),
+            opt("frozen", Ty::OneOf(&["kept", "changed"])),
             opt(
                 "change",
                 Ty::OneOf(&["tests", "code", "unchanged", "none", "unparsed"]),
@@ -2394,8 +2397,14 @@ pub const SPECS: &[Spec] = &[
             if (expect == "change") != has("change") {
                 return Err("change belongs to expect `change` only".into());
             }
-            if has("before") && expect != "change" {
-                return Err("before belongs to expect `change` only".into());
+            if (expect == "frozen") != has("frozen") {
+                return Err("frozen belongs to expect `frozen` only".into());
+            }
+            if expect == "frozen" && !has("before") {
+                return Err("expect `frozen` needs before".into());
+            }
+            if has("before") && expect != "change" && expect != "frozen" {
+                return Err("before belongs to expect `change` and `frozen` only".into());
             }
             Ok(())
         },

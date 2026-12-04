@@ -46,6 +46,9 @@ pub enum Source<'a> {
         checks: &'a str,
         /// The gated signals that the owner signed. A decision without them covers none.
         signals: &'a [String],
+        /// The time at which the core checked the decision. The statement carries it, so
+        /// the gate checks the decision's window at the same time.
+        at: &'a str,
         /// The `remote-decision` record: the decision file and its signature.
         record: &'a [u8],
     },
@@ -661,9 +664,11 @@ fn approve_person(
         checks,
         signals,
         record,
+        at,
         ..
     } = source
     {
+        statement.predicate.time = at.into();
         // The owner signed the checks too: a changed Appendix voids the decision.
         let current = statement
             .predicate
@@ -2003,6 +2008,7 @@ mod express_tests {
             checks: "",
             signals: &[],
             record: b"",
+            at: "2026-12-01T00:00:00Z",
         };
         assert!(check_remote_plan(remote(&signed), &covered).is_ok());
         let error = check_remote_plan(remote(&other), &covered).unwrap_err();
