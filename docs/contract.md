@@ -6499,8 +6499,8 @@ decision never makes the core read GitHub.
 **The action.** A decision that passes the checks acts once:
 
 - `approve` signs the plan approval as the terminal path does, under the run lock, with the same team review, clean
-  tree and answer checks. Under the lock, the core checks the `checks` and `signals` bindings again against the
-  statement that it signs. The statement carries `Adlc-Actor: person`, `Adlc-Approval-Source: remote` and the evidence
+  tree and answer checks. Under the lock, the core checks the `plan`, `checks` and `signals` bindings again against
+  the statement that it signs. A changed plan refuses `remote-plan`. The statement carries `Adlc-Actor: person`, `Adlc-Approval-Source: remote` and the evidence
   entry `remote-decision` (§9.3). The run log's `plan-approved` event has `source: remote` and `decision`. The agent
   then calls `done`, as after any approval.
 - `stop` needs an open run. It stops the run as a terminal stop does. The log request has `source: remote-signed`,
@@ -6542,7 +6542,9 @@ decision never makes the core read GitHub.
   failure keeps the outcome `applied`, because the new core is installed.
 
 **Records.** The core records each checked ref in `remote.json`, with its name, its decision id when the file was
-readable, and the outcome: `applied` or the refusal code. The log gets a `remote-decision` event with `name`,
+readable, and the outcome: `applied` or the refusal code. Only a missing `remote.json` is empty. When the file cannot
+be read or is not a valid record, the core checks no decision and does not rewrite the file, and `remoteDecisions`
+has one entry with the outcome `state-io`. The log gets a `remote-decision` event with `name`,
 `decision`, `action`, `outcome` and `reason`. A ref that `remote.json` names is never checked again. A refused decision
 does not count; the owner signs a new one. The exception is `remote-not-yet`: the core does not record it, so a later
 call checks the decision again, for example after a clock on the signing machine ran ahead.
@@ -6720,6 +6722,8 @@ names who approves each human gate: `rules`, `model` or `person`.
   packet over 64 KiB. The question then stays for a person, or the run stops under `onPersonNeeded: stop` (§12).
 - An escalation logs `policy-escalated` with `question`, `gates`, `approver: "model"` and `cause`. The log never copies
   the model's text. An escalation is final: the core does not ask the model approver about that question again.
+- A run log that exists but cannot be read counts as an escalation of every question. When the log cannot record an
+  escalation, the question stays for a person and the request refuses `state-io`.
 - Only `done` asks the model approver, within the 120-second owner-call deadline of eval mode (§7.5). A `done` that
   the run refuses with `waiting-for-owner` still asks it. Other requests leave the question open for the next `done`.
   The one exception is a `refreeze-tests` confirmation request, which asks it at once, within the same deadline.
