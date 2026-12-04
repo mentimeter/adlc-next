@@ -2184,6 +2184,8 @@ impl Engine {
             if let Some(baseline) = &ignore_baseline {
                 crate::ignore_baseline::save(&dir, baseline)?;
             }
+            // A base test run of this base's tree, from doctor: it only informs (§6).
+            let base_tests_notice = crate::base_tests::adopt(repo, &dir);
             self.table.bind(&dir).map_err(|e| state_io(&dir, &e))?;
             let mut st = RunState {
                 eval: self.eval.is_some(),
@@ -2379,6 +2381,7 @@ impl Engine {
             );
             for notice in [
                 base_notice,
+                base_tests_notice,
                 issue_notice,
                 grant_notice,
                 route_notice,

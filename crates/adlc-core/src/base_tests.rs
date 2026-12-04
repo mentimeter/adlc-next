@@ -1,0 +1,695 @@
+//! The base test run (contract §6, "The base test run").
+//!
+//! `adlc-next doctor --run-base-tests` runs the build test command once on the tree at HEAD,
+//! before a run starts from it. The result goes to `<git common dir>/adlc-next/base-tests.json`.
+//! `start` copies a result whose tree is the run base's tree into the run folder. The build
+//! handover for a failed test outside the change then says whether the same test already
+//! failed there.
+//!
+//! The record only reports. It makes no check pass and skips none, and the gate does not
+//! read it.
+use crate::git::Repo;
+use adlc_packs::command::{Exit, Kind, Limits};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The record's file name, in the shared state folder and in a run folder.
+pub const FILE: &str = "base-tests.json";
+/// The full log of the last base test run, in the shared state folder.
+const LOG: &str = "base-tests.log";
+const SCHEMA: &str = "adlc.base-tests/1";
+/// The doctor flag that runs the base tests.
+pub(crate) const FLAG: &str = "--run-base-tests";
+
+/// How the base test run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The test command exited with code zero.
+    Passed,
+    /// The test command exited with another code.
+    Failed,
+    /// The core stopped the command at its time limit, or a signal ended it.
+    Stopped,
+}
+
+impl Outcome {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::Stopped => "stopped",
+        }
+    }
+
+    fn parse(word: &str) -> Option<Self> {
+        [Self::Passed, Self::Failed, Self::Stopped]
+            .into_iter()
+            .find(|outcome| outcome.word() == word)
+    }
+}
+
+/// One base test run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaseRun {
+    /// The commit at HEAD when the command ran.
+    pub commit: String,
+    /// The tree of that commit.
+    pub tree: String,
+    /// The test command, as build runs it.
+    pub command: String,
+    pub outcome: Outcome,
+    /// The exit code, when the command exited by itself.
+    pub exit: Option<i32>,
+    /// How long the command ran, in whole seconds.
+    pub seconds: u64,
+    /// The failed Cargo test targets. `None` when a failed run named none that the core
+    /// can read.
+    pub failed: Option<Vec<String>>,
+}
+
+impl BaseRun {
+    fn to_json(&self) -> Value {
+        json!({
+            "schema": SCHEMA,
+            "commit": self.commit,
+            "tree": self.tree,
+            "command": self.command,
+            "outcome": self.outcome.word(),
+            "exit": self.exit,
+            "seconds": self.seconds,
+            "failed": self.failed,
+        })
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        if value["schema"] != SCHEMA {
+            return None;
+        }
+        let id = |key: &str| -> Option<String> {
+            let id = value[key].as_str()?;
+            ([40, 64].contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| id.to_string())
+        };
+        let failed = match &value["failed"] {
+            Value::Null => None,
+            Value::Array(items) => Some(
+                items
+                    .iter()
+                    .map(|item| {
+                        item.as_str()
+                            .filter(|name| adlc_packs::test_failure::target_name(name))
+                            .map(str::to_string)
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            _ => return None,
+        };
+        let command = value["command"].as_str()?;
+        if command.is_empty() || command.len() > 1000 || command.chars().any(char::is_control) {
+            return None;
+        }
+        Some(Self {
+            commit: id("commit")?,
+            tree: id("tree")?,
+            command: command.to_string(),
+            outcome: Outcome::parse(value["outcome"].as_str()?)?,
+            exit: match &value["exit"] {
+                Value::Null => None,
+                exit => Some(i32::try_from(exit.as_i64()?).ok()?),
+            },
+            seconds: value["seconds"].as_u64()?,
+            failed,
+        })
+    }
+
+    /// The failed targets, when the run failed and named them.
+    fn named_failures(&self) -> Option<&[String]> {
+        match (self.outcome, &self.failed) {
+            (Outcome::Failed, Some(failed)) if !failed.is_empty() => Some(failed),
+            _ => None,
+        }
+    }
+
+    fn short_commit(&self) -> &str {
+        &self.commit[..12]
+    }
+}
+
+/// `<git common dir>/adlc-next`, where the shared record lives.
+fn shared_dir(common_dir: &Path) -> PathBuf {
+    common_dir.join("adlc-next")
+}
+
+fn read(path: &Path) -> Option<BaseRun> {
+    let bytes = std::fs::read(path).ok()?;
+    BaseRun::from_json(&serde_json::from_slice(&bytes).ok()?)
+}
+
+/// The run folder's copy of the base test run of its base, when `start` found one.
+pub fn for_run(run_dir: &Path) -> Option<BaseRun> {
+    read(&run_dir.join(FILE))
+}
+
+/// A duration for people: `42 s` or `3 min 5 s`.
+pub fn took(seconds: u64) -> String {
+    match (seconds / 60, seconds % 60) {
+        (0, s) => format!("{s} s"),
+        (m, 0) => format!("{m} min"),
+        (m, s) => format!("{m} min {s} s"),
+    }
+}
+
+fn backticked(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Why doctor did not run the base tests, as the rest of its line.
+fn not_run(what: &str, fix: &str) -> String {
+    format!("base-tests: not run: {what}. Fix: {fix}, then run adlc-next doctor {FLAG} again")
+}
+
+/// The line that doctor prints before the command starts, so the owner knows what they
+/// wait for and for how long at most.
+fn start_line(command: &str, commit: &str, limit: Duration, last: Option<&BaseRun>) -> String {
+    let last = last.map_or_else(String::new, |last| {
+        format!(" The last base test run here took {}.", took(last.seconds))
+    });
+    format!(
+        "base-tests: running `{command}` once on HEAD ({}), as build runs it. It stops at the build step limit of {}.{last}",
+        &commit[..12],
+        took(limit.as_secs())
+    )
+}
+
+/// The line that doctor prints for the finished run.
+fn result_line(run: &BaseRun, log: &Path) -> String {
+    let at = format!("in {} on {}", took(run.seconds), run.short_commit());
+    let log = log.display();
+    match (run.outcome, run.named_failures()) {
+        (Outcome::Passed, _) => format!(
+            "base-tests: ok (passed {at}; a run that starts from this tree keeps the result)"
+        ),
+        (Outcome::Failed, Some(failed)) => format!(
+            "base-tests: failed {at}: test targets {} already fail before any change. A run that starts from this tree names them at start and in its build handover. Fix: fix these tests on the base branch in a separate pull request, or fix this machine or its setup, then run adlc-next doctor {FLAG} again. Log: {log}",
+            backticked(failed)
+        ),
+        (Outcome::Failed, None) => format!(
+            "base-tests: failed {at} with exit code {}, and the output named no failed test target that the core can read. Check: read the log {log}",
+            run.exit.unwrap_or_default()
+        ),
+        (Outcome::Stopped, _) => format!(
+            "base-tests: stopped {at}: the command hit its time limit or ended by a signal, so the tests after the stop never ran. A build step has the same limit. Check: read the log {log}"
+        ),
+    }
+}
+
+/// Runs the build test command once on the tree at HEAD and records the result, for
+/// `doctor --run-base-tests`. Writes the start line before the command runs.
+pub(crate) fn doctor(repo: &Repo, out: &mut impl std::io::Write) -> std::io::Result<()> {
+    doctor_with_limit(repo, adlc_packs::steps::STEP_BUDGET, out)
+}
+
+fn doctor_with_limit(
+    repo: &Repo,
+    limit: Duration,
+    out: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    let command = match adlc_packs::config::test_command(&repo.top) {
+        Ok(Some(command)) => command,
+        Ok(None) => {
+            return writeln!(
+                out,
+                "{}",
+                not_run(
+                    "the repository sets no test command",
+                    "set test.command in .adlc/config.json"
+                )
+            );
+        }
+        Err(error) => {
+            return writeln!(
+                out,
+                "{}",
+                not_run(error.message.trim_end_matches('.'), &error.next)
+            );
+        }
+    };
+    let Ok(head) = adlc_evidence::subject(&repo.top, "HEAD", None) else {
+        return writeln!(
+            out,
+            "{}",
+            not_run("HEAD has no commit", "commit the project first")
+        );
+    };
+    match crate::git::git(
+        &repo.top,
+        &["status", "--porcelain", "--untracked-files=no"],
+    ) {
+        Ok(status) if status.trim().is_empty() => {}
+        Ok(_) => {
+            return writeln!(
+                out,
+                "{}",
+                not_run(
+                    "the checkout has uncommitted changes to tracked files, so it is not the tree that a run starts from",
+                    "commit or stash them"
+                )
+            );
+        }
+        Err(error) => {
+            return writeln!(out, "{}", not_run(&error.message, "fix the repository"));
+        }
+    }
+    let dir = shared_dir(&repo.common_dir);
+    let record = dir.join(FILE);
+    let log = dir.join(LOG);
+    writeln!(
+        out,
+        "{}",
+        start_line(&command, &head.git_commit, limit, read(&record).as_ref())
+    )?;
+    out.flush()?;
+    let _ = std::fs::remove_file(&log);
+    let limits = Limits {
+        kind: Kind::Test,
+        id: "base-tests".into(),
+        timeout: limit,
+        tail_bytes: 64 * 1024,
+        log: Some(log.clone()),
+    };
+    let ran = match adlc_packs::command::run_test(&repo.top, &command, &limits) {
+        Ok(ran) => ran,
+        Err(error) => {
+            return writeln!(
+                out,
+                "{}",
+                not_run(error.message.trim_end_matches('.'), &error.next)
+            );
+        }
+    };
+    let (outcome, exit) = match ran.exit {
+        Exit::Code(0) => (Outcome::Passed, Some(0)),
+        Exit::Code(code) => (Outcome::Failed, Some(code)),
+        Exit::Signal | Exit::TimedOut => (Outcome::Stopped, None),
+    };
+    let failed = match outcome {
+        Outcome::Passed => Some(Vec::new()),
+        Outcome::Failed => adlc_packs::test_targets::cargo_failed_test_targets(&command, &ran.tail)
+            .filter(|names| {
+                names
+                    .iter()
+                    .all(|name| adlc_packs::test_failure::target_name(name))
+            }),
+        Outcome::Stopped => None,
+    };
+    let run = BaseRun {
+        commit: head.git_commit,
+        tree: head.git_tree,
+        command,
+        outcome,
+        exit,
+        seconds: ran.took.as_secs(),
+        failed,
+    };
+    if let Err(error) = std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(&record, run.to_json().to_string()))
+    {
+        return writeln!(
+            out,
+            "base-tests: warning: cannot write {}: {error}. Fix: make the folder writable, then run adlc-next doctor {FLAG} again",
+            record.display()
+        );
+    }
+    writeln!(out, "{}", result_line(&run, &log))
+}
+
+/// At `start`: copies the shared record into the run folder when its tree is the tree of
+/// the run base. Returns the start notice when that run did not pass. A missing or other
+/// record leaves the run folder without one.
+pub(crate) fn adopt(repo: &Repo, run_dir: &Path) -> Option<String> {
+    let _ = std::fs::remove_file(run_dir.join(FILE));
+    let run = read(&shared_dir(&repo.common_dir).join(FILE))?;
+    let base = adlc_packs::changes::base(run_dir).ok()?;
+    let tree = crate::git::git(
+        &repo.top,
+        &["rev-parse", "--verify", &format!("{base}^{{tree}}")],
+    )
+    .ok()?;
+    if tree.trim() != run.tree {
+        return None;
+    }
+    std::fs::write(run_dir.join(FILE), run.to_json().to_string()).ok()?;
+    start_notice(&run)
+}
+
+fn start_notice(run: &BaseRun) -> Option<String> {
+    let intro = format!(
+        "A base test run on this machine (`adlc-next doctor {FLAG}`, {}) ran `{}` on this run's base",
+        took(run.seconds),
+        run.command
+    );
+    let what = match (run.outcome, run.named_failures()) {
+        (Outcome::Passed, _) => return None,
+        (Outcome::Failed, Some(failed)) => {
+            format!("and test targets {} already failed", backticked(failed))
+        }
+        (Outcome::Failed, None) => format!(
+            "and it failed with exit code {}",
+            run.exit.unwrap_or_default()
+        ),
+        (Outcome::Stopped, _) => {
+            "and it stopped at its time limit or by a signal, so a build step can stop the same way"
+                .into()
+        }
+    };
+    Some(format!(
+        "{intro}, {what}. Tell the owner now, before build work: build passes only when the whole test command passes, and this run cannot fix tests outside its change. Fixing them on the base branch first, or fixing this machine, saves the run."
+    ))
+}
+
+/// The handover's sentence for failed tests that the run did not freeze or change: whether
+/// the base test run of this run's base failed in the same tests.
+pub(crate) fn handover_text(run_dir: &Path, untouched: &[String]) -> String {
+    let Some(run) = for_run(run_dir) else {
+        return format!(
+            "No base test run is recorded for this run's base, so the core cannot say whether these tests failed before the change. `adlc-next doctor {FLAG}` records one before the next run starts."
+        );
+    };
+    let ran = format!(
+        "The base test run before this run (`adlc-next doctor {FLAG}`, on {}, {})",
+        run.short_commit(),
+        took(run.seconds)
+    );
+    let failed: &[String] = match (run.outcome, &run.failed) {
+        (Outcome::Stopped, _) => {
+            return format!(
+                "{ran} stopped before it ended, so the core cannot say whether these tests failed there."
+            );
+        }
+        (Outcome::Failed, None) => {
+            return format!(
+                "{ran} failed but named no failed test target, so the core cannot say whether these tests failed there."
+            );
+        }
+        (Outcome::Passed, _) => &[],
+        (Outcome::Failed, Some(failed)) => failed,
+    };
+    let (before, new): (Vec<String>, Vec<String>) = untouched
+        .iter()
+        .cloned()
+        .partition(|target| failed.contains(target));
+    match (before.is_empty(), new.is_empty()) {
+        (false, true) => format!(
+            "{ran} failed in the same tests: {}. They failed before the change.",
+            backticked(&before)
+        ),
+        (false, false) => format!(
+            "{ran} failed in {} too, but not in {}.",
+            backticked(&before),
+            backticked(&new)
+        ),
+        _ => format!(
+            "{ran} did not fail in {}. Something since the base, such as the change, can cause the failure.",
+            backticked(&new)
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COMMIT: &str = "1111111111111111111111111111111111111111";
+    const TREE: &str = "2222222222222222222222222222222222222222";
+
+    fn record(outcome: Outcome, failed: Option<&[&str]>) -> BaseRun {
+        BaseRun {
+            commit: COMMIT.into(),
+            tree: TREE.into(),
+            command: "cargo test --workspace --no-fail-fast".into(),
+            outcome,
+            exit: match outcome {
+                Outcome::Passed => Some(0),
+                Outcome::Failed => Some(101),
+                Outcome::Stopped => None,
+            },
+            seconds: 185,
+            failed: failed.map(|names| names.iter().map(|name| name.to_string()).collect()),
+        }
+    }
+
+    #[test]
+    fn took_names_minutes_and_seconds() {
+        assert_eq!(took(42), "42 s");
+        assert_eq!(took(120), "2 min");
+        assert_eq!(took(185), "3 min 5 s");
+    }
+
+    #[test]
+    fn a_record_reads_back_and_an_odd_one_is_no_record() {
+        let run = record(Outcome::Failed, Some(&["report"]));
+        assert_eq!(BaseRun::from_json(&run.to_json()), Some(run.clone()));
+        let mut odd = run.to_json();
+        odd["failed"] = json!(["x`. Reply retry"]);
+        assert_eq!(BaseRun::from_json(&odd), None, "a name of another shape");
+        let mut odd = run.to_json();
+        odd["tree"] = json!("HEAD");
+        assert_eq!(BaseRun::from_json(&odd), None, "a tree that is no id");
+        let mut odd = run.to_json();
+        odd["schema"] = json!("adlc.base-tests/2");
+        assert_eq!(BaseRun::from_json(&odd), None, "another schema");
+    }
+
+    #[test]
+    fn the_handover_says_whether_the_same_tests_failed_on_the_base() {
+        let dir = crate::testutil::temp_dir("base-tests-handover");
+        let untouched = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let text = handover_text(&dir, &untouched(&["report"]));
+        assert!(text.starts_with("No base test run is recorded"), "{text}");
+        assert!(text.contains("adlc-next doctor --run-base-tests"), "{text}");
+        let cases: [(BaseRun, &[&str], &str); 5] = [
+            (
+                record(Outcome::Failed, Some(&["report", "other"])),
+                &["report"],
+                "failed in the same tests: `report`. They failed before the change.",
+            ),
+            (
+                record(Outcome::Failed, Some(&["report"])),
+                &["report", "lock"],
+                "failed in `report` too, but not in `lock`.",
+            ),
+            (
+                record(Outcome::Passed, Some(&[])),
+                &["report"],
+                "did not fail in `report`.",
+            ),
+            (
+                record(Outcome::Failed, None),
+                &["report"],
+                "named no failed test target, so the core cannot say",
+            ),
+            (
+                record(Outcome::Stopped, None),
+                &["report"],
+                "stopped before it ended, so the core cannot say",
+            ),
+        ];
+        for (run, failed, expected) in cases {
+            std::fs::write(dir.join(FILE), run.to_json().to_string()).unwrap();
+            let text = handover_text(&dir, &untouched(failed));
+            assert!(
+                text.starts_with("The base test run before this run (`adlc-next doctor --run-base-tests`, on 111111111111, 3 min 5 s)"),
+                "{text}"
+            );
+            assert!(text.contains(expected), "{expected}: {text}");
+        }
+    }
+
+    #[test]
+    fn the_start_notice_names_failed_tests_and_the_cost_and_stays_quiet_on_a_pass() {
+        assert_eq!(start_notice(&record(Outcome::Passed, Some(&[]))), None);
+        let notice = start_notice(&record(Outcome::Failed, Some(&["report"]))).unwrap();
+        for part in [
+            "(`adlc-next doctor --run-base-tests`, 3 min 5 s)",
+            "`cargo test --workspace --no-fail-fast`",
+            "test targets `report` already failed",
+            "Tell the owner now, before build work",
+            "build passes only when the whole test command passes",
+        ] {
+            assert!(notice.contains(part), "{part}: {notice}");
+        }
+        let stopped = start_notice(&record(Outcome::Stopped, None)).unwrap();
+        assert!(stopped.contains("stopped at its time limit"), "{stopped}");
+    }
+
+    fn commit_all(top: &Path, message: &str) {
+        for args in [&["add", "-A"][..], &["commit", "-qm", message][..]] {
+            let status = adlc_conformance::test_env::git()
+                .args(args)
+                .current_dir(top)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        }
+    }
+
+    /// A repository whose committed test command is `command`, with `script` as the
+    /// executable file `cargo` at its root.
+    fn repo_with(label: &str, command: &str, script: &str) -> (crate::testutil::Scratch, Repo) {
+        let top = crate::testutil::temp_repo(label);
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":{"command":command}}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(top.join("cargo"), script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(top.join("cargo"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        commit_all(&top, "Add the project");
+        let repo = crate::git::discover(&top).unwrap();
+        (top, repo)
+    }
+
+    fn doctor_lines(repo: &Repo, limit: Duration) -> Vec<String> {
+        let mut out = Vec::new();
+        doctor_with_limit(repo, limit, &mut out).unwrap();
+        String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_runs_the_test_command_once_on_head_and_records_the_failed_targets() {
+        // The fake names one failed target, in the list that Cargo prints with `--no-fail-fast`.
+        let (top, repo) = repo_with(
+            "base-tests-doctor",
+            "./cargo test --no-fail-fast",
+            "#!/bin/sh\necho ran >> runs.txt\necho 'test result: FAILED. 0 passed; 1 failed'\necho 'error: 1 target failed:'\necho '    `--test report`'\nexit 101\n",
+        );
+        let lines = doctor_lines(&repo, Duration::from_secs(60));
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0]
+                .starts_with("base-tests: running `./cargo test --no-fail-fast` once on HEAD ("),
+            "{lines:?}"
+        );
+        assert!(
+            lines[0].contains("It stops at the build step limit of 1 min."),
+            "{lines:?}"
+        );
+        assert!(!lines[0].contains("The last base test run"), "{lines:?}");
+        assert!(lines[1].starts_with("base-tests: failed in "), "{lines:?}");
+        assert!(
+            lines[1].contains("test targets `report` already fail before any change"),
+            "{lines:?}"
+        );
+        assert!(lines[1].contains("base-tests.log"), "{lines:?}");
+        assert_eq!(
+            std::fs::read_to_string(top.join("runs.txt")).unwrap(),
+            "ran\n"
+        );
+        let run = read(&repo.common_dir.join("adlc-next").join(FILE)).unwrap();
+        assert_eq!(run.outcome, Outcome::Failed);
+        assert_eq!(run.exit, Some(101));
+        assert_eq!(run.failed, Some(vec!["report".to_string()]));
+        let head = adlc_evidence::subject(&repo.top, "HEAD", None).unwrap();
+        assert_eq!((run.commit, run.tree), (head.git_commit, head.git_tree));
+
+        // A second run names how long the last one took, before it starts.
+        let again = doctor_lines(&repo, Duration::from_secs(60));
+        assert!(
+            again[0].contains("The last base test run here took "),
+            "{again:?}"
+        );
+
+        // `start` copies the record of the run base's tree, and the notice names the tests.
+        let run_dir = crate::testutil::temp_dir("base-tests-run");
+        adlc_packs::changes::record_base(&repo.top, &run_dir).unwrap();
+        let notice = adopt(&repo, &run_dir).unwrap();
+        assert!(
+            notice.contains("test targets `report` already failed"),
+            "{notice}"
+        );
+        assert_eq!(
+            for_run(&run_dir).unwrap().failed,
+            Some(vec!["report".into()])
+        );
+        // A run from another tree gets no copy, and an old copy goes.
+        std::fs::write(top.join("other.txt"), "x").unwrap();
+        commit_all(&top, "Change the tree");
+        adlc_packs::changes::record_base(&repo.top, &run_dir).unwrap();
+        assert_eq!(adopt(&repo, &run_dir), None);
+        assert_eq!(for_run(&run_dir), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_records_a_pass_and_a_stop_at_the_limit() {
+        let (top, repo) = repo_with("base-tests-pass", "./cargo test", "#!/bin/sh\nexit 0\n");
+        let lines = doctor_lines(&repo, Duration::from_secs(60));
+        assert!(
+            lines[1].starts_with("base-tests: ok (passed in "),
+            "{lines:?}"
+        );
+        let run_dir = crate::testutil::temp_dir("base-tests-pass-run");
+        adlc_packs::changes::record_base(&repo.top, &run_dir).unwrap();
+        assert_eq!(adopt(&repo, &run_dir), None, "a pass adds no notice");
+        assert_eq!(for_run(&run_dir).unwrap().outcome, Outcome::Passed);
+
+        std::fs::write(top.join("cargo"), "#!/bin/sh\nsleep 30\n").unwrap();
+        commit_all(&top, "Make the tests slow");
+        let lines = doctor_lines(&repo, Duration::from_secs(1));
+        assert!(lines[1].starts_with("base-tests: stopped in "), "{lines:?}");
+        assert!(
+            lines[1].contains("A build step has the same limit"),
+            "{lines:?}"
+        );
+        let run = read(&repo.common_dir.join("adlc-next").join(FILE)).unwrap();
+        assert_eq!(
+            (run.outcome, run.exit, run.failed),
+            (Outcome::Stopped, None, None)
+        );
+    }
+
+    #[test]
+    fn doctor_runs_nothing_without_a_test_command_or_on_a_changed_checkout() {
+        let (top, repo) = repo_with(
+            "base-tests-dirty",
+            "./cargo test",
+            "#!/bin/sh\necho ran >> runs.txt\n",
+        );
+        std::fs::write(top.join("cargo"), "#!/bin/sh\necho changed >> runs.txt\n").unwrap();
+        let lines = doctor_lines(&repo, Duration::from_secs(60));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("base-tests: not run: the checkout has uncommitted changes"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[0].ends_with("run adlc-next doctor --run-base-tests again"),
+            "{lines:?}"
+        );
+        std::fs::write(top.join(".adlc/config.json"), "{}").unwrap();
+        commit_all(&top, "Drop the test command");
+        let lines = doctor_lines(&repo, Duration::from_secs(60));
+        assert!(
+            lines[0].starts_with("base-tests: not run: the repository sets no test command"),
+            "{lines:?}"
+        );
+        assert!(!top.join("runs.txt").exists());
+        assert!(!repo.common_dir.join("adlc-next").join(FILE).exists());
+    }
+}

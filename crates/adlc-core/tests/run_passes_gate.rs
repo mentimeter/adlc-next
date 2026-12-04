@@ -1503,6 +1503,64 @@ fn report_keeps_the_frozen_test_question_unless_only_untouched_tests_failed_at_h
     assert!(!stale.contains("did not freeze or change"), "{stale}");
 }
 
+#[test]
+fn report_of_a_failed_test_outside_the_change_says_whether_the_base_test_run_failed_it() {
+    if fixture::isolated(
+        "report_of_a_failed_test_outside_the_change_says_whether_the_base_test_run_failed_it",
+    ) {
+        return;
+    }
+    let report = "tests/report.rs fails on this machine; this change does not touch it.";
+    let run = Run::behavior_change_open();
+    run.repo.commit("tests/expected.rs", WRONG_TEST);
+    assert_eq!(run.call(&["done"])["step"], "build");
+    // The run folder's copy of the base test run, as `start` saves it from doctor's record.
+    let base_run = |run: &Run, failed: Value| {
+        std::fs::write(
+            run.dir().join("base-tests.json"),
+            json!({"schema":"adlc.base-tests/1","commit":"1".repeat(40),"tree":"2".repeat(40),
+                "command":"cargo test --no-fail-fast","outcome":"failed","exit":101,
+                "seconds":185,"failed":failed})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    let ask = |run: &Run| {
+        failed_at_build(run, &[], &["report"]);
+        let asked = run.call(&["done", "--frozen-test-wrong", report]);
+        let question = asked["questions"][0].clone();
+        assert_eq!(question["id"], "handover-build", "{asked}");
+        assert_eq!(question["options"], json!(["retry", "stop"]));
+        run.call(&["answer", "handover-build", "retry"]);
+        let text = question["text"].as_str().unwrap().to_string();
+        assert!(text.contains("No answer skips a check"), "{text}");
+        text
+    };
+    let text = ask(&run);
+    assert!(
+        text.contains("No base test run is recorded for this run's base, so the core cannot say whether these tests failed before the change. `adlc-next doctor --run-base-tests` records one"),
+        "{text}"
+    );
+    base_run(&run, json!(["report", "other"]));
+    let text = ask(&run);
+    assert!(
+        text.contains("The base test run before this run (`adlc-next doctor --run-base-tests`, on 111111111111, 3 min 5 s) failed in the same tests: `report`. They failed before the change."),
+        "{text}"
+    );
+    // The record only informs: after `retry`, build still runs its test command.
+    let checked = run.call(&["done"]);
+    assert_eq!(checked["refusal"]["code"], "not-ready", "{checked}");
+    assert!(
+        !run.chain()
+            .iter()
+            .any(|(_, st)| st.predicate.step == "build"),
+        "a base test run records no build statement"
+    );
+    base_run(&run, json!(["other"]));
+    let text = ask(&run);
+    assert!(text.contains("did not fail in `report`"), "{text}");
+}
+
 /// The session that holds the run in these tests, as the CLI calls name it.
 const RUN_SESSION: &str = "cli";
 

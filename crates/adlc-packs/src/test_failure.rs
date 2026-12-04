@@ -79,7 +79,7 @@ impl TestFailure {
 }
 
 /// Whether `name` has the shape of a Cargo test target name that the pack reads.
-fn target_name(name: &str) -> bool {
+pub fn target_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
         && name
