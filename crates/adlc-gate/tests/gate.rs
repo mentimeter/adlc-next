@@ -4667,6 +4667,93 @@ fn flaky_evidence_must_match_its_statement() {
     }
 }
 
+/// A full passing chain whose `build` statement records frozen tests that the core did not
+/// prove to run. `edit` changes the record before the core would store it.
+fn unproven_chain(edit: impl FnOnce(&mut serde_json::Value)) -> Report {
+    let f = Fixture::standard();
+    let tree = subject(&f.repo.0, &f.head, Some(&f.base)).unwrap().git_tree;
+    let mut value = serde_json::to_value(UnprovenTests {
+        schema: UNPROVEN_SCHEMA.into(),
+        step: "build".into(),
+        tree,
+        files: (10..22).map(|n| format!("src/t{n}.test.ts")).collect(),
+        commands: vec!["node scripts/test.mjs".into()],
+    })
+    .unwrap();
+    edit(&mut value);
+    let mut evidence = put_evidence(
+        &f.repo.0,
+        ID,
+        EvidenceKind::TestOutput,
+        value.to_string().as_bytes(),
+    )
+    .unwrap();
+    evidence.name = UNPROVEN_EVIDENCE.into();
+    f.chain_steps(STEPS, true, |_, st| {
+        if st.predicate.step == "build" {
+            st.predicate.evidence.push(evidence.clone());
+        }
+    });
+    f.report(Mode::Enforce)
+}
+
+#[test]
+fn gate_comment_names_frozen_tests_not_proven_at_build() {
+    // The record does not fail the gate. The comment names the command and the files.
+    let r = unproven_chain(|_| {});
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    assert!(
+        r.text.contains(
+            "Frozen tests not proven at build: `node scripts/test.mjs` passed, but the core had no per-file results for `src/t10.test.ts`, `src/t11.test.ts`"
+        ) && r.text.contains(
+            "`src/t19.test.ts` and 2 more. Only the exit code shows that their tests ran."
+        ),
+        "{}",
+        r.text
+    );
+    assert!(!r.text.contains("src/t20.test.ts"), "{}", r.text);
+}
+
+#[test]
+fn unproven_tests_evidence_must_match_its_statement() {
+    for (edit, expected) in [
+        (
+            json!({"tree": "0".repeat(40)}),
+            "names another step or tree than its statement",
+        ),
+        (
+            json!({"step": "static-checks"}),
+            "names another step or tree",
+        ),
+        (
+            json!({"schema": "adlc.unproven-tests/0"}),
+            "it has an unknown schema",
+        ),
+        (json!({"files": []}), "it names no test file"),
+        (json!({"commands": []}), "it names no test command"),
+        (json!({"extra": true}), "is not readable"),
+    ] {
+        let r = unproven_chain(|value| {
+            for (key, field) in edit.as_object().unwrap() {
+                value[key] = field.clone();
+            }
+        });
+        assert_eq!(r.exit_code(), 1, "{}", r.text);
+        assert!(
+            r.text.contains(
+                "records frozen tests that the core did not prove to run, but its unproven-tests evidence"
+            ) && r.text.contains(expected),
+            "{expected}: {}",
+            r.text
+        );
+        assert!(
+            !r.text.contains("Frozen tests not proven at build"),
+            "{}",
+            r.text
+        );
+    }
+}
+
 /// A host that checks for the synthetic repository `acme/app`.
 struct RepoHost;
 impl HostVerifier for RepoHost {

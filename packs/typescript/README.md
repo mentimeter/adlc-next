@@ -187,7 +187,25 @@ cargo test -p adlc-packs
 
 ## Per-test results
 
-By default, the pack reads test results from exit codes only. A repository can opt in to per-test results with
+By default, `build` asks a plain `vitest run` or `jest` test command for its own results. The core adds the reporter
+options to the command itself, so the repository sets nothing:
+
+| Runner | Options that the core adds |
+| --- | --- |
+| vitest | `--reporter=default --reporter=json --outputFile=<file>` |
+| jest | `--json --outputFile=<file>` |
+
+- The command can run the runner directly, such as `npx vitest run`, or through a package script whose text is the
+  runner command, such as `npm test` with `"test": "vitest run"`.
+- `build` refuses when a frozen `.test.` or `.spec.` file has no entry in the results, or when one of its tests was
+  skipped, filtered out or failed. A test that is skipped, pending or todo is allowed only when the frozen test file
+  itself holds a skip or focus marker, such as `.skip`, `.only` or `.todo`.
+- A command that sets `--reporter`, `--outputFile` or `--json` itself, and any other command form, keeps the exit code.
+  The run then records the frozen test files that it did not prove. The `tests` reviewer and the gate comment name them.
+
+[The contract](../../docs/contract.md#runner-results-at-build) has the exact rule and its limits.
+
+A repository can also opt in to per-test results with
 `"test": { "results": { "typescript": "junit" } }` in `.adlc/config.json`. Then `build` refuses when a frozen test did
 not run, or was skipped or filtered out.
 

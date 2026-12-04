@@ -55,6 +55,9 @@ pub(crate) struct Checked {
     pub refrozen: Vec<crate::refreeze::Refrozen>,
     /// One comment line per flaky pass at build, in chain order.
     pub flaky: Vec<String>,
+    /// One comment line per statement that records frozen tests that the core did not
+    /// prove to run, in chain order.
+    pub unproven: Vec<String>,
     /// The plan approval predates `approved-checks`, so the gate did not
     /// compare the Appendix checks with the approved ones.
     pub checks_not_frozen: bool,
@@ -829,6 +832,7 @@ pub(crate) fn check(
         violations.push("The gate-record lists a refreeze-accept decision by the human gate policy, but no re-freeze evidence names the policy; a person must decide in a new run.".into());
     }
     let flaky = crate::flaky::check(reader, top, id, &statements, secret, &mut findings);
+    let unproven = crate::unproven::check(reader, top, id, &statements, secret, &mut findings);
     crate::review_eval::check(reader, top, id, base, head, &statements, &mut findings);
     let summary = if existing {
         crate::existing_work::check(view, id, ticket, &mut findings, secret)?
@@ -920,6 +924,7 @@ pub(crate) fn check(
         config_only_no_test,
         refrozen,
         flaky,
+        unproven,
         checks_not_frozen,
         waived,
         delegated,

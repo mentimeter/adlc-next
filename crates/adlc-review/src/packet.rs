@@ -49,6 +49,22 @@ struct FlakyTest {
     /// The end of the first run's output, at most [`FLAKY_TAIL_BYTES`].
     tail: String,
 }
+/// Frozen test files that a passing `build` or `static-checks` did not prove to run
+/// (contract §11.1): the test command passed, and the core had no per-file results.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct UnprovenTest {
+    step: String,
+    /// The frozen test files, at most [`UNPROVEN_FILES`].
+    files: Vec<String>,
+    /// The count of further files that the entry leaves out.
+    more: usize,
+    /// The test commands that cover the files.
+    commands: Vec<String>,
+}
+/// The most files that one `unprovenTests` entry names.
+const UNPROVEN_FILES: usize = 50;
+/// The most `unprovenTests` entries a packet carries, the latest ones.
+const UNPROVEN_ENTRIES: usize = 5;
 /// The most bytes of the first run's output that a `flakyTests` entry keeps.
 const FLAKY_TAIL_BYTES: usize = 4 * 1024;
 /// The most `flakyTests` entries a packet carries, the latest ones.
@@ -215,6 +231,12 @@ pub struct Packet {
     mutation_explanations: Vec<MutationExplanation>,
     #[serde(default, rename = "flakyTests", skip_serializing_if = "Vec::is_empty")]
     flaky_tests: Vec<FlakyTest>,
+    #[serde(
+        default,
+        rename = "unprovenTests",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    unproven_tests: Vec<UnprovenTest>,
     #[serde(
         default,
         rename = "visualChanges",
@@ -489,6 +511,7 @@ impl Packet {
             mutation_tests: !self.mutation_tests.is_empty(),
             mutation_explanations: self.has_mutation_explanations(),
             flaky_tests: self.has_flaky_tests(),
+            unproven_tests: self.has_unproven_tests(),
             visual_changes: !self.visual_changes.is_empty(),
         }
     }
@@ -538,6 +561,58 @@ impl Packet {
         entries.dedup();
         let skip = entries.len().saturating_sub(FLAKY_ENTRIES);
         self.flaky_tests = entries.into_iter().skip(skip).collect();
+    }
+
+    pub(crate) fn has_unproven_tests(&self) -> bool {
+        !self.unproven_tests.is_empty()
+    }
+
+    /// List the frozen test files that the run's passing `build` and `static-checks`
+    /// statements did not prove to run, in chain order. The list is optional context: a
+    /// chain or evidence entry that cannot be read leaves it out.
+    pub(crate) fn add_unproven_tests(&mut self, top: &Path, run: &str) {
+        let Ok(chain) = adlc_evidence::read_chain(top, run) else {
+            return;
+        };
+        let mut entries = Vec::new();
+        for (_, bytes) in chain {
+            let Ok(statement) = serde_json::from_slice::<adlc_evidence::Statement>(&bytes) else {
+                return;
+            };
+            if statement.predicate.result != adlc_evidence::StepResult::Pass {
+                continue;
+            }
+            for entry in &statement.predicate.evidence {
+                if entry.name != adlc_evidence::UNPROVEN_EVIDENCE {
+                    continue;
+                }
+                let Some(record) = adlc_evidence::read_evidence(top, run, entry)
+                    .ok()
+                    .flatten()
+                    .and_then(|bytes| {
+                        serde_json::from_slice::<adlc_evidence::UnprovenTests>(&bytes).ok()
+                    })
+                    .filter(|record| record.shape_problem().is_none())
+                else {
+                    continue;
+                };
+                entries.push(UnprovenTest {
+                    step: record.step,
+                    more: record.files.len().saturating_sub(UNPROVEN_FILES),
+                    files: record
+                        .files
+                        .iter()
+                        .take(UNPROVEN_FILES)
+                        .map(|file| scrub(file))
+                        .collect(),
+                    commands: record.commands.iter().map(|c| scrub(c)).collect(),
+                });
+            }
+        }
+        // Each build of the same tests records the same entry.
+        entries.dedup();
+        let skip = entries.len().saturating_sub(UNPROVEN_ENTRIES);
+        self.unproven_tests = entries.into_iter().skip(skip).collect();
     }
 
     /// List the test files that the last passing mutation added or extended, in path
@@ -887,6 +962,7 @@ impl Packet {
             mutation_tests: vec![],
             mutation_explanations: vec![],
             flaky_tests: vec![],
+            unproven_tests: vec![],
             visual_changes: visual_changes(top, run),
             spec: document("spec.md")?,
             ticket: document("ticket.json")?,
@@ -916,6 +992,7 @@ impl Packet {
             fields.remove("mutationTests");
             fields.remove("mutationExplanations");
             fields.remove("flakyTests");
+            fields.remove("unprovenTests");
         }
         let rendered = format!("{DATA_HEADER}\n{data}");
         if rendered.len() > MAX_PACKET_BYTES {

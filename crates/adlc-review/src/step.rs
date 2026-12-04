@@ -726,9 +726,11 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         variant.add_mutation_tests(ctx.top, ctx.run);
         variant.add_mutation_explanations(ctx.top, ctx.run);
         variant.add_flaky_tests(ctx.top, ctx.run);
+        variant.add_unproven_tests(ctx.top, ctx.run);
         (variant.has_new_tests()
             || variant.has_changed_tests()
             || variant.has_flaky_tests()
+            || variant.has_unproven_tests()
             || variant.has_mutation_explanations())
         .then_some(variant)
     } else {

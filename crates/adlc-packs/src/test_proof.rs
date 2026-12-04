@@ -33,6 +33,30 @@ pub(crate) struct Script {
     /// Whether the command names the script without `run`, such as `pnpm lint`. The manager
     /// then runs a program of that name when the package has no such script.
     pub bare: bool,
+    /// The package manager: `npm`, `pnpm`, `yarn` or `bun`.
+    pub manager: String,
+    /// Whether an option names the package folder, such as `--dir`.
+    pub folder_option: bool,
+    /// The count of words after the script name.
+    pub rest: usize,
+}
+
+impl Script {
+    /// The words that stand between the command and arguments for the script, or `None`
+    /// when the core does not pass arguments through this form. npm needs `--`. pnpm, yarn
+    /// and bun pass the words after the script name to the script. A command that already
+    /// has words after the script name gets none.
+    pub(crate) fn pass_through(&self) -> Option<&'static [&'static str]> {
+        if self.rest != 0 {
+            return None;
+        }
+        match self.manager.as_str() {
+            "npm" => Some(&["--"]),
+            "pnpm" | "yarn" => Some(&[]),
+            "bun" if !self.folder_option => Some(&[]),
+            _ => None,
+        }
+    }
 }
 
 /// Words after `pnpm` or `yarn` that are commands of the manager, not package scripts.
@@ -96,6 +120,7 @@ pub(crate) fn script_of(command: &str) -> Option<Script> {
         return None;
     }
     let mut dir = String::new();
+    let mut folder_option = false;
     let mut args = args.iter().map(String::as_str);
     let mut run = false;
     let name = loop {
@@ -105,8 +130,10 @@ pub(crate) fn script_of(command: &str) -> Option<Script> {
             .find_map(|option| arg.strip_prefix(option))
         {
             dir = value.to_string();
+            folder_option = true;
         } else if matches!(arg, "--dir" | "-C" | "--prefix" | "--cwd") {
             dir = args.next()?.to_string();
+            folder_option = true;
         } else if matches!(arg, "--silent" | "-s" | "--if-present") {
         } else if arg.starts_with('-') {
             return None;
@@ -125,6 +152,7 @@ pub(crate) fn script_of(command: &str) -> Option<Script> {
     {
         return None;
     }
+    let rest = args.clone().count();
     let (name, bare) = match (run, manager, name) {
         (true, _, name) => (name, false),
         (false, "npm" | "pnpm", "test" | "t" | "tst") | (false, "yarn", "test") => ("test", false),
@@ -147,6 +175,9 @@ pub(crate) fn script_of(command: &str) -> Option<Script> {
         file: parts.join("/"),
         name: name.to_string(),
         bare,
+        manager: manager.to_string(),
+        folder_option,
+        rest,
     })
 }
 
@@ -794,6 +825,45 @@ mod tests {
                 "{command}"
             );
         }
+    }
+
+    #[test]
+    fn pass_through_names_the_words_before_arguments_for_the_script() {
+        let words = |command: &str| script_of(command).unwrap().pass_through();
+        // npm reads the words after the script name itself, up to `--`.
+        assert_eq!(words("npm test"), Some(&["--"][..]));
+        assert_eq!(words("npm run --silent unit"), Some(&["--"][..]));
+        assert_eq!(words("npm --prefix apps/web run unit"), Some(&["--"][..]));
+        // pnpm, yarn and bun give the words after the script name to the script.
+        for command in [
+            "pnpm test",
+            "pnpm unit",
+            "pnpm run unit",
+            "pnpm --dir apps/web run unit",
+            "yarn test",
+            "yarn run unit",
+            "yarn --cwd apps/web unit",
+            "bun run unit",
+        ] {
+            assert_eq!(words(command), Some(&[][..]), "{command}");
+        }
+        // A command with words after the script name already passes its own arguments.
+        for command in [
+            "npm test -- --coverage",
+            "pnpm test --run",
+            "CI=1 pnpm test -- --run",
+            "yarn unit src",
+            "bun run unit --bail",
+            // bun does not run the script after a folder option.
+            "bun --cwd apps/web run unit",
+        ] {
+            assert_eq!(words(command), None, "{command}");
+        }
+        let script = script_of("pnpm --dir apps/web vitest run").unwrap();
+        assert_eq!(
+            (script.manager.as_str(), script.folder_option, script.rest),
+            ("pnpm", true, 1)
+        );
     }
 
     #[test]

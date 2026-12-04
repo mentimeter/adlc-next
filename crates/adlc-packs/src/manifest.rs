@@ -8,6 +8,34 @@ use std::sync::OnceLock;
 pub struct TestSpec {
     pub command: Option<String>,
     pub results: Option<String>,
+    /// The test runner commands that can report each test file themselves (contract §11.1,
+    /// "Runner results at `build`").
+    pub(crate) runners: Runners,
+}
+/// The runner commands of a pack that the core can ask for per-file results.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Runners {
+    /// The words that may stand before the runner, such as `npx`. `{dir}` stands for one
+    /// folder word.
+    pub prefixes: Vec<Vec<String>>,
+    pub forms: Vec<RunnerForm>,
+}
+/// One runner command and the arguments that make it write per-file results.
+#[derive(Debug, Clone)]
+pub(crate) struct RunnerForm {
+    /// The program name and the words right after it, such as `vitest run`.
+    pub words: Vec<String>,
+    /// The arguments that the core appends. One of them holds `{results}`, the results file.
+    pub args: Vec<String>,
+    /// Option names that the command must not set itself, such as `--reporter`.
+    pub refuse_args: Vec<String>,
+    /// Literal markers, besides the pack's `testFocusSkipMarkers`, with which a test file
+    /// leaves its own tests out, such as `.todo`.
+    pub skip_markers: Vec<String>,
+    /// The format of the results file.
+    pub results: String,
+    /// The frozen test files that the runner must report.
+    pub files: Vec<String>,
 }
 #[derive(Debug, Clone)]
 pub struct StaticCheck {
@@ -448,6 +476,69 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             });
         }
     }
+    let mut runners = Runners::default();
+    if let Some(found) = value["test"].get("runners") {
+        let plain = |field: &str, v: &Value| -> Result<Vec<String>, PackError> {
+            let words = strings(v);
+            if words.iter().any(|word| word.contains(['\0', '\r', '\n'])) {
+                return Err(error(format!(
+                    "/test/runners/{field} must list literal words without line breaks or NUL."
+                )));
+            }
+            Ok(words)
+        };
+        for (index, prefix) in found["prefixes"].as_array().unwrap().iter().enumerate() {
+            let prefix = plain(&format!("prefixes/{index}"), prefix)?;
+            if prefix.first().is_some_and(|word| word == "{dir}")
+                || prefix.iter().filter(|word| *word == "{dir}").count() > 1
+                || prefix
+                    .iter()
+                    .any(|word| word != "{dir}" && word.contains("{dir}"))
+            {
+                return Err(error(format!(
+                    "/test/runners/prefixes/{index} may contain {{dir}} once as a noninitial word."
+                )));
+            }
+            runners.prefixes.push(prefix);
+        }
+        for (index, form) in found["forms"].as_array().unwrap().iter().enumerate() {
+            let field = format!("forms/{index}");
+            let words = plain(&format!("{field}/words"), &form["words"])?;
+            let args = plain(&format!("{field}/args"), &form["args"])?;
+            let refuse_args = form
+                .get("refuseArgs")
+                .map(|v| plain(&format!("{field}/refuseArgs"), v))
+                .transpose()?
+                .unwrap_or_default();
+            let holds = |words: &[String], name: &str| {
+                words
+                    .iter()
+                    .map(|word| word.matches(name).count())
+                    .sum::<usize>()
+            };
+            if holds(&args, "{results}") != 1
+                || holds(&words, "{results}") != 0
+                || words.iter().any(|word| word.starts_with('-'))
+                || args.iter().any(|word| !word.starts_with('-'))
+            {
+                return Err(error(format!(
+                    "/test/runners/{field}: words must name the program and its subcommand, and args must be options that hold {{results}} exactly once."
+                )));
+            }
+            runners.forms.push(RunnerForm {
+                words,
+                args,
+                refuse_args,
+                skip_markers: form
+                    .get("skipMarkers")
+                    .map(|v| plain(&format!("{field}/skipMarkers"), v))
+                    .transpose()?
+                    .unwrap_or_default(),
+                results: form["results"].as_str().unwrap().to_owned(),
+                files: globs(&format!("test/runners/{field}/files"), &form["files"])?,
+            });
+        }
+    }
     let mut checks = Vec::<StaticCheck>::new();
     for check in value["staticChecks"].as_array().unwrap() {
         let id = check["id"].as_str().unwrap();
@@ -692,6 +783,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         test: TestSpec {
             command: None,
             results: value["test"]["results"].as_str().map(String::from),
+            runners,
         },
         static_checks: checks,
         syntax_check: value["syntaxCheck"].as_str().map(String::from),

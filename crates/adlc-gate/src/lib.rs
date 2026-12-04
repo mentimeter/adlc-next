@@ -15,6 +15,7 @@ mod review_eval;
 pub mod stack;
 mod ticket;
 mod times;
+mod unproven;
 pub use comment::{Comment, Comments, GitHubComments};
 pub use git::{GitRead, SafeGit};
 pub use mode::Mode;
@@ -171,6 +172,7 @@ fn verify_scoped(
         config_only_no_test,
         refrozen,
         flaky,
+        unproven,
         checks_not_frozen,
         waived,
         violations,
@@ -322,7 +324,7 @@ fn verify_scoped(
             report::quoted(&refrozen.reason, 200)
         ));
     }
-    for line in &flaky {
+    for line in flaky.iter().chain(&unproven) {
         text.push_str(line);
         text.push('\n');
     }

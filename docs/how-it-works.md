@@ -192,6 +192,8 @@ The core runs every check itself and reads the exit code. The agent cannot repor
 
 - **Tests.** The repository's test command, from `.adlc/config.json`, or the scoped commands that cover the change.
   These runs are the core's own. Rules about what the agent runs locally do not apply to them.
+  At `build`, the core also asks a `vitest run` or `jest` command for results that name each test file. A frozen test
+  that did not run then refuses. See [the contract](contract.md#runner-results-at-build).
 - **Static checks.** Type checks and lint from the language pack, plus the built-in `adlc-lint` security rules.
 - **Mutation testing.** The core makes small changes to the changed lines, such as flipping a comparison.
   A good test fails for each one. A surviving change means a test is too weak.

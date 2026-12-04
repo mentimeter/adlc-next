@@ -1071,8 +1071,10 @@ pub fn prepare_without_test_first(ctx: &Ctx) -> Verdict {
 
 enum CheckSource {
     /// A test command. `results` is the fresh file it may write per-test results to.
+    /// `ask` is how the core asks a known runner to write its results there.
     Test {
         results: Option<PathBuf>,
+        ask: Option<crate::test_runner::Ask>,
     },
     Appendix,
     Static {
@@ -1101,8 +1103,10 @@ impl CheckCommand {
         } = self;
         let limits = limits(ctx, step, id)?;
         let ran = match source {
-            CheckSource::Test { results } => run_test(ctx, command, &limits, results.as_deref())
-                .map_err(|error| setup::program(error, None, label, false)),
+            CheckSource::Test { results, ask } => {
+                run_test(ctx, command, &limits, results.as_deref(), ask.as_ref())
+                    .map_err(|error| setup::program(error, None, label, false))
+            }
             CheckSource::Appendix => command::run(ctx.top, command, &limits),
             CheckSource::Static {
                 pack,
@@ -1291,7 +1295,10 @@ impl Reruns {
             label: format!("{} (rerun of the failed test files)", check.label),
             command: command.clone(),
             // The rerun covers no frozen test, so the first run's results still prove them.
-            source: CheckSource::Test { results: None },
+            source: CheckSource::Test {
+                results: None,
+                ask: None,
+            },
         };
         let log = |id: &str| flaky_log(ctx, step, id, ran);
         let first_log = log(&check.id);
@@ -1390,7 +1397,10 @@ impl Reruns {
             label: format!("{} (rerun of the failed tests alone)", check.label),
             command: alone.clone(),
             // The rerun covers no frozen test, so the first run's results still prove them.
-            source: CheckSource::Test { results: None },
+            source: CheckSource::Test {
+                results: None,
+                ask: None,
+            },
         };
         let first_log = flaky_log(ctx, step, &check.id, ran);
         match rerun.run(ctx, step) {
@@ -1408,9 +1418,9 @@ impl Reruns {
             }
         }
         let (command, rerun_log) = if found.fail_fast {
-            let results = match &check.source {
-                CheckSource::Test { results } => results.clone(),
-                _ => None,
+            let (results, ask) = match &check.source {
+                CheckSource::Test { results, ask } => (results.clone(), ask.clone()),
+                _ => (None, None),
             };
             // The whole run writes the results that prove the frozen tests afresh.
             if let Some(path) = &results
@@ -1428,7 +1438,7 @@ impl Reruns {
                     check.label
                 ),
                 command: check.command.clone(),
-                source: CheckSource::Test { results },
+                source: CheckSource::Test { results, ask },
             };
             match whole.run(ctx, step) {
                 Ok(third) if third.passed() => (
@@ -1687,12 +1697,14 @@ fn backticked(names: &[String]) -> String {
 }
 
 /// Run a test command. With a results file, refuse one that already exists,
-/// then name the file to the command.
+/// then name the file to the command. With `ask`, the command is a runner that the core
+/// asks for its results: the arguments of `ask` follow the configured command.
 fn run_test(
     ctx: &Ctx,
     command: &str,
     limits: &Limits,
     results: Option<&Path>,
+    ask: Option<&crate::test_runner::Ask>,
 ) -> Result<command::Ran, PackError> {
     let Some(results) = results else {
         return command::run_test(ctx.top, command, limits);
@@ -1700,6 +1712,19 @@ fn run_test(
     crate::test_results::prepare(results)?;
     // The command runs from its own folder, so name the file by its full path.
     let results = std::path::absolute(results).unwrap_or_else(|_| results.to_path_buf());
+    let asked = match ask {
+        Some(ask) => Some(ask.command(command, &results).ok_or_else(|| {
+            PackError::new(
+                format!(
+                    "The core cannot name the results file `{}` to `{command}` as one word.",
+                    results.display()
+                ),
+                "Set the system temporary folder to a path without line breaks, then call done.",
+            )
+        })?),
+        None => None,
+    };
+    let command = asked.as_deref().unwrap_or(command);
     command::run_test_with_env(
         ctx.top,
         command,
@@ -1726,7 +1751,10 @@ pub fn review_tests(ctx: &Ctx, step: &str, commands: &[String]) -> Result<(), Pa
             id: format!("test-{}", i + 1),
             label: "Review test command".into(),
             command: command.clone(),
-            source: CheckSource::Test { results: None },
+            source: CheckSource::Test {
+                results: None,
+                ask: None,
+            },
         })
         .collect();
     run_checks(ctx, step, checks)
@@ -1780,6 +1808,7 @@ fn approved_spec(ctx: &Ctx) -> Result<Option<(String, spec::Spec)>, PackError> {
 }
 fn build_check(ctx: &Ctx, full: bool) -> Result<(), PackError> {
     clear_flaky(ctx.run_dir)?;
+    clear_unproven(ctx.run_dir)?;
     crate::test_failure::clear(ctx.run_dir)?;
     let (built, _) = build_checked(ctx, "build", full)?;
     changes::save_built(ctx.run_dir, &built)
@@ -1873,6 +1902,96 @@ pub fn statement_flaky(
     Ok(Some(bytes))
 }
 
+/// The run file that names the frozen test files that the last passing test run did not
+/// prove to run. The core records it as `unproven-tests` evidence on the statement of
+/// `step` (contract §11.1, "Frozen tests that the core did not prove").
+pub const UNPROVEN_FILE: &str = "unproven-tests.json";
+
+fn clear_unproven(run_dir: &Path) -> Result<(), PackError> {
+    match std::fs::remove_file(run_dir.join(UNPROVEN_FILE)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(PackError::new(
+            format!("Cannot remove the old {UNPROVEN_FILE}: {e}."),
+            "Make the run folder writable, then call done.",
+        )),
+    }
+}
+
+fn save_unproven(
+    ctx: &Ctx,
+    step: &str,
+    unproven: crate::test_runner::Unproven,
+) -> Result<(), PackError> {
+    if unproven.files.is_empty() {
+        return Ok(());
+    }
+    let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+        .map_err(|e| PackError::new(e.message, e.next))?
+        .git_tree;
+    let record = adlc_evidence::UnprovenTests {
+        schema: adlc_evidence::UNPROVEN_SCHEMA.into(),
+        step: step.into(),
+        tree,
+        files: unproven.files,
+        commands: unproven.commands,
+    };
+    let bytes = serde_json::to_vec(&record).map_err(|e| {
+        PackError::new(
+            format!("Cannot encode {UNPROVEN_FILE}: {e}."),
+            "Call done to rerun the tests.",
+        )
+    })?;
+    std::fs::write(ctx.run_dir.join(UNPROVEN_FILE), bytes).map_err(|e| {
+        PackError::new(
+            format!("Cannot write {UNPROVEN_FILE}: {e}."),
+            "Make the run folder writable, then call done.",
+        )
+    })
+}
+
+/// The frozen tests that the last check of `step` did not prove to run, for its statement.
+/// The record must name `step` and `tree`, the tree that the statement certifies.
+pub fn statement_unproven(
+    run_dir: &Path,
+    step: &str,
+    tree: &str,
+) -> Result<Option<Vec<u8>>, PackError> {
+    let bytes = match std::fs::read(run_dir.join(UNPROVEN_FILE)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(PackError::new(
+                format!("Cannot read {UNPROVEN_FILE}: {e}."),
+                format!("Make the run folder readable, then call done to rerun {step}."),
+            ));
+        }
+    };
+    let record: adlc_evidence::UnprovenTests = serde_json::from_slice(&bytes).map_err(|e| {
+        PackError::new(
+            format!("Cannot read {UNPROVEN_FILE}: {e}."),
+            format!("Call done to rerun {step}."),
+        )
+    })?;
+    if record.step != step {
+        // Another step's check saved it; this statement ran no tests.
+        return Ok(None);
+    }
+    if let Some(problem) = record.shape_problem() {
+        return Err(PackError::new(
+            format!("{UNPROVEN_FILE} is not a valid record: {problem}."),
+            format!("Call done to rerun {step}."),
+        ));
+    }
+    if record.tree != tree {
+        return Err(PackError::new(
+            format!("{UNPROVEN_FILE} names another tree than the one {step} checked."),
+            format!("Call done to rerun {step}."),
+        ));
+    }
+    Ok(Some(bytes))
+}
+
 fn build_checked<'a>(
     ctx: &Ctx<'a>,
     step: &str,
@@ -1894,8 +2013,17 @@ fn build_checked<'a>(
     let packs = manifest::builtin()?;
     let chosen = crate::config::test_results(ctx.top, packs)?;
     let needed = crate::test_results::needed(packs, &chosen, frozen.files());
+    // A frozen test of a pack with runner forms needs the results of the runner itself.
+    let mut runner = crate::test_runner::plan(
+        ctx.top,
+        &changes::base(ctx.run_dir)?,
+        packs,
+        &chosen,
+        frozen.files(),
+        &selected.runs(),
+    );
     // The results folder lives until the results are read.
-    let folder = if needed.is_empty() {
+    let folder = if needed.is_empty() && runner.asks.iter().all(Option::is_none) {
         None
     } else {
         Some(crate::test_results::Folder::create()?)
@@ -1914,15 +2042,28 @@ fn build_checked<'a>(
                 command: command.into(),
                 source: CheckSource::Test {
                     results: folder.as_ref().map(|folder| folder.file(&id)),
+                    ask: runner.asks[index].clone(),
                 },
                 id,
             }
         })
         .collect();
+    // The results file of a runner that the core asked holds the format of the runner.
     let results: Vec<PathBuf> = checks
         .iter()
         .filter_map(|check| match &check.source {
-            CheckSource::Test { results } => results.clone(),
+            CheckSource::Test { results, ask: None } => results.clone(),
+            _ => None,
+        })
+        .collect();
+    // For each test command: the command, its results file and how the core asked it.
+    let asked: Vec<Option<(String, PathBuf, crate::test_runner::Ask)>> = checks
+        .iter()
+        .map(|check| match &check.source {
+            CheckSource::Test {
+                results: Some(results),
+                ask: Some(ask),
+            } => Some((check.command.clone(), results.clone(), ask.clone())),
             _ => None,
         })
         .collect();
@@ -1997,6 +2138,7 @@ fn build_checked<'a>(
         };
         if result.is_ok() {
             crate::test_results::prove(ctx.top, &needed, &results)?;
+            prove_runner(ctx.top, frozen.frozen(), &runner.required, &asked)?;
             let runs = test_runs(ctx, &selected, &reruns.flaky);
             let base = changes::base(ctx.run_dir)?;
             crate::test_proof::cargo_lines(ctx.top, &base, frozen.files(), &runs)?;
@@ -2017,6 +2159,7 @@ fn build_checked<'a>(
         }
         result?;
         save_flaky(ctx, step, reruns.flaky)?;
+        save_unproven(ctx, step, std::mem::take(&mut runner.unproven))?;
         crate::static_overlap::save(ctx.top, ctx.run_dir, &before, &passed);
         // Only the fresh post-command read may feed the following static checks.
         Ok((before, after))
@@ -2029,6 +2172,58 @@ fn build_checked<'a>(
         Err(error)
     }
 }
+/// Prove the `required` frozen test files from the results of the runners that the core
+/// asked (contract §11.1, "Runner results at `build`"). `asked` holds one entry for each
+/// test command, in run order.
+fn prove_runner(
+    top: &Path,
+    record: &crate::freeze::Frozen,
+    required: &[crate::test_runner::Required],
+    asked: &[Option<(String, PathBuf, crate::test_runner::Ask)>],
+) -> Result<(), PackError> {
+    // The place of each asked command among the asked commands.
+    let mut places = Vec::new();
+    let mut shown = Vec::new();
+    for entry in asked {
+        places.push(entry.as_ref().map(|_| shown.len()));
+        if let Some((_, _, ask)) = entry {
+            shown.push(ask.shown());
+        }
+    }
+    let runs: Vec<crate::test_results::RunnerResults<'_>> = asked
+        .iter()
+        .flatten()
+        .zip(&shown)
+        .map(
+            |((command, file, ask), args)| crate::test_results::RunnerResults {
+                command,
+                file,
+                format: &ask.format,
+                args,
+            },
+        )
+        .collect();
+    let frozen: Vec<crate::test_results::FrozenTest> = required
+        .iter()
+        .map(|file| crate::test_results::FrozenTest {
+            path: file.path.clone(),
+            runs: file
+                .runs
+                .iter()
+                .filter_map(|index| places.get(*index).copied().flatten())
+                .collect(),
+            // Only the frozen bytes count. The change cannot add a marker to them.
+            skip_marker: crate::test_runner::holds_skip_marker(
+                record,
+                top,
+                &file.path,
+                &file.skip_markers,
+            ),
+        })
+        .collect();
+    crate::test_results::prove_runner(top, &frozen, &runs)
+}
+
 /// The test commands that the build check ran, each with the full logs of its runs, for
 /// the result-line proof.
 fn test_runs(
@@ -2567,6 +2762,7 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
         }
     }
     clear_flaky(ctx.run_dir)?;
+    clear_unproven(ctx.run_dir)?;
     crate::static_overlap::clear_reused(ctx.run_dir)?;
     let record_path = ctx.run_dir.join("static-checks.json");
     match std::fs::remove_file(&record_path) {

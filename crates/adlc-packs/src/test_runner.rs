@@ -1,0 +1,309 @@
+//! Runner results at `build` (contract §11.1, "Runner results at `build`").
+//!
+//! A pack can name test runner commands that report each test file themselves. When a
+//! `build` test command has such a form, the core appends the reporter arguments of the
+//! pack and reads the results file that the runner writes. This module finds the form of a
+//! command and decides which frozen test files each command must prove.
+use crate::{
+    freeze::FrozenFile,
+    manifest::{Pack, RunnerForm},
+    mutation::related::{literal, match_prefix, matches_words},
+    static_commands, test_proof,
+};
+use adlc_ticket::program::{Word, words};
+use std::{collections::BTreeMap, path::Path};
+
+/// The placeholder for the results file in the arguments of a runner form.
+const RESULTS: &str = "{results}";
+
+/// How the core asks one test command for runner results.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Ask {
+    /// The words between the command and the runner arguments. `--` for an npm script.
+    pub separator: Vec<String>,
+    /// The arguments of the form. One of them holds [`RESULTS`].
+    pub args: Vec<String>,
+    /// The format of the results file.
+    pub format: String,
+    /// The frozen test files that the runner must report.
+    pub files: Vec<String>,
+    /// The markers with which a test file leaves its own tests out: the focus and skip
+    /// markers of the pack, then the skip markers of the form.
+    pub skip_markers: Vec<String>,
+}
+
+impl Ask {
+    /// The arguments that follow the configured command, with `results` as the results file.
+    pub(crate) fn args(&self, results: &Path) -> Vec<String> {
+        let results = results.to_string_lossy();
+        self.separator
+            .iter()
+            .cloned()
+            .chain(self.args.iter().map(|arg| arg.replace(RESULTS, &results)))
+            .collect()
+    }
+
+    /// `command` and then the arguments, as one command text. Each argument is a literal
+    /// word. `None` when an argument cannot be written as one.
+    pub(crate) fn command(&self, command: &str, results: &Path) -> Option<String> {
+        let mut text = command.trim_end().to_string();
+        for arg in self.args(results) {
+            text.push(' ');
+            text.push_str(&literal(&arg)?);
+        }
+        Some(text)
+    }
+
+    /// The arguments as the refusal shows them, with the placeholder for the file.
+    pub(crate) fn shown(&self) -> String {
+        self.args.join(" ")
+    }
+}
+
+/// Whether a word of a command sets an option that the form sets itself. `--name`,
+/// `--name=value` and `--name.key=value` set the option `--name`.
+pub(crate) fn refused(form: &RunnerForm, word: &str) -> bool {
+    word == "--"
+        || form.refuse_args.iter().any(|option| {
+            word.strip_prefix(option.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['=', '.']))
+        })
+}
+
+/// The form of the words `args` when they are a plain runner command of `pack`: nothing or
+/// one of the pack's prefixes, then the words of a form, then arguments that set none of
+/// the options of the form. Without `prefixes`, the runner must be the first word.
+pub(crate) fn plain<'a>(pack: &'a Pack, args: &[Word], prefixes: bool) -> Option<&'a RunnerForm> {
+    let runners = &pack.test.runners;
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(
+            runners
+                .prefixes
+                .iter()
+                .filter(|prefix| {
+                    prefixes
+                        && args
+                            .get(..prefix.len())
+                            .is_some_and(|words| match_prefix(words, prefix).is_some())
+                })
+                .map(Vec::len),
+        )
+        .collect();
+    runners.forms.iter().find(|form| {
+        starts.iter().any(|start| {
+            let end = start + form.words.len();
+            args.get(*start..end)
+                .is_some_and(|words| matches_words(words, &form.words))
+                && args[end..].iter().all(|word| !refused(form, &word.text))
+        })
+    })
+}
+
+/// The words of `command` after its variable assignments.
+pub(crate) fn program_words(command: &str) -> Option<Vec<Word>> {
+    let mut all = words(command).ok()?;
+    let program = all.iter().position(|word| !word.assignment_ok)?;
+    Some(all.split_off(program))
+}
+
+/// Whether the text of a package script is plain words. The package manager gives the text
+/// to a shell, so any other character can change what the appended arguments mean.
+pub(crate) fn plain_script(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(c, ' ' | '-' | '_' | '.' | '/' | '=' | ':' | '@' | ',' | '+')
+        })
+}
+
+/// How the core asks `command` for the runner results of `pack`, or `None` when the
+/// command has no form that the core knows.
+///
+/// - A command that runs the runner itself asks with the arguments of the form.
+/// - A command that runs a package script asks through the package manager, when the text of
+///   the script at the run base is a plain runner command and the working tree holds the
+///   same text.
+pub(crate) fn ask(top: &Path, base: &str, pack: &Pack, command: &str) -> Option<Ask> {
+    if pack.test.runners.forms.is_empty() {
+        return None;
+    }
+    let found = |form: &RunnerForm, separator: &[&str]| Ask {
+        separator: separator.iter().map(|word| (*word).to_string()).collect(),
+        args: form.args.clone(),
+        format: form.results.clone(),
+        files: form.files.clone(),
+        skip_markers: pack
+            .test_focus_skip_markers
+            .iter()
+            .chain(&form.skip_markers)
+            .cloned()
+            .collect(),
+    };
+    let args = program_words(command)?;
+    let Some(script) = test_proof::script_of(command) else {
+        return plain(pack, &args, true).map(|form| found(form, &[]));
+    };
+    let texts = static_commands::script_texts(top, base, &script.file, &script.name)?;
+    match (&texts.base, &texts.working) {
+        // `pnpm vitest run` runs the program `vitest` when the package has no script of
+        // that name. The runner must follow the manager with no option between them.
+        (None, None)
+            if script.bare
+                && !script.folder_option
+                && args.get(1).is_some_and(|word| word.text == script.name) =>
+        {
+            plain(pack, &args[1..], false).map(|form| found(form, &[]))
+        }
+        (Some(before), Some(after)) if texts.in_base && before == after => {
+            let separator = script.pass_through()?;
+            if !plain_script(before) {
+                return None;
+            }
+            let script = program_words(before)?;
+            plain(pack, &script, true).map(|form| found(form, separator))
+        }
+        _ => None,
+    }
+}
+
+/// One frozen test file that a runner command must report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Required {
+    pub path: String,
+    /// The indexes of the test commands that cover the file and that the core asks.
+    pub runs: Vec<usize>,
+    /// The markers with which the file can leave its own tests out.
+    pub skip_markers: Vec<String>,
+}
+
+/// Whether the frozen test file `path` itself holds one of `markers`, so that it leaves
+/// some of its own tests out. The core reads the file only when its bytes are the frozen
+/// bytes. A file that changed since the freeze, or that the core cannot read, holds none.
+///
+/// The match is the match of the `test-first` focus and skip check
+/// ([`adlc_paths::focus_markers`]).
+pub(crate) fn holds_skip_marker(
+    frozen: &crate::freeze::Frozen,
+    top: &Path,
+    path: &str,
+    markers: &[String],
+) -> bool {
+    frozen.read_matching(top, path).is_some_and(|bytes| {
+        adlc_paths::focus_markers::find(&String::from_utf8_lossy(&bytes), markers).is_some()
+    })
+}
+
+/// The frozen test files that no test command proves, and the commands that cover them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Unproven {
+    pub files: Vec<String>,
+    pub commands: Vec<String>,
+}
+
+/// What `build` asks of its test commands, and what it cannot prove.
+#[derive(Debug, Default)]
+pub(crate) struct Plan {
+    /// For each test command, in run order: how the core asks it for runner results.
+    pub asks: Vec<Option<Ask>>,
+    pub required: Vec<Required>,
+    pub unproven: Unproven,
+}
+
+/// Decide which frozen test files the runner results must prove.
+///
+/// A frozen test file counts when a pack whose `testFiles` match it names runner forms, and
+/// no such pack names a result format in `chosen` or in its manifest. `runs` are the selected
+/// test commands, each with the paths of its scopes, or `None` for `test.command`.
+///
+/// - A command covers the file when it is `test.command` or its scope paths match the file.
+/// - The core asks a covering command when it has a form of the pack and the form's `files`
+///   match the file. The file is then required.
+/// - A file with covering commands and none that the core asks is unproven.
+pub(crate) fn plan(
+    top: &Path,
+    base: &str,
+    packs: &[Pack],
+    chosen: &BTreeMap<String, String>,
+    frozen: &[FrozenFile],
+    runs: &[(&str, Option<Vec<&str>>)],
+) -> Plan {
+    let mut plan = Plan {
+        asks: vec![None; runs.len()],
+        ..Plan::default()
+    };
+    // The form of each command, per pack, found once.
+    let mut known: BTreeMap<(usize, usize), Option<Ask>> = BTreeMap::new();
+    for file in frozen.iter().filter(|file| file.sha256 != "deleted") {
+        let own: Vec<(usize, &Pack)> = packs
+            .iter()
+            .enumerate()
+            .filter(|(_, pack)| pack.is_test(&file.path))
+            .collect();
+        if own
+            .iter()
+            .any(|(_, pack)| chosen.contains_key(&pack.id) || pack.test.results.is_some())
+        {
+            continue;
+        }
+        let Some((at, pack)) = own
+            .into_iter()
+            .find(|(_, pack)| !pack.test.runners.forms.is_empty())
+        else {
+            continue;
+        };
+        let covering: Vec<usize> = runs
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, scope))| {
+                scope.as_ref().is_none_or(|scope| {
+                    scope
+                        .iter()
+                        .any(|pattern| adlc_paths::glob::matches(pattern, &file.path))
+                })
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if covering.is_empty() {
+            continue;
+        }
+        let mut asked = Vec::new();
+        for index in &covering {
+            let ask = known
+                .entry((at, *index))
+                .or_insert_with(|| ask(top, base, pack, runs[*index].0));
+            if let Some(ask) = ask
+                && adlc_paths::glob::any_match(&ask.files, &file.path)
+            {
+                plan.asks[*index].get_or_insert_with(|| ask.clone());
+                asked.push(*index);
+            }
+        }
+        if asked.is_empty() {
+            plan.unproven.files.push(file.path.clone());
+            for index in covering {
+                let command = runs[index].0.to_string();
+                if !plan.unproven.commands.contains(&command) {
+                    plan.unproven.commands.push(command);
+                }
+            }
+        } else {
+            // Each asking command has a form of the same pack. Their markers count together.
+            let mut skip_markers: Vec<String> = Vec::new();
+            for index in &asked {
+                for marker in plan.asks[*index].iter().flat_map(|ask| &ask.skip_markers) {
+                    if !skip_markers.contains(marker) {
+                        skip_markers.push(marker.clone());
+                    }
+                }
+            }
+            plan.required.push(Required {
+                path: file.path.clone(),
+                runs: asked,
+                skip_markers,
+            });
+        }
+    }
+    plan.unproven.files.sort();
+    plan.unproven.files.dedup();
+    plan
+}

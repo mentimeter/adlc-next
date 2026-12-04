@@ -1793,6 +1793,64 @@ fn tests_reviewer_packet_omits_mutation_tests_without_a_mutation_pass() {
     assert!(!instructions.contains("mutationTests"), "{instructions}");
     assert!(data.get("flakyTests").is_none(), "{data}");
     assert!(!instructions.contains("flakyTests"), "{instructions}");
+    assert!(data.get("unprovenTests").is_none(), "{data}");
+    assert!(!instructions.contains("unprovenTests"), "{instructions}");
+}
+
+#[test]
+fn tests_reviewer_packet_names_frozen_tests_not_proven_at_build() {
+    use adlc_evidence::*;
+    let mut repo = Repo::default();
+    commit(&repo, "tests/base.rs", "base test\n");
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    commit(&repo, "src/a.rs", "built\n");
+    let tree = subject(&repo.top, "HEAD", None).unwrap().git_tree;
+    let record = UnprovenTests {
+        schema: UNPROVEN_SCHEMA.into(),
+        step: "build".into(),
+        tree,
+        files: (100..160).map(|n| format!("src/t{n}.test.ts")).collect(),
+        commands: vec!["node scripts/test.mjs".into()],
+    };
+    let mut entry = put_evidence(
+        &repo.top,
+        RUN,
+        EvidenceKind::TestOutput,
+        &serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    entry.name = UNPROVEN_EVIDENCE.into();
+    // Two builds of the same tests record the same entry. The packet names it once.
+    pass_statement_with(&repo, "build", vec![entry.clone()]);
+    pass_statement_with(&repo, "build", vec![entry]);
+    let config = ModelsConfig::builtin();
+    assert_eq!(
+        step::advance(&context(&repo, &config)).unwrap(),
+        Action::Continue
+    );
+    let rule = "Each entry in `unprovenTests` names frozen test files in `files` that the core did not prove to run";
+    for id in ["correctness", "tests"] {
+        let packet =
+            std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
+        let (instructions, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+        let data: serde_json::Value = serde_json::from_str(data).unwrap();
+        if id == "tests" {
+            let entries = data["unprovenTests"].as_array().unwrap();
+            assert_eq!(entries.len(), 1, "{data}");
+            let unproven = &entries[0];
+            assert_eq!(unproven["step"], "build");
+            assert_eq!(unproven["commands"], json!(["node scripts/test.mjs"]));
+            let files = unproven["files"].as_array().unwrap();
+            assert_eq!(files.len(), 50, "{unproven}");
+            assert_eq!(files[0], "src/t100.test.ts");
+            assert_eq!(unproven["more"], 10);
+            assert!(instructions.contains(rule), "{instructions}");
+            assert!(instructions.contains("runner config"), "{instructions}");
+        } else {
+            assert!(data.get("unprovenTests").is_none(), "{data}");
+            assert!(!instructions.contains("unprovenTests"), "{instructions}");
+        }
+    }
 }
 
 #[test]

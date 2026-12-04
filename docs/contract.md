@@ -3444,12 +3444,31 @@ statement records (see "`build`: a failed test command"). The list is in chain o
 The check is `tests_reviewer_packet_names_a_flaky_pass_at_build` in
 [`harness.rs`](../crates/adlc-review/tests/harness.rs).
 
+#### `tests` reviewer: `unprovenTests`
+
+The `tests` reviewer's packet lists in `unprovenTests` the frozen test files that a passing `build` or `static-checks`
+statement records as not proven to run (§11.1, "Frozen tests that the core did not prove"). The list is in chain order.
+An entry that equals the entry before it appears one time. The list keeps the last 5 entries.
+
+- Each entry has `step`, `files`, `more` and `commands`. `files` holds at most 50 paths, and `more` is the count of the
+  paths that it leaves out. The core scrubs each field like other packet text.
+- The reviewer checks in the diff that the change still runs each file. It looks at the runner config, a test name
+  filter, the setup files, the files that load the tests and the scripts behind the commands. It flags a change that
+  can leave such a test out, and cites the changed path.
+- The field is absent when no statement has such a record, or when the core cannot read the chain or the evidence.
+
+The check is `tests_reviewer_packet_names_frozen_tests_not_proven_at_build` in
+[`harness.rs`](../crates/adlc-review/tests/harness.rs).
+
 #### `tests` reviewer: evidence and packet hashes
 
 When `testNeighbors`, `changedTests`, `flakyTests` or `mutationExplanations` is present, the round records a second
 `review-packet` evidence entry for the `tests` reviewer's packet. That entry is marked `"reviewer": "tests"`. Other
 reviewers' packets and their recorded packet hash never carry `testNeighbors`, `changedTests`, `testMoveCandidates`,
 `mutationTests`, `mutationExplanations` or `flakyTests`.
+
+`unprovenTests` follows the same two rules. The round records the second entry when it is present, and no other
+reviewer's packet carries it.
 
 #### `tests` reviewer: `## Outside states`
 
@@ -14447,6 +14466,8 @@ steps:
    - Each passing `test-first` after the first one carries valid `refreeze` evidence (see below).
    - Each `flaky-test` evidence entry matches its passing `build` or `static-checks` statement (see "Flaky passes"
      below).
+   - Each `unproven-tests` evidence entry matches its passing `build` or `static-checks` statement (see "Frozen tests
+     not proven" below).
    - The latest plan approval binds the Appendix checks in the head `spec.md` (see "Approved checks" below).
    - The head `spec.md` holds no hidden character above the `---` line (§4, "Hidden characters above the line").
    - The latest plan approval records each `trust-root-change`, `sensitive-code` and `gate-policy-change` signal of
@@ -14500,6 +14521,17 @@ The gate reads the `flaky-test` evidence of each passing `build` and `static-che
 present in the evidence ref, match its digest, have a valid shape, and name the statement's step and tree. Otherwise
 the gate reports a finding. The checks are `gate_comment_names_a_flaky_pass_at_build` and
 `flaky_evidence_must_match_its_statement` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+
+#### Frozen tests not proven
+
+Frozen tests that `build` did not prove to run (§11.1, "Frozen tests that the core did not prove") do not fail the
+gate. The status comment names them in one line for each record: the step, the test commands and at most 10 of the
+files, with the count of the others. The line says that only the exit code shows that their tests ran.
+
+The gate reads the `unproven-tests` evidence of each passing `build` and `static-checks` statement. Each entry must be
+present in the evidence ref, match its digest, have a valid shape, and name the statement's step and tree. Otherwise
+the gate reports a finding. The checks are `gate_comment_names_frozen_tests_not_proven_at_build` and
+`unproven_tests_evidence_must_match_its_statement` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
 
 #### Eval chains
 
@@ -15173,7 +15205,7 @@ The manifest:
   "files": ["**/*.ts", "**/*.tsx"],
   "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.js", "**/*.spec.js", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs", "**/__tests__/**"],
   "testFocusSkipMarkers": [".only", ".skip", ".fixme", ".skipIf", ".runIf", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
-  "test": { "command": null, "results": null },
+  "test": { "command": null, "results": null, "runners": { "prefixes": […], "forms": […] } },
   "staticChecks": [
     { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit", "scripts": ["typecheck:affected"], "besideTests": true },
     { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
@@ -15192,6 +15224,8 @@ The manifest:
 - `test.command` is `null` in the shipped pack. The repository sets it.
 - `test.results` names the per-test result format: `junit`, `tap`, `libtest-json` or `null`. The core reads all
   three formats.
+- `test.runners` is optional. It names the test runner commands that the core can ask for results itself. See
+  [runner results at `build`](#runner-results-at-build).
 - `testFiles` also names JavaScript tests, so they count for `test-first`. The pack's `files` stay TypeScript. A
   JavaScript-only project therefore runs no TypeScript checks at `static-checks`.
 - `testFocusSkipMarkers` is an optional list of nonempty literal strings. It is empty by default. The core checks
@@ -15242,12 +15276,18 @@ The shipped Rust and TypeScript packs name no format, so they set `test.results`
 - Stable `cargo test` writes no per-test results file. Its JSON output needs an unstable flag and does not name the
   source file of a test.
 - A TypeScript test command can write JUnit XML, but each repository chooses its runner and reporter. A shipped format
-  would refuse every repository whose command does not write that file.
+  would refuse every repository whose command does not write that file. So the TypeScript pack names runner forms
+  instead. The core asks a vitest or jest command for results itself
+  ([runner results at `build`](#runner-results-at-build)).
 
 With no format, `build` proves the frozen tests from the test command's exit code and from the checks of [frozen tests
 without a results file](#frozen-tests-without-a-results-file). Beyond those checks, a filter or a skip in the command
 can leave a frozen test out without a refusal. The `test-first` focus and skip markers still catch markers that a change
 adds to an existing test file.
+
+One of those checks reads the results of a known test runner. When no test command has a form that the core knows, the
+exit code decides, and the run records the frozen tests that the core did not prove
+([frozen tests that the core did not prove](#frozen-tests-that-the-core-did-not-prove)).
 
 A repository opts in, per pack, with `test.results` in `.adlc/config.json`:
 
@@ -15304,11 +15344,235 @@ A TypeScript command can use the vitest or jest JUnit reporter with that file as
 `cargo nextest run` and copy its JUnit output to that file. Nextest names the test binary, not the file. So the command
 adds a `file` attribute to each `testsuite`, with the path of the test file from the repository top.
 
+#### Runner results at `build`
+
+Some test runners can write a results file that names each test file. For a pack that names such runners, the core
+asks the runner for that file itself. The repository changes no command and no config. So `build` can prove a frozen
+test of that pack when the pack names no result format.
+
+A pack names its runners in `test.runners` of the manifest. The shipped TypeScript pack names vitest and jest:
+
+```json
+"runners": {
+  "prefixes": [["npx"], ["pnpm", "exec"], ["yarn", "exec", "--"], …],
+  "forms": [
+    {
+      "words": ["vitest", "run"],
+      "args": ["--reporter=default", "--reporter=json", "--outputFile={results}"],
+      "refuseArgs": ["--reporter", "--outputFile"],
+      "skipMarkers": [".todo"],
+      "results": "jest-json",
+      "files": ["**/*.test.ts", "**/*.spec.ts", …]
+    },
+    {
+      "words": ["jest"],
+      "args": ["--json", "--outputFile={results}"],
+      "refuseArgs": ["--json", "--outputFile"],
+      "skipMarkers": [".todo"],
+      "results": "jest-json",
+      "files": ["**/*.test.ts", "**/*.spec.ts", …]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `prefixes` | The words that can stand before the runner. `{dir}` stands for one folder word. |
+| `words` | The program name of the runner and the words right after it. |
+| `args` | The options that the core appends. `{results}` is the path of the results file. It appears one time. |
+| `refuseArgs` | Option names that the command must not set itself. |
+| `skipMarkers` | Literal markers, besides `testFocusSkipMarkers`, with which a test file leaves its own tests out. |
+| `results` | The format of the results file. The core reads `jest-json`. |
+| `files` | The frozen test files that the runner must report. |
+
+The core holds no runner name. The prefixes of the TypeScript pack are `node`, `npx`, `npx --no-install`, `bunx`,
+`npm exec --`, `pnpm exec`, `pnpm --dir <dir> exec`, `pnpm -C <dir> exec` and `yarn exec --`. Each pnpm prefix also
+counts with `--` after `exec`. `yarn exec` without `--` is no prefix, because yarn then reads the appended options
+itself.
+
+**Which frozen tests.** A frozen test file needs runner results when all of these hold:
+
+- A pack whose `testFiles` match the file names runner forms. A deleted frozen test needs none.
+- No such pack has a result format, from its manifest or from `test.results` in `.adlc/config.json`. With a format, only
+  the rule of [per-test results at `build`](#per-test-results-at-build) applies to the file.
+- A selected test command covers the file. `test.command` covers every file. A scope command covers the files that its
+  `paths` match.
+- That command has a known form, and the `files` of the form match the file. The `files` of the TypeScript pack are the
+  `.test.` and `.spec.` names of its `testFiles`. A file that only `**/__tests__/**` matches can be a helper, so it
+  needs none.
+
+**Known forms.** The core knows two forms of a test command:
+
+- **The runner command.** After its variable assignments, the command is nothing or one prefix, then the `words` of a
+  form, then any other arguments. The program name counts without its folder and without `.cmd` or `.exe`. So
+  `vitest run`, `npx vitest run --coverage` and `CI=1 ./node_modules/.bin/jest --ci` are known.
+- **A package script.** The command runs one package script and has no word after the script name
+  ([frozen tests without a results file](#frozen-tests-without-a-results-file) names these commands). The
+  `package.json` is a file at the run base. The text of the script is the same at the run base and in the working tree,
+  and that text is a runner command. The text has only ASCII letters, digits, spaces and `-`, `_`, `.`, `/`, `=`, `:`,
+  `@`, `,` and `+`. So no shell syntax can change what the appended options mean.
+
+A command is not known when an argument after the `words` is `--`, or sets an option of `refuseArgs`. An argument sets
+an option when it is the option name, or the name with `=` and a value, or the name with `.` and a key. So
+`vitest run --reporter=junit`, `vitest run --outputFile.junit=out.xml` and `jest --json` are not known. The words after
+`--` are no options for the runner.
+
+pnpm and yarn run a program when no script has its name. So `pnpm vitest run` and `yarn jest` are runner commands when
+the `package.json` holds no script of that name, at the run base and in the working tree. The runner follows the
+manager with no option between them.
+
+**What the core appends.** The core appends the `args` of the form to the command. Each is one literal word.
+
+| Command | What the core runs |
+| --- | --- |
+| A runner command | `<command> <args>` |
+| An npm script | `<command> -- <args>` |
+| A pnpm, yarn or bun script | `<command> <args>` |
+
+- bun does not run a script after a folder option, such as `--cwd`. Such a bun command is not known.
+- `{results}` is `<id>.results` in the fresh results folder of
+  [per-test results at `build`](#per-test-results-at-build). The folder is outside the working tree. On Unix, only the
+  user that runs the core can open it. The core removes it after `build`.
+- The core refuses when the file exists before the command runs. Otherwise it writes `<id>.start` beside that path,
+  and then it starts the command. The time of `<id>.start` is the start of the command.
+- The statement and the refusals of this proof name the command as the repository configures it.
+- In vitest and jest, the options on the command line win over the runner config. So a `reporters`, `json` or
+  `outputFile` setting in the runner config does not move the results file. The vitest form gives `--outputFile` one
+  plain path, because only a plain path also replaces an `outputFile` that the config sets as one path.
+- The core asks only a command that covers a frozen test that needs runner results. Each other command runs as
+  configured.
+
+**The results file.** After the test commands pass, the core reads the results file of each command that it asked.
+`build` refuses `not-ready`, and the refusal counts as a try, when one of these holds for a results file:
+
+- The file is missing. The runner wrote its results to another place, or it ran no test file.
+- The path is a symlink or not a regular file, or the core cannot read it.
+- The time of the file is before the time of `<id>.start`, or the core cannot read one of the two times.
+- The text is not the JSON below.
+- An entry names a test file that is not inside the repository.
+
+The core reads these parts of `jest-json`, the JSON that the vitest `json` reporter and `jest --json` write:
+
+| Part | Meaning |
+| --- | --- |
+| `testResults` | The list of test files |
+| `name` of a test file | The absolute path of the file |
+| `status` `failed` of a test file | The file did not pass |
+| `assertionResults` of a test file | The tests of the file |
+| `status` `passed` of a test | The test passed |
+| `status` `failed` of a test | The test did not pass |
+| Any other `status` of a test, such as `skipped`, `pending`, `todo` or `disabled` | The test was skipped |
+| `fullName` of a test, or else its `title` | The name of the test in a refusal |
+
+A `name` is inside the repository only when it is an absolute path below the repository top, after `\` becomes `/`.
+The top counts as the core holds it and with its symlinks resolved. A path with an empty part, a `.` part or a `..`
+part is not inside. On Windows, the comparison with the top ignores the case of ASCII letters.
+
+**The proof.** For each frozen test file that needs runner results, the core reads the results of the commands that
+cover the file and that it asked. `build` refuses `not-ready`, and the refusal counts as a try, when one of these holds:
+
+- No entry names the file. A runner config that leaves the file out gives no entry. So does an entry file that no longer
+  loads the test.
+- The entries of the file hold no test.
+- The runner reports the file as failed, or one of its tests did not pass.
+- One of its tests was skipped. A test name filter gives such a status, and so does a skip that a setup file adds.
+  One case passes: the frozen file itself holds a skip marker, as the next rule says.
+
+A results file can hold many test files that are not frozen. They change nothing, whatever their status.
+
+The refusal names the command, the file and the test. The next action names what to look at: the runner config (the
+patterns that include or exclude test files, a test name filter, the projects), the setup files and the files that load
+the tests. It also names the arguments that the core adds. It says that only a skip or focus marker in the frozen test
+file itself allows a test that is skipped, pending or todo.
+
+**A frozen file that leaves its own tests out.** A frozen test file can skip a test itself, such as with `it.skip` or
+`it.todo`. The builder cannot change a frozen file, so such a marker is part of the tests that were frozen. So a test
+with the status `skipped`, `pending` or `todo` does not refuse when the frozen file itself holds a marker.
+
+- The markers are the pack's `testFocusSkipMarkers` and the `skipMarkers` of the form. A focus marker counts, because
+  the runner then leaves the other tests of the file out.
+- The TypeScript forms name `.todo` in `skipMarkers`. `testFocusSkipMarkers` does not hold it, because the check of
+  text appended to an existing test file uses that list and allows a `todo` test.
+- The match is the match of that check ("Test files and results"). It reads the text of the file, so a marker in a
+  comment or in a string counts too.
+- The core reads the file only when its bytes have the frozen digest. A file with other bytes holds no marker. The
+  frozen check refuses such a file before the core reads the results, so the change of a run cannot add a marker.
+- The rule is for the whole file. It does not name the tests that a marker covers.
+- Each other rule stays. The file needs its entry, and the entry needs a test. A failed test refuses. Another status,
+  such as `disabled`, refuses. In a frozen file without a marker, each test that did not run refuses.
+
+**Why the results are from this run.** These facts bind a results file to one run of one command:
+
+- For each `build` check, the core makes a fresh folder and chooses the file name.
+- The file did not exist when the command started, and its time is not before the start of the command.
+- Each command has one results file, and each entry names a file inside this repository.
+
+So a results file of an earlier run or of another repository is refused.
+
+**Reruns and other steps.**
+
+- A failed runner command fails as every failed test command (§6, "`build`: a failed test command"). The core reads no
+  results then. The TypeScript pack selects no failed tests, so its commands get no rerun.
+- A rerun of only the failed tests gets no reporter arguments. It covers no frozen test, so the results of the first
+  run still prove the frozen tests. When the whole command runs once more, the core removes the results file, asks the
+  command again and reads the results of that run.
+- The same build checks that `static-checks` runs on a moved tree ask the runner too.
+- `test-first`, `base-proof`, mutation, the quick test rerun before re-review and the done-when checks never ask. They
+  run the command as configured.
+
+**Limits.** The runner results do not prove these:
+
+- **Another command form.** A wrapper, a script with shell syntax, a script that runs another script, a task runner and
+  each other test runner have no known form. Such a command keeps the exit code, and the run records that
+  ([frozen tests that the core did not prove](#frozen-tests-that-the-core-did-not-prove)).
+- **A program that writes the file.** The path of the results file is in the arguments of the command. A program that
+  the command starts, such as a test or a config file of the change, can read the path and write or replace the file.
+  The core cannot tell that file from the file of the runner.
+- **The runner.** The core trusts what the runner reports. A plugin, a config hook or a changed runner can report a test
+  that did not run.
+- **What a test checks.** A test with the status `passed` ran. The results do not show which assertions ran.
+- **Versions.** The arguments and the JSON hold for vitest 1.6, 2.1 and 3.2 and for jest 27.5, 29.7 and 30.5 on Linux.
+  The arguments reach a script through npm 10, pnpm 10, yarn 1.22 and bun 1.4. Another version can read the arguments in
+  another way. Then the runner writes no file or fails, so `build` refuses. Yarn 2 and later, pnpm before 10, and
+  Windows are not checked.
+- **A frozen file with a marker.** In a frozen test file that holds a skip or focus marker, the core cannot tell which
+  of its tests the marker covers. So a filter or a skip from outside the file can leave other tests of that file out,
+  and their status passes. Such a file passes also when none of its tests ran. A marker in a comment or in a string
+  counts as a marker. Review sees the marker in the frozen test file.
+- **A test file of another runner.** `build` refuses a frozen `.test.` or `.spec.` file that the runner of a covering
+  command never runs, such as a test of another test runner. A scope in `test.scopes` gives such files their own
+  command. `test.command` still covers every file when it runs.
+
+A repository whose runner cannot take the arguments has two ways out. It sets `test.command` to a form that the core
+does not know, or it names a result format with `test.results`. `.adlc/config.json` and the script text are frozen, so
+the change of a run cannot do either.
+
+The [runner results vectors](../conformance/vectors/packs/runner-results.jsonl) pin the reader and the proof. The
+pinning tests are `build_proves_a_frozen_test_from_the_results_of_vitest_and_jest`,
+`build_asks_the_runner_through_the_package_script`,
+`build_asks_a_runner_that_follows_a_package_manager_with_no_script_of_its_name`,
+`build_refuses_when_the_runner_config_leaves_the_frozen_test_file_out`,
+`build_refuses_when_no_entry_file_loads_the_frozen_test`,
+`build_refuses_a_frozen_test_that_the_runner_reports_as_skipped`,
+`build_allows_a_not_run_test_in_a_frozen_file_that_holds_a_skip_marker`,
+`build_refuses_what_a_skip_marker_in_the_frozen_file_does_not_allow`,
+`a_skip_marker_that_the_change_adds_to_a_frozen_file_allows_nothing`,
+`build_keeps_its_reporter_arguments_when_the_runner_config_sets_a_reporter`,
+`build_refuses_a_missing_results_file_of_the_runner`, `build_refuses_a_results_file_older_than_the_command`,
+`build_refuses_runner_results_that_name_a_file_outside_the_repository`,
+`build_refuses_runner_results_that_the_core_cannot_read`, `a_failed_runner_command_fails_as_before` and
+`only_the_scope_command_that_covers_the_frozen_test_is_asked` in
+[`runner_proof_step.rs`](../crates/adlc-packs/tests/support/runner_proof_step.rs). The unit tests are in
+[`test_runner_unit.rs`](../crates/adlc-packs/tests/support/test_runner_unit.rs) and
+[`test_results.rs`](../crates/adlc-packs/src/test_results.rs).
+
 #### Frozen tests without a results file
 
 A pack without a result format proves the frozen tests from the exit code of the test command. The code change of
-`build` can then stop a frozen test from running, and the command still passes. So `build` also checks two facts that it
-can read. Each check only refuses. It never makes a step pass.
+`build` can then stop a frozen test from running, and the command still passes. So `build` also checks facts that it
+can read: the two below, and the results of a known test runner
+([runner results at `build`](#runner-results-at-build)). Each check only refuses. It never makes a step pass.
 
 **The script behind the test command.** A test command can run a package script, such as `npm test`. That script must
 stay as it is at the run base. The rule is the rule of a static check's script ([package scripts](#package-scripts)):
@@ -15426,7 +15690,11 @@ cannot prove these:
 - **A new crate.** For a crate that is new in the run, the working tree decides whether its files need lines. The run
   wrote all of it.
 - **The runner config.** The core does not read a runner config, such as a vitest or jest config file or the `jest` and
-  `vitest` keys of `package.json`. An `exclude` there can leave a frozen test out.
+  `vitest` keys of `package.json`. An `exclude` there can leave a frozen test out. `build` refuses that only when the
+  test command has a known runner form, because then the results of the runner name each test file that ran.
+- **Another command form.** For a frozen test of a pack with runner forms, a test command with no known form keeps the
+  exit code only. The run records these test files
+  ([frozen tests that the core did not prove](#frozen-tests-that-the-core-did-not-prove)).
 - **The output.** The result lines come from the command's own output, and a program that the command runs can print
   them. A test with the same libtest name in another target counts as the frozen test.
 - **Settings outside the run.** When the run base, the environment or a config file outside the repository sets quiet
@@ -15463,6 +15731,46 @@ The pinning tests are `build_refuses_a_changed_script_behind_the_test_command`,
 [`test_proof_step.rs`](../crates/adlc-packs/tests/support/test_proof_step.rs). The unit tests are in
 [`test_proof.rs`](../crates/adlc-packs/src/test_proof.rs). `each_stream_reaches_the_log_and_the_tail_in_whole_lines` in
 [`command.rs`](../crates/adlc-packs/tests/command.rs) pins the whole lines.
+
+#### Frozen tests that the core did not prove
+
+A test command with no known runner form keeps the exit code for the frozen tests of a pack with runner forms. Such a
+pass is recorded, not hidden.
+
+A frozen test file is **unproven** when all of these hold:
+
+- A pack whose `testFiles` match the file names runner forms, and no such pack has a result format. A deleted frozen
+  test is never unproven.
+- At least one selected test command covers the file.
+- The core asked none of these commands for runner results that must name the file
+  ([runner results at `build`](#runner-results-at-build)).
+
+So a file under `__tests__` with no `.test.` or `.spec.` name is unproven, also beside a known runner command.
+
+When `build` passes with unproven files:
+
+- The core saves the record in `unproven-tests.json` in the run folder. A new `build` or `static-checks` check removes
+  the old record first.
+- The statement of the step that ran the tests carries one `unproven-tests` evidence entry with schema
+  `adlc.unproven-tests/1`. It holds `step`, `tree`, `files` and `commands`: the step, the checked tree, the unproven
+  files in path order and the test commands that cover them.
+- The `done` reply says in `notice` that the step passed on the exit code of the test command. It names the commands and
+  at most 10 files.
+- The `tests` reviewer's packet names the files in `unprovenTests` (§6, "`tests` reviewer: `unprovenTests`").
+- The gate status comment names them (§10, "Frozen tests not proven").
+
+The record refuses nothing and spends no try. The same build checks that `static-checks` runs on a moved tree put it
+on the `static-checks` statement.
+
+The Rust pack names no runner form. So a Rust frozen test that the result lines of `cargo test` do not cover gets no
+record.
+
+The pinning tests are `build_notes_frozen_tests_that_an_unknown_command_form_does_not_prove`,
+`build_notes_a_frozen_test_behind_a_script_that_is_not_a_plain_runner_command` and
+`a_new_build_removes_the_record_of_unproven_tests` in
+[`runner_proof_step.rs`](../crates/adlc-packs/tests/support/runner_proof_step.rs), and
+`build_statement_records_frozen_tests_that_the_core_did_not_prove` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
 
 #### Inline test modules
 

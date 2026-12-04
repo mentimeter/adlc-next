@@ -926,6 +926,61 @@ fn record_flaky(
     Ok(())
 }
 
+/// Record the frozen test files that this step's tests did not prove to run, so the pass on
+/// the exit code alone is visible (contract §11.1, "Frozen tests that the core did not
+/// prove"). The pack saved the record for the tree that the statement certifies.
+fn record_unproven(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    tree: &str,
+    evidence: &mut Vec<adlc_evidence::EvidenceRef>,
+    notices: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    let Some(bytes) = adlc_packs::steps::statement_unproven(
+        &state::run_dir(&repo.common_dir, &st.run),
+        step,
+        tree,
+    )
+    .map_err(|e| Refusal::new("evidence", e.message, e.next))?
+    else {
+        return Ok(());
+    };
+    evidence.push(structured_evidence(
+        &repo.top,
+        &st.run,
+        adlc_evidence::UNPROVEN_EVIDENCE,
+        &bytes,
+    )?);
+    let record: adlc_evidence::UnprovenTests =
+        serde_json::from_slice(&bytes).expect("checked unproven-tests record");
+    notices.push(unproven_notice(step, &record));
+    Ok(())
+}
+
+/// The most frozen test files that the notice names.
+const UNPROVEN_NOTICE_FILES: usize = 10;
+
+fn unproven_notice(step: &str, record: &adlc_evidence::UnprovenTests) -> String {
+    let quoted = |names: &[String]| {
+        names
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let shown = record.files.len().min(UNPROVEN_NOTICE_FILES);
+    let more = match record.files.len() - shown {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    format!(
+        "Step `{step}` passed on the exit code of the test command. The core did not prove that the frozen tests of {}{more} ran: it has no per-file results from {} for them. The run records this; the `tests` reviewer and the gate comment name it.",
+        quoted(&record.files[..shown]),
+        quoted(&record.commands)
+    )
+}
+
 /// Name the static commands that `static-checks` reused from build's run beside its tests,
 /// with each one's time. The record counts only for the tree it names.
 fn record_reused_static(
@@ -1252,6 +1307,14 @@ pub(crate) fn record(
             &mut evidence,
             &mut notices,
         )?;
+        record_unproven(
+            repo,
+            st,
+            step,
+            &digest.git_tree,
+            &mut evidence,
+            &mut notices,
+        )?;
     }
     if let Some(bytes) = base_proof {
         evidence.push(structured_evidence(
@@ -1397,6 +1460,29 @@ pub fn closed(repo: &Repo, st: &RunState) -> Result<bool, Refusal> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unproven_notice_names_the_commands_and_at_most_ten_files() {
+        let mut record = adlc_evidence::UnprovenTests {
+            schema: adlc_evidence::UNPROVEN_SCHEMA.into(),
+            step: "build".into(),
+            tree: "a".repeat(40),
+            files: vec!["src/a.test.ts".into()],
+            commands: vec!["turbo run test".into(), "nx test".into()],
+        };
+        assert_eq!(
+            super::unproven_notice("build", &record),
+            "Step `build` passed on the exit code of the test command. The core did not prove that the frozen tests of `src/a.test.ts` ran: it has no per-file results from `turbo run test`, `nx test` for them. The run records this; the `tests` reviewer and the gate comment name it."
+        );
+        record.files = (10..23).map(|n| format!("src/t{n}.test.ts")).collect();
+        let notice = super::unproven_notice("static-checks", &record);
+        assert!(
+            notice.starts_with("Step `static-checks` passed on the exit code")
+                && notice.contains("`src/t19.test.ts` and 3 more ran:")
+                && !notice.contains("src/t20.test.ts"),
+            "{notice}"
+        );
+    }
+
     fn usage_scrub_case(case: &str, secret: &str) {
         use serde_json::{Value, json};
         let test = format!("statements::tests::usage_scrub_{case}");
