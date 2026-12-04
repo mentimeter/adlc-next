@@ -9,11 +9,12 @@ use std::sync::Arc;
 const SOURCE: &str = "export function scale(a: number): number {\n  return a > 3 ? a * 2 : 0;\n}\n";
 
 /// A tree whose test command fails while `a > 3` is gone and passes otherwise. `extra` is
-/// added to the test command before that check.
+/// added to the test command before that check, with `{lock}` as a path outside the tree.
 fn tree(label: &str, extra: &str) -> adlc_conformance::fixture::Scratch {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scratch = adlc_conformance::fixture::Scratch::new(&root.join("target/tmp"), label).unwrap();
     let top = &scratch.path;
+    let extra = extra.replace("{lock}", &top.join("lock").display().to_string());
     fs::create_dir_all(top.join("src")).unwrap();
     fs::create_dir_all(top.join("state")).unwrap();
     fs::write(top.join("src/value.ts"), SOURCE).unwrap();
@@ -424,4 +425,78 @@ fn a_listed_path_that_leaves_the_copy_is_not_copied() {
         fs::read_to_string(copy.join("src/value.ts")).unwrap(),
         SOURCE
     );
+}
+
+#[test]
+fn a_kill_under_load_counts_only_when_it_fails_again_alone() {
+    let expected = sequential_verdicts("parallel-load-seq");
+    // Two runs at the same time fail: the second cannot take the lock folder. Only a
+    // run alone shows the mutant's own verdict.
+    let contended = "mkdir {lock} 2>/dev/null || exit 1\nn=$(od -An -N1 -tu1 /dev/urandom)\nsleep 0.0$((n % 9 + 1))\nrmdir {lock}\n";
+    for round in 0..3 {
+        let scratch = tree(&format!("parallel-load-{round}"), contended);
+        let top = &scratch.path;
+        let packs = packs();
+        let mut mutants = mutants(top);
+        let before = files(top);
+        let deadline = Instant::now() + Duration::from_secs(120);
+        workers(top, &packs, &paths(), &mut mutants, deadline, None);
+        assert_eq!(files(top), before);
+        assert_no_copies(top);
+        sequential(top, &packs, &mut mutants, deadline);
+        assert_eq!(verdicts(&mutants), expected, "round {round}");
+    }
+}
+
+#[test]
+fn a_tracked_link_that_leaves_the_tree_keeps_every_mutant_on_the_sequential_path() {
+    let scratch = tree("parallel-link-out", "");
+    let top = &scratch.path;
+    std::os::unix::fs::symlink("../../outside", top.join("src/out")).unwrap();
+    let packs = packs();
+    let mut mutants = mutants(top);
+    let original = mutants.clone();
+    let mut paths = paths();
+    paths.push("src/out".into());
+    let deadline = Instant::now() + Duration::from_secs(120);
+    assert_eq!(
+        workers(top, &packs, &paths, &mut mutants, deadline, None),
+        0
+    );
+    assert_eq!(mutants, original);
+    assert_no_copies(top);
+    let copy = top.join("copy");
+    assert!(parallel::copy(top, &copy, &paths, &[]).is_err());
+    assert!(fs::symlink_metadata(copy.join("src/out")).is_err());
+}
+
+#[test]
+fn a_tracked_link_inside_the_tree_is_copied_as_a_link() {
+    let scratch = tree("parallel-link-in", "");
+    let top = &scratch.path;
+    std::os::unix::fs::symlink("value.ts", top.join("src/alias.ts")).unwrap();
+    std::os::unix::fs::symlink("../src/./value.ts", top.join("src/again.ts")).unwrap();
+    let mut paths = paths();
+    paths.extend(["src/alias.ts".into(), "src/again.ts".into()]);
+    let copy = top.join("copy");
+    parallel::copy(top, &copy, &paths, &[]).unwrap();
+    assert_eq!(
+        fs::read_to_string(copy.join("src/alias.ts")).unwrap(),
+        SOURCE
+    );
+    assert_eq!(
+        fs::read_to_string(copy.join("src/again.ts")).unwrap(),
+        SOURCE
+    );
+    for (path, target) in [("src/x", "/etc"), ("x", ".."), ("src/x", "../../y")] {
+        std::fs::remove_dir_all(&copy).unwrap();
+        let link = top.join(path);
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        assert!(
+            parallel::copy(top, &copy, &[path.to_owned()], &[]).is_err(),
+            "{path} -> {target}"
+        );
+        fs::remove_file(&link).unwrap();
+    }
 }

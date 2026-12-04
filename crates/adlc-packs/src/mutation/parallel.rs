@@ -6,7 +6,7 @@
 //! Anything else leaves the mutant `pending`, and the sequential loop decides it.
 use super::*;
 use std::collections::{BTreeSet, VecDeque};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::SystemTime;
 
 /// An installed folder that the worker copies share by links, relative to the tree, and the
@@ -20,6 +20,10 @@ pub(crate) struct SharedFolder {
 /// The outcomes that a worker may decide. A `timeout` can come from the load of the other
 /// workers, so the sequential loop runs that mutant again.
 const DECIDED: [&str; 3] = ["killed", "survived", "unviable"];
+
+/// The outcomes that the load of the other workers could cause: a worker keeps one only
+/// when the mutant gives it again while no other worker runs a test.
+const CONFIRMED_ALONE: [&str; 2] = ["killed", "unviable"];
 
 /// The parent folder of one run's worker copies: a folder in the system temporary folder,
 /// named from the run's mutation state folder. Test runners such as Jest ignore every file
@@ -204,7 +208,7 @@ pub(crate) fn run(batch: &Batch<'_>, mutants: &mut [Mutant]) -> Result<usize, Pa
     if !cfg!(unix) || workers < 2 || !crate::command::commands_open() {
         return Ok(0);
     }
-    if clean(batch.state).is_err() {
+    if !links_stay_inside(batch.top, batch.paths) || clean(batch.state).is_err() {
         return Ok(0);
     }
     let Some(root) = new_root(batch.state) else {
@@ -220,12 +224,16 @@ pub(crate) fn run(batch: &Batch<'_>, mutants: &mut [Mutant]) -> Result<usize, Pa
         stop: false,
         error: None,
     });
+    // A worker holds this shared while it runs a test, and alone while it confirms one.
+    let alone = RwLock::new(());
     let joined = std::thread::scope(|scope| {
         let handles = (0..workers)
             .map(|n| {
-                let (root, modules, shared) = (&root, &modules, &shared);
+                let (root, modules, shared, alone) = (&root, &modules, &shared, &alone);
                 scope.spawn(move || {
-                    crate::trace::recording(|| worker(batch, n, root, modules, shared))
+                    crate::trace::recording(|| {
+                        worker(batch, n, root, modules, shared, alone);
+                    })
                 })
             })
             .collect::<Vec<_>>();
@@ -303,7 +311,10 @@ fn worker(
     root: &Path,
     modules: &[SharedFolder],
     shared: &Mutex<Shared<'_>>,
+    alone: &RwLock<()>,
 ) {
+    let together = || alone.read().unwrap_or_else(PoisonError::into_inner);
+    let by_itself = || alone.write().unwrap_or_else(PoisonError::into_inner);
     let dir = root.join(n.to_string());
     let tree = dir.join("tree");
     if copy(batch.top, &tree, batch.paths, modules).is_err() {
@@ -347,10 +358,21 @@ fn worker(
             .map_or(batch.command, |(command, _)| command)
             .to_owned();
         if !ready.contains(&command) {
-            let limit = batch.timeout.min(time_left(batch.deadline));
-            let passed = !limit.is_zero()
-                && run_tests(&tree, &command, limit, Kind::Mutant, Some(log.clone()))
-                    .is_ok_and(|ran| ran.exit == Exit::Code(0));
+            let check = || {
+                let limit = batch.timeout.min(time_left(batch.deadline));
+                !limit.is_zero()
+                    && run_tests(&tree, &command, limit, Kind::Mutant, Some(log.clone()))
+                        .is_ok_and(|ran| ran.exit == Exit::Code(0))
+            };
+            // A failure under the load of the other workers counts only when the
+            // command fails again alone.
+            let passed = {
+                let _shared = together();
+                check()
+            } || {
+                let _alone = by_itself();
+                check()
+            };
             if !passed || !unchanged() {
                 // This copy does not pass like the builder's tree. Another worker or the
                 // sequential loop takes the mutant.
@@ -359,19 +381,45 @@ fn worker(
             }
             ready.insert(command);
         }
-        let mut one = [mutant];
-        let ran = adlc_mutator::run(
-            &tree,
-            &dir.join("state"),
-            &mut one,
-            batch.deadline,
-            batch.timeout,
-            &mut runner,
-        );
-        let [mutant] = one;
-        // An error or a changed copy decides nothing, and this copy runs no more mutants.
-        if ran.is_err() || !unchanged() {
+        let pending = mutant.clone();
+        let mut run_one = |mutant: Mutant| {
+            let mut one = [mutant];
+            let ran = adlc_mutator::run(
+                &tree,
+                &dir.join("state"),
+                &mut one,
+                batch.deadline,
+                batch.timeout,
+                &mut runner,
+            );
+            let [mutant] = one;
+            // An error or a changed copy decides nothing.
+            (ran.is_ok() && unchanged()).then_some(mutant)
+        };
+        let ran = {
+            let _shared = together();
+            run_one(mutant)
+        };
+        let Some(mut mutant) = ran else {
+            // This copy runs no more mutants.
             return;
+        };
+        if CONFIRMED_ALONE.contains(&mutant.outcome.as_str()) {
+            // The load of the other workers can fail a test, so a kill or an unviable
+            // mutant counts only when the same run gives it again alone.
+            let first = mutant.outcome.clone();
+            let again = {
+                let _alone = by_itself();
+                run_one(pending)
+            };
+            let Some(again) = again else {
+                return;
+            };
+            if again.outcome != first {
+                // The sequential loop decides this mutant.
+                continue;
+            }
+            mutant = again;
         }
         if DECIDED.contains(&mutant.outcome.as_str()) {
             let mut shared = lock(shared);
@@ -467,7 +515,13 @@ pub(crate) fn copy(
             fs::create_dir_all(parent)?;
         }
         if meta.file_type().is_symlink() {
-            link(&fs::read_link(&from)?, &to)?;
+            let target = fs::read_link(&from)?;
+            if !stays_inside(path, &target) {
+                return Err(std::io::Error::other(
+                    "a tracked link points outside the tree",
+                ));
+            }
+            link(&target, &to)?;
         } else if meta.is_file() {
             fs::copy(&from, &to)?;
         }
@@ -489,6 +543,35 @@ pub(crate) fn copy(
         }
     }
     Ok(())
+}
+
+/// Whether the link at `path`, relative to the tree, with `target` resolves to a place
+/// inside the tree. An absolute target, or one that climbs above the tree, does not.
+fn stays_inside(path: &str, target: &Path) -> bool {
+    use std::path::Component;
+    let mut depth = path.split('/').count().saturating_sub(1);
+    for part in target.components() {
+        match part {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir if depth > 0 => depth -= 1,
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Whether every tracked link in `paths` stays inside the tree. Otherwise no worker runs,
+/// so a copy never holds a link into the builder's tree.
+fn links_stay_inside(top: &Path, paths: &[String]) -> bool {
+    paths.iter().all(|path| {
+        let from = top.join(path);
+        match fs::symlink_metadata(&from) {
+            Ok(meta) if meta.file_type().is_symlink() => fs::read_link(&from)
+                .is_ok_and(|target| plain_relative(path) && stays_inside(path, &target)),
+            _ => true,
+        }
+    })
 }
 
 /// Whether `path` is relative, with no empty, `.` or `..` part and no backslash or colon.

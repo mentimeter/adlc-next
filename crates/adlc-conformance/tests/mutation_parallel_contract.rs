@@ -53,6 +53,10 @@ fn parallel_workers_contract_names_its_rules_and_pinning_tests() {
         "never reuses",
         "after each mutant, the core compares the copy",
         "`adlc-next-mutants-`",
+        "counts only when the worker runs the mutant again while no\nother worker runs a test",
+        "a worker keeps a\n`survived` outcome as it is",
+        "It does not see a write deeper inside\nan installed package.",
+        "only when its target stays inside the tree",
     ] {
         assert!(
             section.contains(text),
@@ -69,6 +73,8 @@ fn parallel_workers_contract_names_its_rules_and_pinning_tests() {
         "a_write_into_the_shared_modules_folder_discards_the_workers_verdicts",
         "a_test_that_changes_its_worker_copy_voids_that_verdict",
         "a_parent_folder_that_others_can_enter_is_refused_not_reused",
+        "a_kill_under_load_counts_only_when_it_fails_again_alone",
+        "a_tracked_link_that_leaves_the_tree_keeps_every_mutant_on_the_sequential_path",
     ] {
         assert!(section.contains(name), "contract must name {name}");
         assert!(
