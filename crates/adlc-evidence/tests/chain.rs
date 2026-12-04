@@ -675,9 +675,12 @@ fn ssh_chain_verifies_in_sha256_repository() {
         &[],
     );
     if !initialized.status.success() {
-        eprintln!(
-            "Skipping SHA-256 repository regression: local git cannot initialize it: {}",
-            String::from_utf8_lossy(&initialized.stderr)
+        adlc_conformance::test_env::skip_for_missing_git_feature(
+            "ssh_chain_verifies_in_sha256_repository",
+            &format!(
+                "initialize a SHA-256 repository ({})",
+                String::from_utf8_lossy(&initialized.stderr).trim()
+            ),
         );
         return;
     }

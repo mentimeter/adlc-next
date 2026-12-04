@@ -64,7 +64,7 @@ fn branch_publication_runs_no_hooks() {
     );
 }
 
-fn config_hooks_supported(repo: &std::path::Path) -> bool {
+fn config_hooks_supported(test: &str, repo: &std::path::Path) -> bool {
     let output = output(
         repo,
         &[
@@ -81,7 +81,10 @@ fn config_hooks_supported(repo: &std::path::Path) -> bool {
     let supported =
         output.status.success() && String::from_utf8_lossy(&output.stdout).contains("probe");
     if !supported {
-        eprintln!("Skipping config hook test: git does not support config-defined hooks.");
+        adlc_conformance::test_env::skip_for_missing_git_feature(
+            test,
+            "run `hook.<name>.command` hooks",
+        );
     }
     supported
 }
@@ -89,7 +92,7 @@ fn config_hooks_supported(repo: &std::path::Path) -> bool {
 #[test]
 fn publication_skips_source_config_hooks() {
     let (repo, remote) = prepared();
-    if !config_hooks_supported(&repo.0) {
+    if !config_hooks_supported("publication_skips_source_config_hooks", &repo.0) {
         return;
     }
     let marker = repo.0.join(".git/planted-source-hook-ran");
@@ -118,7 +121,7 @@ fn publication_skips_source_config_hooks() {
 #[test]
 fn publication_skips_destination_config_hooks() {
     let (repo, remote) = prepared();
-    if !config_hooks_supported(&repo.0) {
+    if !config_hooks_supported("publication_skips_destination_config_hooks", &repo.0) {
         return;
     }
     let marker = remote.join("planted-destination-hook-ran");
@@ -169,7 +172,10 @@ fn publication_skips_destination_config_hooks() {
 #[test]
 fn publication_disables_hooks_at_every_local_push_url() {
     let (repo, remote) = prepared();
-    if !config_hooks_supported(&repo.0) {
+    if !config_hooks_supported(
+        "publication_disables_hooks_at_every_local_push_url",
+        &repo.0,
+    ) {
         return;
     }
     let second = repo.0.join(".git/second destination.git");
