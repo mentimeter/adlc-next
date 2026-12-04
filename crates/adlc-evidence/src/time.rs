@@ -29,47 +29,6 @@ pub(crate) fn format_utc(seconds: u64) -> String {
     )
 }
 
-/// Seconds since the Unix epoch of a UTC time such as `2026-11-12T03:19:09Z`. The inverse of
-/// [`format_utc`].
-pub(crate) fn utc_seconds(text: &str) -> Option<u64> {
-    let b = text.as_bytes();
-    if b.len() != 20
-        || b[4] != b'-'
-        || b[7] != b'-'
-        || b[10] != b'T'
-        || b[13] != b':'
-        || b[16] != b':'
-        || b[19] != b'Z'
-    {
-        return None;
-    }
-    let num = |from: usize, to: usize| -> Option<i64> {
-        let part = &text[from..to];
-        part.bytes()
-            .all(|c| c.is_ascii_digit())
-            .then(|| part.parse().ok())?
-    };
-    let (year, month, day) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
-    let (hour, minute, second) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 60
-    {
-        return None;
-    }
-    // Days from the civil date, using Gregorian 400-year eras.
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146097 + doe - 719468;
-    u64::try_from(days * 86400 + hour * 3600 + minute * 60 + second).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,44 +43,6 @@ mod tests {
             (1794476707, "2026-11-12T09:45:07Z"),
         ] {
             assert_eq!(format_utc(seconds), expected, "timestamp {seconds}");
-        }
-    }
-
-    #[test]
-    fn utc_seconds_reads_statement_times() {
-        assert_eq!(utc_seconds("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(utc_seconds("2000-03-01T00:00:00Z"), Some(951_868_800));
-        assert_eq!(utc_seconds("2026-11-12T03:19:09Z"), Some(1_794_453_549));
-        assert_eq!(utc_seconds("2026-11-12 03:19:09Z"), None);
-        assert_eq!(utc_seconds("t"), None);
-    }
-
-    #[test]
-    fn utc_seconds_is_the_inverse_of_format_utc() {
-        for seconds in [0, 951782400, 1709164800, 1735689599, 4102444799, 1794476707] {
-            assert_eq!(utc_seconds(&format_utc(seconds)), Some(seconds));
-        }
-    }
-
-    #[test]
-    fn utc_seconds_refuses_other_shapes_and_fields_out_of_range() {
-        for text in [
-            "",
-            "2026-12-02T18:00:00+00:00",
-            "2026-12-02T18:00:00z",
-            "2026-12-02T18:00:00Z ",
-            "2026-12-02T18:00:0\u{e9}",
-            "+026-12-02T18:00:00Z",
-            "2026-13-02T18:00:00Z",
-            "2026-00-02T18:00:00Z",
-            "2026-12-00T18:00:00Z",
-            "2026-12-32T18:00:00Z",
-            "2026-12-02T24:00:00Z",
-            "2026-12-02T18:60:00Z",
-            "2026-12-02T18:00:61Z",
-            "1969-12-31T23:59:59Z",
-        ] {
-            assert_eq!(utc_seconds(text), None, "{text:?}");
         }
     }
 }
