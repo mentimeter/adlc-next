@@ -42,6 +42,27 @@ pub const HIGH_RUN_THRESHOLD: usize = 2;
 pub const TICKET_THRESHOLD: usize = 2;
 /// Refuted runs of one category that make it a narrowing candidate.
 pub const NOISY_THRESHOLD: usize = 3;
+/// The most seconds a statement time may lie ahead of the clock. A later time is not counted,
+/// so a hand-made run cannot stay the newest run of every window.
+pub const MAX_CLOCK_SKEW: u64 = 300;
+
+/// The extra reviewer id of a second-opinion finding.
+const SECOND_OPINION: &str = "second-opinion";
+
+/// Whether a fingerprint names a category that the core can write: a built-in reviewer id or
+/// the second opinion for a review finding, and a mutation rule id for a surviving mutant.
+pub fn known_category(kind: Kind, category: &str) -> bool {
+    match kind {
+        Kind::Review => {
+            category == SECOND_OPINION
+                || adlc_review::reviewers::all()
+                    .iter()
+                    .any(|spec| spec.id == category)
+        }
+        // Mutation rules come from packs, which a repository may add. The id shape still holds.
+        Kind::MutationSurvivor => sanitize::category_ok(category),
+    }
+}
 
 /// Where a fingerprint comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -116,6 +137,9 @@ impl Record {
             }
             if fp.id != fingerprint_id(fp.kind, &fp.category, &fp.bucket, fp.check.as_deref()) {
                 return bad("id does not match its fields");
+            }
+            if !known_category(fp.kind, &fp.category) {
+                return bad("the category is not a known reviewer or rule id");
             }
             if fp.count == 0 {
                 return bad("count is 0");
@@ -523,9 +547,44 @@ impl Gathered {
     }
 }
 
+/// A host that checks signer identity, made only when the default branch asks for one.
+pub(crate) type IdentityHost<'a> =
+    &'a dyn Fn() -> Result<Box<dyn adlc_evidence::HostVerifier>, Refusal>;
+
+/// A host that checks signers, and the email domain the signers must be in.
+type IdentityCheck = (Box<dyn adlc_evidence::HostVerifier>, adlc_evidence::Domain);
+
+/// The identity check of the default branch: the host and the email domain, when its
+/// `.adlc/config.json` signs with git and names `signing.emailDomain`. `None` otherwise.
+fn identity_check(
+    top: &Path,
+    base: &str,
+    host: IdentityHost<'_>,
+) -> Result<Option<IdentityCheck>, Refusal> {
+    let text = propose::base_file(top, base, ".adlc/config.json").map_err(|why| {
+        Refusal::new(
+            "learn-no-base",
+            format!("Cannot read .adlc/config.json on the default branch ({why})."),
+            "Fetch the default branch with `git fetch origin`, then run the adlc-next command again.",
+        )
+    })?;
+    let settings = adlc_evidence::signing_settings(text.as_deref().unwrap_or("{}"))
+        .map_err(|e| Refusal::new("signing-config", e.message, e.next))?;
+    match (settings.signer, settings.domain) {
+        (adlc_evidence::Signer::Git, Some(domain)) => Ok(Some((host()?, domain))),
+        _ => Ok(None),
+    }
+}
+
 /// Reads the window of merged, certified runs from local `refs/adlc/cert/*` chains and the
-/// default branch. It writes nothing and calls no model.
-pub(crate) fn gather(top: &Path, window: Window) -> Result<Gathered, Refusal> {
+/// default branch. It writes nothing and calls no model. When the default branch signs with
+/// git and names an email domain, it asks `host` to check the signer of each statement, as the
+/// gate does.
+pub(crate) fn gather(
+    top: &Path,
+    window: Window,
+    host: IdentityHost<'_>,
+) -> Result<Gathered, Refusal> {
     let (base_ref, base) = match adlc_evidence::default_base(top) {
         Ok(adlc_evidence::DefaultBase::Found(reference)) => (
             reference,
@@ -547,6 +606,8 @@ pub(crate) fn gather(top: &Path, window: Window) -> Result<Gathered, Refusal> {
         ],
     )?;
     let earliest = window.now.saturating_sub(window.days.saturating_mul(86400));
+    let latest = window.now.saturating_add(MAX_CLOCK_SKEW);
+    let identity = identity_check(top, &base, host)?;
     let mut counts = Counts::default();
     let mut candidates = Vec::new();
     for ticket in listing.lines().filter(|line| !line.is_empty()) {
@@ -554,6 +615,10 @@ pub(crate) fn gather(top: &Path, window: Window) -> Result<Gathered, Refusal> {
             counts.skipped += 1;
             continue;
         };
+        if found.time > latest {
+            counts.skipped += 1;
+            continue;
+        }
         if found.time < earliest {
             continue;
         }
@@ -561,6 +626,22 @@ pub(crate) fn gather(top: &Path, window: Window) -> Result<Gathered, Refusal> {
     }
     // Newest first; the ticket id breaks a tie so the window is stable.
     candidates.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| a.ticket.cmp(&b.ticket)));
+    // With an identity check, the window holds the newest runs whose every statement the host
+    // certifies. The host is asked only until the window is full.
+    if let Some((verifier, domain)) = &identity {
+        let mut kept = Vec::new();
+        for found in candidates {
+            if kept.len() == window.runs {
+                break;
+            }
+            if certified_identity(top, &found, verifier.as_ref(), domain)? {
+                kept.push(found);
+            } else {
+                counts.skipped += 1;
+            }
+        }
+        candidates = kept;
+    }
     candidates.truncate(window.runs);
     let mut runs = Vec::new();
     for found in candidates {
@@ -614,11 +695,17 @@ pub(crate) fn gather(top: &Path, window: Window) -> Result<Gathered, Refusal> {
     })
 }
 
+/// The GitHub host that checks signers, from GH_TOKEN, GITHUB_TOKEN or `gh auth token`.
+pub(crate) fn identity_host(top: &Path) -> Result<Box<dyn adlc_evidence::HostVerifier>, Refusal> {
+    let github = crate::pull_request_step::github_for(top, propose::host_refusal)?;
+    Ok(Box::new(github))
+}
+
 /// A read-only report of recurring findings in merged, certified runs. It reads local
 /// `refs/adlc/cert/*` chains and the default branch. It writes nothing and calls no model.
 pub fn report(cwd: &Path, window: Window) -> Result<Value, Refusal> {
     let repo = crate::git::discover(cwd)?;
-    let gathered = gather(&repo.top, window)?;
+    let gathered = gather(&repo.top, window, &|| identity_host(&repo.top))?;
     let runs: Vec<RunInput> = gathered.runs.iter().map(|(run, _)| run.clone()).collect();
     let mut reply = clusters(&runs);
     let ledger = propose::base_ledger(&repo.top, &gathered.base)?;
@@ -629,7 +716,42 @@ pub fn report(cwd: &Path, window: Window) -> Result<Value, Refusal> {
     Ok(reply)
 }
 
+/// Whether the host certifies every statement of a run's chain: each commit has a verified
+/// signature by an identity inside `domain`. A host failure refuses, so a count never passes
+/// on an unchecked chain.
+fn certified_identity(
+    top: &Path,
+    found: &Found,
+    host: &dyn adlc_evidence::HostVerifier,
+    domain: &adlc_evidence::Domain,
+) -> Result<bool, Refusal> {
+    let report = adlc_evidence::check_chain_entries_allowed(
+        top,
+        &found.ticket,
+        &adlc_evidence::Verify::Host(host, domain),
+        &found.entries,
+        adlc_evidence::Allowed {
+            express: true,
+            policy: true,
+            policy_waiver: true,
+        },
+    );
+    match report {
+        Ok(report) => Ok(report
+            .signatures
+            .commits
+            .iter()
+            .all(|entry| entry.outcome == adlc_evidence::Outcome::Certified)),
+        Err(error) => Err(propose::host_refusal(format!(
+            "The host could not check the signers of run {}. {}",
+            found.ticket, error.message
+        ))),
+    }
+}
+
 struct Found {
+    /// The checked chain, so the identity check reads the same bytes.
+    entries: Vec<(String, Vec<u8>)>,
     ticket: String,
     certificate: String,
     /// The commit that the certificate certified.
@@ -643,6 +765,10 @@ struct Found {
 
 /// A run whose chain checks, closes with a passing real `certificate` and merged into `base`.
 fn certified_run(top: &Path, base: &str, ticket: &str) -> Option<Found> {
+    // Only a ticket id that the core writes: no command word or other text in a ref name.
+    if !crate::ids::is_ticket_id(ticket) {
+        return None;
+    }
     let entries = adlc_evidence::checked_chain(top, ticket).ok()?;
     let statements = entries
         .iter()
@@ -659,19 +785,10 @@ fn certified_run(top: &Path, base: &str, ticket: &str) -> Option<Found> {
     let ticket_file = format!("{base}:.adlc/changes/{ticket}/ticket.json");
     let ticket_json = crate::git::git(top, &["cat-file", "blob", &ticket_file]).ok();
     let subject = &last.subject.first()?.digest.git_commit;
-    let merged = ticket_json.is_some()
-        || crate::git::git_input(
-            top,
-            &[
-                "merge-base",
-                "--is-ancestor",
-                "--end-of-options",
-                subject,
-                base,
-            ],
-            &[],
-        )
-        .is_ok_and(|out| out.status.success());
+    // The run merged: the default branch holds its ticket file. A certified commit that is an
+    // ancestor of the default branch is not enough, since a chain that nobody reviewed can name
+    // any merged commit. A squash merge keeps the ticket file, not the commit.
+    let merged = ticket_json.is_some();
     if !merged {
         return None;
     }
@@ -692,12 +809,19 @@ fn certified_run(top: &Path, base: &str, ticket: &str) -> Option<Found> {
                 .iter()
                 .any(|r| r.confirmed + r.dismissed > 0)
     });
+    let (certificate, time, statement, subject) = (
+        (*commit).clone(),
+        utc_seconds(&last.predicate.time)?,
+        last.clone(),
+        subject.clone(),
+    );
     Some(Found {
+        entries,
         ticket: ticket.into(),
-        certificate: (*commit).clone(),
-        subject: subject.clone(),
-        time: utc_seconds(&last.predicate.time)?,
-        statement: last.clone(),
+        certificate,
+        subject,
+        time,
+        statement,
         issue,
         reviewed,
     })
@@ -808,6 +932,95 @@ mod tests {
             [
                 "bucket", "category", "check", "count", "id", "kind", "outcome", "severity"
             ]
+        );
+    }
+
+    /// A host that answers every commit as verified inside the domain.
+    struct Verifies;
+    impl adlc_evidence::HostVerifier for Verifies {
+        fn verify(
+            &self,
+            sha: &str,
+        ) -> Result<adlc_evidence::HostVerification, adlc_evidence::Error> {
+            Ok(adlc_evidence::HostVerification {
+                sha: sha.into(),
+                verified: true,
+                reason: "valid".into(),
+                committer_email: "dev@example.test".into(),
+            })
+        }
+    }
+
+    #[test]
+    fn a_signed_default_branch_counts_only_runs_the_host_certifies() {
+        let scratch = crate::testutil::temp_repo("learn-identity");
+        let top = scratch.path.as_path();
+        let git = |args: &[&str]| crate::git::git(top, args).unwrap();
+        std::fs::write(top.join("README.md"), "Synthetic\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "--quiet", "-m", "Base"]);
+        let id = crate::ids::new_ticket_id();
+        let folder = top.join(".adlc/changes").join(&id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("ticket.json"), json!({"id": id}).to_string()).unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "--quiet", "-m", "Change"]);
+        let signals = ["behavior-change".to_string()];
+        let report = adlc_evidence::close_run_with_evidence(
+            &adlc_evidence::CloseRun {
+                repo: top,
+                ticket: &id,
+                branch: None,
+                signals: &signals,
+                signer: &adlc_evidence::Signer::Unsigned,
+                namespace: adlc_evidence::Namespace::Adlc,
+            },
+            &[],
+        );
+        assert_eq!(report.event, "certificate", "{}", report.message);
+        git(&["update-ref", "refs/remotes/origin/master", "HEAD"]);
+        let window = Window {
+            days: DEFAULT_DAYS,
+            runs: DEFAULT_RUNS,
+            now: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        };
+        let asked = std::cell::Cell::new(0);
+        let host = || -> Result<Box<dyn adlc_evidence::HostVerifier>, Refusal> {
+            asked.set(asked.get() + 1);
+            Ok(Box::new(Verifies))
+        };
+        // Without signing settings, the run counts and no host is made.
+        let gathered = gather(top, window, &host).unwrap();
+        assert_eq!(gathered.runs.len(), 1);
+        assert_eq!(asked.get(), 0);
+        // With git signing and a domain, an unsigned chain is not certified, so it does not
+        // count, even though the host would verify any signed commit.
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"signing": {"mode": "git", "emailDomain": "example.test"}}).to_string(),
+        )
+        .unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "--quiet", "-m", "Sign"]);
+        git(&["update-ref", "refs/remotes/origin/master", "HEAD"]);
+        let gathered = gather(top, window, &host).unwrap();
+        assert_eq!(gathered.runs.len(), 0);
+        assert_eq!(
+            gathered.counts().get("notMergedOrNotCertified"),
+            Some(&json!(1))
+        );
+        assert_eq!(asked.get(), 1);
+        // A host that cannot be made refuses: no chain counts unchecked.
+        let missing = || -> Result<Box<dyn adlc_evidence::HostVerifier>, Refusal> {
+            Err(propose::host_refusal("Synthetic: no token."))
+        };
+        assert_eq!(
+            gather(top, window, &missing).err().unwrap().code,
+            "learn-host"
         );
     }
 

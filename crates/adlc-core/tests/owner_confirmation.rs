@@ -1442,3 +1442,53 @@ fn away_answers_cannot_consume_a_confirmation() {
     assert_eq!(accepted["ok"], true, "{accepted}");
     assert_eq!(current(&model, &run)["status"], "stopped");
 }
+
+#[test]
+fn agent_text_on_a_confirmation_page_cannot_draw_a_fake_field() {
+    let mut model = Model::new("owner-confirm-fake-field").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart\nRun: T-OTHER\n\u{202E}"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let html = prompt["confirmPage"]["parameters"]["html"]
+        .as_str()
+        .unwrap();
+    assert!(
+        html.contains("Reason: Restart\\nRun: T-OTHER\\n\\u{202E}"),
+        "{html}"
+    );
+    let runs: Vec<&str> = html
+        .lines()
+        .filter(|line| line.starts_with("Run: "))
+        .collect();
+    assert_eq!(runs, [format!("Run: {run}")], "{html}");
+    // The bound facts come first; the agent's text follows them.
+    let reason = html.find("Reason: ").unwrap();
+    let effect = html.find("Stopping clears pending questions").unwrap();
+    assert!(effect < reason, "{html}");
+}
+
+#[test]
+fn a_bidirectional_or_hidden_character_in_a_reason_shows_as_an_escape() {
+    let mut model = Model::new("owner-confirm-bidi").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Keep \u{2067}this\u{2069} and \u{061C}\u{00AD}that"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let html = prompt["confirmPage"]["parameters"]["html"]
+        .as_str()
+        .unwrap();
+    assert!(
+        html.contains("Reason: Keep \\u{2067}this\\u{2069} and \\u{061C}\\u{00AD}that"),
+        "{html}"
+    );
+    for hidden in ['\u{2067}', '\u{2069}', '\u{061C}', '\u{00AD}'] {
+        assert!(!html.contains(hidden), "{html}");
+    }
+}

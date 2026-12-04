@@ -2,13 +2,13 @@
 mod support;
 use adlc_core::{engine::Engine, steps};
 use serde_json::{Value, json};
-use std::{path::Path, process::Command};
+use std::path::Path;
 
 const SESSION: &str = "packs-in-use";
 const FORMAT: &str = "Format the test files with the pack's formatter";
 
 fn git(top: &Path, args: &[&str]) {
-    let out = Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .args(args)
         .current_dir(top)
         .output()
@@ -142,4 +142,61 @@ fn a_rust_only_repository_gets_only_rust_test_globs_and_the_formatter() {
     for text in texts(&test_first) {
         assert!(text.contains(FORMAT), "{text}");
     }
+}
+
+#[test]
+fn a_repository_without_test_modules_gets_no_test_module_list() {
+    let (_, test_first) = packets(
+        "no-test-module-list",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"sum\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            (
+                "src/lib.rs",
+                "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+            ),
+        ],
+    );
+    assert!(
+        test_first.get("mayWriteTestModules").is_none(),
+        "{test_first}"
+    );
+    assert!(
+        !test_first["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("mayWriteTestModules"),
+        "{test_first}"
+    );
+}
+
+#[test]
+fn the_planner_and_test_first_briefs_send_a_schema_to_build() {
+    let (plan, test_first) = packets(
+        "briefs-name-the-build-route",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"sum\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            (
+                "src/lib.rs",
+                "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+            ),
+        ],
+    );
+    let brief = plan["dispatch"]["brief"].as_str().unwrap();
+    assert!(
+        brief.contains("Schemas/non-test files tests need: ### Changes; build adds them."),
+        "{brief}"
+    );
+    let brief = test_first["dispatch"]["brief"].as_str().unwrap();
+    assert!(
+        brief.contains(
+            "Build adds a schema, protected file or code that a test needs: let the test fail on it."
+        ) || brief.contains("Build adds schemas/protected files/code."),
+        "{brief}"
+    );
 }

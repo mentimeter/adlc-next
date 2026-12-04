@@ -43,7 +43,6 @@ pub(super) fn hand_off(
     let scratch = repo.common_dir.join("adlc-next");
     let top = &repo.top;
     let before = snapshot(top, branch, &scratch)?;
-    let short = &before.head[..before.head.len().min(12)];
     let (path, admin, reused) = target(repo, &before.head, mode, now)?;
     let undo = |why: String| -> String {
         match restore(&path) {
@@ -69,7 +68,6 @@ pub(super) fn hand_off(
     }
     // Detach HEAD at the same commit. `update-ref` touches no file and not the index, so this
     // is the only change the session checkout gets. It frees the branch for the worktree.
-    let reference = format!("refs/heads/{branch}");
     let message = format!("adlc-next: move {branch} to {}", path.display());
     if let Err(why) = run_git(
         top,
@@ -84,34 +82,12 @@ pub(super) fn hand_off(
     ) {
         return Err(undo(why));
     }
-    if let Err(why) = run_git(&path, &["checkout", "--quiet", branch]) {
-        // Attach the branch again, but only while no worktree has it and it did not move.
-        let free = read(&path, &["symbolic-ref", "--quiet", "HEAD"]).as_deref() != Some(&reference)
-            && read(top, &["rev-parse", "--verify", "--quiet", &reference]).as_deref()
-                == Some(before.head.as_str());
-        let back = if free {
-            run_git(
-                top,
-                &[
-                    "symbolic-ref",
-                    "-m",
-                    "adlc-next: move failed",
-                    "HEAD",
-                    &reference,
-                ],
-            )
-        } else {
-            Err(format!("{branch} moved or is checked out elsewhere"))
-        };
-        let why = match back {
-            Ok(()) => why,
-            Err(back) => format!(
-                "{why}; this checkout stays detached at {short} ({back}). Run git checkout {branch} here"
-            ),
-        };
-        return Err(undo(why));
+    // `--` keeps the branch name from reading as a path. Git refuses a branch name that
+    // starts with `-`, so it cannot read as an option.
+    if let Err(why) = run_git(&path, &["checkout", "--quiet", branch, "--"]) {
+        return Err(undo(give_back(top, &path, branch, &before.head, why)));
     }
-    claim(
+    if let Err(why) = claim(
         &admin,
         &before.head,
         now,
@@ -119,7 +95,25 @@ pub(super) fn hand_off(
             branch: branch.into(),
             request: request.into(),
         }),
-    )?;
+    ) {
+        // The worktree holds the branch now. Detach it there at the same commit, so the
+        // branch is free, then attach the session checkout again.
+        let why = match run_git(
+            &path,
+            &[
+                "update-ref",
+                "--no-deref",
+                "-m",
+                "adlc-next: move failed",
+                "HEAD",
+                &before.head,
+            ],
+        ) {
+            Ok(()) => why,
+            Err(detach) => format!("{why}; the worktree keeps {branch} ({detach})"),
+        };
+        return Err(undo(give_back(top, &path, branch, &before.head, why)));
+    }
     Ok(HandOff {
         path,
         reused,
@@ -128,6 +122,36 @@ pub(super) fn hand_off(
         notice: None,
         carried: true,
     })
+}
+
+/// Attaches `branch` to the session checkout again after a failed move, but only while the
+/// worktree does not have it and it still points at `head`. Returns `why`, with what to do
+/// when the branch cannot come back.
+fn give_back(top: &Path, worktree: &Path, branch: &str, head: &str, why: String) -> String {
+    let reference = format!("refs/heads/{branch}");
+    let short = &head[..head.len().min(12)];
+    let free = read(worktree, &["symbolic-ref", "--quiet", "HEAD"]).as_deref() != Some(&reference)
+        && read(top, &["rev-parse", "--verify", "--quiet", &reference]).as_deref() == Some(head);
+    let back = if free {
+        run_git(
+            top,
+            &[
+                "symbolic-ref",
+                "-m",
+                "adlc-next: move failed",
+                "HEAD",
+                &reference,
+            ],
+        )
+    } else {
+        Err(format!("{branch} moved or is checked out elsewhere"))
+    };
+    match back {
+        Ok(()) => why,
+        Err(back) => format!(
+            "{why}; this checkout stays detached at {short} ({back}). Run git checkout {branch} here"
+        ),
+    }
 }
 
 /// True when this checkout is a managed worktree that a hand-off gave the same request on the

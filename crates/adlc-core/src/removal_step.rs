@@ -158,7 +158,7 @@ pub(crate) fn findings(
     let references = references(&removed, used)?;
     let mut out = vec![];
     for file in &diff.files {
-        if !is_test(&file.path) || file.binary || file.new_link {
+        if !is_test(&file.path) || file.new_link {
             continue;
         }
         let Some(new) = file.new.as_deref() else {

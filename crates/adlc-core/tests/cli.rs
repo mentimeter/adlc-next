@@ -339,7 +339,7 @@ fn grant_needs_a_terminal_and_start_refuses_a_missing_grant() {
     let (code, reply) = run(&repo, &["grant", "--scope", "all", "--expires", "8h"]);
     assert_eq!(code, 1, "{reply}");
     assert_eq!(reply["refusal"]["code"], "person-grant-required");
-    let refs = std::process::Command::new("git")
+    let refs = adlc_conformance::test_env::git()
         .args(["for-each-ref", "refs/adlc/grants"])
         .current_dir(&repo)
         .output()
@@ -1446,7 +1446,7 @@ fn commit_config(repo: &Path, config: &Value) {
         &["add", "--", ".adlc/config.json"][..],
         &["commit", "-q", "--no-gpg-sign", "-m", "Config"][..],
     ] {
-        let status = std::process::Command::new("git")
+        let status = adlc_conformance::test_env::git()
             .args(args)
             .current_dir(repo)
             .status()

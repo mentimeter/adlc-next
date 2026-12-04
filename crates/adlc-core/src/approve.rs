@@ -663,7 +663,7 @@ fn approve_person(
     confirm.recheck(&st, &current)?;
     check_plan_and_answers(repo, &st)?;
     check_team_review(repo, &st, &covered, skip)?;
-    let signer = signing::load_for_approval(&repo.top)?.signer;
+    let signer = signing::for_person(repo, &st)?.signer;
     // `build` reads the Appendix checks at this commit (contract §4).
     let plan_commit = crate::statements::head(repo)?;
     let mut statement = planning::approval_statement(&repo.top, run, &covered)?;

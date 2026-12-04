@@ -463,7 +463,7 @@ pub fn signing_email_line(
     (!ok).then(|| {
         if cloud {
             format!(
-                "git-signing: note: {what}. In a cloud session, the gate records plan approvals through the prompt as evidence-only until a trusted cloud signer exists. For a certified approval, run adlc-next approve --remote <run branch> --run <id> on your own machine, with a key that humanGates.grantKeys lists"
+                "git-signing: note: {what}. In a cloud session, the gate records plan approvals through the prompt as evidence-only. For a certified approval, run adlc-next approve --remote <run branch> --run <id> on your own machine, with a key that humanGates.grantKeys lists. Where the default branch allows signing.delegatedSigners, that approval also lets the run's signer key certify the run's statements"
             )
         } else {
             format!(
@@ -766,7 +766,7 @@ fn install_plugin_with_temp_names(
     install_plugin_files(config_dir, &encode_pin(&running_binary()?)?, temp_name)
 }
 
-fn running_binary() -> io::Result<PathBuf> {
+pub(crate) fn running_binary() -> io::Result<PathBuf> {
     std::env::current_exe()
         .and_then(|path| path.canonicalize())
         .map_err(|e| {
@@ -776,7 +776,7 @@ fn running_binary() -> io::Result<PathBuf> {
         })
 }
 
-fn encode_pin(pin: &Path) -> io::Result<String> {
+pub(crate) fn encode_pin(pin: &Path) -> io::Result<String> {
     serde_json::to_string(pin).map_err(|e| {
         io::Error::other(format!(
             "Cannot encode the binary pin: {e}. Use a UTF-8 path for adlc-next"
@@ -1464,7 +1464,8 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         writeln!(out, "{line}")?;
     }
     if let Some(repo) = &repo {
-        let config = std::fs::read_to_string(repo.top.join(".adlc/config.json")).ok();
+        let config =
+            adlc_paths::config::read_regular_to_string(&repo.top.join(".adlc/config.json")).ok();
         let email = prerequisite_command("git", &["config", "--get", "user.email"]);
         if let Some(line) = signing_email_line(
             config.as_deref(),
@@ -1511,6 +1512,9 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             }
         }
         if let Some(line) = shallow_line(&repo.top) {
+            writeln!(out, "{line}")?;
+        }
+        if let Some(line) = base_line(&repo.top) {
             writeln!(out, "{line}")?;
         }
         let lookup = adlc_ticket::program::Lookup::from_env(&repo.top);
@@ -1651,6 +1655,29 @@ pub fn shallow_line(top: &Path) -> Option<String> {
     .ok()?;
     (out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true").then(|| {
         "git-history: warning: this clone is shallow, so start can fail to find the run base. Fix: git fetch --unshallow origin".into()
+    })
+}
+
+/// The doctor line for a clone that has origin but no local ref of origin's default branch,
+/// where `start` refuses. `None` otherwise, or when git cannot say.
+pub fn base_line(top: &Path) -> Option<String> {
+    if !matches!(
+        adlc_evidence::default_base(top).ok()?,
+        adlc_evidence::DefaultBase::Missing
+    ) {
+        return None;
+    }
+    let out = adlc_evidence::git_output(
+        adlc_evidence::git_read_command(top).ok()?.arg("remote"),
+        &[],
+    )
+    .ok()?;
+    let origin = out.status.success()
+        && String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .any(|remote| remote.trim() == "origin");
+    origin.then(|| {
+        "run-base: warning: this clone has a remote named origin, but no local ref of origin's default branch, so start refuses. Fix: git fetch origin and git remote set-head origin --auto".into()
     })
 }
 
@@ -1923,7 +1950,7 @@ mod tests {
         let scratch = crate::testutil::temp_dir("doctor-shallow");
         let top: &Path = &scratch;
         let git = |args: &[&str]| {
-            let status = std::process::Command::new("git")
+            let status = adlc_conformance::test_env::git()
                 .arg("-C")
                 .arg(top)
                 .args(args)
@@ -1937,6 +1964,26 @@ mod tests {
         let line = shallow_line(top).unwrap();
         assert!(line.contains("this clone is shallow"), "{line}");
         assert!(line.contains("git fetch --unshallow origin"), "{line}");
+    }
+
+    #[test]
+    fn base_line_reports_origin_without_a_default_branch_ref() {
+        let repo = crate::testutil::temp_repo("doctor-base-line");
+        let top: &Path = &repo;
+        let git = |args: &[&str]| crate::git::git(top, args).unwrap();
+        git(&["commit", "-q", "--allow-empty", "-m", "Base"]);
+        // Without origin, start keeps HEAD as the run base.
+        assert_eq!(base_line(top), None);
+        git(&["remote", "add", "origin", "https://example.invalid/r.git"]);
+        let line = base_line(top).unwrap();
+        assert!(line.contains("start refuses"), "{line}");
+        assert!(
+            line.contains("git fetch origin and git remote set-head origin --auto"),
+            "{line}"
+        );
+        let head = git(&["rev-parse", "HEAD"]);
+        git(&["update-ref", "refs/remotes/origin/main", head.trim()]);
+        assert_eq!(base_line(top), None);
     }
 
     #[test]

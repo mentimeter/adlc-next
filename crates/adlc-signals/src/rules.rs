@@ -927,7 +927,6 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
         }
         if !set.contains(SignalId::LintIgnore)
             && !ignored(&f.path)
-            && !f.binary
             && !f.symlink_changed
             && let Some(new) = f.new.as_deref()
             && lint_ignore::added_marker(f.old.as_deref().unwrap_or_default(), new)
@@ -962,7 +961,6 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
         }
         if !set.contains(SignalId::OutsideDependency)
             && !ignored(&f.path)
-            && !f.binary
             && !f.symlink_changed
             && let Some(new) = f.new.as_deref()
             && outside::added_identifier(f.old.as_deref().unwrap_or_default(), new)

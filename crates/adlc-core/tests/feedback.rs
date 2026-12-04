@@ -170,7 +170,7 @@ fn fixture(label: &str, record: Option<Value>) -> Fixture {
         )
         .unwrap();
     }
-    let status = Command::new("git")
+    let status = adlc_conformance::test_env::git()
         .current_dir(&root.path)
         .args(["remote", "add", "origin", "/local/project"])
         .status()

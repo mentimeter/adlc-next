@@ -1,0 +1,179 @@
+// Rejects a test that starts git directly, with `Command::new("git")`.
+// A test fixture starts git through `adlc_conformance::test_env::git()`, which keeps the computer's
+// global and system git config and inherited GIT_* variables out of the test.
+// Run it from the repository root: node .github/scripts/test-git-starts.ts
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { dirname, join, posix } from "node:path";
+
+// The helper itself starts git.
+const HELPER = "crates/adlc-conformance/src/test_env.rs";
+
+const GIT_START = /Command::new\(\s*"git"\s*\)/g;
+
+export type Finding = { path: string; line: number };
+
+// The end of the token that starts at `at`, if `at` starts a string, char, or comment. Otherwise -1.
+function skipToken(source: string, at: number): number {
+  const rest = source.slice(at, at + 3);
+  if (rest.startsWith("//")) {
+    const end = source.indexOf("\n", at);
+    return end === -1 ? source.length : end;
+  }
+  if (rest.startsWith("/*")) {
+    let depth = 0;
+    let i = at;
+    while (i < source.length) {
+      if (source.startsWith("/*", i)) {
+        depth += 1;
+        i += 2;
+      } else if (source.startsWith("*/", i)) {
+        depth -= 1;
+        i += 2;
+        if (depth === 0) return i;
+      } else i += 1;
+    }
+    return source.length;
+  }
+  const raw = /^b?r(#*)"/.exec(source.slice(at, at + 260));
+  if (raw && !/[A-Za-z0-9_]/.test(source[at - 1] ?? "")) {
+    const close = `"${raw[1]}`;
+    const end = source.indexOf(close, at + raw[0].length);
+    return end === -1 ? source.length : end + close.length;
+  }
+  if (source[at] === '"' || (source[at] === "b" && source[at + 1] === '"' && !/[A-Za-z0-9_]/.test(source[at - 1] ?? ""))) {
+    let i = source.indexOf('"', at) + 1;
+    while (i < source.length && source[i] !== '"') i += source[i] === "\\" ? 2 : 1;
+    return i + 1;
+  }
+  if (source[at] === "'") {
+    const char = /^'(?:\\(?:u\{[0-9A-Fa-f]+\}|x[0-9A-Fa-f]{2}|.)|[^\\'])'/u.exec(source.slice(at, at + 12));
+    if (char) return at + char[0].length;
+  }
+  return -1;
+}
+
+// The index after the brace that closes the brace at `open`.
+function closingBrace(source: string, open: number): number {
+  let depth = 0;
+  let i = open;
+  while (i < source.length) {
+    const end = skipToken(source, i);
+    if (end !== -1) {
+      i = end;
+      continue;
+    }
+    if (source[i] === "{") depth += 1;
+    if (source[i] === "}") {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+    i += 1;
+  }
+  return source.length;
+}
+
+// Whether the text of a `#[cfg(...)]` attribute turns its item on only in tests.
+function testOnly(cfg: string): boolean {
+  return /\btest\b/.test(cfg) && !/\bnot\s*\(\s*test\b/.test(cfg);
+}
+
+const CFG = /#\[cfg\(([^\]]*)\)\]/g;
+
+// The test-only items in a source file: their ranges, and the names of the module files they declare.
+export function testItems(source: string): { ranges: [number, number][]; modules: { name: string; path?: string }[] } {
+  const ranges: [number, number][] = [];
+  const modules: { name: string; path?: string }[] = [];
+  for (const match of source.matchAll(CFG)) {
+    if (!testOnly(match[1])) continue;
+    const start = match.index;
+    if (ranges.some(([from, to]) => start >= from && start < to)) continue;
+    // Skip any other attributes and find where the item ends: a `;` or a block.
+    let i = start + match[0].length;
+    let path: string | undefined;
+    for (;;) {
+      while (/\s/.test(source[i] ?? "")) i += 1;
+      if (!source.startsWith("#[", i)) break;
+      const end = source.indexOf("]", i);
+      const attribute = source.slice(i, end + 1);
+      const named = /^#\[path\s*=\s*"([^"]+)"\]$/.exec(attribute);
+      if (named) path = named[1];
+      i = end + 1;
+    }
+    const declared = /^(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/.exec(source.slice(i, i + 200));
+    if (declared) {
+      modules.push({ name: declared[1], path });
+      continue;
+    }
+    let j = i;
+    while (j < source.length && source[j] !== "{" && source[j] !== ";") {
+      const end = skipToken(source, j);
+      j = end === -1 ? j + 1 : end;
+    }
+    if (source[j] === "{") ranges.push([start, closingBrace(source, j)]);
+  }
+  return { ranges, modules };
+}
+
+// The folder that holds the files of the modules that `path` declares.
+function childFolder(path: string): string {
+  const name = posix.basename(path);
+  if (name === "mod.rs" || name === "lib.rs" || name === "main.rs") return posix.dirname(path);
+  return path.slice(0, -".rs".length);
+}
+
+// The direct git starts in test code, given every Rust file under crates/ and its source.
+export function findGitStarts(files: Map<string, string>): Finding[] {
+  // Files that are test code as a whole: integration tests, and modules declared under cfg(test).
+  const testFiles = new Set<string>();
+  const testFolders: string[] = [];
+  const ranges = new Map<string, [number, number][]>();
+  for (const [path, source] of files) {
+    if (path.split("/").includes("tests")) testFiles.add(path);
+    const items = testItems(source);
+    ranges.set(path, items.ranges);
+    for (const module of items.modules) {
+      if (module.path) {
+        testFiles.add(posix.normalize(posix.join(posix.dirname(path), module.path)));
+        continue;
+      }
+      const folder = childFolder(path);
+      testFiles.add(`${folder}/${module.name}.rs`);
+      testFiles.add(`${folder}/${module.name}/mod.rs`);
+      testFolders.push(`${folder}/${module.name}/`);
+    }
+  }
+  const findings: Finding[] = [];
+  for (const [path, source] of files) {
+    if (path === HELPER) continue;
+    const whole = testFiles.has(path) || testFolders.some((folder) => path.startsWith(folder));
+    for (const match of source.matchAll(GIT_START)) {
+      const at = match.index;
+      if (!whole && !ranges.get(path)!.some(([from, to]) => at >= from && at < to)) continue;
+      findings.push({ path, line: source.slice(0, at).split("\n").length });
+    }
+  }
+  return findings.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
+}
+
+function main(): void {
+  const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
+  const paths = execFileSync("git", ["ls-files", "-z", "--", "crates/*.rs"], { cwd: root, encoding: "utf8" })
+    .split("\0")
+    .filter((path) => path.endsWith(".rs"));
+  const files = new Map(paths.map((path) => [path, readFileSync(join(root, path), "utf8")]));
+  const findings = findGitStarts(files);
+  if (findings.length === 0) {
+    console.log(`No direct git starts in test code (${files.size} Rust files read).`);
+    return;
+  }
+  for (const { path, line } of findings) console.error(`${path}:${line}: starts git directly.`);
+  console.error(
+    `${findings.length} test git starts skip the isolating helper. Use adlc_conformance::test_env::git() ` +
+      `(or crate::test_env::git() in ${dirname(dirname(HELPER))}) instead of Command::new("git"), ` +
+      `so the computer's git config and GIT_* variables stay out of the test.`,
+  );
+  process.exitCode = 1;
+}
+
+if (import.meta.main) main();
