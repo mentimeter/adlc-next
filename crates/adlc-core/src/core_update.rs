@@ -414,7 +414,7 @@ pub(crate) fn confirmed(pending: &Value) -> Result<Value, Refusal> {
             let time = plan["time"]
                 .as_i64()
                 .ok_or_else(|| stale("The page has no commit time."))?;
-            if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if sha.len() != 40 || !adlc_evidence::object_id(&sha) {
                 return Err(stale("The page has no full commit."));
             }
             let commit = Commit { sha, time };

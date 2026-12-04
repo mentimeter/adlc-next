@@ -6,6 +6,7 @@
 //! agent does not spend a try on it.
 
 use crate::decide::Decision;
+use crate::object_id::object_id;
 use crate::resolve::resolve;
 use crate::tools::Target;
 use serde_json::Value;
@@ -181,14 +182,6 @@ fn git_blob(root: &str, rev: &str, path: &str) -> Option<String> {
         return None;
     }
     String::from_utf8(output.stdout).ok()
-}
-
-/// A full Git object id in lowercase hex.
-fn object_id(rev: &str) -> bool {
-    matches!(rev.len(), 40 | 64)
-        && rev
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// `true` when `command` is one exact restore from `HEAD` or the run's base, run in
@@ -634,22 +627,13 @@ mod tests {
         let root = scratch.path.clone();
         std::fs::create_dir_all(root.join("tests")).unwrap();
         let git = |args: &[&str]| {
-            let status = adlc_conformance::test_env::git()
-                .arg("-C")
-                .arg(&root)
-                .args([
-                    "-c",
-                    "user.name=Synthetic",
-                    "-c",
-                    "user.email=synthetic@example.invalid",
-                ])
-                .args(args)
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .output()
-                .unwrap();
-            assert!(status.status.success(), "{args:?}: {status:?}");
-            String::from_utf8(status.stdout).unwrap()
+            let identity = [
+                "-c",
+                "user.name=Synthetic",
+                "-c",
+                "user.email=synthetic@example.invalid",
+            ];
+            adlc_conformance::test_env::git_in(&root, &[&identity[..], args].concat()).unwrap()
         };
         git(&["init", "-q"]);
         std::fs::write(root.join("tests/fee.test.ts"), "it('a', () => {});\n").unwrap();

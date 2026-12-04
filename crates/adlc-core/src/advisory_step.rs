@@ -159,22 +159,13 @@ pub(crate) fn check_answer(question: &str, text: &str, reply: Option<&str>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::temp_repo;
+    use crate::testutil::{git, temp_repo};
     use serde_json::json;
-
-    fn git(dir: &std::path::Path, args: &[&str]) {
-        let status = adlc_conformance::test_env::git()
-            .args(args)
-            .current_dir(dir)
-            .status()
-            .unwrap();
-        assert!(status.success(), "{args:?}");
-    }
 
     fn commit(dir: &std::path::Path, text: &str) {
         std::fs::write(dir.join("yarn.lock"), text).unwrap();
-        git(dir, &["add", "--", "yarn.lock"]);
-        git(dir, &["commit", "--quiet", "-m", "Synthetic lockfile"]);
+        git(dir, &["add", "--", "yarn.lock"]).unwrap();
+        git(dir, &["commit", "--quiet", "-m", "Synthetic lockfile"]).unwrap();
     }
 
     fn closed_port() -> Client {
@@ -199,7 +190,7 @@ mod tests {
             r#"{"signing":{"mode":"unsigned"}}"#,
         )
         .unwrap();
-        git(&repo, &["add", "--", ".adlc/config.json"]);
+        git(&repo, &["add", "--", ".adlc/config.json"]).unwrap();
         commit(&repo, "a@^1:\n  version \"1.0.0\"\n");
         let engine = crate::engine::Engine::new(repo.to_path_buf(), crate::steps::stubs());
         let reply = crate::testutil::serve_once(
@@ -335,8 +326,8 @@ mod tests {
             "an uncommitted accept entry must not accept the advisory"
         );
         // The same entry committed at HEAD accepts it.
-        git(&repo, &["add", "--", ".adlc/config.json"]);
-        git(&repo, &["commit", "--quiet", "-m", "Synthetic accept"]);
+        git(&repo, &["add", "--", ".adlc/config.json"]).unwrap();
+        git(&repo, &["commit", "--quiet", "-m", "Synthetic accept"]).unwrap();
         assert_eq!(check(), Outcome::Pass);
         let record: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.join(RECORD_FILE)).unwrap()).unwrap();

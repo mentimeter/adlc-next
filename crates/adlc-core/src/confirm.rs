@@ -836,6 +836,9 @@ pub(crate) fn request_with_budget(
             let (step, waiting) = review_waiting(repo, &st)?;
             params["step"] = json!(step);
             let meaning = match decision {
+                adlc_review::step::OwnerDecision::Accept if waiting.fix_after_accept => format!(
+                    "Accept: the verifier's dismissal stands. The fixer fixes the confirmed findings that are not fixed yet, and {step} checks the fix before the run goes on."
+                ),
                 adlc_review::step::OwnerDecision::Accept => format!(
                     "Accept: {step} passes on the reviewed tree. Its statement says needs-attention, and the run goes on."
                 ),

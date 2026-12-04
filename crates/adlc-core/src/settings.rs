@@ -1101,10 +1101,7 @@ fn literal_command_for(exe: &str, tool: &str, args: &Value) -> Option<LiteralCom
         return match_answer(&definition, answer)
             .map(|value| LiteralCommand::Set(definition.key, value));
     }
-    let mut prefixes = vec![
-        shell_quote(&exe),
-        format!("'{}'", exe.replace('\'', "'\\''")),
-    ];
+    let mut prefixes = vec![shell_quote(&exe), single_quote(&exe)];
     // A double-quoted path is literal only when it cannot expand or escape.
     if !exe.contains(['$', '`', '\\', '"']) {
         prefixes.push(format!("\"{exe}\""));

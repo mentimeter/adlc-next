@@ -74,10 +74,9 @@ pub(crate) fn apply_grant(ctx: &CheckCtx, id: &str) -> adlc_review::Result<bool>
 /// The owner question of a review-like step. Only the rounds limit offers
 /// another round; every other handover can only stop.
 pub(crate) fn handover(ctx: &CheckCtx, id: &str, text: String) -> Outcome {
-    let at_limit = load(ctx.state_dir, id)
-        .ok()
-        .flatten()
-        .is_some_and(|state| state.at_rounds_limit());
+    let state = load(ctx.state_dir, id).ok().flatten();
+    let at_limit = state.as_ref().is_some_and(|state| state.at_rounds_limit());
+    let fix_after_accept = state.as_ref().is_some_and(|state| state.fix_after_accept);
     let (text, options) = if at_limit {
         (
             format!(
@@ -88,8 +87,15 @@ pub(crate) fn handover(ctx: &CheckCtx, id: &str, text: String) -> Outcome {
     } else {
         (text, vec!["stop".into()])
     };
+    let accept = if fix_after_accept {
+        format!(
+            "accept the dismissal, which sends the confirmed findings to the fixer, and {id} then checks the fix"
+        )
+    } else {
+        format!("accept this outcome, which passes {id} with a needs-attention statement")
+    };
     let text = format!(
-        "{text} The owner can also accept this outcome, which passes {id} with a needs-attention statement, or restart {id} at round 1 on the current tree. Only the owner can choose these: they confirm the `{CONFIRM_KIND}` page."
+        "{text} The owner can also {accept}, or restart {id} at round 1 on the current tree. Only the owner can choose these: they confirm the `{CONFIRM_KIND}` page."
     );
     Outcome::Ask {
         questions: vec![Question {

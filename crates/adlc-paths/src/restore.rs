@@ -36,7 +36,8 @@ impl PendingRestore {
     /// path that is not listed.
     pub fn command(&self) -> Option<String> {
         let paths = &self.paths;
-        if !safe_source(&self.source) || paths.is_empty() || paths.len() > MAX_PATHS {
+        if !crate::object_id::object_id(&self.source) || paths.is_empty() || paths.len() > MAX_PATHS
+        {
             return None;
         }
         let mut seen = std::collections::BTreeSet::new();
@@ -77,14 +78,6 @@ impl PendingRestore {
         }
         Some(line.join(" && "))
     }
-}
-
-/// A full Git object id in lowercase hex.
-fn safe_source(source: &str) -> bool {
-    matches!(source.len(), 40 | 64)
-        && source
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// A plain relative path: no option, glob, pathspec magic, quote, space,

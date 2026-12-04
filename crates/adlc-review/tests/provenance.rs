@@ -295,3 +295,162 @@ fn a_fix_round_adds_the_reviewers_that_the_diff_of_the_fix_chooses() {
     .unwrap();
     assert!(docs.is_empty(), "{docs:?}");
 }
+
+/// Write one verdict for each finding of the round: `confirmed` for the finding on `line`
+/// `confirmed_line`, `dismissed` for every other finding.
+fn judge(repo: &Repo, confirmed_line: u64) {
+    let state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(repo.dir.join("review.json")).unwrap()).unwrap();
+    let verdicts = state["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|r| r["findings"].as_array().unwrap())
+        .map(|f| {
+            let verdict = if f["line"] == confirmed_line {
+                "confirmed"
+            } else {
+                "dismissed"
+            };
+            json!({"id":f["id"],"verdict":verdict,"reason":"Checked the synthetic behavior.","checked":{"paths":[f["path"]],"commands":[]}})
+        })
+        .collect::<Vec<_>>();
+    repo.write(
+        &format!(".adlc/changes/{RUN}/review-verdicts.json"),
+        &json!({"verdicts":verdicts}).to_string(),
+    );
+}
+
+/// One keyless round where `correctness` raises a finding on line 1 and one on line 2. The
+/// verifier confirms the finding on line 1 and dismisses the other. Returns the owner reason.
+fn mixed_round(repo: &Repo, ctx: &Context, dismissed: &str) -> String {
+    repo.write("src/a.rs", "first change\nsecond change\n");
+    assert_eq!(step::advance(ctx).unwrap(), Action::Continue);
+    answer(
+        repo,
+        1,
+        "correctness",
+        json!({"findings":[
+            {"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic confirmed bug"},
+            {"severity":dismissed,"path":"src/a.rs","line":2,"text":"Synthetic dismissed bug"}
+        ]}),
+    );
+    assert_eq!(step::advance(ctx).unwrap(), Action::Continue);
+    answer(repo, 1, "tests", json!({"findings":[]}));
+    assert_eq!(step::advance(ctx).unwrap(), Action::Continue);
+    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "verifier");
+    judge(repo, 1);
+    let Action::Owner(reason) = step::advance(ctx).unwrap() else {
+        panic!("a dismissal that needs a person hands over to the owner");
+    };
+    reason
+}
+
+#[test]
+fn an_owner_accept_of_a_dismissal_sends_the_confirmed_findings_to_the_fixer() {
+    let config = ModelsConfig::builtin();
+    for (dismissed, why) in [
+        ("medium", "no provider checked the dismissal"),
+        ("high", "dismissed a high or critical finding"),
+    ] {
+        let repo = Repo::default();
+        let ctx = context(&repo, &config, None);
+        let reason = mixed_round(&repo, &ctx, dismissed);
+        let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        assert_eq!(state.phase, Phase::Owner);
+        assert_eq!(state.confirmed.len(), 1);
+        let confirmed = &state.confirmed[0];
+        assert_eq!(confirmed.line, 1);
+        // The reason names the dismissal and each confirmed finding that is not fixed yet.
+        assert!(reason.contains(why), "{reason}");
+        assert!(
+            reason.contains("confirmed findings that are not fixed yet")
+                && reason.contains(&format!("{} (medium, src/a.rs:1)", confirmed.id))
+                && reason.contains("If the owner accepts, the fixer fixes them next"),
+            "{reason}"
+        );
+        // It names the finding by its place, not by the reviewer's text.
+        assert!(!reason.contains("Synthetic confirmed bug"), "{reason}");
+        let terminal = step::terminal(&repo.dir).unwrap().unwrap();
+        assert_eq!(terminal.result, adlc_evidence::StepResult::NeedsAttention);
+
+        // The owner accepts: the step does not pass; the confirmed finding goes to the fixer.
+        step::decide_kind(&repo.dir, Kind::Review, step::OwnerDecision::Accept).unwrap();
+        assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+        let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        assert_eq!(state.phase, Phase::Fixing);
+        assert!(!state.accepted && state.owner_reason.is_none());
+        let fixer = step::dispatch(&repo.dir).unwrap().unwrap();
+        assert_eq!(fixer.role, "fixer");
+        let findings: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(repo.dir.join("review-findings.json")).unwrap())
+                .unwrap();
+        let findings = findings.as_array().unwrap();
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0]["id"], confirmed.id.as_str());
+
+        // The fix gets its own review round.
+        repo.write("src/a.rs", "fixed change\nsecond change\n");
+        assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+        let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        assert_eq!(state.round, 2);
+        assert_eq!(state.phase, Phase::Answering);
+    }
+}
+
+#[test]
+fn an_owner_restart_of_a_mixed_dismissal_starts_review_again() {
+    let config = ModelsConfig::builtin();
+    let repo = Repo::default();
+    let ctx = context(&repo, &config, None);
+    mixed_round(&repo, &ctx, "medium");
+    step::decide_kind(&repo.dir, Kind::Review, step::OwnerDecision::Restart).unwrap();
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!((state.round, state.phase), (1, Phase::Answering));
+    assert!(!state.fix_after_accept && state.confirmed.is_empty());
+}
+
+#[test]
+fn a_change_after_the_handover_refuses_the_accepted_fix() {
+    let config = ModelsConfig::builtin();
+    let repo = Repo::default();
+    let ctx = context(&repo, &config, None);
+    mixed_round(&repo, &ctx, "medium");
+    step::decide_kind(&repo.dir, Kind::Review, step::OwnerDecision::Accept).unwrap();
+    repo.write("src/a.rs", "moved after the handover\n");
+    let error = step::advance(&ctx).unwrap_err();
+    assert!(
+        error.contains("Restore the reviewed tree, then call done"),
+        "{error}"
+    );
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(state.phase, Phase::Owner);
+    assert!(state.accepted && state.fix_after_accept);
+    // Restoring the reviewed tree lets the accepted fix go on.
+    repo.write("src/a.rs", "first change\nsecond change\n");
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
+}
+
+#[test]
+fn a_dismissal_without_confirmed_findings_still_passes_on_accept() {
+    let config = ModelsConfig::builtin();
+    let repo = Repo::default();
+    repo.write("src/a.rs", "first change\n");
+    let ctx = context(&repo, &config, None);
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    answer(&repo, 1, "correctness", medium());
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    answer(&repo, 1, "tests", json!({"findings":[]}));
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    support::confirm(&repo, "dismissed");
+    let Action::Owner(reason) = step::advance(&ctx).unwrap() else {
+        panic!("a dismissal that no provider checked needs the owner");
+    };
+    assert!(!reason.contains("not fixed yet"), "{reason}");
+    step::decide_kind(&repo.dir, Kind::Review, step::OwnerDecision::Accept).unwrap();
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
+    let terminal = step::terminal(&repo.dir).unwrap().unwrap();
+    assert_eq!(terminal.result, adlc_evidence::StepResult::NeedsAttention);
+}

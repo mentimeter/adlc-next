@@ -116,6 +116,7 @@ pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
         "ADLC_NEXT_HARNESS",
         "ADLC_NEXT_SESSION",
         "ADLC_NEXT_HARNESS_MODEL",
+        "ADLC_NEXT_PROJECT",
         "CLAUDE_ENV_FILE",
         "CLAUDE_PROJECT_DIR",
         "CLAUDECODE",

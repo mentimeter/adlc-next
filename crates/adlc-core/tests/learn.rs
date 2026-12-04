@@ -1185,6 +1185,52 @@ fn a_ledger_line_on_the_run_branch_does_not_open_the_gate() {
 }
 
 #[test]
+fn the_gate_refuses_while_the_local_default_branch_is_behind_origin() {
+    let dir = support::scratch_repo("learn-gate-behind");
+    let dir = &dir.path;
+    std::fs::write(dir.join("NOTES.md"), "Synthetic\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "--quiet", "-m", "Before the runs"]);
+    // An older default branch commit: it holds none of the ticket files of the merged runs.
+    let older = git(dir, &["rev-parse", "HEAD"]);
+    cluster_repo(dir, "high", "correctness");
+    std::fs::create_dir_all(dir.join(".adlc")).unwrap();
+    std::fs::write(
+        dir.join(".adlc/config.json"),
+        json!({"signing":{"mode":"unsigned"},"learn":{"gate":"high"}}).to_string(),
+    )
+    .unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "--quiet", "-m", "Config"]);
+    publish(dir);
+    git(dir, &["checkout", "--quiet", "-b", "change"]);
+    let engine = one_step_engine(dir);
+    assert_eq!(ask(&engine, "start")["ok"], true);
+    // Control: with the remote-tracking ref at origin's head, the cluster holds the gate.
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["refusal"]["code"], "learn-gate", "{reply}");
+    // Only the remote-tracking default branch moves back. Origin still holds the cluster, so
+    // the gate refuses and no certificate is written.
+    git(dir, &["update-ref", "refs/remotes/origin/master", &older]);
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "learn-gate", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not origin's"),
+        "{reply}"
+    );
+    assert_ne!(ask(&engine, "status")["finished"], true);
+    let certs = git(
+        dir,
+        &["for-each-ref", "--format=%(refname)", "refs/adlc/cert/"],
+    );
+    assert_eq!(certs.lines().count(), 4, "{certs}");
+}
+
+#[test]
 fn the_gate_refuses_while_origin_holds_evidence_that_is_not_here() {
     let dir = support::scratch_repo("learn-gate-missing-ref");
     let dir = &dir.path;

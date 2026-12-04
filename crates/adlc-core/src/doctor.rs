@@ -1949,15 +1949,7 @@ mod tests {
     fn shallow_line_reports_only_a_shallow_clone() {
         let scratch = crate::testutil::temp_dir("doctor-shallow");
         let top: &Path = &scratch;
-        let git = |args: &[&str]| {
-            let status = adlc_conformance::test_env::git()
-                .arg("-C")
-                .arg(top)
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(status.success(), "{args:?}");
-        };
+        let git = |args: &[&str]| crate::testutil::git(top, args).unwrap();
         git(&["init", "-q"]);
         assert_eq!(shallow_line(top), None);
         std::fs::write(top.join(".git/shallow"), "0".repeat(40) + "\n").unwrap();

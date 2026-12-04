@@ -31,6 +31,7 @@ pub const VARIABLES: &[&str] = &[
     "ADLC_NEXT_EVAL",
     crate::claude_code::SESSION_ENV,
     crate::claude_code::HARNESS_ENV,
+    crate::claude_code::PROJECT_ENV,
     "ADLC_CURL",
     "ADLC_AI_GATEWAY_URL",
     "AI_GATEWAY_API_KEY",
@@ -311,29 +312,38 @@ pub fn adapter_paths(
 /// Denies a tool call that names a write to an adapter file, below an adapter folder, or to
 /// a folder that holds one, with or without an open run. An agent could otherwise replace
 /// the hook script, the plugin or the core binary that it runs, or the config that loads it.
+/// A shell line whose write target the guard cannot resolve, such as `$DEST`, is denied too.
+/// `home` is the folder that `~` and `$HOME` name in a shell line.
 pub(crate) fn adapter_write_denial(
     root: &Path,
+    home: Option<&Path>,
     files: &[PathBuf],
     folders: &[PathBuf],
     tool: &str,
     args: &Value,
 ) -> Option<Decision> {
-    let named = |write: Option<adlc_paths::decide::ProtectedWrite>| {
-        matches!(write, Some(adlc_paths::decide::ProtectedWrite::Named))
+    use adlc_paths::decide::{
+        ProtectedWrite, protected_file_write_with_home, protected_folder_write_with_home,
     };
-    let file = files.iter().any(|file| {
-        named(adlc_paths::decide::protected_file_write(
-            root, file, tool, args,
-        ))
-    });
-    let folder = folders.iter().any(|folder| {
-        named(adlc_paths::decide::protected_folder_write(
-            root, folder, tool, args,
-        ))
-    });
-    (file || folder).then(|| Decision::Deny {
-        reason: "Agents must not write the adlc-next adapter files or the harness config that loads them. They hold the hook script, the plugin and the core binary that guard the session.".into(),
-        next: "Leave the files as they are. Ask the person to run adlc-next enable or adlc-next doctor outside the agent, or to change the config themselves.".into(),
+    let writes = files
+        .iter()
+        .map(|file| protected_file_write_with_home(root, home, file, tool, args))
+        .chain(
+            folders
+                .iter()
+                .map(|folder| protected_folder_write_with_home(root, home, folder, tool, args)),
+        )
+        .flatten()
+        .collect::<Vec<_>>();
+    if writes.contains(&ProtectedWrite::Named) {
+        return Some(Decision::Deny {
+            reason: "Agents must not write the adlc-next adapter files or the harness config that loads them. They hold the hook script, the plugin and the core binary that guard the session.".into(),
+            next: "Leave the files as they are. Ask the person to run adlc-next enable or adlc-next doctor outside the agent, or to change the config themselves.".into(),
+        });
+    }
+    writes.contains(&ProtectedWrite::Unproven).then(|| Decision::Deny {
+        reason: "The guard cannot prove that this command leaves the adlc-next adapter files and the harness config that loads them alone, so it did not run the command.".into(),
+        next: "Write each target as a literal path and run the command again. Do not retry it in another form to reach those files. To change them, ask the person to run adlc-next enable or adlc-next doctor outside the agent.".into(),
     })
 }
 
@@ -1504,7 +1514,7 @@ mod tests {
             ),
         ] {
             assert!(
-                adapter_write_denial(root, &files, &folders, tool, &args).is_some(),
+                adapter_write_denial(root, None, &files, &folders, tool, &args).is_some(),
                 "{tool} {args}"
             );
         }
@@ -1527,9 +1537,57 @@ mod tests {
             ),
         ] {
             assert!(
-                adapter_write_denial(root, &files, &folders, tool, &args).is_none(),
+                adapter_write_denial(root, None, &files, &folders, tool, &args).is_none(),
                 "{tool} {args}"
             );
         }
+    }
+
+    #[test]
+    fn adapter_writes_through_the_home_folder_are_denied() {
+        let env = |name: &str| (name == "HOME").then(|| "/home/u".to_string());
+        let root = Path::new("/work/repo");
+        let (files, folders) = adapter_paths(env, &[root]);
+        let home = Some(Path::new("/home/u"));
+        let deny = |command: &str| {
+            adapter_write_denial(
+                root,
+                home,
+                &files,
+                &folders,
+                "bash",
+                &json!({"command": command}),
+            )
+        };
+        for form in ["~/", "$HOME/", "${HOME}/", "\"$HOME\"/"] {
+            for command in [
+                format!("echo x > {form}.claude/adlc-next/hook.mjs"),
+                format!("cp /tmp/x {form}.claude/adlc-next/hook.mjs"),
+                format!("mv /tmp/x {form}.config/opencode/plugins/extra.ts"),
+                format!("rm -rf {form}.claude/adlc-next"),
+            ] {
+                let denial = deny(&command).unwrap_or_else(|| panic!("{command}"));
+                assert!(
+                    denial.to_json()["reason"]
+                        .as_str()
+                        .is_some_and(|reason| reason.starts_with("Agents must not write")),
+                    "{command}"
+                );
+            }
+            for command in [
+                format!("cat {form}.claude/adlc-next/hook.mjs"),
+                format!("echo x > {form}notes.txt"),
+            ] {
+                assert!(deny(&command).is_none(), "{command}");
+            }
+        }
+        let denial = deny("cp /tmp/x $DEST").expect("an unresolved target is unproven");
+        assert!(
+            denial.to_json()["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.starts_with("The guard cannot prove")),
+            "{denial:?}"
+        );
+        assert!(deny("cat $DEST").is_none());
     }
 }
