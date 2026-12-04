@@ -107,9 +107,10 @@ fn judge_discovery_respects_the_provider_deadline() {
     };
     let answer = ask(&provider, &support::config(), None);
     assert!(matches!(answer.reply, Err(ProviderError::Timeout { .. })));
-    // Discovery without the deadline waits 30 s or more. The bound leaves room for a loaded host.
+    // Discovery without the deadline waits for the 10 s catalogue limit, the 30 s slow lists or
+    // the 60 s stall. The bound is 25 times the 200 ms deadline and under all three.
     assert!(
-        start.elapsed() < Duration::from_secs(15),
+        start.elapsed() < Duration::from_secs(5),
         "{:?}",
         start.elapsed()
     );

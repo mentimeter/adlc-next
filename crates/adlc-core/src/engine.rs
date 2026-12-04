@@ -346,6 +346,9 @@ fn start_git_timeout() -> Refusal {
     )
 }
 
+/// How long a packet waits for the gateway catalogue before it keeps the resolved model.
+pub(crate) const DISPATCH_DISCOVERY_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub(crate) fn check_start_git_deadline(phased: bool) -> Result<(), Refusal> {
     if phased && adlc_evidence::git_deadline_expired() {
         Err(start_git_timeout())
@@ -4374,7 +4377,7 @@ impl Engine {
         repo: &Repo,
         settings: &Settings,
     ) -> Result<Value, Refusal> {
-        let catalogue_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let catalogue_deadline = std::time::Instant::now() + DISPATCH_DISCOVERY_BUDGET;
         let (step, mut instruction, mut may_write) = match self.open_step(st,repo) {
             Some(step) => (
                 json!(step.id),
@@ -5770,6 +5773,16 @@ pub(crate) fn persist(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dispatch_discovery_waits_two_seconds() {
+        // dispatch_fallback.rs checks that a stalled catalogue cannot hold a packet past this
+        // budget by a wide margin; this pins the budget itself.
+        assert_eq!(
+            super::DISPATCH_DISCOVERY_BUDGET,
+            std::time::Duration::from_secs(2)
+        );
+    }
+
     use super::*;
     use crate::steps::stubs;
     use crate::testutil::temp_repo;

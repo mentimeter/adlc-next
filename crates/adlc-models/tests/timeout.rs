@@ -203,9 +203,9 @@ fn fallback_deadline_bounds_catalogue_discovery() {
         },
     );
     // Discovery without the deadline waits for the 60 s stall or the 10 s catalogue limit. The
-    // bound leaves room for a loaded host.
+    // bound is 25 times the 200 ms deadline and under both.
     assert!(
-        start.elapsed() < Duration::from_secs(8),
+        start.elapsed() < Duration::from_secs(5),
         "{:?}",
         start.elapsed()
     );
@@ -318,4 +318,31 @@ fn overall_deadline_bounds_a_curl_process_that_ignores_max_time() {
         started.elapsed()
     );
     assert!(matches!(error, ProviderError::Timeout { .. }), "{error}");
+}
+
+#[test]
+fn dispatch_discovery_stops_at_its_deadline_and_remembers_the_timeout() {
+    let stub = stub::Stub::with_catalogue(vec![], stub::Response::stall(Duration::from_secs(60)));
+    let provider =
+        GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
+    let model = ModelId::parse(JEV).unwrap();
+    let start = Instant::now();
+    assert_eq!(
+        provider.lists_for_dispatch(&model, start + Duration::from_millis(200)),
+        None
+    );
+    // The bound is 25 times the 200 ms deadline, under the 10 s catalogue limit and the stall.
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(stub.catalogue_requests().len(), 1);
+    // The event: the call ended at its deadline, so the gateway is marked as timed out for
+    // dispatch. A later dispatch reads the cache and does not ask the stalled catalogue again.
+    assert_eq!(
+        provider.lists_for_dispatch(&model, Instant::now() + Duration::from_secs(30)),
+        None
+    );
+    assert_eq!(stub.catalogue_requests().len(), 1);
 }
