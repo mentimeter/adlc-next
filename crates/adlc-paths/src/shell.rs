@@ -9380,10 +9380,9 @@ mod carry_tests {
                 std::fs::set_permissions(&self.0, self.1.clone()).unwrap();
             }
         }
-        let uid = std::process::Command::new("id").arg("-u").output().unwrap();
-        assert!(uid.status.success());
-        if uid.stdout == b"0\n" {
-            eprintln!("skipped: unreadable copy destination needs a non-root user");
+        if adlc_conformance::test_env::skip_when_permissions_are_ignored(
+            "an_unreadable_copy_destination_does_not_claim_to_be_a_link_command",
+        ) {
             return;
         }
         let mut input = serde_json::json!({

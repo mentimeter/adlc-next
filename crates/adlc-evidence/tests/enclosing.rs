@@ -403,14 +403,13 @@ fn symlinked_path_folder_inside_clone_is_skipped() {
 #[cfg(unix)]
 #[test]
 fn unsearchable_enclosing_git_folder_keeps_the_checkout_root() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     let name = "unsearchable_enclosing_git_folder_keeps_the_checkout_root";
     if child(name) {
         return;
     }
     let outer = Repo::new();
-    if outer.0.metadata().unwrap().uid() == 0 {
-        eprintln!("skipped: {name}: root ignores permission modes");
+    if adlc_conformance::test_env::skip_when_permissions_are_ignored(name) {
         return;
     }
     let source = Repo::new();
@@ -524,14 +523,13 @@ fn pruned_worktree_entry_is_skipped() {
 #[cfg(unix)]
 #[test]
 fn unreadable_worktree_entry_refuses() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     let name = "unreadable_worktree_entry_refuses";
     if child(name) {
         return;
     }
     let (main, _scratch, first, _second) = worktrees();
-    if main.0.metadata().unwrap().uid() == 0 {
-        eprintln!("skipped: {name}: root ignores permission modes");
+    if adlc_conformance::test_env::skip_when_permissions_are_ignored(name) {
         return;
     }
     let entry = main.0.join(".git/worktrees/second/gitdir");

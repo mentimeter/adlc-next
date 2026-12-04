@@ -293,3 +293,17 @@ impl Server {
         Some((status, serde_json::from_str(body).ok()?))
     }
 }
+
+#[cfg(test)]
+mod budget_tests {
+    // The dashboard tests check that a silent server cannot hold the load past these budgets by
+    // a wide margin; this pins the budgets themselves.
+    #[test]
+    fn cost_loading_waits_at_most_half_a_second_per_request_and_1500_ms_in_all() {
+        assert_eq!(
+            super::REQUEST_TIMEOUT,
+            std::time::Duration::from_millis(500)
+        );
+        assert_eq!(super::TOTAL_BUDGET, std::time::Duration::from_millis(1500));
+    }
+}

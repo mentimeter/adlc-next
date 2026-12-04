@@ -310,11 +310,11 @@ fn uninstall_with_a_different_opencode_config_does_not_prompt_on_a_terminal() {
     use std::io::Write;
 
     if !Path::new("/usr/bin/script").exists() {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "Install /usr/bin/script for the terminal check"
+        adlc_conformance::test_env::skip(
+            "uninstall_with_a_different_opencode_config_does_not_prompt_on_a_terminal",
+            "the program `/usr/bin/script`",
+            "Install script (util-linux).",
         );
-        eprintln!("skipped: terminal check needs /usr/bin/script");
         return;
     }
     let bed = Bed::new("opencode-uninstall-override-terminal");
@@ -383,11 +383,11 @@ fn interactive_npm_uninstall_only_removes_a_matching_nested_package() {
         });
     let script = Path::new("/usr/bin/script");
     if node.is_none() || !script.is_file() {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "Node and /usr/bin/script are required in CI"
+        adlc_conformance::test_env::skip(
+            "interactive npm uninstall",
+            "the programs `node` and `/usr/bin/script`",
+            "Install Node 24 and script (util-linux).",
         );
-        eprintln!("skipped: interactive npm uninstall needs Node and /usr/bin/script");
         return;
     }
     let node = node.unwrap().canonicalize().unwrap();
@@ -544,7 +544,11 @@ fn failed_enable_keeps_disabled_marker_without_activating_plugin() {
     if fs::write(&probe, "probe").is_ok() {
         fs::remove_file(probe).unwrap();
         fs::set_permissions(&skill_dir, fs::Permissions::from_mode(0o755)).unwrap();
-        eprintln!("skipped: cannot make the skill directory unwritable for this user");
+        adlc_conformance::test_env::skip(
+            "failed enable",
+            "a user that file permissions bind; this user can write to a folder with mode 555",
+            "Run the tests as a user that is not root.",
+        );
         return;
     }
     let output = bed.run(&["enable"]);
@@ -675,7 +679,11 @@ esac
         .map(|dir| dir.join("script"))
         .find(|path| path.is_file())
     else {
-        eprintln!("skipped: update needs a terminal, and script is not installed");
+        adlc_conformance::test_env::skip(
+            "update on a terminal",
+            "the program `script`",
+            "Install script (util-linux).",
+        );
         return;
     };
     let template = bed.command(&installed, &[]);

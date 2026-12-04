@@ -13252,6 +13252,11 @@ publication probe finds this before planning starts.
   `publication.branchMirror`.
 - When origin keeps the mirror probe ref, for example because a ruleset blocks its deletion, the run still uses the
   mirror. The notice names the kept ref.
+- The notice is short. It says what origin refused, the route the run uses, and the config key that turns the mirror
+  off. A kept probe branch adds one line: the branch is harmless, and the next probe reuses it. `mirror_notice` and
+  `kept_probe_line` in [publication.rs](../crates/adlc-core/src/publication.rs) hold the text, and
+  `start_names_a_kept_probe_branch_in_one_short_line_and_adds_no_second_one` in
+  [publication.rs](../crates/adlc-core/tests/publication.rs) pins it.
 - When the mirror probe does not finish in time, the run stays on `refs/adlc/*`.
 - A run that already published under `refs/adlc/*` never moves to the mirror. `start` refuses instead.
 - A run branch named `adlc` or under `adlc/` refuses with `publication-refused` when the run would use the mirror. The
