@@ -299,11 +299,13 @@ fn time_double_stars(stars: usize) -> Duration {
 /// that is quadratic in either gives a ratio near 1,000, and a backtracking
 /// matcher does not finish. Both inputs run on the same machine in the same
 /// moment, so runner load moves them together; the best of several small
-/// runs keeps a noisy baseline from hiding a slow large run.
+/// runs keeps a noisy baseline from hiding a slow large run. The best of three
+/// large runs keeps one preempted run from failing the test: a matcher that
+/// backtracks is slow in every run.
 #[test]
 fn many_double_stars_answer_at_once() {
     let small = (0..7).map(|_| time_double_stars(200)).min().unwrap();
-    let large = time_double_stars(2_000);
+    let large = (0..3).map(|_| time_double_stars(2_000)).min().unwrap();
     let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-6);
     assert!(
         ratio < 400.0,

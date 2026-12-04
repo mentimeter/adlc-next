@@ -159,6 +159,7 @@ fn is_unchanged_line(line: &str) -> bool {
 }
 
 fn is_check_line(line: &str) -> bool {
+    let line = line.strip_prefix("- ").unwrap_or(line);
     line.strip_prefix("Check ").is_some_and(|rest| {
         rest.split_once(':')
             .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
@@ -472,6 +473,7 @@ mod tests {
     #[test]
     fn check_lines_need_a_number() {
         assert!(is_check_line("Check 12: `x`"));
+        assert!(is_check_line("- Check 1: `scripts/verify_rows.sh`"));
         assert!(!is_check_line("Check the `legacy_rows` flag: it goes"));
     }
 }
