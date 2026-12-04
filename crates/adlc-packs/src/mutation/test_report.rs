@@ -246,7 +246,7 @@ fn vitest_failed(lines: &[&str]) -> bool {
 const JEST_LOAD_ERRORS: [&str; 7] = [
     "Test suite failed to run",
     "Jest encountered an unexpected token",
-    "Unable to compile TypeScript",
+    "Unable to compile ",
     "error TS",
     "Syntax Error",
     "rejected instead of resolved",
