@@ -626,6 +626,61 @@ fn binary_bytes_do_not_hide_the_text_of_a_code_file() {
         }
     }
 }
+#[test]
+fn one_byte_that_is_not_utf8_does_not_hide_the_text_of_a_text_file() {
+    let top = repo("signals-binary-text");
+    commit(&top);
+    for (path, line) in [
+        ("deploy.sh", "echo step"),
+        ("Makefile", "\t@echo step"),
+        ("Dockerfile", "RUN echo step"),
+    ] {
+        let mut bytes = format!("{line} one\n").into_bytes();
+        bytes.extend_from_slice(b"# caf\xe9\n");
+        bytes.extend_from_slice(format!("{line} two\n").as_bytes());
+        std::fs::write(top.join(path), &bytes).unwrap();
+    }
+    // A mostly unreadable file has no text: a NUL byte in its first bytes.
+    std::fs::write(top.join("blob.dat"), b"\x89PNG\0\xff\nmore\n").unwrap();
+    let diff = read_diff(&top, Some("HEAD")).unwrap();
+    for (path, line) in [
+        ("deploy.sh", "echo step"),
+        ("Makefile", "\t@echo step"),
+        ("Dockerfile", "RUN echo step"),
+    ] {
+        let file = diff.files.iter().find(|f| f.path == path).unwrap();
+        assert!(file.binary, "{path}: {diff:?}");
+        let text = file
+            .new
+            .as_deref()
+            .unwrap_or_else(|| panic!("{path} has text"));
+        assert_eq!(
+            text,
+            format!("{line} one\n# caf\u{fffd}\n{line} two\n"),
+            "{path}"
+        );
+    }
+    let blob = diff.files.iter().find(|f| f.path == "blob.dat").unwrap();
+    assert!(blob.binary && blob.new.is_none(), "{diff:?}");
+}
+#[test]
+fn mostly_unreadable_lines_need_a_nul_byte_in_the_first_bytes_or_a_majority() {
+    use adlc_signals::{UNREADABLE_PREFIX_BYTES, mostly_unreadable};
+    let lines = |text: &'static [u8]| text.split(|byte| *byte == b'\n');
+    assert!(!mostly_unreadable(lines(b"one\ncaf\xe9\nthree\n")));
+    assert!(mostly_unreadable(lines(b"one\n\0\nthree\n")));
+    assert!(mostly_unreadable(lines(b"\xe9\n\xff\nthree\n")));
+    // Half is not most.
+    assert!(!mostly_unreadable(lines(b"\xe9\nthree\n")));
+    // Empty lines do not count.
+    assert!(mostly_unreadable(lines(b"\xe9\n\n\n\n")));
+    let mut long = vec![b'a'; UNREADABLE_PREFIX_BYTES];
+    long.extend_from_slice(b"\n\0\n");
+    assert!(!mostly_unreadable(long.split(|byte| *byte == b'\n')));
+    let mut edge = vec![b'a'; UNREADABLE_PREFIX_BYTES - 1];
+    edge.push(0);
+    assert!(mostly_unreadable([edge.as_slice()]));
+}
 #[cfg(unix)]
 #[test]
 fn executable_bit_change_is_not_formatting() {

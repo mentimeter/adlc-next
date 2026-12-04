@@ -165,3 +165,107 @@ fn the_reviewer_schema_names_the_anchor_of_a_diff_without_a_hunk() {
             .contains(findings::DELETION_RULE)
     );
 }
+
+/// Text files that are not code: a shell script, a make file and a container build file.
+const TEXT_FILES: [(&str, &str); 3] = [
+    ("scripts/deploy.sh", "echo step"),
+    ("Makefile", "\t@echo step"),
+    ("Dockerfile", "RUN echo step"),
+];
+
+#[test]
+fn one_byte_that_is_not_utf8_in_a_text_file_keeps_every_other_line_visible() {
+    for (path, line) in TEXT_FILES {
+        let repo = Repo::default();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(format!("{line} one\n").as_bytes());
+        bytes.extend_from_slice(b"# caf\xe9\n");
+        bytes.extend_from_slice(format!("{line} two\n").as_bytes());
+        bytes.extend_from_slice(format!("{line} three\n").as_bytes());
+        std::fs::create_dir_all(repo.top.join(path).parent().unwrap()).unwrap();
+        std::fs::write(repo.top.join(path), &bytes).unwrap();
+        let packet = packet(&repo);
+        let file = packet.files.iter().find(|f| f.path == path).unwrap();
+        assert!(
+            !file.diff.contains("is a binary file"),
+            "{path}: {}",
+            file.diff
+        );
+        for shown in [
+            format!("\n+{line} one\n"),
+            "\n+# caf\u{fffd}\n".to_string(),
+            format!("\n+{line} two\n"),
+            format!("\n+{line} three\n"),
+        ] {
+            assert!(file.diff.contains(&shown), "{path}: {}", file.diff);
+        }
+        assert_eq!(file.changed_lines, [1, 2, 3, 4].into(), "{path}");
+        assert!(cites(&packet, path, 4), "{path}");
+    }
+}
+
+#[test]
+fn a_nul_byte_after_the_first_bytes_of_a_text_file_shows_as_a_marked_diff() {
+    for (path, line) in TEXT_FILES {
+        let repo = Repo::default();
+        let mut bytes = Vec::new();
+        // More than the first 8000 bytes of readable lines, then a NUL byte.
+        for n in 0..400 {
+            bytes.extend_from_slice(format!("{line} {n:04} padding text\n").as_bytes());
+        }
+        assert!(bytes.len() > adlc_signals::UNREADABLE_PREFIX_BYTES);
+        bytes.extend_from_slice(b"# before \0 after\n");
+        bytes.extend_from_slice(format!("{line} last\n").as_bytes());
+        std::fs::create_dir_all(repo.top.join(path).parent().unwrap()).unwrap();
+        std::fs::write(repo.top.join(path), &bytes).unwrap();
+        let packet = packet(&repo);
+        let file = packet.files.iter().find(|f| f.path == path).unwrap();
+        assert!(!file.diff.contains("is a binary file"), "{path}");
+        assert!(
+            file.diff
+                .contains(&format!("\n+{line} 0000 padding text\n"))
+        );
+        assert!(
+            file.diff.contains("\n+# before \u{fffd} after\n"),
+            "{path}: the NUL byte is marked"
+        );
+        assert!(!file.diff.contains('\0'), "{path}");
+        assert!(file.diff.contains(&format!("\n+{line} last\n")), "{path}");
+        assert_eq!(file.changed_lines.len(), 402, "{path}");
+    }
+}
+
+#[test]
+fn a_text_file_that_is_mostly_unreadable_still_gets_a_stub() {
+    for (path, line) in TEXT_FILES {
+        // A NUL byte in the first bytes.
+        let repo = Repo::default();
+        let mut bytes = format!("{line}\n").into_bytes();
+        bytes.extend_from_slice(b"\0\x01\x02\n");
+        bytes.extend_from_slice(format!("{line} hidden\n").as_bytes());
+        std::fs::create_dir_all(repo.top.join(path).parent().unwrap()).unwrap();
+        std::fs::write(repo.top.join(path), &bytes).unwrap();
+        let built = packet(&repo);
+        let file = built.files.iter().find(|f| f.path == path).unwrap();
+        assert!(
+            file.diff.contains("is a binary file"),
+            "{path}: {}",
+            file.diff
+        );
+        assert_eq!(file.changed_lines, [1].into(), "{path}");
+
+        // Most changed lines hold bytes that are not UTF-8.
+        let repo = Repo::default();
+        let mut bytes = format!("{line}\n").into_bytes();
+        bytes.extend_from_slice(b"\xe9\xe8\n\xff\xfe\n");
+        std::fs::create_dir_all(repo.top.join(path).parent().unwrap()).unwrap();
+        std::fs::write(repo.top.join(path), &bytes).unwrap();
+        let built = packet(&repo);
+        let file = built.files.iter().find(|f| f.path == path).unwrap();
+        assert!(
+            file.diff.contains("is a binary file"),
+            "{path}: {}",
+            file.diff
+        );
+    }
+}

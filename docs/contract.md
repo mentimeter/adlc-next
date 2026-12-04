@@ -1336,12 +1336,17 @@ A file is binary when one side holds a NUL byte or bytes that are not UTF-8. The
 - A binary file has text when it is UTF-8, or when its path has a code file type of
   [removal.rs](../crates/adlc-signals/src/rules/removal.rs). In a code file, each byte that is not UTF-8 becomes the
   Unicode replacement character.
+- A binary file that is not code also has text when it is not mostly unreadable. Each byte that is not UTF-8 becomes
+  the Unicode replacement character. So one bad byte in a shell script, a make file or a YAML file hides no line.
+- Lines are **mostly unreadable** when a NUL byte is in their first 8000 bytes, or when more than half of the lines
+  that are not empty hold a NUL byte or bytes that are not UTF-8.
 - These rules read that text: the diff rules of `outside-dependency`, `removal` and `lint-ignore`, the line count of
   `wide-change`, and the removal check on test files. So a NUL byte hides no line from them.
 - These rules skip a binary file without text, such as an image.
 - The target of a symbolic link is not text. The core compares it as exact bytes.
 
-The pinning test is `binary_bytes_do_not_hide_the_text_of_a_code_file` in
+The pinning tests are `binary_bytes_do_not_hide_the_text_of_a_code_file` and
+`one_byte_that_is_not_utf8_does_not_hide_the_text_of_a_text_file` in
 [`git_diff.rs`](../crates/adlc-signals/tests/git_diff.rs).
 
 #### Run fields during planning
@@ -3514,7 +3519,12 @@ a NUL byte or bytes that are not UTF-8.
 | --- | --- | --- |
 | A code file | Added lines | Review refuses. The next action is to write the file as UTF-8 text without NUL bytes. |
 | A code file | Removed lines only | The diff. Each byte that is not UTF-8 shows as the Unicode replacement character. |
-| Any other file | Added or removed lines | A stub that names the file and the size of the diff. |
+| Any other file | Some changed lines | The diff. Each byte that is not UTF-8 and each NUL byte shows as the Unicode replacement character. |
+| Any other file | Mostly unreadable changed lines | A stub that names the file and the size of the diff. |
+
+Changed lines are mostly unreadable by the rule of §5, "Binary files": a NUL byte in their first 8000 bytes, or more
+than half of them unreadable. So one bad byte in a shell script, a make file or a container build file hides no other
+line from a reviewer.
 
 A code file is a path that a built-in pack's `files` globs match, or a path with a code file type of
 [removal.rs](../crates/adlc-signals/src/rules/removal.rs).
