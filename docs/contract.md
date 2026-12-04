@@ -9942,8 +9942,9 @@ of 45 s, `REPLY_WINDOW` in [claude_mcp.rs](../crates/adlc-core/src/claude_mcp.rs
   it works, so its own `status` would wait.
 - Any other call from the session gets a `call-running` refusal as an error result, and no core request.
 - A core request that panics or cannot start replies `core-failed`, so the session never stays blocked.
-- A request that ends after its window keeps its reply until the next call from the session. The same call gets that
-  reply. Any other call runs, and its result holds the earlier reply as a second text item.
+- A request that ends after its window keeps its reply for the next call with the same `session`. Another session
+  never gets it. The same call gets that reply. Any other call runs, and its result holds the earlier reply as a
+  second text item.
 - At the end of its input, the server waits for the core requests that still run.
 
 An MCP call carries no session id, so the input names its session. The `pre-tool-use` hook judges every call to the

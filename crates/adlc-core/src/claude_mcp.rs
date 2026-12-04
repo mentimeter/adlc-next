@@ -286,6 +286,9 @@ struct Running {
 #[derive(Default)]
 struct Calls {
     running: Mutex<HashMap<String, Running>>,
+    /// Replies that ended after their window, by the full session of their call. Only that
+    /// session gets them.
+    kept: Mutex<HashMap<String, Running>>,
     changed: Condvar,
     next_id: Mutex<u64>,
     workers: Mutex<Vec<JoinHandle<()>>>,
@@ -390,7 +393,7 @@ impl Calls {
                 // Two calls waited for the same reply, and the other one took it.
                 _ => {
                     return Err(
-                        json!({"ok": true, "text": "Another adlc_next call of this session took the reply of this call. Call adlc_next with action status."}),
+                        json!({"ok": true, "text": "The reply of this call is kept for this session. Call adlc_next again with the same action and fields to get it."}),
                     );
                 }
             }
@@ -408,31 +411,41 @@ impl Calls {
         let root = root_session(&request);
         let action = action_of(&request);
         let same = request.clone();
+        let session = request["session"].as_str().unwrap_or_default().to_string();
         let mut running = self.lock();
-        let mut earlier = None;
-        if let Some(entry) = running.get(&root) {
-            match (&entry.reply, entry.request == same) {
-                (None, true) => {
-                    let id = entry.id;
-                    return match self.wait(running, &root, id, deadline) {
-                        Ok(reply) | Err(reply) => (reply, false, None),
-                    };
-                }
-                (None, false) if action == "status" => {
-                    return (running_status(entry), false, None);
-                }
-                (None, false) => return (call_running(entry).to_json(), true, None),
-                (Some(reply), true) => {
-                    let reply = reply.clone();
-                    running.remove(&root);
-                    return (reply, false, None);
-                }
-                (Some(reply), false) => {
-                    earlier = Some(earlier_note(&entry.action, reply));
-                    running.remove(&root);
-                }
-            }
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        // A finished reply waits for its own session, never for another one of the root.
+        if running
+            .get(&root)
+            .is_some_and(|entry| entry.reply.is_some())
+        {
+            let entry = running.remove(&root).expect("checked");
+            let owner = entry.request["session"].as_str().unwrap_or_default();
+            kept.insert(owner.to_string(), entry);
         }
+        // Only a request that still runs is left in the root slot.
+        if let Some(entry) = running.get(&root) {
+            if entry.request == same {
+                let id = entry.id;
+                drop(kept);
+                return match self.wait(running, &root, id, deadline) {
+                    Ok(reply) | Err(reply) => (reply, false, None),
+                };
+            }
+            if action == "status" {
+                return (running_status(entry), false, None);
+            }
+            return (call_running(entry).to_json(), true, None);
+        }
+        let mut earlier = None;
+        if let Some(entry) = kept.remove(&session) {
+            let reply = entry.reply.unwrap_or_default();
+            if entry.request == same {
+                return (reply, false, None);
+            }
+            earlier = Some(earlier_note(&entry.action, &reply));
+        }
+        drop(kept);
         let id = {
             let mut next = self.next_id.lock().unwrap_or_else(|e| e.into_inner());
             *next += 1;
@@ -1091,5 +1104,35 @@ mod tests {
         drop(slow.lines);
         slow.server.join().unwrap().unwrap();
         assert_eq!(slow.sent.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_late_reply_goes_only_to_the_session_of_its_call() {
+        let slow = Slow::start(Duration::from_millis(100));
+        let done = json!({"session":"s-1:agent-1","action":"done"});
+        slow.send(1, done.clone());
+        slow.release();
+        // The parent's next waits until the subagent's done ends, and never shows its reply.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut id = 2;
+        let next = loop {
+            let next = slow.send(id, json!({"session":"s-1","action":"next"}));
+            if next["result"]["isError"] == false {
+                break next;
+            }
+            assert!(Instant::now() < deadline, "done never ended: {next}");
+            id += 1;
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert!(next["result"]["content"].get(1).is_none(), "{next}");
+        let collected = slow.send(1000, done);
+        assert_eq!(
+            text_of(&collected, 0)["text"],
+            "Synthetic done packet",
+            "{collected}"
+        );
+        assert_eq!(slow.ops(), vec![json!("done"), json!("next")]);
+        drop(slow.lines);
+        slow.server.join().unwrap().unwrap();
     }
 }
