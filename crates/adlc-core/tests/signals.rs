@@ -3578,7 +3578,7 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
     .unwrap();
     assert_eq!(r.done_past_premortem()["step"], "test-first");
     std::fs::create_dir_all(r.repo.join("tests")).unwrap();
-    std::fs::write(r.repo.join("tests/behavior.test.ts"), "const assert = require('node:assert/strict');\nconst fs = require('node:fs');\nassert.match(fs.readFileSync('src/app.ts', 'utf8'), /value = 42;/);\n").unwrap();
+    std::fs::write(r.repo.join("tests/behavior.test.ts"), "const assert = require('node:assert/strict');\nconst { value } = require('../src/app.ts');\nassert.equal(value, 42);\n").unwrap();
     r.commit_all();
     let built = r.call(&["done"]);
     assert_eq!(built["step"], "build", "{built}");
@@ -3793,7 +3793,7 @@ fn late_sensitive_build_fixture() -> (Run, String) {
     assert_eq!(opened["step"], "test-first", "{opened}");
     assert_eq!(opened["questions"], Value::Null, "{opened}");
     std::fs::create_dir_all(r.repo.join("tests")).unwrap();
-    std::fs::write(r.repo.join("tests/behavior.test.ts"), "const assert = require('node:assert/strict');\nconst fs = require('node:fs');\nassert.match(fs.readFileSync('src/sensitive/app.ts', 'utf8'), /value = 42;/);\n").unwrap();
+    std::fs::write(r.repo.join("tests/behavior.test.ts"), "const assert = require('node:assert/strict');\nconst { value } = require('../src/sensitive/app.ts');\nassert.equal(value, 42);\n").unwrap();
     r.commit_all();
     assert_eq!(r.call(&["done"])["step"], "build");
     std::fs::write(
