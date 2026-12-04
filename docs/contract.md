@@ -2583,6 +2583,9 @@ is bounded by the worker kill. The other unbounded operations above can still pa
 - The baseline and every `syntaxCheck` share that deadline. This includes resumed calls.
 - Every mutant, the first included, receives `min(full per-mutant limit, time left)`.
 - No mutant starts when no time is left.
+- After a mutant finished in the call, no mutant starts when the time left is shorter than the longest finished time of
+  a mutant with the same test command in this result. Carried mutants do not count. That mutant stays `pending`, and
+  the next call gives it a whole budget. The first mutant of a call always starts.
 - A budget-cut mutant stays `pending` for the next call. The core never counts it as caught.
 - The work after the mutator loop starts only when at least 60 s remains. This work is `frozen.verify`, the change
   snapshot, the totals, the survivor check, the summary and the freeze.
@@ -2596,8 +2599,9 @@ When less than 60 s remains after the mutator loop, the call freezes nothing and
 
 The pinning tests are:
 
-- `no_mutant_runs_past_the_hard_deadline_even_with_a_longer_full_limit` and
-  `a_cut_first_mutant_stays_pending_and_the_next_call_finishes_it` in
+- `no_mutant_runs_past_the_hard_deadline_even_with_a_longer_full_limit`,
+  `a_cut_first_mutant_stays_pending_and_the_next_call_finishes_it` and
+  `a_mutant_that_the_time_left_cannot_finish_waits_for_the_next_call` in
   [`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs),
 - `slow_cached_baseline_does_not_stretch_a_call_past_the_step_budget` and
   `mutation_stall_after_mutants_leaves_the_step_pending_without_freezing` in
@@ -2715,6 +2719,40 @@ keeps the saved value. `syntax_check_is_recorded_for_each_mutant_that_ran` in
 The core counts `unviable` separately, not as a fault that tests caught. Only unexplained survivors block a completed
 mutation step. The Rust [`type-error-is-unviable` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pins that
 distinction.
+
+#### Mutation: stopping at the first failed test
+
+A mutant is killed as soon as one test fails, so a mutant run can stop there. A pack turns this on with
+`mutation.stopAt`. The Rust pack uses libtest's lines:
+
+| Field | Rust value | Meaning |
+|---|---|---|
+| `prefix` | `test ` | Starts the line of one test |
+| `suffix` | ` ... FAILED` | Ends the line of a failed test |
+| `passed` | ` ... ok` | Ends the line of a passed test |
+| `alone` | `-- --exact {test}` | Added to the test command, runs the named test alone |
+
+The text between the prefix and the suffix is the test's name. These rules keep the verdict as strict:
+
+- Each baseline of a command keeps the names of its passed tests, under the cache key. The selected baseline saves them
+  in `passedTests`, and each related baseline in its record.
+- A baseline that prints a failed-test line keeps no names, so mutant runs of that command never stop early.
+- A mutant run stops only at a whole standard output line that names a test from that list. The core then stops the
+  process group.
+- A test can print such a line itself, past the runner's capture. So the core runs that test alone with `alone`. The
+  kill holds only when that run exits with a failure and prints the same line. The mutant then records `stoppedAt`, the
+  line, and its `syntaxCheck` is `not-run`.
+- Otherwise the full test command runs again without the stop, with the rest of the mutant's limit, and decides the
+  outcome as usual.
+- A survivor prints no failed-test line, so it always runs every selected test.
+- A command with a `--` word can pass options such as `--nocapture` to the test binary, so it never stops early.
+
+The checks are `a_run_stops_at_the_first_failed_line_of_a_test_that_passed_in_the_baseline`,
+`a_failed_line_of_an_unknown_test_or_off_standard_output_runs_to_the_end` and
+`a_collecting_run_keeps_passed_names_and_notes_a_failed_line` in [`command.rs`](../crates/adlc-packs/src/command.rs),
+and `rust_mutant_run_stops_at_the_first_failed_test` and
+`a_test_that_prints_a_fake_failed_line_cannot_kill_a_mutant` in
+[`mutation_related.rs`](../crates/adlc-packs/tests/mutation_related.rs).
 
 #### Mutation: explained survivors
 
@@ -2998,6 +3036,7 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
   with `package` has no `recheck`.
 - `mutation.relatedPrefixes`. An entry can contain `{dir}` once, as a word after the first word, to bind the runner's
   folder.
+- `mutation.stopAt`, with `prefix`, `suffix`, `passed` and `alone`. `alone` contains `{test}` once, as its own word.
 - `mutation.addedTestNames`,
 - `mutation.addedTestForbiddenDirs`.
 

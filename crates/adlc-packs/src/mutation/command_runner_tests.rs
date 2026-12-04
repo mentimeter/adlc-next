@@ -51,6 +51,8 @@ fn mutation_records_baseline_mutant_and_syntax_kinds() {
             syntax_check: None,
             rechecks: Default::default(),
             decided_by: None,
+            stopped_at: None,
+            passed_tests: BTreeMap::new(),
         };
         adlc_mutator::run(
             top,
@@ -118,6 +120,8 @@ fn mutant_missing_tool_diagnostic_does_not_change_classification() {
             syntax_check: None,
             rechecks: Default::default(),
             decided_by: None,
+            stopped_at: None,
+            passed_tests: BTreeMap::new(),
         };
         adlc_mutator::run(
             top,
@@ -281,6 +285,8 @@ fn main() {
             syntax_check: None,
             rechecks: Default::default(),
             decided_by: None,
+            stopped_at: None,
+            passed_tests: BTreeMap::new(),
         };
         assert_eq!(
             runner
@@ -430,6 +436,8 @@ fn main() {
         syntax_check: None,
         rechecks: Default::default(),
         decided_by: None,
+        stopped_at: None,
+        passed_tests: BTreeMap::new(),
     };
     adlc_mutator::run(
         top,

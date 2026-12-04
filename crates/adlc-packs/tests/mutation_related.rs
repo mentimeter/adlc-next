@@ -451,3 +451,75 @@ fn rust_related_is_not_used_when_it_runs_every_selected_package() {
         assert_every_mutant_runs(&result, command, "selected");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn rust_mutant_run_stops_at_the_first_failed_test() {
+    let scratch = cargo_workspace("related-cargo-stop", false);
+    let top = &scratch.path;
+    // A slow test beside the killing one. The kill must not wait for it.
+    let source = fs::read_to_string(top.join("base/src/lib.rs")).unwrap();
+    fs::write(
+        top.join("base/src/lib.rs"),
+        source.replace(
+            "mod checks {\n",
+            "mod checks {\n    #[test]\n    fn slow() {\n        std::thread::sleep(std::time::Duration::from_secs(20));\n    }\n",
+        ),
+    )
+    .unwrap();
+    let result = mutate_reply(
+        &json!({"repo":top,"pack":"rust","testCommand":"cargo test -p base",
+        "changed":[{"file":"base/src/lib.rs","lines":[5]}]}),
+    );
+    let mutants = result["mutants"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{result}"));
+    assert!(!mutants.is_empty(), "{result}");
+    for mutant in mutants {
+        assert_eq!(mutant["outcome"], "killed", "{result}");
+        assert_eq!(
+            mutant["stoppedAt"], "test checks::heavy ... FAILED",
+            "{result}"
+        );
+        assert_eq!(mutant["syntaxCheck"]["status"], "not-run", "{result}");
+        assert!(mutant["ms"].as_u64().unwrap() < 15_000, "{result}");
+    }
+    // A `--` word can pass options that print test output, so the run goes to its end.
+    let result = mutate_reply(
+        &json!({"repo":top,"pack":"rust","testCommand":"cargo test -p base -- --test-threads 2",
+        "changed":[{"file":"base/src/lib.rs","lines":[5]}]}),
+    );
+    for mutant in result["mutants"].as_array().unwrap() {
+        assert_eq!(mutant["outcome"], "killed", "{result}");
+        assert!(mutant.get("stoppedAt").is_none(), "{result}");
+        assert!(mutant["ms"].as_u64().unwrap() >= 20_000, "{result}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_test_that_prints_a_fake_failed_line_cannot_kill_a_mutant() {
+    let scratch = cargo_workspace("related-cargo-fake-failure", false);
+    let top = &scratch.path;
+    // `liar` passes, but writes a failed-test line past libtest's capture when it sees a
+    // mutant. `always` writes one in every run, the baseline included.
+    for (name, condition) in [("liar", "super::fee(31) != 9"), ("always", "true")] {
+        fs::write(
+            top.join("base/src/lib.rs"),
+            format!("pub fn fee(weight: u32) -> u32 {{\n    if weight > 30 {{\n        return 9;\n    }}\n    4\n}}\n\n#[cfg(test)]\nmod checks {{\n    #[test]\n    fn {name}() {{\n        use std::io::Write;\n        if {condition} {{\n            let mut out = std::fs::OpenOptions::new().write(true).open(\"/dev/stdout\").unwrap();\n            writeln!(out, \"test checks::{name} ... FAILED\").unwrap();\n        }}\n    }}\n}}\n"),
+        )
+        .unwrap();
+        let result = mutate_reply(
+            &json!({"repo":top,"pack":"rust","testCommand":"cargo test -p base",
+            "changed":[{"file":"base/src/lib.rs","lines":[3]}]}),
+        );
+        let mutants = result["mutants"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: {result}"));
+        assert!(!mutants.is_empty(), "{name}: {result}");
+        for mutant in mutants {
+            assert_eq!(mutant["outcome"], "survived", "{name}: {result}");
+            assert!(mutant.get("stoppedAt").is_none(), "{name}: {result}");
+        }
+    }
+}

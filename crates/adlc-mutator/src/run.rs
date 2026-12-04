@@ -318,12 +318,24 @@ fn run_inner(
 ) -> Result<(), MutatorError> {
     recover(top, state)?;
     fs::create_dir_all(state).map_err(error)?;
+    let mut finished_here = false;
     for index in 0..mutants.len() {
         if mutants[index].outcome != "pending" {
             continue;
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
+            break;
+        }
+        // After a mutant finished in this call, start no mutant that the time left cannot
+        // finish. It stays pending, and the next call gives it a whole budget.
+        if finished_here
+            && expected(
+                mutants,
+                runner.test_command(&mutants[index].file).map(|(c, _)| c),
+            )
+            .is_some_and(|expected| left < expected)
+        {
             break;
         }
         let mutant = &mut mutants[index];
@@ -364,6 +376,7 @@ fn run_inner(
         let ran = runner.run_mutant(mutant, allowed);
         let killing_file = runner.take_killing_file();
         let syntax_check = runner.take_syntax_check();
+        let stopped_at = runner.take_stopped_at();
         let decided_by = runner.take_command();
         restore.restore()?;
         let ran = ran?;
@@ -374,6 +387,7 @@ fn run_inner(
                 mutant.tests = Some(tests);
             }
             mutant.killing_file = killing_file.filter(|_| ran == RunResult::Failed);
+            mutant.stopped_at = stopped_at.filter(|_| ran == RunResult::Failed);
             mutant.syntax_check = Some(syntax_check.unwrap_or_else(SyntaxCheck::not_run));
             mutant.outcome = match ran {
                 RunResult::Passed => "survived",
@@ -396,6 +410,20 @@ fn run_inner(
         if cut {
             break;
         }
+        finished_here = true;
     }
     Ok(())
+}
+
+/// The longest time of a finished mutant that ran `command` in this result. Carried mutants
+/// ran under another result, so they do not count. `None` without such a mutant.
+fn expected(mutants: &[Mutant], command: Option<&str>) -> Option<Duration> {
+    let command = command?;
+    mutants
+        .iter()
+        .filter(|m| m.outcome != "pending" && !m.carried && m.command.as_deref() == Some(command))
+        .filter(|m| m.timeout_ms > 0)
+        .map(|m| m.ms)
+        .max()
+        .map(|ms| Duration::from_millis(u64::try_from(ms).unwrap_or(u64::MAX)))
 }

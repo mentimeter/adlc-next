@@ -464,6 +464,36 @@ fn mutation_package_form_options_and_dependents_are_checked() {
 }
 
 #[test]
+fn mutation_stop_at_names_each_line_and_runs_one_test_alone() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    let valid =
+        json!({"prefix":"case ","suffix":" failed","passed":" passed","alone":["--only","{test}"]});
+    value["mutation"]["stopAt"] = valid.clone();
+    assert!(parse("rust", &value.to_string()).is_ok());
+    for (key, invalid) in [
+        ("unknown", json!(true)),
+        ("prefix", json!("")),
+        ("suffix", json!(" ")),
+        ("passed", json!("ok\n")),
+        ("alone", json!([])),
+        ("alone", json!(["--only"])),
+        ("alone", json!(["{test}", "{test}"])),
+        ("alone", json!(["--only={test}"])),
+    ] {
+        let mut changed = value.clone();
+        changed["mutation"]["stopAt"][key] = invalid;
+        let error = parse("rust", &changed.to_string()).unwrap_err();
+        assert!(error.message.contains("/mutation/stopAt"), "{key}: {error}");
+    }
+    let mut missing = value.clone();
+    missing["mutation"]["stopAt"]
+        .as_object_mut()
+        .unwrap()
+        .remove("alone");
+    assert!(parse("rust", &missing.to_string()).is_err());
+}
+
+#[test]
 fn mutation_recheck_form_names_its_file_and_project_once() {
     let mut value: Value = serde_json::from_str(RUST).unwrap();
     value["mutation"] = json!({"related":[{

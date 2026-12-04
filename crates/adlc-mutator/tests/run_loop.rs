@@ -774,3 +774,74 @@ fn syntax_check_is_recorded_for_each_mutant_that_ran() {
         assert_eq!(saved["mutants"][0]["syntaxCheck"], expected, "{outcome}");
     }
 }
+
+#[test]
+fn a_mutant_that_the_time_left_cannot_finish_waits_for_the_next_call() {
+    struct Measured {
+        runs: usize,
+        took: Duration,
+        timeouts: Vec<Duration>,
+    }
+    impl Runner for Measured {
+        fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError> {
+            self.runs += 1;
+            self.timeouts.push(timeout);
+            std::thread::sleep(self.took);
+            Ok(RunResult::Failed)
+        }
+        fn test_command(&self, _file: &str) -> Option<(&str, adlc_mutator::TestSelection)> {
+            Some(("synthetic test", adlc_mutator::TestSelection::Selected))
+        }
+    }
+    let (s, mut mutants, source, _) = setup("measured-time-left");
+    assert!(mutants.len() >= 3);
+    let state = s.path.join("state");
+    let mut runner = Measured {
+        runs: 0,
+        took: Duration::from_millis(1500),
+        timeouts: Vec::new(),
+    };
+    // The first mutant takes 1.5 s. Then at most 0.5 s are left, so the next one waits.
+    adlc_mutator::run(
+        &s.path,
+        &state,
+        &mut mutants,
+        Instant::now() + Duration::from_millis(2000),
+        Duration::from_secs(60),
+        &mut runner,
+    )
+    .unwrap();
+    assert_eq!(runner.runs, 1);
+    assert_eq!(mutants[0].outcome, "killed");
+    assert!(
+        mutants[1..]
+            .iter()
+            .all(|m| m.outcome == "pending" && m.ms == 0)
+    );
+    assert_eq!(std::fs::read(s.path.join("src/lib.rs")).unwrap(), source);
+    // The first mutant of a call always starts, also with less time than the measured time.
+    runner.took = Duration::ZERO;
+    adlc_mutator::run(
+        &s.path,
+        &state,
+        &mut mutants,
+        Instant::now() + Duration::from_millis(1000),
+        Duration::from_secs(60),
+        &mut runner,
+    )
+    .unwrap();
+    assert_eq!(runner.runs, 2);
+    assert_eq!(mutants[1].outcome, "killed");
+    assert!(runner.timeouts[1] <= Duration::from_millis(1000));
+    // With time for each, every mutant runs.
+    adlc_mutator::run(
+        &s.path,
+        &state,
+        &mut mutants,
+        Instant::now() + Duration::from_secs(60),
+        Duration::from_secs(60),
+        &mut runner,
+    )
+    .unwrap();
+    assert!(mutants.iter().all(|m| m.outcome == "killed"));
+}

@@ -135,3 +135,25 @@ fn rust_related_contract_matches_the_rust_pack() {
         assert!(contract.contains(text), "contract must describe {text}");
     }
 }
+
+#[test]
+fn stop_at_contract_matches_the_rust_pack() {
+    let root = vectors::repo_root();
+    let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
+    let pack: Value =
+        serde_json::from_slice(&fs::read(root.join("packs/rust/pack.json")).unwrap()).unwrap();
+    assert_eq!(
+        pack["mutation"]["stopAt"],
+        json!({"prefix":"test ","suffix":" ... FAILED","passed":" ... ok","alone":["--","--exact","{test}"]})
+    );
+    for text in [
+        "| `alone` | `-- --exact {test}` |",
+        "A baseline that prints a failed-test line keeps no names",
+        "The\n  kill holds only when that run exits with a failure and prints the same line.",
+        "A survivor prints no failed-test line, so it always runs every selected test.",
+        "the time left is shorter than the longest finished time",
+        "The first mutant of a call always starts.",
+    ] {
+        assert!(contract.contains(text), "contract must describe {text}");
+    }
+}
