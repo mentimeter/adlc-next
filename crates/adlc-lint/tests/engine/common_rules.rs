@@ -35,6 +35,7 @@ fn common_rules_compile_match_exactly_and_cover_the_table() {
             "runner-package-unpinned",
             "lint-off-blanket",
             "lint-off-comment",
+            "test-reads-source-file",
         ],
         &[
             "secret-named-file-maybe",

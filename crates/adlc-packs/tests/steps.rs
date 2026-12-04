@@ -7,6 +7,8 @@ mod storybook_step;
 mod support;
 #[path = "support/team_lint_step.rs"]
 mod team_lint_step;
+#[path = "support/test_proof_step.rs"]
+mod test_proof_step;
 use adlc_packs::{
     changes,
     steps::{self, Ctx, Verdict},

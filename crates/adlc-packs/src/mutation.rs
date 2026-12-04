@@ -1790,8 +1790,19 @@ fn mutation_check(
             .map(|file| Ok((file, changed.changed_lines(file)?)))
             .collect::<Result<BTreeMap<_, _>, PackError>>()?;
         let mut generated = Generated::default();
+        // A test file that code uses can hold code that no mutant checks.
+        let tests: Vec<String> = paths
+            .iter()
+            .filter(|file| is_test(packs, file))
+            .cloned()
+            .collect();
+        let used = crate::test_imports::used_by_code(ctx.top, &tests, |file| {
+            !is_test(packs, file) && packs.iter().any(|pack| pack.owns(file))
+        })?;
         generated.skipped.extend(paths.iter().filter_map(|file| {
-            if is_test(packs, file) {
+            if let Some((_, by)) = used.iter().find(|(test, _)| test == file) {
+                Some(crate::test_imports::skipped(file, by))
+            } else if is_test(packs, file) {
                 Some(skipped_test(file))
             } else if marked.contains(file) {
                 Some(json!({"file":file,"reason":"generated"}))
@@ -2094,11 +2105,16 @@ fn mutation_check(
         })
         .map(|(id, _)| id)
         .collect::<Vec<_>>();
-    let not_run = result["noMutants"]
-        .as_str()
-        .filter(|_| mutants.is_empty())
-        .map(str::to_owned);
-    let verdict = if not_run.is_some() {
+    let used_tests = crate::test_imports::not_run_reason(&result);
+    let not_run = used_tests.clone().or_else(|| {
+        result["noMutants"]
+            .as_str()
+            .filter(|_| mutants.is_empty())
+            .map(str::to_owned)
+    });
+    let verdict = if used_tests.is_some() {
+        "Mutation not run: code uses a changed test file."
+    } else if not_run.is_some() {
         "Mutation not run: no mutants on changed lines."
     } else {
         "Mutation passed:"
