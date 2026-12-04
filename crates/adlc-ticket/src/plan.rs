@@ -247,9 +247,24 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
                         ));
                     }
                 } else if baseline.is_none() || unchanged {
-                    problems.push(decision_problem(
-                        id,
-                        "the named spec section has not changed since the answer. If it already stated the answer, add confirms: true.",
+                    let text = plan.spec.section(section).unwrap_or_default();
+                    let others = options
+                        .iter()
+                        .find(|(question, _)| question == id)
+                        .map_or(&[][..], |(_, options)| options.as_slice());
+                    let next = if reflects(text, &decision.answer, others) {
+                        format!(
+                            "`{name}` already holds the chosen option, so the answer needs no spec change. For {id}, set specSection to null and noChange to true, or keep specSection and add confirms: true. Call done again."
+                        )
+                    } else {
+                        format!(
+                            "For {id}, write the answer into `{name}`, or set specSection to null and noChange to true when the answer needs no spec change. Call done again."
+                        )
+                    };
+                    problems.push(problem(
+                        "ticket.json",
+                        format!("Decision {id}: the spec section `{name}` has not changed since the answer."),
+                        next,
                     ));
                 }
             } else {

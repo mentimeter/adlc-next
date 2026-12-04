@@ -98,3 +98,57 @@ fn the_three_links_have_distinct_outcomes() {
         Outcome::Unlinked
     );
 }
+
+/// Links D1 with a plain `specSection` to Behavior choices, where `behavior` stays unchanged,
+/// and returns the single refusal.
+fn unchanged_link_refusal(behavior: &str) -> adlc_ticket::Problem {
+    let top = Scratch::temp("adlc-ticket-links-next");
+    let change = top.join(".adlc/changes").join(RUN);
+    let state = top.join("state");
+    std::fs::create_dir_all(&change).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    let mut ticket: Value =
+        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+    ticket["decisions"] = json!([{"id":"D1","question":"Which format?","answer":"CSV","by":"owner","specSection":"Behavior choices"}]);
+    std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
+    std::fs::write(change.join("spec.md"), spec(behavior)).unwrap();
+    std::fs::write(
+        change.join("questions.json"),
+        json!([{"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Common format."}])
+            .to_string(),
+    )
+    .unwrap();
+    let lookup = Lookup::from_env(&top);
+    reset_answer_baseline(&top, RUN, &state, "D1").unwrap();
+    let plan = check_plan(&top, RUN, &lookup).unwrap();
+    let mut problems = check_decisions(&plan, &state, &[("D1", "CSV")]);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    problems.remove(0)
+}
+
+#[test]
+fn an_unchanged_section_that_holds_the_answer_names_no_change_as_the_fix() {
+    let refusal = unchanged_link_refusal("- Rows export as CSV.");
+    assert!(
+        refusal.message.contains("has not changed since the answer"),
+        "{refusal:?}"
+    );
+    assert!(
+        refusal.next.contains("already holds the chosen option"),
+        "{refusal:?}"
+    );
+    assert!(refusal.next.contains("noChange to true"), "{refusal:?}");
+    assert!(!refusal.next.contains("Restore"), "{refusal:?}");
+}
+
+#[test]
+fn an_unchanged_section_without_the_answer_asks_to_write_it() {
+    let refusal = unchanged_link_refusal("- Rows export as plain text.");
+    assert!(
+        refusal
+            .next
+            .contains("write the answer into `Behavior choices`"),
+        "{refusal:?}"
+    );
+    assert!(!refusal.next.contains("Restore"), "{refusal:?}");
+}

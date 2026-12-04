@@ -2447,9 +2447,10 @@ fn check_write_target(
         Ok(paths) => paths,
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
-    let frozen = frozen_spellings(ctx, true);
+    let frozen = frozen_spellings(ctx, false);
+    let with_git = frozen_spellings(ctx, true);
     for path in &frozen_paths(ctx, &paths) {
-        if glob::any_match(&frozen, path) || crate::broad::is_git_dir(path) {
+        if glob::any_match(&frozen, path) {
             return Some(frozen_denial(
                 ctx,
                 path,
@@ -2459,6 +2460,9 @@ fn check_write_target(
                     ctx.step
                 ),
             ));
+        }
+        if glob::any_match(&with_git, path) || crate::broad::is_git_dir(path) {
+            return Some(git_dir_denial(ctx, path));
         }
     }
     match repair_path(ctx, &paths, test_config_repair) {
@@ -2680,6 +2684,18 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
 
 /// The note on new data files in a `test-first` denial for a write outside the test globs.
 pub const TEST_FIRST_DATA_NEXT: &str = "A data file outside the test globs, such as a vector file, waits for build. A test that names its new data fails at test-first while the data is missing, so write the test now and the data at build.";
+
+/// The denial for a write into git's own folder that no frozen path covers. Such a path is
+/// outside every step's write list, even when a write-list pattern would match it.
+fn git_dir_denial(ctx: &StepContext, path: &str) -> Decision {
+    match outside_step(ctx, path) {
+        Decision::Deny { reason, next } => deny(
+            format!("{reason} No step writes inside the `.git` folder."),
+            next,
+        ),
+        Decision::Allow => Decision::Allow,
+    }
+}
 
 fn outside_step(ctx: &StepContext, path: &str) -> Decision {
     let (reason, next) = if ctx.may_write.is_empty() {

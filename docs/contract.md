@@ -8132,10 +8132,11 @@ These clear the saved dirty message:
 
 Refusals that leave run state unchanged do not clear it. An example is unreadable signals.
 
-The next action names `git add -- .adlc/changes/<run>` and
-`git commit -m "chore(plan): update plan files" -- .adlc/changes/<run>`. The commit message follows Conventional
-Commits. The agent runs them separately from the repository root, then calls `done` again. When the ticket is frozen at approval,
-the next action instead asks the owner to commit only `spec.md` and restore any other changed files.
+The next action names one command for the changed paths that the refusal lists:
+`git add -- <paths> && git commit -m "chore(plan): update plan files" -- <paths>`. It names each path in full, also when
+the message shortens the list. The commit message follows Conventional Commits. The agent runs the command from the
+repository root, then calls `done` again. When the ticket is frozen at approval, the next action instead asks the owner
+to commit only `spec.md` and restore any other changed files.
 
 Ticket bytes:
 

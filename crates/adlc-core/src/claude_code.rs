@@ -865,6 +865,17 @@ pub fn guard_call(input: &Value) -> Result<(String, Value), (String, String)> {
             return Ok(("adlc_next".to_string(), json!({"action": verb})));
         }
         if subagent && let Some(verb) = names_agent_verb(command) {
+            // The guard reads only plain words and single-quoted text. A command it cannot
+            // read may name the right session, so the session flag is not the cause.
+            if literal_words(command).is_none() {
+                return Err((
+                    "The guard could not read this adlc-next command, so it cannot tell which session runs it. It reads only one command of plain words and single-quoted text, without double quotes, `$`, backslashes, parentheses, redirects, pipes or chains.".into(),
+                    format!(
+                        "Run `adlc-next --session {} {verb} …` alone, with each argument as a plain word or in single quotes, for example --frozen-test-wrong 'tests/a.rs: the expected total (12) is wrong'.",
+                        shell_quote(&session)
+                    ),
+                ));
+            }
             // Without its own id, the verb would run as the parent, which holds the run.
             return Err((
                 format!(
@@ -2528,6 +2539,39 @@ mod tests {
                 "{command}"
             );
         }
+        // A command the guard cannot read says so, and does not blame the session flag.
+        for command in [
+            "adlc-next --session s-1:a-1 done --frozen-test-wrong \"tests/a.rs: total (12) is wrong\"",
+            "adlc-next --session s-1:a-1 done 2>&1",
+        ] {
+            let (output, sent) = run(
+                "pre-tool-use",
+                json!({"session_id":"s-1","agent_id":"a-1","tool_name":"Bash","tool_input":{"command":command}}),
+                json!({"ok":true,"decision":"allow"}),
+            );
+            assert!(sent.is_empty(), "{command}");
+            let out = stdout(&output);
+            let reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap();
+            assert!(
+                reason.contains("could not read this adlc-next command"),
+                "{command}: {out}"
+            );
+            assert!(!reason.contains("as its own session"), "{command}: {out}");
+            assert!(
+                reason.contains("Run `adlc-next --session 's-1:a-1' done …` alone"),
+                "{command}: {out}"
+            );
+        }
+        // The same report in single quotes reaches the guard as the child session.
+        let (_, sent) = run(
+            "pre-tool-use",
+            json!({"session_id":"s-1","agent_id":"a-1","tool_name":"Bash","tool_input":{"command":"adlc-next --session s-1:a-1 done --frozen-test-wrong 'tests/a.rs: total (12) is wrong'"}}),
+            json!({"ok":true,"decision":"allow"}),
+        );
+        assert_eq!(sent[0]["tool"], "adlc_next");
+        assert_eq!(sent[0]["session"], "s-1:a-1");
         // Commands that name no agent verb, or no adlc-next program, keep the shell guard.
         for command in [
             "cargo build --bin adlc-next",

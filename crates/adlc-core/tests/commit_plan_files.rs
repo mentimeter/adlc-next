@@ -781,6 +781,20 @@ fn finish_dirty(serve: &mut Serve, repo: &Path, run: &str, step: &str) -> Value 
     let signal_bytes = std::fs::read(&signals).unwrap();
     assert_eq!(ask(serve, "status", json!({}))["flail"]["count"], 0);
     assert_eq!(ask(serve, "next", json!({}))["step"], step);
+    // The refusal gives one add-and-commit command for the paths it lists, and the guard
+    // allows it as one call.
+    let next = first["refusal"]["next"].as_str().unwrap();
+    let one = next.split('`').nth(1).unwrap();
+    assert!(
+        one.starts_with(&format!("git add -- {folder}/")) && one.contains(" && git commit -m "),
+        "{first}"
+    );
+    let allowed = ask(
+        serve,
+        "tool-before",
+        json!({"tool":"bash","args":{"command":one,"workdir":repo}}),
+    );
+    assert_eq!(allowed["decision"], "allow", "{one}: {allowed}");
     agent_commit(
         serve,
         repo,
