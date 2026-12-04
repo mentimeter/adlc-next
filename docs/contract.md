@@ -15309,7 +15309,9 @@ The always-on common rule `run-data-reference` refuses changed text lines outsid
 `.adlc/changes`. This includes paths split at path separators on one line.
 
 - It excludes the lockfile, binary and generated types of the secret rules. It also excludes `.json`.
-- It allows the usual reasoned ignore.
+- It allows the usual reasoned ignore. Test files get no other exemption.
+- Its fix text names the route for a test fixture that only names the folder: an `adlc-lint-ignore` comment with a
+  reason. Reviewers see that reason in the packet. The fix text also says never to split the path to avoid the check.
 - It has the limits in §9.2.
 
 #### Secret file names
