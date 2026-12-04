@@ -440,7 +440,7 @@ fn package_fixture(name: &str) -> adlc_conformance::fixture::Scratch {
     )
     .unwrap();
     // The dependents listings read their own files, so the build checks below stay apart.
-    let script = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> calls\ncase \"$1\" in\n  tree)\n    case \"$*\" in *' -i '*) cat dependents; exit \"$(cat dependents-exit 2>/dev/null || echo 0)\";; *'{p}') cat roots-list; exit 0;; esac\n    case \"$*\" in *'--depth 0'*) set -- roots \"$@\";; *) set -- tree \"$@\";; esac\n    case \"$*\" in *' -p '*) cat \"$1-related\";; *) cat \"$1-selected\";; esac\n    exit \"$(cat tree-exit 2>/dev/null || echo 0)\";;\n  test) printf 'test result: ok. 1 passed; 0 failed\\n';;\n  *) exit 2;;\nesac\n";
+    let script = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> calls\ncase \"$1\" in\n  tree)\n    case \"$*\" in *' -i '*) cat dependents; exit \"$(cat dependents-exit 2>/dev/null || echo 0)\";; *'{p} {f}'*) ;; *'{p}'*) cat roots-list; exit 0;; esac\n    case \"$*\" in *'--depth 0'*) set -- roots \"$@\";; *) set -- tree \"$@\";; esac\n    case \"$*\" in *' -p '*) cat \"$1-related\";; *) cat \"$1-selected\";; esac\n    exit \"$(cat tree-exit 2>/dev/null || echo 0)\";;\n  test) printf 'test result: ok. 1 passed; 0 failed\\n';;\n  *) exit 2;;\nesac\n";
     fs::write(top.join("cargo"), script).unwrap();
     fs::set_permissions(top.join("cargo"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(top.join("tree-selected"), SELECTED_TREE).unwrap();
