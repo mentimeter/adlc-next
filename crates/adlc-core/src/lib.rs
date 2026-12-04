@@ -25,6 +25,7 @@ pub mod decision_record;
 mod dispatch_state;
 mod dispatch_wait;
 pub mod doctor;
+mod done_running;
 pub mod engine;
 pub mod existing_work;
 pub mod feedback;
