@@ -13,8 +13,9 @@
 //! - `<(LIST)` as a whole word;
 //! - read redirects, descriptor copies, and writes to the discard files.
 //!
-//! In the build steps, [`proven_in_build`] also accepts `which`, a bare `env`
-//! and `( LIST )` subshells (contract section 8, "Read-only forms in build steps").
+//! In the build steps, [`proven_in_build`] also accepts `which`, a bare `env`,
+//! `sleep` with literal durations, `( LIST )` subshells and `while` or `until`
+//! wait loops (contract section 8, "Read-only forms in build steps").
 //!
 //! The proof never names paths. A line that it accepts writes nothing, so the
 //! caller treats it as a read.
@@ -77,8 +78,8 @@ pub(crate) fn proven_without_assignments(command: &str) -> bool {
     proof(command, false).is_some_and(|assigned| !assigned)
 }
 
-/// [`proven`], with the build forms too: `which`, a bare `env` and `( LIST )`
-/// subshells whose commands the proof accepts.
+/// [`proven`], with the build forms too: `which`, a bare `env`, `sleep`, `( LIST )`
+/// subshells and `while` or `until` loops whose commands the proof accepts.
 pub(crate) fn proven_in_build(command: &str) -> bool {
     proof(command, true).is_some()
 }
@@ -182,6 +183,8 @@ enum Stop {
     End,
     /// The `)` of a substitution.
     Close,
+    /// The `do` after the condition of a `while` or `until` loop.
+    Do,
     /// The `done` of a loop.
     Done,
 }
@@ -239,6 +242,7 @@ impl Parser {
                 Token::Newline => continue,
                 Token::End if stop == Stop::End => return Ok(()),
                 Token::Close if stop == Stop::Close => return Ok(()),
+                Token::Word(word) if stop == Stop::Do && word.keyword("do") => return Ok(()),
                 Token::Word(word) if stop == Stop::Done && word.keyword("done") => return Ok(()),
                 token => self.push_back(token),
             }
@@ -280,6 +284,9 @@ impl Parser {
     fn command(&mut self) -> Proof<()> {
         match self.token()? {
             Token::Word(word) if word.keyword("for") => self.for_loop(),
+            Token::Word(word) if word.keyword("while") || word.keyword("until") => {
+                self.condition_loop()
+            }
             Token::Open => self.subshell(),
             token => {
                 self.push_back(token);
@@ -317,6 +324,25 @@ impl Parser {
                 _ => return Err(()),
             }
         }
+        self.list(Stop::Done)?;
+        self.depth -= 1;
+        Ok(())
+    }
+
+    /// `while LIST; do LIST; done` or `until LIST; do LIST; done`, only with the build
+    /// forms. The condition and the body follow the same rules as any other list, so a
+    /// wait loop that tests a file, sleeps and prints passes. The condition holds at least
+    /// one command. A redirect after `done` is refused, as for `for`.
+    fn condition_loop(&mut self) -> Proof<()> {
+        if !self.build {
+            return Err(());
+        }
+        self.nest()?;
+        match self.token()? {
+            Token::Word(word) if word.keyword("do") => return Err(()),
+            token => self.push_back(token),
+        }
+        self.list(Stop::Do)?;
         self.list(Stop::Done)?;
         self.depth -= 1;
         Ok(())
@@ -770,19 +796,38 @@ fn test_reads_a_name(program: &Word, args: &[Word], assigned: bool) -> bool {
     })
 }
 
-/// `which` with literal words, or `env` with no word but `-0` or `--null`. Both print
-/// and run no other program.
+/// `which` with literal words, `env` with no word but `-0` or `--null`, or `sleep` with
+/// one or more literal durations. None of them writes or runs another program.
 fn build_read(program: &Word, args: &[Word]) -> bool {
     if !(program.plain && program.literal()) {
         return false;
     }
     match program.text.as_str() {
         "which" => args.iter().all(Word::literal),
+        "sleep" => {
+            !args.is_empty()
+                && args
+                    .iter()
+                    .all(|word| word.plain && word.literal() && duration(&word.text))
+        }
         "env" => args
             .iter()
             .all(|word| word.literal() && matches!(word.text.as_str(), "-0" | "--null")),
         _ => false,
     }
+}
+
+/// A plain number of seconds with an optional `s`, `m`, `h` or `d` suffix, such as `5`,
+/// `0.5` or `1m`. `inf` and other forms are refused.
+fn duration(text: &str) -> bool {
+    let number = text.strip_suffix(['s', 'm', 'h', 'd']).unwrap_or(text);
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, "0"));
+    !whole.is_empty()
+        && whole.len() <= 9
+        && whole.bytes().all(|b| b.is_ascii_digit())
+        && !fraction.is_empty()
+        && fraction.len() <= 9
+        && fraction.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn read_only_program(program: &Word, args: &[Word]) -> Proof<()> {
@@ -1021,6 +1066,60 @@ mod tests {
         }
         assert!(proven_in_build("(x=1; echo $x)"));
         assert!(!proven_in_build_without_assignments("(x=1; echo $x)"));
+    }
+
+    #[test]
+    fn wait_loops_need_the_build_proof() {
+        use super::{proven_and_list, proven_in_build, proven_in_build_without_assignments};
+        for command in [
+            "until test -s out.log; do sleep 5; done; cat out.log",
+            "until [ -s out.log ]; do sleep 5; done; cat out.log",
+            "while [ ! -s out.log ]; do echo waiting; sleep 0.5; done",
+            "while true; do sleep 1m; done",
+            "until test -s a\ndo\nsleep 2s\ndone\ncat a",
+            "until test -s a && test -s b; do sleep 1 2; done | head",
+            "while test -e lock; do until test -s a; do sleep 1; done; done",
+            "until [ -s \"$(ls out)\" ]; do sleep 1; done",
+            "sleep 5",
+        ] {
+            assert!(proven_in_build(command), "{command}");
+            assert!(proven_in_build_without_assignments(command), "{command}");
+            assert!(!proven(command), "{command}");
+        }
+        for command in [
+            "until test -s a; do sleep 5; done > copy.log",
+            "until test -s a; do sleep 5; done 2> err.log",
+            "while true; do date > now.txt; sleep 5; done",
+            "until test -s a; do sleep 5; touch x; done",
+            "until test -s \"$(touch a)\"; do sleep 1; done",
+            "until touch a; do sleep 1; done",
+            "until test -s a; do sleep 5 & done",
+            "until test -s a; do sleep $n; done",
+            "until test -s a; do sleep inf; done",
+            "until test -s a; do sleep -1; done",
+            "until test -s a; do sleep 1e3; done",
+            "until test -s a; do sleep '5'; done",
+            "until test -s a; do sleep; done",
+            "until do sleep 1; done",
+            "until test -s a; sleep 1; done",
+            "until test -s a; do sleep 1",
+            "while read l; do $l; done < cmds",
+            "while :; do sh; break; done",
+            "until test -s a; do adlc-next approve; done",
+        ] {
+            assert!(!proven_in_build(command), "{command}");
+        }
+        assert!(!proven_in_build_without_assignments(
+            "while x=1; do sleep 1; done"
+        ));
+        assert!(proven_and_list(
+            "until test -s a; do sleep 1; done && cat a",
+            true
+        ));
+        assert!(!proven_and_list(
+            "until test -s a; do sleep 1; done; cat a",
+            true
+        ));
     }
 
     #[test]
