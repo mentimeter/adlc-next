@@ -13,8 +13,7 @@ const FILE: &str = "dispatch-wait.json";
 pub const WAIT_LIMIT_MS: u64 = 30 * 60_000;
 
 /// The nudge of the first turn end while the dispatch is outstanding.
-pub const WAIT_NUDGE: &str =
-    "A subagent you dispatched is still working; wait for it, then call done.";
+pub const WAIT_NUDGE: &str = "A subagent you dispatched is still working. To wait for it, end your turn now: this hook lets the next turn end pass, and the subagent's return wakes you. Do not poll it with a shell loop. When it returns, call done.";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
