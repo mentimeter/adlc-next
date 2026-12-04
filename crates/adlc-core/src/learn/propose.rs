@@ -621,11 +621,106 @@ pub trait Host {
     /// The distinct people, other than its author, whose latest review approved the merged
     /// pull request that holds `commit`. `None` when no merged pull request holds it.
     fn approvers(&self, commit: &str) -> Result<Option<BTreeSet<String>>, Refusal>;
+    /// The approvers of the merged pull request that brought `merge`, a default branch commit,
+    /// to the default branch, when that pull request's head commit is `commit`. A squash or
+    /// rebase merge keeps no merged pull request for `commit` itself. `None` when no such pull
+    /// request is found.
+    fn approvers_by_merge(
+        &self,
+        commit: &str,
+        merge: &str,
+    ) -> Result<Option<BTreeSet<String>>, Refusal> {
+        let _ = (commit, merge);
+        Ok(None)
+    }
     /// The numbers of open pull requests whose head branch starts with `adlc-learn/`.
     fn open_learn_pulls(&self) -> Result<Vec<u64>, Refusal>;
+    /// Closed pull requests whose head branch starts with `adlc-learn/`, the newest first.
+    fn closed_learn_pulls(&self) -> Result<Vec<ClosedPull>, Refusal> {
+        Ok(Vec::new())
+    }
+    /// Deletes the branch `branch` of this repository when it still points at `head`.
+    fn delete_branch(&self, branch: &str, head: &str) -> Result<(), Refusal> {
+        let _ = (branch, head);
+        Ok(())
+    }
     /// Writes `files` on a new branch from `base` and opens a pull request. Returns its number
     /// and web address.
     fn open_pull(&self, draft: &Draft) -> Result<(u64, String), Refusal>;
+}
+
+/// A closed pull request, as the host returns it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosedPull {
+    pub number: u64,
+    /// The head branch name.
+    pub branch: String,
+    /// The head commit.
+    pub head: String,
+    /// Whether the head branch is in this repository, not in a fork.
+    pub same_repository: bool,
+    pub merged: bool,
+}
+
+/// The head branches of closed, unmerged learn pull requests in this repository, with their
+/// head commits. Nothing merges or reviews them any more, so the job deletes them.
+pub fn stale_learn_branches(closed: &[ClosedPull]) -> Vec<(String, String)> {
+    let mut seen = BTreeSet::new();
+    closed
+        .iter()
+        .filter(|pull| {
+            pull.same_repository
+                && !pull.merged
+                && pull.branch.starts_with(BRANCH_PREFIX)
+                && pull.branch.len() > BRANCH_PREFIX.len()
+                && pull
+                    .branch
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
+                && !pull.branch.contains("..")
+                && sha_ok(&pull.head)
+        })
+        // A newer closed pull request of the same branch decides: only the first counts.
+        .filter(|pull| seen.insert(pull.branch.clone()))
+        .map(|pull| (pull.branch.clone(), pull.head.clone()))
+        .collect()
+}
+
+/// Deletes the head branch of each closed, unmerged learn pull request of this repository.
+/// The cleanup is best effort: a failure leaves the branch for a person, and the job goes on.
+pub(crate) fn prune_learn_branches(host: &dyn Host) {
+    let Ok(closed) = host.closed_learn_pulls() else {
+        return;
+    };
+    for (branch, head) in stale_learn_branches(&closed) {
+        let _ = host.delete_branch(&branch, &head);
+    }
+}
+
+/// The default branch commit that added the run's `ticket.json`, as a squash or rebase merge
+/// does. `None` when the default branch does not hold the file.
+pub(crate) fn ticket_merge_commit(top: &Path, base: &str, ticket: &str) -> Option<String> {
+    let path = format!(".adlc/changes/{ticket}/ticket.json");
+    let listing = crate::git::git(
+        top,
+        &[
+            "--literal-pathspecs",
+            "log",
+            "--first-parent",
+            "--diff-filter=A",
+            "--format=%H",
+            base,
+            "--",
+            &path,
+        ],
+    )
+    .ok()?;
+    // The newest commit that added it, for a ticket file that was removed and added again.
+    listing
+        .lines()
+        .map(str::trim)
+        .find(|sha| sha_ok(sha))
+        .map(str::to_string)
 }
 
 /// A pull request to open.
@@ -837,6 +932,7 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
                 "Merge or close the open learn pull request, then run adlc-next learn propose --open-pr again.",
             ));
         }
+        prune_learn_branches(host);
     }
 
     // Only runs that 2 or more distinct people approved count.
@@ -854,7 +950,18 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
                 || (fp.kind == Kind::MutationSurvivor && fp.outcome == Outcome::Survived)
         });
         let approvers = if confirmed {
-            match host.approvers(subject) {
+            let lookup = || -> Result<Option<BTreeSet<String>>, Refusal> {
+                let mut found = host.approvers(subject)?;
+                // A squash or rebase merge keeps no pull request for the certified commit. The
+                // default branch commit that added the run's ticket file finds it instead.
+                if found.is_none()
+                    && let Some(merge) = ticket_merge_commit(top, &base, &run.ticket)
+                {
+                    found = host.approvers_by_merge(subject, &merge)?;
+                }
+                Ok(found)
+            };
+            match lookup() {
                 Ok(found) => {
                     answered += 1;
                     found.map_or(0, |set| set.len())
@@ -898,17 +1005,8 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
     let base_ledger = base_file(top, &base, LEDGER_PATH).map_err(|why| ledger_refusal(0, why))?;
     let ledger_text = base_ledger.clone().unwrap_or_default();
     let ledger = super::retire::parse_ledger(&ledger_text)?;
-    let learned: BTreeSet<_> = ledger
-        .learnings
-        .iter()
-        .map(|l| l.fingerprint.as_str())
-        .collect();
-    // A retired learning is never proposed again by the job. A person may propose it by hand.
-    let retired: BTreeSet<_> = ledger
-        .retired
-        .iter()
-        .map(|r| r.fingerprint.as_str())
-        .collect();
+    let active = ledger.active();
+    let learned: BTreeSet<_> = active.iter().map(|l| l.fingerprint.as_str()).collect();
 
     // The new contents of each touched file, from the base.
     let mut files: BTreeMap<String, (Option<String>, String)> = BTreeMap::new();
@@ -916,7 +1014,9 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
     let mut notes = Vec::new();
     let mut skipped = Vec::new();
     for candidate in candidates(&approved) {
-        if retired.contains(candidate.fingerprint.as_str()) {
+        // A retired learning is never proposed again by the job. A person may add it back by
+        // hand, after its `retired` line, and then it counts as learned.
+        if ledger.is_retired(&candidate.fingerprint) {
             skipped.push(skip(&candidate, "retired"));
             continue;
         }
@@ -1371,29 +1471,41 @@ fn sha_ok(sha: &str) -> bool {
     adlc_evidence::object_id(sha)
 }
 
-impl Host for GitHubHost {
-    fn approvers(&self, commit: &str) -> Result<Option<BTreeSet<String>>, Refusal> {
-        if !sha_ok(commit) {
-            return Ok(None);
-        }
+/// The merged pull request of a host reply into `repository`, the lowest number first. With
+/// `head`, only a pull request whose head commit is `head` counts.
+pub fn merged_pull<'a>(
+    pulls: &'a Value,
+    repository: &str,
+    head: Option<&str>,
+) -> Option<&'a Value> {
+    pulls
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|pull| {
+            pull["merged_at"].is_string()
+                && pull["base"]["repo"]["full_name"]
+                    .as_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(repository))
+                && head.is_none_or(|head| pull["head"]["sha"] == head)
+        })
+        .min_by_key(|pull| pull["number"].as_u64().unwrap_or(u64::MAX))
+}
+
+impl GitHubHost {
+    /// The approvers of the merged pull request among the pull requests of `commit`.
+    fn approvers_at(
+        &self,
+        commit: &str,
+        head: Option<&str>,
+    ) -> Result<Option<BTreeSet<String>>, Refusal> {
         let pulls = self.call(
             "GET",
             &format!("/commits/{commit}/pulls?per_page=100"),
             None,
         )?;
         let repository = self.0.repository().to_ascii_lowercase();
-        let merged = pulls
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|pull| {
-                pull["merged_at"].is_string()
-                    && pull["base"]["repo"]["full_name"]
-                        .as_str()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(&repository))
-            })
-            .min_by_key(|pull| pull["number"].as_u64().unwrap_or(u64::MAX));
-        let Some(pull) = merged else {
+        let Some(pull) = merged_pull(&pulls, &repository, head) else {
             return Ok(None);
         };
         let (Some(number), Some(author)) =
@@ -1429,6 +1541,69 @@ impl Host for GitHubHost {
             }
         }
         Ok(Some(approvers_of(author, &all)))
+    }
+}
+
+impl Host for GitHubHost {
+    fn approvers(&self, commit: &str) -> Result<Option<BTreeSet<String>>, Refusal> {
+        if !sha_ok(commit) {
+            return Ok(None);
+        }
+        self.approvers_at(commit, None)
+    }
+
+    fn approvers_by_merge(
+        &self,
+        commit: &str,
+        merge: &str,
+    ) -> Result<Option<BTreeSet<String>>, Refusal> {
+        if !sha_ok(commit) || !sha_ok(merge) {
+            return Ok(None);
+        }
+        // GitHub lists the merged pull request that brought a default branch commit. Its head
+        // commit must be the certified commit, so only the run's own pull request counts.
+        self.approvers_at(merge, Some(commit))
+    }
+
+    fn closed_learn_pulls(&self) -> Result<Vec<ClosedPull>, Refusal> {
+        // The newest closed pull requests only. The job runs often, so it saw the older ones.
+        let pulls = self.call(
+            "GET",
+            "/pulls?state=closed&sort=updated&direction=desc&per_page=100",
+            None,
+        )?;
+        let repository = self.0.repository();
+        Ok(pulls
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|pull| {
+                let branch = pull["head"]["ref"].as_str()?;
+                if !branch.starts_with(BRANCH_PREFIX) {
+                    return None;
+                }
+                Some(ClosedPull {
+                    number: pull["number"].as_u64()?,
+                    branch: branch.to_string(),
+                    head: pull["head"]["sha"].as_str()?.to_string(),
+                    same_repository: pull["head"]["repo"]["full_name"]
+                        .as_str()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(repository)),
+                    merged: !pull["merged_at"].is_null(),
+                })
+            })
+            .collect())
+    }
+
+    fn delete_branch(&self, branch: &str, head: &str) -> Result<(), Refusal> {
+        // Only a branch that still points at the closed pull request's head commit. A person
+        // may have pushed to it since.
+        let reference = self.call("GET", &format!("/git/ref/heads/{branch}"), None)?;
+        if reference["object"]["sha"] != head {
+            return Ok(());
+        }
+        self.call("DELETE", &format!("/git/refs/heads/{branch}"), None)?;
+        Ok(())
     }
 
     fn open_learn_pulls(&self) -> Result<Vec<u64>, Refusal> {
@@ -1534,6 +1709,7 @@ impl Host for GitHubHost {
 mod tests {
     use super::*;
     use crate::learn::Fingerprint;
+    use crate::pull_request_step::host_fixture;
 
     fn fp(category: &str, bucket: &str, severity: Severity) -> Fingerprint {
         Fingerprint {
@@ -1596,13 +1772,28 @@ mod tests {
             "contract",
             "spec-diff",
         ] {
-            for scope in [".", "src/api"] {
+            // Folders named like a command word or with a dot are names, not commands or hosts.
+            for scope in [
+                ".",
+                "src/api",
+                "test",
+                "sh",
+                "scripts/bash/install",
+                "web/app.v2",
+                "docs/example.com",
+            ] {
                 let rule = candidate(category, scope, &[scope]);
                 let text = rule_text(&rule);
                 assert_eq!(
                     sanitize::check(&text, Profile::Prose, MAX_RULE_BYTES),
                     Ok(()),
                     "{text}"
+                );
+                let skill = skill_text(&rule);
+                assert_eq!(
+                    sanitize::check(&skill, Profile::Prose, MAX_SKILL_BYTES),
+                    Ok(()),
+                    "{skill}"
                 );
                 assert!(text.lines().count() <= MAX_RULE_LINES);
                 for (path, probe) in probes(&rule) {
@@ -1613,6 +1804,16 @@ mod tests {
                     );
                 }
             }
+            let note = note_text(&candidate(
+                category,
+                ANY_SCOPE,
+                &["sh", "test", "web/app.v2"],
+            ));
+            assert_eq!(
+                sanitize::check(&note, Profile::Prose, MAX_NOTE_BYTES),
+                Ok(()),
+                "{note}"
+            );
             let note = note_text(&candidate(category, ANY_SCOPE, &["a", "b", "c", "d", "e"]));
             assert_eq!(
                 sanitize::check(&note, Profile::Prose, MAX_NOTE_BYTES),
@@ -1907,5 +2108,228 @@ mod tests {
         assert!(block.contains(&format!("\"id\": \"{id}\"")), "{block}");
         assert!(block.contains("\"severity\": \"error\""), "{block}");
         assert_eq!(lint_text(&found[1]), None);
+    }
+
+    fn github(server: &host_fixture::Server) -> GitHubHost {
+        GitHubHost(
+            adlc_evidence::GitHub::new(
+                server.url.clone(),
+                "example/project".into(),
+                adlc_evidence::Secret::new(["synthetic", "read"].join("-")),
+            )
+            .unwrap(),
+        )
+    }
+
+    fn approvals() -> Value {
+        json!([
+            {"user": {"login": "reviewer-a", "type": "User"}, "state": "APPROVED"},
+            {"user": {"login": "reviewer-b", "type": "User"}, "state": "APPROVED"},
+        ])
+    }
+
+    #[test]
+    fn a_squash_merged_run_finds_its_pull_request_by_the_merge_commit() {
+        let subject = "a".repeat(40);
+        let merge = "b".repeat(40);
+        let pull = |head: &str| {
+            json!([{"number": 5, "merged_at": "2026-01-01T00:00:00Z", "user": {"login": "author"},
+                "head": {"sha": head}, "base": {"repo": {"full_name": "Example/Project"}}}])
+        };
+        let server = host_fixture::Server::new();
+        // The certified commit has no merged pull request: a squash merge dropped it.
+        server.respond_path(
+            &format!("/repos/example/project/commits/{subject}/pulls?per_page=100"),
+            200,
+            json!([]),
+        );
+        server.respond_path(
+            &format!("/repos/example/project/commits/{merge}/pulls?per_page=100"),
+            200,
+            pull(&subject),
+        );
+        server.respond_path(
+            "/repos/example/project/pulls/5/reviews?per_page=100&page=1",
+            200,
+            approvals(),
+        );
+        let host = github(&server);
+        assert_eq!(host.approvers(&subject).unwrap(), None);
+        assert_eq!(
+            host.approvers_by_merge(&subject, &merge)
+                .unwrap()
+                .map(|set| set.len()),
+            Some(2)
+        );
+        // A pull request whose head is another commit is not the run's pull request.
+        server.respond_path(
+            &format!("/repos/example/project/commits/{merge}/pulls?per_page=100"),
+            200,
+            pull(&"c".repeat(40)),
+        );
+        assert_eq!(host.approvers_by_merge(&subject, &merge).unwrap(), None);
+        // A pull request into another repository never counts.
+        let fork = json!([{"number": 5, "merged_at": "2026-01-01T00:00:00Z",
+            "user": {"login": "author"}, "head": {"sha": subject},
+            "base": {"repo": {"full_name": "other/project"}}}]);
+        assert_eq!(merged_pull(&fork, "example/project", Some(&subject)), None);
+        assert!(merged_pull(&pull(&subject), "example/project", None).is_some());
+        assert_eq!(host.approvers_by_merge("main", &merge).unwrap(), None);
+    }
+
+    #[test]
+    fn the_merge_commit_is_the_one_that_added_the_ticket_file() {
+        let dir = crate::testutil::temp_repo("learn-propose-merge-commit");
+        let git = |args: &[&str]| crate::testutil::git(&dir, args).unwrap().trim().to_string();
+        std::fs::write(dir.join("README.md"), "x\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "--quiet", "-m", "Start"]);
+        let ticket = dir.join(".adlc/changes/T-1/ticket.json");
+        std::fs::create_dir_all(ticket.parent().unwrap()).unwrap();
+        std::fs::write(&ticket, "{}\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "--quiet", "-m", "Squashed change"]);
+        let squash = git(&["rev-parse", "HEAD"]);
+        std::fs::write(dir.join("README.md"), "y\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "--quiet", "-m", "Later"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        assert_eq!(ticket_merge_commit(&dir, &base, "T-1"), Some(squash));
+        assert_eq!(ticket_merge_commit(&dir, &base, "T-2"), None);
+    }
+
+    fn closed(number: u64, branch: &str, same_repository: bool, merged: bool) -> ClosedPull {
+        ClosedPull {
+            number,
+            branch: branch.into(),
+            head: format!("{number:040x}"),
+            same_repository,
+            merged,
+        }
+    }
+
+    #[test]
+    fn only_closed_unmerged_learn_branches_of_this_repository_go() {
+        let pulls = [
+            closed(9, "adlc-learn/0123456789ab-01234567", true, false),
+            closed(8, "adlc-learn/retire-0123456789ab-89abcdef", true, false),
+            closed(7, "adlc-learn/0123456789ab-01234567", true, false),
+            closed(6, "adlc-learn/merged", true, true),
+            closed(5, "adlc-learn/fork", false, false),
+            closed(4, "feature/x", true, false),
+            closed(3, "adlc-learn/", true, false),
+            closed(2, "adlc-learn/../main", true, false),
+        ];
+        assert_eq!(
+            stale_learn_branches(&pulls),
+            [
+                (
+                    "adlc-learn/0123456789ab-01234567".to_string(),
+                    format!("{:040x}", 9)
+                ),
+                (
+                    "adlc-learn/retire-0123456789ab-89abcdef".to_string(),
+                    format!("{:040x}", 8)
+                ),
+            ]
+        );
+    }
+
+    struct Closed {
+        pulls: Vec<ClosedPull>,
+        deleted: std::cell::RefCell<Vec<(String, String)>>,
+    }
+
+    impl Host for Closed {
+        fn approvers(&self, _: &str) -> Result<Option<BTreeSet<String>>, Refusal> {
+            Ok(None)
+        }
+        fn open_learn_pulls(&self) -> Result<Vec<u64>, Refusal> {
+            Ok(vec![])
+        }
+        fn closed_learn_pulls(&self) -> Result<Vec<ClosedPull>, Refusal> {
+            Ok(self.pulls.clone())
+        }
+        fn delete_branch(&self, branch: &str, head: &str) -> Result<(), Refusal> {
+            self.deleted.borrow_mut().push((branch.into(), head.into()));
+            Err(host_refusal("Synthetic failure."))
+        }
+        fn open_pull(&self, _: &Draft) -> Result<(u64, String), Refusal> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn a_closed_learn_pull_request_leaves_no_branch_behind() {
+        let host = Closed {
+            pulls: vec![
+                closed(3, "adlc-learn/0123456789ab-01234567", true, false),
+                closed(2, "adlc-learn/0123456789ab-89abcdef", true, true),
+                closed(1, "adlc-learn/0123456789ab-fedcba98", true, false),
+            ],
+            deleted: Default::default(),
+        };
+        // A failed delete does not stop the cleanup or the job.
+        prune_learn_branches(&host);
+        let deleted: Vec<String> = host.deleted.take().into_iter().map(|(b, _)| b).collect();
+        assert_eq!(
+            deleted,
+            [
+                "adlc-learn/0123456789ab-01234567",
+                "adlc-learn/0123456789ab-fedcba98"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_github_host_deletes_a_branch_only_at_the_closed_head() {
+        let server = host_fixture::Server::new();
+        let head = "d".repeat(40);
+        server.respond_path(
+            "/repos/example/project/pulls?state=closed&sort=updated&direction=desc&per_page=100",
+            200,
+            json!([
+                {"number": 4, "merged_at": null, "head": {"ref": "adlc-learn/0123456789ab-01234567",
+                    "sha": head, "repo": {"full_name": "example/project"}}},
+                {"number": 3, "merged_at": null, "head": {"ref": "feature/x",
+                    "sha": head, "repo": {"full_name": "example/project"}}},
+            ]),
+        );
+        server.respond_path(
+            "/repos/example/project/git/ref/heads/adlc-learn/0123456789ab-01234567",
+            200,
+            json!({"object": {"sha": head}}),
+        );
+        server.respond_path(
+            "DELETE /repos/example/project/git/refs/heads/adlc-learn/0123456789ab-01234567",
+            204,
+            Value::Null,
+        );
+        let host = github(&server);
+        assert_eq!(
+            host.closed_learn_pulls().unwrap(),
+            [ClosedPull {
+                number: 4,
+                branch: "adlc-learn/0123456789ab-01234567".into(),
+                head: head.clone(),
+                same_repository: true,
+                merged: false,
+            }]
+        );
+        prune_learn_branches(&host);
+        let deletes = |server: &host_fixture::Server| {
+            server
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|line| line.starts_with("DELETE "))
+                .count()
+        };
+        assert_eq!(deletes(&server), 1);
+        // A branch that moved since the pull request closed stays.
+        host.delete_branch("adlc-learn/0123456789ab-01234567", &"e".repeat(40))
+            .unwrap();
+        assert_eq!(deletes(&server), 1);
     }
 }

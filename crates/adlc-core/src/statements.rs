@@ -214,7 +214,7 @@ fn git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
         Refusal::new(
             "evidence",
             format!("Cannot run git: {error}."),
-            "Install git and put it on PATH, then retry done.",
+            "Fix the cause that the message names, then retry done.",
         )
     })?;
     if !output.status.success() {
@@ -561,7 +561,7 @@ fn collect(
             Refusal::new(
                 "evidence",
                 format!("Cannot run git: {error}."),
-                "Install git and put it on PATH, then retry done.",
+                "Fix the cause that the message names, then retry done.",
             )
         })?;
         if !output.status.success() {
@@ -1038,7 +1038,7 @@ pub(crate) fn record(
                 Refusal::new(
                     "evidence",
                     format!("Cannot run git: {error}."),
-                    "Install git and put it on PATH, then retry done.",
+                    "Fix the cause that the message names, then retry done.",
                 )
             })?;
         if output.status.success() {
