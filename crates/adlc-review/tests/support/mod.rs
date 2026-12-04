@@ -82,6 +82,22 @@ pub struct StandIn {
     pub finding: bool,
     pub fail_tests: bool,
     pub panic_tests: bool,
+    /// The provider's check does not uphold the verifier's dismissals.
+    pub overturn_dismissals: bool,
+}
+/// The provider's answer to a check of the verifier's dismissals, or `None` for any other
+/// request. It gives one check for each finding in the request.
+pub fn dismissal_checks(request: &ModelRequest, upheld: bool) -> Option<Value> {
+    if !request.system.contains("reviewer.dismissal") {
+        return None;
+    }
+    let data: Value = serde_json::from_str(request.packet.split_once('\n')?.1).ok()?;
+    let checks: Vec<Value> = data["findings"]
+        .as_array()?
+        .iter()
+        .map(|f| json!({"id":f["id"],"upheld":upheld,"reason":"Synthetic check of the dismissal."}))
+        .collect();
+    Some(json!({"checks":checks}))
 }
 impl Provider for StandIn {
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
@@ -92,7 +108,9 @@ impl Provider for StandIn {
                 return Err(ProviderError::NoKey);
             }
         }
-        let answer = if self.finding && request.system.contains("reviewer.correctness") {
+        let answer = if let Some(checks) = dismissal_checks(request, !self.overturn_dismissals) {
+            checks
+        } else if self.finding && request.system.contains("reviewer.correctness") {
             json!({"findings":[{"severity":"high","path":"src/a.rs","line":1,"text":"Synthetic bug"}]})
         } else {
             json!({"findings":[]})
@@ -131,7 +149,7 @@ pub struct FixedReply(pub Value);
 impl Provider for FixedReply {
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
         Ok(ModelReply {
-            answer: self.0.clone(),
+            answer: dismissal_checks(request, true).unwrap_or_else(|| self.0.clone()),
             usage: Usage {
                 tokens_in: 1,
                 tokens_out: 1,

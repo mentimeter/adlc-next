@@ -1766,7 +1766,18 @@ impl Engine {
             for run in runs.governing_runs() {
                 let dir = state::run_dir(&repo.common_dir, &run.run);
                 let _ = crate::dispatch_state::record_holder_start(&dir, session, tool);
-                let _ = crate::dispatch_wait::record_issue(&dir, session, now_millis());
+                // A review step keeps the call for the round: `done` takes a reviewer answer
+                // or a verdict file only after it (contract §6).
+                if let Ok(Some((step, role))) =
+                    crate::dispatch_wait::record_issue(&dir, session, now_millis())
+                    && matches!(step.as_str(), "review" | "second-opinion")
+                {
+                    let _ = adlc_review::step::record_dispatch_issued(
+                        &dir,
+                        adlc_review::step::Kind::for_step(&step),
+                        &role,
+                    );
+                }
             }
         }
         Ok(reply)

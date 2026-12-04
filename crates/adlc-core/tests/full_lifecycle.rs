@@ -400,6 +400,12 @@ fn scenario_with_usage(
         let state: Value =
             serde_json::from_slice(&std::fs::read(dir.join("review.json")).unwrap()).unwrap();
         let verdicts: Vec<_> = state["results"].as_array().unwrap().iter().flat_map(|r| r["findings"].as_array().unwrap()).map(|f| json!({"id":f["id"],"verdict":"dismissed","reason":"Checked synthetic boundary with strong tests","checked":{"paths":[f["path"]],"commands":[{"command":"cargo test","exit":0}]}})).collect();
+        // The provider checks each dismissal, and upholds it here.
+        let checks: Vec<_> = verdicts
+            .iter()
+            .map(|v| json!({"id":v["id"],"upheld":true,"reason":"The diff keeps the boundary."}))
+            .collect();
+        models.push(reply(json!({"checks":checks})));
         std::fs::write(
             changes.join("review-verdicts.json"),
             json!({"verdicts":verdicts}).to_string(),

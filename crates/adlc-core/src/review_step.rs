@@ -180,7 +180,7 @@ pub(crate) fn advance(
     } else {
         (false, None)
     };
-    step::advance_with_tests_and_plan(review, kind, approved_plan, reopen, &|round, paths| {
+    let check_tests = |round: u8, paths: &[String]| -> Result<(), String> {
         let Some(selected) = adlc_packs::config::select_review_tests(ctx.top, frozen_run, paths)
             .map_err(|e| e.to_string())?
         else {
@@ -206,7 +206,27 @@ pub(crate) fn advance(
                 adlc_review::scrub::evidence_text(&e.message)
             )
         })
-    })
+    };
+    step::advance_with_dispatch_proof(
+        review,
+        kind,
+        approved_plan,
+        reopen,
+        &check_tests,
+        reports_dispatch(ctx.state_dir),
+    )
+}
+
+/// Whether the run's harness reports the holder's subagent calls: it has a tool hook and
+/// subagents. Only then can the core ask for such a call before it takes a reviewer answer
+/// or a verdict file.
+fn reports_dispatch(state_dir: &std::path::Path) -> bool {
+    std::fs::read(state_dir.join("state.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|state| {
+            state["capabilities"]["toolHook"] == true && state["capabilities"]["subagents"] == true
+        })
 }
 
 fn not_ready(message: String) -> Outcome {
@@ -392,6 +412,7 @@ mod tests {
             status,
             findings: vec![],
             error: error.map(Into::into),
+            harness: false,
         }
     }
 

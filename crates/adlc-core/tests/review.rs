@@ -472,10 +472,11 @@ fn assert_harness_model_evidence(model_per_dispatch: bool, harness: Value, expec
     );
     assert_eq!(
         review.predicate.missing_capabilities,
+        // Every harness-route statement lacks proof of the model, mapped or not.
         if expected == "unknown" {
-            vec!["reviewer-other-family"]
+            vec!["reviewer-other-family", "reviewer-model-proof"]
         } else {
-            vec![]
+            vec!["reviewer-model-proof"]
         }
     );
 }
@@ -534,6 +535,67 @@ fn reviewer_variant_keeps_the_gateway_model_in_evidence() {
     )
     .unwrap();
     assert_eq!(recorded, "acme/reviewer");
+}
+
+/// On a harness that reports tool calls and subagents, `done` takes a reviewer answer only
+/// after the holder's subagent call for that reviewer (contract §6, "Review: proof of
+/// reviewer answers and verdicts").
+#[test]
+fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it() {
+    let repo = Repo::default();
+    repo.write(
+        ".adlc/config.json",
+        &json!({"signing":{"mode":"unsigned"}}).to_string(),
+    );
+    let engine = Engine::new(
+        repo.top.clone(),
+        StepTable::new(vec![Step {
+            check: |ctx| adlc_core::review_step::check_with_provider(ctx, None),
+            ..adlc_core::review_step::step()
+        }])
+        .unwrap(),
+    );
+    let started = engine.handle(&json!({"session":"review-fixture","op":"start","request":"Synthetic change","capabilities":{"toolHook":true,"subagents":true}}));
+    assert_eq!(started["ok"], true, "{started}");
+    let run = started["run"].as_str().unwrap();
+    repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
+    repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    adlc_packs::freeze::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    let mut reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    for id in ["correctness", "security", "tests"] {
+        assert_eq!(
+            reply["dispatch"]["role"],
+            format!("reviewer.{id}"),
+            "{reply}"
+        );
+        // The main agent writes the answer itself.
+        repo.write(reply["mayWrite"][0].as_str().unwrap(), r#"{"findings":[]}"#);
+        commit(&repo);
+        let refused = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+        assert!(
+            refused["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("the core saw no subagent call for reviewer.{id}")),
+            "{refused}"
+        );
+        assert!(
+            refused["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("Dispatch reviewer.{id} as given")),
+            "{refused}"
+        );
+        // The holder's subagent call for this reviewer lets the answer count.
+        let call = engine.handle(&json!({"session":"review-fixture","op":"tool-before","parentSession":null,"tool":"task","args":{"prompt":"Review the packet."}}));
+        assert_eq!(call["decision"], "allow", "{call}");
+        reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    }
+    assert!(reply["step"].is_null(), "{reply}");
 }
 
 #[test]

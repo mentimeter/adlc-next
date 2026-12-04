@@ -322,7 +322,7 @@ fn check_path(path: &str) -> Result<()> {
     }
     Ok(())
 }
-fn base_text(top: &Path, base: &str, path: &str) -> Result<Option<String>> {
+pub(crate) fn base_text(top: &Path, base: &str, path: &str) -> Result<Option<String>> {
     snapshot::object(base)?;
     let listed =
         snapshot::output(snapshot::command(top)?.args(["ls-tree", "-z", base, "--", path]))?;

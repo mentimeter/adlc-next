@@ -120,7 +120,7 @@ fn over_limit_diff_runs_spec_diff_with_spec_and_diff() {
     );
 }
 #[test]
-fn confirmed_accessibility_finding_on_tsx_is_fixed_and_rereviewed_by_accessibility_only() {
+fn confirmed_accessibility_finding_on_tsx_is_fixed_and_rereviewed_by_the_reviewers_of_the_fix() {
     let repo = Repo::default();
     repo.write("src/view.tsx", "<button />\n");
     repo.write("src/a.rs", "other change\n");
@@ -156,10 +156,16 @@ fn confirmed_accessibility_finding_on_tsx_is_fixed_and_rereviewed_by_accessibili
         advance(&repo, &clean, &["correctness", "tests"]),
         Action::Pass
     );
-    assert_eq!(ids(&repo), ["accessibility"]);
+    // The fix changes a `.tsx` file: its path rule chooses `accessibility` again, and its
+    // `behavior-change` signal chooses `correctness` and `tests`.
+    assert_eq!(ids(&repo), ["accessibility", "correctness", "tests"]);
     let requests = clean.requests.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert!(requests[0].system.contains("reviewer.accessibility"));
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.system.contains("reviewer.accessibility"))
+    );
     let packet: Value =
         serde_json::from_str(requests[0].packet.split_once('\n').unwrap().1).unwrap();
     assert_eq!(packet["files"].as_array().unwrap().len(), 1);
