@@ -495,6 +495,30 @@ pub fn check_markers(
 /// was removed, so the command line refuses it. `session` is the call's session: the
 /// `--session` value, else `ADLC_NEXT_SESSION`, else `CLAUDE_CODE_SESSION_ID`. A call with
 /// none of them, or with a session that no record covers, is not a Claude Code call.
+/// The shared git folder of the repository that holds `cwd`, found by reading files only.
+/// It starts no git process, so a call outside Claude Code pays no extra repository
+/// discovery. It follows a `.git` file of a worktree or a submodule, and its `commondir`.
+/// `None` when no folder above `cwd` holds a `.git` entry that it can read.
+pub fn common_dir_by_files(cwd: &Path) -> Option<PathBuf> {
+    let here = cwd.canonicalize().ok()?;
+    let dot_git = here
+        .ancestors()
+        .map(|dir| dir.join(".git"))
+        .find(|entry| entry.symlink_metadata().is_ok())?;
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let text = std::fs::read_to_string(&dot_git).ok()?;
+        let target = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+        dot_git.parent()?.join(target)
+    };
+    let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(text) => git_dir.join(text.trim()),
+        Err(_) => git_dir,
+    };
+    common.canonicalize().ok()
+}
+
 pub fn unmarked_session(common_dir: Option<&Path>, session: Option<&str>) -> Option<Refusal> {
     let session = session.filter(|session| !session.trim().is_empty())?;
     let recorded = require_record(common_dir, session).ok()?;
@@ -1030,6 +1054,35 @@ mod tests {
         )
         .unwrap();
         assert!(check_markers(Some(&common), "s-bad", "claude-code", Some(&top_text)).is_err());
+    }
+
+    #[test]
+    fn the_shared_git_folder_is_found_by_files_alone() {
+        let repo = crate::testutil::temp_repo("launch-common-files");
+        let found = crate::git::discover(&repo).unwrap().common_dir;
+        let sub = repo.join("a/b");
+        std::fs::create_dir_all(&sub).unwrap();
+        assert_eq!(common_dir_by_files(&repo).as_deref(), Some(&*found));
+        assert_eq!(common_dir_by_files(&sub).as_deref(), Some(&*found));
+        // A worktree's `.git` file leads to the same shared folder.
+        crate::testutil::git(&repo, &["commit", "--allow-empty", "-q", "-m", "base"]).unwrap();
+        let outside = temp_dir("launch-common-files-tree");
+        let tree = outside.join("tree");
+        crate::testutil::git(
+            &repo,
+            &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()],
+        )
+        .unwrap();
+        assert_eq!(common_dir_by_files(&tree).as_deref(), Some(&*found));
+        assert_eq!(
+            common_dir_by_files(&tree).unwrap(),
+            crate::git::discover(&tree).unwrap().common_dir
+        );
+        // A nested repository has its own.
+        let nested = repo.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        crate::testutil::init_repo(&nested);
+        assert_ne!(common_dir_by_files(&nested).as_deref(), Some(&*found));
     }
 
     #[test]
