@@ -108,7 +108,7 @@ fn adlc_link(target: &[u8]) -> bool {
 /// The object id must already be resolved. A gitlink or an `.adlc`-related
 /// symlink anywhere in the tree disables the exemption.
 pub fn allows_run_data_exemption(repo: &Path, tree: &str) -> Result<bool, Error> {
-    if ![40, 64].contains(&tree.len()) || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !crate::object_id(tree) {
         return Err(Error::new(
             "A checked snapshot is not a Git object id.",
             "Restore the run's saved review and build records, then call done.",
@@ -213,10 +213,7 @@ fn confirm(after: &Entries, kept: &Entries) -> Result<(), Error> {
 
 /// Compare two snapshots directly, ignoring only the run data omitted from a certificate.
 pub fn trees_differ(repo: &Path, run: &str, before: &str, after: &str) -> Result<bool, Error> {
-    if [before, after]
-        .iter()
-        .any(|id| ![40, 64].contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_hexdigit()))
-    {
+    if ![before, after].iter().all(|id| crate::object_id(id)) {
         return Err(Error::new(
             "A checked snapshot is not a Git object id.",
             "Restore the run's saved review and build records, then call done.",
@@ -288,6 +285,23 @@ pub fn change_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshots_must_be_lowercase_object_ids() {
+        let repo = Path::new(".");
+        let lower = "0123456789abcdef".repeat(4);
+        for bad in [lower[..40].to_ascii_uppercase(), lower[..39].to_string()] {
+            assert!(allows_run_data_exemption(repo, &bad).is_err(), "{bad}");
+            assert!(
+                trees_differ(repo, "run", &lower[..40], &bad).is_err(),
+                "{bad}"
+            );
+            assert!(
+                trees_differ(repo, "run", &bad, &lower[..40]).is_err(),
+                "{bad}"
+            );
+        }
+    }
 
     #[test]
     fn listed_names_are_byte_exact() {

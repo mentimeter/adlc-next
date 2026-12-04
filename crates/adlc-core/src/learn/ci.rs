@@ -473,7 +473,7 @@ pub fn check(text: &str) -> Result<(), Problem> {
                 path.contains('/')
                     && !path.starts_with('.')
                     && sha.len() == 40
-                    && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                    && adlc_evidence::object_id(sha)
             });
             if !pinned {
                 return Err(Problem::Unpinned);
@@ -611,6 +611,19 @@ mod tests {
         let text = workflow("1.2.3-test");
         assert!(text.contains("ADLC_NEXT_VERSION: '1.2.3-test'"));
         assert!(!text.contains(VERSION_MARK));
+    }
+
+    #[test]
+    fn an_action_pin_must_be_a_lowercase_commit() {
+        let pin = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
+        let text = current_workflow();
+        assert!(text.contains(pin));
+        let upper = text.replace(
+            pin,
+            &pin.to_ascii_uppercase()
+                .replacen("ACTIONS/CHECKOUT", "actions/checkout", 1),
+        );
+        assert_eq!(check(&upper), Err(Problem::Unpinned));
     }
 
     #[test]

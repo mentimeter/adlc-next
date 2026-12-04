@@ -6,6 +6,7 @@
 //! agent does not spend a try on it.
 
 use crate::decide::Decision;
+use crate::object_id::object_id;
 use crate::resolve::resolve;
 use crate::tools::Target;
 use serde_json::Value;
@@ -181,14 +182,6 @@ fn git_blob(root: &str, rev: &str, path: &str) -> Option<String> {
         return None;
     }
     String::from_utf8(output.stdout).ok()
-}
-
-/// A full Git object id in lowercase hex.
-fn object_id(rev: &str) -> bool {
-    matches!(rev.len(), 40 | 64)
-        && rev
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// `true` when `command` is one exact restore from `HEAD` or the run's base, run in
