@@ -139,11 +139,10 @@ pub(crate) fn plain_path(path: PathBuf) -> PathBuf {
 pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, Refusal> {
     let mut command = Command::new("git");
     command.args(args).current_dir(cwd);
-    let out = adlc_evidence::git_output(&mut command, &[])
-        .map_err(|e| no_repo(cwd, &format!("cannot run git: {e}")))?;
+    let out =
+        adlc_evidence::git_output(&mut command, &[]).map_err(|e| cannot_run(cwd, args, &e))?;
     if !out.status.success() {
-        let why = String::from_utf8_lossy(&out.stderr);
-        return Err(no_repo(cwd, why.trim()));
+        return Err(git_failed(cwd, args, &out));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -154,8 +153,7 @@ pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, Refusal> {
 pub(crate) fn git_read(top: &Path, args: &[&str]) -> Result<String, Refusal> {
     let out = git_read_raw(top, args)?;
     if !out.status.success() {
-        let why = String::from_utf8_lossy(&out.stderr);
-        return Err(no_repo(top, why.trim()));
+        return Err(git_failed(top, args, &out));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -164,7 +162,7 @@ pub(crate) fn git_read(top: &Path, args: &[&str]) -> Result<String, Refusal> {
 pub(crate) fn git_read_raw(top: &Path, args: &[&str]) -> Result<Output, Refusal> {
     let mut command = adlc_evidence::git_read_command(top).map_err(|e| {
         Refusal::new(
-            "no-repo",
+            "git-failed",
             format!("{} has no trusted git: {}", top.display(), e.message),
             e.next,
         )
@@ -173,8 +171,7 @@ pub(crate) fn git_read_raw(top: &Path, args: &[&str]) -> Result<Output, Refusal>
         .env("GIT_WORK_TREE", top)
         .args(args)
         .stdin(Stdio::null());
-    adlc_evidence::git_output(&mut command, &[])
-        .map_err(|e| no_repo(top, &format!("cannot run git: {e}")))
+    adlc_evidence::git_output(&mut command, &[]).map_err(|e| cannot_run(top, args, &e))
 }
 
 /// Like `git`, retain the caller's git environment, with stdin and raw exit status.
@@ -183,7 +180,7 @@ pub(crate) fn git_input(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Outpu
         let mut command = Command::new("git");
         command.args(args).current_dir(cwd);
         return adlc_evidence::git_output(&mut command, input)
-            .map_err(|e| no_repo(cwd, &format!("cannot run git: {e}")));
+            .map_err(|e| cannot_run(cwd, args, &e));
     }
     let mut child = Command::new("git")
         .args(args)
@@ -192,18 +189,31 @@ pub(crate) fn git_input(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Outpu
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| no_repo(cwd, &format!("cannot run git: {e}")))?;
+        .map_err(|e| cannot_run(cwd, args, &e))?;
     let written = child.stdin.take().unwrap().write_all(input);
-    let output = child
-        .wait_with_output()
-        .map_err(|e| no_repo(cwd, &format!("cannot read git's answer: {e}")))?;
+    let output = child.wait_with_output().map_err(|e| {
+        git_refusal(
+            cwd,
+            args,
+            &format!("cannot read git's answer: {e}"),
+            RETRY_NEXT,
+        )
+    })?;
     // A failed command may close stdin before reading it.
     if output.status.success() {
-        written.map_err(|e| no_repo(cwd, &format!("cannot send paths to git: {e}")))?;
+        written.map_err(|e| {
+            git_refusal(
+                cwd,
+                args,
+                &format!("cannot send input to git: {e}"),
+                RETRY_NEXT,
+            )
+        })?;
     }
     Ok(output)
 }
 
+/// The refusal for discovery only: `cwd` is not inside a git working tree.
 fn no_repo(cwd: &Path, why: &str) -> Refusal {
     Refusal::new(
         "no-repo",
@@ -212,6 +222,64 @@ fn no_repo(cwd: &Path, why: &str) -> Refusal {
             cwd.display()
         ),
         "Run adlc-next inside a git repository, or install git and put it on PATH, then repeat the request.",
+    )
+}
+
+const RETRY_NEXT: &str = "Fix the git problem that the message names, then repeat the request.";
+
+/// The first line of git's error output that says something, or the exit status.
+pub(crate) fn first_error_line(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| match out.status.code() {
+            Some(code) => format!("git exited with status {code} and printed no error"),
+            None => "git was stopped by a signal and printed no error".to_string(),
+        })
+}
+
+/// Git ran in a found repository and failed: name git's first error line.
+fn git_failed(cwd: &Path, args: &[&str], out: &Output) -> Refusal {
+    git_refusal(cwd, args, &first_error_line(out), RETRY_NEXT)
+}
+
+/// Git could not start or finish. The error text says why.
+fn cannot_run(cwd: &Path, args: &[&str], error: &std::io::Error) -> Refusal {
+    if error.kind() == std::io::ErrorKind::TimedOut {
+        return git_refusal(
+            cwd,
+            args,
+            &format!("git did not finish before the request deadline: {error}"),
+            "Check the repository with git status, then repeat the request.",
+        );
+    }
+    git_refusal(
+        cwd,
+        args,
+        &format!("cannot run git: {error}"),
+        "Make sure git runs in this folder (git status), then repeat the request.",
+    )
+}
+
+fn git_refusal(cwd: &Path, args: &[&str], why: &str, next: &str) -> Refusal {
+    // Skip global options and the value that `-c` or `-C` takes.
+    let mut verb = "command";
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if *arg == "-c" || *arg == "-C" {
+            rest.next();
+        } else if !arg.starts_with('-') {
+            verb = arg;
+            break;
+        }
+    }
+    let why = why.trim_end_matches('.');
+    Refusal::new(
+        "git-failed",
+        format!("git {verb} failed in {}: {why}.", cwd.display()),
+        next,
     )
 }
 
@@ -337,6 +405,75 @@ mod tests {
             found.branch.is_some_and(|b| !b.is_empty()),
             "an unborn branch still has a name"
         );
+    }
+
+    #[test]
+    fn a_git_failure_after_discovery_names_gits_first_error_line() {
+        let repo = temp_repo("git-failed-line");
+        let missing = "0000000000000000000000000000000000000001";
+        for refusal in [
+            git(&repo, &["cat-file", "-e", &format!("{missing}^{{commit}}")]).unwrap_err(),
+            git_read(&repo, &["rev-parse", "--verify", "no-such-base^{commit}"]).unwrap_err(),
+        ] {
+            assert_eq!(refusal.code, "git-failed", "{refusal:?}");
+            assert!(
+                !refusal.message.contains("not inside a git working tree"),
+                "{refusal:?}"
+            );
+            assert!(refusal.message.contains("fatal:"), "{refusal:?}");
+            assert!(!refusal.message.contains('\n'), "{refusal:?}");
+            assert!(!refusal.next.contains("install git"), "{refusal:?}");
+        }
+        let refusal = git_read(
+            &repo,
+            &["-c", "core.quotepath=off", "rev-parse", "--verify", "x"],
+        )
+        .unwrap_err();
+        assert!(
+            refusal.message.starts_with("git rev-parse failed in "),
+            "{refusal:?}"
+        );
+    }
+
+    #[test]
+    fn a_git_spawn_error_includes_the_error_text() {
+        let gone = temp_dir("git-spawn-error").join("gone");
+        let refusal = git(&gone, &["status"]).unwrap_err();
+        assert_eq!(refusal.code, "git-failed", "{refusal:?}");
+        // The folder is gone, so the spawn fails; the OS error text follows the colon.
+        let why = refusal
+            .message
+            .split("cannot run git: ")
+            .nth(1)
+            .unwrap_or("");
+        assert!(why.trim_end_matches('.').len() > 3, "{refusal:?}");
+        let refusal = git_input(&gone, &["hash-object", "--stdin"], b"x").unwrap_err();
+        assert!(refusal.message.contains("cannot run git: "), "{refusal:?}");
+        let made = cannot_run(&gone, &["status"], &std::io::Error::other("pipe broke"));
+        assert!(made.message.contains("pipe broke"), "{made:?}");
+    }
+
+    #[test]
+    fn an_empty_error_output_names_the_exit_status() {
+        let repo = temp_repo("git-failed-status");
+        let out = Command::new("git")
+            .args(["diff", "--quiet", "--no-index", "a", "b"])
+            .current_dir(&*repo)
+            .output()
+            .unwrap();
+        std::fs::write(repo.join("a"), "1").unwrap();
+        std::fs::write(repo.join("b"), "2").unwrap();
+        let differ = Command::new("git")
+            .args(["diff", "--quiet", "--no-index", "a", "b"])
+            .current_dir(&*repo)
+            .output()
+            .unwrap();
+        assert_eq!(differ.status.code(), Some(1));
+        assert_eq!(
+            first_error_line(&differ),
+            "git exited with status 1 and printed no error"
+        );
+        assert!(!first_error_line(&out).is_empty());
     }
 
     #[test]

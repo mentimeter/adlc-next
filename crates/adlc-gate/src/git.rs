@@ -154,10 +154,10 @@ pub(crate) fn run(top: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, Er
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|_| {
+        .map_err(|e| {
             error(
-                "Cannot run git; install git and retry verify.",
-                "Install git on the runner, then retry verify.",
+                format!("Cannot run git: {e}."),
+                "Fix the cause that the message names on the runner, then retry verify.",
             )
         })?;
     let mut stdin = child.stdin.take().expect("piped stdin");
@@ -236,10 +236,10 @@ pub(crate) fn is_ancestor(top: &Path, ancestor: &str, descendant: &str) -> Resul
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map_err(|_| {
+        .map_err(|e| {
             error(
-                "Cannot compare statement ancestry; install git and retry.",
-                "Install git on the runner, then retry verify.",
+                format!("Cannot compare statement ancestry: cannot run git: {e}."),
+                "Fix the cause that the message names on the runner, then retry verify.",
             )
         })?;
     match status.code() {
