@@ -441,6 +441,9 @@ fn session_start(bed: &Bed, session: &str) -> String {
         .args(["hook", "session-start"])
         .env_clear()
         .env("HOME", &bed.home)
+        // The calls below run with this folder, and it selects the gh login, so the launch
+        // environment that the hook records holds it too (contract §8, "Route variables").
+        .env("XDG_CONFIG_HOME", bed.home.join(".config"))
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("CLAUDE_PROJECT_DIR", &bed.repo)
         .env("CLAUDE_ENV_FILE", &env_file)
