@@ -16,18 +16,20 @@ fn check(ctx: &CheckCtx) -> Outcome {
         }),
     )
 }
+fn engine_step() -> Step {
+    Step {
+        id: "review",
+        instruction: "Call done to review.",
+        may_write: &["**"],
+        why: "Synthetic review",
+        check,
+        dispatch: Some(adlc_core::review_step::dispatch),
+    }
+}
 fn engine(repo: &Repo) -> Engine {
     Engine::new(
         repo.top.clone(),
-        StepTable::new(vec![Step {
-            id: "review",
-            instruction: "Call done to review.",
-            may_write: &["**"],
-            why: "Synthetic review",
-            check,
-            dispatch: Some(adlc_core::review_step::dispatch),
-        }])
-        .unwrap(),
+        StepTable::new(vec![engine_step()]).unwrap(),
     )
 }
 fn ask(engine: &Engine, op: &str) -> Value {
@@ -2537,5 +2539,88 @@ fn fix_at_the_rounds_limit_skips_the_quick_rerun_also_after_another_round() {
     assert!(
         !brief.contains("test rerun after the last fix failed"),
         "{brief}"
+    );
+}
+
+/// Each reviewer raises a confirmed medium finding on line 1 and a high finding on line 2.
+fn mixed_check(ctx: &CheckCtx) -> Outcome {
+    adlc_core::review_step::check_with_provider(
+        ctx,
+        Some(&support::FixedReply(json!({"findings":[
+            {"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic confirmed bug"},
+            {"severity":"high","path":"src/a.rs","line":2,"text":"Synthetic dismissed bug"}
+        ]}))),
+    )
+}
+
+#[test]
+fn owner_accept_of_a_mixed_dismissal_names_the_fix_and_sends_the_finding_to_the_fixer() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
+    let repo = Repo::default();
+    let engine = Engine::new(
+        repo.top.clone(),
+        StepTable::new(vec![Step {
+            check: mixed_check,
+            ..engine_step()
+        }])
+        .unwrap(),
+    );
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "first change\nsecond change\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    // The verifier confirms the finding on line 1 and dismisses the high finding on line 2.
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let state = adlc_review::state::load(&dir).unwrap().unwrap();
+    let verdicts = state
+        .verifier_findings()
+        .iter()
+        .map(|f| {
+            let verdict = if f.line == 1 { "confirmed" } else { "dismissed" };
+            json!({"id":f.id,"verdict":verdict,"reason":"Checked synthetic behavior","checked":{"paths":[f.path],"commands":[{"command":"cargo test","exit":0}]}})
+        })
+        .collect::<Vec<_>>();
+    repo.write(
+        &format!(".adlc/changes/{run}/review-verdicts.json"),
+        &json!({"verdicts":verdicts}).to_string(),
+    );
+    commit(&repo);
+    let reply = ask(&engine, "done");
+    let handover = review_handover(&reply);
+    let text = handover["text"].as_str().unwrap();
+    assert!(text.contains("not fixed yet"), "{text}");
+    assert!(
+        text.contains(
+            "accept the dismissal, which sends the confirmed findings to the fixer, and review then checks the fix"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("which passes review"), "{text}");
+
+    // The confirmation page names the same effect of accept.
+    let prompt = serve(
+        &engine,
+        json!({"op":"confirm","session":"review-fixture","kind":"review-handover","params":{"answer":"accept"},"reason":"Synthetic owner decision"}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let shown = prompt["confirmPrompt"]["args"]["questions"][0]["question"]
+        .as_str()
+        .unwrap();
+    assert!(
+        shown.contains("Accept: the verifier's dismissal stands. The fixer fixes the confirmed findings that are not fixed yet, and review checks the fix before the run goes on."),
+        "{shown}"
+    );
+    assert!(!shown.contains("passes on the reviewed tree"), "{shown}");
+
+    // After the owner accepts, review dispatches the fixer instead of passing.
+    let reply = owner_decides(&repo, &engine, "accept", "Yes, accept this outcome");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["dispatch"]["role"], "fixer", "{reply}");
+    assert_eq!(
+        review_results(&repo, &run).last(),
+        Some(&adlc_evidence::StepResult::NeedsAttention)
     );
 }

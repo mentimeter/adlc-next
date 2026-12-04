@@ -2,6 +2,7 @@
 use crate::PackError;
 use adlc_ticket::schema::Schema;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone)]
@@ -101,6 +102,36 @@ pub(crate) struct RelatedForm {
     pub recheck: Option<RecheckForm>,
     pub options: Option<RelatedOptions>,
     pub dependents: Option<Dependents>,
+    pub coverage: Option<Coverage>,
+}
+/// How the core measures which test units run each line, so a mutant can first run only the
+/// units that cover its line (contract, "Mutation: covering tests").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Coverage {
+    /// Variables for the list and unit commands. `{dir}` stands for the core's coverage folder.
+    pub env: Vec<(String, String)>,
+    /// Words added to the related command. That command builds the units and lists them.
+    pub list: Vec<String>,
+    /// For each kind of unit, the words that select one unit. `{name}` stands for its name.
+    pub units: BTreeMap<String, Vec<String>>,
+    /// The kinds of listed programs that are no unit but also hold measured code.
+    pub objects: Vec<String>,
+    /// The report words for one program. `{object}` stands for its path.
+    pub object: Vec<String>,
+    /// Where the merge and report programs are, when not on PATH.
+    pub tools: Option<CoverageTools>,
+    /// Joins the raw profiles in `{raw}` into `{profile}`.
+    pub merge: Vec<String>,
+    /// Prints the line report of `{profile}` for `{objects}` and `{sources}`.
+    pub report: Vec<String>,
+    /// What the reader does when the programs are missing.
+    pub fix: String,
+}
+/// A command that prints a folder, and the path from that folder to the coverage programs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoverageTools {
+    pub dir: Vec<String>,
+    pub relative: String,
 }
 /// The words that may follow `endsWith` in the selected command of a form with `package`.
 #[derive(Debug, Clone, Default)]
@@ -478,7 +509,91 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     Ok(Dependents { roots, args, each })
                 })
                 .transpose()?;
+            let coverage = form
+                .get("coverage")
+                .map(|coverage| {
+                    let field = format!("related/{index}/coverage");
+                    let list = |name: &str| word_list(&format!("{field}/{name}"), &coverage[name]);
+                    let found = Coverage {
+                        env: coverage["env"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|entry| {
+                                let text = |key: &str| entry[key].as_str().unwrap_or("").to_owned();
+                                (text("name"), text("value"))
+                            })
+                            .collect(),
+                        list: list("list")?,
+                        units: coverage["units"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .enumerate()
+                            .map(|(unit, entry)| {
+                                Ok((
+                                    entry["kind"].as_str().unwrap_or("").to_owned(),
+                                    word_list(&format!("{field}/units/{unit}/select"), &entry["select"])?,
+                                ))
+                            })
+                            .collect::<Result<_, PackError>>()?,
+                        objects: coverage.get("objects").map(strings).unwrap_or_default(),
+                        object: list("object")?,
+                        tools: coverage
+                            .get("tools")
+                            .map(|tools| {
+                                Ok::<_, PackError>(CoverageTools {
+                                    dir: word_list(&format!("{field}/tools/dir"), &tools["dir"])?,
+                                    relative: tools["relative"].as_str().unwrap_or("").to_owned(),
+                                })
+                            })
+                            .transpose()?,
+                        merge: list("merge")?,
+                        report: list("report")?,
+                        fix: coverage["fix"].as_str().unwrap_or("").to_owned(),
+                    };
+                    let once = |words: &[String], names: &[&str]| {
+                        names
+                            .iter()
+                            .all(|name| words.iter().filter(|word| word == name).count() == 1)
+                    };
+                    // A placeholder is a whole word, except `{dir}` inside a variable's value.
+                    let stray = |words: &[String], own: &[&str]| {
+                        words
+                            .iter()
+                            .any(|word| word.contains('{') && !own.contains(&word.as_str()))
+                    };
+                    let plain_words = [&found.list, &found.merge[..1], &found.report[..1]];
+                    if package.is_none()
+                        || found.env.iter().any(|(_, value)| {
+                            value.contains(['\0', '\r', '\n'])
+                                || value.replace("{dir}", "").contains(['{', '}'])
+                        })
+                        || plain_words.iter().any(|words| stray(words, &[]))
+                        || found.units.values().any(|words| {
+                            words.iter().filter(|word| *word == "{name}").count() > 1
+                                || stray(words, &["{name}"])
+                        })
+                        || !once(&found.object, &["{object}"])
+                        || stray(&found.object, &["{object}"])
+                        || !once(&found.merge, &["{profile}", "{raw}"])
+                        || stray(&found.merge, &["{profile}", "{raw}"])
+                        || !once(&found.report, &["{profile}", "{objects}", "{sources}"])
+                        || stray(&found.report, &["{profile}", "{objects}", "{sources}"])
+                        || found.tools.as_ref().is_some_and(|tools| {
+                            stray(&tools.dir, &[])
+                                || tools.relative.contains(['\0', '\r', '\n', '{'])
+                        })
+                    {
+                        return Err(error(format!(
+                            "/mutation/{field}: only a form with package has coverage. env values may contain {{dir}}. A units entry may contain {{name}} once, object contains {{object}} once, merge contains {{profile}} and {{raw}} once, and report contains {{profile}}, {{objects}} and {{sources}} once, each as its own word and never as the program. No other word has a placeholder."
+                        )));
+                    }
+                    Ok(found)
+                })
+                .transpose()?;
             related.push(RelatedForm {
+                coverage,
                 options,
                 dependents,
                 ends_with,

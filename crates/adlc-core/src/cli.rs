@@ -386,6 +386,15 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     {
         session = id.clone();
     }
+    // Under Claude Code, a verb that changes run state runs only in the repository that the
+    // session was started for, wherever the shell line ran it from (contract §8).
+    if let Some(claude) = &claude
+        && let Some(refusal) =
+            crate::claude_code::project_repo_refusal(&verb, &cwd, claude.project.as_deref())
+    {
+        println!("{}", refusal.to_json());
+        return Ok(2);
+    }
     // Under Claude Code, the agent's shell starts the core. A grant or eval value counts only
     // when the session-start hook saw it in Claude Code's launch environment (contract §8).
     // The route variables must match the launch environment too.
@@ -1668,6 +1677,11 @@ fn hook_stdio(
     };
     // Whether Claude Code loaded the adapter's MCP server, for the session-start context only.
     let mut mcp = || mcp_at_start(folder.as_deref());
+    // The real top-level folder of the project's repository, for the project verbs.
+    let project = folder
+        .as_deref()
+        .and_then(|folder| crate::git::discover(folder).ok())
+        .map(|repo| repo.top);
     let output = crate::claude_code::hook_at_start(
         event,
         &input,
@@ -1678,6 +1692,7 @@ fn hook_stdio(
             .map(|file| file as &mut dyn crate::claude_code::EnvFile),
         &mut learnings,
         &mut mcp,
+        project.as_deref(),
     );
     if let Some(text) = output.stdout {
         println!("{text}");

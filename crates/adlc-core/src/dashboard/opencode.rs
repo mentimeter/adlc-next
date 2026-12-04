@@ -253,20 +253,21 @@ impl Server {
         // The first probe carries no password: the port may now belong to another program.
         let password = server.registration.password.take();
         let (status, mut info) = server.get("/api/info")?;
-        if status == 401 && password.is_some() {
-            // The server wants the password. Send it only to the registered process, where
-            // the system can tell which process listens on the port.
-            if owns_listener(server.registration.pid, server.registration.addr.port())
-                == Some(false)
-            {
-                return None;
-            }
-            server.registration.password = password;
-            info = server.get_ok("/api/info")?;
-        } else if status == 200 {
-            server.registration.password = password;
-        } else {
+        if status != 200 && !(status == 401 && password.is_some()) {
             return None;
+        }
+        // Any program on the port can answer, and can copy the registered pid into its reply.
+        // So the password goes only to the registered process, where the system can tell which
+        // process listens on the port.
+        if password.is_some()
+            && owns_listener(server.registration.pid, server.registration.addr.port())
+                == Some(false)
+        {
+            return None;
+        }
+        server.registration.password = password;
+        if status == 401 {
+            info = server.get_ok("/api/info")?;
         }
         (info["version"].is_string() && info["pid"].as_u64() == Some(server.registration.pid))
             .then_some(server)

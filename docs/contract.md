@@ -2922,13 +2922,147 @@ The core saves the related baselines with `baselineMs` under the cache key. A fo
 
 This can add survivors. A kill needs a related command that passed on the unmutated tree, and its same-build checks.
 
-Each attempted mutant records `tests` (`related`, `selected` or `recheck`) and the command that decided its outcome.
+Each attempted mutant records `tests` (`related`, `selected`, `recheck` or `covering`) and the command that decided
+its outcome.
 
 The Rust checks are in [`mutation_related.rs`](../crates/adlc-packs/tests/mutation_related.rs), with
 `rust_related_scoped_command_runs_only_the_mutated_crate`,
 `rust_related_adds_only_the_tested_crates_that_depend_on_the_mutated_crate` and
 `rust_related_falls_back_on_a_word_the_options_do_not_name`, and in
 [`mutation_related_unit.rs`](../crates/adlc-packs/tests/support/mutation_related_unit.rs).
+
+#### Mutation: covering tests
+
+A mutant can first run only the test units that run its line. A pack turns this on with `coverage` in a related form.
+The Rust pack does. Its unit is a test target: the unit tests of a package, or one file in its `tests` folder.
+
+The **full command** of a mutant is the command that it runs without coverage. That is the related command when its
+baseline passed. Otherwise it is the selected command. The selected command has covering tests only when the pack's
+related form matches it, so only words that the form's `options` name follow the runner.
+
+Coverage only chooses which tests run first. It never decides an outcome. These rules keep the verdict as strict:
+
+- The covering tests can only kill a mutant. They never make a survivor, a timeout or an unviable mutant.
+- A kill needs the evidence of "Mutation: stopping at the first failed test". The run stops at the failed-test line
+  of a test that passed in the baseline of the full command. Then that test, run alone, fails with the same line.
+- A kill also needs a proof that the test passes alone without the mutant, in the build that the mutants use. The
+  proof is the same alone command on the unmutated tree: it exits 0 and prints the passed-test line of that test. The
+  measured build is no proof.
+- The core makes a proof after the first mutant that needs it, when the source is restored. That mutant runs the full
+  command. The core keeps each proof for the call, by alone command. A test that is not proven never kills here.
+- Anything else proves nothing. This covers a pass, a timeout, a build error, a unit that no longer exists, a failed
+  test that the baseline does not name and a test that passes alone. The `syntaxCheck` never makes a kill here.
+- Then the full command runs with `min(per-mutant limit, time left)` and decides the outcome as without coverage. So a
+  mutant is `survived` only after the full command passed.
+- A mutant on a line that no measured unit runs has no covering tests. It runs the full command at once.
+- When the full command gets less than the per-mutant limit and times out, or gets no time, the mutant stays `pending`.
+
+**The command.** The covering command is the full command with the words of each covering unit added. For a related
+command, they go before its kept options. For the selected command, they go at its end. The Rust pack adds `--lib`,
+`--test <name>` or `--bin <name>`. An example is `cargo test -p base -p app --test fees --offline`.
+
+- It keeps every word of the full command. So it selects the same packages and builds with the same features as the
+  command whose baseline passed.
+- It can run a unit of the same name in another package of the full command. That test is part of the full command
+  too.
+- It leaves out tests that are no unit, such as documentation tests. Only the full command runs them.
+
+**The measurement.** Before mutants run, the core measures each full command that has a coverage form, at least 4
+pending mutants, and an estimate of at least 600 s. The estimate is the pending mutants times the baseline time of
+the full command. Below that, the measurement costs more than it saves. All of it runs on the unmutated
+tree, with the pack's `env` set:
+
+| Step | Rust command | Result |
+|---|---|---|
+| Find the programs | `rustc --print target-libdir`, then `../bin` | The folder of `llvm-profdata` and `llvm-cov` |
+| Build and list | the full command with `--no-run --message-format=json` | The units and their programs |
+| Run one unit | the full command with the unit's words | Raw profiles in the coverage folder |
+| Merge | `llvm-profdata merge -sparse -o <profile> <raw folder>` | One profile for the unit |
+| Report | `llvm-cov export -format=lcov -instr-profile <profile> -object <program>… -sources <files>` | The lines that ran |
+
+- The list is the standard output of the build. A line counts when it is a JSON object with a string `executable`,
+  `target.kind`, `target.name` and `profile.test`. With `profile.test` true, it names a unit of the first kind in
+  `target.kind`. Otherwise it names a program that the report also reads, when the pack's `objects` list its kind.
+- The core leaves out a unit whose kind the pack does not name, and a unit whose name starts with `-`.
+- A unit that fails alone, or whose merge or report fails or is cut, is recorded as not passed. What it runs is
+  unknown, and a test in it can fail without any mutant. So a measurement with such a unit chooses no tests: every
+  mutant of that full command runs the full command at once. A unit that the end of the measurement's time cuts is
+  not recorded.
+- Each unit runs alone, and the core empties the raw profile folder before it.
+- The report is in the lcov form. A `DA:<line>,<count>` line with a count above zero, after the `SF:<file>` line of
+  a mutated file, means that the unit runs that line.
+- The Rust `env` builds into a folder of its own inside the run's state, outside the checkout. So the measured build
+  never replaces the build that the mutants use. The core removes that folder when no mutant is pending.
+- The measurement may use at most half of the time left when it starts. A later call with the same key measures the
+  units that are left. Until every unit is measured, the record chooses no tests and each mutant runs its full command.
+- Below either limit, the record has the status `skipped`, with `pending`, `minimumPending`, `estimateMs` and
+  `minimumMs`. The mutants run as without coverage.
+- After the measurement, the core checks that no file changed, as for a related baseline.
+
+**When coverage cannot be measured.** The mutants of that full command run as without coverage, and the record says
+why in `note`. The step summary repeats the note. This holds when:
+
+- a coverage program is missing. The note names it and gives the pack's `fix`,
+- the build and list command fails, or does not finish in its share of the time,
+- the list or a report is cut at 8 MiB,
+- the list names no unit,
+- a mutated file is behind a symbolic link or outside the checkout.
+
+With `tools`, a program counts only as a file in the folder that the active toolchain names. A program of the same
+name on `PATH` does not count.
+
+Doctor does not look for the programs, because it never runs a pack command (§7.1, "Pack tools"). The core looks for
+them only inside a run.
+
+**The record.** `result.json` saves each measurement in `coverage`, by full command, under the cache key:
+
+| Field | Meaning |
+|---|---|
+| `status` | `measured`, `unavailable` or `skipped` |
+| `note` | Why coverage is not used. Only with `unavailable`. |
+| `complete` | False while units are left to measure |
+| `units` | For each measured unit: `select`, `passed`, `ms` and `lines`, the mutated lines that it runs, by file |
+| `keep` | The kept options of a related command. Empty for the selected command. |
+| `ms` | The time that the measurement took |
+
+Each mutant with a measurement records `subset`:
+
+| Field | Meaning |
+|---|---|
+| `units` | How many measured units run its line |
+| `command` | The covering command. Absent when no unit runs the line. |
+| `ms` | The time of the covering command, with its confirming run |
+| `killed` | True when the covering command proved the kill |
+
+A mutant that the covering tests killed records `tests: covering` and the covering command. Any other mutant records
+the full command with `tests: related` or `tests: selected`. So `subset.killed`, `tests` and the outcome show how each mutant was decided,
+and `ms` less `subset.ms` is the time of the full command.
+
+A saved kill by covering tests is reused only with its own evidence under the same key: the passing baseline of its
+full command, and a complete measurement that gives the same covering command for the mutant's file and line.
+Otherwise the mutant runs again. A new cache key, such as after a source change, starts a new measurement.
+
+The checks are:
+
+- `only_a_named_baseline_test_that_fails_again_alone_is_a_kill_by_the_covering_tests`,
+  `a_test_that_fails_alone_without_the_mutant_never_kills_by_the_covering_tests`,
+  `a_full_run_after_the_covering_tests_without_its_full_limit_stays_pending`,
+  `a_mutant_without_a_covering_unit_runs_the_full_command_at_once`,
+  `measurement_keeps_the_units_that_pass_and_the_mutated_lines_they_run`,
+  `measurement_is_cut_at_its_share_of_the_time_and_a_later_call_measures_the_rest`,
+  `mutants_that_run_the_selected_command_measure_it_and_add_the_words_at_its_end`,
+  `few_pending_mutants_measure_nothing`, `pending_full_runs_that_would_take_little_time_measure_nothing`, `missing_programs_and_failed_lists_give_a_note_and_no_covering_tests` and
+  `a_saved_kill_by_covering_tests_needs_its_measurement_and_related_baseline` in
+  [`coverage_tests.rs`](../crates/adlc-packs/src/mutation/coverage_tests.rs),
+- `rust_mutant_runs_only_the_test_targets_that_cover_its_line`,
+  `rust_mutant_that_the_covering_tests_do_not_kill_runs_the_full_command`,
+  `rust_mutant_on_a_line_that_no_unit_covers_survives_only_after_the_full_command`,
+  `rust_target_that_fails_alone_never_kills_a_mutant` and `rust_run_with_few_mutants_measures_no_coverage` in
+  [`mutation_coverage.rs`](../crates/adlc-packs/tests/mutation_coverage.rs). They use the real toolchain. On a machine
+  without the coverage programs, they check the note and that every mutant runs the full command.
+- `coverage_contract_matches_the_rust_pack`, `coverage_contract_states_each_rule_that_keeps_the_verdict` and
+  `coverage_contract_names_its_checks` in
+  [`mutation_coverage_contract.rs`](../crates/adlc-conformance/tests/mutation_coverage_contract.rs).
 
 #### Mutation: carry-over
 
@@ -3034,6 +3168,18 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 - `mutation.related[].recheck`, with `args` and an optional `project` word list. `args` contains `{file}` once, as its
   own word, for the killing file as the runner reports it. `project` contains `{project}` once, as its own word. A form
   with `package` has no `recheck`.
+- `mutation.related[].coverage`, for a form with `package` only. See "Mutation: covering tests".
+  - `env` lists `name` and `value` pairs for the build, list and unit commands. In a value, `{dir}` stands for the
+    coverage folder. The unit processes must write their raw profiles to `{dir}/raw`.
+  - `list` holds the words that make the related command build and list the units.
+  - `units` lists a `kind` and its `select` words. In `select`, `{name}` stands for the unit's name.
+  - `objects` lists the kinds of listed programs that are no unit but hold measured code.
+  - `object` holds the report words for one program, with `{object}` once.
+  - `tools` is optional, with `dir` and `relative`. `dir` is a command that prints a folder. The merge and report
+    programs must be files in `relative` under it. Without `tools`, they come from `PATH`.
+  - `merge` and `report` hold the two commands. `merge` contains `{profile}` and `{raw}` once. `report` contains
+    `{profile}`, `{objects}` and `{sources}` once. A placeholder is its own word and never the program.
+  - `fix` says how to get the programs.
 - `mutation.relatedPrefixes`. An entry can contain `{dir}` once, as a word after the first word, to bind the runner's
   folder.
 - `mutation.stopAt`, with `prefix`, `suffix`, `passed` and `alone`. `alone` contains `{test}` once, as its own word.
@@ -3152,6 +3298,16 @@ progress.
 
 #### Mutation: known limits
 
+- **Covering tests.** The measurement uses a build with coverage instrumentation, which can differ from the build
+  that the mutants use. A unit can then miss a line. A test that starts a program without its environment loses that
+  program's coverage, so its lines look uncovered. Both cost a full run, not a survivor: a kill still needs a failed
+  test in the build that the mutants use.
+- **Where covering tests save time.** They save time for a mutant that a test in few units kills. They save little
+  for a mutant that the first unit of the full command kills, because the run stops there already. A survivor costs
+  more: the covering command and then the full command.
+- **Profiles outside the coverage folder.** The pack's `env` tells each measured program where to write its raw
+  profile. A test that starts a program without that environment can leave a profile file in the checkout. The core
+  then refuses with the cause `code-changed`, as for any test command that changes files.
 - **Recheck hints.** Hints come only from the last saved result. A call cut on an intermediate key can lose older hints.
   That costs time, not a kill.
 - **Carry-over.** A new test file can change how other tests run. Examples are a global setup file that a runner's
@@ -3220,8 +3376,21 @@ At either handover, the owner can also end the wait without a stop:
 
 | Owner decision | Effect |
 | --- | --- |
-| `accept` | The step passes on the reviewed tree. Its latest statement stays `needs-attention`, and the run goes on. A later change to the tree reopens review as after a pass. |
+| `accept` | The step passes on the reviewed tree. Its latest statement stays `needs-attention`, and the run goes on. A later change to the tree reopens review as after a pass. A dismissal handover with unfixed confirmed findings is the exception: see below. |
 | `restart` | The next `done` starts the step again at round 1 on the current tree. Granted rounds stay counted. |
+
+A handover for a dismissal can leave confirmed findings of the same round unfixed:
+
+- Its reason names each such finding by id, severity, path and line, not by the reviewer's text.
+- `accept` does not pass the step. The fixer gets the confirmed findings, and review goes on as after any fix.
+- The handover question and the confirmation page say this effect of `accept`.
+- The latest statement then comes from the later rounds. The recorded verdicts keep the dismissal.
+- If the tree changed after the handover, `done` refuses. The next action is to restore the reviewed tree.
+
+The pinning tests are `an_owner_accept_of_a_dismissal_sends_the_confirmed_findings_to_the_fixer` in
+[`provenance.rs`](../crates/adlc-review/tests/provenance.rs) and
+`owner_accept_of_a_mixed_dismissal_names_the_fix_and_sends_the_finding_to_the_fixer` in
+[`review.rs`](../crates/adlc-core/tests/review.rs).
 
 Only the owner makes these decisions, on the core's confirmation page (`confirm` kind `review-handover`, §7.2). An
 agent's `answer` of `accept` or `restart` refuses `person-answer-required`. Its next action names the page. The
@@ -3862,8 +4031,11 @@ It reads the repository with one REST request.
 | `gh-auth: missing: GitHub did not answer within 10 seconds when doctor read <owner/name>. …` | The read stalled. |
 | `gh-auth: missing: the read of <API> failed: …` | Any other failure of the read. |
 | `gh-auth: missing: <what>` | Doctor cannot read origin, or `GITHUB_API_URL` or the repository name is invalid. |
+| `gh-auth: warning: the token reads <owner/name>, but GitHub says it cannot push to it, … Fix: …` | The read worked, and its answer has `permissions.push` set to false. |
 
 - Doctor does not read `/user`. A token that can read the repository but not the user is enough.
+- Doctor reads `permissions.push` from the answer of the same request. When the answer has no such field, doctor
+  cannot tell and prints the `ok` line. The `warning` line does not fail doctor.
 - Outside a repository, doctor only looks for a token: a token variable, or `gh auth token` on PATH.
 - When `gh` gave no token, the line names the folder that `gh` reads. With `GH_CONFIG_DIR` set, it names that folder.
   Otherwise, with `XDG_CONFIG_HOME` set, it names `$XDG_CONFIG_HOME/gh`. Doctor treats an empty variable as unset.
@@ -3989,6 +4161,17 @@ compares `git config user.email` with the domain, as the gate does. A mismatch o
   "Delegated run signers"). It has no `Fix:`.
 - Doctor prints no line when signing is `unsigned`, when no domain is set, or when the config cannot be read.
 - The line does not fail doctor. `git-signing: ok` keeps its meaning: git has a signing key.
+
+**Signing problems.** Doctor prints a `git-signing: missing:` line in place of `git-signing: ok` for each signing
+problem that it finds. When git has no supported key, the lines come after the `git-signing: missing:` line of the key.
+
+| Line | When |
+|---|---|
+| `git-signing: missing: user.signingkey names the file <key>, which does not exist, so git cannot sign. Fix: …` | `gpg.format` is `ssh`, and `user.signingkey` names a file that does not exist. A literal key (`key::` or `ssh-`) names no file. |
+| `git-signing: missing: <the signer's refusal> Fix: <its next action>` | In a repository, the signer's own check of the clone's git config refuses (§9, "Trusted git for evidence writes"). Doctor runs the same check. |
+
+- Doctor expands a leading `~/` with `HOME`.
+- The lines do not fail doctor.
 
 **Signing-key note.** The `signing: note:` line names the signing-key limit of §8 (Not a security boundary). It then
 names the key that git signs with, from `user.signingkey` and `gpg.format`, and ends with
@@ -4549,8 +4732,8 @@ blocks. When the core cannot make the count, it shows no notice. Eval runs show 
 - To finish a run without a learning, the owner turns `learn.gate` off on the default branch and starts a new run.
 - Before the gate lets `done` pass, the core lists origin's `HEAD`, `refs/adlc/cert/*` and `refs/adlc/evidence/*`,
   and their branch mirrors (§9.1). It refuses `learn-gate` when origin does not answer, when a listed ref other than
-  the run's own is missing here or names another object, or when the local default branch commit is neither origin's
-  `HEAD` nor an ancestor of it. It also refuses when the default branch commit holds a commit of the run.
+  the run's own is missing here or names another object, or when the local default branch commit is not origin's
+  `HEAD` commit. It also refuses when the default branch commit holds a commit of the run.
 - The [learned vectors](../conformance/vectors/learn/learned.jsonl) pin which clusters have a learning, which the gate
   holds, and the values of `learn.gate`.
 
@@ -4681,10 +4864,12 @@ Each finished text must then pass every check of its profile, or the learning is
 | Check | Prose | Probe diff | Lint block |
 |---|---|---|---|
 | `length`: a rule at most 12 lines and 1200 bytes, a note 300 bytes, a skill 20 lines and 1500 bytes, a diff 2 KB, a lint block 8 KB | Yes | Yes | Yes |
-| `control`: no control character other than a line break, no zero-width character and no bidirectional control | Yes | Yes | Yes |
+| `control`: no control character other than a line break, and no hidden character | Yes | Yes | Yes |
+| `control` in prose: only printable ASCII characters and line breaks | Yes | No | No |
 | `url`: no URL scheme or web address | Yes | Yes | Yes |
 | `url` in prose: no `//` link, and no domain name outside a code span | Yes | No | No |
-| `agent-instruction`: no text that steers an agent, such as "ignore previous" or a system prompt | Yes | Yes | Yes |
+| `agent-instruction`: no text that steers an agent, such as "ignore previous" or a system prompt, outside a path of two or more names | Yes | Yes | Yes |
+| `agent-instruction` in prose: the check also skips a code span that holds only a name or a path | Yes | No | No |
 | `secret`: the evidence scrubber does not change the text | Yes | Yes | Yes |
 | `markup`: no `<` or `>`, other than the section markers | Yes | No | No |
 | `command`: no command word outside a code span or a path, no operator, no code fence, and code spans hold only an id or a path | Yes | No | No |
@@ -4692,8 +4877,14 @@ Each finished text must then pass every check of its profile, or the learning is
 - A domain name is two or more labels joined by `.`, before any `/`, whose last label is 2 or more letters and is not
   a file extension of `FILE_EXTENSIONS` in [`sanitize.rs`](../crates/adlc-core/src/learn/sanitize.rs). So
   `example.com` and `example.org/x` are domain names, and `REVIEW.md` and `src/main.rs` are not.
+- A hidden character is a zero-width character, a bidirectional control, a variation selector, a Unicode tag
+  character, a soft hyphen, a line or paragraph separator, an invisible operator, a Hangul filler or another
+  invisible character of `HIDDEN_CHARS` in [`sanitize.rs`](../crates/adlc-core/src/learn/sanitize.rs).
 - A path is names joined by `/`, such as `src/test/`. A command word that is a name of a path or a code span, such as
   a folder named `sh`, is not a command.
+- An agent phrase that is a name of a path of two or more names, or of a code span that holds only a name or a path,
+  is not an instruction. So a folder named `overrides` passes in `src/overrides/` and in a code span. The same word
+  outside them is refused.
 - The sanitizer never repairs a text. It rejects the learning.
 - Each touched file keeps every line of the base, in order. A proposal that would change or remove a line refuses
   `learn-not-additive`. Retiring a learning is a separate pull request (see "Retire learnings" below).
@@ -4718,7 +4909,8 @@ Each finished text must then pass every check of its profile, or the learning is
 The reply has these fields:
 
 - `ok`, `dryRun`, `window` and `inputDigest`.
-- `runs`: the counts of `learn report`, and `notApproved`.
+- `runs`: the counts of `learn report`, `notApproved` and `lookupFailed`. A run whose approver lookup fails counts
+  in `lookupFailed`, not in `notApproved`.
 - `learnings`: one object for each learning with `id`, `form`, `fingerprint`, `check`, `category`, `scope`, `target`,
   `probes`, `runs` and `tickets`. `check` is `null` without one.
 - `skipped`: one `{fingerprint, form, category, scope, reason}` for each candidate that was not proposed.
@@ -4730,7 +4922,8 @@ The reply has these fields:
 Refusals: an open learn pull request refuses `learn-pr-open`. No host access refuses `learn-host`. `--open-pr` or
 `--statement` refuses `learn-in-run` for the owner while `CLAUDECODE`, `OPENCODE` or `OPENCHAMBER_RUNTIME` is set, or
 while a run of the repository is open. A run whose approver lookup fails does not count. When every lookup fails, the
-proposal refuses `learn-host`. No default branch
+proposal refuses `learn-host`. With `--open-pr`, any failed lookup refuses `learn-host`, and no pull request opens.
+No default branch
 refuses `learn-no-base`. A `--statement` file that cannot be written refuses `learn-statement`. Each exits 1. A bad
 flag exits 2. The [propose vectors](../conformance/vectors/learn/propose.jsonl) pin the field schema, the sanitizer,
 the candidates, the lint rules and the approver count.
@@ -5327,7 +5520,8 @@ When the agent may change a setting:
 More rules:
 
 - A session with a parent cannot change any personal setting. This holds when no run is open too.
-- The guard denies agent writes to the resolved personal settings file, with or without an open run.
+- The guard denies agent writes to the resolved personal settings file, with or without an open run. It reads the
+  home folder in a shell line as for [the adapter files](#the-adapter-files), and it denies an unproven write too.
 - At `questions` and `plan-approval`, a recognized read-only session call (§8) can name a setting in its search data.
   That is not a settings change. The call still passes all other checks.
 - Settings that weaken a check belong to the owner, like `owner.away`. Their denials name the `confirm` action and
@@ -5866,9 +6060,10 @@ unknown. The dashboard then works as without a server.
 - It uses `curl` with HTTP basic auth and the user `opencode`. The password goes to curl on stdin, only to that
   loopback address. The dashboard never prints it, never starts a server and never reads the OpenCode database.
 - The first `GET /api/info` carries no password. After a 200 reply, later requests carry it. After a 401 reply, the
-  dashboard asks again with the password. On Linux it does so only when the registered `pid` holds a listening
-  socket on that port, as `/proc/<pid>/fd` and `/proc/<pid>/net/tcp` or `tcp6` show. Where the system cannot tell,
-  it asks again.
+  dashboard asks again with the password.
+- On Linux, the dashboard sends the password after either reply only when the registered `pid` holds a listening
+  socket on that port, as `/proc/<pid>/fd` and `/proc/<pid>/net/tcp` or `tcp6` show. Otherwise there is no server.
+  Where the system cannot tell, it sends the password.
 - `GET /api/info` must answer 200 with a string `version` and the registered `pid`. Otherwise there is no server.
 - For each distinct `session.open`, it sends `GET /api/session/<id>`. The id must have only ASCII letters, digits,
   `_` and `-`, must not start with `-`, and must be at most 512 bytes.
@@ -10494,6 +10689,8 @@ later shell commands of the session.
 
 - `ADLC_NEXT_HARNESS=claude-code`, `ADLC_NEXT_SESSION=<session_id>`, and `ADLC_NEXT_HARNESS_MODEL=<model>` when the
   hook input has `model`.
+- `ADLC_NEXT_PROJECT=<folder>`, the real top-level folder of the project's Git repository, when the hook finds one.
+  The project folder is `CLAUDE_PROJECT_DIR`, or the hook's folder when that is unset.
 - With `ADLC_NEXT_HARNESS=claude-code`, the command line uses `ADLC_NEXT_SESSION` when `--session` is absent.
 - `start` then reports the Claude Code capabilities. `start` and `next` report the `harness` object.
 - Any other value of `ADLC_NEXT_HARNESS` is a usage error.
@@ -10543,6 +10740,23 @@ project folder. So the core denies an agent verb whose `cwd` is in another repos
 
 The `claude-code.agent-verb-in-another-repository` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this
 rule.
+
+The command line also checks the folder of a **project verb** itself. The project verbs are `start`, `next`, `done`,
+`answer` and `rebase`: the agent verbs that change run state or drive the gate. The check reads where the verb runs,
+not the shell line, so the form of the line cannot move a verb out of the project's repository.
+
+- It applies only with `ADLC_NEXT_HARNESS=claude-code`. OpenCode and a person at a terminal see no change.
+- The project is the folder in `ADLC_NEXT_PROJECT`. The check compares the Git common directories of the working
+  folder and of the project, as the guard does. A subfolder and another worktree of the same repository pass.
+- A nested repository, a sibling repository and a folder in no repository are refused.
+- A missing, empty or relative `ADLC_NEXT_PROJECT`, or one in which the core cannot read a repository, is refused too.
+- The refusal has the code `project-repository` and names both repositories. The command line exits 2, and no verb
+  runs.
+- `status` and `why` only read, so they run in any folder. The MCP server runs each verb in the project folder, so the
+  check does not apply to it.
+
+The `claude-code.project-verb-in-another-repository` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins
+this rule.
 
 A subagent shares the shell environment of its parent, and `ADLC_NEXT_SESSION` names the parent. So a `Bash` call with
 `agent_id` is denied when it may run an agent verb as another session:
@@ -10666,6 +10880,8 @@ or the current branch. So a learning shows from the first session start after it
 
 - Each line comes from a fixed template and the checked ledger fields `id`, `form`, `category`, `scope` and `target`.
   It never holds finding text, evidence references or text copied from a target file.
+- Each line must pass the prose checks of "The sanitizer" (§7.1). A line that fails does not show, and the last line
+  counts it with the learnings that do not fit. So one line cannot hide the other learnings.
 - The finished summary must pass the prose checks of "The sanitizer" (§7.1).
 - No summary shows when any of these is true: no learning holds and none is left unchecked; there is no default
   branch or no ledger; a ledger line breaks the schema; the summary fails a check; or a read fails.
@@ -11326,8 +11542,8 @@ With or without an open run, the guard also denies these calls:
 - A write to the session-start record folder, by any tool. The denial says "Agents must not write the core's
   session-start records."
 - A file write that names `ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION`, `ADLC_NEXT_HARNESS`,
-  `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH`, or a route variable, in its arguments, when its target
-  is one of the files below.
+  `ADLC_NEXT_PROJECT`, `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH`, or a route variable, in its
+  arguments, when its target is one of the files below.
 - A shell command that names one of those variables in its arguments and may write one of the files below:
   - When the shell scan knows every write of the command, the command counts only when a write target is one of the
     files, names one of them, or holds `$`, `%`, `` ` `` or `~`.
@@ -11446,7 +11662,18 @@ the plugin or the core binary that it runs. The guard reads a write as above. Th
 - The denial says "Agents must not write the adlc-next adapter files or the harness config that loads them." Its next
   action asks the person to run `adlc-next enable` or `adlc-next doctor`, or to change the config themselves.
 
-The `claude-code.config-write-adapter-files` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this rule.
+The guard reads the home folder in a shell line as the shell does:
+
+- A leading `~`, a leading `~/` in a word, and `$HOME` or `${HOME}`, bare or in double quotes, name the home folder.
+  The home folder is `HOME`, or `USERPROFILE` when `HOME` is not set.
+- A line that names `HOME` in any other way, such as an assignment, keeps these spellings unresolved.
+- A write target with an unresolved expansion is unproven. Examples are `$DEST`, `${DEST:-x}` and `~user`. The guard
+  denies an unproven write, and the denial says "The guard cannot prove that this command leaves the adlc-next adapter
+  files and the harness config that loads them alone".
+- A read with an expansion, or an expansion outside the write targets, stays allowed.
+
+The `claude-code.config-write-adapter-files` and `claude-code.config-write-adapter-home-spellings`
+[vectors](../conformance/vectors/adapter/claude-code.jsonl) pin this rule.
 
 #### Stopping a run and the dashboard
 
@@ -12811,20 +13038,32 @@ one, also in front of a known runner or a plain call.
 | Dynamic loader | Every name that starts with `LD_` or `DYLD_`, and `GCONV_PATH`. |
 | Program search path | `PATH`. |
 | Shell start-up | `BASH_ENV`, `ENV`, `ZDOTDIR`, `SHELLOPTS`, `BASHOPTS`, `PROMPT_COMMAND`, `PS4`, and every name that starts with `BASH_FUNC_`. |
-| Interpreter and runner options | `NODE_OPTIONS`, `NODE_PATH`, `NPM_CONFIG_NODE_OPTIONS`, `NPM_CONFIG_SCRIPT_SHELL`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `PYTHONUSERBASE`, `PERLLIB`, every name that starts with `PERL5`, `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`. |
+| Interpreter and runner options | `NODE_OPTIONS`, `NODE_PATH`, `NPM_CONFIG_NODE_OPTIONS`, `NPM_CONFIG_SCRIPT_SHELL`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `PYTHONUSERBASE`, `PYTEST_PLUGINS`, `PYTEST_DISABLE_PLUGIN_AUTOLOAD`, `PERLLIB`, every name that starts with `PERL5`, `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`. |
+| Rust compiler and Cargo tools | `RUSTC`, `RUSTDOC`, `CARGO_BUILD_RUSTC`, `CARGO_BUILD_RUSTDOC`, `CARGO_HOST_LINKER`, `CARGO_HOME`, `RUSTUP_TOOLCHAIN`, `RUSTUP_HOME`, and every name that starts with `CARGO_TARGET_` and ends with `_RUNNER` or `_LINKER`. |
+| Rust flags with a linker or tool option | `RUSTFLAGS`, `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `CARGO_BUILD_RUSTDOCFLAGS`, `CARGO_HOST_RUSTFLAGS`, and every name that starts with `CARGO_TARGET_` and ends with `_RUSTFLAGS`. The value counts only when it holds `link`, `extern`, `sysroot`, `codegen-backend`, `plugin`, `runtool`, `test-builder` or `@`, or when a word of it starts with `-L` or `-l`. |
+| Go flags with a tool-exec option | `GOFLAGS`. The value counts only when it holds `exec`, `overlay` or `extld`. |
+| pytest options | `PYTEST_ADDOPTS`. The value counts unless every word of it is a known safe option: `-q`, `-qq`, `--quiet`, `-v`, `-vv`, `-vvv`, `--verbose`, `-x`, `--exitfirst`, `-s`, `-l`, `--showlocals`, `--capture=` with `no`, `sys`, `fd` or `tee-sys`, `--tb=` with `auto`, `long`, `short`, `line`, `native` or `no`, `-ra`, `-rf`, `-rfE`, `-rs`, `--no-header`, `--no-summary`, `--disable-warnings`, `--strict-markers`, `--color=` with `yes`, `no` or `auto`, `--lf`, `--last-failed`, `--ff` and `--failed-first`. |
+| C and C++ compilers | `CC`, `CXX`, `HOST_CC`, `HOST_CXX`, `TARGET_CC`, `TARGET_CXX`, and every name that starts with `CC_` or `CXX_`. |
 
-- The names match without regard to letter case.
+- The names match without regard to letter case, and a `-` in a name counts as `_`.
+- A value condition matches without regard to letter case. The words of a value are split at white space, at the
+  separator of encoded flags, and at the quotes, brackets and commas of a TOML list. A value that the shell expands,
+  or one that the line does not show, such as after `export NAME`, always counts.
 - A line sets a variable when a `NAME=value` or `NAME+=value` word sets it: in front of a command, as a command of its
   own, or after `env`. A builtin that sets or exports a variable by its name, such as `export`, `declare`, `read` or
   `printf -v`, counts when it names one.
 - The check reads every command of the line, whatever its program.
+- A Cargo `--config` option after a `cargo` word, before `--`, counts when it can set a wrapper, runner or linker. That
+  is a file (a value without `=`, or one that ends with `.toml`), a value that the shell expands, a `KEY=VALUE` whose
+  text holds `wrapper`, `runner`, `link`, `rustc` or `rustdoc`, a key under `env`, or a flags key whose value holds a
+  word of the Rust flags row.
 - A line that the reader cannot read, or one with a command substitution, is read as text. Any `NAME=` or `NAME+=` of
-  the table counts.
+  the table counts, whatever its value, and so does a `--config` after `cargo`.
 - The check runs after the other rules, so an earlier denial keeps its reason.
 - A command from the repository's test configuration, as "Listed commands in review steps" matches it, skips this
   check.
-- The denial names the variable and its family. The next action asks the agent to run the command without it, or to
-  ask the person to add the command to the repository's test configuration.
+- The denial names the variable, or the `--config` option and its key, and its family. The next action asks the agent
+  to run the command without it, or to ask the person to add the command to the repository's test configuration.
 
 A broad step keeps its rules. The `tool-before.start-up-*` vectors in
 [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
@@ -14843,6 +15082,10 @@ signature against each delegated key, without the host. When one key verifies, t
    statement with an earlier time does not outlive the delegation. The run then needs a new remote plan approval.
 4. Any other statement is `certified`.
 
+A newer remote plan approval of the run, such as after a late signal or a rebase, can delegate the same key again.
+When more than one delegation has a key that verifies, the gate uses one that these rules certify under, if any.
+Otherwise the statement keeps the outcome that rules 1 to 3 give.
+
 - So the key never stands for a person. Under it, a plan is approved only by the owner's signed remote decision.
 - A statement that no delegated key signed keeps its outcome. So do an unsigned statement, an eval statement and
   an approval that §9.3 refuses.
@@ -14857,7 +15100,8 @@ The [delegated signer vectors](../conformance/vectors/signing/delegated-signer.j
 [gate tests](../crates/adlc-gate/tests/gate.rs)
 `a_cloud_chain_under_an_owner_delegated_run_signer_certifies_contract` and
 `a_cloud_chain_without_a_holding_delegation_stays_evidence_only_contract` cover a certified chain and the chains
-that stay evidence only.
+that stay evidence only. The gate test
+`a_newer_delegation_of_the_run_signer_holds_after_an_older_one_expires_contract` covers a chain with two delegations.
 
 #### Remote reopens
 
@@ -15512,13 +15756,16 @@ cover the file and that it asked. `build` refuses `not-ready`, and the refusal c
 - The runner reports the file as failed, or one of its tests did not pass.
 - One of its tests was skipped. A test name filter gives such a status, and so does a skip that a setup file adds.
   One case passes: the frozen file itself holds a skip marker, as the next rule says.
+- The frozen file holds a skip marker, and none of its tests passed. One case passes: the frozen file skips each of its
+  tests, as the next rule says.
 
 A results file can hold many test files that are not frozen. They change nothing, whatever their status.
 
 The refusal names the command, the file and the test. The next action names what to look at: the runner config (the
 patterns that include or exclude test files, a test name filter, the projects), the setup files and the files that load
 the tests. It also names the arguments that the core adds. It says that only a skip or focus marker in the frozen test
-file itself allows a test that is skipped, pending or todo.
+file itself allows a test that is skipped, pending or todo. It says that such a file still needs a test that passed,
+unless the frozen file skips each of its tests.
 
 **A frozen file that leaves its own tests out.** A frozen test file can skip a test itself, such as with `it.skip` or
 `it.todo`. The builder cannot change a frozen file, so such a marker is part of the tests that were frozen. So a test
@@ -15533,8 +15780,33 @@ with the status `skipped`, `pending` or `todo` does not refuse when the frozen f
 - The core reads the file only when its bytes have the frozen digest. A file with other bytes holds no marker. The
   frozen check refuses such a file before the core reads the results, so the change of a run cannot add a marker.
 - The rule is for the whole file. It does not name the tests that a marker covers.
+- A file with a marker still needs a test that passed. A filter from outside the file can leave out every test of the
+  file, and the core cannot tell such a test from a test that the marker leaves out.
+- One case passes with no test that passed: each test of the file in the results is `skipped`, `pending` or `todo`,
+  and the frozen text of the file skips each of its tests. The refusal names the file and the reason why the core does
+  not read the text so.
 - Each other rule stays. The file needs its entry, and the entry needs a test. A failed test refuses. Another status,
   such as `disabled`, refuses. In a frozen file without a marker, each test that did not run refuses.
+
+**A frozen file that skips each of its tests.** The core reads the frozen text of the file, the same bytes as for the
+marker ([`whole_skip.rs`](../crates/adlc-packs/src/whole_skip.rs)). The text skips each of its tests when each call of `describe`, `it`, `test`, `suite`, `xdescribe`, `xit`,
+`xtest`, `fdescribe` or `fit` skips, or sits inside the brackets of a call that skips.
+
+- A call skips when its name is `xdescribe`, `xit` or `xtest`. A call also skips when one of its member names before
+  the first bracket is `skip` or `todo`, such as `describe.skip(...)`, `it.todo(...)` or `describe.skip.each(...)(...)`.
+- A call that skips holds the brackets after its names, up to the first token that does not go on with the call. So a
+  top-level `describe.skip` holds each test inside it, and a call after it is not inside.
+- `.only`, `.skipIf`, `.runIf`, `.each` and a bracket member such as `describe['skip']` do not skip.
+- Strings, comments, member names after a `.` and the names in an `import` declaration are no calls. Any other use of
+  such a name counts as a call, also an alias or a key.
+- The text needs at least one call.
+
+The reading is lexical, and it errs toward a refusal. It does not read the text when the code is not clear:
+
+- a `/` outside a comment, because the core cannot tell a regular expression from a division;
+- a template literal with `${`;
+- a string or a comment that does not end;
+- brackets that do not match.
 
 **Why the results are from this run.** These facts bind a results file to one run of one command:
 
@@ -15572,8 +15844,11 @@ So a results file of an earlier run or of another repository is refused.
   Windows are not checked.
 - **A frozen file with a marker.** In a frozen test file that holds a skip or focus marker, the core cannot tell which
   of its tests the marker covers. So a filter or a skip from outside the file can leave other tests of that file out,
-  and their status passes. Such a file passes also when none of its tests ran. A marker in a comment or in a string
-  counts as a marker. Review sees the marker in the frozen test file.
+  and their status passes. One test that passed is enough. A marker in a comment or in a string counts as a marker.
+  Review sees the marker in the frozen test file.
+- **A frozen file that skips each of its tests.** The reading of the text is lexical. Code in the arguments of a call
+  that skips still runs when the runner loads the file, and the core does not read what it does. Review sees that code
+  in the frozen test file.
 - **A test file of another runner.** `build` refuses a frozen `.test.` or `.spec.` file that the runner of a covering
   command never runs, such as a test of another test runner. A scope in `test.scopes` gives such files their own
   command. `test.command` still covers every file when it runs.
@@ -15591,6 +15866,8 @@ pinning tests are `build_proves_a_frozen_test_from_the_results_of_vitest_and_jes
 `build_refuses_a_frozen_test_that_the_runner_reports_as_skipped`,
 `build_allows_a_not_run_test_in_a_frozen_file_that_holds_a_skip_marker`,
 `build_refuses_what_a_skip_marker_in_the_frozen_file_does_not_allow`,
+`build_allows_a_frozen_file_that_skips_each_of_its_tests`,
+`build_refuses_a_marked_frozen_file_in_which_no_test_passed`,
 `a_skip_marker_that_the_change_adds_to_a_frozen_file_allows_nothing`,
 `build_keeps_its_reporter_arguments_when_the_runner_config_sets_a_reporter`,
 `build_refuses_a_missing_results_file_of_the_runner`, `build_refuses_a_results_file_older_than_the_command`,
@@ -15598,8 +15875,9 @@ pinning tests are `build_proves_a_frozen_test_from_the_results_of_vitest_and_jes
 `build_refuses_runner_results_that_the_core_cannot_read`, `a_failed_runner_command_fails_as_before` and
 `only_the_scope_command_that_covers_the_frozen_test_is_asked` in
 [`runner_proof_step.rs`](../crates/adlc-packs/tests/support/runner_proof_step.rs). The unit tests are in
-[`test_runner_unit.rs`](../crates/adlc-packs/tests/support/test_runner_unit.rs) and
-[`test_results.rs`](../crates/adlc-packs/src/test_results.rs).
+[`test_runner_unit.rs`](../crates/adlc-packs/tests/support/test_runner_unit.rs),
+[`test_results.rs`](../crates/adlc-packs/src/test_results.rs) and
+[`whole_skip.rs`](../crates/adlc-packs/src/whole_skip.rs).
 
 #### Frozen tests without a results file
 
@@ -17246,8 +17524,8 @@ Eval mode is not a setting. An `eval` key in personal settings or repository con
 
 #### Dashboard repository list
 
-The dashboard repository list stores `{"repos":["<canonical git common dir>"]}`. The core finds it at the first path
-that applies:
+The dashboard repository list stores `{"repos":["<canonical git common dir>"]}`. A valid list is a JSON object with
+only the `repos` key. The core finds it at the first path that applies:
 
 | Case | Path |
 |---|---|

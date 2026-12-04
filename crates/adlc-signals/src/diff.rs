@@ -826,7 +826,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             flagged.join(", "),
             flagged
                 .iter()
-                .map(|p| format!("'{}'", p.replace('\'', "'\\''")))
+                .map(|p| adlc_paths::quote::shell_quote(p))
                 .collect::<Vec<_>>()
                 .join(" ")
         )));
@@ -1685,14 +1685,15 @@ mod tests {
     fn stat_cache_skips_settled_files_and_never_hides_a_rewrite() {
         let top = adlc_conformance::fixture::Scratch::temp("stat-cache");
         let git = |args: &[&str]| {
-            let out = adlc_conformance::test_env::git()
-                .args(["-c", "user.name=Fixture", "-c", "user.email=f@example.test"])
-                .args(["-c", "commit.gpgsign=false"])
-                .args(args)
-                .current_dir(&top)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{out:?}");
+            let config = [
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=f@example.test",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            adlc_conformance::test_env::git_in(&top, &[&config[..], args].concat()).unwrap();
         };
         git(&["init", "--quiet"]);
         std::fs::write(top.join("a.rs"), "aaaa\n").unwrap();

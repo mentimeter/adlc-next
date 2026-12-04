@@ -59,6 +59,18 @@ fn contract_states_the_proof_of_reviewer_answers_and_verdicts() {
     assert!(rounds.contains(
         "A medium finding that the verifier dismisses needs a person, unless a provider upheld the dismissal"
     ));
+    for text in [
+        "A handover for a dismissal can leave confirmed findings of the same round unfixed:",
+        "Its reason names each such finding by id, severity, path and line, not by the reviewer's text.",
+        "`accept` does not pass the step. The fixer gets the confirmed findings, and review goes on as after any fix.",
+        "If the tree changed after the handover, `done` refuses. The next action is to restore the reviewed tree.",
+        "`an_owner_accept_of_a_dismissal_sends_the_confirmed_findings_to_the_fixer`",
+        "`owner_accept_of_a_mixed_dismissal_names_the_fix_and_sends_the_finding_to_the_fixer`",
+        "The handover question and the confirmation page say this effect of `accept`.",
+        "A dismissal handover with unfixed confirmed findings is the exception: see below. |",
+    ] {
+        assert!(rounds.contains(text), "§6 Review: rounds must say {text}");
+    }
     let ids: Vec<String> = vectors::load("path-rules/tool-before.jsonl")
         .unwrap()
         .iter()

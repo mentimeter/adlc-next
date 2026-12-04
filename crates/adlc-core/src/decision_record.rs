@@ -1207,17 +1207,13 @@ mod tests {
         ));
     }
 
-    fn git_in(dir: &Path, args: &[&str]) {
-        git(dir, args).unwrap();
-    }
-
     #[test]
     fn agent_written_records_are_refused_until_the_core_writes_one() {
         let repo = crate::testutil::temp_repo("decision-record-forged");
         let top: &Path = &repo;
         // An unborn HEAD with no record passes.
         check_unwritten(top, "T-1", None).unwrap();
-        git_in(top, &["commit", "-q", "--allow-empty", "-m", "Base"]);
+        git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
         check_unwritten(top, "T-1", None).unwrap();
 
         let file = top.join(path("T-1"));
@@ -1232,8 +1228,8 @@ mod tests {
         );
 
         // A committed copy is refused even after the working copy is gone.
-        git_in(top, &["add", "--", &path("T-1")]);
-        git_in(top, &["commit", "-q", "-m", "Forged record"]);
+        git(top, &["add", "--", &path("T-1")]).unwrap();
+        git(top, &["commit", "-q", "-m", "Forged record"]).unwrap();
         std::fs::remove_file(&file).unwrap();
         assert_eq!(
             check_unwritten(top, "T-1", None).unwrap_err().code,
@@ -1241,7 +1237,7 @@ mod tests {
         );
 
         // Committing the removal clears the refusal. Other runs' records do not count here.
-        git_in(top, &["commit", "-q", "-am", "Remove the record"]);
+        git(top, &["commit", "-q", "-am", "Remove the record"]).unwrap();
         check_unwritten(top, "T-1", None).unwrap();
         check_unwritten(top, "T-2", None).unwrap();
     }
@@ -1269,7 +1265,7 @@ mod tests {
     fn the_core_commits_the_record_once_and_keeps_the_tree_clean() {
         let repo = crate::testutil::temp_repo("decision-record-write");
         let top: &Path = &repo;
-        git_in(top, &["commit", "-q", "--allow-empty", "-m", "Base"]);
+        git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
         let base = head(top);
         let mut st = written_state();
 
@@ -1306,15 +1302,15 @@ mod tests {
         let repo = crate::testutil::temp_repo("decision-record-replace");
         let top: &Path = &repo;
         std::fs::write(top.join("checked.txt"), "checked\n").unwrap();
-        git_in(top, &["add", "checked.txt"]);
-        git_in(top, &["commit", "-q", "-m", "Checked"]);
+        git(top, &["add", "checked.txt"]).unwrap();
+        git(top, &["commit", "-q", "-m", "Checked"]).unwrap();
         let good = head(top);
         // Another commit with a tree that no step checked.
         std::fs::write(top.join("checked.txt"), "unchecked\n").unwrap();
-        git_in(top, &["commit", "-q", "-am", "Unchecked"]);
+        git(top, &["commit", "-q", "-am", "Unchecked"]).unwrap();
         let other = head(top);
-        git_in(top, &["reset", "-q", "--hard", &good]);
-        git_in(top, &["replace", &good, &other]);
+        git(top, &["reset", "-q", "--hard", &good]).unwrap();
+        git(top, &["replace", &good, &other]).unwrap();
 
         let refusal = refuse_replace_refs(top).unwrap_err();
         assert_eq!(refusal.code, "replace-ref");
@@ -1341,7 +1337,7 @@ mod tests {
         .unwrap();
         assert_eq!(parent.trim(), good);
 
-        git_in(top, &["replace", "-d", &good]);
+        git(top, &["replace", "-d", &good]).unwrap();
         refuse_replace_refs(top).unwrap();
     }
 
@@ -1349,11 +1345,11 @@ mod tests {
     fn a_signed_record_commit_refuses_a_clone_signing_program() {
         let repo = crate::testutil::temp_repo("decision-record-signing-program");
         let top: &Path = &repo;
-        git_in(top, &["commit", "-q", "--allow-empty", "-m", "Base"]);
+        git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
         let base = head(top);
         let planted = top.join("planted-signer");
-        git_in(top, &["config", "commit.gpgSign", "true"]);
-        git_in(top, &["config", "gpg.program", &planted.to_string_lossy()]);
+        git(top, &["config", "commit.gpgSign", "true"]).unwrap();
+        git(top, &["config", "gpg.program", &planted.to_string_lossy()]).unwrap();
         let mut st = written_state();
         let refusal = write(top, &mut st).unwrap_err();
         assert_eq!(refusal.code, "decision-record-write");
@@ -1366,7 +1362,7 @@ mod tests {
     fn a_changed_copy_after_the_write_is_an_agent_write() {
         let repo = crate::testutil::temp_repo("decision-record-changed");
         let top: &Path = &repo;
-        git_in(top, &["commit", "-q", "--allow-empty", "-m", "Base"]);
+        git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
         let mut st = written_state();
         write(top, &mut st).unwrap();
         let written = st.decision_record.clone().unwrap();
@@ -1378,23 +1374,24 @@ mod tests {
         assert!(refusal.next.contains(&written.commit), "{}", refusal.next);
 
         // A committed change is refused after the working copy is restored.
-        git_in(top, &["commit", "-q", "-am", "Forged change"]);
+        git(top, &["commit", "-q", "-am", "Forged change"]).unwrap();
         assert_eq!(
             check_unwritten(top, "T-1", Some(&written))
                 .unwrap_err()
                 .code,
             "decision-record-forged"
         );
-        git_in(
+        git(
             top,
             &["checkout", "-q", &written.commit, "--", &path("T-1")],
-        );
-        git_in(top, &["commit", "-q", "-am", "Restore the record"]);
+        )
+        .unwrap();
+        git(top, &["commit", "-q", "-am", "Restore the record"]).unwrap();
         check_unwritten(top, "T-1", Some(&written)).unwrap();
 
         // A removed copy is not refused.
-        git_in(top, &["rm", "-q", "--", &path("T-1")]);
-        git_in(top, &["commit", "-q", "-m", "Remove the record"]);
+        git(top, &["rm", "-q", "--", &path("T-1")]).unwrap();
+        git(top, &["commit", "-q", "-m", "Remove the record"]).unwrap();
         check_unwritten(top, "T-1", Some(&written)).unwrap();
     }
 
@@ -1402,13 +1399,13 @@ mod tests {
     fn the_write_keeps_a_differing_checkout_copy_and_other_staged_changes() {
         let repo = crate::testutil::temp_repo("decision-record-staged");
         let top: &Path = &repo;
-        git_in(top, &["commit", "-q", "--allow-empty", "-m", "Base"]);
+        git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
         let base = head(top);
         let file = top.join(path("T-1"));
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "{}\n").unwrap();
         std::fs::write(top.join("notes.txt"), "staged\n").unwrap();
-        git_in(top, &["add", "--", "notes.txt"]);
+        git(top, &["add", "--", "notes.txt"]).unwrap();
 
         // An untracked copy with other bytes stays, and the core makes no commit.
         let mut st = written_state();
@@ -1422,7 +1419,7 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "{}\n").unwrap();
-        git_in(top, &["add", "--", &path("T-1")]);
+        git(top, &["add", "--", &path("T-1")]).unwrap();
         std::fs::write(&file, bytes(&st)).unwrap();
         assert_eq!(
             write(top, &mut st).unwrap_err().code,
@@ -1431,7 +1428,7 @@ mod tests {
         assert_eq!(head(top), base);
 
         // A copy that already holds the new bytes is fine; other staged changes stay staged.
-        git_in(top, &["rm", "-q", "-f", "--cached", "--", &path("T-1")]);
+        git(top, &["rm", "-q", "-f", "--cached", "--", &path("T-1")]).unwrap();
         let commit = write(top, &mut st).unwrap().unwrap().commit;
         let changed = git(top, &["show", "--name-only", "--format=", &commit]).unwrap();
         assert_eq!(changed.trim(), path("T-1"));
@@ -1442,9 +1439,9 @@ mod tests {
     fn the_default_branch_and_a_detached_head_get_no_record() {
         let repo = crate::testutil::temp_repo("decision-record-default");
         let top: &Path = &repo;
-        git_in(top, &["commit", "-q", "--allow-empty", "-m", "Base"]);
+        git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
         let base = head(top);
-        git_in(top, &["update-ref", "refs/remotes/origin/master", &base]);
+        git(top, &["update-ref", "refs/remotes/origin/master", &base]).unwrap();
         let mut st = written_state();
         let refusal = write(top, &mut st).unwrap_err();
         assert_eq!(refusal.code, SKIPPED_DEFAULT_BRANCH);
@@ -1452,7 +1449,7 @@ mod tests {
         assert_eq!(status(top), "");
 
         // A run without a branch, as on a detached HEAD, gets no commit either.
-        git_in(top, &["checkout", "-q", "--detach"]);
+        git(top, &["checkout", "-q", "--detach"]).unwrap();
         st.branch = None;
         assert_eq!(
             write(top, &mut st).unwrap_err().code,
@@ -1466,13 +1463,13 @@ mod tests {
     fn a_moved_tip_refuses_the_ref_update() {
         let repo = crate::testutil::temp_repo("decision-record-moved");
         let top: &Path = &repo;
-        git_in(top, &["commit", "-q", "--allow-empty", "-m", "Base"]);
-        git_in(top, &["branch", "run-branch"]);
+        git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
+        git(top, &["branch", "run-branch"]).unwrap();
         let mut st = written_state();
         st.branch = Some("run-branch".into());
         let made = write(top, &mut st).unwrap().unwrap();
         // Another writer moves the branch; taking the record back must not clobber it.
-        git_in(top, &["update-ref", "refs/heads/run-branch", "HEAD"]);
+        git(top, &["update-ref", "refs/heads/run-branch", "HEAD"]).unwrap();
         assert_eq!(
             undo(top, &mut st, made).unwrap_err().code,
             "decision-record-write"
@@ -1485,8 +1482,8 @@ mod tests {
     fn a_branch_without_a_checkout_gets_the_commit_and_the_current_tree_stays() {
         let repo = crate::testutil::temp_repo("decision-record-elsewhere");
         let top: &Path = &repo;
-        git_in(top, &["commit", "-q", "--allow-empty", "-m", "Base"]);
-        git_in(top, &["branch", "run-branch"]);
+        git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
+        git(top, &["branch", "run-branch"]).unwrap();
         let main = head(top);
         let mut st = written_state();
         st.branch = Some("run-branch".into());
@@ -1513,7 +1510,7 @@ mod tests {
     fn undo_restores_the_branch_the_checkout_and_the_state() {
         let repo = crate::testutil::temp_repo("decision-record-undo");
         let top: &Path = &repo;
-        git_in(top, &["commit", "-q", "--allow-empty", "-m", "Base"]);
+        git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
         let mut st = written_state();
         let first = write(top, &mut st).unwrap().unwrap();
         let written = st.decision_record.clone();

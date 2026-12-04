@@ -1394,6 +1394,8 @@ pub const SPECS: &[Spec] = &[
             req("frozen", Ty::StrList),
             // The frozen test files that hold a skip or focus marker themselves.
             opt("marked", Ty::StrList),
+            // The frozen text of each marked file, by path.
+            opt("texts", Ty::Obj),
             // The lines of the results file. Absent: the runner wrote no file.
             opt("results", Ty::StrList),
             // `older`: the time of the file is before the start of the command.
@@ -1409,6 +1411,18 @@ pub const SPECS: &[Spec] = &[
             }
             if (v["expect"] == "refuse") != v.get("reason").is_some() {
                 return Err("a refuse vector names its reason, and only a refuse vector".into());
+            }
+            let texts = v.get("texts").and_then(|texts| texts.as_object());
+            for text in texts.into_iter().flat_map(|texts| texts.values()) {
+                check_type(text, Ty::NonEmptyStr)?;
+            }
+            for path in v["marked"].as_array().into_iter().flatten() {
+                let path = path.as_str().unwrap_or_default();
+                if !texts.is_some_and(|texts| texts.contains_key(path)) {
+                    return Err(format!(
+                        "`texts` holds no frozen text of the marked file {path}"
+                    ));
+                }
             }
             Ok(())
         },
@@ -3796,6 +3810,7 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
                     req("cli", Ty::StrList),
                     req("session", Ty::NonEmptyStr),
                     opt("claude", Ty::Bool),
+                    opt("cwd", Ty::NonEmptyStr),
                     opt("env", Ty::Obj),
                     req("expect", Ty::Obj),
                 ],
