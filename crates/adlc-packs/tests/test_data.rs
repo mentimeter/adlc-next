@@ -31,6 +31,26 @@ fn test_data_vectors_pass() {
         let Ok(data) = parsed else {
             continue;
         };
+        // A matched path that is not test data: `test-first` refuses it and names build.
+        let at_build = case.value.get("atBuild").and_then(|paths| paths.as_array());
+        for path in at_build.into_iter().flatten() {
+            let path = path.as_str().unwrap();
+            let refusal = adlc_packs::steps::refuse_unsafe_test_data(
+                adlc_packs::manifest::builtin().unwrap(),
+                &data,
+                &[path.to_owned()],
+                true,
+            );
+            match refusal {
+                Err(error)
+                    if data.matches(path)
+                        && !data.covers(path)
+                        && error.cause == Some("code-changed")
+                        && error.message.contains(path)
+                        && error.next.ends_with(adlc_packs::steps::WAITS_FOR_BUILD) => {}
+                other => failures.push(format!("{}: atBuild `{path}`: {other:?}", case.at())),
+            }
+        }
         for (field, want) in [("covered", true), ("notCovered", false)] {
             for path in case.get(field).as_array().into_iter().flatten() {
                 let path = path.as_str().unwrap();
@@ -79,4 +99,30 @@ fn this_repository_writes_its_conformance_vectors_as_test_data() {
     assert!(data.covers("conformance/vectors/run-state/stats.jsonl"));
     assert!(!data.covers("conformance/vectors/run-state/stats.rs"));
     assert!(!data.covers("crates/adlc-core/src/lib.rs"));
+}
+
+#[test]
+fn the_build_route_is_named_only_at_test_first() {
+    let data = TestData::from_config(Some(
+        r#"{"test":{"dataFiles":["conformance/**/*.jsonl"]},"humanGates":{"floorPaths":["conformance/schema/**"]}}"#,
+    ))
+    .unwrap();
+    let packs = adlc_packs::manifest::builtin().unwrap();
+    let files = ["conformance/schema/rows.jsonl".to_owned()];
+    let next = |test_first| {
+        adlc_packs::steps::refuse_unsafe_test_data(packs, &data, &files, test_first)
+            .unwrap_err()
+            .next
+    };
+    assert!(next(true).contains("changes at build"), "{}", next(true));
+    // base-proof checks committed work: nothing waits for a later step there.
+    assert!(!next(false).contains("build"), "{}", next(false));
+    // Plain test data is not refused.
+    adlc_packs::steps::refuse_unsafe_test_data(
+        packs,
+        &data,
+        &["conformance/vectors/rules/new-rule.jsonl".to_owned()],
+        true,
+    )
+    .unwrap();
 }
