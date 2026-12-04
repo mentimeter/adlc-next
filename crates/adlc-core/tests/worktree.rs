@@ -584,6 +584,70 @@ fn a_failed_branch_move_attaches_the_session_checkout_again() {
     assert_eq!(git(&f.slot(1), &["branch", "--show-current"]), "");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_failed_claim_after_the_branch_moves_gives_the_branch_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new("worktree-carry-claim");
+    dirty_topic(&f);
+    let before = state(&f.main);
+    let exact = bytes(&f);
+    // Right after the worktree takes the branch, put a folder where the claim writes its
+    // temporary marker, so the claim fails.
+    let hooks = f.common().join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n[ \"$(pwd -P)\" = '{main}' ] && exit 0\n[ \"$(git symbolic-ref -q HEAD)\" = refs/heads/topic ] || exit 0\nmkdir -p \"$(git rev-parse --absolute-git-dir)/{MARKER}.tmp\"\n",
+            main = f.main.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let Decision::Here(Here::Failed, Some(why)) = carry(&f) else {
+        panic!("expected a refusal");
+    };
+    std::fs::remove_file(&hook).unwrap();
+    assert!(why.contains("cannot write"), "{why}");
+    assert!(!why.contains("stays detached"), "{why}");
+    // The session checkout is on its branch again, byte for byte as before.
+    assert_eq!(git(&f.main, &["branch", "--show-current"]), "topic");
+    let now = bytes(&f);
+    let changed: Vec<_> = now
+        .keys()
+        .filter(|k| exact.get(*k) != now.get(*k))
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "the session checkout is byte for byte the same: {changed:?}"
+    );
+    assert_eq!(state(&f.main), before);
+    no_scratch_left(&f);
+    // The worktree gave the branch back and holds no copy.
+    assert_eq!(git(&f.slot(1), &["branch", "--show-current"]), "");
+    assert_eq!(git(&f.slot(1), &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_branch_named_like_a_file_moves_as_a_branch() {
+    let f = Fixture::new("worktree-carry-file-name");
+    git(&f.main, &["checkout", "--quiet", "-b", "README.md"]);
+    std::fs::write(f.main.join("README.md"), "edited on the branch\n").unwrap();
+    let Decision::HandOff(hand_off) = carry(&f) else {
+        panic!("expected a hand-off");
+    };
+    assert_eq!(
+        git(&hand_off.path, &["branch", "--show-current"]),
+        "README.md"
+    );
+    assert_eq!(
+        std::fs::read_to_string(hand_off.path.join("README.md")).unwrap(),
+        "edited on the branch\n"
+    );
+}
+
 #[test]
 fn direction_vectors_pass() {
     let cases = adlc_conformance::vectors::load("adapter/worktree-direction.jsonl").unwrap();

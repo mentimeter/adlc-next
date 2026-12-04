@@ -4660,9 +4660,12 @@ checkout keeps its own copy of the changes. The core takes the same lock. Then:
 5. It reads the session checkout again. Any change since step 2 refuses.
 6. It detaches HEAD in the session checkout at the same commit with `git update-ref --no-deref`. No file and not the
    index change. This is the only change that the session checkout ever gets. Then it checks out the branch in the
-   worktree. When that fails, and the branch is still at the same commit and in no worktree, it points HEAD in the
-   session checkout at the branch again with `git symbolic-ref`.
+   worktree, with `--` after the branch name, so the name never reads as a path. When that fails, and the branch is
+   still at the same commit and in no worktree, it points HEAD in the session checkout at the branch again with
+   `git symbolic-ref`.
 7. It writes the hand-off time, the commit, the branch and the request to the worktree's `adlc-next-worktree` file.
+   When that fails, it first detaches HEAD in the worktree at the same commit. Then it gives the branch back to the
+   session checkout as in step 6.
 
 When a step fails, nothing moves, the request starts here and the text names the failure. A failure after step 3
 also resets that worktree to its commit and removes the untracked files of the copy. The worktree was clean, so this
@@ -5056,6 +5059,10 @@ current repository.
 **The live view.** The live view refreshes about every two seconds. It keeps unchanged runs in their prior order. When
 it scrolls, waiting runs stay at the top when space permits.
 
+- It collects runs on a worker thread, one collection at a time, so a slow read cannot delay keys or the quit key.
+- Each reader of a run's `log.jsonl` opens it without blocking and reads only a regular file. These are the
+  dashboard, the diagnostic report and the usage check. It reads at most the last 16 MiB, from the first whole line.
+  A FIFO or a device reads as no log.
 - Each redraw overwrites the previous frame in place and clears what is left. Only entering the view clears the whole
   screen, so old frames cannot pile up in the scrollback.
 - The live view starts with `ADLC`, bold on a capable terminal, then a blank line. It omits both on a screen under four
@@ -5338,6 +5345,10 @@ unknown. The dashboard then works as without a server.
   Where the system has `/proc`, that process must exist.
 - It uses `curl` with HTTP basic auth and the user `opencode`. The password goes to curl on stdin, only to that
   loopback address. The dashboard never prints it, never starts a server and never reads the OpenCode database.
+- The first `GET /api/info` carries no password. After a 200 reply, later requests carry it. After a 401 reply, the
+  dashboard asks again with the password. On Linux it does so only when the registered `pid` holds a listening
+  socket on that port, as `/proc/<pid>/fd` and `/proc/<pid>/net/tcp` or `tcp6` show. Where the system cannot tell,
+  it asks again.
 - `GET /api/info` must answer 200 with a string `version` and the registered `pid`. Otherwise there is no server.
 - For each distinct `session.open`, it sends `GET /api/session/<id>`. The id must have only ASCII letters, digits,
   `_` and `-`, must not start with `-`, and must be at most 512 bytes.
@@ -10631,6 +10642,14 @@ reserved for the person." Command text that names `adlc-next`, `answer` and `--r
 `tool-before.remote-answer-*` vectors pin these denials. A relayed `answer` without that word
 stays allowed. The terminal check of the command (§7.1) holds even when the guard does not read a command.
 
+#### Launch paths
+
+The guard refuses command text that names `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH`, as it does for
+`ADLC_NEXT_GRANT`. Each names a file or a program that the core reads, runs or replaces (§7.3, §12). The same forms
+and limits apply. The denial says "ADLC_NEXT_REPOS, ADLC_NEXT_SETTINGS and ADLC_NEXT_GH are set only by the process
+that starts the core." The `tool-before.launch-path-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl)
+pin it.
+
 #### The launch environment under Claude Code
 
 Under Claude Code, the agent's own shell starts the core. That shell gets Claude Code's environment and the lines of
@@ -10657,8 +10676,9 @@ With or without an open run, the guard also denies these calls:
 
 - A write to the session-start record folder, by any tool. The denial says "Agents must not write the core's
   session-start records."
-- A file write that names `ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION` or `ADLC_NEXT_HARNESS` in its
-  arguments, when its target is one of the files below.
+- A file write that names `ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION`, `ADLC_NEXT_HARNESS`,
+  `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH` in its arguments, when its target is one of the files
+  below.
 - A shell command that names one of those variables in its arguments and may write one of the files below:
   - When the shell scan knows every write of the command, the command counts only when a write target is one of the
     files, names one of them, or holds `$`, `%`, `` ` `` or `~`.
@@ -15792,6 +15812,9 @@ warning (§7.1), not a refusal. Runs of the current repository still appear.
 
 - Under the writer lock, `add_at` moves an unparsable list to `<path>.bad-<unix-ms>-<n>` and writes a fresh list.
   It reserves a unique name and never replaces older backups, including legacy `.bad` files.
+- When `ADLC_NEXT_REPOS` names the list, the path can name any file. Then the core never archives or replaces a file
+  that is not a regular file with a valid list. It skips registration instead. Its temporary file must not exist
+  before the write.
 - Other read errors skip registration and leave the list unchanged. Their warning names the file and the I/O
   problem to fix. It does not suggest JSON recovery.
 - Stored paths must round-trip exactly. So `add_at` skips a non-Unicode shared git folder. It does not create or
