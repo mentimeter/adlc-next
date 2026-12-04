@@ -19,6 +19,7 @@ fn publication_contract_states_the_stale_base_check_at_start() {
         "Its next action is `git fetch origin`, then `start` again.",
         "`start` never moves the run base to origin's tip by itself.",
         "The reply's `notice` says that the base may be stale and names `git fetch origin`.",
+        "When the probe reads origin, the local ref must be in the history of origin's tip. Otherwise `start` refuses with `stale-base`. A tip that the clone does not hold counts as a mismatch.",
     ] {
         assert!(section.contains(text), "§9.3 must say {text}");
     }

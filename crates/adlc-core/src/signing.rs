@@ -42,7 +42,7 @@ pub(crate) fn for_person(
     Ok(settings)
 }
 fn load_config(top: &Path, allow_unparsable: bool) -> Result<Settings, Refusal> {
-    let text = match std::fs::read_to_string(top.join(".adlc/config.json")) {
+    let text = match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".into(),
         Err(_) => {

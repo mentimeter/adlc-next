@@ -427,7 +427,7 @@ fn in_scope_dirt_keeps_existing_refusal_and_never_counts() {
 #[test]
 fn hidden_index_flags_take_precedence_and_never_count() {
     let mut f = Fixture::new("out-scope-hidden");
-    let status = std::process::Command::new("git")
+    let status = adlc_conformance::test_env::git()
         .current_dir(&f.repo)
         .args(["update-index", "--skip-worktree", "outside.txt"])
         .status()

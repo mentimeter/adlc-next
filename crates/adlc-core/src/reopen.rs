@@ -159,6 +159,20 @@ pub(crate) struct Checked {
     pub items: Vec<Value>,
 }
 
+/// The clean-tree check that steps use: trusted git, with clone filters, hooks and fsmonitor
+/// off, and index flags that hide a path refused.
+fn require_clean(repo: &git::Repo) -> Result<(), Refusal> {
+    crate::statements::require_clean(
+        repo,
+        "reopen",
+        (
+            "Commit or remove these changes, then run adlc-next reopen again.",
+            "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit or remove the changes, then run adlc-next reopen again.",
+        ),
+    )
+    .map_err(Refusal::for_owner)
+}
+
 fn for_owner(code: &'static str, message: impl Into<String>, next: impl Into<String>) -> Refusal {
     Refusal::new(code, message, next).for_owner()
 }
@@ -427,7 +441,7 @@ pub fn check_round_limit(rounds: u64, limit: u8) -> Result<(), Refusal> {
 
 /// `pullRequest.feedbackRounds` of the working tree, which is the certified tree here.
 fn round_limit(top: &Path) -> Result<u8, Refusal> {
-    let config = match std::fs::read(top.join(".adlc/config.json")) {
+    let config = match adlc_paths::config::read_regular(&top.join(".adlc/config.json")) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
             for_owner(
                 "config",
@@ -555,17 +569,10 @@ pub(crate) fn reopen_from(
             ),
         });
     }
-    if !git::git(&repo.top, &["status", "--porcelain"])?
-        .trim()
-        .is_empty()
-    {
+    if let Err(refusal) = require_clean(repo) {
         return Err(match source {
             Source::Page { .. } => page_stale(),
-            _ => for_owner(
-                "uncommitted-changes",
-                "The working tree changed while the reopen was checked, so nothing was signed.",
-                "Commit or remove the changes in the working tree, then run adlc-next reopen again.",
-            ),
+            _ => refusal,
         });
     }
     if let Source::Page { check, .. } = &mut source {
@@ -701,6 +708,19 @@ fn finish(
     Ok((picked, queued))
 }
 
+/// Whether `commit` is a person's statement with the signature that a signed approval needs:
+/// the `person` actor and, when the clone signs with git, a signature header. The chain check
+/// alone reads only the statements' shape, and a step can write a local ref.
+fn person_signed(top: &std::path::Path, commit: &str) -> bool {
+    if !adlc_evidence::actor(top, commit).is_ok_and(|actor| actor == "person") {
+        return false;
+    }
+    let git_signed = crate::signing::load(top)
+        .map(|settings| matches!(settings.signer, adlc_evidence::Signer::Git))
+        .unwrap_or(true);
+    !git_signed || adlc_evidence::signature_shaped(top, commit).unwrap_or(false)
+}
+
 /// Completes a reopen that stopped after its `feedback-round` statement was signed and
 /// before the run state was saved: the run is finished, but the tip of its chain is a
 /// `feedback-round` statement. The round comes back from that statement's round
@@ -710,7 +730,8 @@ pub(crate) fn recover(repo: &git::Repo, run: &str, table: &StepTable) -> Result<
         let entries = adlc_evidence::checked_chain(&repo.top, run).ok()?;
         let (commit, bytes) = entries.last()?;
         let statement = serde_json::from_slice::<Statement>(bytes).ok()?;
-        (statement.predicate.step == FEEDBACK_ROUND_STEP).then(|| (commit.clone(), statement))
+        (statement.predicate.step == FEEDBACK_ROUND_STEP && person_signed(&repo.top, commit))
+            .then(|| (commit.clone(), statement))
     };
     // Most finished runs end with a certificate: they take no lock here.
     if tip().is_none() {
@@ -818,16 +839,7 @@ pub(crate) fn check(
             "Check out the run's branch at its certified commit, without new commits, then run adlc-next reopen again.",
         ));
     }
-    if !git::git(&repo.top, &["status", "--porcelain"])?
-        .trim()
-        .is_empty()
-    {
-        return Err(for_owner(
-            "uncommitted-changes",
-            "The working tree has changes, so the run cannot reopen at its certified commit.",
-            "Commit or remove the changes in the working tree, then run adlc-next reopen again.",
-        ));
-    }
+    require_clean(repo)?;
     let snapshot = snapshot(&repo.top, number)?;
     let listing = feedback::collect(&snapshot, &recorded_head).map_err(feedback::host_refusal)?;
     let pull_request = &listing["pullRequest"];
@@ -890,6 +902,33 @@ pub(crate) fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_trusts_only_a_signed_person_round() {
+        let repo = crate::testutil::temp_repo("reopen-recover-person");
+        let top: &std::path::Path = &repo;
+        let commit = |message: &str| {
+            crate::testutil::git(top, &["commit", "-q", "--allow-empty", "-m", message]).unwrap();
+            crate::testutil::git(top, &["rev-parse", "HEAD"])
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        let run = commit("Round\n\nAdlc-Actor: run");
+        let person = commit("Round\n\nAdlc-Actor: person");
+        // Git signing is the default: a person round without a signature header is not trusted.
+        assert!(!person_signed(top, &run));
+        assert!(!person_signed(top, &person));
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            r#"{"signing":{"mode":"unsigned"}}"#,
+        )
+        .unwrap();
+        // An unsigned repository needs only the person actor.
+        assert!(!person_signed(top, &run));
+        assert!(person_signed(top, &person));
+    }
 
     fn state(holder: &str) -> RunState {
         serde_json::from_value(json!({

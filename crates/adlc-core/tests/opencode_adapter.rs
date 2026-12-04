@@ -345,7 +345,7 @@ fn opencode_command_consumes_request_after_a_run_open_refusal() {
 
 fn request_lifecycle_repo(name: &str) -> adlc_conformance::fixture::Scratch {
     let repo = scratch_repo(name);
-    let output = std::process::Command::new("git")
+    let output = adlc_conformance::test_env::git()
         .args(["commit", "--allow-empty", "-qm", "Synthetic base"])
         .current_dir(&repo)
         .output()
@@ -1263,7 +1263,7 @@ fn opencode_denies_writes_with_an_open_run_in_the_linked_worktree_common_dir() {
     let repo = request_lifecycle_repo("shim-common-dir");
     write_state(&repo, r#"{"status":"open"}"#);
     let checkout = repo.join("linked");
-    let output = std::process::Command::new("git")
+    let output = adlc_conformance::test_env::git()
         .args(["worktree", "add", "--detach"])
         .arg(&checkout)
         .current_dir(&repo)
@@ -1303,7 +1303,7 @@ fn opencode_outage_blocks_a_run_of_another_worktrees_branch() {
         vec!["commit", "--allow-empty", "--quiet", "-m", "base"],
         vec!["worktree", "add", "--quiet", "-b", "other", other_arg],
     ] {
-        let output = std::process::Command::new("git")
+        let output = adlc_conformance::test_env::git()
             .args(&args)
             .current_dir(&repo)
             .output()
@@ -1339,7 +1339,7 @@ fn opencode_outage_blocks_a_run_of_another_worktrees_branch() {
 fn opencode_outage_blocks_unrelated_sessions_of_another_branch_run() {
     let repo = request_lifecycle_repo("shim-outage-session-chain");
     let other = repo.join("other");
-    let output = std::process::Command::new("git")
+    let output = adlc_conformance::test_env::git()
         .args(["worktree", "add", "--quiet", "-b", "other"])
         .arg(&other)
         .current_dir(&repo)
@@ -2392,7 +2392,7 @@ fn assert_stuck_git_is_stopped(discovery: bool) {
     );
     let runs = repo.join(".git/adlc-next/runs");
     assert!(!runs.exists() || std::fs::read_dir(runs).unwrap().next().is_none());
-    let refs = std::process::Command::new("git")
+    let refs = adlc_conformance::test_env::git()
         .current_dir(&repo)
         .args(["for-each-ref", "refs/adlc"])
         .output()
@@ -2427,7 +2427,7 @@ fn committed_start_repo(label: &str) -> adlc_conformance::fixture::Scratch {
         &["add", ".adlc/config.json"][..],
         &["commit", "--quiet", "-m", "Synthetic base"],
     ] {
-        let out = std::process::Command::new("git")
+        let out = adlc_conformance::test_env::git()
             .current_dir(&repo)
             .args(args)
             .output()
@@ -2523,7 +2523,7 @@ fn opencode_start_refuses_a_swallowed_generated_rules_timeout() {
         ],
         &["switch", "--create", "synthetic-topic"],
     ] {
-        let out = std::process::Command::new("git")
+        let out = adlc_conformance::test_env::git()
             .current_dir(&repo)
             .args(args)
             .output()
@@ -2535,7 +2535,7 @@ fn opencode_start_refuses_a_swallowed_generated_rules_timeout() {
         &["add", "guide.txt"][..],
         &["commit", "--quiet", "-m", "Synthetic change"],
     ] {
-        let out = std::process::Command::new("git")
+        let out = adlc_conformance::test_env::git()
             .current_dir(&repo)
             .args(args)
             .output()
@@ -2576,7 +2576,7 @@ fn opencode_start_refuses_a_swallowed_generated_rules_timeout() {
     assert!(!message.contains("clean diff"), "{message}");
     let runs = repo.join(".git/adlc-next/runs");
     assert!(!runs.exists() || std::fs::read_dir(runs).unwrap().next().is_none());
-    let refs = std::process::Command::new("git")
+    let refs = adlc_conformance::test_env::git()
         .current_dir(&repo)
         .args(["for-each-ref", "refs/adlc"])
         .output()
@@ -2624,14 +2624,14 @@ fn assert_repair_timeout(late: bool) {
         &["add", "-f", ".adlc/config.json"],
         &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic base"],
     ] {
-        let out = std::process::Command::new("git")
+        let out = adlc_conformance::test_env::git()
             .current_dir(&repo)
             .args(args)
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
     }
-    let original = std::process::Command::new("git")
+    let original = adlc_conformance::test_env::git()
         .current_dir(&repo)
         .args(["rev-parse", "HEAD"])
         .output()
@@ -2662,7 +2662,7 @@ fn assert_repair_timeout(late: bool) {
     assert!(marker.is_file(), "the repair marker must remain pending");
     let runs = repo.join(".git/adlc-next/runs");
     assert!(!runs.exists() || std::fs::read_dir(runs).unwrap().next().is_none());
-    let refs = std::process::Command::new("git")
+    let refs = adlc_conformance::test_env::git()
         .current_dir(&repo)
         .args(["for-each-ref", "refs/adlc"])
         .output()
@@ -2680,7 +2680,7 @@ fn assert_repair_timeout(late: bool) {
     );
     let next = replies[0]["result"]["refusal"]["next"].as_str().unwrap();
     assert!(next.contains("pending"), "{next}");
-    let repaired = std::process::Command::new("git")
+    let repaired = adlc_conformance::test_env::git()
         .current_dir(&repo)
         .args(["rev-parse", "HEAD"])
         .output()
@@ -2700,7 +2700,7 @@ fn assert_repair_timeout(late: bool) {
     };
     assert_eq!(retry[0]["result"]["ok"], true, "{retry:?}");
     assert!(!marker.exists(), "retry must clear the repair marker");
-    let after = std::process::Command::new("git")
+    let after = adlc_conformance::test_env::git()
         .current_dir(&repo)
         .args(["rev-parse", "HEAD"])
         .output()
@@ -2713,7 +2713,7 @@ fn assert_repair_timeout(late: bool) {
 #[test]
 fn opencode_start_cleans_new_run_and_refs_after_a_stuck_base_read() {
     let repo = scratch_repo("stuck-start-base");
-    let commit = std::process::Command::new("git")
+    let commit = adlc_conformance::test_env::git()
         .current_dir(&repo)
         .args(["commit", "--quiet", "--allow-empty", "-m", "Synthetic base"])
         .output()
@@ -2752,7 +2752,7 @@ fn opencode_start_cleans_new_run_and_refs_after_a_stuck_base_read() {
         !runs.exists() || std::fs::read_dir(runs).unwrap().next().is_none(),
         "run folder or state remains"
     );
-    let refs = std::process::Command::new("git")
+    let refs = adlc_conformance::test_env::git()
         .current_dir(&repo)
         .args(["for-each-ref", "refs/adlc"])
         .output()
