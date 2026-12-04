@@ -91,7 +91,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
             .as_ref()
             .map(|s| adlc_review::reviewers::select(&s.signals))
             .unwrap_or_else(adlc_review::reviewers::by_signal);
-        let config = crate::models::load(ctx.top).map_err(|r| r.message)?;
+        let config = crate::models::load_at_base(ctx.top, &base).map_err(|r| r.message)?;
         crate::signing::load(ctx.top).map_err(|r| r.message)?;
         let mut frozen =
             adlc_packs::freeze::frozen_paths(ctx.state_dir).map_err(|e| e.to_string())?;

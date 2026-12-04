@@ -123,12 +123,14 @@ fn mutation_rebuild_contract(
     }
     let stub = Stub::start(responses);
     let key = ["synthetic", "key"].join("-");
+    let gateway = adlc_conformance::core::loopback_gateway(&repo.0.join(".git"), &stub.url());
     let mut serve = core::Serve::start_with_env(
         &bin,
         &repo.0,
         &[
             ("ADLC_NEXT_STEP_TABLE", "builtin"),
-            (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
+            (gateway[0].0, &gateway[0].1),
+            (gateway[1].0, &gateway[1].1),
             (adlc_models::ApiKey::ENV, &key),
         ],
     )
@@ -261,12 +263,14 @@ fn mutation_rebuild_contract(
             "// Changed after checks.\npub fn answer() -> u32 { 42 }\n",
         );
         drop(serve);
+        let gateway = adlc_conformance::core::loopback_gateway(&repo.0.join(".git"), &stub.url());
         let mut without_key = core::Serve::start_with_env(
             &bin,
             &repo.0,
             &[
                 ("ADLC_NEXT_STEP_TABLE", "builtin"),
-                (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
+                (gateway[0].0, &gateway[0].1),
+                (gateway[1].0, &gateway[1].1),
                 (adlc_models::ApiKey::ENV, ""),
             ],
         )

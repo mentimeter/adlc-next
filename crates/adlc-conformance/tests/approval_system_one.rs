@@ -2,12 +2,7 @@
 use adlc_conformance::core::{self, Serve};
 use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::Duration,
-};
+use std::{io::Write, path::Path, process::Stdio, time::Duration};
 
 #[path = "../../adlc-evidence/tests/support/repo.rs"]
 mod fixture;
@@ -19,41 +14,6 @@ fn ask(serve: &mut Serve, id: u32, op: &str, mut extra: Value) -> Value {
     serve
         .ask(&extra.to_string(), Duration::from_secs(10))
         .unwrap()
-}
-
-// A normal binary requires HTTPS. This test-only curl shim forwards the
-// loopback URL over HTTP to the stub, keeping the rest of the request intact.
-fn curl_shim(repo: &Path) -> PathBuf {
-    let source = repo.join(".git/curl_fixture.rs");
-    let program = repo.join(format!(".git/curl_fixture{}", std::env::consts::EXE_SUFFIX));
-    std::fs::write(
-        &source,
-        r#"fn main() {
-    let args = std::env::args_os().skip(1).map(|arg| {
-        let text = arg.to_string_lossy();
-        if let Some(rest) = text.strip_prefix("https://127.0.0.1:") {
-            format!("http://127.0.0.1:{rest}").into()
-        } else {
-            arg
-        }
-    });
-    let status = std::process::Command::new("curl").args(args).status().unwrap();
-    std::process::exit(status.code().unwrap_or(1));
-}"#,
-    )
-    .unwrap();
-    let output = Command::new("rustc")
-        .arg(&source)
-        .arg("-o")
-        .arg(&program)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    program
 }
 
 fn check(bin: &Path, response: Response, signs: bool, model: &str, suffix: &str) {
@@ -138,7 +98,7 @@ fn check(bin: &Path, response: Response, signs: bool, model: &str, suffix: &str)
 
     let endpoint = Stub::start(vec![response]);
     let gateway = Stub::start(vec![Response::json(200, json!({"unused":true}))]);
-    let curl = curl_shim(&repo.0);
+    let curl = core::loopback_curl(&repo.0.join(".git"));
     let key = ["synthetic", "endpoint", &std::process::id().to_string()].join("-");
     let request = json!({"session":"owner","input":packet["approvalPrompt"]["args"],"answers":[["Go ahead!"]],"nonces":[packet["forward"]]});
     let mut child = core::isolated_command(bin)
