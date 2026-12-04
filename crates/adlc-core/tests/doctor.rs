@@ -1181,6 +1181,52 @@ fn doctor_without_origin_reports_local_publication() {
     );
 }
 
+#[test]
+fn doctor_without_origin_warns_after_the_publication_line_and_names_the_git_version() {
+    let root = scratch_repo("doctor-no-origin-warning");
+    let stub = adlc_models::stub::Stub::start(vec![]);
+    let output = model_doctor(&root, &stub, false);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("\npublication: ok (no origin; runs stay local)\norigin: warning: this clone has no remote named origin, so a run cannot publish its evidence and the pull request step refuses. Fix: git remote add origin <url of the GitHub repository>, then git fetch origin and git remote set-head origin --auto\n"),
+        "{text}"
+    );
+    // The test machine's git is 2.39 or later, as the core needs.
+    let git = line_with(&text, "git:");
+    assert!(
+        git.strip_prefix("git: ")
+            .is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit())),
+        "{text}"
+    );
+    assert!(!text.contains("\nrepository: skipped"), "{text}");
+}
+
+#[test]
+fn doctor_outside_a_repository_says_that_it_skipped_the_repository_checks() {
+    let root = support::tool_dir("doctor-outside-skipped");
+    let output = support::command()
+        .arg("doctor")
+        .current_dir(&root.path)
+        .env("HOME", &root.path)
+        .env("XDG_CONFIG_HOME", root.path.join("config"))
+        .env("PATH", binary_dir())
+        .env_remove("OPENCODE_CONFIG_DIR")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_API_URL")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        text.lines()
+            .filter(|line| line.starts_with("repository:"))
+            .collect::<Vec<_>>(),
+        [adlc_core::doctor::OUTSIDE_REPOSITORY_LINE],
+        "{text}"
+    );
+    assert!(!text.contains("\npublication:"), "{text}");
+}
+
 /// A loopback GitHub API. `Some(status)` answers each request with that status;
 /// `None` reads the request and never answers.
 fn github_api(status: Option<u16>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {

@@ -4,6 +4,7 @@
 
 use crate::native_question::HookText;
 use adlc_paths::quote::shell_quote;
+use adlc_paths::shell::{AgentCommand, agent_command, single_quoted_words};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::Path;
@@ -519,72 +520,12 @@ pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, S
     Ok(verb)
 }
 
-/// The words of `command` when it is one simple command made of plain words and
-/// single-quoted text only. Anything the shell could expand, redirect or chain is `None`.
-fn literal_words(command: &str) -> Option<Vec<String>> {
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let mut in_word = false;
-    let mut chars = command.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            ' ' | '\t' => {
-                if in_word {
-                    words.push(std::mem::take(&mut word));
-                    in_word = false;
-                }
-            }
-            '\'' => {
-                in_word = true;
-                loop {
-                    match chars.next()? {
-                        '\'' => break,
-                        c => word.push(c),
-                    }
-                }
-            }
-            c if c.is_ascii_alphanumeric() || "_./:,@%+=-".contains(c) => {
-                in_word = true;
-                word.push(c);
-            }
-            _ => return None,
-        }
-    }
-    if in_word {
-        words.push(word);
-    }
-    Some(words)
-}
-
-/// The agent verb of a shell command that is exactly
-/// `adlc-next [--session <session>] [--run <id>] <verb> …` with literal words, and the
-/// `--session` values it names.
-fn agent_command(command: &str) -> Option<(&'static str, Vec<String>)> {
-    let words = literal_words(command)?;
-    let (program, mut rest) = words.split_first()?;
-    if program != "adlc-next" {
-        return None;
-    }
-    let mut sessions = Vec::new();
-    while let [flag, value, more @ ..] = rest {
-        match flag.as_str() {
-            "--session" => sessions.push(value.clone()),
-            "--run" => {}
-            _ => break,
-        }
-        rest = more;
-    }
-    let verb = rest.first()?;
-    let verb = AGENT_VERBS.iter().copied().find(|known| *known == verb)?;
-    Some((verb, sessions))
-}
-
 /// The agent verb of a shell command that is exactly
 /// `adlc-next [--session <session>] [--run <id>] <verb> …` with literal words.
 /// A `--session` value must name the calling Claude Code session. A subagent shares the
 /// shell environment of its parent, so its command must name its own child session.
 pub fn agent_verb(command: &str, session: &str, subagent: bool) -> Option<&'static str> {
-    let (verb, sessions) = agent_command(command)?;
+    let AgentCommand { verb, sessions } = agent_command(command)?;
     let named = sessions.iter().all(|value| value == session);
     (named && (!subagent || !sessions.is_empty())).then_some(verb)
 }
@@ -599,7 +540,7 @@ pub fn agent_verb(command: &str, session: &str, subagent: bool) -> Option<&'stat
 /// redirect, a background job, or a `$`, a backtick, a backslash, parentheses, braces or
 /// `#` outside single quotes can hide a command anywhere, so it never has this case.
 fn names_agent_verb(command: &str) -> Option<&'static str> {
-    if let Some((verb, _)) = agent_command(command) {
+    if let Some(AgentCommand { verb, .. }) = agent_command(command) {
         return Some(verb);
     }
     let text: String = command
@@ -966,7 +907,7 @@ pub fn guard_call(input: &Value) -> Result<(String, Value), (String, String)> {
         if subagent && let Some(verb) = names_agent_verb(command) {
             // The guard reads only plain words and single-quoted text. A command it cannot
             // read may name the right session, so the session flag is not the cause.
-            if literal_words(command).is_none() {
+            if single_quoted_words(command).is_none() {
                 return Err((
                     "The guard could not read this adlc-next command, so it cannot tell which session runs it. It reads only one command of plain words and single-quoted text, without double quotes, `$`, backslashes, parentheses, redirects, pipes or chains.".into(),
                     format!(
@@ -1141,7 +1082,8 @@ fn stop(input: &Value, session: String, handle: &mut dyn FnMut(&Value) -> Value)
     if input["agent_id"].as_str().is_some_and(|a| !a.is_empty()) {
         return HookOutput::silent();
     }
-    let mut request = json!({"op": "turn-ended", "session": session});
+    // The harness lets the core answer while a `done` call holds the run (contract §8).
+    let mut request = json!({"op": "turn-ended", "session": session, "harness": HARNESS});
     if input["stop_hook_active"].as_bool() == Some(true) {
         // The agent is already carrying an earlier block of this hook. The core caps repeats.
         request["stopHookActive"] = json!(true);
@@ -1919,7 +1861,10 @@ mod tests {
             json!({"session_id":"s-1","hook_event_name":"Stop","stop_hook_active":false}),
             json!({"ok":true,"nudge":"Call done."}),
         );
-        assert_eq!(sent, [json!({"op":"turn-ended","session":"s-1"})]);
+        assert_eq!(
+            sent,
+            [json!({"op":"turn-ended","session":"s-1","harness":"claude-code"})]
+        );
         assert_eq!(
             stdout(&output),
             json!({"decision":"block","reason":"Call done."})
@@ -1931,7 +1876,9 @@ mod tests {
         );
         assert_eq!(
             sent,
-            [json!({"op":"turn-ended","session":"s-1","stopHookActive":true})]
+            [
+                json!({"op":"turn-ended","session":"s-1","harness":"claude-code","stopHookActive":true})
+            ]
         );
         let (output, _) = run(
             "stop",

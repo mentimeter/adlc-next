@@ -1081,6 +1081,76 @@ fn hidden_characters_above_the_line_are_refused_by_line() {
 }
 
 #[test]
+fn every_group_of_hidden_characters_is_refused_above_the_line() {
+    // Each group: its name and every character in it, or its first and last characters.
+    let groups: [(&str, &[(u32, u32)]); 9] = [
+        (
+            "Arabic and Syriac format controls",
+            &[
+                (0x0600, 0x0605),
+                (0x06DD, 0x06DD),
+                (0x070F, 0x070F),
+                (0x0890, 0x0891),
+                (0x08E2, 0x08E2),
+            ],
+        ),
+        (
+            "Kaithi format controls",
+            &[(0x110BD, 0x110BD), (0x110CD, 0x110CD)],
+        ),
+        ("Egyptian hieroglyph format controls", &[(0x13430, 0x1343F)]),
+        ("shorthand format controls", &[(0x1BCA0, 0x1BCA3)]),
+        ("musical symbol format controls", &[(0x1D173, 0x1D17A)]),
+        ("tag block", &[(0xE0000, 0xE007F)]),
+        (
+            "Hangul fillers",
+            &[(0x115F, 0x1160), (0x3164, 0x3164), (0xFFA0, 0xFFA0)],
+        ),
+        ("combining grapheme joiner", &[(0x034F, 0x034F)]),
+        (
+            "other invisible characters",
+            &[
+                (0x17B4, 0x17B5),
+                (0x2029, 0x2029),
+                (0x2065, 0x2065),
+                (0xFFF0, 0xFFF8),
+            ],
+        ),
+    ];
+    for (group, ranges) in groups {
+        for &(first, last) in ranges {
+            for code in first..=last {
+                let c = char::from_u32(code).unwrap();
+                let text =
+                    fixture("good").replace("Remote storage.", &format!("Remote{c}storage."));
+                let problems = spec::check_hidden_characters(&text);
+                assert_eq!(problems.len(), 1, "{group} U+{code:04X}: {problems:?}");
+                assert_eq!(problems[0].line, Some(14), "{group} U+{code:04X}");
+                assert!(
+                    problems[0].message.contains(&format!("U+{code:04X}")),
+                    "{group}: {problems:?}"
+                );
+            }
+        }
+    }
+    // Visible text stays allowed: an emoji with its presentation selector, letters of other
+    // scripts, a no-break space and a tab.
+    for visible in [
+        "\u{26A0}\u{FE0F}",
+        "\u{0645}\u{0631}",
+        "\u{1100}\u{1161}",
+        "\u{00A0}",
+        "\t",
+    ] {
+        let text = fixture("good").replace("Remote storage.", &format!("Remote{visible}storage."));
+        assert!(
+            spec::check_hidden_characters(&text).is_empty(),
+            "{visible:?}"
+        );
+    }
+}
+
+#[test]
 fn plan_check_refuses_hidden_characters_in_the_covered_text() {
     let top = scratch();
     let ticket: serde_json::Value =

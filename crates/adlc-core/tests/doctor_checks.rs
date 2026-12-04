@@ -36,6 +36,109 @@ fn ready_checks_and_commit_signing_note() {
 }
 
 #[test]
+fn git_line_names_the_version_and_requires_git_2_39() {
+    use adlc_core::doctor::git_line;
+    for (version, expected) in [
+        ("git version 2.39.0", "git: 2.39.0"),
+        ("git version 2.47.1", "git: 2.47.1"),
+        ("git version 3.0.0", "git: 3.0.0"),
+        (
+            "git version 2.45.2 (Apple Git-151)",
+            "git: 2.45.2 (Apple Git-151)",
+        ),
+        ("git version 2.46.0.windows.1", "git: 2.46.0.windows.1"),
+    ] {
+        assert_eq!(git_line(Some(version)), expected);
+    }
+    let fix =
+        "Fix: install git 2.39 or later and put it first on PATH, then run adlc-next doctor again";
+    assert_eq!(
+        git_line(Some("git version 2.38.5")),
+        format!(
+            "git: missing: git 2.38.5 is older than 2.39, so start and the build steps fail at git patch-id --verbatim. {fix}"
+        )
+    );
+    assert_eq!(
+        git_line(None),
+        format!(
+            "git: missing: doctor found no trusted git on PATH, or git --version did not answer within 5 seconds. {fix}"
+        )
+    );
+    assert_eq!(
+        git_line(Some("not a version")),
+        format!("git: missing: doctor cannot read the git version from `not a version`. {fix}")
+    );
+}
+
+#[test]
+fn pack_tools_need_the_rust_components_and_node_24() {
+    use adlc_core::doctor::{Probe, pack_tools_with};
+    use std::path::Path;
+    let lines = |probe: &dyn Fn(&str) -> Probe| {
+        pack_tools_with(Path::new("/fixture"), |_| true, |_| true, probe).unwrap()
+    };
+    let line = |lines: &[String], pack: &str| {
+        lines
+            .iter()
+            .find(|line| line.starts_with(&format!("pack-tools {pack}:")))
+            .cloned()
+            .unwrap()
+    };
+    let version = |text: &str| Probe::Version(text.into());
+    let ready = lines(&|program| match program {
+        "node" => version("v24.1.0"),
+        _ => version("fixture 1.0.0"),
+    });
+    assert_eq!(line(&ready, "rust"), "pack-tools rust: ok");
+    assert_eq!(line(&ready, "typescript"), "pack-tools typescript: ok");
+    // A program that doctor did not run says nothing either way.
+    let not_run = lines(&|_| Probe::NotRun);
+    assert_eq!(line(&not_run, "rust"), "pack-tools rust: ok");
+    assert_eq!(line(&not_run, "typescript"), "pack-tools typescript: ok");
+
+    let missing = lines(&|program| match program {
+        "node" => version("v22.11.0"),
+        _ => Probe::Failed,
+    });
+    assert_eq!(
+        line(&missing, "rust"),
+        "pack-tools rust: missing: the rustfmt component, the clippy component. Fix: Run rustup component add rustfmt. Run rustup component add clippy."
+    );
+    assert_eq!(
+        line(&missing, "typescript"),
+        "pack-tools typescript: missing: Node 24 or newer (node on PATH is v22.11.0). Fix: Install Node 24 or newer and put it first on PATH."
+    );
+    // Only the component that fails is named.
+    let clippy = lines(&|program| match program {
+        "cargo-clippy" => Probe::Failed,
+        _ => version("v24.0.0"),
+    });
+    assert_eq!(
+        line(&clippy, "rust"),
+        "pack-tools rust: missing: the clippy component. Fix: Run rustup component add clippy."
+    );
+}
+
+#[test]
+fn origin_line_warns_only_without_origin() {
+    use adlc_core::doctor::origin_line;
+    use adlc_evidence::PublicationProbe;
+    assert_eq!(
+        origin_line(&Ok(PublicationProbe::NoOrigin)).as_deref(),
+        Some(
+            "origin: warning: this clone has no remote named origin, so a run cannot publish its evidence and the pull request step refuses. Fix: git remote add origin <url of the GitHub repository>, then git fetch origin and git remote set-head origin --auto"
+        )
+    );
+    for probe in [
+        PublicationProbe::Accepted,
+        PublicationProbe::NoCommit,
+        PublicationProbe::SkippedSsh,
+    ] {
+        assert_eq!(origin_line(&Ok(probe)), None);
+    }
+}
+
+#[test]
 fn gh_auth_reports_the_config_folder_and_fix() {
     let cases = [
         (

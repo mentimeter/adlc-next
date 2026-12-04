@@ -270,10 +270,19 @@ At `plan`, `questions` and `plan-approval`, the core refuses a spec when a line 
 character. A terminal can hide such a character, or it can move, repaint or reorder the text around it. So the owner
 could approve text that they did not see.
 
-- A hidden character is a control character other than a line break or a tab. It is also a format, bidirectional or
-  line separator character, such as `U+200B` or `U+202E`.
+- A hidden character is a control character other than a line break or a tab. It is also one of these:
+  - a format character, Unicode category `Cf`, such as `U+200B`, `U+202E` or `U+1D173`
+  - a line or paragraph separator, `U+2028` or `U+2029`
+  - a character of the tag block, `U+E0000` to `U+E007F`
+  - an invisible filler: the combining grapheme joiner `U+034F`, the Hangul fillers `U+115F`, `U+1160`, `U+3164` and
+    `U+FFA0`, the Khmer inherent vowels `U+17B4` and `U+17B5`, and the reserved `U+2065` and `U+FFF0` to `U+FFF8`
+- A terminal approval and a waiver prompt show each hidden character as an escape. They also show variation selectors
+  and private use characters as escapes, which the plan may hold.
 - One problem names each such line and the characters on it as `U+XXXX`.
 - The pull request gate applies the same rule to the spec that the plan approval covers (§10).
+
+The [spec test](../crates/adlc-ticket/tests/spec.rs) `every_group_of_hidden_characters_is_refused_above_the_line`
+covers each group.
 
 #### Docs changes
 
@@ -4171,6 +4180,31 @@ doctor prints
 It gives the same fix as the `start` refusal. A clone without origin, or with the ref, adds no line. The line does not
 fail doctor.
 
+**No origin.** When the publication probe finds no origin, doctor prints this line right after the `publication` line:
+
+`origin: warning: this clone has no remote named origin, so a run cannot publish its evidence and the pull request step refuses. Fix: git remote add origin <url of the GitHub repository>, then git fetch origin and git remote set-head origin --auto`
+
+- Any other probe result adds no `origin` line.
+- The line does not fail doctor.
+
+**Git version.** Doctor prints one `git` line after the `curl` line. It runs `git --version`, with a limit of 5 seconds.
+In a repository, it runs the trusted git that the core runs (§7.3, trusted programs).
+
+| Line | When |
+|---|---|
+| `git: <version>` | Git is 2.39 or later. |
+| `git: missing: git <version> is older than 2.39, … Fix: install git 2.39 or later …` | Git is older. `git patch-id --verbatim` needs 2.39. |
+| `git: missing: doctor found no trusted git on PATH, or git --version did not answer within 5 seconds. Fix: …` | Git did not answer. |
+| `git: missing: doctor cannot read the git version from …` | The answer has no version. |
+
+The line does not fail doctor.
+
+**Outside a repository.** Outside a git repository, doctor prints this line in place of the repository checks:
+
+`repository: skipped: doctor runs outside a git repository, so it skipped the repository checks (run-documents, publication, pack-tools, static-check and the others). Fix: run adlc-next doctor again from inside the repository that runs will change`
+
+In a repository, doctor prints no `repository` line. The line does not fail doctor.
+
 When `commit.gpgsign` is set, doctor prints a `git-signing: note:` line after the prerequisite checks.
 
 **Signing-email warning.** When `.adlc/config.json` has `signing.mode` `git` and a `signing.emailDomain`, doctor
@@ -4263,6 +4297,15 @@ host, the selected model and the gateway fallback.
 - When a tool is missing and a nested package declares the pack's detection dependency (§11.1, `init`), the fix names
   that folder and says to install there, not at the root.
 - It resolves the programs of `syntaxCheck` and of the shipped command-based static checks.
+- For each entry of the pack's `versionChecks` (§11.1, "Version checks"), it runs `<program> --version`. When the
+  program fails, the line names the entry's `missing` text and the fix names its `fix`. When the first number of the
+  version is below `minimumMajor`, the line names `<missing> (<program> on PATH is <version>)`.
+- For the `rust` pack, a failure names `the rustfmt component` or `the clippy component`, and the fix names
+  `rustup component add <component>`. For the `typescript` pack, a `node` below 24 names
+  `Node 24 or newer (node on PATH is <version>)`.
+- It runs these `--version` probes only for a program at an absolute path outside the repository, from the program's
+  folder, with a limit of 5 seconds. The probes and `git --version` run at the same time. A program that doctor does
+  not run adds nothing to the line.
 - It never runs a pack command.
 - Missing tools do not fail doctor.
 
@@ -10660,6 +10703,21 @@ prints the core's output unchanged. The core holds the mapping:
 - A one-shot hook cannot set a timer. So the adapter ignores `wakeAfterMs`, and the next stop reports the turn.
 - Claude Code can run an `Agent` call in the background. While that dispatch is outstanding (§7.2, a dispatched
   subagent of any role), the first stop blocks once with the wait nudge, and later stops pass.
+- `turn-ended` from the `stop` hook carries `harness: "claude-code"`. Only that exact text changes the rules below.
+  Other adapters, OpenCode included, keep the rules of "Turn ended and nudges".
+- A `done` call holds the run lock while it works. It writes the marker `done-running.json` in the run folder when it
+  takes the lock, and removes it before it releases the lock. The marker names the session and the open step. See
+  [done_running.rs](../crates/adlc-core/src/done_running.rs).
+- Only the busy run lock proves that a `done` still runs. A marker beside a free lock is stale. The core ignores it
+  and removes it at the next call that takes the lock.
+- When the lock is busy and the marker exists, the `stop` hook does not wait for the lock. The turn end spends no
+  reminder, counts toward no handover and asks for no `done`. The holder's stop blocks with a nudge that says that a
+  `done` call is running and to wait for its reply. A stop with `stopHookActive: true`, or of another session, passes.
+- While a mutation check has a mutant applied, its journal `mutation/restore.json` exists (§6, "Mutation: restoring
+  the source"). Then that nudge names the journaled file. It says that the change is the core's own mutant, that the
+  running `done` restores it, and that the agent must not commit, stash, revert or push it, even when another hook
+  asks for a commit.
+- A busy lock without the marker belongs to another operation. The `stop` hook then waits for the lock.
 - When the hook input has `stop_hook_active: true`, the request carries `stopHookActive: true`. The core counts
   identical nudges for each session while that flag stays true. After 3 identical nudges (`STOP_HOOK_REPEAT_LIMIT` in
   [adapter.rs](../crates/adlc-core/src/engine/adapter.rs)), the next identical nudge becomes `nudge: null`, so the
@@ -11536,7 +11594,8 @@ session to `<git common dir>/adlc-next/claude-code/`. The record holds:
 - the SHA-256 of the `ADLC_NEXT_GRANT` value, or null when the variable is unset or empty;
 - the SHA-256 of the `ADLC_NEXT_EVAL` value, or null;
 - the path that `CLAUDE_ENV_FILE` names;
-- under `routes`, the route variables that are set, as "Route variables" below holds them.
+- under `routes`, the route variables that are set, as "Route variables" below holds them;
+- under `harness`, `claude-code`, and under `project`, the folder that the hook names in `ADLC_NEXT_PROJECT`.
 
 A later session-start of the same session replaces the record. With `ADLC_NEXT_HARNESS=claude-code`, the command line
 checks the record before it reads a grant or an eval config:
@@ -11548,7 +11607,27 @@ checks the record before it reads a grant or an eval config:
   record, or a record without `routes` from an older core, allows only unset route variables. The home folder is
   always set, so it counts only against a record that holds `routes`. An unreadable or invalid record refuses when
   a route variable is set.
+- `ADLC_NEXT_HARNESS` must be the `harness` that the record holds. `ADLC_NEXT_PROJECT` must be in the same repository
+  as the record's `project`, with the same top-level folder. So another worktree of the project is refused. A missing
+  record, or a record without these fields from an older core, leaves this to the project verb check.
 - A failed check prints a `launch-environment` refusal for the owner and exits 2. No verb runs.
+
+A call without `ADLC_NEXT_HARNESS=claude-code` can still come from a Claude Code session whose marker was removed. So
+the command line also refuses such a call when its session has a session-start record in the repository:
+
+- The session is the `--session` value, else `ADLC_NEXT_SESSION`, else `CLAUDE_CODE_SESSION_ID`.
+- A child session `<session_id>:<agent_id>` counts when `<session_id>` has a record.
+- The command line finds the records by reading files, without a git process. It reads every `.git` entry from the
+  working folder up to the root, so an entry that is not a valid repository cannot hide the repository above it. An
+  entry counts when it exists after links are followed, so a dangling link is skipped.
+- A matched `.git` entry or a record that cannot be read refuses too.
+- The refusal is `launch-environment` for the owner, it says that `ADLC_NEXT_HARNESS` is not `claude-code`, and the
+  command line exits 2.
+- A call that names no session, or a session without a record, is unchanged. So OpenCode and a person at a terminal
+  see no change.
+- The record lives in the repository of the project. In another repository, the project verb check refuses instead.
+
+The `claude-code.launch-markers` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins these rules.
 
 To use a grant, eval mode or a route variable under Claude Code, the person sets the variable before starting Claude
 Code. The MCP server applies the same checks to each call.
@@ -16503,6 +16582,20 @@ These tests pin the rules:
   that a build script that Clippy runs is still reported by `static-checks`.
 - `static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time` in
   [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs) pins the evidence entry.
+
+#### Version checks
+
+A pack may set `versionChecks`: tools that doctor checks with `<program> --version` (§7.1, "Pack tools").
+
+| Field | Meaning |
+|---|---|
+| `program` | A plain program name, with no `/`, `\` or leading `.`. Doctor finds it on PATH. |
+| `missing` | What the `pack-tools` line names when the check fails. |
+| `fix` | How the reader fixes it. |
+| `minimumMajor` | Optional. The lowest first number of the version. |
+
+The Rust pack checks `rustfmt` and `cargo-clippy`. The TypeScript pack checks `node`, with `minimumMajor` 24. Only
+doctor reads the field; a run never runs these probes.
 
 #### Check outputs
 

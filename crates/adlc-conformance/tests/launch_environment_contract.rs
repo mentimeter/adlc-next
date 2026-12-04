@@ -45,9 +45,27 @@ fn contract_states_that_only_the_claude_code_launch_environment_grants() {
         "under `routes`, the route variables that are set",
         "Each route variable must be set as the record holds it, or be unset when the record does not hold it.",
         "or `ADLC_NEXT_GH`, or a route variable, in its arguments",
+        "under `harness`, `claude-code`, and under `project`, the folder that the hook names in `ADLC_NEXT_PROJECT`.",
+        "`ADLC_NEXT_HARNESS` must be the `harness` that the record holds.",
+        "So another worktree of the project is refused.",
+        "the command line also refuses such a call when its session has a session-start record in the repository:",
+        "The session is the `--session` value, else `ADLC_NEXT_SESSION`, else `CLAUDE_CODE_SESSION_ID`.",
+        "It reads every `.git` entry from the working folder up to the root, so an entry that is not a valid repository cannot hide the repository above it.",
+        "An entry counts when it exists after links are followed, so a dangling link is skipped.",
+        "A matched `.git` entry or a record that cannot be read refuses too.",
+        "A call that names no session, or a session without a record, is unchanged. So OpenCode and a person at a terminal see no change.",
     ] {
         assert!(rule.contains(text), "§8 must say {text}");
     }
+    let ids: Vec<String> = vectors::load("adapter/claude-code.jsonl")
+        .unwrap()
+        .iter()
+        .filter_map(|case| case.value["id"].as_str().map(str::to_string))
+        .collect();
+    assert!(
+        ids.iter().any(|id| id == "claude-code.launch-markers"),
+        "missing vector claude-code.launch-markers"
+    );
     let routes = section(
         &contract,
         "#### Route variables",
