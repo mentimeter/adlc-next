@@ -19,7 +19,7 @@ fn a_policy_approval_names_its_actor_and_approver() {
     assert_eq!(approver(&repo.0, &commit).unwrap(), Some(Approver::Rules));
     assert_eq!(approval_source(&repo.0, &commit).unwrap(), None);
     let message = String::from_utf8(
-        std::process::Command::new("git")
+        adlc_conformance::test_env::git()
             .current_dir(&repo.0)
             .args(["show", "-s", "--format=%B", &commit])
             .output()
@@ -91,7 +91,7 @@ fn a_model_approval_names_the_model_approver() {
     assert_eq!(actor(&repo.0, &commit).unwrap(), "policy");
     assert_eq!(approver(&repo.0, &commit).unwrap(), Some(Approver::Model));
     let message = String::from_utf8(
-        std::process::Command::new("git")
+        adlc_conformance::test_env::git()
             .current_dir(&repo.0)
             .args(["show", "-s", "--format=%B", &commit])
             .output()

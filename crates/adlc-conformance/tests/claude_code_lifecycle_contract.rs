@@ -10,7 +10,8 @@ fn contract_states_the_claude_code_lifecycle_rules() {
     let section = &contract[start..end];
     for text in [
         "except `enable --project`",
-        "`adlc-next/hook.mjs` and\n`commands/adlc-next.md`",
+        "`adlc-next/hook.mjs`,\n`adlc-next/binary.json` and `commands/adlc-next.md`",
+        "`binary.json` holds the absolute path of the running\ncore",
         "A hook entry is the adapter's when its command is exactly a command of",
         "Every other key, hook group and hook entry stays.",
         "A second\n  enable changes nothing.",

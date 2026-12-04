@@ -1240,7 +1240,7 @@ mod tests {
         .unwrap();
         std::fs::create_dir(top.join("tests")).unwrap();
         std::fs::write(top.join("tests/lib.rs"), "// synthetic neighbor\n").unwrap();
-        let status = std::process::Command::new("git")
+        let status = adlc_conformance::test_env::git()
             .args(["add", "--", "tests/lib.rs"])
             .current_dir(&top)
             .status()
@@ -1294,7 +1294,7 @@ mod tests {
         std::fs::create_dir(top.join("tests")).unwrap();
         std::fs::write(top.join("tests/lib.rs"), "// synthetic test-first test\n").unwrap();
         let git = |args: &[&str]| {
-            let output = std::process::Command::new("git")
+            let output = adlc_conformance::test_env::git()
                 .args(args)
                 .current_dir(&top)
                 .output()
@@ -1451,8 +1451,8 @@ mod tests {
         std::fs::create_dir_all(top.join("tests")).unwrap();
         std::fs::write(top.join("tests/new.rs"), "// frozen test\n").unwrap();
         adlc_packs::freeze::accept_planner_ticket(&top, run, &dir).unwrap();
-        crate::git::git(&top, &["add", "."]).unwrap();
-        crate::git::git(&top, &["commit", "--quiet", "-m", "Synthetic tests"]).unwrap();
+        crate::testutil::git(&top, &["add", "."]).unwrap();
+        crate::testutil::git(&top, &["commit", "--quiet", "-m", "Synthetic tests"]).unwrap();
         let ctx = CheckCtx {
             eval: None,
             top: &top,
@@ -1518,7 +1518,7 @@ mod tests {
         let top = crate::testutil::temp_repo("checked-frozen-base");
         let commit = || {
             assert!(
-                std::process::Command::new("git")
+                adlc_conformance::test_env::git()
                     .args(["commit", "--allow-empty", "--quiet", "-m", "fixture"])
                     .current_dir(&top)
                     .status()
@@ -1571,7 +1571,7 @@ mod tests {
     fn build_refuses_a_missing_passing_test_first_statement() {
         let top = crate::testutil::temp_repo("missing-test-first-statement");
         assert!(
-            std::process::Command::new("git")
+            adlc_conformance::test_env::git()
                 .args(["commit", "--allow-empty", "--quiet", "-m", "fixture"])
                 .current_dir(&top)
                 .status()

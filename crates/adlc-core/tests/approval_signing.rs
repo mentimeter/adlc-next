@@ -18,7 +18,7 @@ use std::{
 };
 
 fn git_cmd(repo: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .current_dir(repo)
         .env("HOME", repo)
         .env("GIT_CONFIG_GLOBAL", repo.join("no-global"))

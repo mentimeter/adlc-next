@@ -64,7 +64,7 @@ fn diff_from_linked_worktree_skips_git_in_main_worktree() {
 }
 
 fn git(top: &Path, args: &[&str]) {
-    let mut command = Command::new("git");
+    let mut command = adlc_conformance::test_env::git();
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
             command.env_remove(key);

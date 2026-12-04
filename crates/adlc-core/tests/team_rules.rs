@@ -6,7 +6,7 @@ use std::path::Path;
 use support::model::{Call, Model};
 
 fn git(repo: &Path, args: &[&str]) {
-    let out = std::process::Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .current_dir(repo)
         .args(args)
         .output()

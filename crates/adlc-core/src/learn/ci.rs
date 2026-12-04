@@ -264,7 +264,7 @@ const JOB_KEYS_REFUSED: &[&str] = &["uses", "secrets", "container", "services"];
 /// sequence, an explicit key, an anchor, an alias, a tag or a merge key.
 fn hides_structure(entry: &str) -> bool {
     let body = entry.trim_start().trim_start_matches("- ").trim_start();
-    if body.starts_with(['{', '[', '?', ':', '&', '*', '!', '|', '>']) {
+    if odd_key(body) || body.starts_with(['{', '[', '?', ':', '&', '*', '!', '|', '>']) {
         return true;
     }
     let Some(name) = key(body) else {
@@ -296,7 +296,7 @@ fn jobs_of(lines: &[&str], at: usize) -> Vec<Job> {
         if *level == job_level {
             // A job name is a plain key with no value.
             jobs.push(Job {
-                unreadable: key(entry).is_none() || !value(entry).is_empty(),
+                unreadable: key(entry).is_none() || !value(entry).is_empty() || odd_key(entry),
                 ..Job::default()
             });
             in_permissions = false;
@@ -376,6 +376,18 @@ fn key(line: &str) -> Option<&str> {
     (!key.is_empty() && !key.contains(' ')).then_some(key)
 }
 
+/// Whether a mapping line has a quoted key, or a key with a backslash. YAML reads escapes in a
+/// quoted key, so `"\x75ses"` is `uses`. The line-based check cannot read such a key, so it
+/// refuses it.
+fn odd_key(line: &str) -> bool {
+    let line = line.trim_start().trim_start_matches("- ").trim_start();
+    if line.starts_with(['"', '\'']) && line.contains(':') {
+        return true;
+    }
+    line.split_once(':')
+        .is_some_and(|(key, _)| key.contains('\\'))
+}
+
 fn value(line: &str) -> &str {
     line.split_once(':').map_or("", |(_, value)| value.trim())
 }
@@ -412,13 +424,21 @@ pub fn check(text: &str) -> Result<(), Problem> {
     let mut top_permissions = None;
     let mut bounded = false;
     let mut jobs = None;
+    let mut in_jobs = false;
     for (at, line) in lines.iter().enumerate() {
         let body = code(line);
         if body.trim().is_empty() {
             continue;
         }
-        let Some(name) = key(body) else { continue };
         let level = indent(body);
+        if level == 0 {
+            in_jobs = key(body) == Some("jobs") && !odd_key(body);
+        }
+        // Outside the jobs, which `jobs_of` reads, no line holds a script.
+        if !in_jobs && odd_key(body) {
+            return Err(Problem::Structure);
+        }
+        let Some(name) = key(body) else { continue };
         if level == 0 && name == "on" {
             let found = if value(body).is_empty() {
                 let inner = block(&lines, at);
