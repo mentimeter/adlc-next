@@ -10,6 +10,7 @@
 //! - a command made only of assignments to plain lower-case names;
 //! - `for NAME in WORDS; do LIST; done`;
 //! - `$NAME`, `${NAME}` and `$(LIST)` in words, also inside double quotes;
+//! - `<(LIST)` as a whole word;
 //! - read redirects, descriptor copies, and writes to the discard files.
 //!
 //! In the build steps, [`proven_in_build`] also accepts `which`, a bare `env`
@@ -87,9 +88,20 @@ pub(crate) fn proven_in_build_without_assignments(command: &str) -> bool {
     proof(command, true).is_some_and(|assigned| !assigned)
 }
 
+/// True when the proof holds for `command`, with the build forms when `build` is set, and
+/// every separator between its top-level commands is `&&`. So when a command before the
+/// line fails, no part of the line runs.
+pub(crate) fn proven_and_list(command: &str, build: bool) -> bool {
+    parse(command, build).is_some_and(|parser| parser.and_only)
+}
+
 /// Whether the line assigned a variable, when the proof holds. `build` allows the
 /// build forms.
 fn proof(command: &str, build: bool) -> Option<bool> {
+    parse(command, build).map(|parser| parser.assigned)
+}
+
+fn parse(command: &str, build: bool) -> Option<Parser> {
     if command.trim().is_empty()
         || command.contains(['\0', '\r'])
         || crate::broad::has_glob_markers(command)
@@ -103,8 +115,10 @@ fn proof(command: &str, build: bool) -> Option<bool> {
         pending: None,
         assigned: false,
         build,
+        and_only: true,
+        and_separator: false,
     };
-    parser.list(Stop::End).ok().map(|()| parser.assigned)
+    parser.list(Stop::End).ok().map(|()| parser)
 }
 
 type Proof<T> = Result<T, ()>;
@@ -179,6 +193,10 @@ struct Parser {
     assigned: bool,
     /// The build forms are allowed.
     build: bool,
+    /// Every separator between top-level commands so far is `&&`.
+    and_only: bool,
+    /// The last [`Token::Next`] was `&&`.
+    and_separator: bool,
 }
 
 impl Parser {
@@ -224,7 +242,12 @@ impl Parser {
             }
             self.pipeline()?;
             match self.token()? {
-                Token::Next | Token::Newline => {}
+                Token::Next if self.and_separator => {}
+                Token::Next | Token::Newline => {
+                    if self.depth == 0 {
+                        self.and_only = false;
+                    }
+                }
                 token @ (Token::End | Token::Close) => self.push_back(token),
                 _ => return Err(()),
             }
@@ -405,11 +428,13 @@ impl Parser {
                 if self.peek_char() == Some(';') {
                     return Err(());
                 }
+                self.and_separator = false;
                 Ok(Token::Next)
             }
             '&' => {
                 self.at += 1;
                 if self.take_if('&') {
+                    self.and_separator = true;
                     Ok(Token::Next)
                 } else if self.take_if('>') {
                     self.take_if('>');
@@ -422,12 +447,14 @@ impl Parser {
             '|' => {
                 self.at += 1;
                 if self.take_if('|') {
+                    self.and_separator = false;
                     Ok(Token::Next)
                 } else {
                     self.take_if('&');
                     Ok(Token::Pipe)
                 }
             }
+            '<' if self.chars.get(self.at + 1) == Some(&'(') => self.process_substitution(),
             '<' | '>' => self.redirect(),
             _ => {
                 let word = self.word()?;
@@ -443,6 +470,35 @@ impl Parser {
                 Ok(Token::Word(word))
             }
         }
+    }
+
+    /// `<(LIST)`, a word that names a pipe the commands of `LIST` write to. The same
+    /// rules apply to those commands. `>(…)` is refused: its commands read what the
+    /// outer command writes.
+    fn process_substitution(&mut self) -> Proof<Token> {
+        self.at += 2;
+        // `<((` would start a subshell or arithmetic inside. Bash removes a line
+        // continuation before it reads the second `(`.
+        if self.paren_follows() {
+            return Err(());
+        }
+        self.nest()?;
+        let pending = self.pending.take();
+        self.list(Stop::Close)?;
+        self.pending = pending;
+        self.depth -= 1;
+        // Text joined to the `)` would make one word with the pipe's name.
+        if self
+            .peek_char()
+            .is_some_and(|c| !matches!(c, ' ' | '\t' | '\n' | ';' | '&' | '|' | ')'))
+        {
+            return Err(());
+        }
+        Ok(Token::Word(Word {
+            text: "<(…)".into(),
+            dollar: true,
+            ..Word::default()
+        }))
     }
 
     fn redirect(&mut self) -> Proof<Token> {
@@ -792,6 +848,11 @@ mod tests {
             "test -f $(pwd)/a && echo yes || echo no",
             "printf '%s\\n' $(ls)",
             "[ -n \"$(ls)\" ] && echo some",
+            "diff <(ls src) <(ls tests)",
+            "cat < <(ls src) | head",
+            "for x in <(ls); do cat $x; done",
+            "echo \"$(diff <(ls a) <(ls b))\"",
+            "awk -F: 'NR>1 {print $1}' a.txt | head",
         ] {
             assert!(proven(command), "should be proven read-only: {command}");
         }
@@ -822,7 +883,16 @@ mod tests {
             "echo $'\\x41'",
             "ls & cat a",
             "(ls)",
-            "cat <(ls)",
+            "cat <(rm -rf src)",
+            "cat <(ls > out.txt)",
+            "ls | tee >(cat)",
+            "cat <(ls)x",
+            "cat x<(ls)",
+            "cat 0<(ls)",
+            "cat <((ls))",
+            "cat <(\\\n(ls))",
+            "cat <(ls",
+            "cat <(echo $(adlc-next approve))",
             "cat <<EOF\nx\nEOF",
             "ls {fd}>/dev/null",
             "ls # comment",
@@ -926,6 +996,28 @@ mod tests {
         }
         assert!(proven_in_build("(x=1; echo $x)"));
         assert!(!proven_in_build_without_assignments("(x=1; echo $x)"));
+    }
+
+    #[test]
+    fn and_lists_need_only_and_between_top_level_commands() {
+        use super::proven_and_list;
+        for command in [
+            "for f in a b; do cat $f; done",
+            "ls $x && for f in a; do cat $f; done | head",
+            "for f in a; do cat $f; ls; done && echo $x",
+        ] {
+            assert!(proven_and_list(command, false), "{command}");
+        }
+        for command in [
+            "for f in a; do cat $f; done; ls",
+            "for f in a; do cat $f; done || ls",
+            "ls $x\nls",
+            "for f in a; do rm $f; done",
+            "(ls) && ls $x",
+        ] {
+            assert!(!proven_and_list(command, false), "{command}");
+        }
+        assert!(proven_and_list("(ls) && ls $x", true));
     }
 
     #[test]

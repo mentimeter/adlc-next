@@ -10770,8 +10770,10 @@ reads. A proven line is a read in every step. The proof accepts only these forms
 - commands joined by `;`, newlines, `&&`, `||`, `|` and `|&`;
 - a command whose program is a literal, unquoted name from the read-only list: `cat`, `grep`, `ls`, `head`, `tail`,
   `wc`, `echo`, `printf`, `pwd`, `true`, `test`, `[`, `diff` and `cut`;
-- a read form of `date`, `sed`, `jq` or `python3 -I -m json.tool` ("Read forms"), with literal arguments;
+- a read form of `date`, `sed`, `awk`, `jq` or `python3 -I -m json.tool` ("Read forms"), with literal arguments;
 - a command made only of assignments, such as `f=$(ls)`;
+- a process substitution `<(LIST)` as a word, such as `diff <(ls src) <(ls tests)`. No text may join the `)`. The
+  `tool-before.*-process-substitution-*` vectors pin this form;
 - `for NAME in WORDS; do LIST; done`, with a separator before `do`;
 - `$NAME`, `${NAME}`, special parameters such as `$?`, and `$(LIST)` in words, also inside double quotes;
 - read redirects, here-strings, descriptor copies such as `2>&1`, and writes to `/dev/null`, `/dev/stdout` or
@@ -10783,11 +10785,12 @@ The same rules apply to the commands inside each substitution and loop body. The
   program lookup, folders or its own tables are refused, such as `path`, `cdpath`, `fpath` and `commands`.
 - Assignments before a program are refused, such as `x=$(ls) git status`.
 - `printf` needs a literal first argument that is `--` or does not start with `-`. So `printf -v` is refused.
-- These are refused: backticks, `$((…))`, `$[…]`, `${…}` with an operator, `$'…'`, `$"…"`, subshells, process
-  substitution, here-documents, background jobs, comments, `{name}>` redirects and other write redirects.
+- These are refused: backticks, `$((…))`, `$[…]`, `${…}` with an operator, `$'…'`, `$"…"`, subshells,
+  `>(…)`, `<((`, a process substitution after a descriptor number, such as `0<(ls)`, here-documents, background
+  jobs, comments, `{name}>` redirects and other write redirects.
 - Arithmetic can run the code that a variable holds. Bash removes a line continuation before it reads `((` or
   `$((`, so `(` or `$(` with only line continuations before a second `(` is arithmetic too.
-- Substitutions and loops may nest at most 8 deep.
+- Substitutions, process substitutions and loops may nest at most 8 deep.
 - The working folder must resolve to the repository root.
 
 A line that the proof refuses keeps the rule for unknown commands. The signing check runs before the proof. The
@@ -10835,6 +10838,7 @@ Some programs only read in some forms. The guard treats these forms like the rea
 | --- | --- |
 | `date` | Only a `+FORMAT` operand and these options: `-u`, `--utc`, `--universal`, `-R`, `--rfc-email`, `-I`, `-I` or `--iso-8601` with `=date`, `hours`, `minutes`, `seconds` or `ns`, `--rfc-3339=` with `date`, `seconds` or `ns`, and `-d`, `--date`, `-r` or `--reference` with a value. |
 | `sed` | `sed -n LINESp FILE…`, where `LINES` is `N`, `$`, `N,M` or `N,$`. `--quiet` and `--silent` may replace `-n`. No file may start with `-`. |
+| `awk` | `awk [OPTIONS] [--] PROGRAM FILE…`, with a proven program. The options may be `-F SEP`, `-FSEP`, `-v NAME=VALUE` and `-vNAME=VALUE`. No file may start with `-`, except a bare `-`. |
 | `jq` | A filter, then input files. The options may be `-r`, `-j`, `-c`, `-e`, `-s`, `-n`, `-R`, `-S`, `-M` and `-a`, alone or joined (such as `-rc`), their long forms, `--tab`, `--indent N`, and `--arg` or `--argjson` with a name and a value. No file may start with `-`. |
 | `git` | `git --version`, with `--version` as the last word. It reads no repository. |
 | `python3`, `python` | `python3 -I [-B] -m json.tool [OPTIONS] [FILE]`. The options may be `--sort-keys`, `--no-ensure-ascii`, `--json-lines`, `--tab`, `--no-indent`, `--compact` and `--indent N`, in full. |
@@ -10843,6 +10847,12 @@ Some programs only read in some forms. The guard treats these forms like the rea
 - `date -s`, `date --set` and a bare `date` operand set the clock. They are not read forms.
 - Other `sed` scripts, such as `w`, `e` and `s///`, are not read forms. Outside the planning steps, `sed` keeps its
   own rule.
+- An `awk` program is proven when its raw text has no `system`, no `getline`, no `extension`, no `@`, no `|` other
+  than `||`, and no `>` after the first `{`. Output redirection is only in `print` and `printf`, which are only in
+  an action. So `NR>1 {print $1}` is a read form, and `{ if ($2 > 3) print }` and `/a|b/` are not. The check
+  reads the raw text, so a string or a regular expression cannot hide a word from it. `-f`, `-i`, `-l`, `-o` and
+  every other option are not read forms. gawk loads or writes files with them. The `tool-before.*-awk-*` vectors pin
+  this form.
 - `jq -i`, `jq --in-place` and every other `jq` option are not read forms. Some `jq` versions edit the file in place.
   A redirect keeps the normal path rules.
 - `json.tool` with a second operand writes that file, so it is not a read form.
@@ -10923,6 +10933,20 @@ every separator of the line is `&&`. The later parts are then judged at the root
 runs. Any other `cd` part keeps the rule for the whole line, such as `cd .adlc && git add -- P`, `cd /repo; git add
 -- P` or `cd /repo && ls; git add -- P`.
 
+The reader cannot split a line with a loop or a substitution into parts. A line `cd <folder> && <rest>` still passes
+when all of these hold:
+
+- `<folder>` is the repository root, written as one unquoted absolute path of letters, digits, `/`, `.`, `_`, `-` and
+  `:`;
+- the proof of "Read-only substitutions and loops" accepts `<rest>`, with the build forms in the four build steps;
+- every separator between the top-level commands of `<rest>` is `&&`. Pipes may join commands. So if the `cd` fails,
+  no command runs in the old folder;
+- `<rest>` passes on its own at the repository root.
+
+So `cd /repo && for f in a.md b.md; do head -5 $f; done` passes in `plan`.
+`cd /repo && for f in a; do cat $f; done; rm x` keeps the rule for the whole line. The `tool-before.*-cd-root-*`
+vectors pin this rule.
+
 A read part cannot change what the decision on a later part reads, such as a file, a link, a folder, the working
 folder or a variable. `printf -v` is not such a read. Without hooks, `git add` and `git commit` change only the index,
 objects and refs, which no later decision reads.
@@ -10972,6 +10996,9 @@ The forms qualify only when:
   operand do not qualify;
 - the line has no redirect, no expansion, no backslash and no background job. So `adlc-next next | jq . > x.json`
   does not qualify;
+- one redirect form is an exception: the verb command may copy a descriptor to a plain number, such as
+  `adlc-next done 2>&1 | head -80`. A copy writes no file. `2>err.txt`, `>&out.txt` and a copy on a filter do not
+  qualify;
 - in a list, the verb comes last, and only once. A verb changes the run's step, which the decision on a later part
   reads.
 

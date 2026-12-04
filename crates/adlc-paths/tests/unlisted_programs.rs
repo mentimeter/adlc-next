@@ -118,7 +118,8 @@ fn wrappers_inline_code_and_shell_words_stay_unknown() {
         "bash -c 'make test'",
         "python3 -c 'print(1)'",
         "node -e '1'",
-        "awk '{print $1}' x",
+        // A proven awk program is a read form; this one has a `>` inside its action.
+        "awk '{print $1 > \"out\"}' x",
         "eval \"$SCRIPT\"",
         "source ./env.sh",
         ". ./env.sh",
