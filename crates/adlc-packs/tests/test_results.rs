@@ -94,13 +94,28 @@ fn frozen_test(path: &str, runs: &[usize], skip_marker: bool) -> test_results::F
         path: path.to_owned(),
         runs: runs.to_vec(),
         skip_marker,
+        skips_each_test: Err("the test gives no frozen text".into()),
     }
+}
+
+/// The skip and focus markers of the TypeScript pack and its runner forms.
+fn typescript_markers() -> Vec<String> {
+    let pack = manifest::builtin()
+        .unwrap()
+        .iter()
+        .find(|pack| pack.id == "typescript")
+        .unwrap();
+    let mut markers = pack.test_focus_skip_markers.clone();
+    // Each runner form of the pack names `.todo` in `skipMarkers`.
+    markers.push(".todo".into());
+    markers
 }
 
 #[test]
 fn runner_results_vectors_pass() {
     const FILE: &str = "packs/runner-results.jsonl";
     const ARGS: &str = "--reporter=json --outputFile={results}";
+    let markers = typescript_markers();
     let cases = adlc_conformance::vectors::load(FILE).unwrap();
     assert!(!cases.is_empty(), "add vectors to {FILE}");
     let mut failures = Vec::new();
@@ -154,12 +169,27 @@ fn runner_results_vectors_pass() {
             .flatten()
             .map(|path| path.as_str().unwrap())
             .collect();
+        // The frozen text of a file decides whether it skips each of its tests.
+        let texts = case.value.get("texts").and_then(|texts| texts.as_object());
         let frozen: Vec<test_results::FrozenTest> = case.value["frozen"]
             .as_array()
             .unwrap()
             .iter()
             .map(|path| path.as_str().unwrap())
-            .map(|path| frozen_test(path, &[0], marked.contains(&path)))
+            .map(|path| {
+                let mut file = frozen_test(path, &[0], marked.contains(&path));
+                if let Some(text) = texts.and_then(|texts| texts.get(path)) {
+                    let text = text.as_str().unwrap();
+                    assert_eq!(
+                        adlc_paths::focus_markers::find(text, &markers).is_some(),
+                        file.skip_marker,
+                        "{}: `marked` must list exactly the texts with a marker",
+                        case.at()
+                    );
+                    file.skips_each_test = adlc_packs::whole_skip::skips_each_test(text);
+                }
+                file
+            })
             .collect();
         assert!(
             marked
