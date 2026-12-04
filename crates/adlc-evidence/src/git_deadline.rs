@@ -59,17 +59,26 @@ fn timed_out() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "Git deadline expired")
 }
 
-/// Run a command with optional stdin. With no deadline, retain normal blocking behavior.
-/// With a deadline, drain both output pipes concurrently and kill and reap the child on expiry.
+/// The one way to run git with optional stdin and the request deadline.
+///
+/// A thread feeds stdin while two threads drain stdout and stderr, so a large input batch
+/// cannot fill both pipes and stall. With a deadline, the child is killed and reaped when it
+/// expires. Without input or a deadline, it is a plain `Command::output`.
 pub fn git_output(command: &mut Command, input: &[u8]) -> io::Result<Output> {
-    run(command, input, None)
+    run(command, input, None, git_deadline())
+}
+
+/// Like [`git_output`], but never cut off by the request deadline. Use it only for a git
+/// write that must not stop half done, such as a push or a ref update.
+pub fn git_output_untimed(command: &mut Command, input: &[u8]) -> io::Result<Output> {
+    run(command, input, None, None)
 }
 
 /// Like [`git_output`], but stops reading once stdout holds more than `limit` bytes.
 /// Then it kills and reaps the child and returns an error of kind
 /// [`io::ErrorKind::FileTooLarge`]. Stderr keeps at most `limit` bytes.
 pub fn git_output_limited(command: &mut Command, input: &[u8], limit: usize) -> io::Result<Output> {
-    run(command, input, Some(limit))
+    run(command, input, Some(limit), git_deadline())
 }
 
 fn too_large(limit: usize) -> io::Error {
@@ -79,25 +88,14 @@ fn too_large(limit: usize) -> io::Error {
     )
 }
 
-fn run(command: &mut Command, input: &[u8], limit: Option<usize>) -> io::Result<Output> {
-    let deadline = git_deadline();
-    if deadline.is_none() && limit.is_none() {
-        if input.is_empty() {
-            return command.output();
-        }
-        // Callers feeding input must have a deadline; retain the legacy fallback in release builds.
-        debug_assert!(input.is_empty(), "Git input requires a deadline");
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let written = child.stdin.take().expect("piped stdin").write_all(input);
-        let output = child.wait_with_output()?;
-        if output.status.success() {
-            written?;
-        }
-        return Ok(output);
+fn run(
+    command: &mut Command,
+    input: &[u8],
+    limit: Option<usize>,
+    deadline: Option<Instant>,
+) -> io::Result<Output> {
+    if deadline.is_none() && limit.is_none() && input.is_empty() {
+        return command.output();
     }
     if let Some(deadline) = deadline {
         if Instant::now() >= deadline {

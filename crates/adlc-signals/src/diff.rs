@@ -3,9 +3,9 @@ use adlc_evidence::crlf_checkout;
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 mod snapshot;
 pub use snapshot::{DiffSnapshot, PlainSnapshot, read_diff_snapshot};
@@ -435,31 +435,14 @@ impl Git {
         input: Option<&[u8]>,
     ) -> io::Result<std::process::Output> {
         let mut command = self.command(args)?;
-        let out = if adlc_evidence::git_deadline().is_some() && !self.unbounded {
-            adlc_evidence::git_output(&mut command, input.unwrap_or_default())
-                .map_err(|e| self.context(args, &e))?
-        } else if let Some(input) = input {
-            let mut child = command
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| self.context(args, &e))?;
-            let mut stdin = child.stdin.take().expect("piped stdin");
-            // Drain stdout while feeding the batch, even for large repositories.
-            std::thread::scope(|scope| -> io::Result<_> {
-                let writer = scope.spawn(move || stdin.write_all(input));
-                let out = child.wait_with_output()?;
-                writer.join().map_err(|_| {
-                    io::Error::other("Cannot hash tracked paths; retry the diff.")
-                })??;
-                Ok(out)
-            })
-            .map_err(|e| self.context(args, &e))?
+        // The shared runner drains output while it feeds the batch, even for large repositories.
+        let input = input.unwrap_or_default();
+        if self.unbounded {
+            adlc_evidence::git_output_untimed(&mut command, input)
         } else {
-            command.output().map_err(|e| self.context(args, &e))?
-        };
-        Ok(out)
+            adlc_evidence::git_output(&mut command, input)
+        }
+        .map_err(|e| self.context(args, &e))
     }
 }
 
