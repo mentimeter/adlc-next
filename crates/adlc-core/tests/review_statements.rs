@@ -196,11 +196,18 @@ impl Run {
         assert_eq!(statement.predicate.result, result);
         assert_eq!(statement.predicate.reviewers.len(), 3);
         assert!(!statement.predicate.evidence.is_empty());
-        // The harness route also lacks proof of the model.
-        assert_eq!(
-            statement.predicate.missing_capabilities,
-            ["reviewer-other-family", "reviewer-model-proof"]
-        );
+        // A statement with a harness-route answer also lacks proof of the model.
+        let state = adlc_review::state::load(&self.dir()).unwrap().unwrap();
+        let harness = state
+            .history
+            .iter()
+            .chain(&state.results)
+            .any(|r| r.harness);
+        let mut missing = vec!["reviewer-other-family"];
+        if harness {
+            missing.push("reviewer-model-proof");
+        }
+        assert_eq!(statement.predicate.missing_capabilities, missing);
         assert_eq!(
             statement.subject[0].digest,
             adlc_evidence::subject(
@@ -485,7 +492,13 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
         assert_eq!(reply["ok"], true, "{reply}");
     }
     assert!(reply["step"].is_null(), "{reply}");
-    run.assert_rich(StepResult::Pass);
+    let statement = run.assert_rich(StepResult::Pass);
+    assert!(
+        statement
+            .predicate
+            .missing_capabilities
+            .contains(&"reviewer-model-proof".to_string())
+    );
 }
 
 #[test]
