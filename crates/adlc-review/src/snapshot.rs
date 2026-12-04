@@ -71,7 +71,7 @@ pub(crate) fn text(top: &Path, args: &[&str]) -> Result<String> {
         .map_err(|_| "Review input is not UTF-8. Use UTF-8 paths and text and retry done.".into())
 }
 pub(crate) fn object(id: &str) -> Result<()> {
-    if ![40, 64].contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !adlc_evidence::object_id(id) {
         return Err("Invalid review tree id. Restore the run base and retry done.".into());
     }
     Ok(())

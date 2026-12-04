@@ -68,12 +68,10 @@ fn scenario_with_usage(
             return;
         }
         if !fixture.join("node_modules/typescript/bin/tsc").is_file() {
-            assert!(
-                std::env::var_os("CI").is_none(),
-                "Install TypeScript fixture dependencies"
-            );
-            eprintln!(
-                "skipped: run npm ci in conformance/packs/typescript/test-repo (full lifecycle)"
+            adlc_conformance::test_env::skip(
+                "full lifecycle",
+                "the TypeScript fixture dependencies",
+                "Run npm ci in conformance/packs/typescript/test-repo.",
             );
             return;
         }

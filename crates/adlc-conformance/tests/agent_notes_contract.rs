@@ -18,10 +18,15 @@ fn contract_states_where_agents_keep_notes() {
         .join(" ");
     for text in [
         "The guard denies every write outside the repository.",
-        "This includes the system temp folder and a harness's own scratch folder.",
+        "This includes the system temp folder and every scratch folder except the harness's scratchpad (below).",
         "a folder that the owner lists under `harnessOwned` in `.adlc/config.json`. Every step may write it.",
         "A `..` part or a link that leads out of the folder gets the normal rules for its real place.",
         "The denial of a write outside the repository names these places in its next action.",
+        "Only the harness names it, in the `scratchpad` field of `tool-before`.",
+        "No config file, tool argument or environment variable names it.",
+        "the folder exists as a real folder, not a link, and other users cannot write it;",
+        "the folder does not hold the repository, and the repository does not hold it;",
+        "a link or hard link made in the folder, and a removal or move of a path in it;",
     ] {
         assert!(rule.contains(text), "§8 Agent notes must say {text}");
     }
@@ -41,6 +46,14 @@ fn contract_states_where_agents_keep_notes() {
         "tool-before.notes-dot-dot-out-of-repo-denied",
         "tool-before.notes-symlink-in-harness-owned-to-frozen-denied",
         "tool-before.notes-symlink-in-harness-owned-out-of-repo-denied",
+        "tool-before.notes-scratchpad-write-allowed",
+        "tool-before.notes-scratchpad-unnamed-denied",
+        "tool-before.notes-scratchpad-other-folder-denied",
+        "tool-before.notes-scratchpad-dot-dot-to-other-denied",
+        "tool-before.notes-scratchpad-symlink-folder-out-denied",
+        "tool-before.notes-scratchpad-make-symlink-out-denied",
+        "tool-before.notes-scratchpad-make-hard-link-denied",
+        "tool-before.notes-scratchpad-folder-link-not-used",
     ] {
         assert!(ids.iter().any(|known| known == id), "missing vector {id}");
     }

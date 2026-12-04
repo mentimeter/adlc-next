@@ -11,6 +11,7 @@ fn context() -> StepContext {
         may_write: vec!["**".into()],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     }
 }
 

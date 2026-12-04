@@ -580,10 +580,7 @@ fn first_paragraph(body: &str) -> String {
 }
 
 fn valid_commit(sha: &str) -> bool {
-    matches!(sha.len(), 40 | 64)
-        && sha
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    adlc_evidence::object_id(sha)
 }
 
 fn certificate_error() -> Refusal {

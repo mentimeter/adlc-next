@@ -242,7 +242,7 @@ fn send(title: &str, text: &str) -> bool {
         } else {
             return false;
         };
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + NOTIFIER_LIMIT;
     let Ok(mut child) = command
         .args([title, text])
         .stdin(Stdio::null())
@@ -268,5 +268,18 @@ fn send(title: &str, text: &str) -> bool {
         // Reap the child without extending the reply's deadline.
         let _ = std::thread::Builder::new().spawn(move || child.wait());
         return false;
+    }
+}
+
+/// How long a notification program may run before it is killed and the step goes on.
+const NOTIFIER_LIMIT: Duration = Duration::from_secs(5);
+
+#[cfg(test)]
+mod limit_tests {
+    // The lifecycle tests check that finish waits at least this long for a hanging program and
+    // returns long before it ends; this pins the limit itself.
+    #[test]
+    fn a_notification_program_gets_five_seconds() {
+        assert_eq!(super::NOTIFIER_LIMIT, std::time::Duration::from_secs(5));
     }
 }

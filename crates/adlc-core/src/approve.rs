@@ -40,10 +40,15 @@ pub enum Source<'a> {
     Remote {
         /// The decision's id.
         id: &'a str,
+        /// The plan digest that the owner signed.
+        plan: &'a str,
         /// The checks digest that the owner signed.
         checks: &'a str,
         /// The gated signals that the owner signed. A decision without them covers none.
         signals: &'a [String],
+        /// The time at which the core checked the decision. The statement carries it, so
+        /// the gate checks the decision's window at the same time.
+        at: &'a str,
         /// The `remote-decision` record: the decision file and its signature.
         record: &'a [u8],
     },
@@ -643,6 +648,7 @@ fn approve_person(
     let _lock = lock_for_approval(&dir)?;
     let mut st = state::load(&repo.common_dir, run)?;
     let current = recheck_open(repo, &st, &id, &digest, source)?;
+    check_remote_plan(source, &current)?;
     crate::test_command::require_clean_for_approval(repo, &st)?;
     if crate::test_command::answered(&st) && prompt_notices(repo, &st)? != notices {
         return Err(prompt_mismatch());
@@ -658,9 +664,11 @@ fn approve_person(
         checks,
         signals,
         record,
+        at,
         ..
     } = source
     {
+        statement.predicate.time = at.into();
         // The owner signed the checks too: a changed Appendix voids the decision.
         let current = statement
             .predicate
@@ -852,6 +860,19 @@ fn check_relay(
         ));
     }
     Ok(())
+}
+
+/// A remote approval signs only the plan that the owner signed. The caller holds the run
+/// lock, so the plan cannot change after this check.
+fn check_remote_plan(source: Source<'_>, current: &Covered) -> Result<(), Refusal> {
+    match source {
+        Source::Remote { plan, .. } if current.hash() != plan => Err(Refusal::new(
+            "remote-plan",
+            "The plan changed after the owner signed the remote approval, so nothing was signed.",
+            "Ask the owner to read the current plan and sign a new approval with adlc-next approve --remote.",
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn recheck_open(
@@ -1973,6 +1994,26 @@ mod express_tests {
             forwarded: &forwarded,
         };
         assert!(confirm.recheck(&st, &current).is_err());
+    }
+
+    #[test]
+    fn a_remote_approval_signs_only_the_plan_that_the_owner_signed() {
+        let (_scratch, repo, st, _) = fixture(|_, _| {});
+        let covered = planning::covered_plan(&repo.top, &st.run).unwrap();
+        let signed = covered.hash();
+        let other = format!("sha256:{}", "0".repeat(64));
+        let remote = |plan| Source::Remote {
+            id: "remote-000000000000",
+            plan,
+            checks: "",
+            signals: &[],
+            record: b"",
+            at: "2026-12-01T00:00:00Z",
+        };
+        assert!(check_remote_plan(remote(&signed), &covered).is_ok());
+        let error = check_remote_plan(remote(&other), &covered).unwrap_err();
+        assert_eq!(error.code, "remote-plan");
+        assert!(check_remote_plan(Source::Terminal, &covered).is_ok());
     }
 
     #[test]

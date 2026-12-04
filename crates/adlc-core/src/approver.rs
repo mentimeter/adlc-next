@@ -6,6 +6,7 @@
 //! question for a person. The approver reads one packet and nothing else.
 use crate::{
     git::Repo,
+    refusal::Refusal,
     state::{self, RunState},
 };
 use adlc_models::{Provider, ProviderError, Role};
@@ -101,32 +102,80 @@ pub(crate) fn decide(
 }
 
 /// Whether the model approver already escalated `question` in this run. An escalation
-/// is final: the question stays with a person, and the core asks the model no more.
+/// is final: the question stays with a person, and the core asks the model no more. A
+/// log that exists but cannot be read counts as an escalation, so a damaged log never
+/// gives the model a second answer.
 pub(crate) fn escalated(repo: &Repo, st: &RunState, question: &str) -> bool {
-    std::fs::read_to_string(state::run_dir(&repo.common_dir, &st.run).join("log.jsonl"))
-        .unwrap_or_default()
-        .lines()
+    let log = match std::fs::read_to_string(
+        state::run_dir(&repo.common_dir, &st.run).join("log.jsonl"),
+    ) {
+        Ok(log) => log,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    log.lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .any(|event| event["event"] == "policy-escalated" && event["question"] == question)
 }
 
-/// Logs an escalation. The log names the cause, never the model's text.
+/// Logs an escalation. The log names the cause, never the model's text. The log makes
+/// the escalation final, so a failed write is an error: the caller leaves the question
+/// with a person and refuses.
 pub(crate) fn log_escalation(
     repo: &Repo,
     st: &RunState,
     question: &str,
     gates: &[String],
     cause: &str,
-) {
-    let _ = state::append_log(
+) -> Result<(), Refusal> {
+    state::append_log(
         &state::run_dir(&repo.common_dir, &st.run),
         &json!({"ts":crate::engine::now_millis(),"event":"policy-escalated","question":question,"gates":gates,"approver":MODEL,"cause":cause}),
-    );
+    )
+    .map_err(|error| {
+        Refusal::new(
+            "state-io",
+            format!("The model approver escalated {question} to a person, but the run log cannot record it: {error}. The question waits for a person."),
+            "Make log.jsonl in the run folder writable, then call done.",
+        )
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A started run in a new repository.
+    fn run(label: &str) -> (crate::testutil::Scratch, Repo, RunState) {
+        let top = crate::testutil::temp_repo(label);
+        let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::stubs());
+        let packet =
+            engine.handle(&json!({"op":"start","session":"owner","request":"Export rows"}));
+        let run = packet["run"].as_str().unwrap_or_else(|| panic!("{packet}"));
+        let repo = crate::git::discover(&top).unwrap();
+        let st = state::load(&repo.common_dir, run).unwrap();
+        (top, repo, st)
+    }
+
+    #[test]
+    fn an_escalation_is_final_even_when_the_log_cannot_be_read_or_written() {
+        let (_scratch, repo, st) = run("approver-log");
+        let log = state::run_dir(&repo.common_dir, &st.run).join("log.jsonl");
+        assert!(!escalated(&repo, &st, "approval-0123456789ab"));
+        log_escalation(&repo, &st, "approval-0123456789ab", &[], "escalate").unwrap();
+        assert!(escalated(&repo, &st, "approval-0123456789ab"));
+        assert!(!escalated(&repo, &st, "review-decision"));
+        // A log that cannot be read counts as an escalation of every question, and a
+        // failed write is an error.
+        std::fs::remove_file(&log).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        assert!(escalated(&repo, &st, "review-decision"));
+        let error = log_escalation(&repo, &st, "review-decision", &[], "escalate").unwrap_err();
+        assert_eq!(error.code, "state-io");
+        // Without a log, nothing was escalated yet.
+        std::fs::remove_dir(&log).unwrap();
+        assert!(!escalated(&repo, &st, "review-decision"));
+    }
 
     #[test]
     fn only_an_exact_approve_approves() {

@@ -2163,6 +2163,9 @@ run starts, so the owner hears it before any build work. It only reports: it ski
 - `adlc-next doctor --run-base-tests` runs the build test command once, on the tree at `HEAD`, in the working
   checkout (§7.1, "Base test run"). The command is `test.command` from `.adlc/config.json`, as `build` runs it when
   no scope applies. The time limit is the 1500 s step budget of `build`.
+- The run takes the machine-wide lock of heavy steps (§13). When another run holds it, doctor prints what it waits
+  for, then waits up to 30 minutes.
+- When `HEAD` moves while the command runs, doctor saves no record and says so.
 - The core saves the result in `<git dir>/adlc-next/base-tests.json`, schema `adlc.base-tests/1`. It holds the
   commit and tree, the command, the outcome (`passed`, `failed` or `stopped`), the exit code, the duration in seconds
   and the failed Cargo test targets. The targets are read as in "A test outside the change fails". `failed` is
@@ -3381,6 +3384,15 @@ After the person types `reopen`, the core:
 5. Logs a `feedback-round` event with `source` (`terminal`, `chat` or `remote`), the item ids, the queued steps and
    the statement commit. A remote round's event also has `decision`. A chat round's event also has `session`, the
    clicking chat, and `kind: reopen`.
+
+Steps 3 to 5 come after the signature. When one of them fails, the run is still finished, but the tip of its chain
+is the new `feedback-round` statement. At the next `next`, `done` or `status` for the run, the core completes the
+round:
+
+- It reads the round record from the statement's `feedback-round` evidence, under the run lock.
+- It keeps the steps that the failed reopen already queued, or queues them, and does steps 3 to 5.
+- The log event also has `recovered: true`, and `decision` when the round record holds `remote`.
+- When the round record cannot be read, the request refuses `evidence`, and the run stays finished.
 
 The round's `build` packet:
 
@@ -5402,14 +5414,16 @@ Paths follow these rules:
   `person-grant-required`, and nothing is written. The guard also refuses an agent command that runs it (§8).
 - `--scope` takes human gate names separated by commas, or `all` for every human gate except `policyChange`.
 - `--expires` takes hours or days, such as `8h` or `7d`. It is at most `30d`.
+- The grant file gets `issued`, the time of the command, and `expires`, that time plus the duration.
 - origin must name one GitHub repository. The grant is for that repository.
 - The person's git signer signs the grant, as for a plan approval (§9.3), unless `signing.mode` is `unsigned`.
 - The reply is JSON: the grant's id, commit, repository, scope and expiry, and the next step.
 - A grant without `--standing` is for one run at a time: `adlc-next start --grant <id> <request>` (§7.2).
 - A grant with `--standing` is a **standing grant**. It carries the personal `humanGates.level` (§12) as
   `personalLevel`. Each later `start` in this clone uses it, until it expires. A newer standing grant replaces it.
-- `doctor` prints `standing-grant: ok (<id> for <repository>, scope <gates>, <personal level>, until <time>)`. For an
-  expired or invalid standing grant, it prints a warning that says that runs ignore it, and how to make a new one.
+- `doctor` prints `standing-grant: ok (<id> for <repository>, scope <gates>, <personal level>, until <time>)`. For a
+  standing grant that is expired, not yet issued, longer than 30 days or invalid, it prints a warning. The warning
+  says that runs ignore the grant, and how to make a new one.
 
 #### Stop a run: `adlc-next stop`
 
@@ -6485,8 +6499,9 @@ all of these hold:
 - The clone has origin.
 
 It lists `refs/adlc/remote/<id>/*` and `refs/heads/adlc/remote/<id>/*` on origin, with one `ls-remote` that may take
-30 s. It fetches the refs that `remote.json` in the run folder does not name yet: at most 32 in one call, newest first
-by name. Each fetch also has 30 s. When origin does not answer in time or git fails, the request goes on as if no
+30 s. It fetches the refs that `remote.json` in the run folder does not name yet, by name and commit: at most 32 in one
+call, newest first by name. When both namespaces list one name with different commits, the core checks each, so a
+ref in one namespace never hides the other. Each fetch also has 30 s. When origin does not answer in time or git fails, the request goes on as if no
 decision were there, and the next call tries again.
 
 **The checks.** For each fetched ref, in that order, the core checks:
@@ -6536,8 +6551,8 @@ decision never makes the core read GitHub.
 **The action.** A decision that passes the checks acts once:
 
 - `approve` signs the plan approval as the terminal path does, under the run lock, with the same team review, clean
-  tree and answer checks. Under the lock, the core checks the `checks` and `signals` bindings again against the
-  statement that it signs. The statement carries `Adlc-Actor: person`, `Adlc-Approval-Source: remote` and the evidence
+  tree and answer checks. Under the lock, the core checks the `plan`, `checks` and `signals` bindings again against
+  the statement that it signs. A changed plan refuses `remote-plan`. The statement carries `Adlc-Actor: person`, `Adlc-Approval-Source: remote` and the evidence
   entry `remote-decision` (§9.3). The run log's `plan-approved` event has `source: remote` and `decision`. The agent
   then calls `done`, as after any approval.
 - `stop` needs an open run. It stops the run as a terminal stop does. The log request has `source: remote-signed`,
@@ -6579,8 +6594,11 @@ decision never makes the core read GitHub.
   failure keeps the outcome `applied`, because the new core is installed.
 
 **Records.** The core records each checked ref in `remote.json`, with its name, its decision id when the file was
-readable, and the outcome: `applied` or the refusal code. The log gets a `remote-decision` event with `name`,
-`decision`, `action`, `outcome` and `reason`. A ref that `remote.json` names is never checked again. A refused decision
+readable, and the outcome: `applied` or the refusal code. Only a missing `remote.json` is empty. When the file cannot
+be read or is not a valid record, the core checks no decision and does not rewrite the file, and `remoteDecisions`
+has one entry with the outcome `state-io`. The log gets a `remote-decision` event with `name`, `at`,
+`decision`, `action`, `outcome` and `reason`. `at` is the time of the checks. An approval or a reopen statement that
+the decision signs carries the same time. A ref that `remote.json` names, with its commit, is never checked again. An entry without a commit, from an older core, names every ref of its name. A refused decision
 does not count; the owner signs a new one. The exception is `remote-not-yet`: the core does not record it, so a later
 call checks the decision again, for example after a clock on the signing machine ran ahead.
 
@@ -6757,6 +6775,8 @@ names who approves each human gate: `rules`, `model` or `person`.
   packet over 64 KiB. The question then stays for a person, or the run stops under `onPersonNeeded: stop` (§12).
 - An escalation logs `policy-escalated` with `question`, `gates`, `approver: "model"` and `cause`. The log never copies
   the model's text. An escalation is final: the core does not ask the model approver about that question again.
+- A run log that exists but cannot be read counts as an escalation of every question. When the log cannot record an
+  escalation, the question stays for a person and the request refuses `state-io`.
 - Only `done` asks the model approver, within the 120-second owner-call deadline of eval mode (§7.5). A `done` that
   the run refuses with `waiting-for-owner` still asks it. Other requests leave the question open for the next `done`.
   The one exception is a `refreeze-tests` confirmation request, which asks it at once, within the same deadline.
@@ -9843,6 +9863,8 @@ prints the core's output unchanged. The core holds the mapping:
   `session_id` as its parent. A stop with `agent_id` sends nothing.
 - `tool-before` carries `harness: "claude-code"`. The core accepts `opencode` and `claude-code` there and refuses any
   other value. The field picks the message tools ("Message tools") and the tool names in denials.
+- When the hook input has a non-empty `scratchpad_dir` text, `tool-before` carries it as `scratchpad`. A
+  `scratchpad` that is not a text is a bad request. See "Agent notes".
 - The `post-tool-use` hook reads only `AskUserQuestion` calls. Every other tool passes in silence. See "Owner
   questions under Claude Code" below.
 - `SubagentStop` has no hook. The `stop` hook refuses any input whose `hook_event_name` is not `Stop`. It exits 1 with
@@ -10338,7 +10360,8 @@ guard reads its path-like values as write targets and judges them by the normal 
   "Broad steps: tools the guard cannot read").
 - An OpenCode read-only session call or catalog lookup ("Session discovery in planning steps") is the one exception.
   The guard proves that its `code` runs nothing else, in every step.
-- An unmapped tool writes nothing only when its arguments hold no path-like value and no command.
+- An unmapped tool writes nothing only when its arguments hold no path-like value and no command. A narrow step still
+  denies it when it is on none of the guard's lists (see "Unlisted tools in narrow steps").
 - Arguments nested more than 8 levels deep, or with more than 1,024 strings, deny the call.
 - Tools on the read list of the map stay reads. The eval-folder check applies to every tool.
 - A tool name must match a mapped name exactly, without regard to letter case. A tool that only starts or ends like
@@ -10379,17 +10402,40 @@ this rule.
 
 #### Agent notes
 
-The guard denies every write outside the repository. This includes the system temp folder and a harness's own
-scratch folder. An agent keeps notes, such as a friction log, in one of these places:
+The guard denies every write outside the repository. This includes the system temp folder and every scratch folder
+except the harness's scratchpad (below). An agent keeps notes, such as a friction log, in one of these places:
 
 - its reply in the chat;
 - a path that the open step may write;
+- the harness's scratchpad, when the harness names one. Every step may write it;
 - a folder that the owner lists under `harnessOwned` in `.adlc/config.json`. Every step may write it.
 
-The owner adds the folder to the committed `.gitignore` too, so notes stay out of the change. A `..` part or a link
-that leads out of the folder gets the normal rules for its real place. The denial of a write outside the repository
-names these places in its next action. The `tool-before.notes-*`
-[vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
+The owner adds a `harnessOwned` folder to the committed `.gitignore` too, so notes stay out of the change. A `..` part
+or a link that leads out of the folder gets the normal rules for its real place. The denial of a write outside the
+repository names these places in its next action.
+
+The scratchpad is a per-session folder outside the repository. Only the harness names it, in the `scratchpad` field
+of `tool-before`. No config file, tool argument or environment variable names it.
+
+The Claude Code adapter fills the field from the `scratchpad_dir` field of its hook input. The guard uses the folder
+only when all of these hold:
+
+- the path is absolute;
+- the folder exists as a real folder, not a link, and other users cannot write it;
+- the folder does not hold the repository, and the repository does not hold it;
+- the guard checks real places on disk. On Windows it does not, so there the guard never uses the folder.
+
+A write passes in the scratchpad only when it is a plain write, such as a file tool write, a redirect or `mkdir`. Its
+real place on disk must also be inside the folder. These writes keep the denial for a path outside the repository:
+
+- a path with a `..` part, or one that a link leads out of the folder. A path that leads into the repository gets the
+  repository's rules;
+- a broken link, or an existing file with more than one hard link;
+- a part named `.git` or ending in `.git`;
+- a link or hard link made in the folder, and a removal or move of a path in it;
+- any write during the test config repair, as for `harnessOwned`.
+
+The `tool-before.notes-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
 
 #### The signing check
 
@@ -11414,7 +11460,38 @@ and its queue of notifications. The guard knows these tools from an exact list f
   "Planning steps".
 - The signing scan of command-like arguments still applies.
 - Other harness tools are not on the list. Examples are Claude Code's `ListAgents`, `TaskList` and `CronCreate`.
+  Some of them are harness-state tools (see "Unlisted tools in narrow steps").
 - The `tool-before.*-harness-read-*` vectors pin these rules.
+
+#### Unlisted tools in narrow steps
+
+An unlisted tool is on none of the guard's lists: it is not mapped, not a message tool, not a harness read tool, not
+a harness-state tool and not an opaque tool. The guard cannot know every argument name such a tool reads. So a step
+with a narrow `mayWrite`, or with frozen files, denies an unlisted tool even when its arguments name no path and no
+command. Planning and review steps are narrow.
+
+- The reason names the tool and says that it is not on the guard's tool lists. The next action names the mapped read
+  tools and says to call done, or to ask the owner to add the tool to the lists.
+- A broad step without frozen files keeps the rule of "How `tool-before` reads a call": a call with no path and no
+  command is allowed.
+- An OpenCode read-only session call or catalog lookup ("Session discovery in planning steps") is not unlisted.
+
+A harness-state tool keeps only the harness's own state, such as its task list or plan mode, and writes no file. The
+guard knows these tools from an exact list for each harness, `HARNESS_STATE_TOOLS` in
+[tools.rs](../crates/adlc-paths/src/tools.rs).
+
+| Harness | Harness-state tools |
+|---|---|
+| `claude-code` | `TaskCreate`, `TaskGet`, `TaskList`, `TaskUpdate`, `TaskOutput`, `TaskStop`, `EnterPlanMode`, `ExitPlanMode`, `ToolSearch`, `ListAgents`, `ReadNotifications`, `PushNotification`, `ListMcpResourcesTool`, `ReadMcpResourceTool` |
+| `opencode` | None. Its built-in tools are mapped. |
+
+- A name matches only under its own harness, exactly, in the same letter case.
+- The list only lifts the denial above. The guard still reads the arguments as those of an unmapped tool, so their
+  paths and commands pass the normal rules.
+- Claude Code's `AskUserQuestion`, `TodoWrite`, `Skill`, `WebSearch` and `WebFetch` are mapped. Its message tools are
+  in "Message tools".
+- The `tool-before.unlisted-*` and `tool-before.harness-state-*` vectors in
+  [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
 
 #### Tools that run what the guard cannot read
 
@@ -11561,6 +11638,12 @@ The signing check accepts these limits. The limit vectors live in
   - The gate recomputes every policy decision against the trusted base (§10). That recomputation is the real
     boundary, not the signature. It allows no decision that the base's `humanGates` section and a valid grant do not
     allow.
+  - A grant or a remote decision holds for a limited time, and the gate checks that time against a statement time
+    that the run writes. The gate bounds that time (§10, "Statement times"), but it cannot prove it. A process that
+    can sign a whole chain can back-date it by up to 30 days before the pull request's creation time. On a pull
+    request that stays open, it can keep that back-dated time. So an expired grant or decision can count again
+    within those bounds. A person who withdraws a grant early must remove its key or its signer from the trusted
+    base, not wait for the expiry.
   - A launch grant needs a grant key (§12, "Run grants"). A grant key that the agent's user cannot read, or a key
     that needs a touch for each signature, closes most of the gap for `grant` gates. A grant key on the same account
     as the agent does not.
@@ -13224,6 +13307,11 @@ publication probe finds this before planning starts.
   `publication.branchMirror`.
 - When origin keeps the mirror probe ref, for example because a ruleset blocks its deletion, the run still uses the
   mirror. The notice names the kept ref.
+- The notice is short. It says what origin refused, the route the run uses, and the config key that turns the mirror
+  off. A kept probe branch adds one line: the branch is harmless, and the next probe reuses it. `mirror_notice` and
+  `kept_probe_line` in [publication.rs](../crates/adlc-core/src/publication.rs) hold the text, and
+  `start_names_a_kept_probe_branch_in_one_short_line_and_adds_no_second_one` in
+  [publication.rs](../crates/adlc-core/tests/publication.rs) pins it.
 - When the mirror probe does not finish in time, the run stays on `refs/adlc/*`.
 - A run that already published under `refs/adlc/*` never moves to the mirror. `start` refuses instead.
 - A run branch named `adlc` or under `adlc/` refuses with `publication-refused` when the run would use the mirror. The
@@ -13763,6 +13851,31 @@ the grant: ``Decided by the human gate policy (`model`, grant `<id>`): …``. A 
 `trust-root-change`, the comment adds: "This change touches a trust root. The base's `trustRoot` human gate and the
 run's grant let the policy decide after the plan."
 
+#### Statement times
+
+The run writes the `time` of each statement (§9.2). The gate relies on such a time in three checks: a run grant, a
+remote approval and a remote reopen. Each of them holds a signed time window against a statement's time. So the gate
+first bounds that time with facts that the run does not write. The gate relies on the time of a statement only when
+all of these hold:
+
+- Each statement of the chain has a `time` that is a real UTC time `YYYY-MM-DDTHH:MM:SSZ`.
+- The times do not go backwards along the chain. No statement is more than 5 minutes before the latest statement
+  before it.
+- No statement is more than 5 minutes after the gate's own clock.
+- The host reports the creation time of the pull request, and the statement is at most 30 days before it.
+
+Otherwise the check that relies on the time does not hold. Its finding names the reason. A chain with no run grant,
+no remote approval and no remote reopen relies on no statement time, so these bounds do not apply to it.
+
+- The 5 minutes allow for clocks that differ between machines.
+- The 30 days allow for a run that waits for a person before its pull request exists.
+- These bounds do not prove the time. The limit that remains is in §8, L12.
+- The [gate tests](../crates/adlc-gate/tests/gate.rs)
+  `a_back_dated_closing_statement_does_not_revive_an_expired_grant_contract`,
+  `a_grant_holds_only_with_statement_times_that_the_gate_can_place_contract`,
+  `a_remote_approval_holds_only_with_statement_times_that_the_gate_can_place_contract` and
+  `a_remote_reopen_holds_only_with_statement_times_that_the_gate_can_place_contract` cover these rules.
+
 #### Run grants at the gate
 
 The gate checks the `run-grant` of the closing statement (§9.2) against the trusted base. The grant holds only when
@@ -13776,7 +13889,11 @@ all of these hold:
   for a person's approval (§9.3). In unsigned mode, the gate checks no signature.
 - Its `repository` is the pull request's repository (`--repo` or `GITHUB_REPOSITORY`).
 - Its `request`, when present, is the digest of the ticket's request text.
+- The gate can rely on the time of the closing statement ("Statement times" above).
+- Its `issued`, when present, is not after the time of the closing statement.
 - It expires after the time of the closing statement.
+- A terminal grant lasts at most 30 days (§12, "Run grants"). The gate measures a terminal grant without `issued` from
+  the time of the closing statement.
 
 A `run-grant` that does not hold is a violation. It fails the check in `warn` and in `enforce`. The finding names the
 grant and the reason, and ends with "A person must decide in a new run." A decision that names a grant that does
@@ -13785,6 +13902,8 @@ the `paths` caps apply before the grant, so a grant never opens a gate that the 
 grant's `personalLevel` raises a gate to `grant` at most, within the same caps.
 
 The [gate tests](../crates/adlc-gate/tests/gate.rs) cover these rules.
+`a_terminal_grant_holds_only_within_30_days_and_from_its_issue_time_contract` covers the issue time and the length of a
+terminal grant.
 
 #### Remote approvals
 
@@ -13803,6 +13922,7 @@ against the trusted base. The gate checks each such approval:
 - Each gated signal (§7.1, "Act on a run from another machine") that the statement records is in the decision's
   `signals`. A decision without `signals` covers no gated signal, so an approval that records one with such a
   decision does not hold.
+- The gate can rely on the statement's `time` ("Statement times" above).
 - The statement's `time` is from `issued` until before `expires`.
 - No earlier plan approval of the chain used the same decision id.
 
@@ -13857,6 +13977,7 @@ against the trusted base. The gate checks each such round:
   that commit.
 - Its `round` is the round's number in the chain, and the round record's `round` is the same number.
 - Its `items` are exactly the ids of the round record's items.
+- The gate can rely on the statement's `time` ("Statement times" above).
 - The statement's `time` is from `issued` until before `expires`.
 - No earlier round of the chain used the same decision id.
 
@@ -15463,7 +15584,7 @@ pass the examples of the base and of the head.
 The report line reads `security catches a/b → c/d · planted bugs a/b → c/d · false flags a → c · new rule <id> caught
 n/m`. The `review-eval` workflow runs the eval on pull requests that change Markdown files or examples. It builds the
 core from the base, posts the report on the pull request and skips with a notice when the `AI_GATEWAY_API_KEY`
-repository secret is not set.
+secret of the `review-eval` environment is not set.
 
 #### Review eval in a run
 
@@ -15516,7 +15637,9 @@ The always-on common rule `run-data-reference` refuses changed text lines outsid
 `.adlc/changes`. This includes paths split at path separators on one line.
 
 - It excludes the lockfile, binary and generated types of the secret rules. It also excludes `.json`.
-- It allows the usual reasoned ignore.
+- It allows the usual reasoned ignore. Test files get no other exemption.
+- Its fix text names the route for a test fixture that only names the folder: an `adlc-lint-ignore` comment with a
+  reason. Reviewers see that reason in the packet. The fix text also says never to split the path to avoid the check.
 - It has the limits in §9.2.
 
 #### The `test-reads-source-file` rule
@@ -16104,7 +16227,7 @@ The grant file is strict JSON:
 
 ```json
 {"schema":"adlc.grant/1","repository":"acme/app","scope":["planApproval.sensitive-code"],
-  "expires":"2026-12-02T18:00:00Z","request":"sha256:…"}
+  "issued":"2026-12-02T10:00:00Z","expires":"2026-12-02T18:00:00Z","request":"sha256:…"}
 ```
 
 | Key | Value |
@@ -16112,10 +16235,13 @@ The grant file is strict JSON:
 | `schema` | `adlc.grant/1` |
 | `repository` | The `<owner>/<repo>` that the grant is for. It is compared without case. |
 | `scope` | A nonempty list of distinct human gate names. `policyChange` is not allowed. |
-| `expires` | A UTC time `YYYY-MM-DDTHH:MM:SSZ`. The grant holds before it. |
+| `issued` | Optional. A UTC time `YYYY-MM-DDTHH:MM:SSZ`: when the person signed the grant. The grant holds from it. |
+| `expires` | A UTC time `YYYY-MM-DDTHH:MM:SSZ`. The grant holds before it. It is after `issued`. |
 | `request` | Optional. `sha256:` and the SHA-256 of the request text. Without it, the grant covers every run until it expires. |
 
 - Unknown keys and invalid values make the grant file unusable. The file and its signature are each at most 16 KiB.
+- A time must be a real calendar time. Month 13, day 30 of February or hour 24 make the grant file unusable.
+- A grant file without `issued` stays valid. `adlc-next grant` always writes `issued`.
 - The signature is `<grant file>.sig`, made with `ssh-keygen -Y sign -n adlc-next-grant -f <grant key> <grant file>`.
 - The grant's id is `grant-` and the first 12 hex digits of the SHA-256 of the grant file.
 
@@ -16126,7 +16252,7 @@ A **launch grant** is a grant that the process that starts the core names:
 - An unusable grant file or a missing signature exits 2 before the core accepts a request.
 - `start` of a real run checks the grant against the run's base. The check fails when any of these fail:
   - the request digest, when the grant has one;
-  - the expiry, at the current time;
+  - the issue time, when the grant has one, and the expiry, at the current time;
   - the signature, by a key in the base's `humanGates.grantKeys` (the lists of both files);
   - the repository: origin must name one GitHub repository, and it must be the grant's.
 - A failed check refuses `start` with `grant`. The refusal names the reason. An eval run ignores the grant.
@@ -16144,9 +16270,12 @@ A **terminal grant** is a grant that a person signs with `adlc-next grant` in a 
   `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. `refs/adlc/grants/<id>` names it. The core pushes that
   ref to origin, so the host can verify the signature.
 - `start --grant <id>` binds it to the new run. The core checks that the commit holds the grant file, is a person's
-  and carries a signature header, unless the repository is unsigned. It checks the request, the expiry and the
-  repository as for a launch grant. A failed check refuses `start` with `grant`.
-- A terminal grant lasts at most 30 days.
+  and carries a signature header, unless the repository is unsigned. It checks the request, the issue time, the
+  expiry and the repository as for a launch grant. A failed check refuses `start` with `grant`.
+- A terminal grant lasts at most 30 days from `issued` to `expires`. `adlc-next grant` refuses a longer duration.
+  `start`, each later check of the run and the gate (§10) refuse a longer terminal grant too.
+- A terminal grant without `issued` is measured from the time of the check instead. So it holds only while it ends at
+  most 30 days later. A grant that `adlc-next grant` made within its 30 days limit always passes this check.
 - `--grant` together with `ADLC_NEXT_GRANT` refuses `start`.
 
 A **standing grant** is a terminal grant made with `--standing`. `refs/adlc/grants/standing` names the latest one in
@@ -16172,7 +16301,8 @@ run base's `.adlc/config.json` and its policy file can open it. The plan approva
 keys or to a CODEOWNERS file keeps every decision after the plan with a person (§7.2, "Decisions after the plan").
 
 The `grants.*` [vectors](../conformance/vectors/signals/grants.jsonl) pin which gate a grant opens, and when a grant
-binds: the expiry, the repository, the request, the listed keys and the personal level.
+binds: the issue time, the expiry, the length of a terminal grant, the repository, the request, the listed keys and
+the personal level.
 
 #### When a person is needed
 
@@ -16603,7 +16733,8 @@ config (§7.5). No repository strength or effort override applies to it.
 - Not built yet: a push copies the run state to `refs/adlc/runs/<ticket id>`.
 - A new session resumes a run with `/adlc-next` and no other text.
 - Heavy steps take a machine-wide lock. Heavy steps are the core checks of `test-first`, `base-proof`, `build` and
-  `mutation`: builds, test suites and mutation. The lock is a file in the system temporary folder.
+  `mutation`: builds, test suites and mutation. The base test run of `doctor --run-base-tests` (§6) takes the lock
+  too. The lock is a file in the system temporary folder.
   - The lock is per user. The file names carry the user id, so users of one host do not share a lock. The core opens
     the lock file and the holder note without following a link, creates them with mode 0600, and refuses a file that
     another user owns.

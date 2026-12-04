@@ -51,7 +51,7 @@ impl Engine {
         obj.insert("question".into(), json!(question));
         obj.insert("text".into(), json!(text));
         let result = self.answer(&mut st, repo, &obj);
-        let policy_settled = result.is_ok() && self.settle_policy(repo, &mut st, None);
+        let policy_settled = result.is_ok() && self.settle_policy(repo, &mut st, None)?;
         if st.open != original.open {
             st.counted_refusal = None;
         }

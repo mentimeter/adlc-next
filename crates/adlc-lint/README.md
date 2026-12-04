@@ -302,7 +302,8 @@ The [common rules](rules/common.json) read text. They do not parse workflows or 
 - Markdown and MDX are not checked for disable comments. So `<!-- eslint-disable -->` in Markdown is not reported.
 
 The `run-data-reference` rule checks changed lines outside `.adlc/`, and test files too. Text that only names the
-folder can use a reasoned ignore. Its exclusions and limits are in
+folder, such as a test fixture that builds a fake run folder, uses a reasoned ignore. Do not split the path to pass
+the check. Its exclusions and limits are in
 [The run-data-reference rule](../../docs/contract.md#the-run-data-reference-rule).
 
 The `test-reads-source-file` rule checks changed lines of test files. It reports a test that reads a source file,

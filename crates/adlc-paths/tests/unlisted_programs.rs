@@ -22,6 +22,7 @@ fn frozen(step: &str) -> StepContext {
         may_write: vec!["**".into()],
         frozen: vec!["tests/fee_test.rs".into()],
         harness_owned: vec![],
+        scratchpad: None,
     }
 }
 

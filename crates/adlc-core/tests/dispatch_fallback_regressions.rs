@@ -114,7 +114,13 @@ fn dispatch_timeout_does_not_poison_longer_discovery() {
         let started = Instant::now();
         let repeat = engine.handle(&json!({"session":"fixture", "op":"next"}));
         assert_eq!(repeat["dispatch"]["model"], "acme/first");
-        assert!(started.elapsed() < Duration::from_secs(1));
+        // The parent counts the catalogue requests: a repeat that asked again makes three. This
+        // bound only catches a repeat that waits on discovery again.
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
         let provider = adlc_models::GatewayProvider::from_env().unwrap();
         let models = provider
             .catalogue()
