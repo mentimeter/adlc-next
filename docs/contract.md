@@ -1447,7 +1447,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `static-checks` | Nothing | The language packs' static checks, adlc-lint and the checks of the active `storybook` pack (§11.2); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
-| `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs |
+| `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained, for at most 10 mutants | `behavior-change`, including `base-proof` runs |
 | `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
 | `certificate` | Nothing. The core's closing action, not an agent step | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
@@ -2410,6 +2410,8 @@ replaced lint check uses only the common rules, in process.
 - An error finding refuses the step. The freeze does not change.
 - A reasoned ignore is accepted and listed for review.
 - A deadline cut freezes nothing.
+- The common rule `test-reads-source-file` (§11.3) is part of this lint. So a new test cannot kill mutants by a check of
+  the source text, unless a reasoned ignore says why it reads the file.
 
 A deadline cut returns one of two results:
 
@@ -2638,6 +2640,37 @@ The core counts `unviable` separately, not as a fault that tests caught. Only un
 mutation step. The Rust [`type-error-is-unviable` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pins that
 distinction.
 
+#### Mutation: explained survivors
+
+An explanation is a `{mutant, reason}` entry in the run's `mutation.json`. It lets one surviving mutant pass without a
+test that kills it. The reason is not blank and has at most 2000 characters. The first valid reason for a mutant counts.
+
+- A run can explain at most 10 survivors. With more, the step is `not-ready` with the cause `mutants-survived`, and the
+  next action asks for tests.
+- A passing check records each explained survivor in the `explained` list of the statement's `mutation` evidence
+  record. So the reasons are on the evidence ref, and not only in run data.
+- Each entry has `mutant`, `path`, `line`, `original`, `replacement` and `reason`. The reason has no white space at
+  its ends.
+- The `tests` reviewer judges each reason (see "`tests` reviewer: `mutationExplanations`").
+
+The core shows the explained survivors of the last passing check to the owner:
+
+| Where | What it shows |
+| --- | --- |
+| `status` | `mutationExplanations`, the list of entries. Absent when the run has none. |
+| The `pull-request` instruction | Each entry, with an instruction to list them in a section of the description. |
+| The finished packet | `mutationExplanations`, and an instruction to list each entry for the owner. |
+
+The core scrubs each text field that it shows, like other packet text. An agent wrote the text. So in every place
+where the owner reads it, control, zero-width and bidirectional characters show as escapes, as in a terminal approval
+(§7.2). In an instruction, a line break in a field shows as a space. The checks are:
+
+- `only_survivors_with_a_valid_reason_are_recorded` and `more_explained_survivors_than_the_cap_are_refused` in
+  [`explained_tests.rs`](../crates/adlc-packs/src/mutation/explained_tests.rs),
+- `a_pass_on_explanations_records_each_explained_survivor` in [`steps.rs`](../crates/adlc-packs/tests/steps.rs),
+- `survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun` in
+  [`mutation_step.rs`](../crates/adlc-core/tests/mutation_step.rs).
+
 #### Mutation: restoring the source
 
 Before the core writes a mutant:
@@ -2857,6 +2890,39 @@ The manifest loader refuses unknown or malformed keys. The mutation code holds n
   [test module](#inline-test-modules). The rest of the file is mutated as usual.
 - **Generated files.** The core does not mutate a changed file that counts as generated under §5. `result.json` lists
   it under `skipped` with reason `generated`.
+- **Test files that code uses.** A path that `testFiles` match can hold code that other code imports. The core does not
+  mutate that file either, so no mutant checks its code. `result.json` lists it under `skipped` with reason `test file
+  that code uses` and with `usedBy`, the first code file that uses it, in path order.
+
+Mutation does not pass when code uses a changed test file. It finishes its other work and reports `not-run`, as in
+[changed code without mutants](#mutation-changed-code-without-mutants). This holds also when other files have mutants.
+
+- The reason names each such file with the code file that uses it, at most 20, then the count of the rest. It tells the
+  builder to move the code to a file outside the test paths, or to remove the import.
+- The summary starts with `Mutation not run: code uses a changed test file.`
+- The statement and the `not-run-mutation` question are those of "Mutation: changed code without mutants".
+
+The core finds a use with text rules, not with a compiler. A **code file** is a file that a pack's `files` match and
+that is no test file. The core searches the tracked and the untracked files of the checkout. A code file uses a changed
+test file when one of these holds:
+
+- A line of the code file holds `import`, `require`, `from`, `include` or `#[path`, and a quoted text on that line names
+  the test file. The text is a path from the folder of the code file or from the repository top. It names the file with
+  its extension, without it or with another one. A folder names its `index` or `mod` file.
+- On such a line, a quoted path that is not relative, such as a path alias, ends with the last folder and the name of
+  the test file.
+- For Rust, the code file declares the module of the test file with `mod <name>;`. The test file is in the folder where
+  that code file declares its modules.
+
+A line that is for tests only does not count. That is a line inside an [inline test module](#inline-test-modules), or a
+line with `#[cfg(test)]` among the attribute lines right before it. So `#[cfg(test)] mod tests;` is no use.
+
+When a rule cannot tell, it names the file. The owner then decides at the question.
+
+The pinning tests are `mutation_reports_not_run_when_code_uses_a_changed_test_file` and
+`mutation_passes_when_only_tests_use_a_changed_test_file` in
+[`mutation_used_tests.rs`](../crates/adlc-packs/tests/support/mutation_used_tests.rs). The unit tests of the rules are
+in [`test_imports.rs`](../crates/adlc-packs/src/test_imports.rs).
 
 #### Mutation: changed code without mutants
 
@@ -2874,8 +2940,8 @@ reports `not-run`:
   asks the owner `not-run-mutation`, with options `continue` and `stop`.
 - `continue` ends the step without a second statement. The gate reports mutation as not run until the owner waives it
   with `adlc-next approve --waive mutation`, or until the eval `notRun` policy writes its waiver (§7.5).
-- Test files, generated files and files that no grammar matches give no reason (see
-  [files that are not mutated](#mutation-files-that-are-not-mutated)).
+- Test files, generated files and files that no grammar matches give no reason (see [files that are not
+  mutated](#mutation-files-that-are-not-mutated)). A test file that code uses gives its own reason there.
 
 The pinning tests are:
 
@@ -2912,6 +2978,9 @@ The summary, `status` (`mutation`) and the passing statement's `mutation` eviden
 | `skipped` | The files skipped, by reason |
 | `ms` | Time spent in this step across calls, including a call that only reads a complete saved result |
 
+The evidence record also has `explained` when a survivor passed on an explanation (see "Mutation: explained
+survivors"). The summary and `status` (`mutation`) do not carry it.
+
 When no mutant is pending, `run` + `carriedOver` + `cached` = `selected`. A result saved by a different build is never
 reused or counted as `cached`: a new build starts a fresh run. `rechecked` and `new` count all mutants of the result, so
 they stay the same across resumes. Without usable hints, `new` = `selected`.
@@ -2938,6 +3007,11 @@ progress.
   that a test assertion caught it.
 - **Slow classification.** When tests fail and classification uses up the shared limit, the full-limit `timeout` counts
   as caught. It gets no viability decision and never counts as a compile failure.
+- **Test files that code uses.** The rules read text. They do not see a use that a tool makes without a path to the
+  file, such as a glob import or a path alias under another name. They do not see a use through a second file.
+- **Tests that read source text.** A test that reads a source file and checks its text kills every mutant of that file.
+  The `test-reads-source-file` lint rule (§11.3) refuses the read that it can see on one line. It does not see a path
+  that the test builds on another line.
 
 These tests pin the limits:
 
@@ -3038,6 +3112,9 @@ The core includes the `tests` reviewer, even when no signal chose it, when the i
 - a possible moved destination (see the `tests` reviewer, below).
 
 The choice and the `why` preview name `approved-test` as a reason.
+
+The core also includes the `tests` reviewer when the last passing `mutation` statement records an explained survivor
+(§6, "Mutation: explained survivors"). The choice and the `why` preview name `mutation-explanation` as a reason.
 
 Later rounds run the reviewers that raised confirmed findings, on the fix's diff. When a fix changes a listed test or a
 possible moved destination, the `tests` reviewer also runs on that fix. It runs even if it raised no confirmed findings.
@@ -3154,6 +3231,24 @@ The checks are `tests_reviewer_packet_lists_the_files_added_at_mutation`,
 `tests_reviewer_packet_omits_mutation_tests_without_a_mutation_pass` in
 [`harness.rs`](../crates/adlc-review/tests/harness.rs).
 
+#### `tests` reviewer: `mutationExplanations`
+
+The `tests` reviewer's packet lists in `mutationExplanations` the explained survivors that the last passing `mutation`
+statement records (§6, "Mutation: explained survivors"). The core reads them from the statement's `mutation` evidence
+record, and nothing else. So the packet hash rebuilds from evidence.
+
+- Each entry has `mutant`, `path`, `line`, `original`, `replacement` and `reason`. The list has at most 10 entries, in
+  the record's order.
+- The list keeps an entry only when the packet's diff holds its `path` and `line`. So a finding can cite each entry.
+- The core scrubs each text field like other packet text. It leaves out an entry whose path the scrubber would change.
+- The reviewer reports a reason that does not show that no test can kill the mutant, or that hides untested behavior.
+  The finding cites the entry's `path` and `line`.
+- The field is absent when no entry stays, or when the core cannot read the run's statements or the record.
+
+The checks are `tests_reviewer_runs_on_explained_survivors_and_gets_each_reason` and
+`a_mutation_pass_without_explanations_adds_no_reviewer_and_no_field` in
+[`harness.rs`](../crates/adlc-review/tests/harness.rs).
+
 #### `tests` reviewer: `flakyTests`
 
 The `tests` reviewer's packet lists in `flakyTests` each flaky pass that a passing `build` or `static-checks`
@@ -3170,10 +3265,10 @@ The check is `tests_reviewer_packet_names_a_flaky_pass_at_build` in
 
 #### `tests` reviewer: evidence and packet hashes
 
-When `testNeighbors`, `changedTests` or `flakyTests` is present, the round records a second `review-packet` evidence
-entry for the `tests` reviewer's packet. That entry is marked `"reviewer": "tests"`. Other reviewers' packets and their
-recorded packet hash never carry `testNeighbors`, `changedTests`, `testMoveCandidates`, `mutationTests` or
-`flakyTests`.
+When `testNeighbors`, `changedTests`, `flakyTests` or `mutationExplanations` is present, the round records a second
+`review-packet` evidence entry for the `tests` reviewer's packet. That entry is marked `"reviewer": "tests"`. Other
+reviewers' packets and their recorded packet hash never carry `testNeighbors`, `changedTests`, `testMoveCandidates`,
+`mutationTests`, `mutationExplanations` or `flakyTests`.
 
 #### `tests` reviewer: `## Outside states`
 
@@ -8199,7 +8294,7 @@ The dispatch is outstanding at a turn end of the holder when all of these hold:
 - less than 30 minutes passed since the dispatch call (`WAIT_LIMIT_MS` in
   [`dispatch_wait.rs`](../crates/adlc-core/src/dispatch_wait.rs));
 - the step's output file is not there yet, when the step names one (see the table below);
-- no other session reported a turn end since the dispatch call;
+- no session that the holder started reported a turn end since the dispatch call (see below);
 - no planner or builder dispatch record exists. While one exists, the rules for a running planner or builder apply.
 
 How each step with a dispatch sees the return:
@@ -8211,7 +8306,7 @@ How each step with a dispatch sees the return:
 | `test-first`, `build`, `mutation` | None: the 30-minute limit only |
 | `review`, `second-opinion` | None: the 30-minute limit only |
 
-For every step, another session's turn end and a change of open step also end the wait.
+For every step, a turn end of a session that the holder started and a change of open step also end the wait.
 
 `output_for` in [`dispatch_wait.rs`](../crates/adlc-core/src/dispatch_wait.rs) holds the output checks.
 
@@ -8225,8 +8320,14 @@ While the dispatch is outstanding, a turn end of the holder adds no try and spen
 - The reply carries `wakeAfterMs`: the time left until the 30-minute limit, plus one second. A scheduled wake before
   the limit stays silent and sets the timer again.
 
-The dispatch returns when its output file appears, or when another session reports a turn end. The holder's next turn
-end then clears the record and starts a new reminder count for the step.
+The dispatch returns when its output file appears, or when a session that the holder started reports a turn end. The
+holder's next turn end then clears the record and starts a new reminder count for the step.
+
+- A session counts as started by the holder when the holder is on its parent chain. The chain is the parents that
+  `tool-before` and `usage` recorded, or the `parentSession` that the `turn-ended` request names and that parent's
+  recorded chain.
+- A turn end of any other session in the repository is not the return. That covers a session without a known parent.
+  The wait then goes on until the output file appears or the 30-minute limit passes.
 
 A subagent that never returns still reaches the owner:
 
@@ -9538,6 +9639,9 @@ lists an idle event but never emits it.
   again. Otherwise the core logs and drops the stale nudge. An incomplete or invalid log refuses recovery and asks the
   owner to restore the log.
 - An older adapter may omit `turnId`. Each such report is a distinct turn.
+- A `turn-ended` may carry `parentSession`: the session that started this one, as for `tool-before`. The core reads
+  it only to find whether the holder of a dispatch started the session (§7.2, "Rules for `done`: a dispatched subagent
+  of any role"). OpenCode does not send it: its `tool-before` calls and its dispatch `usage` report record the parent.
 - When an identified child completion clears a dispatch, or arrives before its child is bound, the core keeps the
   identity in the dispatch history across later offers. A repeat does not clear a later dispatch or block its child binding.
 - A reply with `wakeAfterMs` for an identified turn also carries `wakeId` and `wakeGeneration`. Each plugin may set
@@ -10540,6 +10644,20 @@ guard reads its path-like values as write targets and judges them by the normal 
 The harness's own language-server tools only read: `lsp`, `lsp_hover` and `lsp_diagnostics` (`LSP_TOOLS` in
 [tools.rs](../crates/adlc-paths/src/tools.rs)). Claude Code's `LSP` tool is `lsp`. Any other tool whose name starts
 with `lsp`, such as a tool of an MCP server, is an unmapped tool. The `tool-before.lsp-*` vectors pin this rule.
+
+#### Long write lists
+
+A denial names the step's write limit. When `mayWrite` has more than 8 entries (`LISTED_WRITES` in
+[decide.rs](../crates/adlc-paths/src/decide.rs)), the denial does not repeat the list:
+
+- It names the refused path and the closest entry. That is the entry that shares the most leading folders with the
+  path. A glob wins a tie, then a shorter entry.
+- A glob shows as itself. A plain path shows as its folder, such as "files in `src/`".
+- It points to the step packet's write lists for the full list: `mayWrite`, and at `test-first` also
+  `mayWriteTestModules`. A denial that names no path only points to the packet.
+
+The `tool-before.test-first-long-write-list-*` vectors and
+[long_write_list.rs](../crates/adlc-paths/tests/long_write_list.rs) pin this rule.
 
 #### Arithmetic in expansions
 
@@ -12324,6 +12442,35 @@ This rule accepts these limits:
 - The list of wrappers and builtins is not complete.
 
 The `tool-before.unlisted-*` vectors in
+[tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
+
+#### Start-up variables in steps that are not broad
+
+A **start-up variable** changes the code that a program loads when it starts. A runner, such as `cargo` or `npm`, can
+then run other code without a change to a guarded file. So a step that is not broad denies a shell line that sets
+one, also in front of a known runner or a plain call.
+
+| Family | Variables |
+|---|---|
+| Dynamic loader | Every name that starts with `LD_` or `DYLD_`, and `GCONV_PATH`. |
+| Program search path | `PATH`. |
+| Shell start-up | `BASH_ENV`, `ENV`, `ZDOTDIR`, `SHELLOPTS`, `BASHOPTS`, `PROMPT_COMMAND`, `PS4`, and every name that starts with `BASH_FUNC_`. |
+| Interpreter and runner options | `NODE_OPTIONS`, `NODE_PATH`, `NPM_CONFIG_NODE_OPTIONS`, `NPM_CONFIG_SCRIPT_SHELL`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `PYTHONUSERBASE`, `PERLLIB`, every name that starts with `PERL5`, `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`. |
+
+- The names match without regard to letter case.
+- A line sets a variable when a `NAME=value` or `NAME+=value` word sets it: in front of a command, as a command of its
+  own, or after `env`. A builtin that sets or exports a variable by its name, such as `export`, `declare`, `read` or
+  `printf -v`, counts when it names one.
+- The check reads every command of the line, whatever its program.
+- A line that the reader cannot read, or one with a command substitution, is read as text. Any `NAME=` or `NAME+=` of
+  the table counts.
+- The check runs after the other rules, so an earlier denial keeps its reason.
+- A command from the repository's test configuration, as "Listed commands in review steps" matches it, skips this
+  check.
+- The denial names the variable and its family. The next action asks the agent to run the command without it, or to
+  ask the person to add the command to the repository's test configuration.
+
+A broad step keeps its rules. The `tool-before.start-up-*` vectors in
 [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
 
 #### Listed commands in review steps
@@ -14776,9 +14923,10 @@ The shipped Rust and TypeScript packs name no format, so they set `test.results`
 - A TypeScript test command can write JUnit XML, but each repository chooses its runner and reporter. A shipped format
   would refuse every repository whose command does not write that file.
 
-With no format, `build` proves the frozen tests only from the test command's exit code. A filter or a skip in the
-command can then leave a frozen test out without a refusal. The `test-first` focus and skip markers still catch
-markers that a change adds to an existing test file.
+With no format, `build` proves the frozen tests from the test command's exit code and from the checks of [frozen tests
+without a results file](#frozen-tests-without-a-results-file). Beyond those checks, a filter or a skip in the command
+can leave a frozen test out without a refusal. The `test-first` focus and skip markers still catch markers that a change
+adds to an existing test file.
 
 A repository opts in, per pack, with `test.results` in `.adlc/config.json`:
 
@@ -14794,7 +14942,7 @@ A repository opts in, per pack, with `test.results` in `.adlc/config.json`:
   another value, or a value that is not an object, and names the key.
 - The test command writes results in that format to the file that `ADLC_NEXT_TEST_RESULTS` names. Build fails closed. When the
   file is missing or empty, no case names a frozen test, so `build` refuses.
-- Without the setting, the default stays exit codes only.
+- Without the setting, the default stays the exit code and the checks of "Frozen tests without a results file".
 
 The core reads TAP (version 13 or 14) like this:
 
@@ -14834,6 +14982,112 @@ Libtest JSON applies only when the repository can run it:
 A TypeScript command can use the vitest or jest JUnit reporter with that file as its output. A Rust command can run
 `cargo nextest run` and copy its JUnit output to that file. Nextest names the test binary, not the file. So the command
 adds a `file` attribute to each `testsuite`, with the path of the test file from the repository top.
+
+#### Frozen tests without a results file
+
+A pack without a result format proves the frozen tests from the exit code of the test command. The code change of
+`build` can then stop a frozen test from running, and the command still passes. So `build` also checks two facts that it
+can read. Each check only refuses. It never makes a step pass.
+
+**The script behind the test command.** A test command can run a package script, such as `npm test`. That script must
+stay as it is at the run base. The rule is the rule of a static check's script ([package scripts](#package-scripts)):
+the text is identical at the run's base and in the working tree. The same code reads the script.
+
+- The core names the script of these forms: `<manager> test`, `<manager> run <name>` and, for pnpm and yarn, `<manager>
+  <name>`. The manager is npm, pnpm, yarn or bun. `bun test` is Bun's own test runner, so it names no script.
+- The script is in the root `package.json`. The options `--dir`, `-C`, `--prefix` and `--cwd` name another package
+  folder inside the repository.
+- `build` refuses before it runs a command when that `package.json` is a file at the run base and the text of the script
+  differs in the working tree. A removed script differs too.
+- A script that the run base does not hold has no earlier text, so the change can add it. One case still refuses. The
+  form `<manager> <name>` runs a program when no script has that name, so a new script of that name refuses.
+- The refusal names the command, the script and the file. The next action is to restore the script. When the script must
+  change, the owner changes it on the base branch and starts a new run.
+- The core checks each selected command: `test.command` and the commands of `test.scopes`.
+- The core names no script when another option stands before the script name, when an option selects other packages,
+  such as `--filter` or `--workspaces`, or when the command runs a program directly. Such a command keeps the exit code
+  only.
+
+**Result lines of `cargo test`.** libtest prints one line for each test, such as `test api::get ... ok`. After the test
+commands pass, the core reads these lines from the full log of each command.
+
+A frozen test file needs result lines when all of these hold:
+
+- The file is `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`, and `<crate>/Cargo.toml` names a package. A
+  deleted frozen test needs none.
+- At the run base, that `Cargo.toml` has no `[[test]]` table and no `autotests` key, so Cargo finds the file by its
+  name. A manifest that the run base does not hold counts as such. In another crate, the core cannot tell under which
+  name a test runs.
+- A selected command covers the file. `test.command` covers every file. A scope command covers the files that its
+  `paths` match.
+- That command is `cargo test` with only package, feature, profile, job and network options. It has no target, test name
+  filter or `--` argument, and no `-q` or `--quiet`.
+- The command selects the package: with `-p` or `--package`, with `--workspace` or `--all`, or as the root package.
+- The crate is the root package, or a sure member of the root workspace. A member has no `[workspace]` table of its own.
+  The root `Cargo.toml` names its folder in `workspace.members` and not in `workspace.exclude`.
+- `ADLC_NEXT_CARGO_TEST_WRAPPER` is not set. The output of a wrapper can have any form.
+- The log of that command holds at least one result line. Quiet output from the Cargo config or the environment holds
+  none.
+
+The core names the tests of the file with the pack's own grammar:
+
+- A test is a function with `#[test]`, or with an attribute whose path ends in `::test`, such as `#[tokio::test]`.
+- Its name is the libtest name: the names of its inline modules and its own name, joined with `::`.
+- A function with `#[ignore]`, `#[cfg(…)]`, `#[cfg_attr(…)]` or another macro attribute has no name. The frozen file
+  itself lets the test be left out, or the core cannot know the libtest name. Lint attributes, doc comments and
+  `#[should_panic]` keep the name.
+- A test in a module with a `cfg` attribute other than `#[cfg(test)]` has no name. Neither has a test in a file with an
+  inner `cfg` attribute, or in a file that does not parse.
+
+`build` refuses `not-ready`, and the refusal counts as a try, in two cases:
+
+- A named test has no line that starts with `test <name> ... `, and each log of the covering commands is whole. A log at
+  its 1 MiB limit is cut, so a missing line then does not refuse.
+- The line of a named test says `ignored`.
+
+More rules:
+
+- The command passed, so a test with a line ran and did not fail. The core reads only `ignored` after the ` ... `,
+  because other output can follow it on the same line.
+- A line in one log of a covering command is enough. After a flaky pass of a command that stops at its first failed
+  target (§6, "`build`: a failed test command"), the log of the whole command's run, `<id>-full.log`, counts too.
+- The refusal names the file, the command and the test. The next action names the settings to look at: the test target
+  settings in `Cargo.toml` (`[[test]]`, `autotests`, `test`, `harness`, `required-features`), the Cargo config and the
+  features.
+
+So `build` refuses a change that turns a frozen integration test target off, that takes it out of the build, or that
+makes libtest ignore its tests.
+
+**What the core cannot prove.** These checks do not prove that every frozen test ran. Without a results file, the core
+cannot prove these:
+
+- **The script.** The core compares the text of one script. It does not read the scripts, programs and files that the
+  script runs, or the package manager settings. A script that the run base does not hold can be any script.
+- **The manifest.** Only Rust integration test files need result lines. A unit test file, an inline test module and a
+  module file under `tests/<name>/` need none. So the core does not see a removed `mod` line that names such a frozen
+  file, a `cfg` attribute on that line or a `[lib]` table with `test = false`.
+- **The runner config.** The core does not read a runner config, such as a vitest or jest config file or the `jest` and
+  `vitest` keys of `package.json`. An `exclude` there can leave a frozen test out.
+- **The output.** The result lines come from the command's own output, and a program that the command runs can print
+  them. A test with the same libtest name in another target counts as the frozen test.
+- **Other commands.** A command that is not a plain `cargo test`, such as `cargo nextest run`, keeps the exit code only.
+  So does a command with quiet output, a cut log or a wrapper.
+
+Review sees the script, the manifest and the runner config in the run's diff. A repository that needs proof names a
+result format ([per-test results at `build`](#per-test-results-at-build)).
+
+The pinning tests are `build_refuses_a_changed_script_behind_the_test_command`,
+`build_allows_a_test_script_that_the_run_base_does_not_hold`,
+`build_refuses_a_new_script_that_replaces_the_program_of_the_test_command`,
+`build_refuses_a_frozen_cargo_test_without_a_result_line`,
+`build_refuses_a_frozen_cargo_test_that_the_output_reports_as_ignored`,
+`build_refuses_when_the_change_turns_the_frozen_test_target_off`,
+`build_needs_no_result_line_for_a_test_that_the_frozen_file_ignores_or_gates`,
+`build_needs_no_result_line_when_the_base_manifest_sets_its_test_targets`,
+`build_keeps_the_exit_code_when_it_cannot_read_result_lines` and
+`a_flaky_pass_reads_the_result_lines_of_the_whole_command_run` in
+[`test_proof_step.rs`](../crates/adlc-packs/tests/support/test_proof_step.rs). The unit tests are in
+[`test_proof.rs`](../crates/adlc-packs/src/test_proof.rs).
 
 #### Inline test modules
 
@@ -15986,6 +16240,30 @@ The always-on common rule `run-data-reference` refuses changed text lines outsid
 - Its fix text names the route for a test fixture that only names the folder: an `adlc-lint-ignore` comment with a
   reason. Reviewers see that reason in the packet. The fix text also says never to split the path to avoid the check.
 - It has the limits in §9.2.
+
+#### The `test-reads-source-file` rule
+
+A test that reads a source file and checks its text does not check what the code does. It also fails for every mutant of
+that file, because each mutant changes the text. The always-on common rule `test-reads-source-file` refuses a changed
+line of a test file that reads a source file.
+
+- A source file name ends in `.rs`, `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` or `.cjs`.
+- The rule reports `include!`, `include_str!` and `include_bytes!` with a quoted source file name.
+- It reports a file read call whose first argument is a quoted source file name. The calls are `read_to_string`,
+  `fs::read`, `File::open`, `readFileSync`, `readFile`, `createReadStream`, `readTextFile`, `readTextFileSync` and
+  `Bun.file`.
+- It reports such a call when its line starts the path at the package. That is `CARGO_MANIFEST_DIR`, `__dirname`,
+  `__filename`, `import.meta` or `process.cwd()` before the quoted name, or `new URL(` as the first argument.
+- A path with a folder named `fixture`, `fixtures`, `__fixtures__`, `testdata`, `test-data`, `test_data`, `snapshot`,
+  `snapshots`, `__snapshots__` or `golden` is test data. The rule does not report it.
+- The rule does not report a read below a folder that a variable names, such as a scratch folder that the test made:
+  `read_to_string(dir.join("src/lib.rs"))`.
+- It checks test files only, and it allows the usual reasoned ignore. Reviewers see the reason in the packet.
+- Its fix text says to call the code and to check its result. It also says never to build the path in parts to avoid the
+  check.
+- The rule reads one line. It does not see a path that the test builds on another line.
+
+The [common vectors](../conformance/vectors/lint/common.jsonl) pin the rule.
 
 #### Secret file names
 

@@ -22,6 +22,8 @@ pub enum Reason {
     Listed,
     #[serde(rename = "approved-test")]
     ApprovedTest,
+    #[serde(rename = "mutation-explanation")]
+    MutationExplanation,
     Path {
         rule: String,
         source: String,
@@ -188,6 +190,23 @@ pub fn include_approved_tests(
         choices.sort_by(|a, b| a.reviewer.cmp(&b.reviewer));
     }
     Ok(())
+}
+
+/// Add the tests reviewer when the last passing mutation accepted a survivor on a written
+/// reason. The reviewer judges each reason.
+pub fn include_mutation_explanations(top: &Path, run: &str, choices: &mut Vec<Choice>) {
+    if crate::packet::mutation_explanations(top, run).is_empty() {
+        return;
+    }
+    if let Some(choice) = choices.iter_mut().find(|choice| choice.reviewer == "tests") {
+        choice.reasons.push(Reason::MutationExplanation);
+    } else {
+        choices.push(Choice {
+            reviewer: "tests".into(),
+            reasons: vec![Reason::MutationExplanation],
+        });
+        choices.sort_by(|a, b| a.reviewer.cmp(&b.reviewer));
+    }
 }
 
 pub fn reply(v: &Value) -> Value {

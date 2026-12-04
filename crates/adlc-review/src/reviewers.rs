@@ -39,6 +39,7 @@ pub(crate) struct TestsData {
     pub changed_tests: bool,
     pub move_candidates: bool,
     pub mutation_tests: bool,
+    pub mutation_explanations: bool,
     pub flaky_tests: bool,
     /// `visualChanges`, which every reviewer's packet carries.
     pub visual_changes: bool,
@@ -49,6 +50,7 @@ impl TestsData {
         changed_tests: true,
         move_candidates: true,
         mutation_tests: true,
+        mutation_explanations: true,
         flaky_tests: true,
         visual_changes: true,
     };
@@ -70,6 +72,10 @@ pub(crate) fn instructions_for(spec: &ReviewerSpec, data: TestsData, lint_ignore
             })
             .filter(|line| {
                 data.mutation_tests || !line.starts_with("- Each file in `mutationTests` ")
+            })
+            .filter(|line| {
+                data.mutation_explanations
+                    || !line.starts_with("- Each entry in `mutationExplanations` ")
             })
             .filter(|line| data.flaky_tests || !line.starts_with("- Each entry in `flakyTests` "))
             .collect()
