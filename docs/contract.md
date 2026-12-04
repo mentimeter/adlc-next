@@ -15288,6 +15288,9 @@ as "A cut log" says.
 Review sees the script, the manifest and the runner config in the run's diff. A repository that needs proof names a
 result format ([per-test results at `build`](#per-test-results-at-build)).
 
+A change to a script, a manifest, a runner config or such a `mod` line raises `test-setup-change` (§5), which adds the
+`tests` reviewer.
+
 The pinning tests are `build_refuses_a_changed_script_behind_the_test_command`,
 `build_allows_a_test_script_that_the_run_base_does_not_hold`,
 `build_refuses_a_new_script_that_replaces_the_program_of_the_test_command`,
