@@ -18,6 +18,7 @@
 //! that has a `w` or `e` command is Unknown, because it can write a file or run
 //! a command. Runner words and working folders are kept for visible path checks.
 
+use crate::quote::shell_quote;
 use crate::tools::Target;
 
 /// What a command line writes.
@@ -3232,7 +3233,7 @@ fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
                             .get(options.used..)
                             .unwrap_or_default()
                             .iter()
-                            .map(|word| format!("'{}'", word.text.replace('\'', "'\\''")))
+                            .map(|word| shell_quote(&word.text))
                             .collect::<Vec<_>>()
                             .join(" ");
                         reserved(
@@ -5742,10 +5743,6 @@ pub(crate) fn simple_command_after(command: &str, prefix_words: usize) -> Option
     Some(words.join(" "))
 }
 
-fn shell_quote(word: &str) -> String {
-    format!("'{}'", word.replace('\'', "'\\''"))
-}
-
 /// True when a shell line invokes Cargo directly or through a command wrapper.
 pub(crate) fn has_cargo_command(command: &str) -> bool {
     if command.contains(['\0', '\r']) {
@@ -7233,7 +7230,7 @@ fn visible_git_c_writer(command: &str) -> bool {
                     .get(options.used..)
                     .unwrap_or_default()
                     .iter()
-                    .map(|word| format!("'{}'", word.text.replace('\'', "'\\''")))
+                    .map(|word| shell_quote(&word.text))
                     .collect::<Vec<_>>()
                     .join(" ");
                 if options.code.iter().any(|word| {
