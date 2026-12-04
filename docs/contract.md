@@ -6002,9 +6002,10 @@ unknown. The dashboard then works as without a server.
 - It uses `curl` with HTTP basic auth and the user `opencode`. The password goes to curl on stdin, only to that
   loopback address. The dashboard never prints it, never starts a server and never reads the OpenCode database.
 - The first `GET /api/info` carries no password. After a 200 reply, later requests carry it. After a 401 reply, the
-  dashboard asks again with the password. On Linux it does so only when the registered `pid` holds a listening
-  socket on that port, as `/proc/<pid>/fd` and `/proc/<pid>/net/tcp` or `tcp6` show. Where the system cannot tell,
-  it asks again.
+  dashboard asks again with the password.
+- On Linux, the dashboard sends the password after either reply only when the registered `pid` holds a listening
+  socket on that port, as `/proc/<pid>/fd` and `/proc/<pid>/net/tcp` or `tcp6` show. Otherwise there is no server.
+  Where the system cannot tell, it sends the password.
 - `GET /api/info` must answer 200 with a string `version` and the registered `pid`. Otherwise there is no server.
 - For each distinct `session.open`, it sends `GET /api/session/<id>`. The id must have only ASCII letters, digits,
   `_` and `-`, must not start with `-`, and must be at most 512 bytes.
@@ -17444,8 +17445,8 @@ Eval mode is not a setting. An `eval` key in personal settings or repository con
 
 #### Dashboard repository list
 
-The dashboard repository list stores `{"repos":["<canonical git common dir>"]}`. The core finds it at the first path
-that applies:
+The dashboard repository list stores `{"repos":["<canonical git common dir>"]}`. A valid list is a JSON object with
+only the `repos` key. The core finds it at the first path that applies:
 
 | Case | Path |
 |---|---|

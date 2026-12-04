@@ -980,6 +980,39 @@ fn registration_preserves_a_broken_list_and_starts_fresh() {
 }
 
 #[test]
+fn a_file_with_other_keys_is_not_a_repo_list() {
+    let (path, common, _) = fixture("dashboard-list-other-keys");
+    let text = json!({"repos":[], "other":{"keep":true}}).to_string();
+    // A named path keeps the file and every key in it.
+    let named = path.join("named.json");
+    std::fs::write(&named, &text).unwrap();
+    assert_eq!(
+        repos::read(&named).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    let error = repos::add_named(&named, &common).unwrap_err();
+    assert!(error.to_string().contains("ADLC_NEXT_REPOS"), "{error}");
+    assert_eq!(std::fs::read_to_string(&named).unwrap(), text);
+    // The personal list is archived whole, then replaced.
+    let personal = path.join("repos.json");
+    std::fs::write(&personal, &text).unwrap();
+    repos::add_at(&personal, &common).unwrap();
+    assert_eq!(repos::read(&personal).unwrap(), vec![common]);
+    let archived: Vec<_> = std::fs::read_dir(&path)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("repos.json.bad-")
+        })
+        .map(|entry| std::fs::read_to_string(entry.path()).unwrap())
+        .collect();
+    assert_eq!(archived, [text]);
+}
+
+#[test]
 fn named_repo_list_never_archives_or_replaces_another_file() {
     let (path, common, _) = fixture("dashboard-named-list");
     // A file that is not a list keeps its bytes and its name; nothing is archived.
@@ -1523,6 +1556,43 @@ mod opencode_data {
         let heads = heads.lock().unwrap();
         assert_eq!(heads.len(), 1, "{heads:?}");
         assert!(!heads[0].to_lowercase().contains("authorization"));
+    }
+
+    #[test]
+    fn an_open_server_gets_the_password_only_from_its_own_process() {
+        let dir = support::scratch_repo("dashboard-opencode-open-owner");
+        let ids = vec!["s1".to_owned()];
+        // Another live process that does not hold the port. The fake copies its pid into the
+        // info reply, as any program on a reused port can.
+        let mut other = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let other_pid = u64::from(other.id());
+        let (port, heads) = fake(move |path| {
+            Some(match path {
+                "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":other_pid})),
+                "/api/session/s1" => reply("200 OK", &json!({"data":{"cost":3.5}})),
+                _ => reply("404 Not Found", &json!({"_tag":"SessionNotFoundError"})),
+            })
+        });
+        if opencode::owns_listener(pid(), port).is_none() {
+            let _ = other.kill();
+            let _ = other.wait();
+            return;
+        }
+        let file = register(&dir, port, other_pid, Some(&secret()));
+        let loaded = opencode::load_at(&file, &ids);
+        let _ = other.kill();
+        let _ = other.wait();
+        assert_eq!(loaded, None);
+        let heads = heads.lock().unwrap();
+        assert_eq!(heads.len(), 1, "{heads:?}");
+        assert!(
+            heads
+                .iter()
+                .all(|h| !h.to_lowercase().contains("authorization"))
+        );
     }
 
     #[test]
