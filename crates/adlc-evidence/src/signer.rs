@@ -115,6 +115,26 @@ pub fn delegated_outcome(
     }
 }
 
+/// Chooses the delegation that judges a statement, from the holding delegations whose key
+/// verifies its signature. A run can hold more than one delegation of the same key: a
+/// newer remote plan approval delegates it again. Returns the first one that
+/// [`judge_delegated`] accepts. When none does, returns the first one, so that its refusal
+/// names the reason. Returns `None` only when `verifying` is empty.
+pub fn judging_delegation<'a>(
+    verifying: &[&'a Delegation],
+    step: &str,
+    actor: &str,
+    source: Option<ApprovalSource>,
+    time: &str,
+    now: &str,
+) -> Option<&'a Delegation> {
+    verifying
+        .iter()
+        .find(|d| judge_delegated(d, step, actor, source, time, now).is_ok())
+        .or_else(|| verifying.first())
+        .copied()
+}
+
 /// A private folder that is removed on drop.
 struct Scratch(std::path::PathBuf);
 
@@ -435,6 +455,57 @@ mod tests {
                 Err("delegated-signer-expired")
             );
         }
+    }
+
+    #[test]
+    fn a_newer_delegation_of_the_same_key_judges_after_the_older_one_expires() {
+        let old = Delegation {
+            id: "remote-000000000001".into(),
+            expires: "2026-12-04T00:00:00Z".into(),
+            ..delegation()
+        };
+        let new = Delegation {
+            id: "remote-000000000002".into(),
+            ..delegation()
+        };
+        let at = "2026-12-02T10:00:00Z";
+        let pick = |verifying: &[&Delegation], now: &str| {
+            judging_delegation(verifying, "build", "run", None, at, now).map(|d| d.id.clone())
+        };
+        // Before both expiries, the first one judges.
+        assert_eq!(pick(&[&old, &new], NOW), Some(old.id.clone()));
+        // From the older expiry on, the newer one still holds, in either order.
+        let later = "2026-12-05T00:00:00Z";
+        assert_eq!(pick(&[&old, &new], later), Some(new.id.clone()));
+        assert_eq!(pick(&[&new, &old], later), Some(new.id.clone()));
+        // When none holds, the first one judges, so the statement stays evidence only.
+        let expired = "2026-12-08T10:00:00Z";
+        assert_eq!(pick(&[&old, &new], expired), Some(old.id.clone()));
+        let (outcome, by) = delegated_outcome(
+            crate::Outcome::EvidenceOnly {
+                reason: "identity-not-allowed".into(),
+            },
+            judging_delegation(&[&old, &new], "build", "run", None, at, expired),
+            "build",
+            "run",
+            None,
+            at,
+            expired,
+        );
+        assert_eq!(
+            outcome,
+            crate::Outcome::EvidenceOnly {
+                reason: "delegated-signer-expired".into()
+            }
+        );
+        assert_eq!(by, None);
+        // A refusal that no delegation can lift keeps its reason.
+        assert_eq!(
+            judging_delegation(&[&old, &new], "plan-approval", "run", None, at, NOW)
+                .map(|d| d.id.clone()),
+            Some(old.id.clone())
+        );
+        assert_eq!(pick(&[], NOW), None);
     }
 
     #[test]
