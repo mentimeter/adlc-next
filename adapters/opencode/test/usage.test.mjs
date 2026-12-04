@@ -99,6 +99,9 @@ test("reports subagent dispatches and only new or changed assistant usage", { ti
     });
     const ended = requests.findIndex(r => r.op === "turn-ended" && r.session === "child");
     assert.ok(ended < requests.indexOf(usage));
+    // The child's turn end names its parent, so the core can tell it from another session's.
+    assert.equal(requests[ended].parentSession, "s-1");
+    assert.equal(requests.find(r => r.op === "turn-ended" && r.session === "barrier").parentSession, null);
 
     await turn();
     fail = true;

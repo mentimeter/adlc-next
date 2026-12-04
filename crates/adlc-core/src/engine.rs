@@ -797,7 +797,7 @@ impl Engine {
             return if obj.contains_key("reply") {
                 crate::confirm::relay(&repo, obj, &session, self.serve)
             } else {
-                crate::confirm::request(&repo, obj, &session)
+                crate::confirm::request_with_budget(&repo, obj, &session, announce)
             };
         }
         if !explicit_holder
