@@ -3,7 +3,9 @@
 #![cfg(unix)]
 
 use adlc_conformance::fixture::Scratch;
-use adlc_paths::decide::{Decision, LISTED_WRITES, StepContext, decide};
+use adlc_paths::decide::{
+    Decision, LISTED_WRITES, StepContext, TEST_FIRST_DATA_NEXT, TEST_FIRST_NEW_TEST_NEXT, decide,
+};
 use serde_json::json;
 
 fn repo() -> Scratch {
@@ -55,12 +57,16 @@ fn a_refusal_names_the_closest_entry_and_not_the_whole_long_list() {
     assert!(reason.contains("step packet's `mayWrite`"), "{reason}");
     assert!(!reason.contains("crates/c08"), "{reason}");
     assert!(!next.contains("crates/c08"), "{next}");
-    // The whole refusal stays short, whatever the length of the list.
+    // The refusal stays short, whatever the length of the list. The fixed test-first
+    // notes in the next action do not depend on the list.
+    let fixed = TEST_FIRST_NEW_TEST_NEXT.len() + TEST_FIRST_DATA_NEXT.len();
+    assert!(reason.len() < 200, "{} bytes: {reason}", reason.len());
     assert!(
-        reason.len() + next.len() < 600,
-        "{} bytes: {reason} {next}",
-        reason.len() + next.len()
+        next.len() < fixed + 200,
+        "{} bytes: {next}",
+        next.len() - fixed
     );
+    assert!(next.contains(TEST_FIRST_NEW_TEST_NEXT), "{next}");
 }
 
 #[test]

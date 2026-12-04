@@ -14315,7 +14315,9 @@ At `test-first`:
   first test module at `test-first`; put that test in a file that `testFiles` match.
 - The packet's `mayWrite` shows these files as folder globs where it can. A folder becomes one glob, such as
   `src/**/*.rs`, when every file below it that the rule covers holds a test module now. Each other file stays a path.
-  The guard still allows only the files themselves, so a new file in such a folder stays closed.
+  The guard still allows only the files themselves, so a new file in such a folder stays closed. Its denial says to put
+  a new test in a file that a `testFiles` glob matches (`TEST_FIRST_NEW_TEST_NEXT` in
+  [decide.rs](../crates/adlc-paths/src/decide.rs)).
   `test_module_globs` in [steps.rs](../crates/adlc-packs/src/steps.rs) builds the list.
 - The core compares each changed file that a rule covers at the comparison base and on disk. The comparison base is
   the run base, or the commit that `minimal` recorded ([`test-first` after `minimal`](#test-first-after-minimal)).

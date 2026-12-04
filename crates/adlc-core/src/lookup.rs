@@ -889,10 +889,18 @@ mod tests {
         let may_write = started["mayWrite"].as_array().unwrap();
         assert!(may_write.contains(&json!("src/**/*.rs")), "{started}");
         assert!(!may_write.contains(&json!("src/a.rs")), "{started}");
-        for (path, decision) in [("src/a.rs", "allow"), ("src/new.rs", "deny")] {
-            let reply = engine.handle(&json!({"session":"root", "op":"tool-before", "tool":"write", "args":{"filePath":path, "content":"x"}}));
-            assert_eq!(reply["decision"], decision, "{path}: {reply}");
-        }
+        let allowed = engine.handle(&json!({"session":"root", "op":"tool-before", "tool":"write", "args":{"filePath":"src/a.rs", "content":"x"}}));
+        assert_eq!(allowed["decision"], "allow", "{allowed}");
+        // A new file inside the collapsed folder holds no test module, so it stays closed.
+        let refused = engine.handle(&json!({"session":"root", "op":"tool-before", "tool":"write", "args":{"filePath":"src/new.rs", "content":"x"}}));
+        assert_eq!(refused["decision"], "deny", "{refused}");
+        assert!(
+            refused["next"]
+                .as_str()
+                .unwrap()
+                .contains(adlc_paths::decide::TEST_FIRST_NEW_TEST_NEXT),
+            "{refused}"
+        );
     }
 
     #[test]

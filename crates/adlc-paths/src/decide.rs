@@ -2728,6 +2728,10 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
     None
 }
 
+/// The note on new test files in a `test-first` denial. A folder glob in the packet's `mayWrite`
+/// does not open a new file: the guard allows only files that hold a test module now.
+pub const TEST_FIRST_NEW_TEST_NEXT: &str = "A file without an inline test module stays closed, also inside a folder glob of the packet's mayWrite, so put a new test in a file that a testFiles glob matches, such as tests.rs.";
+
 /// The note on new data files in a `test-first` denial for a write outside the test globs.
 pub const TEST_FIRST_DATA_NEXT: &str = "A data file outside the test globs, such as a vector file, waits for build. A test that names its new data fails at test-first while the data is missing, so write the test now and the data at build.";
 
@@ -2763,7 +2767,7 @@ fn outside_step(ctx: &StepContext, path: &str) -> Decision {
             ),
             if ctx.step == "test-first" {
                 format!(
-                    "Write only inside {allowed}, or call next to see the open step. {TEST_FIRST_DATA_NEXT}"
+                    "Write only inside {allowed}, or call next to see the open step. {TEST_FIRST_NEW_TEST_NEXT} {TEST_FIRST_DATA_NEXT}"
                 )
             } else {
                 format!("Write only inside {allowed}, or call next to see the open step.")
