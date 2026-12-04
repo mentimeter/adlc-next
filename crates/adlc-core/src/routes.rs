@@ -153,6 +153,121 @@ pub fn check_run(run: &str, pinned: Option<&Snapshot>, now: &Snapshot) -> Result
     .for_owner())
 }
 
+/// The route variables that choose the gateway of review and second-opinion.
+const GATEWAY_ROUTE: [&str; 3] = [
+    adlc_models::GatewayProvider::CURL_ENV,
+    adlc_models::GatewayProvider::BASE_ENV,
+    adlc_models::ApiKey::ENV,
+];
+
+/// The evidence entry name prefix that records which endpoint judged a review-like step.
+pub const ENDPOINT_EVIDENCE: &str = "review-endpoint:";
+
+/// The schema of the JSON that the endpoint evidence entry pins.
+pub const ENDPOINT_SCHEMA: &str = "adlc.review-endpoint/1";
+
+/// The model route of review and second-opinion, chosen from the run's pinned routes
+/// (contract §8, "Route variables").
+pub struct ReviewRoute {
+    /// The gateway, or `None` on the harness route.
+    pub provider: Option<adlc_models::GatewayProvider>,
+    /// The host of the gateway base, or `None` on the harness route.
+    pub host: Option<String>,
+}
+
+impl ReviewRoute {
+    /// The name of the evidence entry that records this route: the gateway host, or
+    /// `harness`.
+    pub fn evidence_name(&self) -> String {
+        format!(
+            "{ENDPOINT_EVIDENCE}{}",
+            self.host.as_deref().unwrap_or("harness")
+        )
+    }
+}
+
+/// Whether a run without pinned routes may take its review route from the process. An eval
+/// run pins its gateway inputs in `eval.json`. A test build pins only on request.
+pub fn unpinned_allowed(eval: bool) -> bool {
+    eval || cfg!(feature = "fixture-tables")
+}
+
+/// The review route of run `run`, from its pinned routes and this process.
+pub fn review_route(
+    run: &str,
+    pinned: Option<&Snapshot>,
+    eval: bool,
+) -> Result<ReviewRoute, Refusal> {
+    review_route_with(
+        run,
+        pinned,
+        unpinned_allowed(eval),
+        &from_env(),
+        adlc_models::GatewayProvider::from_env,
+    )
+}
+
+/// The review route from the pin alone:
+/// - the gateway is used only when the pin holds the gateway key. Without it, a key or an
+///   endpoint set after start is ignored, and review takes the harness route;
+/// - with it, the curl program, the gateway base and the key's presence must match the pin. A base
+///   that was unset at start means the default base. Any other value refuses `route-changed`;
+/// - a run without a pin refuses `route-unpinned`, unless `unpinned_allowed`.
+///
+/// `build` reads the values, which then match the pin. A value that does not build a gateway
+/// leaves the route without a provider, and review does not run.
+pub fn review_route_with(
+    run: &str,
+    pinned: Option<&Snapshot>,
+    unpinned_allowed: bool,
+    now: &Snapshot,
+    build: impl FnOnce() -> Result<adlc_models::GatewayProvider, adlc_models::ProviderError>,
+) -> Result<ReviewRoute, Refusal> {
+    let gateway = |provider: Option<adlc_models::GatewayProvider>| {
+        let host = provider.as_ref().and_then(|p| p.host());
+        ReviewRoute { provider, host }
+    };
+    let Some(pinned) = pinned else {
+        if unpinned_allowed {
+            return Ok(gateway(build().ok()));
+        }
+        return Err(Refusal::new(
+            "route-unpinned",
+            format!(
+                "Run {run} was started before routes were pinned, so the core cannot prove which model endpoint reviews it."
+            ),
+            "Ask the person to stop this run and start a new one with this core. The new run pins its routes at start.",
+        )
+        .for_owner());
+    };
+    // Without a pinned key, the harness route stands. A key or endpoint set later is ignored.
+    if !pinned.contains_key(adlc_models::ApiKey::ENV) {
+        return Ok(ReviewRoute {
+            provider: None,
+            host: None,
+        });
+    }
+    let changed: Vec<&str> = GATEWAY_ROUTE
+        .into_iter()
+        .filter(|name| pinned.get(*name) != now.get(*name))
+        .collect();
+    if !changed.is_empty() {
+        return Err(Refusal::new(
+            "route-changed",
+            format!(
+                "Run {run} started with other values of {}. These variables choose the model endpoint of review, so they cannot change during a run.",
+                changed.join(", ")
+            ),
+            format!(
+                "Restore {} to the values that the run started with, then retry. To use new values, the person stops this run and starts a new one.",
+                changed.join(", ")
+            ),
+        )
+        .for_owner());
+    }
+    Ok(gateway(build().ok()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,6 +329,158 @@ mod tests {
             assert_eq!(refusal.code, "route-changed");
             assert!(refusal.message.contains(name), "{}", refusal.message);
         }
+    }
+
+    /// A gateway built from `base`, as `GatewayProvider::from_env` builds it from values
+    /// that match the pin.
+    fn gateway(
+        base: &str,
+    ) -> impl FnOnce() -> Result<adlc_models::GatewayProvider, adlc_models::ProviderError> {
+        let base = base.to_string();
+        move || {
+            let key =
+                adlc_models::ApiKey::new(["synthetic", "gateway", "key"].join("-")).expect("key");
+            adlc_models::GatewayProvider::new(key, &base)
+        }
+    }
+
+    const BASE: &str = "https://Gateway.Example.test:8443/v1/route";
+
+    #[test]
+    fn review_takes_the_gateway_and_its_host_from_the_pin() {
+        let pinned = snapshot(env(&[
+            ("AI_GATEWAY_API_KEY", "k"),
+            ("ADLC_AI_GATEWAY_URL", BASE),
+        ]));
+        let route = review_route_with("r1", Some(&pinned), false, &pinned, gateway(BASE)).unwrap();
+        assert!(route.provider.is_some());
+        assert_eq!(route.host.as_deref(), Some("gateway.example.test"));
+        assert_eq!(
+            route.evidence_name(),
+            "review-endpoint:gateway.example.test"
+        );
+        let name = route.evidence_name();
+        assert!(!name.contains("8443") && !name.contains("/v1") && !name.contains("synthetic"));
+
+        // An unset base at start means the default base.
+        let default = snapshot(env(&[("AI_GATEWAY_API_KEY", "k")]));
+        let route = review_route_with(
+            "r1",
+            Some(&default),
+            false,
+            &default,
+            gateway(adlc_models::GatewayProvider::DEFAULT_BASE),
+        )
+        .unwrap();
+        assert_eq!(
+            route.host,
+            adlc_models::GatewayProvider::url_host(adlc_models::GatewayProvider::DEFAULT_BASE)
+        );
+    }
+
+    #[test]
+    fn review_refuses_an_endpoint_that_changed_after_start() {
+        let pinned = snapshot(env(&[
+            ("AI_GATEWAY_API_KEY", "k"),
+            ("ADLC_AI_GATEWAY_URL", BASE),
+        ]));
+        for (now, name) in [
+            // Another base.
+            (
+                vec![
+                    ("AI_GATEWAY_API_KEY", "k"),
+                    ("ADLC_AI_GATEWAY_URL", "https://other.example.test/v1"),
+                ],
+                "ADLC_AI_GATEWAY_URL",
+            ),
+            // The default base, after a pinned base.
+            (vec![("AI_GATEWAY_API_KEY", "k")], "ADLC_AI_GATEWAY_URL"),
+            // Another curl program.
+            (
+                vec![
+                    ("AI_GATEWAY_API_KEY", "k"),
+                    ("ADLC_AI_GATEWAY_URL", BASE),
+                    ("ADLC_CURL", "/tmp/own-curl"),
+                ],
+                "ADLC_CURL",
+            ),
+            // A dropped key, which would move review to the harness route.
+            (vec![("ADLC_AI_GATEWAY_URL", BASE)], "AI_GATEWAY_API_KEY"),
+        ] {
+            let now = snapshot(env(&now));
+            let refusal = review_route_with("r1", Some(&pinned), true, &now, || {
+                panic!("a changed route must not build a provider")
+            })
+            .err()
+            .expect("refused");
+            assert_eq!(refusal.code, "route-changed");
+            assert!(refusal.message.contains(name), "{}", refusal.message);
+        }
+        // A base set after a start on the default base.
+        let default = snapshot(env(&[("AI_GATEWAY_API_KEY", "k")]));
+        let refusal = review_route_with("r1", Some(&default), true, &pinned, || {
+            panic!("a changed route must not build a provider")
+        })
+        .err()
+        .expect("refused");
+        assert!(refusal.message.contains("ADLC_AI_GATEWAY_URL"));
+    }
+
+    #[test]
+    fn a_harness_route_at_start_stays_the_harness_route() {
+        let pinned = snapshot(env(&[("GH_HOST", "github.example.test")]));
+        let route = review_route_with("r1", Some(&pinned), false, &pinned, || {
+            panic!("the harness route builds no provider")
+        })
+        .unwrap();
+        assert!(route.provider.is_none());
+        assert_eq!(route.evidence_name(), "review-endpoint:harness");
+        // A key and an endpoint added after start are ignored: no gateway is built.
+        let now = snapshot(env(&[
+            ("GH_HOST", "github.example.test"),
+            ("AI_GATEWAY_API_KEY", "k"),
+            ("ADLC_AI_GATEWAY_URL", BASE),
+        ]));
+        let route = review_route_with("r1", Some(&pinned), false, &now, || {
+            panic!("a key added after start must not build a provider")
+        })
+        .unwrap();
+        assert!(route.provider.is_none());
+        assert_eq!(route.evidence_name(), "review-endpoint:harness");
+    }
+
+    #[test]
+    fn a_run_without_a_pin_refuses_unless_it_may_read_the_process() {
+        let refusal = review_route_with("r1", None, false, &Snapshot::new(), || {
+            panic!("an unpinned run builds no provider")
+        })
+        .err()
+        .expect("refused");
+        assert_eq!(refusal.code, "route-unpinned");
+        assert!(
+            refusal
+                .message
+                .contains("started before routes were pinned")
+        );
+        let route = review_route_with("r1", None, true, &Snapshot::new(), gateway(BASE)).unwrap();
+        assert_eq!(route.host.as_deref(), Some("gateway.example.test"));
+        assert!(unpinned_allowed(true));
+    }
+
+    #[test]
+    fn the_endpoint_host_has_no_user_port_path_or_key() {
+        let host = adlc_models::GatewayProvider::url_host;
+        assert_eq!(
+            host("https://user:pass@Gateway.Example.test:8443/v1?k=x").as_deref(),
+            Some("gateway.example.test")
+        );
+        assert_eq!(host("https://[::1]:8443/v1").as_deref(), Some("[::1]"));
+        assert_eq!(
+            host("https://gateway.example.test").as_deref(),
+            Some("gateway.example.test")
+        );
+        assert_eq!(host("gateway.example.test/v1"), None);
+        assert_eq!(host("https:///v1"), None);
     }
 
     #[test]

@@ -57,10 +57,59 @@ fn working_file(top: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-struct Packages<'a> {
-    files: BaseFiles<'a>,
+/// One `package.json`, at the run base and in the working tree. A side that is missing or
+/// that is not JSON reads as JSON `null`, so it has no script.
+struct PackageJson {
     base: Value,
     working: Value,
+}
+
+impl PackageJson {
+    fn read(files: &BaseFiles<'_>, top: &Path, path: &str) -> Self {
+        let parse = |bytes: Option<Vec<u8>>| {
+            bytes
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default()
+        };
+        Self {
+            base: parse(files.bytes(path).ok().flatten()),
+            working: parse(working_file(top, path).ok().flatten()),
+        }
+    }
+
+    /// The text of script `name` at the run base and in the working tree.
+    fn script(&self, name: &str) -> (Option<&str>, Option<&str>) {
+        (
+            self.base["scripts"][name].as_str(),
+            self.working["scripts"][name].as_str(),
+        )
+    }
+}
+
+/// The text of one package script at the run base and in the working tree.
+pub(crate) struct ScriptTexts {
+    /// Whether the `package.json` is a regular file at the run base.
+    pub in_base: bool,
+    pub base: Option<String>,
+    pub working: Option<String>,
+}
+
+/// Script `name` of the `package.json` at `path`, a path from the repository top, at the run
+/// base and in the working tree. `None` when the base tree cannot be read.
+pub(crate) fn script_texts(top: &Path, base: &str, path: &str, name: &str) -> Option<ScriptTexts> {
+    let files = BaseFiles::read(top, base, &[path]).ok()?;
+    let package = PackageJson::read(&files, top, path);
+    let (before, after) = package.script(name);
+    Some(ScriptTexts {
+        in_base: files.is_file(path),
+        base: before.map(str::to_owned),
+        working: after.map(str::to_owned),
+    })
+}
+
+struct Packages<'a> {
+    files: BaseFiles<'a>,
+    package: PackageJson,
 }
 
 impl<'a> Packages<'a> {
@@ -74,21 +123,15 @@ impl<'a> Packages<'a> {
             )
             .collect();
         let files = BaseFiles::read(top, base, &paths).ok()?;
-        let parse = |bytes: Option<Vec<u8>>| {
-            bytes
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default()
-        };
         Some(Self {
-            base: parse(files.bytes("package.json").ok().flatten()),
-            working: parse(working_file(top, "package.json").ok().flatten()),
+            package: PackageJson::read(&files, top, "package.json"),
             files,
         })
     }
 
     fn unchanged_manager(&self, top: &Path) -> Option<&'static str> {
         let manager = manager(|lock| self.files.is_file(lock));
-        (self.base.get("packageManager") == self.working.get("packageManager")
+        (self.package.base.get("packageManager") == self.package.working.get("packageManager")
             && SETTINGS.iter().chain(manager.locks).all(|path| {
                 matches!(
                     (self.files.bytes(path), working_file(top, path)),
@@ -165,8 +208,7 @@ impl<'a> Resolver<'a> {
                 .get_or_init(|| Packages::read(self.top, self.base))
         {
             for name in &check.scripts {
-                let before = packages.base["scripts"][name].as_str();
-                let after = packages.working["scripts"][name].as_str();
+                let (before, after) = packages.package.script(name);
                 if before.is_some() && before == after {
                     let manager = self
                         .manager

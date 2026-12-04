@@ -7,6 +7,8 @@ mod storybook_step;
 mod support;
 #[path = "support/team_lint_step.rs"]
 mod team_lint_step;
+#[path = "support/test_proof_step.rs"]
+mod test_proof_step;
 use adlc_packs::{
     changes,
     steps::{self, Ctx, Verdict},
@@ -1783,7 +1785,7 @@ fn flaky_scenario(label: &str, command: &str, target: &str, rerun: &str) -> Scen
     evidence_repo::write_executable(
         &cargo,
         &format!(
-            "#!/bin/sh\ncase \"$*\" in\n  *'--test {target}'*) {rerun} ;;\nesac\nprintf '%s\\n' 'test result: FAILED. 0 passed; 1 failed' 'error: 1 target failed:' '    `-p shipping --test {target}`'\nexit 101\n"
+            "#!/bin/sh\ncase \"$*\" in\n  *'--test {target}'*) {rerun} ;;\nesac\nprintf '%s\\n' 'test missing ... ok' 'test result: FAILED. 0 passed; 1 failed' 'error: 1 target failed:' '    `-p shipping --test {target}`'\nexit 101\n"
         ),
         0o755,
     );
@@ -1838,7 +1840,11 @@ fn build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files() {
         None
     );
     // A later passing build without a flake clears the record.
-    evidence_repo::write_executable(&s.top.join("cargo"), "#!/bin/sh\nexit 0\n", 0o755);
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        "#!/bin/sh\necho 'test missing ... ok'\nexit 0\n",
+        0o755,
+    );
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
     assert!(!s.state.join(steps::FLAKY_FILE).exists());
 }
@@ -2031,7 +2037,7 @@ fn a_failed_frozen_test_is_recorded_as_frozen_and_a_pass_clears_the_record() {
     // The next check removes the old record first; a pass writes none.
     evidence_repo::write_executable(
         &s.top.join("cargo"),
-        "#!/bin/sh\necho 'test result: ok. 1 passed'\nexit 0\n",
+        "#!/bin/sh\necho 'test missing ... ok'\necho 'test result: ok. 1 passed'\nexit 0\n",
         0o755,
     );
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
@@ -2133,7 +2139,7 @@ fn a_flaky_pass_reads_the_failed_targets_from_the_whole_output() {
     first_run(
         &s,
         &format!(
-            "echo 'test result: FAILED. 0 passed; 1 failed'\necho 'error: test failed, to rerun pass `-p shipping --test passing`' >&2\n{ONLY_PASSING}"
+            "echo 'test missing ... ok'\necho 'test result: FAILED. 0 passed; 1 failed'\necho 'error: test failed, to rerun pass `-p shipping --test passing`' >&2\n{ONLY_PASSING}"
         ),
     );
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
@@ -2277,7 +2283,7 @@ fn a_failed_unit_test_outside_the_change_that_passes_alone_is_a_flaky_pass_by_na
         "unit-flaky-pass",
         &["lock::tests::free"],
         "echo 'test result: ok. 1 passed'; exit 0",
-        "echo 'test result: ok. 2 passed'; exit 0",
+        "echo 'test missing ... ok'; echo 'test result: ok. 2 passed'; exit 0",
     );
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
     let output = s.state.join("output/build");

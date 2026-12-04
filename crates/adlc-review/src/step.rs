@@ -109,6 +109,9 @@ struct StepContext<'a, 'b> {
     approved_plan: Option<&'a adlc_ticket::approval::Covered>,
     check_tests: Option<&'a CheckTests<'a>>,
     reopen: bool,
+    /// The harness reports the holder's subagent calls. Then `done` takes a reviewer answer
+    /// or a verdict file only after such a call for that role.
+    dispatch_proof: bool,
 }
 type CheckTests<'a> = dyn Fn(u8, &[String]) -> Result<()> + 'a;
 impl<'b> std::ops::Deref for StepContext<'_, 'b> {
@@ -321,6 +324,49 @@ fn harness_model(dir: &Path, round: u8, id: &str) -> Result<Option<String>> {
         ),
     }
 }
+fn issued_file(kind: Kind, round: u8, role: &str) -> String {
+    format!("{}-issued-r{round}-{role}.json", kind.id())
+}
+/// Record that the holder made an allowed subagent call while the step waited for `role`:
+/// `reviewer.<id>` for the reviewer whose answer is due, or `verifier`. The record is kept
+/// for the round. It shows that a subagent call was made. It does not show that the
+/// subagent wrote the file, or which model ran.
+pub fn record_dispatch_issued(dir: &Path, kind: Kind, role: &str) -> Result<()> {
+    let Some(state) = state::load_kind(dir, kind)? else {
+        return Ok(());
+    };
+    let waits_for = match state.phase {
+        Phase::Answering => waiting_reviewers(&state)
+            .first()
+            .map(|id| format!("reviewer.{id}")),
+        Phase::Verifying => Some("verifier".to_string()),
+        _ => None,
+    };
+    if waits_for.as_deref() == Some(role) {
+        state::write(dir, &issued_file(kind, state.round, role), &true)?;
+    }
+    Ok(())
+}
+/// Forget an earlier call for `role` in this round, when the step starts to wait for it. So
+/// a call from before an owner restart does not count for the new round.
+fn clear_dispatch_issued(ctx: &StepContext, round: u8, role: &str) -> Result<()> {
+    match std::fs::remove_file(ctx.run_dir.join(issued_file(ctx.kind, round, role))) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(
+            "Cannot clear an earlier dispatch record. Make the run folder writable, then call done."
+                .into(),
+        ),
+        _ => Ok(()),
+    }
+}
+/// Whether the step may take the file that `role` writes in this round. A record that is
+/// missing, unreadable or not the value that the core wrote never counts as present.
+fn dispatch_issued(ctx: &StepContext, round: u8, role: &str) -> bool {
+    !ctx.dispatch_proof
+        || std::fs::read(ctx.run_dir.join(issued_file(ctx.kind, round, role)))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<bool>(&bytes).ok())
+            == Some(true)
+}
 fn verdict_file(ctx: &StepContext) -> PathBuf {
     ctx.top.join(format!(
         ".adlc/changes/{}/{}",
@@ -342,6 +388,7 @@ pub fn advance_with_approved_plan(
         approved_plan: Some(approved_plan),
         check_tests: None,
         reopen: false,
+        dispatch_proof: false,
     })
 }
 pub fn advance_kind(ctx: &Context, kind: Kind) -> Result<Action> {
@@ -351,6 +398,7 @@ pub fn advance_kind(ctx: &Context, kind: Kind) -> Result<Action> {
         approved_plan: None,
         check_tests: None,
         reopen: false,
+        dispatch_proof: false,
     })
 }
 pub fn advance_with_tests(
@@ -369,12 +417,26 @@ pub fn advance_with_tests_and_plan(
     reopen: bool,
     check_tests: &CheckTests,
 ) -> Result<Action> {
+    advance_with_dispatch_proof(ctx, kind, approved_plan, reopen, check_tests, false)
+}
+/// Like [`advance_with_tests_and_plan`]. With `dispatch_proof`, the harness reports the
+/// holder's subagent calls, and the caller records them with [`record_dispatch_issued`].
+/// Then a reviewer answer or a verdict file counts only after such a call for its role.
+pub fn advance_with_dispatch_proof(
+    ctx: &Context,
+    kind: Kind,
+    approved_plan: Option<&adlc_ticket::approval::Covered>,
+    reopen: bool,
+    check_tests: &CheckTests,
+    dispatch_proof: bool,
+) -> Result<Action> {
     advance_inner(&StepContext {
         inputs: ctx,
         kind,
         approved_plan,
         check_tests: Some(check_tests),
         reopen,
+        dispatch_proof,
     })
 }
 fn advance_inner(ctx: &StepContext) -> Result<Action> {
@@ -558,6 +620,18 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
     } else {
         None
     };
+    // A fix gets its own reviewer choice: the reviewers of confirmed findings may not fit
+    // the files that the fix changes.
+    if ctx.kind == Kind::Review && state.round > 1 {
+        let fixed = state.to.clone();
+        let commit = pin_snapshot(ctx, state, &fixed)?;
+        for id in crate::choose::for_fix(ctx.top, ctx.base, &state.from, &fixed, &commit)? {
+            if !state.reviewers.contains(&id) {
+                state.reviewers.push(id);
+            }
+        }
+        state.reviewers.sort();
+    }
     // Recheck a listed path or a possible moved destination on a fix.
     if ctx.kind == Kind::Review
         && state.round > 1
@@ -824,6 +898,9 @@ fn start_harness(
             },
         )?;
     }
+    for id in ids {
+        clear_dispatch_issued(ctx, state.round, &format!("reviewer.{id}"))?;
+    }
     state.phase = Phase::Answering;
     Ok(Action::Continue)
 }
@@ -960,6 +1037,14 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
             }
             return Ok(Action::Continue);
         }
+        if !dispatch_issued(ctx, state.round, &format!("reviewer.{id}")) {
+            if accepted {
+                return Ok(Action::Continue);
+            }
+            return Err(format!(
+                "{path} changed, but the core saw no subagent call for reviewer.{id}. Dispatch reviewer.{id} as given so that it writes {path}, commit it, then call done."
+            ));
+        }
         let findings = read_answer(ctx, state.round, &packet, &id)?;
         let model = harness_model(ctx.run_dir, state.round, &id)?;
         let same_family = model.as_ref().is_none_or(|model| {
@@ -979,6 +1064,7 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
             status: Status::Passed,
             findings,
             error: None,
+            harness: true,
         });
         accepted = true;
     }
@@ -1081,6 +1167,7 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
     // Leave any prior verdict reply untouched. The verifier must change it
     // from this snapshot and use this round's finding ids.
     state.to = crate::snapshot::tree(ctx.top)?;
+    clear_dispatch_issued(ctx, state.round, "verifier")?;
     state.phase = Phase::Verifying;
     Ok(Action::Continue)
 }
@@ -1113,6 +1200,11 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
             next: "If you cannot dispatch, return to the main agent. If the verifier is still running, wait for it to return, commit its file, then call done. If it ended without writing the file, call next to see its dispatch again.".into(),
         });
     }
+    if !dispatch_issued(ctx, state.round, "verifier") {
+        return Err(format!(
+            "{filename} changed, but the core saw no subagent call for the verifier. Dispatch the verifier as given so that it writes {filename}, commit it, then call done."
+        ));
+    }
     let bytes = std::fs::read(verdict_file(ctx)).map_err(|_| unreadable())?;
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
         format!("Invalid verifier JSON. Rewrite {filename} with strict verdicts and retry done.")
@@ -1129,6 +1221,47 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
             command.command = crate::scrub::evidence_text(&command.command);
         }
     }
+    // With a provider, a dismissal stands only when the provider upholds it. A dismissal
+    // that it does not uphold counts as confirmed.
+    if let Some(provider) = ctx.provider {
+        let dismissed: Vec<(&Finding, &verify::Decision)> = decisions
+            .iter()
+            .filter(|d| d.verdict == Verdict::Dismissed)
+            .map(|d| {
+                let finding = findings.iter().find(|f| f.id == d.id).expect("checked id");
+                (finding, d)
+            })
+            .collect();
+        let packet = Packet::between(
+            ctx.top,
+            ctx.base,
+            &state.from,
+            &state.to,
+            ctx.run,
+            state.round,
+            &state.documents_from,
+        )?;
+        let checks = crate::dismissal::check(
+            provider,
+            ctx.config,
+            ctx.run_dir,
+            ctx.kind.id(),
+            &packet,
+            &dismissed,
+        )?;
+        let ids: Vec<String> = dismissed.iter().map(|(f, _)| f.id.clone()).collect();
+        for (id, check) in ids.into_iter().zip(checks) {
+            let decision = decisions
+                .iter_mut()
+                .find(|d| d.id == id)
+                .expect("checked id");
+            if !check.upheld {
+                decision.verdict = Verdict::Confirmed;
+            }
+            decision.provider_check = Some(check);
+        }
+    }
+    let unchecked_dismissal = decisions.iter().any(verify::Decision::unchecked_dismissal);
     state.confirmed = findings
         .iter()
         .filter(|f| {
@@ -1179,6 +1312,13 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
             ctx,
             state,
             "A verifier dismissed a high or critical finding. Ask the owner to inspect the finding and verdict before continuing.",
+        );
+    }
+    if unchecked_dismissal {
+        return owner(
+            ctx,
+            state,
+            "A verifier dismissed a finding, and no provider checked the dismissal. Ask the owner to inspect the finding and verdict before continuing.",
         );
     }
     if state.confirmed.is_empty() {
@@ -1517,11 +1657,11 @@ pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
                 needs_person: findings
                     .iter()
                     .filter(|f| {
-                        f.severity >= Severity::High
-                            && state
-                                .verdicts
-                                .iter()
-                                .any(|d| d.id == f.id && d.verdict == Verdict::Dismissed)
+                        state.verdicts.iter().any(|d| {
+                            d.id == f.id
+                                && d.verdict == Verdict::Dismissed
+                                && (f.severity >= Severity::High || d.provider_check.is_none())
+                        })
                     })
                     .count() as u32,
                 follow_ups: state
@@ -1533,7 +1673,7 @@ pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
             }
         })
         .collect();
-    let missing_capabilities = if all.iter().any(|r| r.same_family) {
+    let mut missing_capabilities = if all.iter().any(|r| r.same_family) {
         vec![
             if kind == Kind::SecondOpinion {
                 "second-opinion-third-family"
@@ -1554,6 +1694,11 @@ pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
     } else {
         vec![]
     };
+    // A harness-route answer is a file in the branch. The core cannot prove which model
+    // wrote it, or that a reviewer wrote it.
+    if all.iter().any(|r| r.harness) {
+        missing_capabilities.push("reviewer-model-proof".into());
+    }
     let notice = state.notice();
     Ok(Some(Terminal {
         result,

@@ -2,7 +2,6 @@
 use adlc_evidence::Error;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
@@ -148,38 +147,17 @@ fn command(top: &Path) -> Result<Command, Error> {
     adlc_evidence::git_read_command(top)
 }
 pub(crate) fn run(top: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, Error> {
-    let mut child = command(top)?
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| {
-            error(
-                "Cannot run git; install git and retry verify.",
-                "Install git on the runner, then retry verify.",
-            )
-        })?;
-    let mut stdin = child.stdin.take().expect("piped stdin");
-    let (written, out) = if input.is_empty() {
-        drop(stdin);
-        (Ok(()), child.wait_with_output())
-    } else {
-        // A large diff-tree batch can fill both pipes. Drain output while feeding
-        // stdin instead of waiting for the entire input to fit in the pipe.
-        std::thread::scope(|scope| {
-            let writer = scope.spawn(move || stdin.write_all(input));
-            let out = child.wait_with_output();
-            (writer.join().expect("git input writer"), out)
-        })
-    };
-    let out = out.map_err(|_| {
+    let mut command = command(top)?;
+    command.args(args);
+    // The shared runner drains output while it feeds stdin, so a large diff-tree batch
+    // cannot fill both pipes. A write error after git succeeded is an error.
+    let out = adlc_evidence::git_output(&mut command, input).map_err(|_| {
         error(
-            "Cannot read git's result.",
-            "Check that git runs on the runner, then retry verify.",
+            "Cannot run git; install git and retry verify.",
+            "Install git on the runner, then retry verify.",
         )
     })?;
-    if !out.status.success() || written.is_err() {
+    if !out.status.success() {
         let operation = args.first().copied().unwrap_or("git");
         let next = match operation {
             "patch-id" if args.get(1) == Some(&"--verbatim") && out.status.code() == Some(129) => {

@@ -1317,12 +1317,13 @@ impl Engine {
             // A missing dispatch packet must not consume the verb or session adoption.
             // Persist the original state, but still log the request and its refusal.
             let close = st.close.take();
-            st = original;
+            let counted = std::mem::replace(&mut st, original);
             // A refused close must not revive the previous pass on rollback.
             st.close = close;
             if op == "done" {
                 st.counted_refusal = None;
             }
+            Self::keep_counted_tries(&mut st, counted);
             // signals::after may already have committed a digest transition.
             // Roll back workflow progress, not that write-ahead recovery record.
             let saved = state::load(&repo.common_dir, &st.run)?;
@@ -1798,7 +1799,18 @@ impl Engine {
             for run in runs.governing_runs() {
                 let dir = state::run_dir(&repo.common_dir, &run.run);
                 let _ = crate::dispatch_state::record_holder_start(&dir, session, tool);
-                let _ = crate::dispatch_wait::record_issue(&dir, session, now_millis());
+                // A review step keeps the call for the round: `done` takes a reviewer answer
+                // or a verdict file only after it (contract §6).
+                if let Ok(Some((step, role))) =
+                    crate::dispatch_wait::record_issue(&dir, session, now_millis())
+                    && matches!(step.as_str(), "review" | "second-opinion")
+                {
+                    let _ = adlc_review::step::record_dispatch_issued(
+                        &dir,
+                        adlc_review::step::Kind::for_step(&step),
+                        &role,
+                    );
+                }
             }
         }
         Ok(reply)
@@ -3951,6 +3963,26 @@ impl Engine {
         Refusal::new("setup", message, next)
     }
 
+    /// A rollback of a refused request keeps the tries that the request
+    /// counted, and the handover that the last try opened. Otherwise a refusal
+    /// such as `config` or `judge-timeout` in the same request would undo them.
+    pub(crate) fn keep_counted_tries(st: &mut RunState, counted: RunState) {
+        if counted.flail == st.flail {
+            return;
+        }
+        st.flail = counted.flail;
+        st.nudges = counted.nudges;
+        st.counted_refusal = counted.counted_refusal;
+        for question in counted.questions {
+            if question.id.starts_with(HANDOVER_PREFIX)
+                && !st.questions.iter().any(|open| open.id == question.id)
+            {
+                st.questions.push(question);
+                st.waiting_for = WaitingFor::Owner;
+            }
+        }
+    }
+
     fn open_handover(st: &mut RunState, step: &str, text: String) -> (String, String) {
         let id = format!("{HANDOVER_PREFIX}{step}");
         st.waiting_for = WaitingFor::Owner;
@@ -4045,7 +4077,33 @@ impl Engine {
             }
         };
         let reply = crate::answer_choice::owner_reply(&chosen, owner_words);
-        self.record_answer(st, repo, index, &chosen.text, reply, AnswerBy::Owner)
+        // An answer that fails after it changed the state leaves nothing half applied, so
+        // the owner can answer again. The away path and the settlement loop restore the
+        // same way.
+        let before = st.clone();
+        let recorded = self.record_answer(st, repo, index, &chosen.text, reply, AnswerBy::Owner);
+        if recorded.is_err() {
+            Self::restore_after_failed_answer(st, repo, before);
+        }
+        recorded
+    }
+
+    /// Puts back the state from before a failed answer. A committed test command stays:
+    /// its Git commit cannot roll back. The request file gets its earlier text again.
+    fn restore_after_failed_answer(st: &mut RunState, repo: &Repo, before: RunState) {
+        if crate::test_command::pending(&before)
+            && crate::test_command::answered(st)
+            && !crate::test_command::pending(st)
+        {
+            return;
+        }
+        let request_changed = st.request != before.request;
+        *st = before;
+        if request_changed {
+            let dir = state::run_dir(&repo.common_dir, &st.run);
+            let _ = std::fs::write(dir.join("request.txt"), st.request.as_bytes());
+            let _ = Self::save_links(st, &dir);
+        }
     }
 
     /// The answer to record: the owner's text, or the option their number picked.
@@ -6029,6 +6087,54 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn a_failed_answer_leaves_no_half_applied_state_and_a_retry_succeeds() {
+        let top = temp_repo("answer-rollback");
+        let engine = Engine::new(top.to_path_buf(), stubs());
+        let started =
+            engine.handle(&json!({"op":"start","session":"s","request":"Synthetic change"}));
+        assert_eq!(started["ok"], true, "{started}");
+        let repo = crate::git::discover(&top).unwrap();
+        let run = started["run"].as_str().unwrap().to_string();
+        let dir = state::run_dir(&repo.common_dir, &run);
+        let mut st = state::load(&repo.common_dir, &run).unwrap();
+        // A link question whose answer gives another source, which the core adds to the
+        // request file.
+        let id = "link-0123abcd-012345";
+        assert!(crate::links::is_question(id));
+        st.questions.push(Question {
+            id: id.into(),
+            text: "The planner could not read a synthetic link.".into(),
+            options: vec!["retry".into(), "continue".into()],
+            recommended: None,
+            reason: None,
+        });
+        st.waiting_for = WaitingFor::Owner;
+        state::save_atomic(&dir, &st).unwrap();
+        let request = dir.join("request.txt");
+        // The request file cannot be written: the answer fails after it changed the state.
+        let _ = std::fs::remove_file(&request);
+        std::fs::create_dir(&request).unwrap();
+        let answer =
+            json!({"op":"answer","session":"s","question":id,"text":"Use the attached notes."});
+        let failed = engine.handle(&answer);
+        assert_eq!(failed["ok"], false, "{failed}");
+        let after = state::load(&repo.common_dir, &run).unwrap();
+        assert!(after.questions.iter().any(|q| q.id == id), "{failed}");
+        assert!(!after.answers.iter().any(|a| a.question == id));
+        assert_eq!(after.request, st.request);
+        assert_eq!(after.waiting_for, WaitingFor::Owner);
+        // The file is writable again: the same answer now succeeds.
+        std::fs::remove_dir(&request).unwrap();
+        let retried = engine.handle(&answer);
+        assert_ne!(retried["ok"], false, "{retried}");
+        let after = state::load(&repo.common_dir, &run).unwrap();
+        assert!(!after.questions.iter().any(|q| q.id == id));
+        assert_eq!(after.answers.iter().filter(|a| a.question == id).count(), 1);
+        assert!(after.request.ends_with("Use the attached notes."));
+        assert_eq!(std::fs::read_to_string(&request).unwrap(), after.request);
+    }
+
+    #[test]
     fn failed_start_ref_notes_only_name_created_refs_once() {
         let refs = |names: &[&str]| -> Vec<(String, String)> {
             names
@@ -6231,6 +6337,38 @@ mod tests {
             }])
             .unwrap(),
         )
+    }
+
+    fn refuses_config(_: &CheckCtx) -> Outcome {
+        Outcome::Refused(Refusal::new(
+            "config",
+            "Synthetic config problem.",
+            "Fix the synthetic config, then call done.",
+        ))
+    }
+
+    #[test]
+    fn a_config_refusal_keeps_the_try_that_it_counted() {
+        let top = temp_repo("config-refusal-keeps-try");
+        let engine = custom(&top, refuses_config);
+        let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+        let run = started["run"].as_str().unwrap().to_string();
+        let repo = git::discover(&top).unwrap();
+        for count in 1..=FLAIL_LIMIT {
+            let reply = ask(&engine, "done", json!({}));
+            assert_eq!(reply["refusal"]["code"], "config", "{reply}");
+            let st = state::load(&repo.common_dir, &run).unwrap();
+            assert_eq!(st.flail.get("custom").copied(), Some(count), "{reply}");
+        }
+        let st = state::load(&repo.common_dir, &run).unwrap();
+        assert_eq!(st.waiting_for, WaitingFor::Owner);
+        assert!(
+            st.questions
+                .iter()
+                .any(|q| q.id == format!("{HANDOVER_PREFIX}custom")),
+            "{:?}",
+            st.questions
+        );
     }
 
     fn runs_a_command(ctx: &CheckCtx) -> Outcome {

@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::Write,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
@@ -154,10 +153,11 @@ pub(crate) fn load_built(run_dir: &Path) -> Result<Value, PackError> {
 }
 
 pub(crate) fn save_built(run_dir: &Path, snapshot: &Value) -> Result<(), PackError> {
-    let temp = run_dir.join("built.json.tmp");
-    std::fs::write(&temp, format!("{snapshot}\n"))
-        .and_then(|()| std::fs::rename(temp, run_dir.join("built.json")))
-        .map_err(|e| fs_error(format!("Cannot save built.json: {e}."), &e))
+    adlc_evidence::write_atomic(
+        &run_dir.join("built.json"),
+        format!("{snapshot}\n").as_bytes(),
+    )
+    .map_err(|e| fs_error(format!("Cannot save built.json: {e}."), &e))
 }
 fn error(message: String) -> PackError {
     PackError::new(
@@ -334,22 +334,10 @@ fn git_input(top: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, PackErr
 }
 
 fn command_input(mut command: Command, input: &[u8]) -> Result<Vec<u8>, PackError> {
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| error(format!("Cannot run git: {e}.")))?;
-    let mut stdin = child.stdin.take().expect("piped stdin");
-    std::thread::scope(|scope| {
-        let writer = scope.spawn(move || stdin.write_all(input));
-        let out = child.wait_with_output();
-        writer
-            .join()
-            .map_err(|_| error("Cannot feed paths to git; retry the diff.".into()))?
-            .map_err(|e| error(format!("Cannot feed paths to git: {e}.")))?;
-        success(out.map_err(|e| error(format!("Cannot read git output: {e}.")))?)
-    })
+    success(
+        adlc_evidence::git_output(&mut command, input)
+            .map_err(|e| error(format!("Cannot run git: {e}.")))?,
+    )
 }
 
 /// Read attributes from the base's own attribute files through a temporary index.

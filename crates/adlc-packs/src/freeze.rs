@@ -163,10 +163,11 @@ impl Frozen {
             }
             entry
         }).collect::<Vec<_>>()});
-        let temp = run_dir.join("frozen.json.tmp");
-        std::fs::write(&temp, format!("{value}\n"))
-            .and_then(|()| std::fs::rename(temp, run_dir.join("frozen.json")))
-            .map_err(|e| fs_error(format!("Cannot save frozen.json: {e}."), &e))?;
+        adlc_evidence::write_atomic(
+            &run_dir.join("frozen.json"),
+            format!("{value}\n").as_bytes(),
+        )
+        .map_err(|e| fs_error(format!("Cannot save frozen.json: {e}."), &e))?;
         if let Some((file, bytes)) = ticket {
             save_ticket_seal(run_dir, &file.path, &bytes, true, None)?;
         }
@@ -187,10 +188,8 @@ impl Frozen {
             if adlc_evidence::lower_hex(&Sha256::digest(&bytes)) != file.sha256 {
                 continue;
             }
-            let temp = dir.join(format!("{}.tmp", file.sha256));
             std::fs::create_dir_all(&dir)
-                .and_then(|()| std::fs::write(&temp, &bytes))
-                .and_then(|()| std::fs::rename(&temp, &target))
+                .and_then(|()| adlc_evidence::write_atomic(&target, &bytes))
                 .map_err(|e| {
                     fs_error(
                         format!("Cannot save a copy of frozen test `{}`: {e}.", file.path),
@@ -858,22 +857,19 @@ fn save_ticket_seal(
     let previous_fields = core_run_fields(run_dir)?;
     let fields = fields.or(previous_fields.as_ref());
     let digest = adlc_evidence::lower_hex(&Sha256::digest(bytes));
-    let copy = run_dir.join("ticket-sealed.json.tmp");
-    std::fs::write(&copy, bytes)
-        .and_then(|()| std::fs::rename(copy, run_dir.join("ticket-sealed.json")))
-        .map_err(|e| {
-            fs_error(
-                format!("Cannot save the core's sealed ticket copy: {e}."),
-                &e,
-            )
-        })?;
-    if frozen {
-        let marker = run_dir.join("ticket-lock.json.tmp");
-        std::fs::write(
-            &marker,
-            json!({"schema":"adlc.ticket-lock/1","path":path}).to_string(),
+    adlc_evidence::write_atomic(&run_dir.join("ticket-sealed.json"), bytes).map_err(|e| {
+        fs_error(
+            format!("Cannot save the core's sealed ticket copy: {e}."),
+            &e,
         )
-        .and_then(|()| std::fs::rename(marker, run_dir.join("ticket-lock.json")))
+    })?;
+    if frozen {
+        adlc_evidence::write_atomic(
+            &run_dir.join("ticket-lock.json"),
+            json!({"schema":"adlc.ticket-lock/1","path":path})
+                .to_string()
+                .as_bytes(),
+        )
         .map_err(|e| fs_error(format!("Cannot record ticket freeze boundary: {e}."), &e))?;
     }
     let mut seal =
@@ -881,10 +877,11 @@ fn save_ticket_seal(
     if let Some(fields) = fields {
         seal["runFields"] = fields.clone();
     }
-    let temp = run_dir.join("ticket-seal.json.tmp");
-    std::fs::write(&temp, format!("{}\n", seal))
-        .and_then(|()| std::fs::rename(temp, run_dir.join("ticket-seal.json")))
-        .map_err(|e| fs_error(format!("Cannot record the core's ticket digest: {e}."), &e))
+    adlc_evidence::write_atomic(
+        &run_dir.join("ticket-seal.json"),
+        format!("{seal}\n").as_bytes(),
+    )
+    .map_err(|e| fs_error(format!("Cannot record the core's ticket digest: {e}."), &e))
 }
 /// Call only after a trusted write, with the old seal verified before that write.
 /// Only planning writes may receive a new seal; a frozen ticket stays immutable.

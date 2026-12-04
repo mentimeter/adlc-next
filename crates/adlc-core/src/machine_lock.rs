@@ -321,18 +321,22 @@ fn holder_lives(line: Option<&str>) -> bool {
 fn read_holder(path: &Path) -> String {
     use std::io::Read;
     let mut text = String::new();
-    // Not `open_private`: reading must not create the file.
+    // Not `open_private`: reading must not create the file. Non-blocking mode
+    // keeps a FIFO or device at the note's path from blocking the open.
     let opened = {
         let mut options = OpenOptions::new();
         options.read(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NOFOLLOW);
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
         options.open(path)
     };
-    if let Ok(mut file) = opened {
+    // Only a regular file is a note. Anything else names no holder.
+    if let Ok(mut file) = opened
+        && file.metadata().is_ok_and(|meta| meta.is_file())
+    {
         let _ = file.by_ref().take(4096).read_to_string(&mut text);
     }
     let mut lines = text.lines();
@@ -523,6 +527,24 @@ mod tests {
             .unwrap();
             assert_eq!(read_holder(&path), "Run T-3 at build");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_holder_note_names_no_holder_without_blocking() {
+        let dir = dir("fifo-holder");
+        let path = dir.join(holder_file());
+        let status = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(read_holder(&path)).unwrap());
+        let read = receive
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("reading a FIFO note must not block");
+        assert_eq!(read, "Another run");
     }
 
     #[cfg(unix)]
