@@ -660,6 +660,7 @@ impl Fixture {
     ) {
         // Appending statements changes the certificate ref, not these commit objects.
         let mut digests = std::collections::BTreeMap::new();
+        let mut resigner = signed.then(|| support::Resigner::new(&self.repo.0));
         for (index, step) in steps.iter().enumerate() {
             let head = if *step == "test-first" {
                 &self.first
@@ -724,24 +725,9 @@ impl Fixture {
                 append(&self.repo.0, ID, st, signer)
             }
             .unwrap();
-            if signed {
+            if let Some(resigner) = resigner.as_mut() {
                 // Synthetic signature: the fake host, not a local signing tool, checks it.
-                let raw = git_bytes(&self.repo.0, &["cat-file", "commit", &commit], &[]);
-                let raw = String::from_utf8(raw).unwrap().replacen(
-                    "\n\n",
-                    "\ngpgsig synthetic-signature\n\n",
-                    1,
-                );
-                let signed = String::from_utf8(git_bytes(
-                    &self.repo.0,
-                    &["hash-object", "-t", "commit", "-w", "--stdin"],
-                    raw.as_bytes(),
-                ))
-                .unwrap();
-                git(
-                    &self.repo.0,
-                    &["update-ref", &format!("refs/adlc/cert/{ID}"), signed.trim()],
-                );
+                resigner.sign(&commit, &format!("refs/adlc/cert/{ID}"));
             }
         }
     }
