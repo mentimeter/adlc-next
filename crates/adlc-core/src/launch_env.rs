@@ -87,9 +87,7 @@ pub fn record(common_dir: &Path, session: &str, launch: &Launch<'_>) -> std::io:
         "envFile": launch.env_file.and_then(Path::to_str),
     });
     let path = record_file(common_dir, session);
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, body.to_string())?;
-    std::fs::rename(&tmp, &path)
+    adlc_evidence::write_atomic(&path, body.to_string().as_bytes())
 }
 
 /// The record of `session`. `Ok(None)` means the hook never recorded this session. A

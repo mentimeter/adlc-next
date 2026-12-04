@@ -1,4 +1,5 @@
 //! Statements and content-addressed evidence in git refs (contract 9).
+mod atomic;
 mod batch;
 mod chain;
 mod close;
@@ -31,6 +32,7 @@ mod statement;
 mod time;
 pub mod visual;
 mod waiver;
+pub use atomic::{sync_dir, write_atomic};
 pub use feedback_round::{FEEDBACK_ROUND_EVIDENCE, FEEDBACK_ROUND_STEP, feedback_round_evidence};
 pub use not_run::{NotRun, not_run};
 pub use object_id::object_id;

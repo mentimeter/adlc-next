@@ -121,16 +121,13 @@ impl Seen {
         let mut seen = Self::load(dir)?;
         seen.entries.push(entry);
         let bytes = serde_json::to_vec(&seen).expect("remote decisions");
-        let temp = dir.join(format!("{FILE}.tmp"));
-        std::fs::write(&temp, bytes)
-            .and_then(|()| std::fs::rename(&temp, dir.join(FILE)))
-            .map_err(|_| {
-                Refusal::new(
-                    "state-io",
-                    "Cannot record the checked remote decision.",
-                    "Make the run folder writable, then call next.",
-                )
-            })
+        adlc_evidence::write_atomic(&dir.join(FILE), &bytes).map_err(|_| {
+            Refusal::new(
+                "state-io",
+                "Cannot record the checked remote decision.",
+                "Make the run folder writable, then call next.",
+            )
+        })
     }
 }
 

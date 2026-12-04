@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
 };
 
@@ -95,23 +95,9 @@ pub fn add_at(path: &Path, common_dir: &Path) -> io::Result<()> {
     repos.push(common_dir);
     repos.sort();
     repos.dedup();
-    let tmp = suffixed(path, ".tmp");
-    let result = (|| {
-        let mut file = File::create(&tmp)?;
-        serde_json::to_writer(&mut file, &List { repos }).map_err(io::Error::other)?;
-        file.write_all(b"\n")?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&tmp, path)?;
-        if let Ok(dir) = File::open(parent) {
-            let _ = dir.sync_all();
-        }
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    result
+    let mut bytes = serde_json::to_vec(&List { repos }).map_err(io::Error::other)?;
+    bytes.push(b'\n');
+    adlc_evidence::write_atomic(path, &bytes)
 }
 
 fn archive_invalid(path: &Path) -> io::Result<()> {

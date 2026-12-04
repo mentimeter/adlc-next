@@ -81,12 +81,7 @@ pub(crate) fn save(top: &Path, run_dir: &Path, snapshot: &Value, passed: &[Passe
         "checks": checks,
     });
     let path = run_dir.join(OVERLAP_FILE);
-    let temporary = run_dir.join(format!("{OVERLAP_FILE}.tmp"));
-    let _ = std::fs::remove_file(&temporary);
-    if std::fs::write(&temporary, record.to_string()).is_err()
-        || std::fs::rename(&temporary, &path).is_err()
-    {
-        let _ = std::fs::remove_file(&temporary);
+    if adlc_evidence::write_atomic(&path, record.to_string().as_bytes()).is_err() {
         let _ = std::fs::remove_file(&path);
     }
 }

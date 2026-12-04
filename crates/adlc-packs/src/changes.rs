@@ -136,10 +136,11 @@ pub(crate) fn load_built(run_dir: &Path) -> Result<Value, PackError> {
 }
 
 pub(crate) fn save_built(run_dir: &Path, snapshot: &Value) -> Result<(), PackError> {
-    let temp = run_dir.join("built.json.tmp");
-    std::fs::write(&temp, format!("{snapshot}\n"))
-        .and_then(|()| std::fs::rename(temp, run_dir.join("built.json")))
-        .map_err(|e| state_error(format!("Cannot save built.json: {e}.")))
+    adlc_evidence::write_atomic(
+        &run_dir.join("built.json"),
+        format!("{snapshot}\n").as_bytes(),
+    )
+    .map_err(|e| state_error(format!("Cannot save built.json: {e}.")))
 }
 fn error(message: String) -> PackError {
     PackError::new(

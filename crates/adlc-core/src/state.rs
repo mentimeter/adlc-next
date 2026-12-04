@@ -863,32 +863,15 @@ pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
 }
 
 pub(crate) fn save_json_atomic(dir: &Path, name: &str, value: &impl Serialize) -> io::Result<()> {
-    let tmp = dir.join(format!("{name}.tmp"));
-    let target = dir.join(name);
     let mut text = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
     text.push('\n');
-    // Remove a leftover temporary file, then create a new one. `create_new`
-    // refuses an existing path, so a link at `<name>.tmp` is never followed.
-    match std::fs::remove_file(&tmp) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-    // `rename` replaces an existing file on every platform Rust supports.
-    std::fs::rename(&tmp, &target)?;
-    sync_dir(dir);
-    Ok(())
+    adlc_evidence::write_atomic(&dir.join(name), text.as_bytes())
 }
 
 /// Makes the rename durable where the platform allows it. Best effort: a
 /// folder cannot be opened this way on Windows.
 pub(crate) fn sync_dir(dir: &Path) {
-    if let Ok(handle) = File::open(dir) {
-        let _ = handle.sync_all();
-    }
+    adlc_evidence::sync_dir(dir);
 }
 
 /// Appends one line to `log.jsonl` and syncs it.
@@ -947,9 +930,7 @@ pub fn record_parent(common_dir: &Path, session: &str, parent: &str) -> io::Resu
         return Ok(());
     }
     std::fs::create_dir_all(sessions_dir(common_dir))?;
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, parent)?;
-    std::fs::rename(&tmp, &path)
+    adlc_evidence::write_atomic(&path, parent.as_bytes())
 }
 
 /// Read a recorded parent without treating an unreadable record as a root session.

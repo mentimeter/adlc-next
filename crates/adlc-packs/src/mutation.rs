@@ -1014,11 +1014,10 @@ pub(crate) fn pending_result(
 fn summary(ctx: &Ctx, message: &str) -> Result<(), PackError> {
     let state = ctx.run_dir.join("mutation");
     fs::create_dir_all(&state).map_err(|e| error(e.to_string()))?;
-    fs::write(
-        state.join("summary.json.tmp"),
-        json!({"message":message}).to_string(),
+    adlc_evidence::write_atomic(
+        &state.join("summary.json"),
+        json!({"message":message}).to_string().as_bytes(),
     )
-    .and_then(|()| fs::rename(state.join("summary.json.tmp"), state.join("summary.json")))
     .map_err(|e| error(format!("Cannot save mutation summary: {e}.")))?;
     // The existing verdict has no success payload. Keep stdout JSON-only.
     eprintln!("{message}");
@@ -1038,15 +1037,13 @@ fn keep_previous(state: &Path, cached: Option<&Value>) -> Result<(), PackError> 
         };
     };
     fs::create_dir_all(state).map_err(|e| error(e.to_string()))?;
-    fs::write(state.join("previous.json.tmp"), format!("{cached}\n"))
-        .and_then(|()| fs::rename(state.join("previous.json.tmp"), &path))
+    adlc_evidence::write_atomic(&path, format!("{cached}\n").as_bytes())
         .map_err(|e| error(format!("Cannot keep the earlier mutation result: {e}.")))
 }
 
 fn save_totals(state: &Path, totals: &Value) -> Result<(), PackError> {
     fs::create_dir_all(state).map_err(|e| error(e.to_string()))?;
-    fs::write(state.join("totals.json.tmp"), totals.to_string())
-        .and_then(|()| fs::rename(state.join("totals.json.tmp"), state.join("totals.json")))
+    adlc_evidence::write_atomic(&state.join("totals.json"), totals.to_string().as_bytes())
         .map_err(|e| error(format!("Cannot save mutation totals: {e}.")))
 }
 
@@ -1405,11 +1402,12 @@ impl LintProgress<'_> {
     fn save(&mut self, file: &lint_worker::File) -> Result<(), PackError> {
         self.clean.insert(file.path.clone(), file.digest.clone());
         fs::create_dir_all(&self.state).map_err(|e| error(e.to_string()))?;
-        fs::write(
-            self.state.join("lint-clean.json.tmp"),
-            json!({"key": self.key, "files": self.clean}).to_string(),
+        adlc_evidence::write_atomic(
+            &self.cache_path,
+            json!({"key": self.key, "files": self.clean})
+                .to_string()
+                .as_bytes(),
         )
-        .and_then(|()| fs::rename(self.state.join("lint-clean.json.tmp"), &self.cache_path))
         .map_err(|e| error(format!("Cannot save clean lint progress: {e}.")))?;
         self.linted = true;
         Ok(())
