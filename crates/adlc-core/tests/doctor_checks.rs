@@ -296,7 +296,7 @@ fn signing_email_line_in_a_cloud_session_says_prompt_approvals_are_evidence_only
     assert_eq!(
         note(git, Some("agent@container.test")).as_deref(),
         Some(
-            "git-signing: note: git user.email agent@container.test is not in signing.emailDomain example.org. In a cloud session, the gate records plan approvals through the prompt as evidence-only until a trusted cloud signer exists. For a certified approval, run adlc-next approve --remote <run branch> --run <id> on your own machine, with a key that humanGates.grantKeys lists"
+            "git-signing: note: git user.email agent@container.test is not in signing.emailDomain example.org. In a cloud session, the gate records plan approvals through the prompt as evidence-only. For a certified approval, run adlc-next approve --remote <run branch> --run <id> on your own machine, with a key that humanGates.grantKeys lists. Where the default branch allows signing.delegatedSigners, that approval also lets the run's signer key certify the run's statements"
         )
     );
     let unset = note(git, None).expect("an unset email notes");
